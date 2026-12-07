@@ -55,6 +55,7 @@ import { TtsModelTierCard } from './TtsModelTierCard';
 import { TtsVoiceIdPickerCard } from './TtsVoiceIdPickerCard';
 import { PresetCardGrid } from './PresetCardGrid';
 import { LlmCatalogCard } from './LlmCatalogCard';
+import { ProviderCatalogCard } from './ProviderCatalogCard';
 import { BudgetGuardWatcher } from './BudgetGuardWatcher';
 import { PersonaCard } from './PersonaCard';
 import { BuildInfoCard } from './BuildInfoCard';
@@ -578,6 +579,7 @@ export function SettingsPanel() {
           a chat backend without dropping into the desktop TUI.
           Reads the NexusClient from context (NexusProvider in app/layout.tsx). */}
       <QuickSetupCard />
+      <ProviderCatalogCard />
       <ObsidianSkillsCard />
       <ChildLlmPreferenceCard />
       <AnswerDepthCard />

@@ -2,7 +2,7 @@
 # Shipped by src/land-graph/land-checks-remote.ts and run via `ssh <host> bash -s -- <pr> <head40> <main40> <bundle|->` (LAND-CHECKS-REMOTE-BY-CAPACITY).
 set -u
 pr=${1:-} head=${2:-} main=${3:-} bundle=${4:-}
-repo="$HOME/source/elanous-agent"
+repo=
 root="$HOME/.cache/op-land-isolation"
 run_dir= merged_wt= main_wt=
 result=unmeasured reason=unexpected_error warn=
@@ -13,6 +13,7 @@ finish() {
   if [[ -n "$run_dir" ]]; then rm -rf -- "$run_dir"; fi
   if [[ -n "$bundle" && -f "$bundle" ]]; then rm -f -- "$bundle"; fi
   printf 'ISOLATION_PREFLIGHT result=%s main=%s head=%s' "$result" "$main" "$head"
+  [[ -z "$repo" ]] || printf ' src=%s' "$repo"
   [[ -z "$warn" ]] || printf ' warn=%s' "$warn"
   [[ -z "$reason" ]] || printf ' reason=%s' "$reason"
   printf '\n'
@@ -24,6 +25,13 @@ trap 'reason=interrupted; exit 2' INT TERM HUP
 if [[ $# -ne 4 || ! "$pr" =~ ^[0-9]+$ || ! "$head" =~ ^[0-9a-fA-F]{40}$ || ! "$main" =~ ^[0-9a-fA-F]{40}$ ]]; then
   reason=invalid_arguments; exit 2
 fi
+if [[ -n "${ELN_LAND_SRC_DIRS:-}" ]]; then
+  IFS=: read -r -a candidates <<< "$ELN_LAND_SRC_DIRS"
+  for candidate in "${candidates[@]}"; do
+    [[ -n "$candidate" && -d "$HOME/$candidate" ]] && { repo="$HOME/$candidate"; break; }
+  done
+fi
+if [[ -z "$repo" ]]; then reason="no-source-tree:${ELN_LAND_SRC_DIRS:-}"; exit 2; fi
 # mirror-fresh (12-04 07:5x · gcp3/gcp4 mirror had no sync job, main 2 days old): when origin is a local mirror, pull main into it
 # from the mirror's own upstream first, so the host judges on today's main (the bundle also carries main · belt and braces).
 mir=$(git -C "$repo" remote get-url origin 2>/dev/null); [ -d "$mir" ] && timeout 120 git -C "$mir" fetch -q origin "+refs/heads/main:refs/heads/main" >&2 || true

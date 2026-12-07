@@ -23,8 +23,8 @@
 //   work-next.jsonl · 판단 근거 = this module's pure rules over the ledger, the seat's wakeup file, the saved fed snapshot's
 //   waitingMissing and the msg store · 수복과 인계 = a refused park / return / claim is a skipped row with the door's line (the
 //   next window tries again); a read that fails holds nothing (fail-open to the plain wake).
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ClaimForResult } from '../kit/work-pull/claim-for.js';
 
 export interface IdleEscalatePolicy {
@@ -155,7 +155,7 @@ export function claimedLine(seat: string, cell: string, e: Escalation): string {
 }
 
 /** One wait-park row (cell-blocks.jsonl · op block · park true): the hand keeps the cell (no owner/writer swap). */
-export function parkRow(input: { version: string; cell: string; seat: string; on: string; mailId?: number; reason: string; atMs: number }): Record<string, unknown> {
+export function parkRow(input: { version: string; cell: string; seat: string; on: string; mailId?: number; reason: string; atMs: number }): import('../steward/space/cell-block.js').CellBlockRow {
   return { op: 'block', at: new Date(input.atMs).toISOString(), version: input.version, cell: input.cell, by: up(input.seat), on: up(input.on),
     reason: input.reason.slice(0, 200), park: true, ...(input.mailId !== undefined ? { mailId: input.mailId } : {}) };
 }
@@ -246,8 +246,10 @@ export function liveIdleEscalateDeps(seatState: string): IdleEscalateDeps {
     park(seat, cell, on, mailId, reason, nowMs) {
       try {
         const file = blocksFile();
-        mkdirSync(dirname(file), { recursive: true });
-        appendFileSync(file, `${JSON.stringify(parkRow({ version: version(), cell, seat, on, ...(mailId !== undefined ? { mailId } : {}), reason, atMs: nowMs }))}\n`);
+        const { withCellBlockLedger } = require('../kit/work-pull/block-close.js') as typeof import('../kit/work-pull/block-close.js');
+        withCellBlockLedger(file, (append) => append(parkRow({
+          version: version(), cell, seat, on, ...(mailId !== undefined ? { mailId } : {}), reason, atMs: nowMs,
+        })));
         return { ok: true, line: `parked ${cell} waiting-on:${up(on)}${mailId !== undefined ? ` #${mailId}` : ''}` };
       } catch (error) { return { ok: false, line: `park write failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}` }; }
     },

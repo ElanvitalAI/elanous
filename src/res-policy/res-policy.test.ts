@@ -18,6 +18,9 @@ import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { buildUserConfig, saveUserConfig } from '../user-config.js';
 
 const policy = resolveResPolicy(undefined);
+// Keep the forbidden-host branch independent of which deployment has an HQ host.
+const forbiddenHost = 'fixture-hq';
+const policyWithHq = { ...policy, forbiddenTestHosts: [forbiddenHost] };
 const T0 = new Date('2026-11-25T10:00:00.000Z');
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 
@@ -26,8 +29,8 @@ describe('policy allows / denies', () => {
     for (const host of ['minim5', 'msb1', 'minih'])
       expect(decideResAction(policy, { kind: 'test', host })).toMatchObject({ verdict: 'allow', rule: 'pre-approved-test-host' });
   });
-  test('hand tests on mshq are denied with test-host alternatives', () => {
-    const decision = decideResAction(policy, { kind: 'test', host: 'mshq' });
+  test('hand tests on a configured HQ host are denied with test-host alternatives', () => {
+    const decision = decideResAction(policyWithHq, { kind: 'test', host: forbiddenHost });
     expect(decision.verdict).toBe('deny');
     expect(decision.rule).toBe('forbidden-test-host');
     expect(decision.alternatives).toEqual(['minim5', 'msb1', 'minih']);
@@ -44,13 +47,13 @@ describe('policy allows / denies', () => {
     const full = decideResAction(policy, { kind: 'pregate', host: 'minim5', inflight: 2, inflightByHost: { minim5: 2, 'msb1': 2, 'minih': 0 } });
     expect(full).toMatchObject({ verdict: 'deny', rule: 'pregate-slot-full' });
     expect(full.alternatives).toEqual(['minih']);
-    expect(decideResAction(policy, { kind: 'pregate', host: 'mshq', inflight: 0 })).toMatchObject({ verdict: 'deny', rule: 'forbidden-test-host' });
+    expect(decideResAction(policyWithHq, { kind: 'pregate', host: forbiddenHost, inflight: 0 })).toMatchObject({ verdict: 'deny', rule: 'forbidden-test-host' });
   });
-  test('VM start within the $30/day budget is allowed; over the cap goes to RES; always-on is forbidden', () => {
-    // 1.2 $/h × 2 h = 2.4 → 10 + 2.4 = 12.4 ≤ 30
-    expect(decideResAction(policy, { kind: 'vm-start', host: 'aws1', pressure: true, spentTodayUsd: 10 })).toMatchObject({ verdict: 'allow', rule: 'vm-start-within-budget' });
+  test('VM start without authoritative evidence goes to RES; always-on is forbidden', () => {
+    // A running-only estimate cannot establish approval, complete spend, or reservation.
+    expect(decideResAction(policy, { kind: 'vm-start', host: 'aws1', pressure: true, spentTodayUsd: 10 })).toMatchObject({ verdict: 'ask', rule: 'vm-start-safety-evidence-missing' });
     // 28 + 2.4 = 30.4 > 30
-    expect(decideResAction(policy, { kind: 'vm-start', host: 'aws1', pressure: true, spentTodayUsd: 28 })).toMatchObject({ verdict: 'ask', rule: 'vm-budget-cap' });
+    expect(decideResAction(policy, { kind: 'vm-start', host: 'aws1', pressure: true, spentTodayUsd: 28 })).toMatchObject({ verdict: 'ask', rule: 'vm-start-safety-evidence-missing' });
     expect(decideResAction(policy, { kind: 'vm-start', host: 'aws1', pressure: false, spentTodayUsd: 0 })).toMatchObject({ verdict: 'deny', rule: 'vm-no-pressure' });
     expect(decideResAction(policy, { kind: 'vm-keep-on', host: 'gcp1' })).toMatchObject({ verdict: 'deny', rule: 'forbidden-always-on-vm' });
     expect(decideResAction(policy, { kind: 'vm-stop', host: 'aws2', idleMinutes: 30 })).toMatchObject({ verdict: 'allow', rule: 'vm-idle-stop' });
@@ -168,11 +171,11 @@ describe('patrol thresholds trigger once', () => {
     expect(r2.cleared).toEqual([]);
     expect(r2.fresh).toEqual([]);
   });
-  test('VM pressure: all test hosts at load ≥ 40 starts one stopped VM within budget; idle 30 min stops it', () => {
+  test('VM pressure hands off start without safety evidence; idle 30 min allows stop', () => {
     const loaded = { ...emptySnapshot, hosts: [host('minim5', 45), host('msb1', 41), host('minih', 52)],
       vms: [{ host: 'aws1', state: 'stopped' as const }, { host: 'aws2', state: 'stopped' as const }] };
     const start = evaluatePatrol(loaded, policy, EMPTY_PATROL_STATE, at(0));
-    expect(start.vm.map((v) => [v.action.kind, v.action.host, v.decision.verdict, v.decision.rule])).toEqual([['vm-start', 'aws1', 'allow', 'vm-start-within-budget']]);
+    expect(start.vm.map((v) => [v.action.kind, v.action.host, v.decision.verdict, v.decision.rule])).toEqual([['vm-start', 'aws1', 'ask', 'vm-start-safety-evidence-missing']]);
     const idle = { ...emptySnapshot, hosts: [host('aws1', 0.5)], vms: [{ host: 'aws1', state: 'running' as const }] };
     const t0 = evaluatePatrol(idle, policy, EMPTY_PATROL_STATE, at(0));
     expect(t0.vm).toEqual([]);
@@ -338,7 +341,7 @@ describe('patrol run (fake world · no signals · no network)', () => {
       expect(w.cards.length).toBe(1);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
-  test('shadow mode records a VM start as «would» and never runs the command', async () => {
+  test('shadow mode records a VM start safety handoff and never runs the command', async () => {
     const root = mkdtempSync(join(tmpdir(), 'res-patrol-vm-'));
     try {
       mkdirSync(join(root, 'inflight'));
@@ -350,23 +353,23 @@ describe('patrol run (fake world · no signals · no network)', () => {
         runVmCommand: () => { ran += 1; return { status: 0, output: '' }; } });
       const result = await runResPatrol(w.deps);
       expect(result.mode).toBe('shadow');
-      expect(result.vm).toEqual([{ host: 'aws1', action: 'vm-start', verdict: 'allow', rule: 'vm-start-within-budget', executed: false, detail: 'aws1: $2.40 projected ≤ $30 daily cap' }]);
+      expect(result.vm).toEqual([{ host: 'aws1', action: 'vm-start', verdict: 'ask', rule: 'vm-start-safety-evidence-missing', executed: false, detail: 'aws1: explicit budget approval, complete daily spend including stopped VMs, and atomic start reservation required; hand off to RES' }]);
       expect(ran).toBe(0);
-      expect(w.decisions).toEqual(['vm-start:allow']);
+      expect(w.decisions).toEqual(['vm-start:ask']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 
 describe('wiring', () => {
   const repo = new URL('../../', import.meta.url).pathname;
-  test('graphs/ops/res-patrol.yaml runs `res patrol --json` every 5 minutes as a guardian-owned shadow loop (cards to OP · RES has no reader)', () => {
+  test('graphs/ops/res-patrol.yaml runs `res patrol --json` every 5 minutes as a guardian-owned live loop (cards to OP · RES has no reader)', () => {
     const yaml = readFileSync(join(repo, 'graphs/ops/res-patrol.yaml'), 'utf8');
     expect(parseGraphTemplateYaml(yaml, 'graphs/ops/res-patrol.yaml').errors).toEqual([]);
     const graph = parseYaml(yaml);
     expect(graph.loop.trigger.cron).toBe('*/5 * * * *');
     expect(graph.loop.owner).toBe('OP');
     expect(graph.supervisors).toEqual([{ ref: 'loop:guardian@1', role: 'primary', scope: 'run', authority: ['repair', 'hitl'] }]);
-    expect(graph.loop.stage).toBe('shadow');
+    expect(graph.loop.stage).toBe('live');
     expect(graph.nodes[0].recipe).toBe('cmd:res-patrol');
     const recipes = parseYaml(readFileSync(join(repo, 'graphs/ops/recipes.yaml'), 'utf8'));
     expect(recipes['res-patrol'].command).toBe('bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" res patrol --json');

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { resetGuardianDef } from '../../../guardian-agent/def.js';
+import { readSimWorldExpectTable } from '../expect-load.js';
 import { isReservedSimWorldId } from '../kernel.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { seededRandom } from '../fed-org/model.js';
@@ -48,19 +49,15 @@ describe('guardian pack registration', () => {
   test('reserved id · pack yaml lists every scenario · expect fragment has a green row each', () => {
     expect(isReservedSimWorldId('guardian')).toBe(true);
     const repo = join(import.meta.dir, '../../../..');
-    const pack = parseYaml(readFileSync(join(repo, 'src/ux-sim/worlds/sim-world-guardian.yaml'), 'utf8')) as { world: string; scenarios: { id: string }[] };
+    const worlds = join(repo, 'src/ux-sim/worlds');
+    const pack = parseYaml(readFileSync(join(worlds, 'sim-world-guardian.yaml'), 'utf8')) as {
+      world: string; scenarios: { id: string; module: string }[];
+    };
     expect(pack.world).toBe('guardian');
-    expect(pack.scenarios.map(s => s.id)).toEqual(['GRD-PATROL-ZOMBIE', 'GRD-PATROL-RUN-FAILED', 'GRD-PATROL-LOOP-EXC', 'GRD-PATROL-UNCLASSIFIED', 'GRD-PATROL-CONCURRENT', 'GRD-PATROL-PEER-SILENT',
-      'GRD-POST-SLA', 'GRD-POST-READ-NOTICE', 'GRD-POST-DORMANT', 'GRD-POST-RAIL', 'GRD-FUEL-ROUTE-NEXT', 'GRD-FUEL-ALL-DRY', 'GRD-FUEL-7DAY', 'GRD-KEYS-REAL-VS-PAUSED',
-      'GRD-FUEL-SUB-FIRST', 'GRD-FUEL-NO-PAID-BYPASS', 'GRD-FUEL-NONE-CLEARS-DIRECTIVE', 'GRD-FUEL-REVIEW-NEVER-FORBIDDEN', 'GRD-KEYS-REFRESH', 'GRD-KEYS-REFRESH-FAIL', 'GRD-KEYS-USAGE-EXP',
-      'GRD-KIND-RESOURCE-CHECK-PARAMS', 'GRD-KIND-ROLLUP-PARAMS', 'BURST-ACTUATES', 'GRD-KEYS-REMOTE-MIRROR', 'GRD-KEYS-REMOTE-LEASE',
-      'VM-ACTUATOR-ONE-T1H-UNIFIED', 'VM-ACTUATOR-ONE-CONCURRENT', 'VM-ACTUATOR-ONE-RESTART', 'VM-ACTUATOR-ONE-WRITE-FAIL',
-      'RES-LOOP-STABLE-24H', 'RES-LOOP-STABLE-FAULTS', 'RES-LOOP-STABLE-EDGES',
-      'VM-ROSTER-OWNERLESS', 'VM-ROSTER-LEASE-EXPIRED', 'VM-ROSTER-IDLE', 'VM-ROSTER-OWNERLESS-BUSY',
-      'GUARDIAN-STABLE-24H', 'GUARDIAN-STABLE-6FAULTS', 'GUARDIAN-STABLE-FAILURE-PATHS',
-      'GRD-HAND-SLA-ENV']);
-    expect(simWorldScenarios.map(s => s.id)).toEqual(pack.scenarios.map(s => s.id));
-    const table = JSON.parse(readFileSync(join(repo, 'src/ux-sim/worlds/expect/guardian.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
-    expect(Object.entries(table.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(pack.scenarios.map(s => `guardian/${s.id}=green`));
+    const registered = pack.scenarios.filter(s => s.module === 'src/ux-sim/sim-world/guardian/scenarios.ts');
+    expect(registered.map(s => s.id)).toContain('VM-ROSTER-GCP-MISSING');
+    expect(registered.map(s => s.id)).toEqual(simWorldScenarios.map(s => s.id));
+    const table = readSimWorldExpectTable(join(worlds, 'sim-world-expect.json'));
+    for (const { id } of registered) expect(table.entries[`guardian/${id}`]?.expect).toBe('green');
   });
 });

@@ -331,7 +331,8 @@ export function cellLayout(policy: DesktopCellLayoutPolicy, state: CellState, wi
     return cols;
   };
   const gridColumns = fitColumns(live.length);
-  if (s.view === 'grid' && gridColumns > 1 && live.length > 1) {
+  // A drive pins its agent beside the browser: the grid steps aside until it ends.
+  if (s.view === 'grid' && !s.driving && gridColumns > 1 && live.length > 1) {
     const capacity = gridColumns * policy.grid.maxRows;
     const ordered = [focus, ...live.filter((c) => c !== focus).map((c, i) => ({ c, i })).sort((a, b) => rankOf(policy, a.c) - rankOf(policy, b.c) || a.i - b.i).map((x) => x.c)];
     const inGrid = ordered.slice(0, capacity);
@@ -473,6 +474,73 @@ export function readCellState(text: string | null, policy: DesktopCellLayoutPoli
     },
     driving: null,
   });
+}
+
+// ── DESKTOP-BROWSER-AS-CELL (§4e ④): the desktop app's native browser / files views as cells ───────────────────────────
+
+export const BROWSER_CELL_ID = 'browser-main';
+export const FILES_CELL_ID = 'files-main';
+
+/** What the desktop main reports about its native views (apps/desktop/src/cell-host.ts `elanous:cells-native`). */
+export interface NativeCellsState {
+  readonly browser: {
+    readonly open: boolean; readonly poppedOut: boolean; readonly driving: boolean; readonly title?: string;
+    /** The PTY id of the pane whose agent drives (its tool call names it — ELANOUS_EVENT_PANE); '' = not known. */
+    readonly driver?: string;
+  };
+  readonly files: { readonly open: boolean };
+}
+
+export function parseNativeCellsState(detail: unknown): NativeCellsState | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const d = detail as { browser?: Record<string, unknown>; files?: Record<string, unknown> };
+  if (!d.browser || !d.files) return null;
+  return {
+    browser: {
+      open: d.browser.open === true, poppedOut: d.browser.poppedOut === true, driving: d.browser.driving === true,
+      title: typeof d.browser.title === 'string' ? d.browser.title : '', driver: typeof d.browser.driver === 'string' ? d.browser.driver : '',
+    },
+    files: { open: d.files.open === true },
+  };
+}
+
+/**
+ * Fold the native state into the cells: the browser opening = a browser cell taking the focus (dual focus with the cell
+ * that had it, on a wide window); popped out = out of the layout (kept, comes back on dock); closed = no cell. The agent
+ * starting to drive pins the cell that asked for the browser (the companion, else the last non-browser focus, else the chat)
+ * beside it; stopping goes back. The files cell follows the Files view the same way. Same object when nothing changed.
+ */
+export function reconcileNativeCells(state: CellState, native: NativeCellsState, policy: DesktopCellLayoutPolicy, chatId: string): CellState {
+  // The desktop's own views always get their cell: they are on screen whatever the person's cell count.
+  const roomy: DesktopCellLayoutPolicy = { ...policy, cells: { ...policy.cells, maxCells: Math.max(policy.cells.maxCells, state.cells.length + 2) } };
+  policy = roomy;
+  let s = state;
+  const browser = s.cells.find((c) => c.id === BROWSER_CELL_ID);
+  if (native.browser.open) {
+    if (!browser) s = openCell(s, { id: BROWSER_CELL_ID, kind: 'browser', ...(native.browser.poppedOut ? { poppedOut: true } : {}) }, policy);
+    else if (!!browser.poppedOut !== native.browser.poppedOut || browser.empty) s = updateCell(s, BROWSER_CELL_ID, { poppedOut: native.browser.poppedOut, empty: false });
+  } else if (browser) {
+    s = closeCell(s, BROWSER_CELL_ID);
+  }
+  const files = s.cells.find((c) => c.id === FILES_CELL_ID);
+  if (native.files.open && !files) s = openCell(s, { id: FILES_CELL_ID, kind: 'files' }, policy);
+  else if (!native.files.open && files) s = closeCell(s, FILES_CELL_ID);
+  const browserIn = s.cells.some((c) => c.id === BROWSER_CELL_ID);
+  if (native.browser.driving && browserIn && !s.driving) {
+    // The driver: the cell whose PTY the agent's tool call named; else the cell that asked for the browser (its companion),
+    // else the last narrow focus, else the chat.
+    const named = native.browser.driver ? s.cells.find((c) => c.kind === 'terminal' && c.terminalId === native.browser.driver)?.id : undefined;
+    const narrow = (id: string | null | undefined): id is string => !!id && s.cells.some((c) => c.id === id && c.kind !== 'browser' && c.kind !== 'files');
+    const driver = [named, s.companion, s.focus, ...s.stripTop, chatId].find(narrow) ?? s.cells.find((c) => c.kind === 'chat' || c.kind === 'terminal')?.id;
+    if (driver) s = startDriving(s, driver, BROWSER_CELL_ID);
+  } else if (native.browser.driving && browserIn && s.driving && native.browser.driver) {
+    // A different terminal took the wheel mid-drive: re-pin that one beside the browser (keeping what was before the drive).
+    const named = s.cells.find((c) => c.kind === 'terminal' && c.terminalId === native.browser.driver)?.id;
+    if (named && named !== s.driving.agent) s = startDriving(s, named, BROWSER_CELL_ID);
+  } else if (!native.browser.driving && s.driving) {
+    s = endDriving(s);
+  }
+  return s;
 }
 
 /** What an app cell remembers, read back: the id, the name and an https (or loopback http) address only. */

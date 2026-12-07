@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PR-40171-FUNCTION-COVERAGE, module: src/ux-sim/sim-world/supervisors/pr-40171-function-coverage.ts }

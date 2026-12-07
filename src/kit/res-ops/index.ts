@@ -6,3 +6,4 @@ export * from './registry.js';
 export * from './res-util.js';
 export * from './train-manager.js';
 export * from './vm-auto.js';
+export * from './worker-ssh-mesh.js';

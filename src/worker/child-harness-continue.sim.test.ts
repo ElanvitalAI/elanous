@@ -78,7 +78,7 @@ test('① interim → tool cap → end line done: done after 3 turns in ONE sess
   const tree = join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
   expect(fake.starts.map((s) => s.argv[1])).toEqual([tree, tree, tree]);
   expect(fake.starts.map((s) => s.argv.slice(s.argv.indexOf('agent'), s.argv.indexOf('agent') + 4))).toEqual([
-    ['agent', '--json', 'close the cell'],
+    ['agent', '--json', expect.stringMatching(/^close the cell\n\n<!-- verify_how -->\n[\s\S]+\n<!-- \/verify_how -->$/u)],
     ['agent', '--session', 'S1', '--json'],
     ['agent', '--session', 'S1', '--json'],
   ]);

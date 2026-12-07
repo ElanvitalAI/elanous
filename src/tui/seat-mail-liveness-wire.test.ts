@@ -9,7 +9,7 @@ import { createSeatMailArrivalWatcher } from './seat-mail-arrival.js';
 describe('Next seat mail liveness wiring', () => {
   test('entry supplies the current session to the watcher, which it starts and stops', () => {
     const entry = readFileSync(join(import.meta.dir, 'entry.ts'), 'utf8');
-    expect(entry).toMatch(/heartbeat:\s*\{\s*getSessionId:\s*\(\)\s*=>\s*id\s*\}/);
+    expect(entry).toMatch(/heartbeat:\s*\{\s*getSessionId:\s*\(\)\s*=>\s*id\b/);
     expect(entry).toContain('seatMailWatcher.start()');
     expect(entry).toContain('seatMailWatcher.stop()');
   });

@@ -80,6 +80,10 @@ export class RelayAdmission {
 
   /** The backend-wide conditions, checked at ask time AND again when a queued waiter is about to be granted (the policy, the
    *  cooldown or the payer's pace may have changed while it waited). null = may run. */
+  /** The backend-wide conditions now (off · cooling · payer at cap) without taking a slot — a parked session resuming on the slot
+   *  it holds is re-checked with this. null = may run. */
+  check(backend: string): { ok: false; refusal: AdmitRefusal; detail: string } | null { return this.gate(backend); }
+
   private gate(backend: string): { ok: false; refusal: AdmitRefusal; detail: string } | null {
     const b = this.policy.backends[backend];
     if (!b) return { ok: false, refusal: 'unknown-backend', detail: `«${backend}» is not an hq_relay backend` };

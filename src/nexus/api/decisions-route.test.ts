@@ -1,3 +1,4 @@
+import { startTailnetAccess } from './tailnet-auth.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,30 +48,37 @@ test('notice transport is private; CLI messages appear and owner reply reaches t
   const followUp = store.post({ from: 'TC', to: 'CEO', body: '추가 의견', kind: 'reply' });
   store.close();
   const opts = { metaApi: { bearerToken: 'owner-token', noAuth: false }, decisions: { ledger }, opsBoard: { openStore: () => new MsgStore(path) } } as unknown as NexusHttpServerOpts;
-  const request = (init: RequestInit = {}, address = '100.100.1.2', host = '100.100.1.1') => routeRequest(new Request(`http://${host}/v1/ops-board/notices`, init), opts,
-    { requestIP: () => ({ address }) } as never, null, createDevProxyRuntimeRef());
+  const route = (req: Request, routeOpts = opts) =>
+    routeRequest(req, routeOpts, {} as never, null, createDevProxyRuntimeRef());
+  const url = 'http://nexus.test/v1/ops-board/notices';
+  const login = 'operator@example.test';
+  const unix = join(root, 'nexus.sock');
   expect(isPublicRoute('GET', '/v1/ops-board/notices', { setupMode: false })).toBe(false);
-  expect((await request({ headers: auth }, '203.0.113.5'))?.status).toBe(403);
-  expect((await request({ headers: auth }, '100.63.1.1'))?.status).toBe(403);
-  expect((await request({ headers: auth }, '100.128.0.1'))?.status).toBe(403);
-  expect((await request({ headers: auth }, '100.100.1.2', 'public.example'))?.status).toBe(403);
-  expect((await routeRequest(new Request('http://100.100.1.1/v1/ops-board/notices', { headers: auth }), opts, {} as never, null, createDevProxyRuntimeRef()))?.status).toBe(403);
-  expect((await request())?.status).toBe(401);
-  const noAuthOpts = { ...opts, metaApi: { ...opts.metaApi, noAuth: true } } as NexusHttpServerOpts;
-  expect((await routeRequest(new Request('http://100.100.1.1/v1/ops-board/notices', { headers: auth }), noAuthOpts,
-    { requestIP: () => ({ address: '100.100.1.2' }) } as never, null, createDevProxyRuntimeRef()))?.status).toBe(401);
-  expect((await request({ method: 'POST', body: JSON.stringify({ noticeId: notice.id, body: '답변' }) }))?.status).toBe(401);
-  const listed = await request({ headers: auth });
-  expect((await listed?.json() as { notices: Array<{ id: number }> }).notices.map(row => row.id)).toEqual([notice.id, seatNotice.id, loopNotice.id, followUp.id]);
-  expect((await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: unrelated.id, body: '답변' }) }))?.status).toBe(404);
-  expect((await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: notice.id, body: ' ' }) }))?.status).toBe(400);
-  const loopReply = await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: loopNotice.id, body: '루프 확인' }) });
-  expect(await loopReply?.json()).toMatchObject({ reply: { from: 'CEO', to: 'DIG-LOOP', body: '루프 확인' } });
-  const seatReply = await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: seatNotice.id, body: 'OP 확인' }) });
-  expect(await seatReply?.json()).toMatchObject({ reply: { from: 'CEO', to: 'OP', body: 'OP 확인' } });
-  const replied = await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: notice.id, body: '답변' }) });
-  expect(replied?.status).toBe(201);
-  expect(await replied?.json()).toMatchObject({ reply: { from: 'CEO', to: 'TC', body: '답변', kind: 'reply' } });
+  expect((await route(new Request(url, { headers: { ...auth, 'tailscale-user-login': login } })))?.status).toBe(403);
+  const listener = startTailnetAccess({
+    socket: unix,
+    routes: ['GET', 'POST'].map(method => ({ method, path: '/v1/ops-board/notices', logins: [login] })),
+  }, req => route(req));
+  const request = (init: RequestInit = {}) => fetch(url, {
+    ...init, unix, headers: { ...init.headers, 'tailscale-user-login': login },
+  });
+  try {
+    expect((await request())?.status).toBe(401);
+    expect((await request({ method: 'POST', body: JSON.stringify({ noticeId: notice.id, body: '답변' }) }))?.status).toBe(401);
+    const listed = await request({ headers: auth });
+    expect((await listed?.json() as { notices: Array<{ id: number }> }).notices.map(row => row.id)).toEqual([notice.id, seatNotice.id, loopNotice.id, followUp.id]);
+    expect((await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: unrelated.id, body: '답변' }) }))?.status).toBe(404);
+    expect((await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: notice.id, body: ' ' }) }))?.status).toBe(400);
+    const loopReply = await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: loopNotice.id, body: '루프 확인' }) });
+    expect(await loopReply?.json()).toMatchObject({ reply: { from: 'CEO', to: 'DIG-LOOP', body: '루프 확인' } });
+    const seatReply = await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: seatNotice.id, body: 'OP 확인' }) });
+    expect(await seatReply?.json()).toMatchObject({ reply: { from: 'CEO', to: 'OP', body: 'OP 확인' } });
+    const replied = await request({ method: 'POST', headers: auth, body: JSON.stringify({ noticeId: notice.id, body: '답변' }) });
+    expect(replied?.status).toBe(201);
+    expect(await replied?.json()).toMatchObject({ reply: { from: 'CEO', to: 'TC', body: '답변', kind: 'reply' } });
+  } finally {
+    listener.stop(true);
+  }
   const verify = new MsgStore(path);
   expect(verify.list('TC').map(row => row.body)).toEqual(['답변']);
   expect(verify.list('CEO').map(row => row.id)).toEqual([notice.id, seatNotice.id, loopNotice.id, followUp.id]);

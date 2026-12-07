@@ -53,8 +53,8 @@ cheat:
 # that leads every OP turn and all five overview tools (eln op world · fed snapshot · fed analyze · fed kpi · pulse next),
 # computed once per saved `eln fed snapshot` (src/kit/top-blocker · ledger <fed-state>/top-blocker.jsonl).
 # Rank = weight (higher first), then count. `handler` = the door/supervisor that already prescribes this kind: when it
-# has a result in the same run the route is AUTO (the line carries the result · OP does nothing). No handler, no result,
-# or an AUTO episode older than auto_grace_min → OP (the turn's first action). KPI = blockers closed with every row AUTO.
+# has a current result the route is AUTO until auto_grace_min. Otherwise the owner acts, with timed handoffs
+# for kinds with a ladder. At grace COS reports the unresolved case to OP. KPI = episodes with every row AUTO.
 # `owner` = the party that does the work today (`eln loop owners` KPI/detector owner) — never RES/REL/RES-INFRA (no seat · 11-30).
 top_blocker:
   recheck_min: 10            # the pulse saves a snapshot every 5 min — two ticks
@@ -71,17 +71,18 @@ top_blocker:
     waiting-on-missing-party: { weight: 80, owner: OP, handler: waiting-cases }
     open-blocks:              { weight: 75, owner: OP, handler: block-clock }
     green-judge:              { weight: 70, owner: JUD, handler: "throughput:green-judge" }
+    conflict-backlog:         { weight: 69, owner: TC }    # L-REPAIR
     hot-file-churn:           { weight: 68, owner: TC, handler: "throughput:hot-file-churn" }
     pregate-blind:            { weight: 66, owner: GUARDIAN, handler: "throughput:pregate-blind" }   # OOM/kill tsc = host fault · re-run elsewhere = lease (pregate-host-balance)
     pregate-wait:             { weight: 64, owner: GUARDIAN, handler: "throughput:pregate-wait" }    # least-used host routing = lease (pregate-host-balance)
-    hands-frozen:             { weight: 62, owner: OP }
-    hand-unanswered:          { weight: 60, owner: OP }
+    hands-frozen:             { weight: 62, owner: RUN-DOCTOR }  # liaison-map 손 정지 A · recover frozen hands
+    hand-unanswered:          { weight: 60, owner: DSP }  # liaison-map 배정 A · dispatch follow-up
     ready-drought:            { weight: 58, owner: BRD }    # L-SUPPLY · BRD = 판·피처 서브 조율자 (대표 11-30)
-    land-slots:               { weight: 50, owner: OP }
+    land-slots:               { weight: 50, owner: GUARDIAN }  # liaison-map 파이프라인 공급 A · land_slot_wait_p50
     green-linkage:            { weight: 45, owner: OP }
-    idle-with-work:           { weight: 40, owner: OP }
-    judge-queue:              { weight: 38, owner: JUD, handler: "throughput:green-judge" }
-    stalled-pane:             { weight: 35, owner: OP }
+    idle-with-work:           { weight: 40, owner: DSP, handler: idle-wake, assign_within_min: 10, ladder: [DSP, RUN-DOCTOR, COS] }
+    judge-queue:              { weight: 38, owner: JUDGE-BUTLER, handler: judge-butler }   # JUDGE-QUEUE-HANDLER-RESULT (12-07): the butler owns the queue · green-judge fires only under the greens target
+    stalled-pane:             { weight: 35, owner: RUN-DOCTOR }  # liaison-map 손 정지 A · confirm and resolve stalls
     coordinator-no-pane:      { weight: 34, owner: OP }
     land-stale:               { weight: 30, owner: TRAIN-MANAGER }   # land graph last row stale · detector land-graph
     loops-failing:            { weight: 25, owner: OP }

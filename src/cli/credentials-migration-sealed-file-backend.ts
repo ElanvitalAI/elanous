@@ -6,8 +6,8 @@ import { currentBackendId } from '../nexus/config/secrets/index.js';
 import { secretsPath } from '../nexus/config/paths.js';
 import { SECRETS_VERSION } from '../nexus/config/types.js';
 import { acquireLockSync } from '../storage/file-lock.js';
-import { assertDistinctMigrationStaticIds, isExportableMigrationStaticId, migrationStaticSlots } from './credentials-migration-bundle.js';
-import type { AtomicSealedStaticBackend, SealedBatchCommitStatus } from './credentials-migration-sealed.js';
+import { assertDistinctMigrationStaticIds } from './credentials-migration-bundle.js';
+import { sealedMoveSlots, type AtomicSealedStaticBackend, type SealedBatchCommitStatus } from './credentials-migration-sealed.js';
 
 export interface SealedFileBackendFsOps {
   readonly writeFileSync?: typeof writeFileSync;
@@ -59,9 +59,8 @@ function commitEmptyFileBatch(
   const entries = Object.entries(input.staticSecrets);
   if (!bundlePattern.test(input.bundleId) || !digestPattern.test(input.envelopeSha256)
     || entries.length === 0 || entries.length > 128
-    || entries.some(([id, value]) => !isExportableMigrationStaticId(id)
-      || migrationStaticSlots(id)?.includes('telegram') || typeof value !== 'string' || !value || value.includes('\0'))) refuse();
-  try { assertDistinctMigrationStaticIds(entries.map(([id]) => id)); } catch { refuse(); }
+    || entries.some(([id, value]) => !sealedMoveSlots(id) || typeof value !== 'string' || !value || value.includes('\0'))) refuse();
+  try { assertDistinctMigrationStaticIds(entries.map(([id]) => id), sealedMoveSlots); } catch { refuse(); }
   const marker = `migration:sealed:${input.bundleId}`;
   const expected = { ...input.staticSecrets, [marker]: input.envelopeSha256 };
   const path = secretsPath();

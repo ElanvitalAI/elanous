@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-AGY-SIGNIN-PANE": {
+      "expect": "green",
+      "reason": "A fake Antigravity CLI on a real PTY emits a completed browser URL after a slow split and completes sign-in without terminal input from the person.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

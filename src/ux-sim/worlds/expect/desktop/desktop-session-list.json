@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-06 DESKTOP-SESSION-LIST",
       "reason": "Two projects each show a chat and a live terminal in activity order with badges and status. Unassigned chats remain visible and operational sessions are hidden."
+    },
+    "desktop/DESKTOP-SESSION-LIST-READ-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-07 LAND-REPAIR-43582",
+      "reason": "The production session service publishes the synthetic HTTP failure and clears it after the retry confirms an empty list."
     }
   }
 }

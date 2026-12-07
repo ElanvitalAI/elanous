@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUTOPSY-PR-SUPERSEDED": {
+      "expect": "green",
+      "greenSince": "2026-12-07 AUTOPSY-PR-SUPERSEDED",
+      "reason": "25 superseded closures produce one repair cell. Triage preserves distinct same-cell work and closes only an evidenced duplicate after notice."
+    }
+  }
+}

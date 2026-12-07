@@ -14,6 +14,7 @@
 //          infra-class REDs (timeouts · fetch/checkout/install) are re-run on another admitted host. Content REDs go to
 //          the author through the card; if the ratio stays low the KPI breach is carded to TC. Repeated classes
 //          (`changed-tsc-timeout@minim5`, `interference-ratchet`) become candidate lessons.
+import { classifyRunFailure, runFailureEvidence } from '../../kit/failure-class/run.js';
 import { createHash } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,6 +42,8 @@ import {
   type StuckHandContext,
 } from '../../kit/run-doctor-hints/index.js';
 import { elanHandRows, stallElanFacet, stallKpis, trackResolve, EMPTY_RESOLVE, type ElanHandRow, type HandInput, type ResolveState, type StallElanPolicy } from '../../kit/stall-elan/index.js';
+import { zombieStep } from '../../kit/stall-elan/zombie.js';
+import { quarantineZombie, releaseStalledCell } from '../../kit/stall-elan/zombie-live.js';
 import { accountKpis, accountLine, type AccountRow, type KpiReading } from '../../kit/stall-elan/contract.js';
 import type { ElanObservation } from '../../kit/elan-resident/index.js';
 import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
@@ -50,7 +53,7 @@ export interface RedGate {
   readonly id: string; readonly pr: number | null; readonly head: string; readonly host: string; readonly at: number;
   readonly stage: string; readonly exit: number | null; readonly failure: string | null; readonly mode: string | null; readonly focused: readonly string[];
 }
-export interface FailedRun { readonly runId: string; readonly graphId: string; readonly at: string; readonly cls: string; readonly stage: string | null }
+export interface FailedRun { readonly runId: string; readonly graphId: string; readonly at: string; readonly cls: string; readonly site?: string; readonly stage: string | null }
 export type DiagKind = 'infra' | 'content' | 'baseline' | 'unknown';
 export interface Diagnosis { readonly cls: string; readonly kind: DiagKind; readonly rx: string }
 export interface DiagnosisRow { readonly id: string; readonly at: string; readonly subject: string; readonly cls: string; readonly kind: DiagKind; readonly rx: string; readonly removed?: boolean }
@@ -91,7 +94,7 @@ export interface RunDoctorDeps {
   /** WORKSPACE-BY-NEED ④ (대표 12-02 13:3x): GATE-DESK jobs that failed for the same folded reason ≥ desk_why_repeat_min times in
    *  the window (12-02 07:03: 81 «launch failed» — one spawn ENOENT nobody saw). Absent = lane off · null = unreadable. */
   deskRepeats?(now: Date): readonly RepeatedWhy[] | null;
-  /** COS-LOOP-V4 (kit/loop-threads): loop agents that declare `threads:` whose main tick stopped past their stall_after_min
+  /** COS-LOOP-V4 (kit/loop-threads): loop agents whose declared main tick stopped past their stall_after_min
    *  (COS · steward-mail first) → one incident each (`loop-stalled:<agent>` · owner = the declaration's incident_owner). Absent = lane off. */
   loopStalls?(now: Date): readonly import('../../kit/loop-threads/index.js').LoopStall[] | null;
   /** RUN-DOCTOR-BLOCKS-SELF-HEAL (kit/block-heal · graphs/policies/block-heal.yaml): every open cell block classified by what it waits
@@ -118,10 +121,13 @@ export interface RunDoctorDeps {
    *  signatures (stale build · provider error) · the same-session restart door (hand-tab-health's) · the release ritual
    *  (kit/hand-release · `eln work release`) · the build sha (activation proof) · the contract ledger. Absent = lane off. */
   elan?: {
-    unobserved?(now: Date): Promise<readonly { readonly seat: string; readonly host: string }[] | null>;
+    unobserved?(now: Date): Promise<readonly { readonly seat: string; readonly host: string; readonly heldCells?: readonly string[] }[] | null>;
     signatures?(): import('../../kit/tab-health/index.js').ScreenSignatures | null;
     restart(seat: string, address: string, now: Date): Promise<{ ok: boolean; line: string }>;
+    restartZombie?(seat: string, address: string): Promise<{ ok: boolean; line: string }>;
     release(seat: string, cell: string): { ok: boolean; line: string };
+    releaseZombie?(seat: string, cell: string, now: Date): { ok: boolean; line: string };
+    quarantine?(seat: string, now: Date): boolean;
     build?(): string | null;
     account?(row: { readonly at: string } & AccountRow): void;
   } | null;
@@ -156,9 +162,13 @@ export function diagnoseRed(g: Pick<RedGate, 'stage' | 'exit' | 'failure' | 'hos
 }
 
 export function diagnoseRun(r: FailedRun): Diagnosis {
-  if (/provider|auth/u.test(r.cls)) return { cls: `run:${r.cls}`, kind: 'infra', rx: '공급자·자격 실패 — 자격/공급자 상태 확인 뒤 재발사' };
-  if (/pod-died|pod-vanished|env-unrelated/u.test(r.cls)) return { cls: `run:${r.cls}`, kind: 'infra', rx: 'Pod·환경 사망 — 다른 호스트로 재발사(런 슈퍼바이저/TA doctor)' };
-  return { cls: `run:${r.graphId}:${r.cls}${r.stage ? `@${r.stage}` : ''}`, kind: 'content', rx: '런 내용 실패 — 원장 꼬리를 보고 골 재저작·수확' };
+  const { cls, kind } = classifyRunFailure(r);
+  const rx = kind === 'infra'
+    ? 'Check the provider, credentials, and worker environment before retrying once on another host.'
+    : kind === 'unknown'
+      ? 'Read the ledger tail for the cause before retrying.'
+      : 'Read the ledger tail and recover the existing work before relaunching.';
+  return { cls, kind, rx };
 }
 
 const DOCTOR_SYMPTOM_FOR: ReadonlyArray<[RegExp, string]> = [
@@ -217,7 +227,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
       const runs = scanRunLedgers(join(stateRoot, 'run-ledger'), now.getTime() - pn('window_h') * 3_600_000);
       if (!runs) return null;
       return runs.filter(r => r.terminal?.failed && Date.parse(r.terminal.at) >= now.getTime() - pn('window_h') * 3_600_000)
-        .map(r => ({ runId: r.runId, graphId: r.graphId, at: r.terminal!.at, cls: r.terminal!.kind === 'stop' ? r.terminal!.cls : (r.lastNodeOutcome ?? r.terminal!.cls), stage: r.stage }));
+        .map(r => ({ runId: r.runId, graphId: r.graphId, at: r.terminal!.at, ...runFailureEvidence(r), stage: r.stage }));
     },
     hosts: () => admittedPregateHosts(seat),
     inflight(h12) {
@@ -358,11 +368,17 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
         const r = await th.restart(seatId, { seat: seatId, reasons: ['old-build'], working: false, session: null, pane: paneAddress, cls: 'stale-build' }, now);
         return { ok: r.ok, line: `${r.mode ? `${r.mode} · ` : ''}${r.line}` };
       },
+      async restartZombie(seat, pane) {
+        const { restartHandSession } = await import('../v3/tab-health-kind.js');
+        return restartHandSession(seat, pane);
+      },
       release(seatId, cell) {
         const r = (require('../../kit/hand-release/live.js') as typeof import('../../kit/hand-release/live.js')).releaseHandLive({ seat: seatId, cell, event: 'released' });
         if (!r) return { ok: false, line: `${seatId} ${cell} 반납 의식 실패(정책·시험 우주)` };
-        return { ok: r.status !== 'skipped', line: `${seatId} ${cell} 반납 ${r.status}${r.errors.length ? ` · ${r.errors.slice(0, 2).join(' · ')}` : ''}` };
+        return { ok: r.status !== 'skipped' && [r.claim?.writer, r.claim?.owner].every(v => v === 'swapped' || v === 'not-held'), line: `${seatId} ${cell} 반납 ${r.status}${r.errors.length ? ` · ${r.errors.slice(0, 2).join(' · ')}` : ''}` };
       },
+      releaseZombie: releaseStalledCell,
+      quarantine: (seat, now) => quarantineZombie(seat, now, stateRoot),
       build() { try { return (require('../../fed-observe/sources-live.js') as typeof import('../../fed-observe/sources-live.js')).installedBuildSha(); } catch { return null; } },
       account: row => append(join(home, 'kpi-accountability.jsonl'), row),
     },
@@ -386,9 +402,10 @@ const STALL_KPIS = ['stalled_hands_over_10m', 'hand_stall_p50_min', 'hands_stall
 const ELAN_SERVES: Readonly<Record<string, readonly string[]>> = {
   diagnose: ['re_success_ratio'], 'retry-other-host': ['re_success_ratio'],
   'safe-approve': STALL_KPIS, 'retarget-hand': [...STALL_KPIS, 'hands_idle_with_work'], 'deadline-card': [...STALL_KPIS, 'hands_idle_with_work'],
+  'probe-zombie': STALL_KPIS, 'quarantine-zombie': STALL_KPIS,
   'escalate-stall': [...STALL_KPIS, 'hands_idle_with_work'], 'restart-hand': STALL_KPIS, 'provider-repair': STALL_KPIS, 'release-lease': [...STALL_KPIS, 'hands_idle_with_work'],
 };
-const ELAN_REPAIRS = new Set(['safe-approve', 'retarget-hand', 'restart-hand', 'provider-repair', 'release-lease']);
+const ELAN_REPAIRS = new Set(['probe-zombie', 'quarantine-zombie', 'safe-approve', 'retarget-hand', 'restart-hand', 'provider-repair', 'release-lease']);
 const retryKey = (g: Pick<RedGate, 'pr' | 'head'>): string => `${g.pr ?? 'x'}-${g.head.slice(0, 12)}`;
 
 export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
@@ -412,6 +429,11 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const elanRule = (r: ElanHandRow, s: HandStall, nowMs: number, policy: HandStallPolicy, marks: Readonly<Record<string, string>>, p: StallElanPolicy): { action: string; why: string } | null => {
     const done = (a: string): boolean => marks[elanMark(s, a)] !== undefined;
     const held = (r.heldCells ?? []).length > 0;
+    if (r.elanKind === 'zombie-working') {
+      const action = zombieStep({ minutes: r.minutes, down: r.hostDown === true, held, releaseMin: policy.zombie.releaseMin,
+        rungs: policy.zombie.rungs, attempted: done });
+      return action ? { action, why: `${r.seat} has made no work or turn progress for ${r.minutes} minutes` } : null;
+    }
     const release = held && r.minutes >= p.releaseAfterMin && !done('release-lease') ? { action: 'release-lease', why: `${r.seat} ${r.elanKind} ${r.minutes}분 · WIP ${(r.heldCells ?? []).join(',')} — 임대 반납 → DSP 재배정` } : null;
     const card = (to: string): { action: string; why: string } | null => {
       if (!done('deadline-card')) return { action: 'deadline-card', why: `${r.seat} ${r.elanKind} ${r.minutes}분 — 주인 ${to} 에 기한` };
@@ -449,7 +471,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       return [];
     }
     const nowMs = ctx.now.getTime();
-    const all = views.map(v => classifyHand(v, nowMs, policy)).filter((s): s is HandStall => s !== null);
+    const all = views.filter(v => !v.quarantined).map(v => classifyHand(v, nowMs, policy)).filter((s): s is HandStall => s !== null);
     const sum = handStallSummary(all, policy);
     const waiting = all.filter(s => s.kind !== 'working' && (s.kind !== 'idle' || s.hasWork === true));
     const mins = waiting.map(s => s.minutes).sort((a, b) => a - b);
@@ -475,10 +497,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const providerSeen = provider ? Number(marks[pk] ?? 0) + 1 : 0;
         if (provider) marks[pk] = String(providerSeen); else delete marks[pk];
         if (c.heldCells?.length) marks[`elan:held:${seat}`] = c.heldCells.join(',');
+        else delete marks[`elan:held:${seat}`];
+        if (c.kind === 'zombie-working') marks[`elan:zombie:${seat}`] = String(c.sinceMs);
+        else delete marks[`elan:zombie:${seat}`];
         delete marks[`elan:down:${seat}`];
         const screenKind = cls === 'stale-build' || provider;
         let s = c;
-        if (screenKind && c.kind !== 'approval') {
+        if (screenKind && c.kind !== 'approval' && c.kind !== 'zombie-working') {
           // the classifier saw it working / waiting — the screen says otherwise: one wait, timed from the first look
           const since = firstSeen(`elan:seen:${seat}:${cls}`);
           s = { ...c, kind: cls === 'stale-build' ? 'silent' : 'dependency', sinceMs: since, minutes: Math.max(0, Math.floor((nowMs - since) / 60_000)), owner: cls === 'stale-build' ? 'OP' : 'GUARDIAN', why: `화면: ${cls}`, source: 'screen' };
@@ -491,17 +516,21 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
           screenClass: cls, providerSeen, carded: marks[elanMark(s, 'deadline-card')] !== undefined });
       }
       // a hand whose host listed no pane (census «unobserved»): not idle, not gone — host down for the ladder
-      let down: readonly { seat: string; host: string }[] | null = null;
+      let down: readonly { seat: string; host: string; heldCells?: readonly string[] }[] | null = null;
       try { down = deps.elan?.unobserved ? await deps.elan.unobserved(ctx.now) : []; } catch { down = null; }
       if (down === null) facts.push('엘란 발견 — 워커 센서스 패널 목록 읽기 실패(호스트 다운 판정 모름)');
       for (const d of down ?? []) {
         const seat = d.seat.toUpperCase();
         if (seen.has(seat)) continue;
-        const since = firstSeen(`elan:down:${seat}`);
-        const held = marks[`elan:held:${seat}`];
-        const s: HandStall = { seat, address: `${d.host}:?`, host: d.host, kind: 'dependency', owner: 'GUARDIAN', sinceMs: since, minutes: Math.max(0, Math.floor((nowMs - since) / 60_000)), source: 'clock', why: `호스트 ${d.host} 패널 목록 없음`, ...(held ? { heldCells: held.split(',') } : {}) };
+        const zombie = marks[`elan:zombie:${seat}`];
+        const since = zombie === undefined ? firstSeen(`elan:down:${seat}`) : Number(zombie);
+        const cells = d.heldCells ?? marks[`elan:held:${seat}`]?.split(',');
+        const s: HandStall = { seat, address: '', host: d.host, kind: zombie === undefined ? 'dependency' : 'zombie-working',
+          owner: zombie === undefined ? 'GUARDIAN' : policy.zombie.owner, sinceMs: since,
+          minutes: Math.max(0, Math.floor((nowMs - since) / 60_000)), source: 'clock', why: `Host ${d.host} is unreachable`,
+          ...(cells?.length ? { heldCells: cells } : {}) };
         stalls.set(`stall:${seat}`, s);
-        inputs.push({ seat, address: s.address, host: d.host, kind: 'dependency', minutes: s.minutes, sinceMs: since, owner: 'GUARDIAN', ...(held ? { heldCells: held.split(',') } : {}), hostDown: true, carded: marks[elanMark(s, 'deadline-card')] !== undefined });
+        inputs.push({ ...s, hostDown: true, carded: marks[elanMark(s, 'deadline-card')] !== undefined });
       }
       const rows = elanHandRows(inputs).map(r => {
         const s = stalls.get(`stall:${r.seat}`);
@@ -511,10 +540,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       elanFacet = stallElanFacet(rows, ep, { name: 'stalled_hands_over_10m', target: pn('stalled_hands_over_10m_max'), dir: 'at_most' });
       let prev: ResolveState = EMPTY_RESOLVE;
       try { prev = marks['elan:resolve'] ? JSON.parse(marks['elan:resolve']) as ResolveState : EMPTY_RESOLVE; } catch { prev = EMPTY_RESOLVE; }
-      const tr = trackResolve(prev, rows.map(r => ({ key: `${r.seat}:${r.elanKind}:${r.sinceMs}`, sinceMs: r.sinceMs })), nowMs, pn('stall_resolve_window_h'));
+      const tr = trackResolve(prev, rows.filter(r => r.elanKind !== 'zombie-working' || !marks[elanMark(stalls.get(`stall:${r.seat}`)!, 'release-lease-succeeded')]).map(r => ({ key: `${r.seat}:${r.elanKind}:${r.sinceMs}`, sinceMs: r.sinceMs })), nowMs, pn('stall_resolve_window_h'));
       marks['elan:resolve'] = JSON.stringify(tr.next);
       elanKpis = stallKpis(rows, tr.p50);
       over10 = elanFacet.demand;
+      if (over10 === 0 && elanKpis.handsStalledMin === 0 && views.some(v => v.poolZombie)) {
+        elanFacet = { ...elanFacet, contradiction: 'working-without-cell: GUARDIAN reports a hand working without a claimed cell while stall KPIs are zero' };
+      }
       const kinds = rows.reduce<Record<string, number>>((m, r) => ({ ...m, [r.elanKind]: (m[r.elanKind] ?? 0) + 1 }), {});
       facts.push(`엘란 손 사다리 — 멈춘 손 ${rows.length}${rows.length ? ` (${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(' · ')})` : ''} · 최장 ${elanKpis.handsStalledMin}분 · 해소 p50 ${elanKpis.stallToResolveP50}분(방금 해소 ${tr.resolvedNow}) · 일감 있는 유휴 ${elanKpis.handsIdleWithWork}`);
     }
@@ -602,7 +634,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     try { boardStallSummary = await deps.stalledHands?.(ctx.now) ?? null; } catch { boardStallSummary = null; }
     const boardStallFacts = boardStallSummary ? [boardStallSummary.summaryLine] : deps.stalledHands ? ['멈춘 손 상태 관측 실패(모름)'] : [];
     const boardStallSubjects: Subject[] = (boardStallSummary?.stalls ?? []).map((stall) => ({ id: `board-stall:${stall.address}`, kind: `stall-${stall.kind}`, summary: stall.boardLine, ageMin: stall.minutes }));
-    // COS-LOOP-V4: a stopped loop agent (threads: · stall_after_min) is the run doctor's case — one incident per agent (merged while open)
+    // COS-LOOP-V4: a stopped loop agent (threads or stall_watch) is the run doctor's case — one incident per agent (merged while open)
     const loopStallCards: NonNullable<Observation['incidents']>[number][] = [];
     if (deps.loopStalls) {
       const ls = deps.loopStalls(ctx.now);
@@ -747,6 +779,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const diagnosed = new Set(deps.diagnoses().map(d => d.id));
     const retried = new Set(deps.retries().map(r => r.key));
     const reds = new Map((deps.redGates(ctx.now) ?? []).map(g => [`red:${g.id}`, g] as const));
+    const urgent: PlannedAction[] = [];
     const repairs: PlannedAction[] = []; const cards: PlannedAction[] = [];
     const marks: Record<string, string> = ctx.state?.marks ?? {};
     let stallPolicy: HandStallPolicy | null = null;
@@ -757,7 +790,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         // RUN-DOCTOR-FULL-ELAN: an Elan row takes the Elan ladder (host down · stale build · provider error · approval fence)
         const er = st ? elanRows.get(st.seat.toUpperCase()) : undefined; const ep = er ? elanPolicy() : null;
         const step = st && stallPolicy ? (er && ep ? elanRule(er, st, ctx.now.getTime(), stallPolicy, marks, ep) : stallStep(st, ctx.now.getTime(), stallPolicy, marks)) : null;
-        if (step) (ELAN_REPAIRS.has(step.action) ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
+        if (step) (er?.elanKind === 'zombie-working' && step.action === 'release-lease' ? urgent : ELAN_REPAIRS.has(step.action) ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
         continue;
       }
       if (s.kind === 'loop-exception') {
@@ -782,7 +815,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
       if (!diagnosed.has(s.id)) cards.push({ action: 'diagnose', target: s.id, why: s.summary });
     }
-    return [...repairs, ...cards];
+    return [...urgent, ...repairs, ...cards];
   };
 
   /** Write the receipt ledger row FIRST (fail-closed: a receipt write failure never marks the wait done or reports ok). */
@@ -811,10 +844,33 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const elanDone = (ctx: BodyCtx, s: HandStall, action: string, r: { ok: boolean; line: string }, owner?: string): { ok: boolean; line: string } => {
     try { deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...(owner ? { owner } : {}) }); }
     catch (error) { return { ok: false, line: `${r.line} — 영수 쓰기 실패(${(error instanceof Error ? error.message : String(error)).slice(0, 120)})` }; }
-    if (r.ok && ctx.state) (ctx.state.marks ??= {})[elanMark(s, action)] = ctx.now.toISOString();
+    if ((r.ok || s.kind === 'zombie-working') && ctx.state) (ctx.state.marks ??= {})[elanMark(s, action)] = ctx.now.toISOString();
     return r;
   };
   const actions: AgentBody['actions'] = {
+    'probe-zombie': {
+      describe: 'Ask the hand to acknowledge its assignment and check for progress on the next observation.',
+      cooldownMin: () => 0,
+      async run(target, ctx) {
+        const s = stalls.get(target);
+        if (!s || s.kind !== 'zombie-working' || !deps.handStall || !deps.continueHand)
+          return { ok: false, line: 'No reachable stalled hand to probe.' };
+        const r = await deps.continueHand(s.address, deps.handStall.policy().zombie.probeText)
+          .catch(error => ({ ok: false, line: String(error) }));
+        return elanDone(ctx, s, 'probe-zombie', r);
+      },
+    },
+    'quarantine-zombie': {
+      describe: 'Remove a stalled hand from assignment until its quarantine expires.',
+      cooldownMin: () => 0,
+      run(target, ctx) {
+        const s = stalls.get(target);
+        if (!s || s.kind !== 'zombie-working' || !deps.handStall)
+          return { ok: false, line: 'No stalled hand to quarantine.' };
+        const ok = deps.elan?.quarantine?.(s.seat, ctx.now) === true;
+        return elanDone(ctx, s, 'quarantine-zombie', { ok, line: ok ? `${s.seat} quarantined` : `${s.seat} quarantine failed` });
+      },
+    },
     'safe-approve': {
       describe: '승인 창 손: 자리 TUI 의 «[승인 요청]» 우편 명령이 안전(hand-stall.yaml safe_approval · 임시 경로만 지우는 보류)이면 정식 위임 영수(DELEGATED-APPROVAL RUN-DOCTOR · OP 선언 seat-state/OP/delegated-approvers 필요) — 키 입력 없음 · 직전 재확인(결정 영수 없음 · 그 자리 가장 새 요청 · 상태 WAITING_APPROVAL) · 되돌림 없음(승인된 명령은 돈다 — 그래서 안전 목록만)',
       async run(target, ctx): Promise<ActionResult> {
@@ -865,11 +921,15 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     },
     // ── RUN-DOCTOR-FULL-ELAN rungs (each reuses an existing door · one ledger row · one mark per wait) ──
     'restart-hand': {
+      cooldownMin: target => stalls.get(target)?.kind === 'zombie-working' ? 0 : undefined,
       describe: '옛 판(«⟳ 재기동 필요») 손을 같은 세션으로 다시 띄운다 — hand-tab-health 의 문(seat-control migrate → exit+resume → 새 세션+HANDOFF) · 맥락 유지 · 대기당 1회',
       async run(target, ctx): Promise<ActionResult> {
         const s = stalls.get(target);
         if (!s || !deps.elan) return { ok: false, line: `${target}: 방금 관측에서 옛 판 손이 아니다` };
-        const lease = await withHandActionLease(env.stateRoot, s.seat, ctx.now, () => deps.elan!.restart(s.seat, s.address, ctx.now).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) })));
+        const elan = deps.elan;
+        const lease = await withHandActionLease(env.stateRoot, s.seat, ctx.now, () => (
+          s.kind === 'zombie-working' && elan.restartZombie ? elan.restartZombie(s.seat, s.address) : elan.restart(s.seat, s.address, ctx.now)
+        ).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) })));
         if (!lease.acquired) return { ok: false, line: lease.reason };
         const rec = elanDone(ctx, s, 'restart-hand', lease.value);
         return { ok: rec.ok, line: `${s.seat} 재기동 — ${rec.line}`, ref: target, ...(rec.ok ? { undo: '없음 — 같은 세션으로 다시 연 것뿐(맥락 유지) · 다음 관측에서 화면 확인' } : {}) };
@@ -894,17 +954,33 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       },
     },
     'release-lease': {
+      cooldownMin: target => stalls.get(target)?.kind === 'zombie-working' ? 0 : undefined,
       describe: '오류·호스트 다운·무출력 손이 stall_release_after_min 넘게 WIP 를 쥐고 있으면 반납 의식(eln work release · 일은 보관 가지로) → DSP 에 재배정 카드 — 대기당 1회',
       run(target, ctx): ActionResult {
         const s = stalls.get(target); const r0 = s ? elanRows.get(s.seat.toUpperCase()) : undefined;
         const cells = r0?.heldCells ?? s?.heldCells ?? [];
         if (!s || !deps.elan || !deps.handStall || !cells.length) return { ok: false, line: `${target}: 방금 관측에서 WIP 를 쥔 멈춘 손이 아니다` };
         const elan = deps.elan;
-        const done = cells.map(c => ({ cell: c, ...elan.release(s.seat, c) }));
+        const zombie = s.kind === 'zombie-working';
+        const done = cells.map(cell => {
+          try {
+            const result = zombie && elan.releaseZombie ? elan.releaseZombie(s.seat, cell, ctx.now) : elan.release(s.seat, cell);
+            return { cell, ...result };
+          } catch (error) { return { cell, ok: false, line: String(error) }; }
+        });
         const freed = done.filter(d => d.ok).map(d => d.cell);
-        const id = freed.length ? deps.handStall.post(`elan-release:${s.seat}:${s.sinceMs}`, 'DSP', `[RUN-DOCTOR · 재배정 요청] ${s.seat}(${r0?.elanKind ?? s.kind} ${s.minutes}분 · ${s.why}) 의 칸 ${freed.join(', ')} 을 반납했다 — 다른 손에 배정하라(일은 보관 가지에 있다)`) : false;
-        const r = { ok: freed.length > 0, line: `${done.map(d => d.line).join(' · ')}${freed.length ? ` · DSP 카드${id === null ? '(이미 보냄)' : id === false ? ' 실패' : ` #${id}`}` : ''}` };
-        if (r.ok && ctx.state?.marks) delete ctx.state.marks[`elan:held:${s.seat.toUpperCase()}`];
+        const id = freed.length ? deps.handStall.post(`elan-release:${s.seat}:${s.sinceMs}`, 'DSP', zombie ? `${s.seat} returned ${freed.join(', ')}. Reassign these cells in priority order.` : `[RUN-DOCTOR · 재배정 요청] ${s.seat}(${r0?.elanKind ?? s.kind} ${s.minutes}분 · ${s.why}) 의 칸 ${freed.join(', ')} 을 반납했다 — 다른 손에 배정하라(일은 보관 가지에 있다)`) : false;
+        const r = { ok: s.kind === 'zombie-working' ? freed.length === cells.length && id !== false : freed.length > 0, line: `${done.map(d => d.line).join(' · ')}${freed.length ? ` · DSP 카드${id === null ? '(이미 보냄)' : id === false ? ' 실패' : ` #${id}`}` : ''}` };
+        if (r.ok && ctx.state?.marks) {
+          delete ctx.state.marks[`elan:held:${s.seat.toUpperCase()}`];
+          if (s.kind === 'zombie-working') {
+            ctx.state.marks[elanMark(s, 'release-lease-succeeded')] = ctx.now.toISOString();
+            const prev = JSON.parse(ctx.state.marks['elan:resolve'] ?? JSON.stringify(EMPTY_RESOLVE)) as ResolveState;
+            const key = `${s.seat}:${s.kind}:${s.sinceMs}`;
+            const { [key]: onset, ...open } = prev.open;
+            if (onset !== undefined) ctx.state.marks['elan:resolve'] = JSON.stringify({ open, resolved: [...prev.resolved, { at: ctx.now.getTime(), min: s.minutes }] });
+          }
+        }
         return { ...elanDone(ctx, s, 'release-lease', r, 'DSP'), ref: target, ...(r.ok ? { undo: `칸 ${freed.join(',')} 의 owner 를 ${s.seat} 로 되돌리기(eln release checklist) · 일은 hand-release 보관 가지` } : {}) };
       },
     },
@@ -914,6 +990,11 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const s = stalls.get(target);
         if (!s || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
         const policy = deps.handStall.policy();
+        if (s.kind === 'zombie-working') {
+          const owner = policy.zombie.owner;
+          const id = deps.handStall.post(stallCardKey(s, owner), owner, `${s.seat} remains frozen after automated recovery. Review its recovery records and any remaining assignments.`);
+          return elanDone(ctx, s, 'escalate-stall', { ok: id !== false, line: `Recovery escalation for ${s.seat} to ${owner}` }, owner);
+        }
         const id = deps.handStall.post(`${stallCardKey(s, policy.escalateTo)}:escalate`, policy.escalateTo, `[RUN-DOCTOR · 멈춘 손 기한 넘김] ${s.seat} ${policy.labels[s.kind]} ${s.minutes}분 · 주인 ${s.owner ?? '?'} 이 기한 안에 풀지 않음 — ${s.why} · 손 주소 ${s.address}`);
         const r = { ok: id !== false, line: id === false ? `${s.seat} → ${policy.escalateTo} 올림 실패` : `${s.seat} → ${policy.escalateTo} 올림${id === null ? '(이미 보냄)' : ` #${id}`}` };
         const rec = stallDone(ctx, s, 'escalate-stall', r, { owner: policy.escalateTo });

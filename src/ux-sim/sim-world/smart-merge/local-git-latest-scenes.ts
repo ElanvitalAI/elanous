@@ -24,7 +24,7 @@ import {
   type LocalGitRunner, type OpenPrRecord, type SnapshotRun,
 } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { loadLivenessPolicy } from '../../../kit/pin-liveness/index.js';
-import { tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
+import { readLedger, tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { GH_GOV_DEVICE, type GhGovDevice } from './gh-governor-scenes.js';
 
@@ -562,6 +562,95 @@ export const localGitLatestScenarios: readonly SimWorldScenario[] = [
       if (writePasses.status !== 0 || restPasses.status !== 0 || spawned !== globalCap + 2) {
         return fail('write-or-rest-blocked', JSON.stringify({ w: writePasses.status, r: restPasses.status, spawned, globalCap }));
       }
+      return { ok: true };
+    }),
+  },
+  {
+    id: 'AUTOPSY-LAND-GH-ERROR',
+    title: 'Bound PR-ref retries, refuse a stale landing, and recover on the next refresh cadence',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const u = makeGitUniverse(d.tmp(), { 'core.ts': 'export const core = 0;\n' });
+      const policy = parseGhGovernorPolicy(policyText());
+      const number = 55000 + ctx.seed;
+      const branch = 'feature/refresh-recovery';
+      const file = 'feature.ts';
+      const head = u.pushPr(number, branch, { [file]: 'export const feature = 1;\n' }, 'feature', 'main');
+      const pr: PrInfo = { number, head, base: 'main', draft: false, state: 'OPEN', title: 'Feature', author: '', files: [file], body: '' };
+      const snapshot: OpenPrRecord[] = [{
+        number, headRefOid: head, headRefName: branch, baseRefName: 'main', isDraft: false, state: 'OPEN',
+        title: pr.title, files: [{ path: file }],
+      }];
+      let now = T0;
+      let broken = false;
+      let fetches = 0;
+      const git: LocalGitRunner = (cwd, args, timeout) => {
+        if (args[0] === 'fetch') {
+          fetches++;
+          if (broken && args.some(arg => arg.includes('refs/pull/'))) {
+            return { status: 1, stdout: '', stderr: 'cannot lock ref: simulated PR-ref contention' };
+          }
+        }
+        return defaultLocalGitRunner(cwd, args, timeout);
+      };
+      const q = { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, git };
+      const refresh = (prs: readonly PrInfo[]) =>
+        refreshLocalGitLatest(TARGET, { ...q, prNumbers: prs.map(p => p.number) });
+      if (!refresh([pr]).ok) return fail('initial-refresh', 'Could not initialize local PR refs');
+
+      const tick = () => tickLand({
+        now: () => new Date(now), stateRoot: u.stateRoot, mode: 'live', slots: 1,
+        listPrs: async () => [pr],
+        refreshLatest: refresh,
+        prNow: async n => resolveLandPrNow(n, {
+          repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: q.now, policy, git,
+          snapshot: { fetchedAt: now, prs: snapshot, source: 'cache' },
+        }),
+        receipt: () => ({ dir: u.stateRoot, head, host: '', rawDir: '', focused: ['feature.test.ts'], focusedExit: 0 }),
+        olderReceiptHead: () => null,
+        focused: () => ({ pass: 1, fail: 0 }),
+        security: () => [],
+        land: async fresh => {
+          if (fresh.number !== number || fresh.head !== head) return { rc: 3, text: 'Unexpected PR head' };
+          u.squashLandToMain(number, branch, 'land feature');
+          return { rc: 0, text: 'MERGED' };
+        },
+        post: () => {}, record: () => {},
+      });
+
+      now += (Math.max(policy.localGitLatest.staleMaxSec, policy.localGitLatest.refreshIntervalSec) + 1) * 1000;
+      broken = true;
+      fetches = 0;
+      const outage = await tick();
+      const outageFetches = fetches;
+      const refused = readLedger(u.stateRoot).filter(row => row.event === 'refused');
+      const state = readLocalGitLatestState(u.stateRoot, TARGET);
+      if (outage.error || outage.landed.length || refused.length !== 1 ||
+          refused[0]?.cls !== 'gh-error' || refused[0]?.head !== head ||
+          outageFetches !== 3 || state?.lastOkAt !== T0 || !state.lastFailure?.reason.includes('simulated PR-ref contention')) {
+        return fail('outage', JSON.stringify({ outage, refused, outageFetches, state }));
+      }
+      now += 1;
+      fetches = 0;
+      const backoff = refresh([pr]);
+      const backoffFetches = fetches;
+      if (!backoff.ok || backoff.skipped !== 'backoff' || backoffFetches !== 0) {
+        return fail('backoff', JSON.stringify({ backoff, backoffFetches }));
+      }
+
+      broken = false;
+      now += policy.localGitLatest.refreshIntervalSec * 1000;
+      const recovered = await tick();
+      const recoveryFetches = fetches;
+      if (recovered.error || recovered.landed.length !== 1 || recovered.landed[0] !== number ||
+          recoveryFetches !== 1 || readLocalGitLatestState(u.stateRoot, TARGET)?.lastOkAt !== now) {
+        return fail('recovery', JSON.stringify({ recovered, recoveryFetches }));
+      }
+      const landedFile = gitMust(u.origin, ['show', `refs/heads/main:${file}`]);
+      if (landedFile !== 'export const feature = 1;') return fail('landed-file', landedFile);
+      ctx.recorder.event('smart-merge:land-gh-error-recovery', {
+        refusals: refused.length, outageFetches, backoffFetches, recoveryFetches, landed: recovered.landed.length,
+      });
       return { ok: true };
     }),
   },

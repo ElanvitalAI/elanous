@@ -36,6 +36,7 @@ scenarios:
   - { id: RES-LOOP-STABLE-24H, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: RES-LOOP-STABLE-FAULTS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: RES-LOOP-STABLE-EDGES, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ROSTER-GCP-MISSING, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: VM-ROSTER-OWNERLESS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: VM-ROSTER-LEASE-EXPIRED, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: VM-ROSTER-IDLE, module: src/ux-sim/sim-world/guardian/scenarios.ts }
@@ -46,3 +47,5 @@ scenarios:
   - { id: GUARDIAN-STABLE-FAILURE-PATHS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GRD-HAND-SLA-ENV, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GRD-FUEL-KEYS-R3-EDGES, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: WORKER-HOST-SSH-MESH, module: src/ux-sim/sim-world/guardian/worker-host-ssh-mesh.ts }
+  - { id: LOOP-V4-WAVE2-GUARDIAN-STALL, module: src/ux-sim/sim-world/ops/cos-loop-v4.ts }

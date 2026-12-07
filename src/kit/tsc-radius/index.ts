@@ -21,7 +21,7 @@ export const SLOT_KINDS: readonly SlotKind[] = ['gate-full', 'land-full', 'pwa-e
 export interface TscRadiusPolicy {
   radius: { inert: RegExp[]; fullTriggers: RegExp[]; landConfig: string; landRootPrefixes: string[]; hubMaxRoots: number; hubMaxRootFraction: number };
   baseCache: { dir: string; lockWaitSec: number; keepHours: number };
-  slots: { dir: string; memReserveGb: number; lockStaleSec: number; pollSec: number; waitSec: number; gb: Record<SlotKind, number>; gbTsgo: Record<SlotKind, number>; leaseSec: Record<SlotKind, number> };
+  slots: { dir: string; memReserveGb: number; memReserveFrac: number; lockStaleSec: number; pollSec: number; waitSec: number; optionalWaitSec: number; gb: Record<SlotKind, number>; gbTsgo: Record<SlotKind, number>; leaseSec: Record<SlotKind, number> };
   compiler: { tsgoPackage: string; tsgoVersion: string };
   dts: { dir: string; lockWaitSec: number; keep: number; keepHours: number; maxReuseCommits: number; maxReuseChanged: number };
 }
@@ -44,15 +44,28 @@ function strings(value: unknown, key: string): string[] {
 }
 function perKind(value: unknown, key: string): Record<SlotKind, number> {
   const r = record(value, key);
+  for (const kind of Object.keys(r)) if (!SLOT_KINDS.includes(kind as SlotKind)) throw new Error(`unknown ${key} key: ${kind}`);
   return Object.fromEntries(SLOT_KINDS.map((kind) => [kind, positive(r[kind], `${key}.${kind}`)])) as Record<SlotKind, number>;
 }
 
-export function parseTscRadiusPolicy(source: string): TscRadiusPolicy {
+export function parseTscRadiusPolicy(source: string, readSection?: (filename: string) => string): TscRadiusPolicy {
   const doc = record(parseYaml(source), 'document');
   if (doc.schema !== 1) throw new Error('invalid schema');
+  function section(key: 'slots' | 'compiler' | 'dts'): Record<string, unknown> {
+    const value = doc[key];
+    if (typeof value !== 'string') return record(value, key);
+    if (!readSection || !/^[\w-]+\.yaml$/.test(value)) throw new Error(`invalid ${key} policy file: ${value}`);
+    return record(parseYaml(readSection(value)), key);
+  }
   const r = record(doc.radius, 'radius');
   const b = record(doc.base_cache, 'base_cache');
-  const s = record(doc.slots, 'slots');
+  const s = section('slots');
+  const slotKeys = new Set(['dir', 'mem_reserve_gb', 'mem_reserve_frac', 'lock_stale_sec', 'poll_sec', 'wait_sec', 'optional_wait_sec', 'gb', 'gb_tsgo', 'lease_sec']);
+  for (const key of Object.keys(s)) if (!slotKeys.has(key)) throw new Error(`unknown slots key: ${key}`);
+  const reserveFraction = positive(s.mem_reserve_frac, 'slots.mem_reserve_frac');
+  if (reserveFraction > 1) throw new Error('invalid slots.mem_reserve_frac');
+  const optionalWait = s.optional_wait_sec;
+  if (typeof optionalWait !== 'number' || !Number.isFinite(optionalWait) || optionalWait < 0) throw new Error('invalid slots.optional_wait_sec');
   const fraction = positive(r.hub_max_root_fraction, 'radius.hub_max_root_fraction');
   if (fraction > 1) throw new Error('invalid radius.hub_max_root_fraction');
   return {
@@ -68,15 +81,17 @@ export function parseTscRadiusPolicy(source: string): TscRadiusPolicy {
     slots: {
       dir: text(s.dir, 'slots.dir'),
       memReserveGb: positive(s.mem_reserve_gb, 'slots.mem_reserve_gb'),
+      memReserveFrac: reserveFraction,
       lockStaleSec: positive(s.lock_stale_sec, 'slots.lock_stale_sec'),
       pollSec: positive(s.poll_sec, 'slots.poll_sec'),
       waitSec: positive(s.wait_sec, 'slots.wait_sec'),
+      optionalWaitSec: optionalWait,
       gb: perKind(s.gb, 'slots.gb'),
       gbTsgo: perKind(s.gb_tsgo, 'slots.gb_tsgo'),
       leaseSec: perKind(s.lease_sec, 'slots.lease_sec'),
     },
     dts: (() => {
-      const d = record(doc.dts, 'dts');
+      const d = section('dts');
       return {
         dir: text(d.dir, 'dts.dir'), lockWaitSec: positive(d.lock_wait_sec, 'dts.lock_wait_sec'), keep: positive(d.keep, 'dts.keep'),
         keepHours: positive(d.keep_hours, 'dts.keep_hours'), maxReuseCommits: positive(d.max_reuse_commits, 'dts.max_reuse_commits'),
@@ -84,7 +99,7 @@ export function parseTscRadiusPolicy(source: string): TscRadiusPolicy {
       };
     })(),
     compiler: (() => {
-      const c = record(doc.compiler, 'compiler');
+      const c = section('compiler');
       const version = text(c.tsgo_version, 'compiler.tsgo_version');
       if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(version)) throw new Error('invalid compiler.tsgo_version (exact version, no range)');
       return { tsgoPackage: text(c.tsgo_package, 'compiler.tsgo_package'), tsgoVersion: version };
@@ -229,98 +244,5 @@ export function writeBaseCacheOk(body: string, rc: number): string {
   return `rc=${rc} sha256=${createHash('sha256').update(body).digest('hex')}\n`;
 }
 
-// ── slot ledger ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-export interface SlotEntry { id: string; pid: number; kind: SlotKind; gb: number; startedAt: number; owner: string; processIdentity?: string; retainOnOwnerDeath?: true }
-export interface HostMemory { totalGb: number; availableGb: number }
-export type SlotVerdict = { ok: true; why: string; capGb: number; usedGb: number } | { ok: false; why: string; capGb: number; usedGb: number };
-
-/** Legacy ports use lease expiry; identity-aware ports retain uncertain holders and reclaim only a proven reused PID. */
-export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (pid: number) => boolean, policy: TscRadiusPolicy['slots'], identity?: (pid: number) => string | undefined): SlotEntry[] {
-  return entries.filter((e) => {
-    // A dead or reused launcher PID says nothing about surviving compiler descendants.
-    // Protected entries require explicit release, or operator recovery after verifying the whole process tree.
-    if (e.retainOnOwnerDeath) return true;
-    if (!alive(e.pid)) return false;
-    if (now - e.startedAt < policy.leaseSec[e.kind] * 1000) return true;
-    if (!identity) return false;
-    const current = identity(e.pid);
-    return !e.processIdentity || !current || current === e.processIdentity;
-  });
-}
-
-/**
- * Pure. May one more `kind` start? Ledger GB + this kind ≤ MemTotal − reserve, and MemAvailable − reserve ≥ this kind
- * (the second test also covers typecheck started by a launcher that does not use the ledger yet).
- */
-export function admitSlot(kind: SlotKind, live: readonly SlotEntry[], mem: HostMemory, policy: TscRadiusPolicy['slots'], need = policy.gb[kind]): SlotVerdict {
-  const capGb = mem.totalGb - policy.memReserveGb;
-  const usedGb = live.reduce((sum, e) => sum + e.gb, 0);
-  if (usedGb + need > capGb) return { ok: false, why: `ledger full: ${live.length} running ≈ ${usedGb} GB + ${kind} ${need} GB > ${Math.floor(capGb)} GB`, capGb, usedGb };
-  if (mem.availableGb - policy.memReserveGb < need) return { ok: false, why: `mem available ${Math.floor(mem.availableGb)} GB − ${policy.memReserveGb} reserve < ${kind} ${need} GB`, capGb, usedGb };
-  return { ok: true, why: `${kind} ${need} GB · ${usedGb + need}/${Math.floor(capGb)} GB`, capGb, usedGb };
-}
-
-export interface SlotPorts {
-  now(): number;
-  alive(pid: number): boolean;
-  identity?(pid: number): string | undefined;
-  /** Real compiler launchers can outlive their parent; retain their reservation after parent death. */
-  retainOnOwnerDeath?: true;
-  memory(): HostMemory;
-  /** Exclusive ledger lock: true = held. Live ports require fenced operator recovery of stale locks. */
-  lock(): boolean;
-  unlock(): void;
-  read(): SlotEntry[];
-  write(entries: SlotEntry[]): void;
-  sleep(ms: number): void;
-  log(line: string): void;
-}
-
-/** Two acquisitions by one process in the same millisecond must not share an id (release would drop both). */
-let slotSeq = 0;
-
-export type AcquireResult = { ok: true; entry: SlotEntry; waitedMs: number } | { ok: false; why: string; waitedMs: number };
-
-/** Wait in the host queue until `kind` fits, then record it — or give up after `wait_sec` («no-free-slot»). */
-export function acquireSlot(kind: SlotKind, holder: { pid: number; owner: string; gb?: number }, ports: SlotPorts, policy: TscRadiusPolicy['slots'], waitSec = policy.waitSec): AcquireResult {
-  const need = holder.gb ?? policy.gb[kind];
-  const started = ports.now();
-  let lastWhy = 'ledger lock busy';
-  let announced = false;
-  for (;;) {
-    if (ports.lock()) {
-      try {
-        const now = ports.now();
-        const live = liveEntries(ports.read(), now, (pid) => ports.alive(pid), policy, ports.identity);
-        const verdict = admitSlot(kind, live, ports.memory(), policy, need);
-        if (verdict.ok) {
-          const entry: SlotEntry = { id: `${holder.pid}-${now}-${++slotSeq}`, pid: holder.pid, kind, gb: need, startedAt: now, owner: holder.owner, processIdentity: ports.identity?.(holder.pid), retainOnOwnerDeath: ports.retainOnOwnerDeath };
-          ports.write([...live, entry]);
-          ports.log(`TSC_SLOT acquired kind=${kind} owner=${holder.owner} ${verdict.why} waited=${Math.round((now - started) / 1000)}s`);
-          return { ok: true, entry, waitedMs: now - started };
-        }
-        if (live.length !== ports.read().length) ports.write(live);
-        lastWhy = verdict.why;
-      } finally { ports.unlock(); }
-    }
-    const waited = ports.now() - started;
-    if (waited >= waitSec * 1000) {
-      ports.log(`TSC_SLOT refused kind=${kind} owner=${holder.owner} reason=no-free-slot why="${lastWhy}" waited=${Math.round(waited / 1000)}s`);
-      return { ok: false, why: `no-free-slot: ${lastWhy}`, waitedMs: waited };
-    }
-    if (!announced) { ports.log(`TSC_SLOT waiting kind=${kind} owner=${holder.owner} why="${lastWhy}"`); announced = true; }
-    ports.sleep(policy.pollSec * 1000);
-  }
-}
-
-export function releaseSlot(entry: SlotEntry, ports: SlotPorts, policy: TscRadiusPolicy['slots']): void {
-  const deadline = ports.now() + policy.lockStaleSec * 1000;
-  while (!ports.lock()) {
-    // Protected entries require operator recovery if the release cannot take the lock.
-    if (ports.now() >= deadline) { ports.log(`TSC_SLOT release-skipped id=${entry.id} (lock busy · ${entry.retainOnOwnerDeath ? 'operator recovery required' : 'retained until holder exits'})`); return; }
-    ports.sleep(200);
-  }
-  try { ports.write(ports.read().filter((e) => e.id !== entry.id)); }
-  finally { ports.unlock(); }
-}
+export { acquireSlot, admitSlot, liveEntries, releaseSlot } from './slot-ledger.js';
+export type { AcquireResult, HostMemory, SlotEntry, SlotPorts, SlotVerdict } from './slot-ledger.js';

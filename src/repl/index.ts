@@ -1997,13 +1997,26 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
       // BUS-SEAT-TURN — a seat turn carries its OP-context-bus digest (digested work first · raw CEO words as context);
       // the seat's cursor advances only after the turn completes (seat-turn.ts · fail-open).
       // CONTEXT-BUS-FEDERATION — one block per space the seat reads (own · HQ for coordinators · OP addressed), org-map resolved.
-      const busTurn = (() => {
+      const busTurn = await (async () => {
         try {
+          const { remoteHandHqEln, callHqTool } = require('../kit/remote-hand/hq-ledger.js') as typeof import('../kit/remote-hand/hq-ledger.js');
+          const hq = remoteHandHqEln();
+          if (hq) {
+            const { HQ_MAIL_REST } = require('../kit/remote-hand/hq-mail-rest-contract.js') as typeof import('../kit/remote-hand/hq-mail-rest-contract.js');
+            const { liveHqMailPolicy } = require('../kit/remote-hand/hq-mail-policy.js') as typeof import('../kit/remote-hand/hq-mail-policy.js');
+            const call = (request: import('../kit/remote-hand/hq-mail-rest-contract.js').HqMailRestRequest) =>
+              callHqTool(hq, HQ_MAIL_REST, request, { surface: 'tui', signal: AbortSignal.timeout(liveHqMailPolicy().connectTimeoutMs) });
+            const digest = await call({ op: 'bus-digest' }) as import('../op-context-bus/seat-turn.js').SeatSpacesDigest;
+            return { digest, ack: () => call({
+              op: 'bus-ack', blocks: digest.blocks.map(({ space, ackTo }) => ({ space, ackTo })),
+            }) };
+          }
           const seat = (require('../seat/seat-boot-preamble.js') as typeof import('../seat/seat-boot-preamble.js')).detectSeat(process.cwd())?.seat ?? null;
           if (!seat) return null;
           const stateRoot = (require('../autopilot/state-paths.js') as typeof import('../autopilot/state-paths.js')).elanousStateRoot();
-          const digest = (require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js')).seatBusDigests(stateRoot, { seat, now: Date.now() });
-          return { seat, stateRoot, digest };
+          const { seatBusDigests, ackSeatDigests } = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
+          const digest = seatBusDigests(stateRoot, { seat, now: Date.now() });
+          return { digest, ack: () => ackSeatDigests(stateRoot, seat, digest) };
         } catch { return null; }
       })();
       const turnVolatileContext = [...turnVolatileBase, ...(inboxSnapshot ? [inboxSnapshot] : []), ...(busTurn?.digest.text ? [busTurn.digest.text] : [])];
@@ -2124,7 +2137,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
       }
       backgroundBridge?.emit();
       if (busTurn?.digest.blocks.some((b) => b.ackTo)) {
-        try { (require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js')).ackSeatDigests(busTurn.stateRoot, busTurn.seat, busTurn.digest); } catch { /* fail-open */ }
+        try { await busTurn.ack(); } catch { /* fail-open */ }
       }
       judgeOpPurposeAtTurnEnd(getSessionCwd(), sessionIdRef.current, result.reply);
       const failures = applyAsserts(result.reply, turn.asserts, undefined, turn.id ?? 't?');

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LOOP-MEMO-SKIP-CONDITION-FIRES
+    module: src/ux-sim/sim-world/ops/loop-memo-skip-condition-fires.ts

@@ -44,6 +44,7 @@ export interface SeatMailMessage extends StructuredMessageFields {
 }
 
 export interface SeatMailMessageRead {
+  readonly leaderHandCard?: string;
   seat: string;
   messages: SeatMailMessage[];
   /** Actual ledger unread total, independent of the bounded message page. */

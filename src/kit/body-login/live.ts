@@ -1,7 +1,7 @@
 // kit/body-login/live — the real ports of `runBodyLogin` (ssh · the CLI's own sign-in · Aside · outbound · host registry).
 // The sign-in URL comes from an `open` shim on the host (the CLI «opens a browser» → the shim writes the URL to a file the door reads):
 // structured, not screen scraping. The callback the browser lands on is replayed on the host's loopback with one curl GET.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir } from 'node:os';
@@ -48,6 +48,17 @@ export function runOn(policy: BodyLoginPolicy, host: string, script: string, tim
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' });
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || r.signal === 'SIGKILL';
   return { code: typeof r.status === 'number' ? r.status : null, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, timedOut };
+}
+
+/** Read a host fact without blocking the fleet's other host probes. */
+export function probeOn(policy: BodyLoginPolicy, host: string, script: string, timeoutMs: number): Promise<RunResult> {
+  const [cmd, args] = argv(policy, host, script, policy.timeouts.reachSec);
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+      resolve({ code: error ? (typeof error.code === 'number' ? error.code : null) : 0,
+        out: stdout + stderr, timedOut: error?.killed === true });
+    });
+  });
 }
 
 const envUnset = (spec: { envUnset: readonly string[] }): string => (spec.envUnset.length ? `unset ${spec.envUnset.join(' ')}\n` : '');
@@ -236,21 +247,21 @@ export function livePorts(policy: BodyLoginPolicy, deps: LivePortDeps = {}): Bod
         'wait $P; RC=$?',
         'cat "$F"; rm -f "$F"; if [ $RC -eq 0 ]; then echo LAUNCH-OK; else echo "LAUNCH-RC $RC"; fi',
       ].join('\n');
-      return classifyLaunch(spec.bin, runOn(policy, host, script, (T.launchSec + 20) * 1000));
+      return classifyLaunch(spec.bin, await probeOn(policy, host, script, (T.launchSec + 20) * 1000));
     },
     async probe(host, body): Promise<ProbeVerdict> {
       const spec = policy.bodies[body];
       if (spec.tokenFile) {
-        const has = runOn(policy, host, `test -s ${spec.tokenFile.replace(/^~\//u, '"$HOME"/')} && echo HAS || echo NONE`, 20_000).out;
+        const has = (await probeOn(policy, host, `test -s ${spec.tokenFile.replace(/^~\//u, '"$HOME"/')} && echo HAS || echo NONE`, 20_000)).out;
         if (!/HAS/u.test(has)) return { ok: false, detail: 'no sign-in token on the host' };
       }
       if (spec.statusCommand && spec.statusOkPattern) {
-        const st = runOn(policy, host, `${envUnset(spec)}${spec.statusCommand}`, 30_000);
+        const st = await probeOn(policy, host, `${envUnset(spec)}${spec.statusCommand}`, 30_000);
         if (!new RegExp(spec.statusOkPattern, 'u').test(st.out)) return { ok: false, detail: `status: ${st.out.trim().split('\n')[0]?.slice(0, 80) ?? '(none)'}` };
       }
       let last: ProbeVerdict = { ok: false, detail: 'no probe' };
       for (const cmd of spec.probe) {
-        const r = runOn(policy, host, `cd /tmp\n${envUnset(spec)}${cmd} </dev/null`, T.probeSec * 1000);
+        const r = await probeOn(policy, host, `cd /tmp\n${envUnset(spec)}${cmd} </dev/null`, T.probeSec * 1000);
         last = probeVerdict(spec, r);
         if (last.ok) return last;
         if (!/unexpected argument|unknown (sub)?command/iu.test(r.out)) return last;

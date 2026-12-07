@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSyn
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildMatchingTable, type CellIn, type JudgeIn, type MatchingTable, type PaneIn, type PrIn } from './matching-table.js';
+import { loadSeatAssignPolicy } from '../seat/seat-assign-policy.js';
 import { resourceOptDir } from './assignment-gate.js';
 
 function run(command: string, args: readonly string[], timeoutMs: number, env?: NodeJS.ProcessEnv): Promise<string> {
@@ -103,7 +104,17 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
     const byId = new Map(items.map((item) => [item.id, item] as const));
     seatFit = (seat, cellId) => { const item = byId.get(cellId); return item ? sa.seatTakesCell(seat, item, live.policy) : { ok: true }; };
   } catch (error) { unmeasured.push(`seat-roles(${short(error)})`); }
-  return buildMatchingTable({ now, version, hqSeat, ...(isJudge ? { isJudge } : {}), panes, cells, prs, greenLanes, judgeQueue, unmeasured, ...(opts.refused?.length ? { refused: opts.refused } : {}), ...(pull ? { pull } : {}), ...(seatFit ? { seatFit } : {}), ...(isPoolSeat ? { isPoolSeat } : {}) });
+  let writerWindowMs: number | undefined;
+  try { writerWindowMs = loadSeatAssignPolicy().wip1.activeWindowMs; }
+  catch (error) { unmeasured.push(`seat-assign-policy(${short(error)})`); }
+  // SEAT-POOL-IDLE-IGNORES-WIP — seats holding an active work lease are never idle candidates or assign targets.
+  let wipLeaseSeats: ReadonlySet<string> | undefined;
+  try {
+    const leaseMod = await import('../nexus/cell-writer-lease.js');
+    const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+    wipLeaseSeats = leaseMod.activeWipSeats(leaseMod.fileLeaseStore(leaseMod.cellWriterLeasePath(effectiveInstanceRoot())).read(), now, leaseMod.writerLeaseSilenceMin());
+  } catch (error) { unmeasured.push(`wip-leases(${short(error)})`); }
+  return buildMatchingTable({ now, version, hqSeat, ...(writerWindowMs !== undefined ? { writerWindowMs } : {}), ...(wipLeaseSeats ? { wipLeaseSeats } : {}), ...(isJudge ? { isJudge } : {}), panes, cells, prs, greenLanes, judgeQueue, unmeasured, ...(opts.refused?.length ? { refused: opts.refused } : {}), ...(pull ? { pull } : {}), ...(seatFit ? { seatFit } : {}), ...(isPoolSeat ? { isPoolSeat } : {}) });
 }
 
 export const RESOURCE_OPT_TRIGGER = 'trigger';

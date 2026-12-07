@@ -42,9 +42,10 @@ describe('loop voice model', () => {
   // LOOP-VOICE-GRADES (CEO 11:5x): each agent's grade resolves to these models on the shipped pack (literals).
   // route ids (the resource-facts route table names the model — RESOURCE-FACTS ratchet: no model literal in a test)
   // LLM-COST-DOWN (CEO 12-01 23:1x «상을 grok 구독, 중을 glm 구독, 하를 luna 로»)
-  const SUPER = ['grok', 'glm-plan', 'luna-openrouter'];
-  const HIGH = ['glm-plan', 'grok', 'luna-openrouter'];
-  const BASE = ['luna-openrouter', 'glm-plan'];
+  // LLM-HYDROGEN-SUB-FIRST (CEO 12-07 13:1x «agy 가 먼저 · 구독 먼저 → OpenRouter»): agy (gemini-acp) joins · OpenRouter routes last
+  const SUPER = ['grok', 'glm-plan', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'];
+  const HIGH = ['glm-plan', 'grok', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'];
+  const BASE = ['luna-default@subscription_only', 'glm-plan', 'gemini-acp', 'glm-openrouter', 'luna-openrouter'];
   const SHIPPED: Record<string, string[]> = { guardian: SUPER, 'judge-butler': SUPER, 'review-loop': SUPER, brd: SUPER, cos: SUPER, dsp: SUPER,
     'train-manager': HIGH, 'release-rocket': HIGH, 'run-doctor': SUPER, 'rail-canary': BASE, admin: BASE, 'memory-steward': BASE };
   for (const [id, routeIds] of Object.entries(SHIPPED)) {
@@ -164,15 +165,16 @@ describe('loop voice super grade — grok at its weekly cap', () => {
   });
 });
 
-// CEO 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서»: review-loop · brd · steward-mail (COS) name luna-openrouter in agent.yaml
-// voice.model → luna first, then their own super grade (never the terra default chain) · literals.
-test('super agents with voice.model luna-openrouter: luna → grok → glm-plan', () => {
+// LLM-HYDROGEN-SUB-FIRST (CEO 12-07 13:1x «구독 먼저 → 구독이 pace 상 막힌 몫만 OpenRouter»): review-loop · brd · steward-mail (COS) no
+// longer pin luna-openrouter in agent.yaml voice.model (was CEO 12-01 23:3x) — they ride their super grade, where OpenRouter is the
+// last stage (mix.yaml pacing.prepaid_last) · literals.
+test('super agents ride the super grade (no OpenRouter pin): grok → glm-plan → gemini-acp → OpenRouter last', () => {
   for (const id of ['review-loop', 'brd', 'steward-mail']) {
     const dir = join(REPO, 'graphs', 'loop-agents', id);
     const model = lintAgentYaml(readFileSync(join(dir, 'agent.yaml'), 'utf8'), dir).compiled?.voice.model;
-    expect(model).toBe('luna-openrouter');
+    expect(model ?? null).toBeNull();
     const agent = id === 'steward-mail' ? 'cos' : id;
-    expect(agentVoiceSteps(agent, model, loopVoicePolicy()).steps).toEqual(['luna-openrouter', 'route:grok', 'route:glm-plan']);
+    expect(agentVoiceSteps(agent, model ?? null, loopVoicePolicy()).steps).toEqual(['route:grok', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
   }
 });
 

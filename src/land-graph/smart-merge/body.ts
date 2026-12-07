@@ -9,7 +9,7 @@
 //          known patterns by code → intent context from the supervisors who know the work (req/v1 · bounded) → LLM hunk resolver
 //          with both sides' intent (brain fallback) → the owning supervisor's «main · pr · combine» when the LLM still drops main
 //          lines → one follow-up edit on a red tsc/test → one LLM retry with the error → autopsy@1 → lesson → 대표 card (last).
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defaultProductionInProcessHandlers, type InProcessHandler, type InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
@@ -89,6 +89,29 @@ export interface SmartMergeRunResult {
 const ledgerPath = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge.jsonl');
 const receiptDir = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge');
 const lockDir = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge', 'locks');
+/** Take the half-open probe slot of an ARG rule: true = this run probes. Read-check-write of the rule's last-probe time runs under
+ *  a mkdir mutex (atomic on one host · Terra #43820 r1–r3), so probes are ≥ everyMs apart across concurrent runs. A run that finds
+ *  the mutex held does not probe (the holder decides) · a mutex older than 60 s (a crashed run) is taken over once. */
+export function takeProbeSlot(dir: string, ruleId: string, by: string, nowMs: number, everyMs: number): boolean {
+  mkdirSync(dir, { recursive: true });
+  const stem = join(dir, `probe-${ruleId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+  const mutex = `${stem}.lk`;
+  const lock = (): boolean => { try { mkdirSync(mutex); return true; } catch { return false; } };
+  if (!lock()) {
+    let age = 0;
+    try { age = Date.now() - statSync(mutex).mtimeMs; } catch { age = 0; }
+    if (age < 60_000) return false;
+    try { rmSync(mutex, { recursive: true, force: true }); } catch { /* another run took it over */ }
+    if (!lock()) return false;
+  }
+  try {
+    let last = NaN;
+    try { last = Number((JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { at?: unknown }).at); } catch { last = NaN; }
+    if (Number.isFinite(last) && nowMs - last < everyMs) return false;
+    writeFileSync(`${stem}.json`, JSON.stringify({ by, at: nowMs }));
+    return true;
+  } finally { try { rmSync(mutex, { recursive: true, force: true }); } catch { /* best effort */ } }
+}
 
 export function readLedger(env: SmartMergeEnv): LedgerRow[] {
   try {
@@ -260,8 +283,17 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         const lk = takeFileLocks(lockDir(env), plan.serialize, `#${pr}`, b.now(), policy.arg.lockTtlMin * 60_000);
         if (lk.ok) st.release = lk.release; else { hotBusy = true; heldBy = `${lk.file} held by ${lk.heldBy}`; st.outcome = 'queued'; }
       }
-      debug.log('smart-merge-graph', 'adapt', { pr, fired: plan.fired, serialize: plan.serialize, hotBusy });
-      return ok({ hot_busy: hotBusy, held_by: heldBy, serialize: plan.serialize.length, skip_llm: plan.skipLlm, known_to_llm: plan.knownToLlm, fired: plan.fired.join(',') });
+      // half-open probe slot (Terra #43820 r1): one probe per rule per probe_every_min across concurrent runs — an exclusive marker
+      // file; a run that loses the slot keeps the rule (skip) instead of a second LLM call before the first probe's row lands.
+      for (const id of [...plan.probes]) {
+        const rule = policy.arg.rules.find((r) => r.id === id);
+        if (rule?.probeEveryMin === undefined || takeProbeSlot(lockDir(env), id, `#${pr}`, b.now(), rule.probeEveryMin * 60_000)) continue;
+        plan.probes = plan.probes.filter((x) => x !== id); plan.fired.push(id);
+        if (rule.action === 'skip-llm') plan.skipLlm = true;
+        if (rule.action === 'known-to-llm') plan.knownToLlm = true;
+      }
+      debug.log('smart-merge-graph', 'adapt', { pr, fired: plan.fired, probes: plan.probes, serialize: plan.serialize, hotBusy });
+      return ok({ hot_busy: hotBusy, held_by: heldBy, serialize: plan.serialize.length, skip_llm: plan.skipLlm, known_to_llm: plan.knownToLlm, fired: plan.fired.join(','), probes: plan.probes.join(',') });
     },
 
     'smart-merge-merge': async () => {

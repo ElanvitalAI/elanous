@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/POOL-HETERO-CLI": {
+      "expect": "green",
+      "reason": "Three hosts share room across four CLIs, Gatekeeper holds one body, and Claude queues at its payer's cap.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HOT-FILE-SPLIT-IN-PROCESS-REGISTRY-39ADA3": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic feature touches produce a measured seven-day overlap decrease from 7.42 to 1.64."
+    }
+  }
+}

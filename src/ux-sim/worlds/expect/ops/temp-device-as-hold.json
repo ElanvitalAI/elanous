@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-TEMP-DEVICE-AS-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "One synthetic HQ move verifies hold parity, expiry, reversible hygiene pause, and a zero legacy temporary-device PID census on both hosts."
+    }
+  }
+}

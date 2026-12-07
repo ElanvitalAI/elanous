@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: AUTOPSY-PR-STALE-24H, module: src/ux-sim/sim-world/supervisors/autopsy-pr-stale-24h.ts }

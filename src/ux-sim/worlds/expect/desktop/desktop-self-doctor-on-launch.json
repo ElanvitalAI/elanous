@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SELF-DOCTOR-ON-LAUNCH-3": {
+      "expect": "green",
+      "reason": "Only an explicit Wake daemon choice runs the wake operation and shows a fresh local diagnostic report.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

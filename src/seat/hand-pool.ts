@@ -13,6 +13,7 @@
 // 세 얼굴: 관측 = `eln seat pool` ⊕ the board line «🤝 Hand pool …» ⊕ `pool.lend` log line · 판단 근거 = each row's cell / scope /
 // since · 수복과 인계 = `eln seat assign POOL <cell>` borrows the longest-idle hand (home scope first, then any scope).
 
+import { wipWriterSeat } from './wip-writer.js';
 import type { ChecklistHistory, ChecklistItem } from '../release-loop/checklist.js';
 import { deadlineRule, judgePinWith } from '../kit/pin-liveness/index.js';
 import { registryRowSpec } from '../kit/pin-liveness/kinds.js';
@@ -62,7 +63,17 @@ export interface HandPoolInput {
   readonly now: number;
   readonly seats: ReadonlySet<string>;
   readonly ladder: PoolLadder;
-  readonly cells: readonly Pick<ChecklistItem, 'id' | 'owner' | 'status' | 'evidence' | 'updatedAt'>[];
+  readonly cells: readonly (Pick<ChecklistItem, 'id' | 'owner' | 'status' | 'evidence' | 'updatedAt'>
+    & { readonly writer?: Pick<NonNullable<ChecklistItem['writer']>, 'seat' | 'at'> })[];
+  /** Writer holds use the same window as the assignment guard. */
+  readonly writerWindowMs?: number;
+  /**
+   * SEAT-POOL-IDLE-IGNORES-WIP — seats holding an ACTIVE work (WIP) lease right now (nexus cell-writer-leases via
+   * `activeWipSeats`). A hand in this set is never `idle`: its row says `working` (scope home, never a close
+   * candidate), so neither `pickPoolHand` nor the idle KPI counts it. Absent = the lease ledger was not read — the
+   * remaining pool facts decide, as before.
+   */
+  readonly wipLeaseSeats?: ReadonlySet<string>;
   readonly history: readonly Pick<ChecklistHistory, 'at' | 'by' | 'id' | 'field' | 'to'>[];
   /** PR numbers already on main — a cell whose evidence names one of them is finished for the pool. */
   readonly landedPrs?: ReadonlySet<number>;
@@ -152,6 +163,17 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
   };
   const out: HandPoolEntry[] = [];
   const oldNames = new Set([...(input.aliases ?? new Map<string, string>()).entries()].filter(([from, to]) => up(from) !== up(to)).map(([from]) => up(from)));
+  const writerCells = new Map<string, HandPoolInput['cells'][number]>();
+  if (input.writerWindowMs !== undefined) {
+    for (const cell of input.cells) {
+      if (cell.status !== 'yellow' || cellLanded(cell.evidence, input.landedPrs)) continue;
+      const writer = wipWriterSeat(cell, input.now, input.writerWindowMs);
+      if (!writer) continue;
+      const seat = input.aliases?.get(writer) ?? writer;
+      const current = writerCells.get(seat);
+      if (!current || cell.updatedAt > current.updatedAt) writerCells.set(seat, cell);
+    }
+  }
   for (const seat of poolHands(input.seats, input.ladder)) {
     if (oldNames.has(seat)) continue;
     const home = up(input.ladder.parentOf(seat));
@@ -159,7 +181,8 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     const open = owned.filter((c) => (c.status === 'yellow' || c.status === 'red') && !cellLanded(c.evidence, input.landedPrs))
       .sort((a, b) => (ms(b.updatedAt) ?? 0) - (ms(a.updatedAt) ?? 0));
     const pane = input.panes?.get(seat);
-    const cell = open[0];
+    const writerCell = writerCells.get(seat);
+    const cell = writerCell ?? open[0];
     // OWNER-IDLE-WAKE: the pane list was read and this hand has no live pane → a registry row, never counted as idle.
     if (input.panes && (!pane || pane.state === 'EXITED')) {
       const since = lastSeen(seat, owned, pane);
@@ -169,11 +192,16 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     }
     if (cell) {
       const claim = [...input.history].reverse().find((h) => h.id === cell.id && h.field === 'claim' && claimTarget(h.to) === seat);
-      const scope = claim ? scopeOf(claim.by, home) : home;
-      const since = ms(claim?.at) ?? ms(cell.updatedAt);
-      const ownerIdle = pane?.state === 'IDLE' && input.now - pane.since >= OWNER_IDLE_WAKE_MS;
+      const scope = writerCell ? scopeOf(writerCell.owner ?? home, home) : claim ? scopeOf(claim.by, home) : home;
+      const since = ms(writerCell?.writer?.at) ?? ms(claim?.at) ?? ms(cell.updatedAt);
+      const ownerIdle = !writerCell && pane?.state === 'IDLE' && input.now - pane.since >= OWNER_IDLE_WAKE_MS;
       out.push({ seat, home, state: 'working', scope, cell: cell.id, ...(since !== undefined ? { since } : {}), lent: scope !== home, closeCandidate: false,
         ...(pane ? { pane: pane.state } : {}), ...(ownerIdle ? { ownerIdle: true } : {}), ...paneFacts(pane) });
+      continue;
+    }
+    // SEAT-POOL-IDLE-IGNORES-WIP: a live work (WIP) lease is work, whatever the pane says — never idle, never lent.
+    if (input.wipLeaseSeats?.has(seat)) {
+      out.push({ seat, home, state: 'working', scope: home, ...(pane ? { since: pane.since, pane: pane.state } : {}), lent: false, closeCandidate: false, ...paneFacts(pane) });
       continue;
     }
     if (pane && BUSY_PANE.has(pane.state)) {

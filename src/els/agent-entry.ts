@@ -67,7 +67,7 @@ export interface AgentEntryInput {
   /** The space whose group the entry is drawn in. */
   readonly groupSpace: string;
   readonly remote?: string;
-  /** REMOTE-HAND-HND-POOL: the seat-roles.yaml display name («🖐️ HAND-07» · «🛰️ HAND-21 · minim5») — it replaces the id and
+  /** REMOTE-HAND-HND-POOL: the seat-roles.yaml display name («HAND-07» · «🛰️ HAND-21 · minim5») — it replaces the id and
    *  already says the host, so no «⇄» mark or «⇄host» detail is added. */
   readonly display?: string;
   readonly lastEventAtMs?: number;

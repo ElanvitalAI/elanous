@@ -501,10 +501,16 @@ export interface ReadbackCheck {
 /** Walk the pending readbacks (of issuer `by` when given): met → closed · past deadline → retry (≤ policy.readback.retry) →
  *  failed + an incident owned by the readback's owner (else the issuer). An unknown probe never fails a readback before
  *  its deadline, and past the deadline unknown counts as «not met» (an unreadable confirmation is not a confirmation). */
-export function checkReadbacks(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string; where?: (rb: Readback) => boolean } = {}): ReadbackCheck {
+interface ReadbackFilter {
+  by?: string;
+  where?: (rb: Readback) => boolean;
+  evidence?: (rb: Readback) => string | undefined;
+}
+
+export function checkReadbacks(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: ReadbackFilter = {}): ReadbackCheck {
   return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy.lockWaitMs, () => checkLocked(io, now, probe, opts), () => ({ met: [], retry: [], failed: [], waiting: 0, incidents: [] }));
 }
-function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string; where?: (rb: Readback) => boolean }): ReadbackCheck {
+function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: ReadbackFilter): ReadbackCheck {
   const p = io.policy; const nowMs = now.getTime();
   const met: Readback[] = []; const retry: Readback[] = []; const failed: Readback[] = []; const incidents: RaiseResult[] = []; let waiting = 0;
   const all = readReadbacks(io.stateRoot);
@@ -517,7 +523,12 @@ function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by
     if (opts.where && !opts.where(rb)) continue;
     let ok: boolean | null;
     try { ok = probe(rb); } catch { ok = null; }
-    if (ok === true) { const m: Readback = { ...rb, state: 'met', why: `met at ${now.toISOString()}` }; if (writeRb(io.stateRoot, m)) met.push(m); continue; }
+    if (ok === true) {
+      const evidence = opts.evidence?.(rb);
+      const m: Readback = { ...rb, state: 'met', why: `met at ${now.toISOString()}${evidence ? ` · evidence ${evidence}` : ''}` };
+      if (writeRb(io.stateRoot, m)) met.push(m);
+      continue;
+    }
     if (Date.parse(rb.deadlineAt) > nowMs) { waiting += 1; continue; }
     if (rb.attempt < p.readback.retry) {
       const min = rb.windowMin ?? p.readback.deadlineMin[rb.action] ?? p.readback.deadlineMin.default!;

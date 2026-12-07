@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/VOICE-KO-DICTATION": {
+      "expect": "green",
+      "reason": "Synthetic Korean recognition fills the editable draft and only explicit Send submits the edit. Cloud fallback sends Korean PCM only after an explicit choice.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

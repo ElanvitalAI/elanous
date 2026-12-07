@@ -7,7 +7,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readHandStallPolicy, type ApprovalRequest, type HandView } from '../../kit/hand-stall/index.js';
+import { zombieSince } from '../../kit/stall-elan/zombie.js';
 import { readScreenSignatures } from '../../kit/tab-health/index.js';
+import { loadIncidentPolicy } from '../../kit/incident/index.js';
 import type { ElanOrganDeps } from '../../kit/elan-resident/index.js';
 import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
@@ -27,9 +29,9 @@ interface AccountRowT { kpi: string; verdict: string; why: string; refs: readonl
 
 function world() {
   const w = {
-    views: [] as HandView[], down: [] as Array<{ seat: string; host: string }>,
+    views: [] as HandView[], down: [] as Array<{ seat: string; host: string; heldCells?: readonly string[] }>,
     typed: [] as Array<{ address: string; text: string }>, receipts: [] as number[], cards: [] as Array<{ key: string; to: string; body: string }>,
-    ledger: [] as HandStallRow[], restarts: [] as string[], releases: [] as string[], accounts: [] as AccountRowT[], kpis: [] as KpiRow[], recheckOk: true,
+    ledger: [] as HandStallRow[], restarts: [] as string[], releases: [] as string[], accounts: [] as AccountRowT[], kpis: [] as KpiRow[], recheckOk: true, releaseOk: true, quarantined: [] as string[],
   };
   const deps: RunDoctorDeps = {
     redGates: () => [], greens: () => new Map(), failedRuns: () => [], hosts: () => ['msb1'], inflight: () => false,
@@ -48,7 +50,8 @@ function world() {
       unobserved: async () => w.down,
       signatures: () => readScreenSignatures(),
       restart: async (seat) => { w.restarts.push(seat); return { ok: true, line: 'migrate · seat-control migrate 수락(같은 세션)' }; },
-      release: (seat, cell) => { w.releases.push(`${seat}:${cell}`); return { ok: true, line: `${seat} ${cell} 반납 done` }; },
+      release: (seat, cell) => { if (!w.releaseOk) return { ok: false, line: 'Lease release failed' }; w.releases.push(`${seat}:${cell}`); return { ok: true, line: `${seat} ${cell} 반납 done` }; },
+      quarantine: seat => { w.quarantined.push(seat); return true; },
       build: () => '5e1f0c2a9b7d4e6f',
       account: row => { w.accounts.push(row); },
     },
@@ -62,7 +65,8 @@ function harness(organs?: Partial<ElanOrganDeps>) {
   const card = loadCard('run-doctor');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const ports: AgentPorts = { memory, post: () => 1, beat: () => {}, speak: () => {}, llm: null,
-    ...(organs ? { elanOrgans: (existence: string): ElanOrganDeps => ({ agentId: 'run-doctor', existence, brain: () => null, ...organs }) } : {}) };
+    ...(organs ? { elanOrgans: (existence: string): ElanOrganDeps => ({ agentId: 'run-doctor', existence, brain: () => null, ...organs }),
+      incidents: { stateRoot: root, policy: loadIncidentPolicy().policy! } } : {}) };
   const body = createBody({ stateRoot: root, card }, deps);
   const tick = async (m: number) => (await supervisorTick(card, body, ports, new Date(at(m)))).report;
   return { w, card, memory, tick };
@@ -270,5 +274,71 @@ describe('RUN-DOCTOR-FULL-ELAN — 12-03 real cases end to end', () => {
     const obs = await withPolicies(h.card.policies, async () => body.observe({ now: new Date(T0), card: h.card, state: m.readState(), recall: null, level: 'live' }));
     expect(obs.facts).toContain('엘란 활성 — run-doctor 상주 엘란 build 5e1f0c2a9b7d');
     expect(obs.facts).toContain('엘란 계약 — KPI 위반 0');
+  });
+});
+
+describe('STALL-ZOMBIE-WORKING-HAND', () => {
+  function remote(now: number, lastProgress = 0): HandView {
+    const policy = readHandStallPolicy().zombie;
+    const zombie = zombieSince({ now: at(now), workingSince: T0, unackedSince: T0, lastProgress: at(lastProgress),
+      claimed: true, unackedMin: policy.unackedMin, withoutCellMin: 15 });
+    return { seat: 'HAND-36', address: 'minih:w1:p4', host: 'minih', status: { state: 'WORKING', since: T0 },
+      lastOutputAtMs: at(lastProgress), ...(zombie === undefined ? {} : { zombieSince: zombie }),
+      ledger: { heldCells: ['P0-RECOVERY', 'P1-REPORT'] } };
+  }
+
+  scene('Z1', 'remote zombie walks the ladder, returns P0 first within 15 minutes and is quarantined', async () => {
+    const h = harness();
+    for (const now of [5, 10, 15, 20]) {
+      h.w.views = [remote(now), { ...remote(now, now - 1), seat: 'HAND-37', address: 'minih:w1:p5' }];
+      await h.tick(now);
+    }
+    expect(h.w.ledger.map(r => [r.seat, r.kind, r.action, r.ok])).toEqual([
+      ['HAND-36', 'zombie-working', 'probe-zombie', true],
+      ['HAND-36', 'zombie-working', 'restart-hand', true],
+      ['HAND-36', 'zombie-working', 'release-lease', true],
+      ['HAND-36', 'zombie-working', 'quarantine-zombie', true],
+    ]);
+    expect(h.w.ledger[2]?.at).toBe(new Date(at(15)).toISOString());
+    expect(h.w.releases).toEqual(['HAND-36:P0-RECOVERY', 'HAND-36:P1-REPORT']);
+    expect(h.w.cards.map(c => c.to)).toEqual(['DSP']);
+    expect(h.w.quarantined).toEqual(['HAND-36']);
+    expect(lastKpi(h.w).stallToResolveP50).toBe(15);
+  });
+
+  scene('Z2', 'remote host disappears after a probe and the lease goes straight to DSP', async () => {
+    const h = harness();
+    h.w.views = [remote(5)];
+    await h.tick(5);
+    h.w.views = [];
+    h.w.down = [{ seat: 'HAND-36', host: 'minih', heldCells: ['P0-RECOVERY'] }];
+    await h.tick(10);
+    expect(h.w.restarts).toEqual([]);
+    expect(h.w.releases).toEqual(['HAND-36:P0-RECOVERY']);
+    expect(h.w.cards.map(c => c.to)).toEqual(['DSP']);
+  });
+
+  scene('Z4', 'a failed zombie lease release keeps the stall open', async () => {
+    const h = harness();
+    h.w.releaseOk = false;
+    for (const now of [5, 10, 15]) {
+      h.w.views = [remote(now)];
+      await h.tick(now);
+    }
+    expect(h.w.ledger.at(-1)).toMatchObject({ action: 'release-lease', ok: false });
+
+    h.w.views = [remote(20)];
+    await h.tick(20);
+    const resolve = JSON.parse(h.memory.readState().marks!['elan:resolve']!);
+    expect(resolve).toEqual({ open: { [`HAND-36:zombie-working:${T0}`]: T0 }, resolved: [] });
+  });
+
+  scene('Z3', 'a pool report with zero stall KPIs opens a self-check incident', async () => {
+    const h = harness({});
+    h.w.views = [{ ...remote(5, 4), poolZombie: true }];
+    await h.tick(5);
+    expect(lastKpi(h.w).handsStalledMin).toBe(0);
+    expect(h.memory.cases().find(c => c.subject === 'elan-contradiction:run-doctor:working-without-cell')?.why)
+      .toContain('working-without-cell: GUARDIAN reports');
   });
 });

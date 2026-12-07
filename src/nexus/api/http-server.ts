@@ -18,6 +18,7 @@ import { isOrgMarketPath } from '../members/org-market-api.js';
 // Port policy (N1-2 decision): auto-pick from 31415 upward. Actual port
 // is recorded in runtime.json + printed in boot banner.
 
+import { DESKTOP_PANE_PROMOTION_PATH } from "../../desktop-overview/pane-promotion.js";
 import { CREATIVE_WIDGET_ROUTE } from "../../creative/widget-contract.js";
 import { handleCreativeWidget } from "./creative-widget-route.js";
 import { forwardCompanySpaceJoin } from "../members/company-space-join.js";
@@ -149,6 +150,12 @@ export { DEFAULT_NEXUS_HTTP_PORT } from "../default-port.js";
 import type { TabRegistry } from "../state/tab-registry.js";
 import type { FeedbackEnvelope } from "../../feedback/envelope.js";
 import type { Supervisor } from "../supervisor/index.js";
+import {
+  isTailnetProtectedPath,
+  isVerifiedTailnetRequest,
+  loadTailnetAccessPolicy,
+  startTailnetAccess,
+} from "./tailnet-auth.js";
 import { debug } from "../../debug/log.js";
 import { NexusEventBus } from "./event-bus.js";
 import {
@@ -540,7 +547,7 @@ import { handleIntakePipelineCommitPost } from "./intake-pipeline-commit.js";
 import { handleIntakeRoutePost } from "./intake-route.js";
 import { corsPreflight, jsonResponse } from "./json-response.js";
 import { projectRemoteElsHosts } from "../worker-registry/els-projection.js";
-import { ELS_POPUP_TERMINAL_PATH } from "./rest-route-paths.js";
+import { DESKTOP_ELAN_CARDS_PATH, ELS_POPUP_TERMINAL_PATH, MISSION_WORKBENCH_PATH } from "./rest-route-paths.js";
 import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH, elsAgentsRoute } from "./els-agents-route.js";
 import type { SubagentUxProjection } from "../worker-registry/subagent-ux.js";
 import type { WorkerRegistrySnapshot } from "../worker-registry/types.js";
@@ -685,8 +692,9 @@ import {
   type MembersApi,
 } from "../members/members-api.js";
 import { createMemberStore, type MemberStore } from "../members/member-store.js";
-import { createNexusRoomsApi } from "../../rooms/rooms-nexus.js";
-import type { RoomsApi } from "../../rooms/rooms-api.js";
+import { createNexusRoomsApi, type NexusRoomsApi } from "../../rooms/rooms-nexus.js";
+import { resolveChannelBotToken } from "../../channel-bot-token.js";
+import { resolveTelegramChannels } from "../../domains/telegram-channels.js";
 import { openDeploymentApprovalStore } from "../members/deployment-approval-store.js";
 import {
   openDeploymentGrantStore,
@@ -1706,8 +1714,8 @@ export function routeBareWebChatHostRequest(
 }
 
 /** ROOMS-LEDGER-P0 — one Rooms API per daemon (lazy · 내부 문서 `ELANOUS-ROOMS` §4). */
-let nexusRoomsSingleton: RoomsApi | undefined;
-function nexusRoomsApi(opts: { metaApi?: Parameters<typeof checkAuth>[1] }): RoomsApi {
+let nexusRoomsSingleton: NexusRoomsApi | undefined;
+function nexusRoomsApi(opts: { metaApi?: Parameters<typeof checkAuth>[1] }): NexusRoomsApi {
   if (nexusRoomsSingleton) return nexusRoomsSingleton;
   // Members server only (same switch as defaultMembersApi): signed-in members and their enterprise spaces.
   const memberStore = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ? createMemberStore() : undefined;
@@ -2474,6 +2482,40 @@ export function startNexusHttpServer(
     );
   }
 
+  const tailnetPolicyPath = process.env.ELANOUS_NEXUS_TAILNET_POLICY;
+  let tailnetServer: ReturnType<typeof startTailnetAccess> | undefined;
+  if (tailnetPolicyPath) {
+    try {
+      const policy = loadTailnetAccessPolicy(tailnetPolicyPath);
+      tailnetServer = startTailnetAccess(policy, (req) =>
+        routeRequest(req, opts, {} as BunServerLike, null, devProxyRef));
+      debug.log("nexus.tailnet-auth", "listening", { grants: policy.routes.length });
+    } catch (error) {
+      debug.log("nexus.tailnet-auth", "listener-failed", { error: String(error) });
+      console.error("[nexus] Tailnet authorization listener failed:", error);
+    }
+  }
+
+  let stopRoomsTelegram: (() => void) | undefined;
+  const roomsTelegramToken = process.env.ELANOUS_ROOMS_TELEGRAM_BOT_TOKEN?.trim();
+  if (roomsTelegramToken && opts.metaApi) {
+    try {
+      const config = getUserConfig();
+      const otherTokens = [
+        resolveChannelBotToken("telegram", config)?.token,
+        ...resolveTelegramChannels(config.telegram).map((channel) => channel.botToken),
+        process.env.ELANOUS_TELEGRAM_HITL_BOT_TOKEN,
+      ];
+      const botId = roomsTelegramToken.split(":")[0];
+      if (!/^\d+:[^\s:]+$/.test(roomsTelegramToken) || otherTokens.some((token) => token?.split(":")[0] === botId)) {
+        debug.log("rooms.telegram", "poller-refused", { reason: "invalid-or-shared-bot-token" });
+      } else {
+        stopRoomsTelegram = nexusRoomsApi(opts).startTelegram(roomsTelegramToken);
+      }
+    } catch {
+      debug.log("rooms.telegram", "poller-refused", { reason: "invalid-binding-policy-or-poll-lock" });
+    }
+  }
   const stopBoardEventSubscription = opts.boardEventStore?.subscribe?.(
     (event) => {
       const nexusEvent =
@@ -2706,8 +2748,10 @@ export function startNexusHttpServer(
       relayAttemptController = undefined;
       relayConnection?.close();
       relayConnection = undefined;
+      tailnetServer?.stop(true);
       stopInsideRelay();
       stopBoardEventSubscription?.();
+      stopRoomsTelegram?.();
       try {
         server!.stop(true);
       } catch {
@@ -2740,8 +2784,8 @@ function execRequestRunner(): ExecRequestRunner {
 }
 
 let cardFollowupJobs: CardFollowupJobs | undefined;
-/** Starting a graph run needs a real bearer: same-origin, noAuth and loopback peers are not credentials for it (default-allow is refused). */
-function graphRunBearer(req: Request, opts: NexusHttpServerOpts): boolean {
+/** Verify an operator credential without same-origin or no-auth shortcuts. */
+function hasOperatorBearer(req: Request, opts: NexusHttpServerOpts): boolean {
   if (!opts.metaApi) return false;
   const kind = bearerCredential(req, opts.metaApi);
   return kind === "bearer-match" || kind === "temp-token";
@@ -2861,6 +2905,12 @@ export async function routeRequest(
   loopEdgesDataSource?: LoopEdgesDataSource,
   remoteElsCapabilities?: RemoteElsCapabilities,
 ): Promise<Response | undefined> {
+  const inboundPath = new URL(req.url).pathname;
+  const requireTailnetIdentity = inboundPath.startsWith("/hq/") ||
+    inboundPath === OPS_BOARD_PATH || Boolean(process.env.ELANOUS_NEXUS_TAILNET_POLICY);
+  if (requireTailnetIdentity && isTailnetProtectedPath(inboundPath) && !isVerifiedTailnetRequest(req)) {
+    return jsonResponse({ error: "forbidden" }, 403);
+  }
   // Register peer context before any HTTP handler reaches checkAuth. Missing
   // requestIP is explicitly unknown so same-origin headers fail closed.
   registerAuthPeerAddress(
@@ -3768,11 +3818,30 @@ retry.addEventListener('click',async()=>{
       debug.log("nexus.auth", "ingest-token", { name, pathname });
     }
   }
+  if (pathname === MISSION_WORKBENCH_PATH) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    if (!opts.metaApi || opts.metaApi.noAuth || bearerCredential(req, opts.metaApi) !== "bearer-match")
+      return jsonResponse({ error: "Mission workbench requires owner access." }, 403);
+    const { handleMissionWorkbench } = await import("./mission-workbench-route.js");
+    const response = await handleMissionWorkbench(req, effectiveInstanceRoot(), opts.workerRegistrySnapshot);
+    response.headers.set("access-control-allow-origin", "*");
+    return response;
+  }
   if (pathname === ELS_POPUP_TERMINAL_PATH) {
     if (!opts.metaApi || opts.metaApi.noAuth || bearerCredential(req, opts.metaApi) !== "bearer-match")
       return jsonResponse({ error: "Terminal owner access is required." }, 403);
     const { handleElsPopupTerminal } = await import("./els-popup-terminal-route.js");
     return handleElsPopupTerminal(req, effectiveInstanceRoot());
+  }
+  if (pathname === DESKTOP_ELAN_CARDS_PATH) {
+    const { handleDesktopElanCards } = await import("./desktop-elan-cards.js");
+    const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
+    const { fileURLToPath } = await import("node:url");
+    return handleDesktopElanCards(req, {
+      authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      stateRoot: effectiveInstanceRoot(),
+      agentsDir: fileURLToPath(new URL("../../../graphs/loop-agents", import.meta.url)),
+    });
   }
   // DESKTOP-AGENTS-ROUTE — the desktop Agents list (slice 1 model over the federated els ls) and its stop door.
   // GET passed the /v1 default gate above; stop also needs the operator (the els door allows a seatless caller).
@@ -4328,7 +4397,7 @@ retry.addEventListener('click',async()=>{
   // MCP 전용 재장전 (대표 2026-09-10). GET-only 블록 «밖»이라 POST 가
   // 아래 mutation 관문보다 먼저 잡히며, 다른 privileged mutation처럼 bearer 인증을 요구한다.
   if (pathname === "/v1/nexus/admin/mcp-reload") {
-    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+    if (!hasOperatorBearer(req, opts))
       return jsonResponse({ error: "unauthorized" }, 401);
     const mcpReloadRes = await tryHandleAdminMcpReload(req, url, {
       ...(opts.reloadMcpClients ? { reload: opts.reloadMcpClients } : {}),
@@ -4337,6 +4406,8 @@ retry.addEventListener('click',async()=>{
   }
 
   if (pathname === "/v1/nexus/admin/pwa-dev-proxy") {
+    if (!hasOperatorBearer(req, opts))
+      return jsonResponse({ error: "unauthorized" }, 401);
     return tryHandleAdminDevProxy(req, url, { ref: devProxyRef }).then(
       (res) => res ?? jsonResponse({ error: "not-found" }, 404),
     );
@@ -4764,63 +4835,18 @@ retry.addEventListener('click',async()=>{
     );
   }
 
-  // HQ-QUERY-GATE (대표 12-02 «조회 관문을 둬서 캐시가 쓰이도록») — remote hands' read queries (work next · msg list) answered
-  // from one shared read model instead of `ssh <hq> eln …` per call. Outside `/v1/`: the ops-board peer rule (a tailnet or
-  // loopback peer AND Host) is the allow-list; anything the gate does not answer → the wrapper's ssh path.
   if (pathname === "/hq/q" || pathname === "/hq/q/stats") {
-    const peerAddress = (
-      server as BunServerLike & {
-        requestIP?: (request: Request) => { address: string } | null;
-      }
-    ).requestIP?.(req)?.address;
-    const { tailnetOrLoopback } = await import("../../kit/hq-query-gate/index.js");
-    if (!tailnetOrLoopback(peerAddress, req.headers.get("host") ?? new URL(req.url).host))
-      return jsonResponse({ error: "forbidden" }, 403);
     const { handleHqQuery } = await import("../../kit/hq-query-gate/serve.js");
     return handleHqQuery(req);
   }
-  // REMOTE-SEAT-MAIL-HQ — a remote seat TUI's inbox as one SSE stream (HQ seat bell → `inbox` frame). Same allow rule as `/hq/q`.
   if (pathname === "/hq/mail/stream" || pathname === "/hq/mail/stream/stats") {
-    const peerAddress = (
-      server as BunServerLike & {
-        requestIP?: (request: Request) => { address: string } | null;
-      }
-    ).requestIP?.(req)?.address;
-    const { tailnetOrLoopback } = await import("../../kit/hq-query-gate/index.js");
-    if (!tailnetOrLoopback(peerAddress, req.headers.get("host") ?? new URL(req.url).host))
-      return jsonResponse({ error: "forbidden" }, 403);
     const { liveHqMailStream } = await import("../../kit/remote-hand/hq-mail-stream.js");
     if (pathname === "/hq/mail/stream/stats") return jsonResponse(liveHqMailStream().stats(), 200);
     return liveHqMailStream().handle(req);
   }
-  if (pathname === OPS_BOARD_PATH && (method === "GET" || method === "POST")) {
-    const peerAddress = (
-      server as BunServerLike & {
-        requestIP?: (request: Request) => { address: string } | null;
-      }
-    ).requestIP?.(req)?.address;
-    const host = req.headers.get("host") ?? new URL(req.url).host;
-    const tailnetPeer =
-      peerAddress !== undefined &&
-      (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(peerAddress) ||
-        /^fd7a:115c:a1e0:/i.test(peerAddress));
-    const localPeer = peerAddress === "127.0.0.1" || peerAddress === "::1";
-    const tailnetHost =
-      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?::\d+)?$/.test(
-        host,
-      ) ||
-      /^\[fd7a:115c:a1e0:[0-9a-f:]+\](?::\d+)?$/i.test(host) ||
-      /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d+)?$/i.test(host);
-    const localHost =
-      /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host) ||
-      /^\[::1\](?::\d+)?$/.test(host);
-    if ((!tailnetPeer && !localPeer) || (!tailnetHost && !localHost))
-      return jsonResponse({ error: "forbidden" }, 403);
+  if (pathname === OPS_BOARD_PATH) {
     return handleOpsBoard(req, {
-      authorize: (request) =>
-        !!opts.metaApi &&
-        opts.metaApi.noAuth !== true &&
-        checkAuth(request, opts.metaApi),
+      authorize: (request) => opts.metaApi?.noAuth !== true && hasOperatorBearer(request, opts),
       ...opts.opsBoard,
     });
   }
@@ -4877,6 +4903,11 @@ retry.addEventListener('click',async()=>{
       list: () => listAllPreviewTerminals(),
     });
   }
+  if (pathname === "/v1/acp/provider-catalog") {
+    const { handleAcpProviderCatalog } = await import("./acp-provider-catalog.js");
+    return handleAcpProviderCatalog(req, (request) =>
+      !!opts.metaApi && checkAuth(request, opts.metaApi) && !setupBearerScopeDenied(request, opts.metaApi));
+  }
   // DESKTOP-COPILOT-VIEW — the copilot door for the desktop view (copilot-route.ts): start a goal run in-process on this
   // universe, follow its events.jsonl by seq, open an artifact's preview copy, cancel. Answers go through /v1/decisions.
   if (pathname === "/v1/copilot/runs" || pathname.startsWith("/v1/copilot/runs/") || pathname === "/v1/copilot/practice" || pathname === "/v1/copilot/draft") {
@@ -4904,7 +4935,7 @@ retry.addEventListener('click',async()=>{
   // DESKTOP-OVERVIEW-GRID · DESKTOP-NEEDS-YOU-STRIP — the desktop's first screen (desktop-overview-route.ts): every desktop
   // terminal pane with its state (Elanous panes report it themselves; other CLIs are read off the screen) ⊕ the Elans;
   // answer a pane from the strip; open a new pane in a project folder with one chooser launcher.
-  if (pathname === "/v1/desktop/overview" || pathname === "/v1/desktop/overview/input" || pathname === "/v1/desktop/overview/pane") {
+  if (pathname === "/v1/desktop/overview" || pathname === "/v1/desktop/overview/input" || pathname === "/v1/desktop/overview/pane" || pathname === DESKTOP_PANE_PROMOTION_PATH) {
     const route = await import("./desktop-overview-route.js");
     const live = await import("../../desktop-overview/live-panes.js");
     const { desktopPaneEvents } = await import("../../desktop-overview/pane-events-host.js");
@@ -4929,12 +4960,20 @@ retry.addEventListener('click',async()=>{
         spawnPane: live.spawnDesktopPane,
       });
     }
+    if (!authorize(req)) return Response.json({ error: "unauthorized" }, { status: 401 });
+    const { promoteDesktopPanes, listPromotedPaneOrgans } = await import("../../desktop-overview/pane-organ-store.js");
+    const { workCanvasRuntime } = await import("../../work-canvas/index.js");
+    const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
+    const organStore = () => workCanvasRuntime(effectiveInstanceRoot()).store;
     const panes = await live.listDesktopPanes();
     return route.handleDesktopOverview(req, {
       authorize,
       policy: () => route.loadDesktopOverviewPolicy(),
       listPanes: () => panes,
+      readHandoffs: (ids) => desktopPaneEvents().readHandoffs(ids),
       paneEvents: (id: string) => desktopPaneEvents().get(id),
+      promotePanes: (ids) => promoteDesktopPanes(organStore(), ids),
+      listPromotedOrgans: () => listPromotedPaneOrgans(organStore()),
       listElans: () => {
         const { join: joinElanPath } = require("node:path") as typeof import("node:path");
         const { effectiveInstanceRoot } = require("../../instance/resolve.js") as typeof import("../../instance/resolve.js");
@@ -5041,6 +5080,7 @@ retry.addEventListener('click',async()=>{
     return handleDecisions(req, {
       authorize: (request) =>
         !!opts.metaApi && checkAuth(request, opts.metaApi),
+      ownerProof: (request) => ownerCredentialAuth(request),
       ...opts.decisions,
     });
   }
@@ -5097,6 +5137,13 @@ retry.addEventListener('click',async()=>{
     return (opts.usageHandler ?? handleUsageGet)();
   }
 
+  if (pathname === "/v1/elan/remote") {
+    const { liveElanRemote } = await import("./elan-remote.js");
+    const { prodInstanceRoot } = await import("../../instance/resolve.js");
+    const root = effectiveInstanceRoot();
+    return liveElanRemote(req, root, root === prodInstanceRoot() ? "prod" : "test");
+  }
+
   if (pathname === "/v1/release/checklist") {
     if (method !== "GET")
       return jsonResponse({ error: "method-not-allowed" }, 405);
@@ -5140,7 +5187,7 @@ retry.addEventListener('click',async()=>{
   if (isGraphRunsRoutePath(method, pathname)) {
     return (await handleGraphRunsRoute(req, pathname, {
       ...opts.graphRuns,
-      trusted: graphRunBearer(req, opts),
+      trusted: hasOperatorBearer(req, opts),
     }))!;
   }
 
@@ -6386,6 +6433,16 @@ retry.addEventListener('click',async()=>{
     // POST 라 mutation 블록 안(memory `feedback_post_route_must_be_in_method_block`).
     if (pathname === "/v1/schedules/action" && method === "POST") {
       return handleSchedulesActionPost(req);
+    }
+    if (pathname === "/v1/schedules/confirm" && method === "POST") {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+      const { handleChatScheduleConfirm } = await import('./chat-schedule-confirm.js');
+      return handleChatScheduleConfirm(req);
+    }
+    if (pathname === "/v1/schedules/propose" && method === "POST") {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+      const { handleChatSchedulePropose } = await import('./chat-schedule-confirm.js');
+      return handleChatSchedulePropose(req);
     }
     // 흡수 원장 입구(RFC-pwa-intake-front-door A3 absorb) — 넣기·추적 둘 다 인증(PWA 칸은 user-private).
     if (pathname === "/v1/intake-ledger/items" && method === "POST") {

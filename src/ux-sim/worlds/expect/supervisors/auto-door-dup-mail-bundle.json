@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUTO-DOOR-DUP-MAIL-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Assignment retry reuses its mail and pregate actions share one card per recipient"
+    }
+  }
+}

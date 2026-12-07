@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { droppedMainLines } from './body.js';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { droppedMainLines, takeProbeSlot } from './body.js';
 
 const base = ['// header', 'const a = 1;', 'const need = old;', ''].join('\n');
 const ours = ['// header', 'const a = 1;', 'const need = pr;', ''].join('\n');
@@ -18,4 +21,19 @@ test('main lines missing from the resolution are reported (live #42378 shape: he
 test('a line the PR itself removed from base may be gone', () => {
   const b2 = ['x();', 'y();', ''].join('\n'); const o2 = ['y();', ''].join('\n'); const t2 = ['x();', 'y();', 'z();', ''].join('\n');
   expect(droppedMainLines(b2, o2, t2, ['y();', 'z();', ''].join('\n'))).toEqual([]);
+});
+
+test('SMART-MERGE-SKIP-LLM-LATCH (Terra #43820 r1–r3): half-open probes ≥ probe_every_min apart across concurrent runs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'probe-slot-'));
+  try {
+    const t0 = Date.parse('2026-12-07T10:00:00Z'); const every = 30 * 60_000;
+    expect(takeProbeSlot(dir, 'llm-low-success', '#1', t0, every)).toBe(true);
+    expect(takeProbeSlot(dir, 'llm-low-success', '#2', t0 + 1000, every)).toBe(false); // the concurrent run keeps the skip
+    expect(takeProbeSlot(dir, 'known-low-success', '#2', t0 + 1000, every)).toBe(true); // per rule
+    expect(takeProbeSlot(dir, 'llm-low-success', '#3', t0 + every - 1, every)).toBe(false); // no edge: measured from the last probe
+    expect(takeProbeSlot(dir, 'llm-low-success', '#4', t0 + every, every)).toBe(true);
+    // a run holding the mutex (deciding now) → the other run does not probe
+    mkdirSync(join(dir, 'probe-llm-low-success.lk'));
+    expect(takeProbeSlot(dir, 'llm-low-success', '#5', t0 + 3 * every, every)).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

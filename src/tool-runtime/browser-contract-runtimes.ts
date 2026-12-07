@@ -4,7 +4,8 @@
 
 import { BrowserContract, CONTRACT_ACTIONS, defaultShotPath, parseContractPolicy, type ContractAction, type ContractPorts, type VisitDriverPort } from '../browser-contract/contract.js';
 import { BROWSER_MODEL_STEPS, parseWorldPolicy, type BrowserModelStep } from '../browser-world/policy.js';
-import { StepLedger } from '../browser-world/receipts.js';
+import { browserRunContext, StepLedger, validBrowserActorKey } from '../browser-world/receipts.js';
+import { liveBrowserPlaybooks, playbookSite } from '../browser-world/live-playbooks.js';
 import { liveBrowserBrains, runBrowserModelStep, type BrowserBrainPorts } from '../nexus/worker-registry/browser-router-step.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
@@ -56,7 +57,7 @@ export function anyBrowserBodyPresent(): boolean {
   return Boolean(which && (which('ego-browser') || which('aside')));
 }
 
-const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'tabId', 'reason', 'prompt', 'goal', 'instance'] as const;
+const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'tabId', 'consentCardId', 'reason', 'prompt', 'goal', 'instance', 'runId', 'actorId'] as const;
 
 async function run(name: BrowserContractToolName, req: Record<string, unknown>): Promise<ToolRunResult> {
   const c = live();
@@ -79,6 +80,17 @@ export async function runBrowserAction(
   configDir: () => string = getElanousConfigDir,
 ): Promise<ToolRunResult> {
   const requested = req.action;
+  if (requested === 'playbook-fact') {
+    const site = playbookSite(args.url);
+    if (!site || !validBrowserActorKey(args.actorId)) {
+      return { ok: false, code: 'bad-request', output: 'Supply a browser actor ID and an HTTP or HTTPS page URL.' };
+    }
+    const { service, publish } = liveBrowserPlaybooks(configDir());
+    return { ok: true, fact: service.read({ actorId: args.actorId, site }, publish) };
+  }
+  if ((args.actorId !== undefined || args.runId !== undefined) && !browserRunContext(args)) {
+    return { ok: false, code: 'bad-request', output: 'Supply both a valid browser actor ID and a run ID to group receipts.' };
+  }
   const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
   const step = requested === 'snapshot' && goal ? 'read-snapshot' : requested as BrowserModelStep;
   const target = {
@@ -93,7 +105,10 @@ export async function runBrowserAction(
     action: step, goal, policy: worldPolicy, brains,
     ledger: new StepLedger(configDir(), worldPolicy),
     snapshot: () => contract.act({
-      ...target, action: 'snapshot', args: { tabId: args.tabId },
+      ...target, action: 'snapshot', args: {
+        tabId: args.tabId,
+        ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
+      },
     }),
   });
 }
@@ -107,11 +122,11 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
   },
   browser_act: {
     name: 'browser_act',
-    description: `One browser action on whichever browser fits. need = ${Object.values(policy.needs).map((n) => `"${n.id}" (${n.help})`).join(' · ')}. Use snapshot with a goal to extract facts, judge-page to evaluate evidence, and draft-form to prepare field values. These steps use a model and return text. Page actions (snapshot · click · type · screenshot · handoff) stay on the browser that opened the page. The result names the browser used and why. Password fields are refused — use handoff so the person types secrets.`,
+    description: `One browser action on whichever browser fits. need = ${Object.values(policy.needs).map((n) => `"${n.id}" (${n.help})`).join(' · ')}. Use snapshot with a goal to extract facts, judge-page to evaluate evidence, and draft-form to prepare field values. These steps use a model and return text. Page actions (snapshot · click · type · screenshot · handoff) stay on the browser that opened the page. The result names the browser used and why. Signed-in shared-tab operations require a fresh approval card. Use handoff for secrets.`,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal)' },
+        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS, 'playbook-fact'], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal) · playbook-fact (url, actorId)' },
         need: { type: 'string', enum: Object.keys(policy.needs), description: `How the step must be done (default ${policy.defaultNeed}).` },
         body: { type: 'string', enum: Object.keys(policy.bodies), description: 'Force one browser (normally leave empty).' },
         url: { type: 'string' },
@@ -120,9 +135,12 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
         submit: { type: 'boolean' },
         clear: { type: 'boolean' },
         tabId: { type: 'number', description: 'Shared tab id (person\'s browser only)' },
+        consentCardId: { type: 'string', description: 'After the person approves a signed-in step card, retry the same action with this card ID.' },
         reason: { type: 'string', description: 'handoff reason: login · 2fa · captcha · agent-request' },
         prompt: { type: 'string', description: 'handoff: what the person should do' },
         goal: { type: 'string', description: 'What to read, evaluate, or draft from the current page' },
+        actorId: { type: 'string', description: 'Browser session correlation ID for receipts and playbook facts' },
+        runId: { type: 'string', description: 'Task run ID shared by browser actions on the same actor' },
       },
       required: ['action'],
     },

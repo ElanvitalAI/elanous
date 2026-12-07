@@ -14,7 +14,7 @@ import { loadLivenessPolicy, type Evidence, type LivenessPolicy } from '../pin-l
 import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, type OverlapMap, type OverlapPolicy } from './index.js';
 import { commitTimeMs, commitTimesBatch, fetchPrHead, hasCommit, headSymbols, localPrDiffFiles, localPrRefHead, localPrRefHeads, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
-import { assessLocalGitLatest, type LocalGitFreshness, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
+import { assessLocalGitLatest, type LocalGitFreshness, type LocalGitLatestState, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 import { pregateLaneDir } from '../receipt/index.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -29,6 +29,8 @@ export interface LiveOverlapOpts {
   readonly slug?: string | null;
   readonly governorPolicy?: GhGovernorPolicy | null;
   readonly openPrs?: readonly OpenPrRecord[];
+  /** Immutable commit IDs from the caller's tick. Null means that Git was unavailable. */
+  readonly gitSnapshot?: Pick<LocalGitLatestState, 'mainSha' | 'prHeads'> | null;
   /** WORK-NEXT-GIT-SINGLE-FLIGHT — never spawn git (claim-time doors): commit facts from the shared commit-time cache only
    *  (kit/git-read-cache cacheOnlyGitRunner) · PR files from the snapshot · no worktree diffs. */
   readonly gitFree?: boolean;
@@ -54,7 +56,10 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   const nowMs = o.nowMs ?? Date.now();
   const policy = o.policy ?? loadOverlapPolicy();
   const liveness = o.liveness ?? loadLivenessPolicy();
-  const git: GitRunner = o.gitFree ? req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').cacheOnlyGitRunner() : o.git ?? spawnGit;
+  const runner: GitRunner = o.gitFree ? req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').cacheOnlyGitRunner() : o.git ?? spawnGit;
+  // The shared repo may be a partial clone. A missing tree/blob must not trigger a fetch per PR.
+  const git: GitRunner = o.gitSnapshot === undefined ? runner
+    : (cwd, args, timeout, opts) => runner(cwd, args, timeout, { ...opts, noLazyFetch: true });
   const t = policy.gitTimeoutMs;
   const unmeasured: string[] = [];
   const miss = (what: string, e: unknown): void => { unmeasured.push(`${what} (${(e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 120)})`); };
@@ -145,7 +150,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   let localLatest: LocalGitFreshness | null = null;
   try {
     const govPolicy = o.governorPolicy !== undefined ? o.governorPolicy : liveGhGovernorPolicy();
-    if (govPolicy && !o.gitFree) { // gitFree: no `git remote get-url` · the snapshot heads ⊕ files stand
+    if (govPolicy && !o.gitFree && o.gitSnapshot === undefined) { // gitFree: no `git remote get-url` · the snapshot heads ⊕ files stand
       const slug = o.slug !== undefined ? o.slug : (() => {
         try {
           const url = req<typeof import('../../git-fs/origin-url.js')>('../../git-fs/origin-url.js').readRemoteUrl(repo);
@@ -158,7 +163,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
       if (!localLatest.ok && localLatest.state !== null) unmeasured.push(`local-git-latest (${localLatest.reason})`);
     }
   } catch (e) { miss('local-git-latest', e); }
-  const localBase = localLatest?.ok ? localLatest.state.mainRef : base;
+  const localBase = o.gitSnapshot?.mainSha ?? (localLatest?.ok ? localLatest.state.mainRef : base);
   const localPrefix = localLatest?.ok ? localLatest.state.prRefPrefix : null;
 
   let ledger: Array<import('../../land-graph/land-graph.js').LedgerRow> = [];
@@ -177,7 +182,9 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   // (two git calls), not a rev-parse ⊕ cat-file -e ⊕ log -1 per PR (12-02 mshq: 21 snapshots × every PR ≈ 800% git CPU).
   const open = prs.filter(p => !p.state || p.state === 'OPEN');
   const syncedHeads = localPrefix ? localPrRefHeads(git, repo, t, localPrefix) : null;
-  const syncedOf = (n: number): string | null => (!localPrefix ? null : syncedHeads ? syncedHeads.get(n) ?? null : localPrRefHead(git, repo, n, t, localPrefix));
+  const syncedOf = (n: number): string | null => o.gitSnapshot !== undefined
+    ? o.gitSnapshot?.prHeads[String(n)] ?? null
+    : !localPrefix ? null : syncedHeads ? syncedHeads.get(n) ?? null : localPrRefHead(git, repo, n, t, localPrefix);
   // WORK-NEXT-GIT-SINGLE-FLIGHT — live git: the immutable sha → time file shared by every process (kit/git-read-cache
   // commitTimes over this batch reader) · an injected / git-free runner answers itself.
   const commitAt = o.git || o.gitFree ? commitTimesBatch(git, repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), t)
@@ -198,13 +205,13 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
     let symbols: string[] | undefined;
     if (stage === 'ready' || stage === 'landing-queue') {
       let have = present(head);
-      if (!have && o.fetch !== false && fetchBudget > 0) {
+      if (!have && o.gitSnapshot === undefined && o.fetch !== false && fetchBudget > 0) {
         fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t);
         if (have) commitAt.set(head.toLowerCase(), commitTimeMs(git, repo, head, t));
       }
       if (have) {
         evidence.push({ source: 'commit', atMs: commitAt.get(head.toLowerCase()) ?? null });
-        if (symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, localBase, head, t) ?? undefined; }
+        if (o.gitSnapshot !== null && symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, localBase, head, t) ?? undefined; }
       }
     }
     const localFiles = syncedHead ? localPrDiffFiles(git, repo, localBase, syncedHead, t) : null;

@@ -43,6 +43,8 @@ export interface ElanRow {
   /** Notes for the Elan from any surface (els tab · telegram · desktop · CLI · a supervisor) — drained by its next tick (ELAN-V5 S12.c). */
   inbox?: { at: string; from: string; text: string }[];
   reason: string | null;
+  /** The last completed life verdict, retained after the row becomes dormant or retired. */
+  verdict?: 'done' | 'failed' | null;
   /** A blocked execution retains the binary failed verdict for existing consumers. */
   outcome?: 'blocked' | null;
   weight: string | null;
@@ -148,7 +150,7 @@ export function createElanLedger(root: string, now: () => Date, opts: { readonly
         if (input.reuse !== null && !warm) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'locked', detail: `${input.reuse} is not dormant on this area` } };
         const base = { state: 'active' as const, goal: input.goal, owner: input.owner, parent: input.parent, holder: input.holder, lane: input.lane ?? null,
           holderPid: input.holderPid ?? holderPidOf(input.holder), holderHost: here.host, heartbeatAt: nowIso, leaseMs: input.leaseMs ?? null, claimedAt: nowIso, lastTickAt: nowIso,
-          endedAt: null, warmUntil: null, stopRequested: null, reason: null, outcome: null, weight: null, steps: 0 };
+          endedAt: null, warmUntil: null, stopRequested: null, reason: null, verdict: null, outcome: null, weight: null, steps: 0 };
         if (warm) {
           Object.assign(warm, base, { generation: warm.generation + 1 });
           return { rows, out: { ok: true, row: { ...warm }, warm: true, orphansRetired: orphans } };
@@ -183,7 +185,7 @@ export function createElanLedger(root: string, now: () => Date, opts: { readonly
         const row = rows.find(x => x.id === id && x.holder === holder && x.state === 'active');
         if (!row) return { rows: null, out: null };
         const t = now();
-        row.endedAt = t.toISOString(); row.reason = reason ?? verdict; row.holder = null;
+        row.endedAt = t.toISOString(); row.reason = reason ?? verdict; row.verdict = verdict; row.holder = null;
         if (warmMin !== null && maxWarm > 0) {
           row.state = 'dormant'; row.warmUntil = new Date(t.getTime() + warmMin * 60_000).toISOString();
           const warmRows = rows.filter(x => x.state === 'dormant').sort((a, b) => (a.endedAt ?? '').localeCompare(b.endedAt ?? ''));

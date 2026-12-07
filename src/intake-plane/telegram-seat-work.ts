@@ -4,7 +4,8 @@ import { canonicalSeatId } from '../msg/msg-store.js';
 import { awaitGlobalPersonaLoad, getGlobalPersonaRegistry } from '../persona/global-registry.js';
 import type { PersonaSource } from '../persona/mention-parser.js';
 import { dispatchCeoTask, type CeoCommandDeps } from '../seat-dispatch/ceo-commands.js';
-import { ceoTaskDeps, classifyCeoIntent } from '../seat-dispatch/ceo-intent.js';
+import { ceoTaskDeps, classifyCeoIntent, classifyCeoIntentJudged } from '../seat-dispatch/ceo-intent.js';
+import type { JevDecideDeps } from '../kit/jev-decide/index.js';
 import { askSeat, parseSeatAsk, type SeatAskDeps } from '../seat-dispatch/seat-ask.js';
 import { parseSeatAddress, resolveSeat } from '../seat-address/seat-address.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -27,6 +28,7 @@ export interface TelegramSeatWorkDeps extends SubmitIntakeWorkDeps {
   dispatch?: typeof dispatchCeoTask;
   commandDeps?: CeoCommandDeps;
   askDeps?: SeatAskDeps;
+  ceoIntentJev?: JevDecideDeps;
 }
 
 /** Addressed work preserves graph intake except for one owner's private seat request. */
@@ -110,7 +112,7 @@ export async function handleTelegramSeatWork(
     const auth = owner();
     const seatId = canonicalSeatId(seats[0].seat.id);
     if (auth && ['OP', 'TC', 'MK', 'UX'].includes(seatId)) {
-      const intent = classifyCeoIntent(body);
+      const { intent } = await classifyCeoIntentJudged(body, deps.ceoIntentJev);
       if (intent === 'task') return sendTask(seatId, body, auth.cfg, auth.id);
       const answer = await (deps.answer ?? answerAsSeat)(seats[0].name, body);
       debug.log('seat.dispatch', 'intent', { seat: seatId, intent, via: 'telegram', outcome: answer ? 'answered' : 'intake' });

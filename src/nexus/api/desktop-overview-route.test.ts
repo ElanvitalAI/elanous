@@ -1,6 +1,25 @@
 import { expect, test } from 'bun:test';
 import { handleDesktopOverview, handleDesktopOverviewInput, handleDesktopOverviewPane, loadDesktopOverviewPolicy, type DesktopPaneSource } from './desktop-overview-route.js';
 
+import { DESKTOP_PANE_PROMOTION_PATH, type DesktopPanePromotion } from '../../desktop-overview/pane-promotion.js';
+
+test('promotion registers exactly the selected panes under one Captain', async () => {
+  const request: DesktopPanePromotion = { terminalIds: ['split-a', 'split-b', 'split-c'] };
+  const panes = [...request.terminalIds, 'split-d'].map((terminalId) => ({
+    terminalId, cwd: null, alive: true, lastOutputAt: NOW, lines: [terminalId],
+  }));
+  const deps = {
+    authorize: () => true, policy: () => policy, listPanes: () => panes, paneEvents: noEvents,
+    promotePanes: (terminalIds: readonly string[]) => ({ id: 'organ-a', title: 'Promoted panes', captain: 'Captain', terminalIds }),
+  };
+  const response = await handleDesktopOverview(new Request(new URL(DESKTOP_PANE_PROMOTION_PATH, 'http://device'), {
+    method: 'POST', body: JSON.stringify(request),
+  }), deps);
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({ id: 'organ-a', title: 'Promoted panes', captain: 'Captain', terminalIds: request.terminalIds });
+  expect(panes.map((pane) => pane.lines)).toEqual([['split-a'], ['split-b'], ['split-c'], ['split-d']]);
+});
+
 const policy = loadDesktopOverviewPolicy();
 const NOW = 1_000_000;
 const noEvents = () => ({ event: null, children: [] });

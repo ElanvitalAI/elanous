@@ -4,6 +4,7 @@ import { parseGraphTemplateYaml, type GraphExtensionMap, type GraphNodeSpec, typ
 import { graphVersionHash } from '../self-implement/graph-yaml.js';
 import { HARNESS_CORE_KINDS, getNodeKind } from '../graph-kinds/registry.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
+import { resolveHandRuntimeHandler } from './hand-runtime-selection.js';
 import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
 import {
   collectV2PolicyRefs,
@@ -465,6 +466,22 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       errors.push({ path: `${path}/type`, message: 'memory 노드 동사는 read|write|promote 이어야 한다' });
     if (node.memory !== undefined && !record(node.memory)) errors.push({ path: `${path}/memory`, message: 'memory 는 맵이어야 한다' });
     if (inputDeclaration?.memoryScope !== undefined && type !== 'prompt') errors.push({ path: `${path}/input`, message: 'input.memoryScope 는 prompt 노드 전용이다' });
+    if (type === 'hand-mission' && (withPayload?.runtime !== undefined || withPayload?.verb !== undefined)) {
+      const { runtime, verb } = withPayload ?? {};
+      if (typeof runtime !== 'string' || typeof verb !== 'string' || !runtime.trim() || !verb.trim()) {
+        errors.push({ path: `${path}/with`, message: 'Hand mission selection requires both runtime and verb' });
+      } else {
+        try {
+          const handler = resolveHandRuntimeHandler({ runtime, verb });
+          if (requires !== undefined && requires !== handler) {
+            errors.push({ path: `${path}/requires`, message: `Hand runtime selection requires ${handler}` });
+          }
+          requires = handler;
+        } catch (error) {
+          errors.push({ path: `${path}/with`, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
     if (requires === undefined && node.requires === undefined) requires = inferredCapabilityContract(type, withPayload);
     if (map && typeof map.as === 'string') {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(map.as)) errors.push({ path: path + '/map/as', message: 'map.as 는 유효한 식별자여야 한다' });

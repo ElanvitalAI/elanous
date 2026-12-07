@@ -24,6 +24,7 @@
 // block open (the next tick retries · the block clock still releases it at 90 min); crown → the recipient wakes.
 import { openPrHolder, type DoorPr, type PullPolicy } from '../work-pull/index.js';
 import { prNamesCell } from '../../steward/space/cell-wait.js';
+import type { BlockReleaseNotice } from '../work-pull/block-answers.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────────
 
@@ -123,7 +124,7 @@ export interface OpenBlock { readonly version: string; readonly cell: string; re
   readonly refs?: readonly string[] }
 
 export type BlockAnswerDecision =
-  | { readonly verdict: 'answer'; readonly pattern: BlockPattern; readonly action: BlockRuleAction; readonly text: string; readonly rule: number; readonly voice?: string }
+  | { readonly verdict: 'answer'; readonly pattern: BlockPattern | 'manual'; readonly action: BlockRuleAction; readonly text: string; readonly rule: number; readonly voice?: string }
   | { readonly verdict: 'crown'; readonly why: string }
   | { readonly verdict: 'wait'; readonly why: 'not-for-steward' | 'no-rule' };
 
@@ -199,11 +200,13 @@ export interface ApplyDeps {
   /** The steward's mail address (graphs/loop-agents/steward-mail identity.address = COS) — also the head of its mail bodies. */
   readonly voice: string;
   /** Write the answer row (idempotent by block) · false = not written. */
-  readonly answer: (block: OpenBlock, row: { pattern: string; action: 'proceed' | 'release' | 'escalate'; text: string }) => boolean;
-  /** Close the block (resume row) · false = not written. */
-  readonly resume: (block: OpenBlock, reason: string) => boolean;
+  readonly answer: (block: OpenBlock, row: { pattern: string; action: 'proceed' | 'release' | 'escalate'; text: string; releaseNotice?: BlockReleaseNotice }) => boolean;
+  /** Return the cell to the pool and close the block · false = retry. */
+  readonly resume: (block: OpenBlock, reason: string, actor?: string) => boolean;
   /** One mail, idempotent by key · id or null. */
   readonly post: (key: string, input: { to: string; kind: string; intent: string; body: string; refs: string[]; from?: string }) => number | null;
+  /** Record that the release notice was delivered (idempotent mail permits another attempt on failure). */
+  readonly markReleaseNotified?: (block: OpenBlock) => boolean;
 }
 
 export interface Applied { readonly block: OpenBlock; readonly decision: BlockAnswerDecision; readonly written: boolean }
@@ -216,6 +219,18 @@ export function handAnswerBody(b: OpenBlock, d: Extract<BlockAnswerDecision, { v
   return `[${up(d.voice ?? voice)} · 자동 답 ${d.pattern} · ${b.version}] ${b.cell} (blocked-on ${up(b.on)}) — ${d.text}\n${next}`;
 }
 
+/** Finish the effects of a durable release answer. The same calls can be retried after either write fails. */
+export function finishBlockRelease(b: OpenBlock, pattern: string, notice: BlockReleaseNotice, deps: ApplyDeps, actor?: string): boolean {
+  const manual = pattern === 'manual';
+  if (!deps.resume(b, manual ? 'answer:manual' : `auto-answer:${pattern}`, actor)) return false;
+  const refs = [`cell:${b.cell}`, `blocked-on:${up(b.on)}`];
+  if (!manual) refs.push(`block-answer:${blockIdOf(b)}`);
+  const key = manual ? `work-answer:${b.version}:${b.cell}:${b.at}:release` : `steward-block:${blockIdOf(b)}:answer`;
+  const posted = deps.post(key, { to: up(notice.to), kind: manual ? 'reply' : 'request', intent: 'request', body: notice.body, refs,
+    ...(notice.voice ? { from: notice.voice } : {}) });
+  return posted !== null && (deps.markReleaseNotified?.(b) ?? true);
+}
+
 /** Apply the table to one block: answer row ⊕ resume (release) ⊕ the hand's mail · crown → one wake mail to the recipient. */
 export function applyBlockAnswer(b: OpenBlock, d: BlockAnswerDecision, deps: ApplyDeps): Applied {
   if (d.verdict === 'wait') return { block: b, decision: d, written: false };
@@ -226,9 +241,13 @@ export function applyBlockAnswer(b: OpenBlock, d: BlockAnswerDecision, deps: App
       refs: [...refs, 'reason:HUMAN_DECISION'] });
     return { block: b, decision: d, written: id !== null };
   }
-  if (!deps.answer(b, { pattern: d.pattern, action: d.action, text: d.text })) return { block: b, decision: d, written: false };
-  if (d.action === 'release') deps.resume(b, `auto-answer:${d.pattern}`);
-  deps.post(`steward-block:${blockIdOf(b)}:answer`, { to: up(b.by), kind: 'request', intent: 'request', body: handAnswerBody(b, d, deps.voice), refs, ...(d.voice ? { from: d.voice } : {}) });
+  const body = handAnswerBody(b, d, deps.voice);
+  const releaseNotice = d.action === 'release' ? { to: b.by, body, rule: d.rule, voice: d.voice ?? deps.voice } : undefined;
+  if (!deps.answer(b, { pattern: d.pattern, action: d.action, text: d.text, ...(releaseNotice ? { releaseNotice } : {}) })) {
+    return { block: b, decision: d, written: false };
+  }
+  if (releaseNotice) return { block: b, decision: d, written: finishBlockRelease(b, d.pattern, releaseNotice, deps) };
+  deps.post(`steward-block:${blockIdOf(b)}:answer`, { to: up(b.by), kind: 'request', intent: 'request', body, refs, ...(d.voice ? { from: d.voice } : {}) });
   return { block: b, decision: d, written: true };
 }
 

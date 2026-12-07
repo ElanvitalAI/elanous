@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MINIH-DISK-ENOSPC": {
+      "expect": "green",
+      "greenSince": "MINIH-DISK-ENOSPC",
+      "reason": "Recovery evidence proves at least 10 GiB free, preserved worktree status, assignment recovery, and fail-closed handling of read and write errors."
+    }
+  }
+}

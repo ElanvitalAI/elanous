@@ -24,6 +24,17 @@ export interface CapsulePolicyOptions {
 
 const validCap = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
+/** Goal wall-time budget in milliseconds, proportional up to the reference goal size. */
+function goalTimeoutCapMs(config: { readonly goalTimeoutMin: number }, goalSize: number, referenceSize: number): number {
+  const timeoutMinutes = config.goalTimeoutMin;
+  if (![timeoutMinutes, goalSize, referenceSize].every(value => Number.isFinite(value) && value > 0)) {
+    throw new RangeError('Timeout and goal sizes must be positive finite numbers');
+  }
+  const result = timeoutMinutes * 60_000 * Math.min(goalSize / referenceSize, 1);
+  if (!Number.isFinite(result) || result <= 0) throw new RangeError('Goal timeout is outside the supported range');
+  return result;
+}
+
 /** SHELL-CLOCK-ONE — the shared shell clock decision for every shell execution path (RunShell/Bash capsule · ShellRegistry).
  *  `defaultCapMs` is the policy budget (graphs/policies/background-budget.yaml `budget_ms.shell`); `log` lets a non-turn caller
  *  (the registry reading its flip delay) stay out of the per-turn decision trail. */
@@ -39,8 +50,9 @@ export function createShellClockPolicy(turnConfig: () => unknown, defaultCapMs: 
  * only tunes the cap, and 0 means «never detach by policy». The caller supplies the kind from its own dispatch registry;
  * unknown tools stay synchronous.
  */
-export function createCapsulePolicy(options: CapsulePolicyOptions): CapsulePolicy {
+export function createCapsulePolicy(options: CapsulePolicyOptions): CapsulePolicy & { goalTimeoutCapMs: typeof goalTimeoutCapMs } {
   return {
+    goalTimeoutCapMs,
     decide(input: CapsuleDecisionInput): CapsuleDecision {
       let turn: unknown;
       try { turn = options.turnConfig(); } catch { turn = undefined; }

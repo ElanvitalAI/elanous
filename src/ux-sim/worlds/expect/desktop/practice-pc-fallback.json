@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRACTICE-PC-FALLBACK-AINUC-WINVM": {
+      "expect": "green",
+      "reason": "Synthetic replay checks three distinct install and launch receipts or timely arrival, plus incomplete and late evidence.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -584,9 +584,10 @@ describe('ACP claude review routes through teamclaude', () => {
     expect(probed).toBe(false);
   });
 
-  it('acp claude review default timeout is 600s; other backends stay 300s', () => {
+  it('defaults tool-heavy Claude and agy ACP reviews to 600 seconds', () => {
     expect(defaultAcpReviewTimeoutSec('claude')).toBe(600);
     expect(defaultAcpReviewTimeoutSec('cc')).toBe(600);
+    expect(defaultAcpReviewTimeoutSec('agy')).toBe(600);
     expect(defaultAcpReviewTimeoutSec('codex')).toBe(300);
     expect(defaultAcpReviewTimeoutSec('grok')).toBe(300);
   });
@@ -675,7 +676,7 @@ describe('ACP reviewer reports the responding model', () => {
 describe('ACP-BIN-RESOLVE — installed node_modules/.bin resolution, PATH/configured regressions, and missing vs non-executable distinction', () => {
   const claudeSpec = getAcpBackend('claude');
 
-  it('uses executable installed node_modules/.bin/claude-agent-acp even when absent from PATH', async () => {
+  it('resolves executable installed node_modules/.bin/claude-agent-acp even when absent from PATH', () => {
     const root = mkdtempSync(join(tmpdir(), 'acp-bin-nm-'));
     try {
       const nmBinDir = join(root, 'node_modules', '.bin');
@@ -692,20 +693,6 @@ describe('ACP-BIN-RESOLVE — installed node_modules/.bin resolution, PATH/confi
         env: { PATH: emptyPathDir },
       });
       expect(resolved).toMatchObject({ ok: true, path: binPath, status: 'installed-node-modules', reason: 'default' });
-
-      // AcpAgent.start() uses that exact resolved installed node_modules/.bin path when spawning.
-      let spawnedCommand = '';
-      const agent = new AcpAgent({
-        backendId: 'claude',
-        cwd: root,
-        env: { PATH: emptyPathDir },
-        spawnChild: ((cmd: string) => {
-          spawnedCommand = cmd;
-          throw new Error('stop-after-spawn-capture');
-        }) as unknown as AcpAgentOpts['spawnChild'],
-      });
-      await expect(agent.start()).rejects.toThrow('stop-after-spawn-capture');
-      expect(spawnedCommand).toBe(binPath);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

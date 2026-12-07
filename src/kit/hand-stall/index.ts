@@ -20,7 +20,9 @@ import { parseLedgerBoundPolicy, resolveLedgerWait, type HandLedgerFacts, type L
 export type { HandLedgerFacts, LedgerBoundPolicy, LedgerCellWhoFact, LedgerReceiptFact, LedgerReplyFact, ResolvedLedgerWait, ResolvedLedgerWaitKind } from './wait-ledger.js';
 export { extractAwaitedCell, extractAwaitedPr, parseLedgerBoundPolicy, resolveLedgerWait, retargetTextFor } from './wait-ledger.js';
 
-export const HAND_STALL_KINDS = ['working', 'approval', 'pregate', 'landing', 'judge', 'decision', 'dependency', 'silent', 'idle'] as const;
+import { ZOMBIE_ACTIONS, type ZombieAction } from '../stall-elan/zombie.js';
+
+export const HAND_STALL_KINDS = ['working', 'zombie-working', 'approval', 'pregate', 'landing', 'judge', 'decision', 'dependency', 'silent', 'idle'] as const;
 export type HandStallKind = typeof HAND_STALL_KINDS[number];
 const isKind = (v: unknown): v is HandStallKind => (HAND_STALL_KINDS as readonly string[]).includes(String(v));
 
@@ -36,6 +38,7 @@ export interface HandStallPolicy {
   readonly hintTailLines: number;
   readonly hints: readonly ScreenHint[];
   readonly ladder: Readonly<Partial<Record<HandStallKind, LadderStep>>>;
+  readonly zombie: { readonly rungs: readonly ZombieAction[]; readonly unackedMin: number; readonly releaseMin: number; readonly owner: string; readonly probeText: string };
   readonly retargetText: string;
   readonly escalateTo: string;
   readonly ledgerBound: LedgerBoundPolicy;
@@ -70,6 +73,10 @@ export function parseHandStallPolicy(text: string): HandStallPolicy {
     if (typeof s.owner === 'string') step.owner = s.owner;
     ladder[kind(k, `ladder.${k}`)] = step as LadderStep;
   }
+  const zombie = obj(ladderRaw['zombie-working']);
+  const rungs = strs(zombie.rungs);
+  if (rungs.join() !== ZOMBIE_ACTIONS.join() || typeof zombie.owner !== 'string' || typeof zombie.probe_text !== 'string')
+    throw new Error('hand-stall.yaml: invalid zombie-working ladder');
   const safe = obj(o.safe_approval);
   if (typeof o.retarget_text !== 'string' || !o.retarget_text.trim()) throw new Error('hand-stall.yaml: retarget_text missing');
   if (typeof o.escalate_to !== 'string' || !o.escalate_to.trim()) throw new Error('hand-stall.yaml: escalate_to missing');
@@ -79,6 +86,8 @@ export function parseHandStallPolicy(text: string): HandStallPolicy {
     ownerKinds: (Array.isArray(o.owner_kinds) ? o.owner_kinds : []).map((r, i) => { const x = obj(r); if (typeof x.prefix !== 'string' || !x.prefix) throw new Error(`hand-stall.yaml: owner_kinds[${i}].prefix missing`); return { prefix: x.prefix.toUpperCase(), kind: kind(x.kind, `owner_kinds[${i}].kind`) }; }),
     ownerDefault: kind(o.owner_default, 'owner_default'),
     hintTailLines: num(hintsRaw.tail_lines, 'screen_hints.tail_lines'), hints, ladder,
+    zombie: { rungs: ZOMBIE_ACTIONS, unackedMin: num(zombie.unacked_min, 'zombie-working.unacked_min'),
+      releaseMin: num(zombie.release_min, 'zombie-working.release_min'), owner: zombie.owner, probeText: zombie.probe_text },
     retargetText: o.retarget_text, escalateTo: o.escalate_to, ledgerBound: parseLedgerBoundPolicy(o.ledger_bound),
     safe: { allowReasons: strs(safe.allow_reasons), denyLiterals: strs(safe.deny_literals), tempPrefixes: strs(safe.temp_prefixes), lookbackMin: num(safe.lookback_min, 'safe_approval.lookback_min') },
   };
@@ -100,6 +109,9 @@ export interface HandView {
   /** The listing's activity word (working · idle · blocked · exited · unknown). */
   readonly activity?: string;
   readonly lastOutputAtMs?: number;
+  readonly zombieSince?: number;
+  readonly quarantined?: boolean;
+  readonly poolZombie?: boolean;
   /** The screen (plain) — undefined = not read. Only the policy's literal fragments are looked for, in its last lines. */
   readonly screen?: string;
   /** The newest open ✋ this hand raised: its receiver (current rung) is the decision owner. */
@@ -183,6 +195,8 @@ export function classifyHand(v: HandView, nowMs: number, policy: HandStallPolicy
   // ③ the screen, last: literal fragments from the policy (a turn can look busy while it only waits on a pregate process)
   const hint = screenHint(v.screen, policy);
   if (hint) return make(hint.kind, statusSince, 'screen', `화면: ${hint.all.join(' + ')}`, hint.owner);
+  if (working && v.zombieSince !== undefined && !v.approval)
+    return make('zombie-working', v.zombieSince, 'clock', 'No recent work or turn progress', policy.zombie.owner);
   // ④ the output clock
   if (fresh) return make('working', statusSince, 'clock', outAgeMin === null ? '진행(출력 시각 모름)' : `출력 ${outAgeMin}분 전`);
   if (working) return make('silent', v.lastOutputAtMs ?? statusSince, 'clock', state === 'STALLED' ? 'STALLED' : `출력 ${outAgeMin}분 없음`, policy.ladder.silent?.owner);

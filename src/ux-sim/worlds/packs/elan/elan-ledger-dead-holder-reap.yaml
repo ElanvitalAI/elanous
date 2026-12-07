@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-LEDGER-DEAD-HOLDER-REAP
+    module: src/ux-sim/sim-world/elan/elan-ledger-stale-claim-life.ts

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { childResultOf } from '../kit/fleet-conductor/index.js';
 import { GOAL_TIMEOUT_STOP, isGoalTimeoutStop, needsSalvagePush, salvageCheckout } from './capsule-salvage-push.js';
-import { runFleetBatch, type FleetBatchPolicy, type RunFleetBatchInput } from './fleet-batch.js';
+import { batchSlots, runFleetBatch, type FleetBatchPolicy, type RunFleetBatchInput } from './fleet-batch.js';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from './fleet.js';
 
@@ -106,7 +106,7 @@ test('T3 real driver: a goal-timeout stop salvages the dirty tree to a draft PR 
 });
 
 // 출처: #42726 — worker-fleet.yaml batch fixture numbers (goal timeout shortened to 3 min for the scene)
-const POLICY: FleetBatchPolicy = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 8, pollMs: 1, goalTimeoutMin: 3, refuseLocalOnHq: true };
+const POLICY: FleetBatchPolicy = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 3, refuseLocalOnHq: true };
 
 function timeoutFleet(outputPr: Record<string, string>) {
   const stops: string[] = [];
@@ -133,9 +133,13 @@ test('T4 real batch: a timed-out capsule with its salvaged PR is a result (done 
     host: { hostname: 'laptop', totalRamMb: 16384, freeRamMb: 16384, cpus: 16, load1: 0 }, policy: POLICY, sleep: async () => {}, now: () => (t += 60_000) });
   expect(f.stops).toEqual(['goal timeout: over 3 min', 'goal timeout: over 3 min']);
   expect(r.envelopes.map((e) => [e.id, e.state, e.outputPr ?? null])).toEqual([['CELL-A', 'done', '/repo#50005'], ['CELL-B', 'timeout', null]]);
-  expect(r.envelopes[0]!.summary).toBe('over 3 min · salvaged after the goal timeout · incomplete blocked · stopped: goal timeout: over 3 min · salvaged to https://github.com/o/r/pull/50005 (draft · capsule/x) — continue there · CHILD_RESULT CELL-A pr=50005');
+  expect(r.envelopes[0]!.summary).toBe('over 3 min · salvaged to PR 50005 · incomplete blocked · stopped: goal timeout: over 3 min · salvaged to https://github.com/o/r/pull/50005 (draft · capsule/x) — continue there · CHILD_RESULT CELL-A pr=50005');
   expect(r.envelopes[1]!.summary).toBe('over 3 min · incomplete blocked · stopped: goal timeout: over 3 min');
   // the conductor's harvest reads the same line it reads from a finished capsule
   expect(childResultOf(r.envelopes[0]!.summary)).toEqual({ id: 'CELL-A', pr: 50005, head: null, world: null, cell: null });
   expect(childResultOf(r.envelopes[1]!.summary)).toBeNull();
+});
+
+test('large host capacity is not capped at eight', () => {
+  expect(batchSlots({ hostname: 'large', totalRamMb: 131072, freeRamMb: 120000, cpus: 32, load1: 10 }, POLICY).slots).toBe(22);
 });

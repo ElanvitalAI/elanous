@@ -104,6 +104,7 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
       },
       promoteServices: () => ({ ok: true, measurement: `services=${to}` }),
       verify: () => (parseLease(store.read().raw)?.holder === to ? { ok: true, measurement: `verified=${to}` } : { ok: false, measurement: 'verify-fail' }),
+      reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
       rollback: () => ({ ok: true, measurement: 'noop' }),
     });
 
@@ -155,6 +156,7 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
           leaseSwitch: () => ({ ok: true, measurement: '' }),
           promoteServices: () => ({ ok: true, measurement: '' }),
           verify: () => ({ ok: true, measurement: '' }),
+          reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
           rollback: () => ({ ok: true, measurement: '' }),
         },
         handbackMovePorts: {
@@ -163,6 +165,7 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
           leaseSwitch: () => ({ ok: true, measurement: '' }),
           promoteServices: () => ({ ok: true, measurement: '' }),
           verify: () => ({ ok: true, measurement: '' }),
+          reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
           rollback: () => ({ ok: true, measurement: '' }),
         },
         standbyFederationUp: () => ({ ok: true, measurement: '' }),

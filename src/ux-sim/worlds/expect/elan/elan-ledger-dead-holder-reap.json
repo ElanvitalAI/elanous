@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-LEDGER-DEAD-HOLDER-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Reopening the area after a synthetic holder exit retires its row and runs a new Elan on the same area."
+    }
+  }
+}

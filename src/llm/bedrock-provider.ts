@@ -5,7 +5,8 @@
 // ⛔ 순환 방지: `../llm.js` 는 «타입»만 정적으로 가져오고, 값(Anthropic 메시지 변환·추론 배선·SSE 파서)은
 //   호출 때 동적 import 한다 — llm.ts 가 이 모듈을 정적으로 import 해도 로드 순서가 꼬이지 않는다.
 
-import type { LLMProvider } from '../llm.js';
+import { toOpenAITools } from './openai-tool-wire.js';
+import type { LLMProvider } from './types.js';
 import type { LLMConfig as UCLLMConfig } from '../user-config/types.js';
 import { debug, redactSecrets } from '../debug/log.js';
 import { ApiHttpError, fetchApiWithRetry, type FetchApiWithRetryOpts } from '../session-runtime/retry-api.js';
@@ -122,7 +123,7 @@ export function makeBedrockProvider(cfg: UCLLMConfig, deps: BedrockProviderDeps 
       debug.log('llm.bedrock', 'route', { model: wireModel, route });
       if (route === 'mantle-openai') {
         // 비-Anthropic 모델 — OpenAI chat.completions 몸·SSE. Anthropic 쪽 조립(캐시 4슬롯·추론 배선)은 거치지 않는다.
-        const { toOpenAIMessages, toOpenAITools, parseOpenAISSELines } = await import('../llm.js');
+        const { toOpenAIMessages, parseOpenAISSELines } = await import('../llm.js');
         const tools = toOpenAITools(opts.tools);
         const body = {
           model: wireModel,

@@ -160,6 +160,7 @@ describe('HQ-SEATS-ON-STANDBY E4 sim', () => {
               : opTurnReceipt.failures.join(' | '),
           };
         },
+        reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
         rollback: () => {
           const restored = restoreStandbyElsUniverse({ host: 'standby-b', podStateDir, controller });
           return { ok: restored.ok, measurement: restored.detail };

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { hostname } from 'node:os';
@@ -13,8 +13,10 @@ import { inventoryCrontab, listSchedules, openSchedulesDb, type ScheduleRow } fr
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { UserConfig } from '../user-config/types.js';
-import { runGraph, type GraphRunState } from '../graph-runner/runner.js';
+import type { GraphRunState } from '../graph-runner/runner-types.js';
 import { FENCE_ROLES } from '../hq/hq.js';
+import { ensureLoopLogsDir, guardLoopLogFile, loopCronLogPath, openLoopLogFile } from './loop-log.js';
+export { appendLoopLog, ensureLoopLogsDir, guardLoopLogFile, LoopLogTargetError, loopCronLogPath, openLoopLogFile } from './loop-log.js';
 import { dueBefore } from './schedule-due.js';
 import type { CheckEntry } from './checker-contract.js';
 import type { LoopEntry, LoopRoot, LoopRun, LoopStage } from './registry-contract.js';
@@ -246,6 +248,9 @@ export function defaultLoopRoot(): string {
 export const LOOP_ROOTS = ['조율자', '수호자', '판정국', '발행국', '자원국'] as const;
 
 const warnedLegacyRoots = new Set<string>();
+const warnedDuplicateIds = new Set<string>();
+/** The last listLoops pass's isolated duplicate ids → files, so `loop status <id>` can say why the id is missing. */
+let isolatedDuplicates = new Map<string, string[]>();
 
 export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
   const root = resolve(opts.root ?? defaultLoopRoot());
@@ -253,6 +258,7 @@ export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
   const rows = schedules(opts);
   const config = opts.config ?? getUserConfig();
   const loops: LoopEntry[] = [];
+  const duplicateIds = new Map<string, string[]>();
   for (const file of graphFiles(join(root, 'graphs'))) {
     let doc: Record<string, unknown> | null;
     try { doc = parseYaml(readFileSync(file, 'utf8')) as Record<string, unknown> | null; }
@@ -271,13 +277,23 @@ export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
     if (entryRows.length) debug.log('loops.registry', 'cron-entry-match', { id: doc.graph_id, jobs: entryRows.map(row => row.id) });
     if (!declaredCron && !events.length && !matched.length) continue;
     if (!/^[a-zA-Z0-9][\w.-]*$/.test(doc.graph_id)) throw new Error(`unsafe loop graph_id: ${doc.graph_id}`);
-    if (loops.some(loop => loop.id === doc.graph_id)) throw new Error(`duplicate loop graph_id: ${doc.graph_id}`);
     if (header?.root != null && !(LOOP_ROOTS as readonly string[]).includes(String(header.root))) {
       debug.log('loops.registry', 'graph-invalid-root', { id: doc.graph_id, root: String(header.root), file });
       continue;
     }
     if (header?.stage !== undefined && (typeof header.stage !== 'string' || !LOOP_STAGES.includes(header.stage as LoopStage))) {
       debug.log('loops.registry', 'graph-invalid-stage', { id: doc.graph_id, stage: String(header.stage), file });
+      continue;
+    }
+    // LOOP-DUP-GRAPHID (12-07): a second loop graph with the same graph_id used to throw here, which failed the whole
+    // registry — `eln loop list` · `loop status DSP|BRD|COS` · ops status all went red over one codex-mirror twin.
+    // Now the clashing graphs are isolated (all copies dropped · one warning naming every file) and the rest list normally.
+    // Judged after the root/stage checks, so a copy the registry drops anyway never takes a valid one down.
+    if (loops.some(loop => loop.id === doc.graph_id) || duplicateIds.has(doc.graph_id)) {
+      const kept = loops.findIndex(loop => loop.id === doc.graph_id);
+      const files = duplicateIds.get(doc.graph_id) ?? (kept >= 0 ? [join(root, loops[kept]!.file)] : []);
+      if (kept >= 0) loops.splice(kept, 1);
+      duplicateIds.set(doc.graph_id, [...files, file]);
       continue;
     }
     if (header?.root == null && !warnedLegacyRoots.has(file)) {
@@ -301,7 +317,16 @@ export function listLoops(opts: LoopRegistryOptions = {}): LoopEntry[] {
       lastRun: recentRuns(doc.graph_id, stateRoot, 1)[0] ?? null, nextRun: next };
     loops.push(entry);
   }
-  debug.log('loops.registry', 'list', { count: loops.length });
+  isolatedDuplicates = new Map([...duplicateIds].map(([id, files]) => [id, files.map(f => relative(root, f))]));
+  for (const [id, files] of duplicateIds) {
+    const rel = files.map(f => relative(root, f));
+    debug.log('loops.registry', 'graph-duplicate-id', { id, files: rel });
+    if (!warnedDuplicateIds.has(id)) {
+      warnedDuplicateIds.add(id);
+      process.stderr.write(`loop: duplicate loop graph_id ${id} — isolated (${rel.join(' · ')}); the other loops list normally\n`);
+    }
+  }
+  debug.log('loops.registry', 'list', { count: loops.length, ...(duplicateIds.size ? { duplicates: [...duplicateIds.keys()] } : {}) });
   return loops;
 }
 
@@ -796,19 +821,15 @@ export function loopRecentRuns(id: string, opts: LoopRegistryOptions = {}, count
 
 export function loopStatus(id: string, opts: LoopRegistryOptions = {}): LoopEntry & { recentRuns: LoopRun[] } {
   const loop = listLoops(opts).find(entry => entry.id === id);
+  const twins = isolatedDuplicates.get(id);
+  if (!loop && twins) throw new Error(`loop isolated: duplicate graph_id ${id} (${twins.join(' · ')})`);
   if (!loop) throw new Error(`loop not found: ${id}`);
   const recent = recentRuns(id, opts.stateRoot ?? effectiveInstanceRoot());
   debug.log('loops.registry', 'status', { id, runs: recent.length });
   return { ...loop, recentRuns: recent };
 }
 
-/** The crontab line a loop runs — same shape as the other elanous crons: cron starts in $HOME with a thin PATH,
- *  so a bare `elanous graph run <relative file>` fails silently every tick (09-29 steward). */
-export function loopCronLogPath(id: string, stateRoot = effectiveInstanceRoot()): string {
-  if (!stateRoot.trim() || !isAbsolute(stateRoot) || /[\r\n%\0]/.test(stateRoot)) throw new Error('invalid loop cron stateRoot');
-  return join(stateRoot, 'loop-logs', `elanous-loop-${id.replace(/[^\w.-]/g, '_')}.log`);
-}
-
+/** Cron starts with a thin PATH, so enter the checkout and use its resolved Bun executable. */
 export function loopCronCommand(id: string, file: string, root: string, bun = process.execPath, stateRoot = effectiveInstanceRoot()): string {
   // Cron interprets percent and newline before the shell, even inside quotes.
   const q = (value: string) => {
@@ -832,95 +853,6 @@ export function runLoopCron(id: string, file: string, stateRoot: string, deps: {
     const child = (deps.spawn ?? spawnSync)(deps.bun ?? process.execPath, deps.graphArgs ?? ['bin/elanous.mjs', 'graph', 'run', file], { stdio: ['ignore', fd, fd] });
     return child.status ?? 1;
   } finally { closeSync(fd); }
-}
-
-/** A loop log target that is a symlink, a non-regular object, foreign-owned, or writable beyond the owner.
- *  Registration-time string checks cannot guarantee where cron later writes, so every open goes through here. */
-export class LoopLogTargetError extends Error {
-  constructor(reason: string) {
-    super(`unsafe loop log target: ${reason}`);
-    this.name = 'LoopLogTargetError';
-  }
-}
-
-// Group/world write bits: loop cron logs are single-user files; anything broader is a planted target.
-const LOOP_LOG_GROUP_WRITE_MASK = 0o022;
-// O_NOFOLLOW refuses to open a symlinked leaf; O_NONBLOCK keeps a planted FIFO from blocking the open.
-const LOOP_LOG_OPEN_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-
-function assertOwnedByCurrentUser(stats: Stats, what: string): void {
-  const euid = process.geteuid?.() ?? -1;
-  if (stats.uid !== euid) throw new LoopLogTargetError(`${what} is owned by uid ${stats.uid}, not the current user (euid ${euid})`);
-}
-
-function assertOwnerOnlyWritable(stats: Stats, what: string): void {
-  if (stats.mode & LOOP_LOG_GROUP_WRITE_MASK) throw new LoopLogTargetError(`${what} is writable by group/others (mode 0${stats.mode.toString(8)})`);
-}
-
-function assertSafeDirectory(path: string, stats: Stats): void {
-  if (stats.isSymbolicLink() || !stats.isDirectory()) throw new LoopLogTargetError(`${path} is not a real directory`);
-  assertOwnedByCurrentUser(stats, path);
-  assertOwnerOnlyWritable(stats, path);
-}
-
-/** Reject a leaf that exists but is not a plain owner-only file (symlink, FIFO, socket, …). */
-function assertSafeExistingLogFile(path: string, stats: Stats): void {
-  if (stats.isSymbolicLink() || !stats.isFile()) throw new LoopLogTargetError(`${path} is a ${stats.isSymbolicLink() ? 'symlink' : 'non-regular object'}, not a regular log file`);
-  assertOwnedByCurrentUser(stats, path);
-  assertOwnerOnlyWritable(stats, path);
-}
-
-/** Create `stateRoot/loop-logs` behind a barrier: existing components must be real directories we own. */
-export function ensureLoopLogsDir(stateRoot: string): string {
-  const dir = join(stateRoot, 'loop-logs');
-  for (const path of [stateRoot, dir]) {
-    let stats: Stats;
-    try { stats = lstatSync(path); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-    assertSafeDirectory(path, stats);
-  }
-  mkdirSync(dir, { recursive: true });
-  assertSafeDirectory(dir, lstatSync(dir)); // what we actually have now — mkdir follows a symlink planted mid-call
-  return dir;
-}
-
-/** Fail-closed validation of an already-existing log leaf (registration barrier). No-op when the log does not exist yet. */
-export function guardLoopLogFile(logPath: string): void {
-  let stats: Stats;
-  try { stats = lstatSync(logPath); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw error;
-  }
-  assertSafeExistingLogFile(logPath, stats);
-}
-
-/** Open a loop log for append with an open-time barrier: the parent must be a real owned directory,
- *  the leaf must not be a symlink (O_NOFOLLOW), and what the fd points at must be an owner-only regular file. */
-export function openLoopLogFile(logPath: string): number {
-  assertSafeDirectory(dirname(logPath), lstatSync(dirname(logPath)));
-  guardLoopLogFile(logPath);
-  const fd = openSync(logPath, LOOP_LOG_OPEN_FLAGS, 0o644);
-  try {
-    const stats = fstatSync(fd);
-    if (!stats.isFile()) throw new LoopLogTargetError(`${logPath} resolved to a non-regular object`);
-    assertOwnedByCurrentUser(stats, logPath);
-    assertOwnerOnlyWritable(stats, logPath);
-    return fd;
-  } catch (error) {
-    closeSync(fd);
-    throw error;
-  }
-}
-
-/** Append one chunk to a loop's cron log through the open-time barrier. Returns the log path. */
-export function appendLoopLog(id: string, text: string, stateRoot = effectiveInstanceRoot()): string {
-  const logPath = loopCronLogPath(id, stateRoot);
-  ensureLoopLogsDir(stateRoot);
-  const fd = openLoopLogFile(logPath);
-  try { writeSync(fd, text); } finally { closeSync(fd); }
-  return logPath;
 }
 
 export async function setLoopEnabled(id: string, enabled: boolean, yes = false, opts: LoopRegistryOptions = {}): Promise<unknown> {
@@ -982,5 +914,6 @@ export async function setLoopEnabled(id: string, enabled: boolean, yes = false, 
 export async function runLoop(id: string, dryRun = false, opts: LoopRegistryOptions = {}): Promise<GraphRunState> {
   const loop = loopStatus(id, opts);
   debug.log('loops.registry', 'run', { id, dryRun });
+  const { runGraph } = await import('../graph-runner/runner.js');
   return runGraph(join(resolve(opts.root ?? defaultLoopRoot()), loop.file), { dryRun, deps: { root: opts.stateRoot ?? effectiveInstanceRoot() } });
 }

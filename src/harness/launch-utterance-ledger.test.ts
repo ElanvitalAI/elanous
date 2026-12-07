@@ -66,13 +66,16 @@ test('preparation and append failures are observable and fail open', () => {
   expect(recordLaunchUtterance({ source: 'say', launchId: 'tl-not-a-uuid', utterance: 'go' }, root(), now)).toBe(false);
 });
 
-test('system-owned OS alias symlinks (macOS /var, /tmp) are allowed; user-made parent links are refused', () => {
+test('state-root symlink is allowed; unrelated user-made links remain refused', () => {
   const a = root();
   expect(() => assertLedgerPathPolicy(join(a, 'launch-utterances'))).not.toThrow();
   expect(recordLaunchUtterance({ source: 'say', launchId: newLaunchUtteranceId(), utterance: 'via os alias' }, a, now)).toBe(true);
-  const link = join(root(), 'user-link');
-  symlinkSync(a, link, 'dir');
-  expect(() => assertLedgerPathPolicy(join(link, 'deeper', 'launch-utterances'))).toThrow(/symlink refused/);
+  const stateRootLink = join(root(), '.elanous');
+  symlinkSync(a, stateRootLink, 'dir');
+  expect(() => assertLedgerPathPolicy(join(stateRootLink, 'launch-utterances'), stateRootLink)).not.toThrow();
+  const unrelatedLink = join(root(), 'user-link');
+  symlinkSync(a, unrelatedLink, 'dir');
+  expect(() => assertLedgerPathPolicy(join(unrelatedLink, 'deeper', 'launch-utterances'), stateRootLink)).toThrow(/symlink refused/);
 });
 
 test('ask-file bytes that are not lossless UTF-8 keep a byte-exact base64 copy', () => {

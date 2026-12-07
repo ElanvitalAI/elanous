@@ -15,11 +15,13 @@ import type { PageContext, PromoteKind, StepKind, WorldPolicy } from './policy.j
 
 export type StepSurface = 'desktop' | 'companion' | 'cli';
 export type StepStatus = 'ok' | 'failed' | 'refused' | 'waiting' | 'declined';
+export const BROWSER_RUN_COMPLETE = 'run-complete';
 
 export interface BrainPick { id: string; model: string; why: string }
 export interface StepReceipt {
   id: string;
   run: string;
+  actorId?: string;
   at: string;
   surface: StepSurface;
   kind: StepKind;
@@ -57,6 +59,7 @@ export interface StepCard {
   ctx: PageContext;
   status: CardStatus;
   manualBrowserAction?: true;
+  browserTarget?: 'person-browser';
   answeredVia?: string;
   answeredAt?: string;
   /** The receipt of the run that followed the answer. */
@@ -69,6 +72,14 @@ export const STEP_CARD_PREFIX = 'bstep:';
 
 const newId = (prefix: string, now: Date) => `${prefix}-${now.getTime().toString(36)}-${randomBytes(3).toString('hex')}`;
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** Optional correlation carried through a browser actor's existing command inbox. */
+export const validBrowserActorKey = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9.:-]{0,127}$/.test(value);
+
+export function browserRunContext(args: Record<string, unknown>): { run: string; actorId: string } | undefined {
+  return validBrowserActorKey(args.runId) && validBrowserActorKey(args.actorId) ? { run: args.runId, actorId: args.actorId } : undefined;
+}
 
 function readLines<T>(path: string): T[] {
   if (!existsSync(path)) return [];
@@ -90,11 +101,19 @@ export class StepLedger {
 
   private path(name: string): string { return join(this.dir, name); }
 
+  /** The actor reports completion after its final step has settled. */
+  completeRun(run: string, actorId: string, url: string): StepReceipt {
+    return this.record({
+      run, actorId, url, surface: 'cli', kind: 'act', action: BROWSER_RUN_COMPLETE,
+      title: '', input: '', status: 'ok', result: 'Browser run completed.', ms: 0,
+    });
+  }
+
   /** The run a new step on this surface belongs to: the surface's last run unless it went quiet for run_idle_ms. */
   private runFor(surface: StepSurface, nowMs: number): string {
     let last = this.lastRun.get(surface);
     if (!last) {
-      const prev = this.list({ surface, limit: 1 })[0];
+      const prev = this.list({ surface }).find(step => step.actorId === undefined);
       if (prev) last = { run: prev.run, atMs: Date.parse(prev.at) };
     }
     const run = last && nowMs - last.atMs <= this.policy.receipts.runIdleMs ? last.run : newId('r', new Date(nowMs));

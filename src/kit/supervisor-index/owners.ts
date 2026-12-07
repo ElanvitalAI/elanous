@@ -20,7 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { readCases } from '../case-ledger/index.js';
-import { oldAddressesOf } from '../mail-door/addresses.js';
+import { oldAddressesOf, readMailAddressBook } from '../mail-door/addresses.js';
 import { DEFAULT_ORG, orgSpaceOfSeat, type OrgMap } from '../../org/org-map.js';
 
 const REF_RE = /^loop:([a-z][a-z0-9-]*)@([1-9]\d*)$/u;
@@ -65,11 +65,13 @@ export interface Accountability {
 const readYaml = (p: string): unknown => { try { return parse(readFileSync(p, 'utf8')); } catch { return null; } };
 
 /** Every agent.yaml under graphs/loop-agents (id · KPIs · its trigger · supervises rows). */
-export function readAgents(repoRoot: string): AgentDecl[] {
+export function readAgents(repoRoot: string, parseYaml: (text: string) => unknown = parse): AgentDecl[] {
   const dir = join(repoRoot, 'graphs', 'loop-agents');
   if (!existsSync(dir)) return [];
+  const book = readMailAddressBook();
   return readdirSync(dir).sort().flatMap(id => {
-    const j = readYaml(join(dir, id, 'agent.yaml'));
+    let j: unknown;
+    try { j = parseYaml(readFileSync(join(dir, id, 'agent.yaml'), 'utf8')); } catch { return []; }
     if (!isObj(j)) return [];
     const ident = isObj(j.identity) ? j.identity : {};
     const wake = isObj(j.wake) ? j.wake : {};
@@ -80,7 +82,7 @@ export function readAgents(repoRoot: string): AgentDecl[] {
     const supervisor = str(sup.duty) ? { duty: str(sup.duty) } : str(sup.seat) ? { seat: str(sup.seat).toUpperCase() } : {};
     const address = (str(ident.address) || aid).toUpperCase();
     // DSP-RENAME: old addresses = identity.voices ⊕ the mail-door forward rows that end here (THE alias table · old rows read through it)
-    const voices = [...new Set([...(Array.isArray(ident.voices) ? ident.voices : []).map(v => str(v).toUpperCase()).filter(Boolean), ...oldAddressesOf(address)])];
+    const voices = [...new Set([...(Array.isArray(ident.voices) ? ident.voices : []).map(v => str(v).toUpperCase()).filter(Boolean), ...oldAddressesOf(address, book)])];
     return [{ id: aid, address, kpis, trigger: str(wake.registered_as) || null, supervises,
       space: str(j.space).trim().toUpperCase() || null, voices, supervisor }];
   });
@@ -212,8 +214,8 @@ export function ownersLine(a: Pick<Accountability, 'unownedKpis' | 'unownedDetec
 /**
  * BOARD-SEAT-OWNER (대표 11-30) — the throughput levers' owners next to the KPI owners: one row per constraint kind with its lever
  * (src/loops/throughput-controller.ts LEVERS) and the seat the top-blocker line names (graphs/policies/op-world.yaml top_blocker
- * kinds · «-» = the kind is not ranked there). Pure; the CLI passes both tables.
+ * kinds · «-» = no explicit policy owner). Pure; the CLI passes both tables.
  */
-export function leverOwnerRows(levers: Readonly<Record<string, { readonly id: string; readonly owner: string }>>, blockerOwners: Readonly<Record<string, string>>): string[] {
+export function leverOwnerRows(levers: Readonly<Record<string, { readonly id: string; readonly owner: string }>>, blockerOwners: Readonly<Partial<Record<string, string>>>): string[] {
   return Object.entries(levers).map(([kind, l]) => `lever\t${kind}\t${l.id}\t${l.owner}\t${blockerOwners[kind] ?? '-'}`);
 }

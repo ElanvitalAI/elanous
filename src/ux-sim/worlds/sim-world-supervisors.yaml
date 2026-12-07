@@ -5,6 +5,7 @@ schema: 1
 world: supervisors
 scenarios:
   - { id: AGY-HQ-HOME, module: src/ux-sim/sim-world/supervisors/agy-hq-home.ts }
+  - { id: SUPERVISE-VIA-WORKER-REGISTRY-1, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
   - { id: SUP-WORKER-STALL-RESTART, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
   - { id: SUP-WORKER-ORPHAN-STOP, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
   - { id: SUP-WORKER-APPROVAL-CARD, module: src/ux-sim/sim-world/supervisors/worker-registry.ts }
@@ -30,6 +31,7 @@ scenarios:
   - { id: WORK-NEXT-AFTER-CUT, module: src/ux-sim/sim-world/supervisors/work-next-after-cut.ts }
   - { id: CUT-NEXT-BOARD, module: src/ux-sim/sim-world/supervisors/cut-next-board.ts }
   - { id: ASSIGN-ONE-WRITER, module: src/ux-sim/sim-world/supervisors/assign-one-writer.ts }
+  - { id: WORK-NEXT-HOST-DISK-GATE, module: src/ux-sim/sim-world/supervisors/work-next-host-disk-gate.ts }
   - { id: RELEASE-CUT-OWNER, module: src/ux-sim/sim-world/supervisors/release-cut-owner.ts }
   - { id: SUP-SUBJECT-LOST, module: src/ux-sim/sim-world/supervisors/common.ts }
   - { id: SUP-GUARDIAN-PULSE, module: src/ux-sim/sim-world/supervisors/common.ts }
@@ -51,6 +53,7 @@ scenarios:
   - { id: SUP-V3-POLICY-FAULT, module: src/ux-sim/sim-world/supervisors/v3.ts }
 
   - { id: SUP-WIP1-ACTIVE, module: src/ux-sim/sim-world/supervisors/wip1-active.ts }
+  - { id: SEAT-POOL-IDLE-IGNORES-WIP, module: src/ux-sim/sim-world/supervisors/seat-pool-wip.ts }
   - { id: SUP-YAML-RUNTIME, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
   - { id: SUP-YAML-SHIPPED, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
   - { id: SUP-RETIRE-ABSORB, module: src/ux-sim/sim-world/supervisors/retire.ts }
@@ -67,6 +70,7 @@ scenarios:
   - { id: TRIG-NOFIRE-EQUAL, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
   - { id: TRIG-SHIPPED-OP-SILENCE, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
   - { id: TRIG-SHIPPED-MIRROR-FRESH, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: LOOP-ABSENT-WINDOW-EQ-PERIOD, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
   - { id: TRIG-ABS-NEVER-GRACE, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
   - { id: TRIG-ABS-RESTART, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
   - { id: TRIG-ABS-REARM, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
@@ -126,6 +130,7 @@ scenarios:
   - { id: SUP-PLUGIN-GUARDIAN, module: src/ux-sim/sim-world/supervisors/plugin-install.ts }
   - { id: SUP-PLUGIN-FAULTS, module: src/ux-sim/sim-world/supervisors/plugin-install.ts }
   - { id: SUP-PLUGIN-ALL, module: src/ux-sim/sim-world/supervisors/plugin-install.ts }
+  - { id: AUD-OWNER-REPLY-LOOP, module: src/ux-sim/sim-world/supervisors/audit-owner-reply-loop.ts }
   - { id: SUP-AUDITOR-HEALTHY, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
   - { id: SUP-AUDITOR-STALE, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
   - { id: SUP-AUDITOR-WATCH-ONLY, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
@@ -182,6 +187,7 @@ scenarios:
   - { id: JB-SIM-GREEN, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
   - { id: JB-SIM-SCENE-MISMATCH, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
   - { id: JB-SIM-REGRESSION, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
+  - { id: QA-UP-JUDGE-NOT-SIGNED-D7DF77, module: src/ux-sim/sim-world/supervisors/judge-not-signed.ts }
   - { id: JB-SIM-E4, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
   - { id: JB-SIM-CARRY-MERGE, module: src/ux-sim/sim-world/supervisors/sim-receipt-carry.ts }
   - { id: JB-SIM-CARRY-OWN-CHANGED, module: src/ux-sim/sim-world/supervisors/sim-receipt-carry.ts }
@@ -256,6 +262,7 @@ scenarios:
   - { id: REVIEW-MIX-CLAUDE-POOL, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
   - { id: REVIEW-MIX-GEMINI-ACP, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
   - { id: STAGE-SLOTS, module: src/ux-sim/sim-world/supervisors/stage-slots.ts }
+  - { id: STAGE-SLOTS-WAIT-P50-AUTHOR, module: src/ux-sim/sim-world/supervisors/stage-slots-wait-p50-author.ts }
   - { id: NAPC-GREEN-SIGN, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
   - { id: NAPC-REVIEW-EDGES, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
   - { id: NAPC-JUDGE-REJECTED, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
@@ -266,6 +273,7 @@ scenarios:
   - { id: SUP-BLOCK-CHURN-AT-DOOR, module: src/ux-sim/sim-world/supervisors/block-churn.ts }
   - { id: SUP-BLOCK-AUTO-ANSWER, module: src/ux-sim/sim-world/supervisors/block-auto-answer.ts }
   - { id: SUP-BLOCK-RUNNER-STATUS, module: src/ux-sim/sim-world/supervisors/block-runner-status.ts }
+  - { id: BLOCK-ON-NO-PANE-ROUTE, module: src/ux-sim/sim-world/supervisors/block-on-no-pane-route.ts }
   - { id: SUP-STEWARDS-LIVE, module: src/ux-sim/sim-world/supervisors/stewards-live.ts }
   - { id: SUP-FEATURE-OVERLAP, module: src/ux-sim/sim-world/supervisors/feature-overlap.ts }
   - { id: SUP-FEATURE-OVERLAP-AT-CLAIM, module: src/ux-sim/sim-world/supervisors/feature-overlap-at-claim.ts }
@@ -324,6 +332,7 @@ scenarios:
   - { id: SUP-REL-LOOP-STABLE, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
   - { id: SUP-REL-LOOP-FAULTS, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
   - { id: LAND-SMART-MERGE-REGISTRY, module: src/ux-sim/sim-world/supervisors/land-smart-merge.ts }
+  - { id: LAND-SMART-MERGE-SEMANTIC-GUARD, module: src/ux-sim/sim-world/supervisors/land-smart-merge-semantic-guard.ts }
   - { id: REPAIR-LANE, module: src/ux-sim/sim-world/supervisors/repair-lane.ts }
   - { id: REPAIR-THROUGHPUT, module: src/ux-sim/sim-world/supervisors/repair-throughput.ts }
   # HQ-MOVE-VIA-FEDERATION (0.4.2 P1) — OP-approved Guardian HQ move A->B via federation export + WAL transfer + federation up + readonly retire + rollback
@@ -373,6 +382,7 @@ scenarios:
   - { id: GATE-DESK-S5, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
   - { id: GATE-DESK-S6, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
   # LAND-DECIDE-INCREMENTAL (0.4.3 P0) — incremental decide cache + immediate single-PR re-decide on smart-merge push
+  - { id: LAND-FINISHER-TO-DESK, module: src/ux-sim/sim-world/supervisors/land-finisher-to-desk.ts }
   - { id: LAND-DECIDE-INCREMENTAL, module: src/ux-sim/sim-world/supervisors/land-decide-incremental.ts }
   # TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT 2c) — the land tick submits land-run jobs to the gate desk and never waits (edges ⊕ throughput)
   - { id: TRAIN-DESK-E1, module: src/ux-sim/sim-world/supervisors/train-desk.ts }
@@ -444,3 +454,5 @@ scenarios:
   - { id: SUP-HOST-MAINT-FAULTS, module: src/ux-sim/sim-world/supervisors/host-maint-window-cadence.ts }
   # OP-PROXY-LESSON-LOOP (0.4.2 P0) — synthetic test-universe lesson-loop receipt (card, readback, required retro items, op-eval first line, actionless incomplete, KPI, faults & edge)
   - { id: SUP-OP-PROXY-LESSON-LOOP, module: src/ux-sim/sim-world/supervisors/op-proxy-lesson-loop.ts }
+  - { id: LANE-CLASSIFIER-JEV-FALLBACK, module: src/ux-sim/sim-world/supervisors/lane-classifier.ts }
+  - { id: LANE-CLASSIFIER-JEV-ANSWERS, module: src/ux-sim/sim-world/supervisors/lane-classifier.ts }

@@ -7,13 +7,14 @@ import { mkdirSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { daemonMcpPorts, type ToolRun, type WorldPorts } from './bridge.js';
+import { memberPagePublishPort } from './member-publish.js';
 import type { WorldPolicy } from './policy.js';
 import type { BrainPick } from './receipts.js';
 
-export function execArgv(bin: string, argv: readonly string[], opts: { cwd: string; timeoutMs: number; outputChars: number }): Promise<ToolRun> {
+export function execArgv(bin: string, argv: readonly string[], opts: { cwd: string; timeoutMs: number; outputChars: number; jsonResponse?: boolean }): Promise<ToolRun> {
   return new Promise((resolve) => {
     execFile(bin, [...argv], { cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-      const out = `${String(stdout)}${stderr ? `${stdout ? '\n' : ''}${String(stderr)}` : ''}`.trim();
+      const out = !err && opts.jsonResponse ? String(stdout).trimEnd().slice(-opts.outputChars) : `${String(stdout)}${stderr ? `${stdout ? '\n' : ''}${String(stderr)}` : ''}`.trim();
       const text = out.length > opts.outputChars ? `${out.slice(0, opts.outputChars)}…` : out;
       if (!err) { resolve({ ok: true, text: text || '(no output)' }); return; }
       const e = err as NodeJS.ErrnoException & { killed?: boolean; code?: string | number };
@@ -47,9 +48,10 @@ export function liveWorldPorts(policy: WorldPolicy, configDir: string, home = ho
   };
   return {
     ...daemonMcpPorts(baseUrl, policy, fetch, () => { try { return readFileSync(join(configDir, 'acp-token'), 'utf8').trim() || null; } catch { return null; } }),
-    runCli: async (argv, detach) => detach
+    publishMemberPage: memberPagePublishPort(configDir),
+    runCli: async (argv, detach, limits) => detach
       ? spawnDetached(policy.cli.bin, argv, join(configDir, policy.receipts.dir, 'runs'))
-      : execArgv(policy.cli.bin, argv, { cwd: home, timeoutMs: policy.cli.timeoutMs, outputChars: policy.shell.outputChars }),
+      : execArgv(policy.cli.bin, argv, { cwd: home, timeoutMs: limits?.timeoutMs ?? policy.cli.timeoutMs, outputChars: limits?.outputChars ?? policy.shell.outputChars, jsonResponse: !!limits }),
     runLocal: (argv) => execArgv(argv[0]!, argv.slice(1), { cwd: home, timeoutMs: policy.shell.timeoutMs, outputChars: policy.shell.outputChars }),
     async chooseBrain(role): Promise<BrainPick | { refused: string }> {
       // eslint-disable-next-line @typescript-eslint/no-require-imports

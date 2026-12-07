@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-NEXT-HOST-DISK-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 WORK-NEXT-HOST-DISK-GATE",
+      "reason": "A parked hand cannot claim from any board below its host disk floor or during a guardian disk hold. Existing work can continue, and a healthy host at the floor can claim the ready cell."
+    }
+  }
+}

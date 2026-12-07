@@ -194,6 +194,10 @@ describe('the mission actions over fake ports', () => {
     const ended = body(await call(w, states, { action: 'mission', sub: 'end', summary: '## Result\n\nfakejq-cli is missing; the plan needs brew.' }));
     expect(ended).toMatchObject({ ok: true, attached: { ok: true, pane: 'eln1' } });
     expect(w.attached).toEqual([['eln1', [String(ended.path), join(w.root, 'record-side1.cast')]]]);
+    const completed = [...states.values()].find(state => state.completed)?.completed;
+    expect(completed?.files).toEqual([String(ended.path), join(w.root, 'record-side1.cast')]);
+    expect(completed?.mission.recordingStartedAt).toBeNumber();
+    expect(completed?.mission.recordingEndedAt).toBeNumber();
     const report = readFileSync(String(ended.path), 'utf8');
     for (const line of ['# Mission: Check README install\n', `- Folder: ${folder}\n`, '- Commands run: 1 (network: 1)\n', '- Scripts saved: check-readme\n', `- Recording: ${join(w.root, 'record-side1.cast')}\n`,
       '1. ✓ Clone\n2. ▶ Read README\n3. ⚠ Get the tool — blocked: fakejq-cli is not installed\n', '## Summary\n\n## Result\n\nfakejq-cli is missing; the plan needs brew.\n']) expect(report).toContain(line);

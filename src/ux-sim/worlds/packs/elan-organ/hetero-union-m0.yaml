@@ -1,0 +1,10 @@
+# HETERO-M2-BODY-ADAPTER-6
+schema: 1
+world: elan-organ
+scenarios:
+  # L1: Make a brief, verify its handoff, and finish.
+  - { id: VERB-PLAIN-DIR, module: src/ux-sim/sim-world/graph/verb-plain-dir.ts }
+  # L2: A body is unavailable or rate-limited, a review rejects the draft, or a child times out.
+  - { id: BODY-FALLBACK, module: src/ux-sim/sim-world/worker/body-parity.ts }
+  - { id: VERB-PLAIN-DIR-REVIEW-REWORK, module: src/ux-sim/sim-world/graph/verb-plain-dir.ts }
+  - { id: CHILD-WORK-GRAPH-TIMEOUT-PARTIAL, module: src/ux-sim/sim-world/fleet/child-work-graph.ts }

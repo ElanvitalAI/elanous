@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WORK-NEXT-SKIP-BLOCKED-COORD-OWNED, module: src/ux-sim/sim-world/supervisors/work-next-skip-blocked-coord-owned.ts }

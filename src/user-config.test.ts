@@ -341,18 +341,14 @@ test('harness.nestedElanousMaxDepth defaults to 2, validates and survives saving
   expect(buildUserConfig(configPath).harness?.nestedElanousMaxDepth).toBe(4);
 });
 
-test('harness revert guard depth defaults, validates, and survives config save', () => {
-  writeConfig({});
-  expect(buildUserConfig(configPath).harness?.revertGuard?.depth).toBe(50);
-  for (const depth of [0, -2, 1.5, '12', null]) {
-    writeConfig({ harness: { revertGuard: { depth } } });
-    expect(buildUserConfig(configPath).harness?.revertGuard?.depth).toBe(50);
-  }
-  writeConfig({ harness: { revertGuard: { depth: 7 } } });
+test('legacy harness revert guard depth is retired and removed on save', () => {
+  const raw = { harness: { revertGuard: { depth: 7 } } };
+  writeConfig(raw);
+  expect(findRetiredConfigKeys(raw).map(({ path }) => path)).toContain('harness.revertGuard.depth');
   const config = buildUserConfig(configPath);
-  expect(config.harness?.revertGuard?.depth).toBe(7);
+  expect(config.harness).not.toHaveProperty('revertGuard');
   saveUserConfig(config, configPath);
-  expect(buildUserConfig(configPath).harness?.revertGuard?.depth).toBe(7);
+  expect(JSON.parse(readFileSync(configPath, 'utf8')).harness).not.toHaveProperty('revertGuard');
 });
 
 test('loop owners parse seat overrides, default to OP and warn once per invalid value', () => {

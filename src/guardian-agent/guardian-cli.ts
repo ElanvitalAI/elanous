@@ -1,11 +1,25 @@
 // `eln loop guardian tick|status|voice` · `eln res reap [--apply] [--host h]` · `eln res reap register` · `eln res host pick`.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { butlerHome, fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, runGuardian } from './body.js';
 
 const stateRoot = () => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
+async function writeGuardianTick(root: string, at: string, report: object): Promise<void> {
+  const { compiledFirstKpi, tickKpiLine } = await import('../loop-agent/v3/tick-kpi.js');
+  const { readPrescriptionLatency } = await import('../kit/liaison/flow-measures.js');
+  const primary = compiledFirstKpi(GUARDIAN_ID);
+  if (!primary) throw new Error('Guardian primary KPI is missing');
+  const home = butlerHome(root, GUARDIAN_ID);
+  mkdirSync(home, { recursive: true });
+  const file = join(home, 'last-tick.json');
+  const temporary = `${file}.${process.pid}.tmp`;
+  const value = readPrescriptionLatency(root, Date.parse(at));
+  writeFileSync(temporary, JSON.stringify({ ...report, at, kpiLine: tickKpiLine(primary, value) }));
+  renameSync(temporary, file);
+}
+
 const guardianMemory = () => fileMemory(stateRoot(), { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
 
 /** GUARDIAN-V3-SMART: the voice cards from the ONE definition — soul.md ⊕ the agent.yaml soul block · goal ⊕ KPIs ⊕ done-when ⊕
@@ -50,8 +64,7 @@ export function registerGuardianCommands(loop: Command): void {
         const inbox = await guardianOwnInbox(live);
         const voice = inbox ? inbox.answered : 0;
         const summary = { ...report, voice, ...(inbox ? { inbox } : {}) };
-        mkdirSync(butlerHome(live.stateRoot, GUARDIAN_ID), { recursive: true });
-        writeFileSync(join(butlerHome(live.stateRoot, GUARDIAN_ID), 'last-tick.json'), JSON.stringify(summary));
+        await writeGuardianTick(live.stateRoot, new Date().toISOString(), summary);
         await (await import('../loop-agent/live.js')).liveJournalRollup(GUARDIAN_ID); // SUPERVISOR-CORRECTION-JOURNAL
         console.log(o.json ? JSON.stringify(summary) : `guardian ${report.level} · reaped ${JSON.stringify(report.reaped)} · route ${report.route ?? '-'} · max load/ncpu ${report.kpi.maxRatio?.toFixed(2) ?? '?'} (over: ${report.kpi.overloaded.join(',') || 'none'})${report.kpi.unnormalized !== undefined ? ` · 미정상화 사건 ${report.kpi.unnormalized ?? '?'} (target 0)` : ''} · proposals ${report.proposals.length} · → OP ${report.escalations.length} · voice ${voice}`);
       } finally { live.close(); }
@@ -126,6 +139,7 @@ export function registerGuardianCommands(loop: Command): void {
           const inbox = await guardianOwnInbox().catch(() => null);
           if (inbox && (inbox.read || inbox.hands.open || inbox.fold.seen)) Object.assign(r, { inbox });
           Object.assign(r, { cliElapsedMs: Date.now() - t0 }); // GUARDIAN-PULSE-BUDGET: the whole command (census ⊕ body ⊕ brain turns) vs the 600 s node
+          await writeGuardianTick(stateRoot(), new Date().toISOString(), r);
           console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}`);
         } finally { d.close(); }
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }

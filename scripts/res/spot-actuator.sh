@@ -39,6 +39,8 @@ JOIN_REGION=$(j .joinRegion); [[ -n $JOIN_REGION ]] || JOIN_REGION=$region
 join_key_drop() { local b; b=$(j .joinBucket); [[ -n $b ]] || return 0; timeout 60 aws s3 rm "s3://$b/spot-join/$1/" --recursive --only-show-errors --region "$JOIN_REGION" >/dev/null 2>&1 || true; }
 die() { local rc=$1; shift; printf '%s\n' "$*" >&2; jq -nc --arg e "$*" '{error:$e}'; exit "$rc"; }
 gc() { gcloud "$@" --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet 2>&1; }
+# a JSON read: stderr (the impersonation WARNING) must not land in the answer jq parses
+gcj() { gcloud "$@" --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet 2>/dev/null; }
 # Distinguish capacity stockouts from account quota changes during a batch.
 NOSTOCK='InsufficientInstanceCapacity|SpotMaxPriceTooLow|capacity-not-available|InsufficientCapacity|Unsupported.*spot|ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources|stockout|STOCKOUT'
 
@@ -135,15 +137,15 @@ case $step in
         kinds=$(jq -r --arg type "$type" '. + [$type] | unique[]' <<<"$active")
         cpus=$(timeout 30 aws ec2 describe-instance-types --region "$region" --instance-types $kinds \
           --query 'InstanceTypes[].[InstanceType,VCpuInfo.DefaultVCpus]' --output json) || die 1 "AWS vCPU counts unavailable"
-        jq -en --arg pool "aws/$region/$pool" --arg type "$type" --argjson limit "$limit" --argjson active "$active" --argjson cpus "$cpus" '
+        jq -cen --arg pool "aws/$region/$pool" --arg type "$type" --argjson limit "$limit" --argjson active "$active" --argjson cpus "$cpus" '
           ($cpus | map({key: .[0], value: .[1]}) | from_entries) as $sizes |
           {pool: $pool, units: $sizes[$type], available: ([$limit - ([$active[] | $sizes[.] // error("missing vCPU count")] | add // 0), 0] | max)} |
           select(($limit | type) == "number" and (.units // 0) > 0)' || die 1 "AWS quota unreadable" ;;
       gcp)
         family=$(printf "%s" "${type%%-*}" | tr "[:lower:]" "[:upper:]"); units=${type##*-}
         [[ $units =~ ^[1-9][0-9]*$ ]] || die 2 "unsupported GCP machine type: $type"
-        quotas=$(gc compute regions describe "$region" --format='json(quotas)') || die 1 "GCP regional quota unavailable"
-        jq -e --arg region "$region" --arg family "${family}_CPUS" --arg market "$market" --argjson units "$units" '
+        quotas=$(gcj compute regions describe "$region" --format='json(quotas)') || die 1 "GCP regional quota unavailable"
+        jq -ce --arg region "$region" --arg family "${family}_CPUS" --arg market "$market" --argjson units "$units" '
           (.quotas | map(select(.metric == $family or (.metric == "PREEMPTIBLE_CPUS" and .limit > 0 and $market == "spot")))) as $pools |
           ($pools | map(select(.metric == "PREEMPTIBLE_CPUS")) | first // $pools[0]) |
           select((.limit | type) == "number" and (.usage | type) == "number") |
@@ -177,6 +179,10 @@ case $step in
       # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
       pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
       [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq %s || true; }\n' "$pk"
+      # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
+      # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
+      # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
+      printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
       printf 'systemctl stop tailscaled; rm -f /var/lib/tailscale/tailscaled.state; systemctl start tailscaled\n'
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
       printf 'for i in 1 2 3 4 5; do tailscale up --reset --auth-key=file:/root/.ts.key --hostname="$HN" && break; sleep 10; done\nrm -f /root/.ts.key\n'
@@ -249,6 +255,9 @@ case $step in
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "dpkg -s $pk >/dev/null 2>&1 || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pk >/dev/null 2>&1; dpkg -s $pk >/dev/null 2>&1; }" \
         || die 1 "packages missing on $host: $pk"
     fi
+    # SPOT-SIM-USERNS: a worker joined before the boot line (or an image that resets it) is fixed here — the sim sandbox probe must pass
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'unshare -rn true 2>/dev/null || { sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 && echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo -n tee /etc/sysctl.d/60-elanous-sim-userns.conf >/dev/null; unshare -rn true; }' \
+      || die 1 "sim network sandbox (unshare -rn) unusable on $host — sim-scene / E4 runs would all read infra-error"
     jq -nc --arg v "$v" '{eln:$v}' ;;
 
   auth)
@@ -343,7 +352,7 @@ EOS
       aws) aws ec2 describe-instances --region "$region" --filters "Name=tag:owner,Values=$OWNER" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
              --query 'Reservations[].Instances[].{host:Tags[?Key==`elanous-host`]|[0].Value,instanceId:InstanceId,state:State.Name,type:InstanceType,zone:Placement.AvailabilityZone}' --output json 2>/dev/null \
              | jq -c '{instances:.}' || die 1 "list failed" ;;
-      gcp) gc compute instances list --filter "labels.owner=$OWNER" --format=json | jq -c '{instances:[.[]|{host:.labels["elanous-host"],instanceId:.name,state:(.status|ascii_downcase),type:(.machineType|split("/")|last),zone:(.zone|split("/")|last)}]}' || die 1 "list failed" ;;
+      gcp) gcj compute instances list --filter "labels.owner=$OWNER" --format=json | jq -c '{instances:[.[]|{host:.labels["elanous-host"],instanceId:.name,state:(.status|ascii_downcase),type:(.machineType|split("/")|last),zone:(.zone|split("/")|last)}]}' || die 1 "list failed" ;;
     esac ;;
 
   *) die 2 "unknown step $step" ;;

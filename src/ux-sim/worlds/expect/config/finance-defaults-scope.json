@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "config/CFG-DEFAULT-FINANCE-R2-1": {
+      "expect": "green",
+      "reason": "Checks the finance scope report against config defaults and synthetic preference writes.",
+      "greenSince": "2026-12-07 CFG-DEFAULT-FINANCE-R2-1"
+    }
+  }
+}

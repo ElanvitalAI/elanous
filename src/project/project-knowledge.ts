@@ -26,6 +26,7 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { HASH_DIM, hashEmbed } from '../domains/knowledge-hash-embed.js';
 import { RRF_K, chunkReport, cosine, knowledgeDbPath, openKnowledgeDb } from '../domains/knowledge.js';
 import { ftsQuery } from '../domains/surface-events.js';
+import { ensureProjectRelationTables, markdownClaims, projectRelationPaths, reconcileProjectRelations, sheetClaims, type RelationDirection } from './project-relations.js';
 import { ProjectStore } from './project-store.js';
 
 // ── policy ──────────────────────────────────────────────────────────
@@ -84,7 +85,7 @@ export function loadProjectKnowledgePolicy(path = projectKnowledgePolicyPath()):
 
 export type KnowledgeStatus = 'pending' | 'indexed' | 'failed' | 'missing' | 'too-large' | 'unsupported';
 
-export interface KnowledgeFileState { readonly mtimeMs: number; readonly size: number; readonly chunks: number }
+export interface KnowledgeFileState { readonly mtimeMs: number; readonly size: number; readonly chunks: number; readonly relationsIndexed?: boolean }
 
 export interface KnowledgeEntry {
   readonly id: string;
@@ -121,10 +122,10 @@ export function isSupportedKnowledgeFile(name: string): boolean {
 }
 
 /** One extracted piece of a file with its citation locator (page · sheet · lines). */
-export interface KnowledgeSegment { readonly text: string; readonly locator: string | null }
+export interface KnowledgeSegment { readonly text: string; readonly locator: string | null; readonly claims?: ReturnType<typeof sheetClaims> }
 
 /** Extract text segments; PDF pages and spreadsheet sheets keep their own locator for citations. */
-export async function extractKnowledgeSegments(path: string): Promise<KnowledgeSegment[]> {
+export async function extractKnowledgeSegments(path: string, displayName?: string): Promise<KnowledgeSegment[]> {
   const ext = extname(path).toLowerCase();
   if (ext === '.pdf') {
     const { PDFParse } = await import('pdf-parse');
@@ -146,7 +147,11 @@ export async function extractKnowledgeSegments(path: string): Promise<KnowledgeS
     const wb = XLSX.read(readFileSync(path));
     return wb.SheetNames.flatMap((name) => {
       const sheet = wb.Sheets[name];
-      return sheet && sheet['!ref'] ? [{ text: XLSX.utils.sheet_to_csv(sheet), locator: `sheet ${name}` }] : [];
+      if (!sheet?.['!ref']) return [];
+      const claims = displayName === undefined ? undefined : sheetClaims(displayName, name,
+        XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, raw: false, defval: '', blankrows: true }),
+        XLSX.utils.decode_range(sheet['!ref']).s.r + 1);
+      return [{ text: XLSX.utils.sheet_to_csv(sheet), locator: `sheet ${name}`, claims }];
     });
   }
   return [{ text: readFileSync(path, 'utf8'), locator: null }];
@@ -242,7 +247,11 @@ export class ProjectKnowledge {
   close(): void { this.db?.close(); this.db = null; }
 
   private database(): Database {
-    this.db ??= openKnowledgeDb(this.dbPath);
+    if (!this.db) {
+      const db = openKnowledgeDb(this.dbPath);
+      ensureProjectRelationTables(db);
+      this.db = db;
+    }
     return this.db;
   }
 
@@ -386,13 +395,21 @@ export class ProjectKnowledge {
 
   private deleteChunks(projectId: string, entryId: string, fileKey?: string): number {
     const db = this.database();
+    return db.transaction(() => {
+      reconcileProjectRelations(db, projectKnowledgeDomain(projectId), entryId, fileKey, [], this.now().toISOString());
+      return this.deletePassages(projectId, entryId, fileKey);
+    }).immediate();
+  }
+
+  private deletePassages(projectId: string, entryId: string, fileKey?: string): number {
+    const db = this.database();
     const like = `project:${projectId}:${entryId}:${fileKey === undefined ? '' : `${escapeLike(fileKey)}#`}%`;
     db.prepare(`DELETE FROM docs_fts WHERE id IN (SELECT id FROM docs WHERE id LIKE ? ESCAPE '\\')`).run(like);
     return Number(db.prepare(`DELETE FROM docs WHERE id LIKE ? ESCAPE '\\'`).run(like).changes ?? 0);
   }
 
   private async indexFile(projectId: string, entry: KnowledgeEntry, file: string, fileKey: string, displayName: string): Promise<number> {
-    return this.indexSegments(projectId, entry, file, fileKey, displayName, await extractKnowledgeSegments(file));
+    return this.indexSegments(projectId, entry, file, fileKey, displayName, await extractKnowledgeSegments(file, displayName));
   }
 
   private indexSegments(projectId: string, entry: KnowledgeEntry, file: string, fileKey: string, displayName: string, segments: readonly KnowledgeSegment[]): number {
@@ -404,7 +421,11 @@ export class ProjectKnowledge {
     const insFts = db.prepare(`INSERT INTO docs_fts (id, search_text) VALUES (?, ?)`);
     const domain = projectKnowledgeDomain(projectId);
     const write = db.transaction(() => {
-      this.deleteChunks(projectId, entry.id, fileKey);
+      this.deletePassages(projectId, entry.id, fileKey);
+      const claims = extname(file).toLowerCase() === '.md'
+        ? segments.flatMap(({ text }) => markdownClaims(displayName, text))
+        : segments.flatMap(({ claims }) => claims ?? []);
+      reconcileProjectRelations(db, domain, entry.id, fileKey, claims, ts);
       chunks.forEach((chunk, i) => {
         const id = `project:${projectId}:${entry.id}:${fileKey}#${i}`;
         const v = hashEmbed(`${displayName}\n${chunk.text}`);
@@ -413,7 +434,7 @@ export class ProjectKnowledge {
         insFts.run(id, `${displayName} ${chunk.locator ?? ''}\n${chunk.text}`);
       });
     });
-    write();
+    write.immediate();
     return chunks.length;
   }
 
@@ -471,10 +492,10 @@ export class ProjectKnowledge {
         if (prev) { this.deleteChunks(projectId, entry.id, fileKey); const { [fileKey]: _big, ...rest } = entry.fileStates; entry.fileStates = rest; indexed++; }
         continue;
       }
-      if (prev && prev.mtimeMs === fst.mtimeMs && prev.size === fst.size) continue;
+      if (prev?.relationsIndexed && prev.mtimeMs === fst.mtimeMs && prev.size === fst.size) continue;
       try {
         const chunks = this.indexSegments(projectId, entry, file, fileKey, isFolder ? `${entry.name}/${fileKey}` : entry.name, [{ text: readFileSync(file, 'utf8'), locator: null }]);
-        entry.fileStates = { ...entry.fileStates, [fileKey]: { mtimeMs: fst.mtimeMs, size: fst.size, chunks } };
+        entry.fileStates = { ...entry.fileStates, [fileKey]: { mtimeMs: fst.mtimeMs, size: fst.size, chunks, relationsIndexed: true } };
         indexed++;
       } catch { /* the async sync records the error */ }
     }
@@ -536,12 +557,12 @@ export class ProjectKnowledge {
           continue;
         }
         const prev = entry.fileStates[fileKey];
-        if (!force && prev && prev.mtimeMs === fst.mtimeMs && prev.size === fst.size) {
+        if (!force && prev?.relationsIndexed && prev.mtimeMs === fst.mtimeMs && prev.size === fst.size) {
           states[fileKey] = prev; unchanged++; continue;
         }
         try {
           const chunks = await this.indexFile(projectId, entry, file, fileKey, displayName);
-          states[fileKey] = { mtimeMs: fst.mtimeMs, size: fst.size, chunks };
+          states[fileKey] = { mtimeMs: fst.mtimeMs, size: fst.size, chunks, relationsIndexed: true };
           indexed++;
         } catch (error) {
           failed++;
@@ -572,6 +593,11 @@ export class ProjectKnowledge {
     this.writeManifest(projectId, current);
     debug.log('project.knowledge', 'synced', { indexed, removed, unchanged, failed });
     return { indexed, removed, unchanged, failed };
+  }
+
+  relations(projectId: string, from: string, direction: RelationDirection, depth: number) {
+    this.requireProject(projectId);
+    return projectRelationPaths(this.database(), projectKnowledgeDomain(projectId), from, direction, depth);
   }
 
   // ── retrieval (synchronous — the daemon's turn builder calls it inline) ──

@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-NO-FREEZE-GUARD-3
+    module: src/ux-sim/sim-world/release/release-no-freeze-guard-3.ts

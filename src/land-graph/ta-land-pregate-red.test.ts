@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planAutofix, redRaw } from './autofix.js';
 import { classifyLandExit, decide, tickLand, type Facts, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
-import { extractLandRefusalDeaths, isHealablePregateMergeMain, isLauncherInfraFailure, redVerdict } from './red-receipt.js';
+import { extractLandRefusalDeaths } from './refusal-deaths.js';
+import { isHealablePregateMergeMain, isLauncherInfraFailure, redVerdict } from './red-receipt.js';
 
 const dirs: string[] = [];
 const tmp = (prefix: string): string => { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; };

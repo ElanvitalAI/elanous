@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import { DaemonClient } from '../../../../apps/pwa/src/lib/daemon-client';
 import { projectSessionRows } from '../../../../apps/pwa/src/lib/project-chat-list';
+import { SessionsService } from '../../../../apps/pwa/src/lib/sessions-service';
 import type { ProjectTerminalRow } from '../../../../apps/pwa/src/lib/terminal-pane-tree';
 import { groupChatsByProject, isOperationalSession, parseDesktopMenuTree } from '../../../maturity/desktop-menu-tree';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types';
@@ -34,8 +36,45 @@ export function runSessionListScene(recorder: Pick<SimWorldScenarioContext['reco
   return JSON.stringify(rows) === JSON.stringify(expected) ? { ok: true } : { ok: false, diff: JSON.stringify(rows) };
 }
 
+// Done when a failed read reports an error and a successful retry clears it even when the list stays empty.
+export async function runSessionListReadRecoveryScene(recorder: Pick<SimWorldScenarioContext['recorder'], 'event'>): Promise<SimWorldScenarioOutcome> {
+  let unavailable = true;
+  let reads = 0;
+  class SyntheticSessionStore extends DaemonClient {
+    override async fetchResponse(path: string): Promise<Response> {
+      if (path !== '/v1/sessions/store') throw new Error(`Unexpected request: ${path}`);
+      reads += 1;
+      recorder.event('desktop.session-list.read', { path, unavailable });
+      if (unavailable) return Response.json({ ok: false, error: 'Synthetic session store failure' }, { status: 503 });
+      return Response.json({ ok: true, sessions: [], total: 0 });
+    }
+  }
+  const service = new SessionsService(new SyntheticSessionStore({ baseUrl: '', token: '', provider: '' }));
+  const states: Array<{ error: boolean; count: number }> = [];
+  const unsubscribe = service.subscribe(() => {
+    const state = { error: service.hasListError(), count: service.list().length };
+    states.push(state);
+    recorder.event('desktop.session-list.state', state);
+  });
+  try {
+    await service.forceRefresh();
+    unavailable = false;
+    await service.forceRefresh();
+    return reads === 2 && states.length === 2 && states[0]?.error && !states[1]?.error
+      && states.every(state => state.count === 0)
+      ? { ok: true }
+      : { ok: false, diff: JSON.stringify({ reads, states }) };
+  } finally {
+    unsubscribe();
+  }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-SESSION-LIST',
   title: 'Chats and live terminals appear together under their project',
   async run({ recorder }) { return runSessionListScene(recorder); },
+}, {
+  id: 'DESKTOP-SESSION-LIST-READ-RECOVERY',
+  title: 'A failed desktop session list read recovers to a confirmed empty list on retry',
+  async run({ recorder }) { return runSessionListReadRecoveryScene(recorder); },
 }];

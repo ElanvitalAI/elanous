@@ -6,6 +6,11 @@
       "greenSince": "2026-12-04",
       "reason": "One goal in a plain folder walks the copilot-goal graph to done: artifacts shown with previews, every brief/handoff/tool/reply logged in one stream, verify reads the files (a claimed-done flawed try is red → autopsy → steer retry), questions asked once on one card."
     },
+    "copilot/COPILOT-ELANOUS-LIVE-PROGRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The native agent turn waits for its progress and tool start pane messages to reach events.jsonl before producing its artifact, tool end and reply."
+    },
     "copilot/COPILOT-MIXED-PARITY": {
       "expect": "green",
       "greenSince": "2026-12-04",

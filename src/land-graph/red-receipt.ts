@@ -198,6 +198,40 @@ export function ratchetUnmeasuredReason(text: string): string {
 export const legacyRatchetUnmeasured = (cls: RefusalClass | undefined, why: string | undefined): boolean =>
   cls === 'ratchet-preflight' && ratchetUnmeasured((why ?? '').replace(/^gate refused this head:\s*/, ''));
 
+/**
+ * AUTOPSY-LAND-RATCHET-PREFLIGHT (12-07 10:43Z · mshq load 100–128 · ~11 ratchet preflights at once): 15 heads with a same-head
+ * GREEN pregate were refused `STOP preflight rc=1` whose failing ratchet tests all ran past bun's test timeout (5003–23580 ms ·
+ * the OSS-CLEANROOM directory scan = 0 hits on a clean tree). A preflight that failed only by test timeout is unmeasured, not a
+ * ratchet failure. Raw output: every `RATCHET_TEST (fail)` line timed out (bun's «timed out after» marker on the line, or its
+ * duration ≥ the policy `timeout_ms`), and no growth row (`RATCHET_TEST + "…"`). `timeoutMs` null = the policy names none → off.
+ */
+export function ratchetTimeoutOnly(text: string, timeoutMs: number | null): boolean {
+  if (!/STOP preflight rc=1\b/.test(text)) return false;
+  const lines = text.split('\n').map(l => l.trim());
+  if (lines.some(l => /^RATCHET_TEST\s+\+\s+"/u.test(l))) return false;
+  const fails = lines.filter(l => /^RATCHET_TEST\s+\(fail\)/u.test(l));
+  return fails.length > 0 && fails.every(l => timedOutLine(l, timeoutMs));
+}
+const timedOutLine = (line: string, timeoutMs: number | null): boolean => {
+  if (/timed out after/iu.test(line)) return true;
+  const m = /\[(\d+(?:\.\d+)?)\s*ms\]/u.exec(line);
+  return timeoutMs !== null && !!m && Number(m[1]) >= timeoutMs;
+};
+/** The why marker a land-time timeout-only ratchet refusal carries (ratchetTimeoutRow reads it back). */
+export const RATCHET_TIMEOUT_MARK = ' · timed out (unmeasured)';
+/** A `ratchet-preflight` ledger row that failed only by test timeout: the land-time marker, or (legacy rows before it) a
+ *  `STOP preflight rc=1` whose first failure ran ≥ timeout_ms / timed out and whose cause names no growth row. */
+export function ratchetTimeoutRow(cls: RefusalClass | undefined, why: string | undefined, timeoutMs: number | null): boolean {
+  if (cls !== 'ratchet-preflight' || !why) return false;
+  if (why.includes(RATCHET_TIMEOUT_MARK)) return true;
+  const w = stripGateRefusalPrefix(why);
+  if (!/STOP preflight rc=1\b/.test(w)) return false;
+  const cause = /·\s*ratchet:\s*(.*?)(?:\s*·\s*first failure:|$)/u.exec(w)?.[1] ?? '';
+  if (cause.split(' | ').some(part => /:\s*[\w-]+ \d+ > \d+$/u.test(part.trim()))) return false; // growth row = a real defect
+  const first = /·\s*first failure:\s*(.*)$/u.exec(w)?.[1];
+  return !!first && timedOutLine(first, timeoutMs);
+}
+
 /** A fix commit on main (commit time · subject) — the land graph reads them once per tick (GATE-FIX-RECHECKS-REFUSED). */
 export interface GateFix { readonly at: string; readonly subject: string }
 /** The gate tags a ratchet refusal names: the leading UPPER-HYPHEN id of each describe/test title segment in its `ratchet:`
@@ -233,15 +267,22 @@ export function gateFixAfter(row: Pick<LedgerRow, 'at' | 'cls' | 'why'>, fixes: 
 }
 /** RATCHET-UNMEASURED policy (graphs/loop-agents/land-steward/policies.yaml `ratchet_unmeasured:`): tries per head on the next
  *  ticks, then minutes between tries. Unreadable / malformed → the tsc retry count and no backoff (retry every tick · never sticky). */
-export interface RatchetUnmeasuredPolicy { readonly retries: number; readonly backoffMin: number }
+export interface RatchetUnmeasuredPolicy {
+  readonly retries: number; readonly backoffMin: number;
+  /** AUTOPSY-LAND-RATCHET-PREFLIGHT: bun's test timeout (ms) a ratchet failure must reach to count as a timeout (null = off) ·
+   *  timeout-only refusals of one head that stay unmeasured before the next one binds (a genuinely slow failing test). */
+  readonly timeoutMs: number | null; readonly timeoutTries: number;
+}
 let ratchetPolicyMemo: RatchetUnmeasuredPolicy | null = null;
 export function parseRatchetUnmeasuredPolicy(text: string): RatchetUnmeasuredPolicy {
-  type Raw = { ratchet_unmeasured?: { retries?: unknown; backoff_min?: unknown } } | null;
+  type Raw = { ratchet_unmeasured?: { retries?: unknown; backoff_min?: unknown; timeout_ms?: unknown; timeout_tries?: unknown } } | null;
   const raw = ((): Raw => { try { return parseYaml(text) as Raw; } catch { return null; } })(); // malformed → fallback
   const r = raw?.ratchet_unmeasured;
   const retries = Number.isInteger(r?.retries) && (r!.retries as number) > 0 ? r!.retries as number : TSC_LAND_RETRIES;
   const backoffMin = typeof r?.backoff_min === 'number' && r.backoff_min >= 0 ? r.backoff_min : 0;
-  return { retries, backoffMin };
+  const timeoutMs = typeof r?.timeout_ms === 'number' && r.timeout_ms > 0 ? r.timeout_ms : null;
+  const timeoutTries = Number.isInteger(r?.timeout_tries) && (r!.timeout_tries as number) > 0 ? r!.timeout_tries as number : retries;
+  return { retries, backoffMin, timeoutMs, timeoutTries };
 }
 export function ratchetUnmeasuredPolicy(path = landPolicyPath()): RatchetUnmeasuredPolicy {
   if (ratchetPolicyMemo) return ratchetPolicyMemo;
@@ -285,109 +326,11 @@ export function nextAction(cls: RefusalClass | undefined, pr: Pick<PrInfo, 'auth
     case 'waits-on-base': return { owner: 'land-graph', action: 'wait for base PR to land (auto-retarget to main)' };
     case 'held': return { owner: 'JUD', action: 'lift or keep the veto' };
     case 'no-receipt': case 'stale-head': return { owner: 'land-graph', action: 'finisher pregate (needs the finisher dep)' };
+    // LAND-NO-SPIN (d): the review loop (kit/review-loop · review-mix.yaml) reviews every PR whose latest decision is review-required,
+    // once per PR-own diff (kit/receipt-identity carries the verdict to a head of equal identity) — not the author's hand.
+    case 'review-required': return { owner: 'REVIEW-LOOP', action: 'review this PR-own diff once (review loop · graphs/policies/review-mix.yaml)' };
     default: break;
   }
   const to = o.fixTo ?? 'author';
   return { owner: to === 'author' ? pr.author : to === 'OP' ? o.landingOwner : to, action: cls };
-}
-
-export interface LandRefusalDeath {
-  readonly id: string;
-  readonly kind: 'land-refused';
-  readonly ref: string;
-  readonly at: string;
-  readonly cls: string | null;
-  readonly text: string;
-}
-
-const HEALABLE_LAND_CONFLICTS = new Set<string>(['merge-conflict', 'stale-base-revert']);
-
-const REPAIR_HEALED_RESULTS = new Set<string>(['repaired', 'up-to-date']);
-
-function extractLandRefusalDeathsCore(
-  rows: readonly LedgerRow[],
-  sinceMs: number,
-  classifyFallback: (rc: number, why: string) => RefusalClass | null,
-  repairRows: readonly RepairOutcomeSummary[],
-): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
-  const landedAtByPr = new Map<number, number>();
-  const healedHeads = new Set<string>();
-  const autoMergedKeys = new Set<string>();
-  for (const r of rows) {
-    if (r.synthetic || r.mode !== 'live') continue;
-    if (r.event === 'landed') {
-      const t = Date.parse(r.doneAt ?? r.at);
-      if (Number.isFinite(t) && t > (landedAtByPr.get(r.pr) ?? -Infinity)) landedAtByPr.set(r.pr, t);
-    } else if (r.event === 'smart-merge' && r.result === 'auto-merged') {
-      healedHeads.add(`${r.pr}:${r.head}`);
-    } else if (r.event === 'refused' && r.autoMerge && r.cls) {
-      autoMergedKeys.add(`${r.pr}:${r.head}:${r.cls}`);
-    }
-  }
-  for (const rr of repairRows) {
-    if (!rr.synthetic && REPAIR_HEALED_RESULTS.has(rr.result)) {
-      healedHeads.add(`${rr.pr}:${rr.head}`);
-    }
-  }
-  const deaths: LandRefusalDeath[] = [];
-  const lastRefusal = new Map<number, string>();
-  const seen = new Set<string>();
-  for (const r of rows) {
-    const isRefusal = r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse');
-    if (!isRefusal || r.synthetic || r.mode !== 'live') continue;
-    const cls = r.cls ?? classifyFallback(1, r.why ?? '') ?? null;
-    if (cls === 'waits-on-base' || cls === 'base-not-main') continue;
-    if (
-      legacyGuardError(cls ?? undefined, r.why)
-      || legacyWaiverMisclassification(cls ?? undefined, r.why)
-      || legacyRc3Misclassification(cls ?? undefined, r.why)
-      || legacyIsolationUnmeasured(cls ?? undefined, r.why)
-    ) continue;
-    if (cls === 'pregate-red' && isLauncherInfraFailure(r.why)) continue;
-    if (r.autoMerge) continue;
-    if (r.event === 'decision' && cls && (r.why ?? '').startsWith('gate refused this head: ') && autoMergedKeys.has(`${r.pr}:${r.head}:${cls}`)) continue;
-    if (cls) lastRefusal.set(r.pr, cls);
-    const atMs = Date.parse(r.at);
-    if (!Number.isFinite(atMs) || atMs < sinceMs) continue;
-    const healableConflict = !!cls && (HEALABLE_LAND_CONFLICTS.has(cls) || (cls === 'pregate-red' && isHealablePregateMergeMain(r.why)));
-    if (healableConflict && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || healedHeads.has(`${r.pr}:${r.head}`))) continue;
-    const id = `land:${r.pr}:${String(r.head).slice(0, 12)}:${cls ?? '?'}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    deaths.push({ id, kind: 'land-refused', ref: `pr:${r.pr}`, at: r.at, cls, text: String(r.why ?? '').slice(0, 300) });
-  }
-  return { deaths, lastRefusal };
-}
-
-export interface RepairOutcomeSummary {
-  readonly pr: number;
-  readonly head: string;
-  readonly result: string;
-  readonly synthetic?: boolean;
-}
-
-/**
- * Pure extraction of land-refusal deaths from land-graph ledger rows:
- * - ignores legacy unconfirmed guard errors (`legacyGuardError`), waiver rc=3 rows (`legacyWaiverMisclassification`),
- *   and legacy land rc=3 fetch errors (`legacyRc3Misclassification`);
- * - ignores `autoMerge: true` handoffs (including `gate refused this head:` sticky re-broadcasts of them)
- *   per LAND-SMART-MERGE-NOT-REFUSE ①;
- * - ignores transient merge-conflict / stale-base-revert refusals healed by smart-merge or later land.
- */
-export function extractLandRefusalDeaths(
-  rows: readonly LedgerRow[],
-  sinceMs: number,
-  classifyFallback: (rc: number, why: string) => RefusalClass | null,
-): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
-  return extractLandRefusalDeathsCore(rows, sinceMs, classifyFallback, []);
-}
-
-/** Variant of `extractLandRefusalDeaths` that also excludes heads healed by `repair-lane` (`repaired` / `up-to-date`). */
-export function extractLandRefusalDeathsWithRepairs(
-  rows: readonly LedgerRow[],
-  sinceMs: number,
-  classifyFallback: (rc: number, why: string) => RefusalClass | null,
-  repairRows: readonly RepairOutcomeSummary[],
-): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
-  return extractLandRefusalDeathsCore(rows, sinceMs, classifyFallback, repairRows);
 }

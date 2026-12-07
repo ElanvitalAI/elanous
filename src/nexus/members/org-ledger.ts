@@ -3,6 +3,7 @@
 // beside the member ledger, unified with ENT-SIGNUP-ORG-STEP (#41394) and `validateCode(..., 'org')`.
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
+import { ensureOrgsSchema } from './org-schema';
 
 export type OrgStatus = 'active' | 'grace' | 'suspended';
 export type OrgMemberRole = 'member' | 'org-admin';
@@ -159,18 +160,8 @@ function tableHasColumn(db: Database, table: string, column: string): boolean {
 }
 
 export function migrateOrgLedger(db: Database): void {
+  ensureOrgsSchema(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS orgs (
-      id TEXT PRIMARY KEY,
-      slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      display_name TEXT NOT NULL,
-      plan TEXT NOT NULL DEFAULT 'enterprise-trial',
-      trial_ends_at TEXT,
-      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'grace', 'suspended')),
-      settings_json TEXT NOT NULL DEFAULT '{"appApprovalRequired":false}',
-      created_by TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS org_signup_codes (
       code TEXT PRIMARY KEY COLLATE NOCASE,
       org_id TEXT NOT NULL REFERENCES orgs(id),
@@ -206,9 +197,6 @@ export function migrateOrgLedger(db: Database): void {
     CREATE INDEX IF NOT EXISTS org_signup_requests_member ON org_signup_requests(member_id, status);
   `);
 
-  if (!tableHasColumn(db, 'orgs', 'settings_json')) {
-    db.exec(`ALTER TABLE orgs ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{"appApprovalRequired":false}'`);
-  }
   if (!tableHasColumn(db, 'org_signup_codes', 'created_at')) {
     db.exec(`ALTER TABLE org_signup_codes ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`);
   }
@@ -397,9 +385,9 @@ export function createOrgLedger(
       if (input.trialEndsAt != null && !trialEndsAt) throw new Error('invalid trialEndsAt timestamp');
       const id = `org_${randomBytes(12).toString('hex')}`;
       db.query(`
-        INSERT INTO orgs (id, slug, display_name, plan, trial_ends_at, status, settings_json, created_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, slug, displayName, plan, trialEndsAt, status, JSON.stringify(settings), createdBy, at);
+        INSERT INTO orgs (id, slug, display_name, plan, trial_ends_at, status, settings_json, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, slug, displayName, plan, trialEndsAt, status, JSON.stringify(settings), createdBy, at, at);
       return toOrgRecord(db.query('SELECT * FROM orgs WHERE id = ?').get(id) as Record<string, unknown>);
     },
 
@@ -429,7 +417,7 @@ export function createOrgLedger(
           nextTrialEndsAt = parsed;
         }
       }
-      db.query('UPDATE orgs SET plan = ?, trial_ends_at = ? WHERE id = ?').run(trimmedPlan, nextTrialEndsAt, String(row.id));
+      db.query('UPDATE orgs SET plan = ?, trial_ends_at = ?, updated_at = ? WHERE id = ?').run(trimmedPlan, nextTrialEndsAt, nowIso(), String(row.id));
       return toOrgRecord(db.query('SELECT * FROM orgs WHERE id = ?').get(String(row.id)) as Record<string, unknown>);
     },
 
@@ -438,7 +426,7 @@ export function createOrgLedger(
       if (!VALID_ORG_STATUSES.has(status)) throw new Error('invalid org status');
       const row = findOrgRow(idOrSlug);
       if (!row) return null;
-      db.query('UPDATE orgs SET status = ? WHERE id = ?').run(status, String(row.id));
+      db.query('UPDATE orgs SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), String(row.id));
       return toOrgRecord(db.query('SELECT * FROM orgs WHERE id = ?').get(String(row.id)) as Record<string, unknown>);
     },
 

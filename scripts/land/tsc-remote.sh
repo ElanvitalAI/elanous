@@ -3,11 +3,18 @@
 set -uo pipefail
 PR=$1 HEAD=$2 MAIN=$3 BUNDLE=${4:--}
 export PATH="$HOME/.local/share/elanous/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-SRC=$HOME/source/elanous-agent
+SRC=
+if [ -n "${ELN_LAND_SRC_DIRS:-}" ]; then
+  IFS=: read -r -a candidates <<< "$ELN_LAND_SRC_DIRS"
+  for candidate in "${candidates[@]}"; do
+    [ -n "$candidate" ] && [ -d "$HOME/$candidate" ] && { SRC="$HOME/$candidate"; break; }
+  done
+fi
+[ -n "$SRC" ] || { [ "$BUNDLE" = - ] || rm -f -- "$BUNDLE"; echo "TSC_PREFLIGHT result=unmeasured reason=no-source-tree:${ELN_LAND_SRC_DIRS:-}"; exit 2; }
 C=$HOME/.cache/op-enqueue-tsc; mkdir -p "$C"
 WT=$C/wt-$PR-${HEAD:0:12}-${MAIN:0:12}-$$; BT=$C/base-wt-${MAIN:0:12}-$$; TMP=$C/tmp-$$
 mkdir -p "$TMP"
-unm(){ echo "TSC_PREFLIGHT result=unmeasured reason=$*"; exit 2; }
+unm(){ echo "TSC_PREFLIGHT result=unmeasured reason=$* src=$SRC"; exit 2; }
 cleanup(){ git -C "$SRC" worktree remove --force "$WT" >/dev/null 2>&1; git -C "$SRC" worktree remove --force "$BT" >/dev/null 2>&1; rm -rf "$TMP" "$WT" "$BT"; [ "$BUNDLE" != - ] && rm -f "$BUNDLE"; git -C "$SRC" worktree prune >/dev/null 2>&1; }
 trap cleanup EXIT
 cd "$SRC" || unm "no-source-tree:$SRC"
@@ -27,7 +34,7 @@ fi
 git worktree add -q --detach "$WT" "$MAIN" >/dev/null 2>&1 || unm worktree-add-failed
 cd "$WT" || unm worktree-cd
 if ! git -c user.name=op-preflight -c user.email=op-preflight@localhost merge -q --no-ff --no-edit "$HEAD" >"$TMP/merge.log" 2>&1; then
-  echo "TSC_PREFLIGHT result=conflict main=$MAIN head=$HEAD files=$(git diff --name-only --diff-filter=U | tr '\n' ',' | cut -c1-300)"; exit 3
+  echo "TSC_PREFLIGHT result=conflict src=$SRC main=$MAIN head=$HEAD files=$(git diff --name-only --diff-filter=U | tr '\n' ',' | cut -c1-300)"; exit 3
 fi
 INTEG=$(git rev-parse HEAD)
 bun install --frozen-lockfile >"$TMP/install.log" 2>&1 || { tail -5 "$TMP/install.log" | sed 's/^/TSC_INSTALL /'; unm root-install-failed; }
@@ -37,7 +44,7 @@ test -f node_modules/typescript/package.json || unm typescript-missing
 # result per (main · program) cached once per host, every tsc under this host's slot ledger (graphs/policies/tsc-radius.yaml).
 # A main without it (older trees) falls through to the whole-program path below.
 if [ -f scripts/land/tsc-radius.ts ] && [ -f graphs/policies/tsc-radius.yaml ]; then
-  bun scripts/land/tsc-radius.ts check --main "$MAIN" --head "$HEAD" --src "$SRC"; exit $?
+  bun scripts/land/tsc-radius.ts check --main "$MAIN" --head "$HEAD" --src "$SRC" | awk -v src="$SRC" '/^TSC_PREFLIGHT / && $0 !~ /(^|[[:space:]])src=/ { $0 = $0 " src=" src } { print }'; exit $?
 fi
 
 norm(){  # ci-typecheck-main-delta.sh 와 같은 awk(줄·열 drift 만 무시)
@@ -82,6 +89,6 @@ if [ "$n" != 0 ]; then
        /^[^[:space:]].*: error TS[0-9]+:/ { flush(); block=$0; first=$0; active=1; next }
        active && /^[[:space:]]+/ { s=$0; sub(/^[[:space:]]+/, "", s); block=block " | " s; next }
        { flush() } END { flush() }' "$TMP/new.diag" "$TMP/head.log" | head -30
-  echo "TSC_PREFLIGHT result=failed main=$MAIN head=$HEAD integ=$INTEG new_errors=$n head_rc=$hrc baseCache=$BASE_CACHE"; exit 1
+  echo "TSC_PREFLIGHT result=failed src=$SRC main=$MAIN head=$HEAD integ=$INTEG new_errors=$n head_rc=$hrc baseCache=$BASE_CACHE"; exit 1
 fi
-echo "TSC_PREFLIGHT result=passed main=$MAIN head=$HEAD integ=$INTEG new_errors=0 head_rc=$hrc baseCache=$BASE_CACHE"; exit 0
+echo "TSC_PREFLIGHT result=passed src=$SRC main=$MAIN head=$HEAD integ=$INTEG new_errors=0 head_rc=$hrc baseCache=$BASE_CACHE"; exit 0

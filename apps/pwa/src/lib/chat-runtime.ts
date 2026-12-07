@@ -3,6 +3,7 @@
  * when ACP is unavailable, plus local meta-command dispatch.
  */
 
+import { terminalSnapshot } from './terminal-activity';
 import { cardTextFromToolOutput } from './elanous-card';
 import { citationBlocksFromToolOutput } from './elanous-citation';
 import { parseDeployResult, type DeployResult } from './chat-deploy';
@@ -46,7 +47,9 @@ import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/m
 export { mcpResultImages, mcpAppResourceUriOf };
 import { creativeWidgetId } from '../../../../src/creative/widget-contract';
 import { appCardFromToolOutput, type AppCard } from '../../../../src/maturity/desktop-apps';
-import { mcpResultSheets } from './rich-widgets';
+import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, type InlineDecision } from './rich-widgets';
+import type { ScheduleProposal } from '../../../../src/domains/chat-schedule';
+import { foundValuesFromOutput, type FoundValues } from './found-values';
 import { mcpResultWorkbooks } from './workbook';
 import { browserFactsFromOutput, browserVerb, type BrowserFacts } from './browser-activity';
 
@@ -193,6 +196,12 @@ const ACP_THOUGHT_MAX_CHARS = 65536;
 /** REL9p — a tool answer's ```elanous-card``` blocks become their own text block (rendered as cards).
  *  Every place that finishes a tool block calls this, like `mcpResultImages` — the pill never shows output. */
 export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean {
+  for (const card of mcpResultDecisions(rawOutput)) {
+    if (!blocks.some(block => block.kind === 'decision' && block.card.id === card.id && block.card.title === card.title)) blocks.push({ kind: 'decision', card });
+  }
+  for (const pdf of mcpResultPdfs(rawOutput)) {
+    if (!blocks.some(block => block.kind === 'pdf' && block.href === pdf.href)) blocks.push({ kind: 'pdf', ...pdf });
+  }
   const jobId = creativeWidgetId(rawOutput);
   if (jobId && !blocks.some((block) => block.kind === 'creative_widget' && block.id === jobId)) {
     blocks.push({ kind: 'creative_widget', id: jobId });
@@ -203,6 +212,23 @@ export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean 
   if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return jobId !== undefined || app !== undefined;
   blocks.push({ kind: 'text', text });
   return true;
+}
+
+function pushSheetBlocks(blocks: ChatBlock[], rawOutput: unknown): void {
+  for (const sheet of mcpResultSheets(rawOutput)) {
+    if (blocks.some((b) => b.kind === 'sheet' && b.name === sheet.name && b.text === sheet.text)) continue;
+    blocks.push({ kind: 'sheet', ...sheet });
+  }
+}
+
+function pushScheduleBlock(blocks: ChatBlock[], name: string, rawOutput: unknown): void {
+  if (name !== 'propose_schedule') return;
+  const proposal = scheduleProposalFromOutput(rawOutput);
+  if (proposal && !blocks.some(b => b.kind === 'schedule' && b.proposal.id === proposal.id)) blocks.push({ kind: 'schedule', proposal });
+  if (!proposal) {
+    const error = scheduleErrorFromOutput(rawOutput);
+    if (error && !blocks.some(b => b.kind === 'schedule_error' && b.reason === error)) blocks.push({ kind: 'schedule_error', reason: error });
+  }
 }
 
 /** DEMO-1121-WEBCHAT-CITATION (JUD must ⓐ · #38941 r2) — a tool answer's ```elanous-citation```
@@ -226,6 +252,23 @@ export function pushCitationBlocks(blocks: ChatBlock[], rawOutput: unknown): num
     pushed += 1;
   }
   return pushed;
+}
+
+function pushTerminalRun(blocks: ChatBlock[], toolId: string, toolName: string, rawOutput: unknown): void {
+  const terminal = terminalSnapshot(toolName, rawOutput);
+  if (!terminal) return;
+  const index = blocks.findIndex(block => block.kind === 'terminal_run' && block.toolId === toolId);
+  const previous = index < 0 ? undefined : blocks[index];
+  if (previous?.kind === 'terminal_run' && previous.terminal.sessionId === terminal.sessionId
+    && (!terminal.runId || !previous.terminal.runId || terminal.runId === previous.terminal.runId)) {
+    blocks.splice(index, 1);
+    blocks.push({ kind: 'terminal_run', toolId, terminal: {
+      ...previous.terminal, ...terminal, runId: terminal.runId ?? previous.terminal.runId, approval: terminal.approval,
+    } });
+  } else {
+    if (index >= 0) blocks.splice(index, 1);
+    blocks.push({ kind: 'terminal_run', toolId, terminal });
+  }
 }
 
 export function pushDeployResult(blocks: ChatBlock[], toolId: string, toolName: string, rawOutput: unknown): boolean {
@@ -289,6 +332,7 @@ export function parseMcpAppPayload(rawOutput: unknown, screenUrl: string): McpAp
 }
 
 export type ChatBlock =
+  | { kind: 'organ_run'; receipt: import('../../../../src/feedback/envelope').OrganRunReceipt; result?: Record<string, unknown>; seq: number }
   | { kind: 'harness_ask'; acceptanceId: string }
   | { kind: 'deploy_result'; toolId: string; result: DeployResult }
   | { kind: 'text'; text: string }
@@ -297,14 +341,22 @@ export type ChatBlock =
   | { kind: 'creative_widget'; id: string }
   /** DESKTOP-APPS-FIND-RUN PR3 — an app the `app_card` tool showed: a card with Run (AppCardWidget). */
   | { kind: 'app_card'; app: AppCard }
+  | { kind: 'schedule'; proposal: ScheduleProposal }
+  | { kind: 'schedule_error'; reason: string }
   | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
+  /** DESKTOP-CHAT-RICH-WIDGETS round 2 — values a tool read off a page (its structured `values`) · crop + chips + source.
+   *  The browser's own steps are left to the in-chat browser card, which uses the same pieces. */
+  | { kind: 'found_values'; toolId: string; found: FoundValues }
   /** DESKTOP-CHAT-RICH-WIDGETS round 2 — an .xlsx/.xls workbook a tool returned (base64) · a sheet with a tab picker. */
   | { kind: 'workbook'; name: string; data: string }
+  | { kind: 'decision'; card: InlineDecision }
+  | { kind: 'pdf'; href: string; pages?: number }
   /** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록.
    *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
    *  quote(원문 구절) · sourceLabel(출처명 · 콘텐츠 데이터) · url(웹 근거 링크) ·
    *  locator(원문 위치 · 예: 'paragraph 3'). 렌더는 ChatMessage.tsx 의
    *  CitationBlockView — 컨테이너 data-elanous-citation · 영문 UI 라벨 'Source:'. */
+  | { kind: 'terminal_run'; toolId: string; terminal: NonNullable<ReturnType<typeof terminalSnapshot>> }
   | { kind: 'citation'; quote: string; sourceLabel: string; url?: string; locator?: string }
   | {
       kind: 'tool_use';
@@ -1080,7 +1132,10 @@ export async function runChatTurnStreaming(
         }
         pushToolCards(blocks, rawOutput);
         citationCount += pushCitationBlocks(blocks, rawOutput);
+        pushSheetBlocks(blocks, rawOutput);
+        pushScheduleBlock(blocks, name, rawOutput);
         pushDeployResult(blocks, id, name, rawOutput);
+        pushTerminalRun(blocks, id, name, rawOutput);
         if (typeof resourceUri === 'string' && resourceUri.trim().length > 0) {
           mcpAppCount += 1;
           const payload = parseMcpAppPayload(rawOutput, resourceUri);
@@ -1335,7 +1390,10 @@ export function runChatTurnObserver(
       }
       pushToolCards(blocks, rawOutput);
       pushCitationBlocks(blocks, rawOutput);
+      pushSheetBlocks(blocks, rawOutput);
+      pushScheduleBlock(blocks, name, rawOutput);
       pushDeployResult(blocks, id, name, rawOutput);
+      pushTerminalRun(blocks, id, name, rawOutput);
       if (typeof resourceUri === 'string' && resourceUri.trim().length > 0) {
         mcpAppCount += 1;
         const payload = parseMcpAppPayload(rawOutput, resourceUri);
@@ -1519,13 +1577,18 @@ export async function runChatTurnAcp(
 
     if (update.sessionUpdate === 'agent_message_chunk') {
       const content = update.content;
+      const replace = update._meta?.elanous?.textOperation === 'replace';
       if (
         content?.type === 'text'
         && typeof content.text === 'string'
-        && content.text.length > 0
+        && (replace || content.text.length > 0)
       ) {
-        const delta = content.text;
-        cumulativeText += delta;
+        if (replace) {
+          cumulativeText = content.text;
+          finalTextStart = 0;
+        } else {
+          cumulativeText += content.text;
+        }
         if (textIdx === -1) {
           // ⛔⭐ 본문이 «시작되는» 순간 진행 중인 생각을 닫는다(데몬 flush 로직과 대칭).
           closeActiveThought();
@@ -1672,16 +1735,22 @@ export async function runChatTurnAcp(
       pushCitationBlocks(blocks, update.rawOutput);
       pushDeployResult(blocks, update.toolCallId,
         idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
+      pushTerminalRun(blocks, update.toolCallId,
+        idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
       for (const img of mcpResultImages(update.rawOutput)) {
         if (blocks.some((b) => b.kind === 'image' && b.src === img.src)) continue;
         imageCount += 1;
         blocks.push({ kind: 'image', ...img });
       }
-      // DESKTOP-CHAT-RICH-WIDGETS — a table the tool returned shows as a sheet, not a link.
-      for (const sheet of mcpResultSheets(update.rawOutput)) {
-        if (blocks.some((b) => b.kind === 'sheet' && b.name === sheet.name && b.text === sheet.text)) continue;
-        blocks.push({ kind: 'sheet', ...sheet });
+      // DESKTOP-CHAT-RICH-WIDGETS round 2 — values the tool read (structured `values`) show as chips over the key region.
+      const toolName = idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '';
+      const found = toolName.includes('desktop_browser_') ? null : foundValuesFromOutput(update.rawOutput);
+      if (found && !blocks.some((b) => b.kind === 'found_values' && b.toolId === update.toolCallId)) {
+        blocks.push({ kind: 'found_values', toolId: update.toolCallId, found });
       }
+      // DESKTOP-CHAT-RICH-WIDGETS — a table the tool returned shows as a sheet, not a link.
+      pushSheetBlocks(blocks, update.rawOutput);
+      pushScheduleBlock(blocks, toolName, update.rawOutput);
       for (const book of mcpResultWorkbooks(update.rawOutput)) {
         if (blocks.some((b) => b.kind === 'workbook' && b.name === book.name && b.data === book.data)) continue;
         blocks.push({ kind: 'workbook', ...book });
@@ -1877,7 +1946,11 @@ interface AcpSessionUpdateContent {
 
 interface AcpSessionUpdate {
   sessionUpdate?: string;
-  _meta?: { elanousTurn?: { phase?: string; text?: string; stopReason?: string }; elanousSourceUsage?: unknown };
+  _meta?: {
+    elanous?: { textOperation?: 'replace' };
+    elanousTurn?: { phase?: string; text?: string; stopReason?: string };
+    elanousSourceUsage?: unknown;
+  };
   content?: AcpSessionUpdateContent;
   toolCallId?: string;
   rawInput?: Record<string, unknown>;
@@ -2088,6 +2161,8 @@ export function runAcpForeignTurnObserver(
         };
       }
       pushDeployResult(blocks, update.toolCallId,
+        idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
+      pushTerminalRun(blocks, update.toolCallId,
         idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
       consumed = true;
     }

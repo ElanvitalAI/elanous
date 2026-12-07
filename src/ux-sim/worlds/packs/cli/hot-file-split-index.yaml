@@ -1,0 +1,5 @@
+schema: 1
+world: cli
+scenarios:
+  - id: HOT-FILE-SPLIT-INDEX-A2A171
+    module: src/ux-sim/sim-world/cli/hot-file-split-index.ts

@@ -13,9 +13,16 @@
 // unreadable ledger is «no answer rows» (the mail/cell-touch rules still answer); a torn line is skipped.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { withFileLockSync } from '../../storage/file-lock.js';
 
 export type BlockAnswerAction = 'proceed' | 'release' | 'escalate' | 'answer';
 export type BlockAnswerSource = 'steward:mail' | 'work-answer' | 'cell-touch' | 'block-door';
+export interface BlockReleaseNotice {
+  readonly to: string;
+  readonly body: string;
+  readonly rule?: number;
+  readonly voice?: string;
+}
 
 export interface BlockAnswerRow {
   readonly op: 'answer';
@@ -35,21 +42,52 @@ export interface BlockAnswerRow {
   readonly auto: boolean;
   readonly source: BlockAnswerSource;
   readonly text?: string;
+  /** Allows the steward to finish pool release and notification after a partial write. */
+  readonly releaseNotice?: BlockReleaseNotice;
 }
 
 export const blockAnswersPath = (root: string): string => join(root, 'steward', 'block-answers.jsonl');
 
-export function readBlockAnswers(path: string): BlockAnswerRow[] {
-  if (!existsSync(path)) return [];
-  const out: BlockAnswerRow[] = [];
+function readBlockAnswerLedger(path: string): { answers: BlockAnswerRow[]; releaseIntents: BlockAnswerRow[]; notified: Set<string> } {
+  const answers: BlockAnswerRow[] = [];
+  const releaseIntents: BlockAnswerRow[] = [];
+  const notified = new Set<string>();
+  if (!existsSync(path)) return { answers, releaseIntents, notified };
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try {
-      const r = JSON.parse(line) as Partial<BlockAnswerRow>;
-      if (r.op === 'answer' && typeof r.version === 'string' && typeof r.cell === 'string' && typeof r.blockAt === 'string' && typeof r.at === 'string') out.push(r as BlockAnswerRow);
+      const r = JSON.parse(line) as Partial<Omit<BlockAnswerRow, 'op'>> & { op?: string };
+      if (typeof r.version !== 'string' || typeof r.cell !== 'string' || typeof r.blockAt !== 'string') continue;
+      if (typeof r.at === 'string') {
+        if (r.op === 'answer') answers.push(r as BlockAnswerRow);
+        if (r.op === 'release-intent') releaseIntents.push({ ...r, op: 'answer' } as BlockAnswerRow);
+      }
+      if (r.op === 'release-notified') notified.add(blockAnswerKey(r.version, r.cell, r.blockAt));
     } catch { /* torn line */ }
   }
-  return out;
+  return { answers, releaseIntents, notified };
+}
+
+export function readBlockAnswers(path: string): BlockAnswerRow[] {
+  return readBlockAnswerLedger(path).answers;
+}
+
+export function pendingBlockReleaseNotices(path: string): BlockAnswerRow[] {
+  return readBlockAnswerState(path).pendingReleases;
+}
+
+export function readBlockAnswerState(path: string): { answers: BlockAnswerRow[]; pendingReleases: BlockAnswerRow[] } {
+  const { answers, releaseIntents, notified } = readBlockAnswerLedger(path);
+  const releases = [...answersByBlock([...releaseIntents, ...answers])];
+  const pendingReleases = releases.filter(([id, row]) => !notified.has(id) && row.action === 'release'
+    && typeof row.releaseNotice?.to === 'string' && typeof row.releaseNotice.body === 'string').map(([, row]) => row);
+  return { answers, pendingReleases };
+}
+
+export function markBlockReleaseNotified(path: string, block: { version: string; cell: string; at: string }): void {
+  withFileLockSync(`${path}.lock`, () => {
+    appendFileSync(path, `${JSON.stringify({ op: 'release-notified', version: block.version, cell: block.cell, blockAt: block.at })}\n`);
+  });
 }
 
 /** The block identity key (version · cell · the block's own at). */
@@ -70,9 +108,22 @@ export function answerOf(map: ReadonlyMap<string, BlockAnswerRow>, block: { read
 
 /** Append one answer row unless that block already has one (idempotent by block identity). Returns the row that stands. */
 export function appendBlockAnswer(path: string, row: BlockAnswerRow): { written: boolean; row: BlockAnswerRow } {
-  const prior = answerOf(answersByBlock(readBlockAnswers(path)), { version: row.version, cell: row.cell, at: row.blockAt });
-  if (prior) return { written: false, row: prior };
   mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, `${JSON.stringify(row)}\n`);
-  return { written: true, row };
+  return withFileLockSync(`${path}.lock`, () => {
+    const { answers, releaseIntents } = readBlockAnswerLedger(path);
+    const block = { version: row.version, cell: row.cell, at: row.blockAt };
+    const prior = answerOf(answersByBlock(answers), block);
+    if (prior) {
+      if (row.pattern !== 'manual' || row.action !== 'release' || !row.releaseNotice || (prior.action === 'release' && prior.releaseNotice)) {
+        return { written: false, row: prior };
+      }
+      const existingIntent = answerOf(answersByBlock(releaseIntents), block);
+      if (existingIntent) return { written: false, row: existingIntent };
+      // A manual release can follow a recorded answer without replacing the answer used for the KPI.
+      appendFileSync(path, `${JSON.stringify({ ...row, op: 'release-intent' })}\n`);
+      return { written: true, row };
+    }
+    appendFileSync(path, `${JSON.stringify(row)}\n`);
+    return { written: true, row };
+  });
 }

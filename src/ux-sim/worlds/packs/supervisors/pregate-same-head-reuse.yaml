@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREGATE-SAME-HEAD-REUSE
+    module: src/ux-sim/sim-world/supervisors/pregate-same-head-reuse.ts

@@ -4,7 +4,7 @@
 //    사람이 `eln seat boot OP` 를 손으로 돌려 붙여 넣어야 했다(PLAN-tui-self-awareness §A L1).
 // A: 대화마다 «한 번» 카드를 만들어(대화 시작 스냅샷) 그 대화의 매 턴 preamble 에 같은 문면으로 싣는다.
 //    - 자리 판정: src/seat/seat-identity.ts 한 문(cwd `seats/<자리>` → ELANOUS_TRACK → ELANOUS_SEAT → 등록부 els 칸 → COORD_ID). 못 정하면 주입 0 · seat-state 폴더는 입력 아님.
-//    - 재료: `cli/seat-cli.ts` 의 `collectSeatBootSections`·`renderSeatBootCard`(contextNow 절은 생략 —
+//    - 재료: `seat/seat-boot-card.ts` 의 `collectSeatBootSections`·`renderSeatBootCard`(contextNow 절은 생략 —
 //      턴 경로에서 컨텍스트 버스를 읽지 않는다).
 //    - 대시보드의 ACP sessionId 는 TUI 수명 내내 같다 ⇒ `/session new`·`/session clear` 는
 //      `startSeatBootConversation` 으로 카드 캐시를 비워 «새 대화 = 새 카드»를 만든다.
@@ -19,7 +19,7 @@ import { debug, redactSecretText } from '../debug/log.js';
 import { buildSeatRoleCardBlock } from './seat-role-card.js';
 import { SEAT_FIRST_ANSWER_LINE, SEAT_NO_CAUSE_CONTINUE } from './seat-turn-prose.js';
 export { SEAT_FIRST_ANSWER_LINE, SEAT_ZERO_WORK_CONTINUE } from './seat-turn-prose.js';
-import { collectSeatBootSections, renderSeatBootCard } from '../cli/seat-cli.js';
+import { collectSeatBootSections, renderSeatBootCard } from './seat-boot-card.js';
 import { defaultMsgStorePath } from '../msg/msg-store.js';
 import {
   buildCommonMemoryIndexBlock, buildSeatMemoryIndexBlock, extractLinkedMemoryFiles, memoryCoherenceCardId,
@@ -32,7 +32,7 @@ import {
 import { traceMemoryRecall } from '../seat-memory/memory-trace.js';
 import { gitWorktreeRoots, resolveMemoryStore, type MemoryStore } from '../seat-memory/memory-store.js';
 import { buildActiveDirectivesBlock } from '../directives/active-directives-block.js';
-import { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from '../tui/seat-mail-boot.js';
+import { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from './seat-handoff-boot.js';
 import { resolveSeatIdentity, type SeatIdentitySource } from './seat-identity.js';
 import { liveSeatRoles, seatRuleOf } from '../kit/seat-area/index.js';
 

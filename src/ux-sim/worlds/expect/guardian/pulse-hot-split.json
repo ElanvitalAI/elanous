@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOT-FILE-SPLIT-PULSE-656D20": {
+      "expect": "green",
+      "greenSince": "0.4.7 HOT-FILE-SPLIT-PULSE-656D20",
+      "reason": "One measured receipt after seven days of lower synthetic overlap"
+    }
+  }
+}

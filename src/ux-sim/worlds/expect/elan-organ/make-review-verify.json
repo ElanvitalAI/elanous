@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/HETERO-M2-BODY-ADAPTER-5": {
+      "expect": "green",
+      "reason": "Synthetic body replies exercise both review retries, focused test pass and failure, and captain aggregation.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

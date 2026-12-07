@@ -30,8 +30,18 @@ case $step in
       find /tmp -maxdepth 1 -name "elanous-*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
       for r in ~/elanous-hq/repo.git ~/elanous-hq/repo-fresh.git; do [ -d "$r" ] && git -C "$r" worktree prune || true; done
       pct=$(df -P ~ | awk "NR==2{gsub(\"%\",\"\",\$5); print 100-\$5}")
-      mem=$(awk "/MemAvailable/{print int(\$2/1048576)}" /proc/meminfo 2>/dev/null || echo 99)
       os=$(uname -s | tr "[:upper:]" "[:lower:]")
+      if [ "$os" = "darwin" ]; then
+        total=$(sysctl -n hw.memsize)
+        mem=$(LC_ALL=C memory_pressure | awk -v total="$total" "
+          /^System-wide memory free percentage: [0-9]+%$/ && total ~ /^[0-9]+$/ {
+            print int(total * \$NF / 100 / 1073741824); measured=1
+          }
+          END { if (!measured) exit 1 }
+        ") || { echo "Unable to measure available macOS memory" >&2; exit 1; }
+      else
+        mem=$(awk "/MemAvailable/{print int(\$2/1048576)}" /proc/meminfo 2>/dev/null || echo 99)
+      fi
       els_sys="na"; pty_ok="na"; ts_ok="na"
       if [ "$os" = "linux" ]; then
         systemctl --user is-active --quiet elanous-els.service 2>/dev/null && els_sys="active" || els_sys="inactive"
@@ -67,10 +77,26 @@ case $step in
   # The onboarding driver (src/res-graphs/onboard-door.ts) reads it; a non-zero exit (ssh refused) = incident(detect).
   detect)
     ssh_ 'set -e
-      os=$(uname -s | tr "[:upper:]" "[:lower:]"); rel=$(. /etc/os-release 2>/dev/null && echo "$ID" || echo unknown)
-      cpus=$(nproc); ram=$(awk "/MemTotal/{print int(\$2/1048576)}" /proc/meminfo 2>/dev/null || echo 0); ramB=$(awk "/MemTotal/{print \$2*1024}" /proc/meminfo 2>/dev/null || echo 0)
-      ct=none; command -v docker >/dev/null 2>&1 && ct=docker; command -v podman >/dev/null 2>&1 && ct=podman
-      wsl=false; grep -qi microsoft /proc/version 2>/dev/null && wsl=true
+      os=$(uname -s | tr "[:upper:]" "[:lower:]")
+      ct=none; wsl=false
+      if [ "$os" = "darwin" ]; then
+        rel=$(sw_vers -productVersion)
+        cpus=$(sysctl -n hw.logicalcpu)
+        ramB=$(sysctl -n hw.memsize)
+        case "$ramB" in
+          ""|*[!0-9]*) echo "Invalid macOS physical memory: $ramB" >&2; exit 1 ;;
+        esac
+        ram=$((ramB / 1073741824))
+        # Docker and Podman clients on macOS manage Linux VMs.
+      else
+        rel=$(. /etc/os-release 2>/dev/null && echo "$ID" || echo unknown)
+        cpus=$(nproc)
+        ram=$(awk "/MemTotal/{print int(\$2/1048576)}" /proc/meminfo 2>/dev/null || echo 0)
+        ramB=$(awk "/MemTotal/{print \$2*1024}" /proc/meminfo 2>/dev/null || echo 0)
+        command -v docker >/dev/null 2>&1 && ct=docker
+        command -v podman >/dev/null 2>&1 && ct=podman
+        grep -qi microsoft /proc/version 2>/dev/null && wsl=true
+      fi
       printf "{\"os\":\"%s-%s\",\"cpus\":%s,\"ramGiB\":%s,\"ramBytes\":%s,\"container\":\"%s\",\"wsl\":%s}\n" "$os" "$rel" "$cpus" "$ram" "$ramB" "$ct" "$wsl"' ;;
 
   roster-stop) exec "$SS/OP/tools/cloud-vm.sh" stop "$host" --apply --reason "$lease" --source vm-roster-graph ;;

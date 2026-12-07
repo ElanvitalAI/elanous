@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/HOT-FILE-SPLIT-INDEX-3F9AC9": {
+      "expect": "green",
+      "greenSince": "0.4.7 HOT-FILE-SPLIT-INDEX-3F9AC9",
+      "reason": "Synthetic concurrent changes drive the production overlap tick from registration at 5.59 to one lower measurement after a full seven-day window."
+    }
+  }
+}

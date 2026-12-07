@@ -15,7 +15,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { appendLoopLog } from './registry.js';
+import { appendLoopLog } from './loop-log.js';
 import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
@@ -24,12 +24,12 @@ import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerReg
   tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
+import { memoSkipCounts } from './trigger-ledger-read.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { installPrefixOf } from '../version/stale-install.js';
 import { debug } from '../debug/log.js';
-import { verifyTriggerInstall } from './trigger-install-check.js';
 import { currentTriggerRoot } from './trigger-install-paths.js';
-import { CRON_PORT_BUNDLES, inventoryCronSources, portCronEntries, rollbackCronPort, type CronPortBundle } from './cron-port.js';
+import type { CronPortBundle } from './cron-port.js';
 
 /** Marker on the one crontab line that drives every registered trigger. */
 export const TRIGGER_TICK_LOOP_ID = 'graph-trigger-tick';
@@ -135,16 +135,23 @@ export interface TriggerCliDeps {
  * → versions/<sha>), detached `eln loop trigger run-launch <runId>` children from that pinned bin, exact-PID liveness and stop.
  */
 export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { psProcessStartMs, START_TOLERANCE_MS } = require('../harness/harness-stop.js') as typeof import('../harness/harness-stop.js');
   const pinned = pinRoot(currentTriggerRoot(root));
+  // Only ticks collecting a previously launched process need the process probe.
+  const processProbe = () => require('../harness/harness-stop.js') as typeof import('../harness/harness-stop.js');
   return {
     root: pinned,
     timeouts: loadRunTimeoutPolicy(pinned && pinned !== root && installPrefixOf(pinned) ? triggerRegistryPolicyPath(pinned) : undefined),
     start: launch => spawnRunLaunch(pinned ?? root, stateRoot, launch.runId),
-    alive: (pid, startedAt) => launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
-    stop: (pid, startedAt, ctx) => stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS, undefined, ctx ? { stateRoot, ...ctx } : undefined),
+    alive: (pid, startedAt) => {
+      const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
+      return launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS);
+    },
+    stop: (pid, startedAt, ctx) => {
+      const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
+      return stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS, undefined, ctx ? { stateRoot, ...ctx } : undefined);
+    },
     stopActiveNode: (graphId, runId) => {
+      const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
       const res = stopActiveGraphNode(stateRoot, graphId, runId, psProcessStartMs, START_TOLERANCE_MS);
       return res.signaled ? res.detail : null;
     },
@@ -415,7 +422,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
             : registerTrigger(db, decl, { update: !!opts.update, packageRoot: root });
           return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
         });
-        const issues = !files.length && opts.update ? verifyTriggerInstall(root, listTriggers(db)) : [];
+        const issues = !files.length && opts.update ? (await import('./trigger-install-check.js')).verifyTriggerInstall(root, listTriggers(db)) : [];
         if (issues.length) debug.log('loops.trigger-registry', 'install-path-drift', { issues }, { level: 'warn' });
         await output([...results, ...stale, ...refused, ...issues], !!opts.json);
         for (const issue of issues) console.error(`${issue.kind} ${issue.id}: ${issue.reason} (${issue.path})`);
@@ -431,10 +438,12 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       const db = openTriggerRegistry(roots(opts).stateRoot);
       try {
         if (opts.owner) { await output(opsWorkListing(listTriggers(db), roots(opts).root, opts.owner), !!opts.json); return; }
-        const rows = listTriggers(db);
+        const since = new Date((deps.now?.() ?? new Date()).getTime() - 3_600_000).toISOString();
+        const byGraph = memoSkipCounts(db, since);
+        const rows = listTriggers(db).map(row => ({ ...row, skippedPerHour: byGraph.get(row.graphId) ?? 0 }));
         if (opts.json) { await output(rows, true); return; }
-        console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy');
-        for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—'].join('\t'));
+        console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy\tskipped/h');
+        for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—', r.skippedPerHour].join('\t'));
       } finally { db.close(); }
     }));
   trigger.command('fires [id]').option('--limit <n>', 'Rows', '20').option('--state-root <dir>').option('--json')
@@ -801,10 +810,10 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
   const port = trigger.command('port')
     .description('Inventory and port legacy crons (schedule-job · crontab-line · loop-cron · session-cron) to condition-trigger graphs');
 
-  const parseBundle = (raw?: string): CronPortBundle | 'all' => {
+  const parseBundle = (bundles: readonly CronPortBundle[], raw?: string): CronPortBundle | 'all' => {
     if (!raw || raw === 'all') return 'all';
-    if ((CRON_PORT_BUNDLES as readonly string[]).includes(raw)) return raw as CronPortBundle;
-    throw new Error(`unknown bundle '${raw}' (expected all | ${CRON_PORT_BUNDLES.join(' | ')})`);
+    if ((bundles as readonly string[]).includes(raw)) return raw as CronPortBundle;
+    throw new Error(`unknown bundle '${raw}' (expected all | ${bundles.join(' | ')})`);
   };
 
   port.command('inventory')
@@ -815,6 +824,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--json')
     .action((opts: { bundle?: string; includeDisabled?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
+      const { CRON_PORT_BUNDLES, inventoryCronSources } = await import('./cron-port.js');
       const { openSchedulesDb } = await import('../domains/schedule-registry.js');
       const { execFileSync } = await import('node:child_process');
       let crontabText = '';
@@ -828,7 +838,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           scheduleDb,
           triggerDb,
           crontabText,
-          bundle: parseBundle(opts.bundle),
+          bundle: parseBundle(CRON_PORT_BUNDLES, opts.bundle),
           includeDisabled: !!opts.includeDisabled,
         });
         if (opts.json) { await output(inv, true); return; }
@@ -852,6 +862,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--json')
     .action((opts: { bundle?: string; id?: string; yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
+      const { CRON_PORT_BUNDLES, inventoryCronSources, portCronEntries } = await import('./cron-port.js');
       const { openSchedulesDb } = await import('../domains/schedule-registry.js');
       const triggerDb = openTriggerRegistry(stateRoot, root);
       const scheduleDb = openSchedulesDb();
@@ -860,7 +871,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           root,
           scheduleDb,
           triggerDb,
-          bundle: parseBundle(opts.bundle),
+          bundle: parseBundle(CRON_PORT_BUNDLES, opts.bundle),
         });
         const selected = opts.id
           ? inv.entries.filter(e => e.sourceId === opts.id || e.targetGraphId === opts.id)
@@ -892,6 +903,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         await output({ dryRun: true, graphId, note: 'Re-enables legacy path first, then demotes trigger to shadow. Apply with --yes.' }, !!opts.json);
         return;
       }
+      const { rollbackCronPort } = await import('./cron-port.js');
       const { openSchedulesDb } = await import('../domains/schedule-registry.js');
       const triggerDb = openTriggerRegistry(stateRoot, root);
       const scheduleDb = openSchedulesDb();

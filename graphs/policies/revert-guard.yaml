@@ -1,0 +1,4 @@
+# CFG-DEFAULT-HARNESS-GATES-2 — read by the self-implement history guard.
+version: 1
+revert_guard:
+  depth: 50

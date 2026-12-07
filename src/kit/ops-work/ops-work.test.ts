@@ -106,13 +106,13 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
   test('the three ops graphs lint clean against the live liaison map and carry the agreed owners', () => {
     const actors = liaisonActorKinds()!;
     expect(actors).not.toBeNull();
-    for (const id of ['rail', 'direct-land', 'codex-mirror', 'ops-script-census', 'fed-observe'])
+    for (const id of ['rail', 'direct-land', 'codex-mirror-ops', 'ops-script-census', 'fed-observe'])
       expect(lintOpsHeader(id, docOf(id), actors, policy, '2026-12-01').filter(f => f.level === 'red')).toEqual([]);
     const h = (id: string) => readOpsHeader(docOf(id)).header!;
     expect([h('rail').owner, h('rail').supervisor]).toEqual(['RELEASE-ROCKET', 'RELEASE-ROCKET']);
     expect([h('direct-land').owner, h('direct-land').supervisor, h('direct-land').arg]).toEqual(['TRAIN-MANAGER', undefined, undefined]);
     expect(h('direct-land').rights!.nodes.merge).toEqual(['OP', 'CLAUDE-OP', 'CROWN']);
-    expect([h('codex-mirror').owner, h('codex-mirror').supervisor]).toEqual(['GUARDIAN', 'GUARDIAN']);
+    expect([h('codex-mirror-ops').owner, h('codex-mirror-ops').supervisor]).toEqual(['GUARDIAN', 'GUARDIAN']);
     expect(h('rail').replaces).toContain('{seatState}/OP/tools/rail-now-1127.sh');
   });
 
@@ -132,7 +132,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
   test('trigger declaration carries the header; a graph without one keeps its old sha shape', () => {
     const rail = readTriggerDecl('graphs/ops/rail.yaml', REPO);
     expect(rail.ops).toEqual({ owner: 'RELEASE-ROCKET', purpose: expect.stringContaining('정규 2시간'), supervisor: 'RELEASE-ROCKET',
-      replaces: ['{seatState}/OP/tools/rail-now-1127.sh', '{seatState}/OP/tools/rail-regular-2h.sh', '{seatState}/OP/evidence/20261125/rail-next-template.sh'] });
+      replaces: ['{seatState}/OP/tools/rail-now.sh', '{seatState}/OP/tools/rail-now-1127.sh', '{seatState}/OP/tools/rail-regular-2h.sh', '{seatState}/OP/evidence/20261125/rail-next-template.sh'] });
     const plain = readTriggerDecl('graphs/triggers/rail-watch.yaml', REPO);
     expect('ops' in plain).toBe(false);
     expect(triggerDeclSha(plain)).toBe(triggerDeclSha({ ...plain }));
@@ -140,7 +140,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
 
   test('list --owner shows declared-but-unregistered ops graphs of that owner · the agent tail line names them', () => {
     const rows = opsWorkListing([], REPO, 'guardian');
-    expect(rows.map(r => [r.graphId, r.stage])).toEqual([['codex-mirror', 'declared'], ['fed-observe', 'declared'], ['ops-script-census', 'declared']]);
+    expect(rows.map(r => [r.graphId, r.stage])).toEqual([['codex-mirror-ops', 'declared'], ['fed-observe', 'declared'], ['ops-script-census', 'declared']]);
     expect(opsWorkListing([], REPO, 'TRAIN-MANAGER').map(r => r.graphId)).toEqual(['direct-land', 'land-graph']);
     const line = opsWorkLine('RELEASE-ROCKET', listOpsWork(REPO));
     expect(line).toBe('너(RELEASE-ROCKET)의 운영 작업 1: rail(감독) · 자세히 eln loop trigger list --owner RELEASE-ROCKET');
@@ -303,16 +303,16 @@ describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN only · fixed g
 describe('E4 codex-mirror graph (whole output kept · partial = one incident · supervisor retry)', () => {
   test('normal: hosts → push → profile → grok → done · each step output in the ledger (no 1-byte log)', async () => {
     const u = universe(); const w = world({ push: [{ stdout: '== hosta\npushed 3 accounts\n== hostb\npushed 3 accounts\n' }] });
-    const run = await runGraph(graph('codex-mirror'), { quiet: true, deps: runDeps(u, w) });
+    const run = await runGraph(graph('codex-mirror-ops'), { quiet: true, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
     expect(w.calls.map(c => c.node)).toEqual(['hosts', 'push', 'profile', 'grok']);
-    expect(ledgerRows(u, 'codex-mirror').find(r => r.nodeId === 'push')!.stdout).toBe('== hosta\npushed 3 accounts\n== hostb\npushed 3 accounts\n');
+    expect(ledgerRows(u, 'codex-mirror-ops').find(r => r.nodeId === 'push')!.stdout).toBe('== hosta\npushed 3 accounts\n== hostb\npushed 3 accounts\n');
     expect(u.incidents).toEqual([]);
   });
 
   test('partial: one host fails push (rc 2) → one incident to GUARDIAN · the run still converges profiles and grok · done', async () => {
     const u = universe(); const w = world({ push: [{ rc: 2, stdout: '== hosta\nPUSH-FAIL hosta rc=1\n' }] });
-    const run = await runGraph(graph('codex-mirror'), { quiet: true, deps: runDeps(u, w) });
+    const run = await runGraph(graph('codex-mirror-ops'), { quiet: true, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
     expect(w.calls.map(c => c.node)).toEqual(['hosts', 'push', 'profile', 'grok']);
     expect(u.incidents).toEqual([{ key: `codex-mirror-push:${run.runId}`, owner: 'GUARDIAN' }]);
@@ -320,9 +320,9 @@ describe('E4 codex-mirror graph (whole output kept · partial = one incident · 
 
   test('resume (ARG): the host probe fails → GUARDIAN retries hosts → done', async () => {
     const u = universe(); const w = world({ hosts: [{ rc: 1, stderr: 'world facts unreadable\n' }] });
-    const first = await runGraph(graph('codex-mirror'), { quiet: true, deps: runDeps(u, w) });
+    const first = await runGraph(graph('codex-mirror-ops'), { quiet: true, deps: runDeps(u, w) });
     expect(first.status).toBe('failed');
-    const r = await superviseOpsRun({ graphPath: graph('codex-mirror'), runId: first.runId, root: u.root, policy,
+    const r = await superviseOpsRun({ graphPath: graph('codex-mirror-ops'), runId: first.runId, root: u.root, policy,
       argLedgerPath: join(u.root, 'arg.jsonl'), runOptions: { quiet: true, deps: runDeps(u, w) } });
     expect([r.change?.by, r.change?.kind, r.effect, r.resumed?.status]).toEqual(['GUARDIAN', 'retry-edge', 'helped', 'done']);
   });
@@ -436,10 +436,10 @@ describe('review #41316 must-fix regressions', () => {
     writeFileSync(join(root, 'ops-graphs', 'codex-mirror.pushed'), 'host-a\nhost-b\nhost-c\n');
     writeFileSync(join(root, 'ops-graphs', 'codex-mirror.hosts'), 'host-a\nhost-b\nhost-c\n');
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: root, ELANOUS_ACTOR: 'GUARDIAN' };
-    const doc = docOf('codex-mirror');
+    const doc = docOf('codex-mirror-ops');
     for (const node of ['profile', 'push']) {
       writeFileSync(log, '');
-      const r = await runOpsStep({ graphId: 'codex-mirror', runId: `mf1-${node}`, nodeId: node, input: {}, nodeInput: { ...nodeInput('codex-mirror', node), cwd: root } }, doc,
+      const r = await runOpsStep({ graphId: 'codex-mirror-ops', runId: `mf1-${node}`, nodeId: node, input: {}, nodeInput: { ...nodeInput('codex-mirror-ops', node), cwd: root } }, doc,
         { shell: liveShell, policy, header: readOpsHeader(doc).header, env, now: () => new Date(), vars: { stateRoot: root, seatState: join(root, 'ss'), runtime: REPO } });
       expect([node, r.outcome]).toEqual([node, 'ok']);
       expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['host-a', 'host-b', 'host-c']);

@@ -28,6 +28,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { NEW_CHAT_EVENT } from '@/lib/desktop-space';
 import { forkSession } from '@/lib/daemon-session';
 import { useSessions } from '@/lib/use-sessions';
 import {
@@ -111,6 +112,7 @@ export function SessionPill(props: SessionPillProps = {}) {
       armTimer.current = null;
     }
     setConfirmArmed(false);
+    window.dispatchEvent(new Event(NEW_CHAT_EVENT));
     const next = forkSession();
     debugLog('webterm.session-pill.fork-confirmed', { previous: sid, next });
     daemon.setSessionId(next);
@@ -220,6 +222,7 @@ export function SessionPill(props: SessionPillProps = {}) {
             type="button"
             role="menuitem"
             onClick={() => {
+              window.dispatchEvent(new Event(NEW_CHAT_EVENT));
               const next = forkSession();
               debugLog('webterm.session-pill.new-chat', { previous: sid, next, source: 'menu' });
               daemon.setSessionId(next);

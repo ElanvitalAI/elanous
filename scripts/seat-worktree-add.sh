@@ -10,6 +10,7 @@ seat=$1
 cell=$2
 branch=$3
 base=${4:-origin/main}
+[[ "$base" != origin/main ]] || base=refs/remotes/origin/main
 [[ "$seat" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$cell" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
   echo "seat and cell must be plain path components" >&2
   exit 64
@@ -23,7 +24,8 @@ if [[ -e "$tree" ]]; then
   echo "seat worktree path already exists: $tree" >&2
   exit 73
 fi
-git -C "$repo" worktree add -b "$branch" "$tree" "$base"
+base_sha=$(git -C "$repo" rev-parse --verify --end-of-options "${base}^{commit}")
+git -C "$repo" worktree add -b "$branch" "$tree" "$base_sha"
 ELANOUS_SEAT_WT_REPO="$repo" ELANOUS_SEAT_WT_TREE="$tree" bun -e '
   const { linkWorktreeDependencies } = await import(process.env.ELANOUS_SEAT_WT_REPO + "/src/git-fs/worktree.ts");
   const result = linkWorktreeDependencies(process.env.ELANOUS_SEAT_WT_REPO, process.env.ELANOUS_SEAT_WT_TREE);

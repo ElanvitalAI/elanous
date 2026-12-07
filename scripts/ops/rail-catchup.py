@@ -52,13 +52,14 @@ def worker_hosts():
     return tuple(hosts)
 
 
-choices = worker_hosts()
-
 p = argparse.ArgumentParser()
 p.add_argument('--host', required=True, help='a worker host the world registry knows (eln world facts get workers)')
 p.add_argument('--ssh-wait', type=int, default=300)
 a = p.parse_args()
 host = a.host
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', host):
+    p.error(f'unsafe hostname: {host!r}')
+choices = worker_hosts()
 if host not in choices:
     p.error(f'--host {host!r} is not a worker host in the world registry (known: {" ".join(choices) or "none — registry unreadable"})')
 

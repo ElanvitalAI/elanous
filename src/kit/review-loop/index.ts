@@ -1,3 +1,4 @@
+import { coreProofSettled, openCore, type ReviewProof, type ScenePass } from './proof.js';
 // kit/review-loop — JUD-LOOP-REVIEW (대표 11-30 18:4x «네» · 판정국 루프화 · REVIEW-1 탭 흡수). Pure decisions of the review loop:
 // which review-required PRs to review this tick (inside the review slot cap), which reviewer (the ONE review mix —
 // graphs/policies/review-mix.yaml · kit/review-mix decideReviewer — minus a reviewer that overloaded overload_streak_max times in a
@@ -20,6 +21,7 @@ export interface ReviewLoopPolicy {
   readonly overloadCoolMin: number;
   readonly noResultMin: number;
   readonly retryMax: number;
+  readonly retryExpireMin: number;
   readonly reviewWaitingMax: number;
   /** TRAIN-REVIEW-SELF-DISPATCH: a land-train request older than this (first asked) is no longer served (the train re-asks while it
    *  still holds the head · a forgotten head never draws a review). */
@@ -27,12 +29,12 @@ export interface ReviewLoopPolicy {
 }
 export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
   return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), noResultMin: pn('no_result_min'),
-    retryMax: pn('retry_max'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
+    retryMax: pn('retry_max'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
 }
 
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
  *  a landed head the judge butler asked a security-only judgment for (`scope: security-4` · `cell` = the cell it judges). */
-export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string }
+export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the ONE review ledger (scope security-4) that still need a
  *  review — requested, or a result that reviewed nothing (failed · overload: the loop's retry/overload rules bound them) — oldest first. */
@@ -57,17 +59,37 @@ export function trainRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>, no
     .filter(e => e.state === 'requested' || (e.state === 'result' && !e.reviewed))
     .filter(e => lastAsked.get(e.pr)?.head === e.head)
     .filter(e => { const t = Date.parse(e.trainAskedAt!); return Number.isFinite(t) && nowMs - t <= maxAgeMin * 60_000; })
-    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt }))
+    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, trainAskedAt: e.trainAskedAt!, ...(e.trainRepo ? { trainRepo: e.trainRepo } : {}) }))
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
 /** Land-graph waits ⊕ judge requests, one per PR×head (the land graph's row first — the same review serves both · a judge request on
  *  the same PR×head lends its scope/cell, so the run still carries the security-only instruction). */
-export function mergeWaits(land: readonly ReviewWait[], judge: readonly ReviewWait[]): ReviewWait[] {
-  const byKey = new Map(judge.map(w => [runKey(w.pr, w.head), w] as const));
-  const merged = land.map(w => { const j = byKey.get(runKey(w.pr, w.head)); return j?.scope ? { ...w, scope: j.scope, ...(j.cell ? { cell: j.cell } : {}) } : w; });
-  const seen = new Set(land.map(w => runKey(w.pr, w.head)));
-  return [...merged, ...judge.filter(w => !seen.has(runKey(w.pr, w.head)))];
+export function mergeWaits(land: readonly ReviewWait[], judge: readonly ReviewWait[],
+  sameIdentity?: (pr: number, oldHead: string, newHead: string, verdict?: string, repo?: string) => boolean): ReviewWait[] {
+  const same = (a: ReviewWait, b: ReviewWait) => a.pr === b.pr && (a.head === b.head || sameIdentity?.(a.pr, a.head, b.head, undefined, b.trainRepo ?? a.trainRepo) === true);
+  const merged = land.map(w => {
+    const j = judge.find(candidate => same(candidate, w));
+    return {
+      ...w,
+      ...(j?.scope ? { scope: j.scope, ...(j.cell ? { cell: j.cell } : {}) } : {}),
+      ...(j?.trainAskedAt ? { trainAskedAt: j.trainAskedAt } : {}),
+      ...(j?.trainRepo ? { trainRepo: j.trainRepo } : {}),
+    };
+  });
+  return [...merged, ...judge.filter(w => !land.some(candidate => same(w, candidate)))];
+}
+
+/** Raise queued P0s, then exact heads requested by the train. Plain waits keep their merge order. */
+export function prioritizeWaits(waits: readonly ReviewWait[], priority: {
+  p0: ReadonlySet<number> | null;
+  trainAsked: ReadonlySet<string>;
+}): ReviewWait[] {
+  const rank = (w: ReviewWait) => priority.p0?.has(w.pr) ? 0 : priority.trainAsked.has(`${w.pr}@${w.head}`) ? 1 : 2;
+  return [...waits].sort((a, b) => {
+    const aRank = rank(a);
+    return aRank - rank(b) || (aRank < 2 ? a.since.localeCompare(b.since) : 0);
+  });
 }
 
 /** The land graph ledger rows → the PRs whose LATEST decision is review-required (same head), oldest wait first. */
@@ -85,7 +107,7 @@ export function reviewWaitsFromLedger(rows: ReadonlyArray<{ at?: string; pr?: nu
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
-export const runKey = (pr: number, head: string): string => `${pr}@${head.slice(0, 12)}`;
+export const runKey = (pr: number, head: string, identity?: string | null): string => `${pr}@${identity ? `id:${identity}` : head.slice(0, 12)}`;
 
 export interface RunRow {
   readonly pr: number; readonly head: string; readonly reviewer: Reviewer;
@@ -94,6 +116,8 @@ export interface RunRow {
   readonly scope?: string;
   /** REVIEW-REFUSAL-NOT-REVIEWER: this run was started `--full` (after a delta-base-invalid refusal) — never twice in a row. */
   readonly full?: boolean;
+  readonly trainRepo?: string;
+  readonly runKey?: string;
 }
 export interface VerdictRow {
   readonly at: string; readonly pr: number; readonly head: string; readonly reviewer: string; readonly verdict: string;
@@ -104,8 +128,10 @@ export interface ReviewLoopState {
   runs: RunRow[];
   /** Consecutive overloads per reviewer (a completed review by that reviewer resets it). */
   overload: Record<string, { streak: number; lastAt: string }>;
-  /** Runs that ended without a result (stalled · failed) per pr@head12 — retry_max bounds them. */
+  /** Reviewer failures on this PR content per pr@head12 — retry_max bounds them. */
   retries: Record<string, number>;
+  /** Last charged failure. Counters without this timestamp predate reviewer-only accounting. */
+  retryFailedAt?: Record<string, string>;
   /** Settled pr@head12 → the verdict row (the round ended: clear, or must-fix to the author). */
   settled: Record<string, VerdictRow>;
   /** Incidents opened for a pr@head12 (one per run key). */
@@ -140,8 +166,8 @@ export function writeReviewLoopState(home: string, s: ReviewLoopState): boolean 
 }
 
 /** What a saved review result says (review-results/pr-<PR>-<head12>.json · a completed review only). */
-export interface ReviewResultView {
-  readonly verdict: string; readonly reviewer: string;
+export interface ReviewResultView extends ReviewProof {
+  readonly verdict: string; readonly reviewer: string; readonly fallback?: string;
   /** Security-4 findings (structured securityFindings · securityClass · security-4 category findings without disposition). */
   readonly security: readonly string[];
   readonly mustFix: readonly string[]; readonly shouldFix: readonly string[];
@@ -157,6 +183,14 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
 }
 
+/** A failed placement fallback still belongs to the reviewer that received the PR. */
+export function lastReviewPlacementFromLog(logTail: string): { reviewer: string; fallback: string } | null {
+  const match = [...logTail.matchAll(/"reviewer"\s*:\s*"(terra)"\s*,\s*"fallback"\s*:\s*("(?:[^"\\]|\\.)*")/gu)].at(-1);
+  if (!match) return null;
+  try { return { reviewer: match[1]!, fallback: JSON.parse(match[2]!) as string }; }
+  catch { return null; }
+}
+
 /** Why a run ended with no result, from its own output (the `self review --json` line's `failureReason`) — the ledger keeps the
  *  real cause (agy «Authentication required» · «ACP handshake timeout (60000ms)») instead of the bare state (REVIEW-FAILURE-REASON ·
  *  12-02 «failed=failed» hid two different gemini-acp faults). Last occurrence wins · one line · ≤ 200 chars · null = none found. */
@@ -165,8 +199,22 @@ export function failureReasonFromLog(logTail: string): string | null {
   for (const m of logTail.matchAll(/"failureReason"\s*:\s*("(?:[^"\\]|\\.)*")/gu)) {
     try { const v = JSON.parse(m[1]!) as unknown; if (typeof v === 'string' && v.trim()) last = v; } catch { /* a cut string: skip */ }
   }
-  if (last === null) { const r = refusalFromLog(logTail); return r ? `refused: ${r}` : null; }
+  if (last === null) {
+    const refusal = refusalFromLog(logTail);
+    if (refusal) return `refused: ${refusal}`;
+    // Early exits such as a failed gh diff use the JSON error field.
+    for (const m of logTail.matchAll(/"error"\s*:\s*("(?:[^"\\]|\\.)*")/gu)) {
+      try { const v = JSON.parse(m[1]!) as unknown; if (typeof v === 'string' && v.trim()) last = v; } catch { /* a cut string: skip */ }
+    }
+    if (last === null) return null;
+  }
   return last.replace(/\s+/gu, ' ').trim().slice(0, 200);
+}
+
+/** Charge only explicit reviewer/output failures. Unknown exits and stalls carry no evidence about the diff. */
+export function countsReviewRetry(reason: string | null): boolean {
+  if (!reason) return false;
+  return /^(?:retry-failed-|refused: )?(?:no[ -]verdict[ -]line|unreadable[ -](?:review[ -])?output|reviewer[ -]refused[ -](?:the[ -])?diff|delta-assessment-(?:invalid|incomplete))(?:$|[:.])/iu.test(reason);
 }
 
 /** REVIEW-REFUSAL-NOT-REVIEWER (12-06 16:2x 실측: terra·claude-acp «3 failed runs in a row → out 60 min» — every one of those runs
@@ -221,8 +269,15 @@ export interface Triage {
   /** Edge = FU class only: recorded, never binding, no cell (대표 11-29 «엣지 FU 도 안 만듦»). */
   readonly edge: readonly string[];
   readonly rejected: readonly { text: string; why: string }[];
+  readonly pendingScenes?: readonly string[];
 }
-export function triageReview(r: ReviewResultView): Triage {
+export function triageReview(r: ReviewResultView, passes?: ScenePass): Triage {
+  if (r.findings) {
+    const must = [...new Set([...r.security, ...openCore(r).map(f => f.text)])];
+    const edge = r.findings.filter(f => f.class === 'edge').map(f => f.text);
+    const pendingScenes = (r.edgeRecipes ?? []).filter(recipe => passes?.(recipe.scene) !== true).map(recipe => recipe.scene);
+    return { disposition: coreProofSettled(r, r.security, passes) ? 'clear' : 'author-card', must, edge, rejected: [], pendingScenes };
+  }
   const must = [...r.security];
   const rejected = must.length ? [] : r.mustFix.map(text => ({ text: text.slice(0, 200), why: REJECT_WHY }));
   const edge = [...(must.length ? r.mustFix : []), ...r.shouldFix].map(t => t.slice(0, 200));
@@ -232,7 +287,7 @@ export function triageReview(r: ReviewResultView): Triage {
 export const verdictClears = (verdict: string): boolean => ['pass', 'warn'].includes(verdict.toLowerCase());
 
 export type Step =
-  | { readonly action: 'review'; readonly target: string; readonly pr: number; readonly head: string; readonly reviewer: Reviewer; readonly why: string; readonly scope?: string }
+  | { readonly action: 'review'; readonly target: string; readonly pr: number; readonly head: string; readonly reviewer: Reviewer; readonly why: string; readonly scope?: string; readonly trainRepo?: string }
   | { readonly action: 'settle'; readonly target: string; readonly run: RunRow; readonly state: Exclude<RunState, 'running'>; readonly why: string }
   // REVIEW-LOOP-CLEAR-STALE: a completed review of the waiting head that no run of this loop owns (a scale-out capsule on another
   // host · a hand's `eln self review` · a run row lost across a restart) and that has no settle record yet — settled from the result
@@ -246,11 +301,15 @@ export type Step =
 
 export interface PlanInput {
   readonly waits: readonly ReviewWait[];
+  readonly now: Date;
   readonly state: ReviewLoopState;
   /** Each current run's state this tick (runKey → state). */
   readonly runStates: ReadonlyMap<string, RunState>;
   /** A saved completed review exists for this head (the land graph will read it on its next tick). */
   readonly hasResult: (pr: number, head: string) => boolean;
+  /** Compare heads through the shared receipt identity; false includes an unmeasured identity. */
+  readonly sameIdentity?: (pr: number, oldHead: string, newHead: string, verdict?: string, repo?: string) => boolean;
+  readonly identityKey?: (pr: number, head: string, repo?: string) => string | null;
   /** Free review slots now (cap − occupied in the slot ledger) · null = unknown → no new review (fail closed). */
   readonly free: number | null;
   /** The pick for a waiting PR (the wait carries the scope — the live side reads the author's families for independence). */
@@ -260,29 +319,46 @@ export interface PlanInput {
   readonly overCap?: (pr: number, head: string) => string | null;
 }
 export interface HeldWait { readonly target: string; readonly pr: number; readonly why: string }
-export interface Plan { readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[] }
+export interface RetryReset { readonly target: string; readonly count: number; readonly reason: 'legacy-counter' | 'train-reask' | 'expired' }
+export interface Plan { readonly retryResets: RetryReset[]; readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[] }
 
 export function planReviewTick(i: PlanInput): Plan {
   const steps: Step[] = []; const lines: string[] = []; const incidents: { key: string; detail: string }[] = []; const held: HeldWait[] = [];
+  const key = (pr: number, head: string, repo?: string) => runKey(pr, head, i.identityKey?.(pr, head, repo));
+  const retryResets: RetryReset[] = [];
   for (const run of i.state.runs) {
     const st = i.runStates.get(runKey(run.pr, run.head)) ?? 'running';
-    if (st !== 'running') steps.push({ action: 'settle', target: runKey(run.pr, run.head), run, state: st, why: `${run.reviewer} 리뷰 ${st}` });
+    // #43802 r4: a run recorded before identity keys (no runKey) settles under its head key — the same key the loop body compares
+    if (st !== 'running') steps.push({ action: 'settle', target: run.runKey ?? runKey(run.pr, run.head), run, state: st, why: `${run.reviewer} 리뷰 ${st}` });
   }
-  const busy = new Set(i.state.runs.map(r => runKey(r.pr, r.head)));
+  const busy = new Set(i.state.runs.map(r => key(r.pr, r.head, r.trainRepo)));
   // a settle releases its slot before the reviews of the same tick acquire (acts run in step order)
   let free = i.free === null ? 0 : i.free + steps.length; let waiting = 0;
+  const seen: ReviewWait[] = [];
   for (const w of i.waits) {
-    const k = runKey(w.pr, w.head);
-    if (busy.has(k) || i.state.settled[k]) continue;
-    // same head only (runKey = pr@head12 of the wait's CURRENT head) — a result of an older head is never applied to the new one
+    const k = key(w.pr, w.head, w.trainRepo);
+    const same = (oldHead: string, verdict?: string) => oldHead === w.head || i.sameIdentity?.(w.pr, oldHead, w.head, verdict, w.trainRepo) === true;
+    if (seen.some(previous => previous.pr === w.pr && same(previous.head))) continue;
+    seen.push(w);
+    if (busy.has(k) || (i.state.settled[k] && same(i.state.settled[k]!.head, i.state.settled[k]!.verdict))
+      || i.state.runs.some(r => r.pr === w.pr && same(r.head))
+      || Object.values(i.state.settled).some(r => r.pr === w.pr && same(r.head, r.verdict))) continue;
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
+    const count = i.state.retries[k] ?? 0;
+    const failedAt = Date.parse(i.state.retryFailedAt?.[k] ?? '');
+    const exhausted = count > i.policy.retryMax;
+    const reason = count > 0 && !Number.isFinite(failedAt) ? 'legacy-counter'
+      : exhausted && Date.parse(w.trainAskedAt ?? '') > failedAt ? 'train-reask'
+      : exhausted && i.now.getTime() - failedAt >= i.policy.retryExpireMin * 60_000 ? 'expired'
+      : null;
+    if (reason) retryResets.push({ target: k, count, reason });
     const over = i.overCap?.(w.pr, w.head) ?? null;
     if (over) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — ${over}`);
       if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: over });
       waiting += 1; continue;
     }
-    if ((i.state.retries[k] ?? 0) > i.policy.retryMax) {
+    if (exhausted && !reason) {
       const detail = `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인`;
       lines.push(detail);
       held.push({ target: k, pr: w.pr, why: detail });
@@ -303,8 +379,8 @@ export function planReviewTick(i: PlanInput): Plan {
       waiting += 1; continue;
     }
     free -= 1;
-    steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}) });
+    steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}), ...(w.trainRepo ? { trainRepo: w.trainRepo } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');
-  return { steps, waiting, lines, incidents, held };
+  return { steps, waiting, lines, incidents, held, retryResets };
 }

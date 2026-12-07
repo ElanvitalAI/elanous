@@ -142,7 +142,7 @@ describe('serveSideShell over fake ports', () => {
     const state = fresh();
     const ran = body(await serveSideShell(w.ports, state, { op: 'side-shell', action: 'run', text: 'ls' }, eln));
     expect(w.typed).toEqual(['side1:ls\r']);
-    expect(ran).toEqual({ ok: true, pane: 'side1', command: 'ls', running: false, output: 'README.md  src', danger: 'safe' });
+    expect(ran).toEqual({ ok: true, pane: 'side1', ptyId: 'h:side1', command: 'ls', running: false, output: 'README.md  src', ms: expect.any(Number), danger: 'safe' });
     const captured = await serveSideShell(w.ports, state, { op: 'side-shell', action: 'capture', text: '## Files\n\n- README.md\n- src', title: 'ls summary', attach: true }, eln);
     expect(captured.exitCode).toBe(0);
     expect(w.saved).toHaveLength(1);
@@ -183,7 +183,7 @@ describe('serveSideShell over fake ports', () => {
   test('read · cwd · stop · status', async () => {
     const w = world();
     // 출처: 내부 문서 `PTY-INTELLIGENCE` §3-1 — read asks 10 lines; the screen holds 3
-    expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'read', lines: 10 }, eln))).toEqual({ ok: true, pane: 'side1', cwd: '/work', busy: false, lines: 3, text: '% ls\nREADME.md  src\n%' });
+    expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'read', lines: 10 }, eln))).toEqual({ ok: true, pane: 'side1', ptyId: 'h:side1', cwd: '/work', busy: false, lines: 3, text: '% ls\nREADME.md  src\n%' });
     expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'cwd' }, eln))).toEqual({ ok: true, pane: 'side1', cwd: '/work' });
     expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'cwd', path: 'relative/dir' }, eln))).toEqual({ ok: false, message: 'side shell cwd: the folder must be an absolute path' });
     expect(body(await serveSideShell(w.ports, fresh(), { op: 'side-shell', action: 'stop' }, eln))).toEqual({ ok: true, pane: 'side1', sent: 'ctrl+c' });

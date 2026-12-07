@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOT-FILE-SPLIT-RESOURCE-LEDGER-95A4A4": {
+      "expect": "green",
+      "reason": "Synthetic feature edits produce a measured seven-day decrease from 19.98 to 13.58 through the production overlap judge.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

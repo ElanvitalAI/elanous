@@ -17,8 +17,7 @@ loop:
   description: >-
     Every 5 min, LLM 0: sessions per hand from the work events (claimed → blocked | pr-opened | done | the ritual's released)
     with coordinator · runtime · model · cost · result; usage per coordinator and per hand; KPIs (손 가동률 · 준비 칸/쉬는 손 ·
-    첫 턴 실패율) into {stateRoot}/loop-agents/guardian/hand-pool.json; anomalies working-without-cell and cell-multi-writer →
-    one incident mail to the cell's coordinator per window. Scale (live only): DSP's demand rows say ready ÷ idle
+    첫 턴 실패율) into {stateRoot}/loop-agents/guardian/hand-pool.json; working-without-cell feeds the stall ledger; cell-multi-writer sends one incident mail to the coordinator per window. Scale (live only): DSP's demand rows say ready ÷ idle
     above ready_per_hand_default for sustain_up_min → open `step` hands through the burst seat door (max_hands · the day
     budget); low use for low_util_window_min → close after the ritual's released row; no first turn in readback_min → close
     and quarantine. Live from registration (11-29 14:0x «시뮬 월드 엣지 테스트 후 바로 실전»): no legacy path to cut

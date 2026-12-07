@@ -76,7 +76,7 @@ test('NEXUS-WEB-STABLE: translator action and stored result produce a test-world
       receiptId: result.appSimulation?.receipts[0]?.id, runId: result.appSimulation?.runId,
       outcome: result.appSimulation?.receipts[0]?.outcome,
       tableRows: result.appSimulationEvidence?.tableRows.translations,
-      externalNetworkEvents: result.externalNetworkEvents.length }));
+      externalNetworkEvents: result.externalNetworkEvents?.length }));
   } finally {
     if (world) await destroyWorld(world);
     setTestStateRoot(previousRoot ?? null);

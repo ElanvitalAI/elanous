@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/SEAT-DISPLAY-NO-HAND-EMOJI": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Six synthetic HND rows render plain seat names. Opening one approval request adds a raised hand to that seat and a count of one to the workspace. Resolving the request clears both."
+    }
+  }
+}

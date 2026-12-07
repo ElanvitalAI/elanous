@@ -64,46 +64,11 @@ applyLlmModeFlagFromArgv(testUniverseRequested);
 // test-instance default so scoped storage commands stay inside that directory.
 applyConfigDirFlagFromArgv();
 
-// Only unambiguous root commands take the small registrar path. Root help,
-// unknown commands and unrecognized global flags keep the complete tree.
-const INDEX_FAST_ROOTS = new Set(['a2a', 'agent-env', 'away', 'bench', 'brief', 'card', 'connect', 'control', 'docs', 'doctor', 'fleet', 'flow', 'freeze', 'graph', 'guardian', 'import', 'intake', 'know', 'labels', 'launch-head', 'leader', 'live', 'llm', 'loop', 'machine', 'make', 'memory', 'memory-backfill', 'msg', 'notify', 'ops', 'outputs', 'plugin', 'pod', 'provider', 'pty', 'publish', 'questions', 'relay', 'release', 'repo', 'research', 'res', 'resource', 'retro', 'role', 'runs', 'schedule', 'seat', 'shadow', 'skills', 'start', 'statusline', 'storage', 'tasks', 'watch', 'where']);
-function selectedIndexFastRoot(args: readonly string[]): string | undefined {
-  if (process.env.ELANOUS_TEST_FLAG_AUDIT === '1') return undefined;
-  let index = 0;
-  while (index < args.length && args[index]?.startsWith('-')) {
-    const flag = args[index]!;
-    index++;
-    if (flag === '--test' || flag.startsWith('--test=')) continue;
-    if (flag === '--config-dir' || flag === '--test-state-dir') {
-      if (!args[index] || args[index]!.startsWith('-')) return undefined;
-      index++;
-      continue;
-    }
-    if (flag.startsWith('--config-dir=') || flag.startsWith('--test-state-dir=')) continue;
-    return undefined;
-  }
-  const root = args[index];
-  // We cannot know every registrar's local options before it is loaded. Keep
-  // only universally recognized help (and where's measured JSON action) on
-  // the small path; all other options take the complete parser.
-  const fastOptions = new Set(root === 'where' ? ['--help', '-h', '--json'] : ['--help', '-h']);
-  if (args.slice(index + 1).some((arg) => arg.startsWith('-') && !fastOptions.has(arg))) return undefined;
-  return root && (INDEX_FAST_ROOTS.has(root) || root === 'secret') ? root : undefined;
-}
-// An explicit `--tui next` launch does not dispatch a CLI subcommand. Keep command
-// registrars out of the first-frame path while retaining the full tree for
-// help, unknown commands and unrecognized global flags.
-function selectedIndexNextTuiRoot(args: readonly string[]): '__tui_next__' | undefined {
-  const rootTui = extractRootTuiEntry(args);
-  if (rootTui.error || rootTui.entry !== 'next') return undefined;
-  const remaining = rootTui.args.filter((arg) => arg !== '--test' && !arg.startsWith('--test=') && arg !== '--');
-  return remaining.length === 0 ? '__tui_next__' : undefined;
-}
 // Test files import this module to inspect the complete Commander tree. An
 // empty test-runner argv also looks like a bare next launch, so only the real
 // CLI entry may take the next-only registrar path.
 const isCliEntry = import.meta.main || /[\\/]bin[\\/]elanous\.mjs$/.test(process.argv[1] ?? '');
-const INDEX_FAST_ROOT = selectedIndexFastRoot(process.argv.slice(2))
+const INDEX_FAST_ROOT = selectedIndexFastRoot(process.argv.slice(2), process.env.ELANOUS_TEST_FLAG_AUDIT === '1')
   ?? (isCliEntry ? selectedIndexNextTuiRoot(process.argv.slice(2)) : undefined);
 const shouldRegisterSetupCommand = !INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'setup';
 // Keep the historical index exports without forcing the agent engine into
@@ -426,6 +391,7 @@ import { inspectRemote } from './inspect.js';
 import { showRecentHistory, showSessionDetail, showSkillDetail, showTargetDetail, showStatus } from './history.js';
 import { initTui, closeTui } from './tui.js';
 import { extractRootTuiEntry } from './cli/root-tui-entry.js';
+import { selectedIndexFastRoot, selectedIndexNextTuiRoot, selectedRootArgs } from './cli/index-root-selection.js';
 import * as ui from './ui.js';
 import type { ReviewResult } from './agent-substrate/pr-reviewer.js';
 import type { ReviewVerdict } from './agent-mission/review-loop.js';
@@ -1305,34 +1271,8 @@ function deferPrSubtreeParse(shell: Command, path: number[] = []): void {
   shell.commands.forEach((child, index) => deferPrSubtreeParse(child, [...path, index]));
 }
 deferPrSubtreeParse(prShell);
-function selectedRootArgs(argv: readonly string[] | undefined, from?: string): { command: string | undefined; next: string | undefined; rootHelp: boolean } {
-  const args = (argv ?? process.argv).slice(from === 'user' ? 0 : from === 'electron' ? 1 : 2);
-  // parseOptions() emits Commander option events, so do not run it before the
-  // real parse. Only inspect leading root options; a subcommand owns the rest.
-  let position = 0;
-  let rootHelp = args.length === 0;
-  while (position < args.length) {
-    const token = args[position];
-    if (token === '--') { position++; break; }
-    if (token === '--help' || token === '-h' || token === '--help-all') {
-      rootHelp = true;
-      position++;
-      continue;
-    }
-    const option = program.options.find((item) => token === item.long || token === item.short
-      || (item.long && token.startsWith(`${item.long}=`)));
-    if (!option) {
-      if (token.startsWith('-')) { position++; continue; }
-      break;
-    }
-    position++;
-    if (option.required && !token.includes('=')) position++;
-    else if (option.optional && position < args.length && !args[position].startsWith('-')) position++;
-  }
-  return { command: args[position], next: args[position + 1], rootHelp };
-}
 function prSelectedForParse(argv: readonly string[] | undefined, from?: string): boolean {
-  const { command, next, rootHelp } = selectedRootArgs(argv, from);
+  const { command, next, rootHelp } = selectedRootArgs(program.options, argv ?? process.argv, from);
   return command === 'pr' || (command === 'help' && (!next || next === 'pr'))
     || (!command && rootHelp);
 }
@@ -1904,6 +1844,7 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 (await import('./kit/compute-grant/cli.js')).registerGrantCommands(program);
 // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`) — `eln job submit|status|collect|cancel|dispatch|run`.
 (await import('./kit/gate-desk/cli.js')).registerJobCommands(program);
+(await import('./cli/cli-spawn-kpi.js')).registerCliSpawnKpiCommand(program);
 // HAND-WORKSPACE (HAND-WORKROOT-ENOENT · 대표 12-02) — `eln hand workspace ensure|status|path|gc`: one hand root per host, the only folder maker.
 (await import('./kit/hand-workspace/cli.js')).registerHandCommands(program);
 // LLM-ACCOUNT-POLICY-YAML — `eln policy show|lint|explain llm-accounts` · `eln policy override set|ls|clear` (CEO 11-27 16:2x).
@@ -6694,7 +6635,7 @@ selfCmd
   .option('--acp', '⭐ ACP(독립 프로세스)로 리뷰 — API 대신 선택한 ACP 백엔드로 독립 리뷰')
   .option('--acp-model <alias>', 'ACP 모델 tier (지정 시 고정, 생략 시 선택한 백엔드 기본값)')
   .option('--acp-backend <id>', 'ACP 백엔드 id (기본: 설정 acp.reviewBackend, 없으면 공유 기본값)')
-  .option('--acp-timeout <sec>', 'ACP 리뷰 1턴 최대 대기 초(초과 시 cancel·기본 claude 600 · 그 외 300)')
+  .option('--acp-timeout <sec>', 'ACP review prompt timeout in seconds (default 600 for Claude and agy, 300 otherwise)')
   .option('--context <path>', '리뷰어가 함께 판단할 레포 상대 파일 경로(반복 가능)', (value: string, previous: string[] = []) => [...previous, value])
   .option('--context-text <text>', '리뷰어가 함께 판단할 텍스트(반복 가능)', (value: string, previous: string[] = []) => [...previous, value])
   .option('--no-context-pack', '기본 저장소 리뷰 맥락 팩을 끈다')
@@ -6705,25 +6646,10 @@ selfCmd
   .option('--over-cap-reason <reason>', '저장 리뷰 r5 상한 이후 이번 호출 1회 예외 사유(doctor.review cap-override 기록)')
   .option('--classification-from <seat>', '미분류 보안 지적 요청 발신 자리(수신 자리도 명시 필요)')
   .option('--classification-to <seat>', '미분류 보안 지적 재분류 요청을 받을 판정자 자리')
-  .action(async (prParts: string[], opts: { intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; overCapReason?: string; classificationFrom?: string; classificationTo?: string }) => {
+  .action(async (prParts: string[], opts: { intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
     if (!!opts.classificationFrom !== !!opts.classificationTo) { ui.error('분류 요청에는 --classification-from 과 --classification-to 둘 다 필요합니다.'); process.exit(2); }
     const prArgs = prParts.flatMap((p) => String(p).split(/[,\s]+/).filter(Boolean)); // 번호/#번호/URL·콤마목록.
     if (!prArgs.length) { ui.error('PR 필요: elanous self review <번호|URL> [..]'); process.exit(2); }
-    // REVIEW-REMOTE-PLACEMENT (대표 12-06 19:0x): the door chooses where the review body runs — POOL-CAPS review_cap 0 here (mshq) →
-    // the same argv runs on the least-loaded remote host with review_cap > 0 (only the result comes back) · none → wait here.
-    {
-      const placement = await import('./agent-substrate/review-placement.js');
-      const { effectiveInstanceRoot } = await import('./instance/resolve.js');
-      let rc: number | null = null;
-      try {
-        const deps = placement.livePlacementDeps(effectiveInstanceRoot());
-        rc = await placement.placeSelfReview({ localHost: deps.localHost, reviewArgv: placement.selfReviewArgvOf(process.argv), prArgs, env: process.env, policy: placement.loadReviewPlacementPolicy() }, deps);
-      } catch (error) {
-        // an unreadable placement policy never blocks a review — it runs here as before (and says so)
-        process.stderr.write(`self review: placement unavailable (${error instanceof Error ? error.message : String(error)}) — reviewing here\n`);
-      }
-      if (rc !== null) process.exit(rc);
-    }
     // ⭐ 본문은 seam(`runSelfReviewCliCommand`)에 있다 — 이 액션은 **의존 배선만** 한다.
     //   이유: 이 트랙이 고친 결함이 payload 가 아니라 **배선**(sink 가 --acp 분기 안에 있었다)이라,
     //   소스 문자열 검사가 아니라 **런타임 호출**로 잠가야 했다. index.ts 클로저 안에서는 그게
@@ -6748,8 +6674,9 @@ selfCmd
     const roleReviewerSelection = resolveSubscriptionReviewer(loadLlmPolicy(), reviewConfig.roleLlm);
     const reviewRoleSpec = reviewConfig.roleLlm?.review;
     const configuredReviewModel = apiReviewModelFromRoleSpec(reviewRoleSpec);
-    const { results, failed } = await runSelfReviewCliCommand(prArgs, {
-      ...opts,
+    const runReview = (args: string[], placedBrain?: import('./agent-substrate/review-brain-placement.js').PlacedReviewBrain, json = opts.json) => runSelfReviewCliCommand(args, {
+      ...opts, json,
+      ...(placedBrain ? { placedBrain } : {}),
       noContextPack: opts.contextPack === false,
       ...(configuredReviewModel ? { configuredReviewModel } : {}),
       ...(configuredReviewModel && reviewRoleSpec?.provider ? { configuredReviewProvider: reviewRoleSpec.provider } : {}),
@@ -6861,6 +6788,65 @@ selfCmd
       now: () => Date.now(),
       envModel: () => process.env.ELANOUS_PR_REVIEW_MODEL,
     });
+    const placement = await import('./agent-substrate/review-placement.js');
+    const { placedReviewBrain, placedReviewArgv, reviewBrainRequest, withPlacedBrainAccount } = await import('./agent-substrate/review-brain-placement.js');
+    const { effectiveInstanceRoot } = await import('./instance/resolve.js');
+    const results: Record<string, unknown>[] = [];
+    let exitCode = 0;
+    const stateRoot = effectiveInstanceRoot();
+    const runHere = async (args: string[], brain?: import('./agent-substrate/review-brain-placement.js').PlacedReviewBrain) => {
+      const out = await withPlacedBrainAccount(brain, () => runReview(args, brain));
+      results.push(...out.results.map(result => brain ? { ...result, reviewer: brain.reviewer, ...(brain.fallback ? { fallback: brain.fallback } : {}) } : result));
+      return out.failed ? 1 : 0;
+    };
+    try {
+      if (process.env[placement.REVIEW_PLACED_ENV] === '1') {
+        exitCode = await runHere(prArgs, placedReviewBrain(process.env));
+      } else {
+        const ports = placement.livePlacementDeps(stateRoot);
+        const policy = placement.loadReviewPlacementPolicy();
+        const argv = placement.selfReviewArgvOf(process.argv);
+        const valueOptions = new Set(command.options.filter(o => o.required).map(o => o.long!));
+        const options = placement.selfReviewOptionsOf(argv, valueOptions);
+        const neutralOptions = placement.selfReviewOptionsOf(argv, valueOptions, new Set(['--model', '--acp', '--acp-model', '--acp-backend']));
+        for (const arg of prArgs) {
+          const pr = placement.prNumbersOf([arg])[0];
+          const selection = pr ? reviewBrainRequest(pr, opts, process.env) : {};
+          if (selection.refusal) {
+            results.push({ pr, reviewed: false, refusal: 'reviewer-mix-none', failureReason: selection.refusal });
+            if (!opts.json) ui.error(selection.refusal);
+            exitCode ||= 1;
+            continue;
+          }
+          const structured = Boolean(selection.brain?.decision && !opts.full && !opts.sinceReview);
+          const takeResults = (rows: readonly Record<string, unknown>[]) => {
+            results.push(...rows);
+            if (!opts.json) for (const row of rows) {
+              console.log(`\n━━ PR ${row.pr} (${String(row.model ?? 'review failed')}) ━━\n${renderReview(row as unknown as Parameters<typeof renderReview>[0])}`);
+            }
+          };
+          let failureReason: string | undefined;
+          const rc = await placement.placeSelfReview({
+            localHost: ports.localHost, policy, prArgs: [arg], env: process.env,
+            reviewArgv: prArgs.length === 1 ? argv : [arg, ...options],
+            ...(selection.brain ? { brain: selection.brain,
+              runLocal: brain => structured
+                ? withPlacedBrainAccount(brain, () => runReview([arg], brain, true))
+                : runHere([arg], brain),
+              remoteArgv: brain => placedReviewArgv(arg, options, neutralOptions, brain, Boolean(opts.acp && !opts.model && !opts.acpBackend)) } : {}),
+            ...(structured ? { takeResults } : opts.json ? {
+              takeStdout: (stdout: Buffer) => results.push(...placement.reviewResultsFromStdout(stdout)),
+            } : {}),
+          }, { ...ports, fail: reason => { failureReason = reason; ports.fail?.(reason); } });
+          if (rc === placement.EX_TEMPFAIL) results.push({ pr, reviewed: false, refusal: 'review-placement-unavailable', failureReason });
+          const code = rc ?? await runHere([arg]);
+          exitCode ||= code;
+        }
+      }
+    } catch (error) {
+      process.stderr.write(`self review: placement unavailable (${error instanceof Error ? error.message : String(error)})\n`);
+      exitCode = placement.EX_TEMPFAIL;
+    }
     if (opts.json) await writeStdoutJson(selfReviewJsonLine(results));
     // Detached TA review: stdout is now complete in its result file. Resume only the bound card.
     try {
@@ -6875,7 +6861,7 @@ selfCmd
     } catch (error) {
       try { debug.log('task-agent', 'review-completion-rejudge-failed', { reason: String(error).slice(-300) }, { level: 'warn' }); } catch { /* fail-soft */ }
     }
-    if (failed >= 1) process.exitCode = 1;
+    if (exitCode) process.exitCode = exitCode;
   });
 
 selfCmd
@@ -6946,41 +6932,7 @@ selfCmd
     process.exit(res.ok ? 0 : 1);
   });
 
-// 발화 ingress(2026-07-19) — 외부 도구(Claude Code/Codex/Gemini)의 사용자 발화를 elanous 기억에
-// provenance 태그(origin·git·branch·cwd·시간)와 함께 편입. hook 이 이걸 호출. text 는 --text 또는 stdin.
-selfCmd
-  .command('utterance')
-  .description('외부 도구 발화를 elanous 기억에 주입 — origin/git/branch/cwd/시간 태그(회상이 "누가 언제 어디서" 구분). text=--text 또는 stdin')
-  .option('-s, --text <text>', '발화 원문(생략 시 stdin)')
-  .option('--source <origin>', 'claude-code|codex|gemini|…', 'claude-code')
-  .option('--origin <origin>', '발화 주체: human|agent (기본 agent)')
-  .option('--session <id>', '세션 id')
-  .option('--git-hash <hash>', '발화 시점 git HEAD(short)')
-  .option('--branch <name>', 'git 브랜치')
-  .option('--cwd <dir>', '작업 디렉토리')
-  .option('--ts <iso>', 'ISO 시간(기본 now)')
-  .option('-i, --importance <n>', '0-10 현저성', '5')
-  .action(async (opts: { text?: string; source: string; origin?: string; session?: string; gitHash?: string; branch?: string; cwd?: string; ts?: string; importance: string }) => {
-    if (opts.origin !== undefined && opts.origin !== 'human' && opts.origin !== 'agent') { ui.error('utterance: --origin must be human or agent'); process.exitCode = 1; return; }
-    let text = opts.text;
-    if (!text) text = await readPipedStdin();   // ★ OBS-T3
-    if (!text || !text.trim()) { ui.error('utterance: --text 또는 stdin 필요'); process.exit(1); }
-    // 독립 CLI 프로세스 — 데몬 StoreSink 를 상속 안 하므로 logs.db 싱크를 붙여야
-    // injectUtterance 의 `debug.log('memory.utterance','ingress')` 가 logs.db 에 닿음(제1원칙 관측).
-    const { recordSelfUtterance } = await import('./cli/self-utterances-cli.js');
-    const r = recordSelfUtterance({
-      text: text.trim(),
-      origin: opts.source,
-      utteranceOrigin: opts.origin === 'human' ? 'human' : 'agent',
-      ...(opts.session ? { sessionId: opts.session } : {}),
-      ...(opts.gitHash ? { gitHash: opts.gitHash } : {}),
-      ...(opts.branch ? { branch: opts.branch } : {}),
-      ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      ...(opts.ts ? { ts: opts.ts } : {}),
-      importance: parseInt(opts.importance, 10) || 5,
-    });
-    ui.info(`utterance ${r.eventId.slice(0, 8)} 기록(origin=${opts.source}${opts.branch ? `·${opts.branch}` : ''}${opts.gitHash ? `·${opts.gitHash}` : ''})`);
-  });
+(await import('./cli/self-utterances-cli.js')).registerSelfUtteranceCommand(selfCmd);
 
 selfCmd
   .command('recall <query...>')
@@ -7220,7 +7172,7 @@ function ensureSimRegistered(): void {
   simRegistered = true;
 }
 function simSelectedForParse(argv: readonly string[] | undefined, from?: string): boolean {
-  const { command, next, rootHelp } = selectedRootArgs(argv, from);
+  const { command, next, rootHelp } = selectedRootArgs(program.options, argv ?? process.argv, from);
   return command === 'sim' || (command === 'help' && next === 'sim')
     || (!command && rootHelp);
 }
@@ -12706,6 +12658,7 @@ tokenCmd
   });
 
 const acpCmd = program.command('acp').description('Agent Client Protocol — spawn ACP agents (claude-code, codex, gemini)');
+(require('./cli/acp-provider-catalog-cli.js') as typeof import('./cli/acp-provider-catalog-cli.js')).registerAcpProviderCatalogCommands(acpCmd);
 
 // ACP CLI is a standalone process, so its debug logs need the same fail-open store sink
 // used by other command groups before any ACP subcommand action executes.

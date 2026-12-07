@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCHED-LEFTOVER-RETIRE-1129": {
+      "expect": "green",
+      "greenSince": "SCHED-LEFTOVER-RETIRE-1129",
+      "reason": "Synthetic approval, successful removal receipts, and a complete remeasurement with zero matching rows"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-RES-PATROL-REGISTER-GOAL
+    module: src/ux-sim/sim-world/guardian/res-patrol-register-goal.ts

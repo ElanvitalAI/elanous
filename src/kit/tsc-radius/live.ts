@@ -3,7 +3,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { freemem, homedir, totalmem } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { acquireSlot, parseTscRadiusPolicy, pickCompiler, releaseSlot, type Compiler, SLOT_KINDS, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
 
 export const TSC_RADIUS_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/tsc-radius.yaml');
@@ -33,7 +33,7 @@ export function expandHome(path: string, home: () => string = hostHome): string 
 }
 
 export function loadTscRadiusPolicy(path = process.env.ELANOUS_TSC_RADIUS_POLICY ?? TSC_RADIUS_POLICY_PATH): TscRadiusPolicy {
-  const policy = parseTscRadiusPolicy(readFileSync(path, 'utf8'));
+  const policy = parseTscRadiusPolicy(readFileSync(path, 'utf8'), file => readFileSync(join(dirname(path), file), 'utf8'));
   // Tests and sims point the ledger / cache at a scratch directory without editing the policy file.
   if (process.env.ELANOUS_TSC_SLOT_DIR) policy.slots.dir = process.env.ELANOUS_TSC_SLOT_DIR;
   if (process.env.ELANOUS_TSC_BASE_CACHE_DIR) policy.baseCache.dir = process.env.ELANOUS_TSC_BASE_CACHE_DIR;
@@ -168,10 +168,10 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
 }
 
 /**
- * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue). `ELANOUS_TSC_SLOTS=0` = no
+ * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue · optional_wait_sec for `optional`). `ELANOUS_TSC_SLOTS=0` = no
  * ledger (unit tests of callers). Policy, lock and ledger errors refuse admission rather than running unaccounted.
  */
-export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: 'tsc' | 'tsgo' = 'tsc'): T | { refused: string } {
+export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: 'tsc' | 'tsgo' = 'tsc', wait: 'required' | 'optional' = 'required'): T | { refused: string } {
   if (process.env.ELANOUS_TSC_SLOTS === '0') return body();
   let policy: TscRadiusPolicy;
   let ports: SlotPorts;
@@ -181,7 +181,8 @@ export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log
     // Keep the historical diagnostic port behavior; admission must fail closed.
     ports = fileSlotPorts(policy.slots, log, true);
     const gb = compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
-    got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots);
+    // optional = the caller has a cheaper path when refused (.d.ts emit → in-place program) — wait only optional_wait_sec.
+    got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots, wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec);
   } catch (cause) {
     const why = `ledger-error: ${String(cause).slice(0, 160)}`;
     log(`TSC_SLOT refused kind=${kind} owner=${owner} reason=${why}`);

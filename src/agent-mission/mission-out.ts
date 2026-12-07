@@ -4,8 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Command } from 'commander';
+import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AsyncLockHandle } from '../storage/file-lock.js';
+import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
+import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
+import { MissionLeaseMissingError, resolveMissionCliAuth } from './mission-cli-auth.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { createMissionLineStore, MissionLineHttpError, postMissionLineEvent, type MissionLineEvent, type MissionLineType } from './mission-line.js';
 import type { LinearMissionLink } from '../intake-plane/linear-mission-sync.js';
@@ -23,11 +27,12 @@ import {
 } from './headless-correction.js';
 
 const MISSION_CONTEXT_ENV = 'ELANOUS_MISSION_CONTEXT';
-const HAND_CHILD_ENV_KEYS = [
-  'ELANOUS_MISSION_ID', 'ELANOUS_ATTEMPT_ID', 'ELANOUS_HAND_TOKEN', 'ELANOUS_HAND_ATTEMPT_ID',
-  'ELANOUS_HAND_FINAL_LINE_ID', 'ELANOUS_HAND_AGENT', 'ELANOUS_HAND_RUN_ID', 'ELANOUS_HAND_PTY_ID',
+const MISSION_RUNTIME_ENV_KEYS = [
+  'PATH', 'TMPDIR', 'ELANOUS_ELN_BIN_DIR', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID',
 ] as const;
-
+const MISSION_GENERATED_ENV_KEYS = [
+  MISSION_CONTEXT_ENV, 'ELANOUS_TRACK', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID',
+] as const;
 interface MissionContext { missionId: string; storeRoot: string }
 
 function missionContextForEnv(env: NodeJS.ProcessEnv, missionId: string): MissionContext | undefined {
@@ -40,16 +45,30 @@ function missionContextForEnv(env: NodeJS.ProcessEnv, missionId: string): Missio
   } catch { return undefined; }
 }
 
-export function missionChildEnv(root: string, missionId: string, base: NodeJS.ProcessEnv = process.env, line?: { token: string; attemptId: string; finalLineId: string; agent: 'codex' | 'claude'; nexusUrl?: string; runId?: string; ptyId?: string }): NodeJS.ProcessEnv {
+/** Attempt identity is minted by the worker. Parent environment values cannot supply it. */
+export interface MissionHandLine {
+  token: string;
+  attemptId: string;
+  finalLineId: string;
+  agent: 'codex' | 'claude';
+  nexusUrl?: string;
+  runId?: string;
+  ptyId?: string;
+}
+
+export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine): NodeJS.ProcessEnv {
   const storeRoot = resolve(root);
-  const childBase = { ...base };
-  for (const key of HAND_CHILD_ENV_KEYS) delete childBase[key];
-  return {
+  const childBase: Record<string, string> = {};
+  for (const key of [...loadElanWorkdirPolicy().envKeep, ...MISSION_RUNTIME_ENV_KEYS]) {
+    // CODEX_HOME · CLAUDE_CONFIG_DIR stay (policy env.keep): they pick the host's native subscription login (MISSION-LEASE-NATIVE).
+    if (typeof base[key] === 'string') childBase[key] = base[key];
+  }
+  const childEnv: Record<string, string> = {
     ...childBase,
     // Each mission is its own seat; never let a child act as its parent seat.
     ELANOUS_TRACK: `MISSION-${missionId}`,
     ELANOUS_STATE_DIR: storeRoot,
-    ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(storeRoot, base),
+    ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(storeRoot, base as NodeJS.ProcessEnv),
     ...(line ? { ELANOUS_MISSION_ID: missionId, ELANOUS_ATTEMPT_ID: line.attemptId,
       ELANOUS_HAND_TOKEN: line.token, ELANOUS_HAND_ATTEMPT_ID: line.attemptId,
       ELANOUS_HAND_FINAL_LINE_ID: line.finalLineId, ELANOUS_HAND_AGENT: line.agent,
@@ -57,10 +76,17 @@ export function missionChildEnv(root: string, missionId: string, base: NodeJS.Pr
       ...(line.ptyId ? { ELANOUS_HAND_PTY_ID: line.ptyId } : {}), ...(line.nexusUrl ? { ELANOUS_NEXUS_URL: line.nexusUrl } : {}) } : {}),
     [MISSION_CONTEXT_ENV]: JSON.stringify({ missionId, storeRoot }),
   };
+  // Next's ambient NODE_ENV requirement does not apply to a filtered subprocess environment.
+  return childEnv as NodeJS.ProcessEnv;
 }
 
 /** Mission hands. codex/claude are CLI children; agy is an ACP hand (`agy acp` · acp-hand-runner). */
-export type MissionAgent = 'codex' | 'claude' | 'agy';
+const missionAgents = ['codex', 'claude', 'agy', 'acp-hq-relay'] as const;
+export type MissionAgent = typeof missionAgents[number];
+
+function missionLineAgent(agent: MissionAgent): 'codex' | 'claude' | undefined {
+  return agent === 'codex' || agent === 'claude' ? agent : undefined;
+}
 export type MissionOutStatus = 'running' | 'completed' | 'cancelled' | 'failed' | 'timeout';
 export class MissionReplyStateError extends Error {
   constructor(readonly status: 404 | 409, message: string) { super(message); this.name = 'MissionReplyStateError'; }
@@ -126,6 +152,7 @@ export interface MissionOutRecord {
   result?: string;
   doneReceived?: boolean;
   pendingFinalReply?: string;
+  shipping?: true;
   workerPid?: number;
   agentPid?: number;
   /** Server-validated DEMO child issue; never populated from a reply payload. */
@@ -234,6 +261,16 @@ function atomicJson(path: string, value: unknown): void {
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temp, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600 });
   renameSync(temp, path);
+}
+
+function publishedShipmentReceipt(record: MissionOutRecord): string | undefined {
+  if (!record.shipping || !record.pendingFinalReply) return undefined;
+  try {
+    return readFileSync(record.targetOutputPath, 'utf8') === record.pendingFinalReply ? record.pendingFinalReply : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  }
 }
 
 export async function waitForMissionAnswer(store: ReturnType<typeof createMissionOutStore>, missionId: string, ask: Pick<MissionReplyEvent, 'sequence' | 'deadline'>, defaults: string, deps: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ text: string; usedDefault: boolean; kind?: 'answer' | 'correct'; scope?: string; stop?: boolean; priority?: string; lineId?: string }> {
@@ -353,20 +390,36 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         return event;
       });
     },
+    beginShipment(missionId: string): Promise<MissionOutRecord | null> {
+      return withLock(missionId, (lock) => {
+        const record = read(missionId);
+        if (!record || record.status !== 'running' || record.shipping) return null;
+        if (!lock.stillHeld()) throw new Error('Mission lock lost before HQ shipment');
+        // Cancellation and the start of the irreversible HQ shipment share this lock.
+        record.shipping = true;
+        record.updatedAt = now().toISOString();
+        atomicJson(safeRecordPath(root, missionId), record);
+        return record;
+      });
+    },
     complete(missionId: string): Promise<MissionOutRecord> {
       return withLock(missionId, (lock) => {
         const record = read(missionId);
         if (!record) throw new Error(`미션을 찾을 수 없습니다: ${missionId}`);
         if (record.status !== 'running') return record;
-        if (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
+        const hasOutput = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
+        if (!hasOutput && !publishedShipmentReceipt(record)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
         const finalText = record.pendingFinalReply ?? readFileSync(record.outputPath, 'utf8');
         if (!lock.stillHeld()) throw new Error('미션 상태 잠금을 잃어 결과 공개를 중단했습니다');
-        renameSync(record.outputPath, record.targetOutputPath);
+        if (hasOutput) renameSync(record.outputPath, record.targetOutputPath);
         if (!lock.stillHeld()) {
-          try { renameSync(record.targetOutputPath, record.outputPath); } catch { /* keep the failed transition fail-closed */ }
+          if (hasOutput) {
+            try { renameSync(record.targetOutputPath, record.outputPath); } catch { /* keep the failed transition fail-closed */ }
+          }
           throw new Error('미션 상태 잠금을 잃어 완료 기록을 중단했습니다');
         }
         record.status = 'completed';
+        delete record.shipping;
         record.updatedAt = now().toISOString();
         record.result = finalText;
         record.doneReceived = true;
@@ -384,7 +437,11 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         const record = read(missionId);
         if (!record) throw new Error(`미션을 찾을 수 없습니다: ${missionId}`);
         if (record.status === 'running') {
+          if (record.shipping && outcome.status !== 'failed') {
+            throw new MissionReplyStateError(409, 'HQ shipment is in progress. Check the mission status for its result.');
+          }
           record.status = outcome.status;
+          delete record.shipping;
           record.updatedAt = now().toISOString();
           delete record.result;
           delete record.doneReceived;
@@ -424,6 +481,9 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
       return withLock(missionId, (lock) => {
         const record = read(missionId);
         if (!record) throw new Error(`미션을 찾을 수 없습니다: ${missionId}`);
+        if (record.status === 'running' && record.shipping) {
+          throw new MissionReplyStateError(409, 'HQ shipment is in progress. Check the mission status for its result.');
+        }
         const transitioned = record.status === 'running';
         if (transitioned) {
           record.status = 'cancelled';
@@ -438,6 +498,30 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
       });
     },
   };
+}
+
+async function recoverInterruptedShipment(store: ReturnType<typeof createMissionOutStore>, record: MissionOutRecord): Promise<MissionOutRecord> {
+  if (record.status !== 'running' || !record.shipping || !record.workerPid || isPidAlive(record.workerPid)) return record;
+  let receipt: string | undefined;
+  try { receipt = readFileSync(record.outputPath, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    receipt = publishedShipmentReceipt(record);
+  }
+  if (receipt && /^https?:\/\/[^\s]+\/pull\/\d+ · [a-f0-9]{40}\r?\n/.test(receipt)) {
+    if (!record.doneReceived) {
+      try { await store.reply(record.missionId, receipt, true, { source: 'mission-worker' }); }
+      catch (error) {
+        // A simultaneous status read may have committed the same final reply.
+        if (!(error instanceof MissionReplyStateError && error.status === 409)) throw error;
+      }
+    }
+    return store.complete(record.missionId);
+  }
+  return store.finish(record.missionId, {
+    status: 'failed',
+    error: `HQ shipment outcome is unknown for mission ${record.missionId}. Check HQ for its mission branch and PR before retrying.`,
+  });
 }
 
 const missionSpawnFailures = new WeakMap<Error, number>();
@@ -455,10 +539,17 @@ function startupClass(result: MissionAgentResult): string | undefined {
   return undefined;
 }
 
-async function createObservedMissionOutStore(root: string) {
+/** The agy hand receives one leading directive and submits via the output file. */
+type AgyMissionPromptInput = Pick<MissionOutRecord, 'prompt' | 'outputPath'>;
+
+function renderAgyMissionPrompt({ prompt, outputPath }: AgyMissionPromptInput): string {
+  return `Directive: Complete the task below, write your final answer to ${JSON.stringify(outputPath)}, then end the turn immediately.\n\n${prompt}`;
+}
+
+async function createObservedMissionOutStore(root: string, category = 'agent-mission') {
   const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
   await registerStandaloneLogSink('agent-mission');
-  return createMissionOutStore(root, { emit: (event) => debug.log('agent-mission', 'reply', event) });
+  return createMissionOutStore(root, { emit: (event) => debug.log(category, 'reply', event) });
 }
 
 /** The mission body order: the same policy rows `handler:body` reads (copilot-goal bodies × mix body_fallback live weights) — first = the asked body. */
@@ -470,15 +561,29 @@ async function policyBodyOrder(first: MissionAgent): Promise<MissionAgent[]> {
     .filter((body): body is MissionAgent => body === 'agy' || body === 'claude' || body === 'codex');
 }
 
-export async function runMissionOutWorker(root: string, missionId: string, runAgent?: MissionAgentRunner, deps: { bodyOrder?: MissionBodyOrder } = {}): Promise<void> {
+/** Worker seams: the body order, plus the HQ relay mission's own deps (env · slots · relay client) when the agent is acp-hq-relay. */
+export type MissionWorkerDeps = {
+  bodyOrder?: MissionBodyOrder;
+  relay?: Parameters<typeof import('./hq-relay-mission.js').prepareHqRelayMission>[1];
+};
+export async function runMissionOutWorker(root: string, missionId: string, runAgent?: MissionAgentRunner, deps: MissionWorkerDeps = {}): Promise<void> {
   const store = await createObservedMissionOutStore(root);
   const record = store.read(missionId);
   if (!record || record.status !== 'running') return;
+  let releaseRelay: (() => void) | undefined;
   try {
     await store.setPids(missionId, { workerPid: process.pid });
     if (store.read(missionId)?.status !== 'running') return;
-    const basePrompt = `${record.prompt}${renderMissionAgentInstructions(missionId, root)}\n\nWrite the final answer to the requested output file: ${record.outputPath}`;
-    const runner = runAgent ?? createProcessAgentRunner(root);
+    const basePrompt = record.agent === 'acp-hq-relay'
+      ? record.prompt
+      : record.agent === 'agy'
+        ? renderAgyMissionPrompt(record)
+        : `${record.prompt}${renderMissionAgentInstructions(missionId, root)}\n\nWrite the final answer to the requested output file: ${record.outputPath}`;
+    const relay = record.agent === 'acp-hq-relay' && !runAgent
+      ? await (await import('./hq-relay-mission.js')).prepareHqRelayMission(record, deps.relay)
+      : undefined;
+    releaseRelay = relay?.release;
+    const runner = relay?.run ?? runAgent ?? createProcessAgentRunner(root);
     let currentPrompt = basePrompt;
     let currentRecord = record;
     let currentLine: MissionAttemptLine | undefined;
@@ -489,12 +594,13 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       const token = process.env.ELANOUS_HAND_TOKEN?.trim();
       const attemptId = process.env.ELANOUS_HAND_ATTEMPT_ID?.trim();
       const finalLineId = process.env.ELANOUS_HAND_FINAL_LINE_ID?.trim();
-      if (firstAttempt && nexusUrl && token && attemptId && finalLineId && attemptRecord.agent !== 'agy') {
+      const attemptLineAgent = missionLineAgent(attemptRecord.agent);
+      if (firstAttempt && nexusUrl && token && attemptId && finalLineId && attemptLineAgent) {
         try {
-          const authority = lines.authorize({ lineId: finalLineId, missionId, attemptId, agent: attemptRecord.agent,
+          const authority = lines.authorize({ lineId: finalLineId, missionId, attemptId, agent: attemptLineAgent,
             type: 'final', source: 'mission-worker', text: 'credential validation' }, token);
           if (authority.finalLineId === finalLineId) {
-            currentLine = { token, attemptId, finalLineId, agent: attemptRecord.agent, nexusUrl };
+            currentLine = { token, attemptId, finalLineId, agent: attemptLineAgent, nexusUrl };
           }
         } catch {
           // Ignore stale or foreign inherited credentials and mint a fresh attempt.
@@ -507,15 +613,16 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       firstAttempt = false;
       lines.revoke(missionId);
       currentLine = undefined;
-      if (nexusUrl && attemptRecord.agent !== 'agy') {
-        const agent = attemptRecord.agent;
+      if (nexusUrl && attemptLineAgent) {
+        const agent = attemptLineAgent;
         currentLine = { ...lines.issue({ missionId, attemptId: randomUUID(), agent,
           who: agent === 'claude' ? 'Claude' : 'Codex',
           what: record.prompt.replace(/\s+/g, ' ').trim().slice(0, 180) || 'hand mission' }), agent, nexusUrl };
       }
       return runner(attemptRecord, prompt, currentLine);
     };
-    const bodies = deps.bodyOrder ? deps.bodyOrder(record.agent) : await policyBodyOrder(record.agent);
+    // The HQ relay is its own brain door (its fallback ladder lives in the relay client) — it is not a policy body.
+    const bodies = record.agent === 'acp-hq-relay' ? [record.agent] : deps.bodyOrder ? deps.bodyOrder(record.agent) : await policyBodyOrder(record.agent);
     let result: MissionAgentResult = { code: 1, stderr: 'no body available' };
     let bodiesExhausted = false;
     for (let i = 0; i < bodies.length; i++) {
@@ -523,8 +630,13 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       currentRecord = { ...record, agent: bodies[i]! };
       try { result = await runAttempt(currentRecord, currentPrompt); }
       catch (error) {
-        if (!(error instanceof Error) || !missionSpawnFailures.has(error)) throw error;
-        result = { code: 1, stderr: String(error), failureClass: 'unavailable', turns: missionSpawnFailures.get(error) };
+        if (error instanceof MissionLeaseMissingError || error instanceof StaticLeaseExpiredError) {
+          result = { code: 1, stderr: error.message, failureClass: 'auth', turns: 0 };
+        } else if (error instanceof Error && missionSpawnFailures.has(error)) {
+          result = { code: 1, stderr: String(error), failureClass: 'unavailable', turns: missionSpawnFailures.get(error) };
+        } else {
+          throw error;
+        }
       }
       const failureClass = startupClass(result);
       const why = redactSecretText(result.stderr?.trim() || (result.code === 0 ? 'completed' : `exit ${String(result.code)}`));
@@ -556,9 +668,14 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       result = await runAttempt(currentRecord, currentPrompt);
     }
     if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${bodiesExhausted ? '\nAll mission bodies failed to start; human intervention required.' : ''}`);
-    if (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
-    const latest = store.read(missionId);
+    if (!relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
+    const latest = relay ? await store.beginShipment(missionId) : store.read(missionId);
     if (!latest || latest.status !== 'running') return;
+    if (relay) {
+      appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'working', message: 'HQ shipment in progress' });
+      await relay.publish();
+    }
+    if (relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
     if (!latest.doneReceived) {
       const finalText = readFileSync(record.outputPath, 'utf8');
       const lineToken = currentLine?.token;
@@ -567,12 +684,13 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       const persistedFinal = lineAttemptId
         ? store.replies(missionId).find((event) => event.done && event.attemptId === lineAttemptId)
         : undefined;
+      const lineAgent = missionLineAgent(currentRecord.agent);
       if (persistedFinal) {
         // NEXUS may have durably appended the final row but lost its HTTP
         // response. Reuse that row; never append a second terminal event.
-      } else if (lineToken && lineAttemptId && currentRecord.agent !== 'agy') {
+      } else if (lineToken && lineAttemptId && lineAgent) {
         try {
-          await postMissionLineEvent({ lineId, missionId, attemptId: lineAttemptId, agent: currentRecord.agent, type: 'final', source: 'mission-worker', text: finalText, state: 'completed' }, { env: { ...process.env, ELANOUS_HAND_TOKEN: lineToken, ELANOUS_NEXUS_URL: currentLine!.nexusUrl } });
+          await postMissionLineEvent({ lineId, missionId, attemptId: lineAttemptId, agent: lineAgent, type: 'final', source: 'mission-worker', text: finalText, state: 'completed' }, { env: { ...process.env, ELANOUS_HAND_TOKEN: lineToken, ELANOUS_NEXUS_URL: currentLine!.nexusUrl } });
         } catch (error) {
           if (error instanceof MissionLineHttpError && error.status < 500) throw error;
           // The local mission ledger is the durability boundary. NEXUS is an
@@ -581,11 +699,11 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
           debug.log('agent-mission', 'line-ingress-fallback', { missionId, error: redactSecretText(String(error)) });
           const racedFinal = store.replies(missionId).find((event) => event.lineId === lineId);
           if (!racedFinal) await store.reply(missionId, finalText, true, {
-            lineId, attemptId: lineAttemptId, agent: currentRecord.agent, lineType: 'final', source: 'mission-worker', state: 'completed',
-            ...(store.replies(missionId).length === 0 ? { who: currentRecord.agent === 'claude' ? 'Claude' : 'Codex', what: record.prompt.replace(/\s+/g, ' ').trim().slice(0, 180) || 'hand mission' } : {}),
+            lineId, attemptId: lineAttemptId, agent: lineAgent, lineType: 'final', source: 'mission-worker', state: 'completed',
+            ...(store.replies(missionId).length === 0 ? { who: lineAgent === 'claude' ? 'Claude' : 'Codex', what: record.prompt.replace(/\s+/g, ' ').trim().slice(0, 180) || 'hand mission' } : {}),
           });
         }
-      } else await store.reply(missionId, finalText, true, currentRecord.agent === 'agy' ? undefined : { agent: currentRecord.agent });
+      } else await store.reply(missionId, finalText, true, lineAgent ? { agent: lineAgent } : undefined);
     }
     await store.complete(missionId);
     appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'done' });
@@ -609,19 +727,41 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     // The attempt credential belongs to this worker job, including failure and
     // cancellation paths. Revocation is idempotent when a final line already
     // closed the token at the NEXUS ingress.
+    releaseRelay?.();
     createMissionLineStore(root).revoke(missionId);
   }
 }
 
-export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn): MissionAgentRunner {
+export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env): MissionAgentRunner {
   return async (record, prompt, line) => {
+    if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
     if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt);
     // --skip-git-repo-check: a mission folder may be a plain folder (대표 12-04 09:53) — codex refuses it otherwise
     const backend = record.agent === 'codex'
-      ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'], scrub: ['OPENAI_API_KEY'] }
-      : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'], scrub: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'] };
-    const env = missionChildEnv(root, record.missionId, process.env, line);
-    for (const key of backend.scrub) delete env[key];
+      ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'] }
+      : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
+    const env = missionChildEnv(root, record.missionId, baseEnv, line);
+    // MISSION-LEASE-NATIVE: the host's subscription login first (no key) · a static lease only where no native login exists.
+    const auth = resolveMissionCliAuth(root, record.agent, env);
+    if (auth.kind === 'lease') env[auth.envName] = auth.value;
+    debug.log('agent-mission', 'credential-resolved', {
+      missionId: record.missionId, agent: record.agent, source: auth.kind,
+      ...(auth.kind === 'lease' ? { leaseId: auth.lease.leaseId } : { probe: auth.probe }),
+    });
+    const secret = auth.kind === 'lease' ? auth.value : undefined;
+    const jsonCredential = secret ? JSON.stringify(secret).slice(1, -1) : '';
+    const redactCredential = (text: string): string => {
+      if (!secret) return text;
+      // Normalize JSON escapes before masking so parsed worker events and raw diagnostics agree.
+      const trimmed = text.trimStart();
+      if (text.includes('\\') && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+        try {
+          const normalized = JSON.stringify(JSON.parse(text));
+          if (normalized.includes(jsonCredential)) return normalized.replaceAll(jsonCredential, '[redacted]');
+        } catch { /* Incomplete or non-JSON diagnostics still get literal redaction. */ }
+      }
+      return text.replaceAll(secret, '[redacted]');
+    };
     // MISSION-NAME-ONE: capture stdout into contract WorkerEvents (never drop stdout with 'ignore').
     let child: ReturnType<typeof spawn>;
     try { child = spawnProcess(backend.command, backend.args, { cwd: record.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }); }
@@ -643,7 +783,8 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       resultReaper = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* already exited */ } }, 10_000); // not-policy: turn-end grace
       resultReaper.unref?.();
     };
-    const emitStreamLine = (stream: 'stdout' | 'stderr', line: string): void => {
+    const emitStreamLine = (stream: 'stdout' | 'stderr', rawLine: string): void => {
+      const line = redactCredential(rawLine);
       if (stream === 'stdout') {
         reapAfterResult(line.trim());
         try {
@@ -652,6 +793,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
           else if (!((event.type === 'system' && event.subtype === 'init') || event.type === 'thread.started' || event.type === 'error')) unknownFrame = true;
         } catch { if (line.trim()) turns = 1; }
       }
+      if (stream === 'stderr') stderrTail = `${stderrTail}${line}\n`.slice(-4000);
       for (const event of parseMissionStreamWorkerEvents(line, stream, liveState)) {
         appendMissionWorkerEvent(root, record.missionId, event);
         if (event.kind === 'state') liveState = event.state;
@@ -682,7 +824,6 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     if (child.stderr) {
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk: string) => {
-        stderrTail = `${stderrTail}${chunk}`.slice(-4000);
         feedStream('stderr', chunk);
       });
     }
@@ -726,12 +867,16 @@ const missionUsage = {
   command: 'eln mission',
   commands: {
     run: {
-      args: [], flags: ['--agent codex|claude|agy', '--prompt <text>|--prompt-file <path>', '--out <path>', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
+      args: [], flags: [`--agent ${missionAgents.join('|')}`, '--prompt <text>|--prompt-file <path>', '--out <path>', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' }, artifacts: { type: 'array', items: { type: 'string' } } } },
     },
     status: {
       args: ['<id>'],
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status', 'artifacts', 'replies'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { enum: ['running', 'done', 'cancelled', 'failed', 'timeout'] }, workerState: { type: 'object', required: ['state'], properties: { state: { enum: ['working', 'idle', 'needs-approval', 'done', 'failed', 'stalled'] }, reason: { type: 'string' } } }, body: { type: 'string' }, artifacts: { type: 'array', items: { type: 'string' } }, replies: { type: 'array', items: { $ref: '#/events/mission.reply' } }, result: { type: 'string' }, lockStale: { type: 'boolean' }, error: { type: 'string' }, tried: { type: 'array', items: { type: 'object', required: ['body', 'class', 'why'], properties: { body: { type: 'string' }, class: { type: 'string' }, why: { type: 'string' } } } } } },
+    },
+    handoff: {
+      args: ['<destinationPane>', '<message>'],
+      description: 'Send a message from the current desktop pane to another active pane.',
     },
     reply: {
       args: ['[missionId]', '[text|stdin]'], flags: ['--mission <missionId>', '--done', '--kind <kind>', '--defaults <text>', '--deadline <value>', '--reply-to <sequence>', '--scope <text>', '--[no-]stop', '--priority <value>'],
@@ -762,12 +907,14 @@ const missionUsage = {
 export function registerMissionOutCommand(program: Command, deps: {
   stateRoot?: () => string;
   emit?: (event: MissionReplyEvent) => void;
+  replyLogCategory?: string;
   readStdin?: () => Promise<string>;
   write?: (text: string) => void;
   error?: (text: string) => void;
   startWorker?: (root: string, missionId: string) => number;
   /** Test seam; production resolves the registered current NEXUS endpoint. */
   resolveNexusUrl?: () => string | null;
+  handoffEnv?: Readonly<Record<string, string | undefined>>;
 } = {}): Command {
   const write = deps.write ?? ((text) => process.stdout.write(text));
   const error = deps.error ?? ((text) => process.stderr.write(text));
@@ -775,11 +922,11 @@ export function registerMissionOutCommand(program: Command, deps: {
   const storeAt = async (observeReplies = false) => {
     const stateRoot = await root();
     if (deps.emit) return createMissionOutStore(stateRoot, { emit: deps.emit });
-    return observeReplies ? createObservedMissionOutStore(stateRoot) : createMissionOutStore(stateRoot);
+    return observeReplies ? createObservedMissionOutStore(stateRoot, deps.replyLogCategory) : createMissionOutStore(stateRoot);
   };
   const observingStoreAt = async (stateRoot: string) => deps.emit
     ? createMissionOutStore(stateRoot, { emit: deps.emit })
-    : createObservedMissionOutStore(stateRoot);
+    : createObservedMissionOutStore(stateRoot, deps.replyLogCategory);
   const replyStoreAt = async (missionId: string) => {
     const missionContext = missionContextForEnv(process.env, missionId);
     return missionContext ? observingStoreAt(missionContext.storeRoot) : storeAt(true);
@@ -807,14 +954,23 @@ export function registerMissionOutCommand(program: Command, deps: {
   const out = (opts: { json?: boolean; outputFormat?: string }, value: unknown): void => {
     write(opts.json || opts.outputFormat === 'json' ? `${JSON.stringify(value)}\n` : `${JSON.stringify(value, null, 2)}\n`);
   };
-  const cmd = program.command('mission').description('Run a stateless Codex/Claude mission and exchange replies by missionId');
+  const cmd = program.command('mission').description('Run a stateless agent mission and exchange replies by missionId');
   cmd.option('--usage', 'Print machine-readable mission command tree').action((opts: { usage?: boolean }) => {
     if (opts.usage) out({ json: true }, missionUsage);
-    else error('사용법: eln mission --usage | run | status | reply | cancel');
+    else error('사용법: eln mission --usage | run | status | reply | handoff | cancel');
   });
 
+  cmd.command('handoff <destinationPane> <message>')
+    .description(missionUsage.commands.handoff.description)
+    .action(async (to: string, message: string) => {
+      const { sendMissionPaneHandoff } = await import('./mission-pane-handoff.js');
+      const result = await sendMissionPaneHandoff(to, message, deps.handoffEnv ?? process.env);
+      out({ json: true }, result);
+      if (!result.ok) process.exitCode = 1;
+    });
+
   cmd.command('run')
-    .option('--agent <name>', 'codex, claude or agy')
+    .option('--agent <name>', missionAgents.join(', '))
     .option('--prompt <text>', 'Mission prompt')
     .option('--prompt-file <path>', 'Read the prompt from a UTF-8 file')
     .option('--out <path>', 'Internal result file required for fail-closed completion')
@@ -826,7 +982,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.run); return; }
       if (!opts.agent) { error('--agent 는 필수입니다\n'); process.exitCode = 2; return; }
       if (!opts.out) { error('--out 은 필수입니다\n'); process.exitCode = 2; return; }
-      if (!['codex', 'claude', 'agy'].includes(opts.agent)) { error('--agent 는 codex · claude · agy 중 하나여야 합니다\n'); process.exitCode = 2; return; }
+      if (!missionAgents.some(agent => agent === opts.agent)) { error(`--agent: ${missionAgents.join(' · ')}\n`); process.exitCode = 2; return; }
       if ((opts.prompt === undefined) === (opts.promptFile === undefined)) { error('--prompt 와 --prompt-file 중 하나만 지정하세요\n'); process.exitCode = 2; return; }
       let prompt = opts.prompt ?? '';
       try { if (opts.promptFile) prompt = readFileSync(resolve(opts.promptFile), 'utf8'); }
@@ -873,12 +1029,20 @@ export function registerMissionOutCommand(program: Command, deps: {
           const wd = await import('../worker/workdir-contract.js');
           const wpolicy = wd.loadElanWorkdirPolicy();
           const body = wd.elanWorkdirBody(wd.resolveCurrentElanWorkdir({ run: `mission-${record.missionId}`, repo: null }, wpolicy), record.missionId, { worktree: false });
-          const verdict = wd.validateElanWorkdirContract({ ...body, env: { ...body.env, ELANOUS_STATE_DIR: handEnv.ELANOUS_STATE_DIR ?? '' } }, { scope: 'mission', policy: wpolicy });
+          const workerEnv = { ...handEnv, PATH: body.env.PATH, TMPDIR: body.env.TMPDIR, ELANOUS_ELN_BIN_DIR: body.eln.binDir };
+          const verdict = wd.validateElanWorkdirContract({ ...body, env: workerEnv }, {
+            scope: 'mission', policy: wpolicy, extraEnv: MISSION_GENERATED_ENV_KEYS,
+          });
           if (!verdict.ok) throw new Error(wd.elanWorkdirRefusalLine(verdict));
           wd.materializeElanWorkdir(body);
-          const child = spawn(process.execPath, [entry, 'mission', '__worker', record.missionId], {
-            cwd: record.cwd, detached: true, stdio: 'ignore', env: { ...handEnv, PATH: body.env.PATH, ELANOUS_ELN_BIN_DIR: body.eln.binDir },
-          });
+          const args = [entry, 'mission', '__worker', record.missionId];
+          const options = { cwd: record.cwd, detached: true };
+          const child = record.agent === 'acp-hq-relay'
+            ? Bun.spawn([process.execPath, ...args], {
+              ...options, stdio: ['ignore', 'ignore', 'ignore'],
+              env: (await import('./hq-relay-mission.js')).relayMissionWorkerEnv(workerEnv),
+            })
+            : spawn(process.execPath, args, { ...options, stdio: 'ignore', env: workerEnv });
           if (!child.pid) throw new Error('미션 워커 PID 생성 실패');
           child.unref();
           workerPid = child.pid;
@@ -900,8 +1064,9 @@ export function registerMissionOutCommand(program: Command, deps: {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.status); return; }
       const stateRoot = await root();
       const store = await storeAt();
-      const record = store.read(missionId);
-      if (!record) { error(`미션을 찾을 수 없습니다: ${missionId}\n`); process.exitCode = 1; return; }
+      const current = store.read(missionId);
+      if (!current) { error(`미션을 찾을 수 없습니다: ${missionId}\n`); process.exitCode = 1; return; }
+      const record = await recoverInterruptedShipment(store, current);
       const lockStale = store.lockStale(missionId);
       if (lockStale && !deps.emit) {
         const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
@@ -1109,6 +1274,8 @@ export function registerMissionOutCommand(program: Command, deps: {
       const stateRoot = await root();
       const store = await storeAt();
       try {
+        const current = store.read(missionId);
+        if (current) await recoverInterruptedShipment(store, current);
         const { record, transitioned } = await store.cancel(missionId);
         if (transitioned) {
           appendMissionWorkerEvent(stateRoot, missionId, { kind: 'state', state: 'failed', message: 'cancelled' });
@@ -1121,8 +1288,17 @@ export function registerMissionOutCommand(program: Command, deps: {
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
     });
 
+  cmd.command('__ship-relay', { hidden: true }).action(async () => {
+    const { shipRelayMissionOnHq } = await import('./hq-relay-mission.js');
+    out({ json: true }, await shipRelayMissionOnHq());
+  });
+
   cmd.command('__worker <missionId>', { hidden: true }).action(async (missionId: string) => {
-    await runMissionOutWorker(await root(), missionId);
+    await runMissionOutWorker(missionContextForEnv(process.env, missionId)?.storeRoot ?? await root(), missionId);
   });
   return cmd;
+}
+
+export function registerLightMissionOutCommand(program: Command): void {
+  registerMissionOutCommand(program, { replyLogCategory: 'mission.reply' });
 }

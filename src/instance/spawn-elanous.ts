@@ -2,10 +2,24 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions, type SpawnSyncReturns } from 'node:child_process';
 import { resolve } from 'node:path';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
-import { effectiveInstanceRoot } from './resolve.js';
+import { effectiveInstanceRoot, normRoot, prodInstanceRoot } from './resolve.js';
 import { resolveHandWorkRoots } from './work-root.js';
 
 const DEFAULT_BIN = resolve(import.meta.dir, '../../bin/elanous.mjs');
+
+/** TEST-UNIVERSE-NO-OPS-ELN — 설치본 명령(`executable`)은 운영 우주를 가리킨다. 부모가 격리 우주(운영 뿌리가 아닌
+ *  state-dir)를 정했는데도 설치본 eln 을 그대로 불러 주면 자식은 설치본 부트의 운영 해석(§설치본은 운영이다)을
+ *  따라 시험 중에 운영 대기열·예산·우편을 읽는다(실측 2회차). 그래서 격리 우주에서는 executable 을 버리고
+ *  부모 트리의 bin/elanous.mjs 로 갈아타고, config/state 가 뿌리 하나로 수렴하도록 `--config-dir <root>` 를
+ *  argv 앞에 붙인다(원격 시험 우주 런처 src/worker/remote-universe.ts `treeArgv` 와 같은 자식 argv 계약).
+ *  운영 우주(부모가 운영이거나 state-dir 이 운영 뿌리)에서는 종전과 동일 — 설치본 호출은 그대로 존중된다. */
+function isolateInstalledExecutable(args: readonly string[], root: string, opts: SpawnElanousOptions): { command: string; args: string[] } {
+  const executable = opts.executable?.trim();
+  if (!executable) return { command: process.execPath, args: [opts.bin ?? DEFAULT_BIN, ...args] };
+  const prodRoot = prodInstanceRoot();
+  if (normRoot(root) === prodRoot) return { command: executable, args: [...args] }; // 운영 우주 — 설치본 그대로
+  return { command: process.execPath, args: [opts.bin ?? DEFAULT_BIN, '--config-dir', root, ...args] };
+}
 
 export interface SpawnElanousOptions {
   /** 자식이 쓸 우주. 생략하면 부모의 effectiveInstanceRoot(). 명시한 값이 이긴다. */
@@ -31,9 +45,10 @@ export function elanousInvocation(args: readonly string[], opts: SpawnElanousOpt
   // WORKSPACE-BY-NEED: only a hand (seat-roles `workspace: worktree`) gets work roots — made here, so the TMPDIR it passes exists
   // (12-02 13:2x: land-run children got TMPDIR=<hq>/tmp/LAND-GRAPH nobody made). A loop / job / CLI identity passes nothing.
   const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: base, ensureDirs: true, kind: 'job' });
+  const entry = isolateInstalledExecutable(args, root, opts);
   return {
-    command: opts.executable?.trim() || process.execPath,
-    args: opts.executable?.trim() ? [...args] : [opts.bin ?? DEFAULT_BIN, ...args],
+    command: entry.command,
+    args: entry.args,
     env: {
       ...base,
       ...(workRoots ? workRoots.env : {}),

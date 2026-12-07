@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RELAY-BODY-LIVE-PROOF
+    module: src/ux-sim/sim-world/ops/relay-body-live-proof.ts

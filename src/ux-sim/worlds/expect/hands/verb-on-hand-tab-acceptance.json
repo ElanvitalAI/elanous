@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HETERO-M1-VERB-ON-HAND-TAB-6": {
+      "expect": "green",
+      "greenSince": "0.4.7 HETERO-M1-VERB-ON-HAND-TAB-6",
+      "reason": "Linked GREEN L1/L2 receipts precede successful direct codex and eln hand-tab graph runs."
+    }
+  }
+}

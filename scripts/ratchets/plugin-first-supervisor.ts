@@ -118,8 +118,10 @@ export function inventoryAtRef(root: string, ref: string): string[] {
   return entries.sort();
 }
 
+const MAIN_TRACKING_REF = 'refs/remotes/origin/main';
+
 export function regenerateBaseline(root: string, ref: string): PluginFirstBaseline {
-  const sourceRef = execFileSync('git', ['rev-parse', `${ref}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
+  const sourceRef = execFileSync('git', ['rev-parse', `${ref === 'origin/main' ? MAIN_TRACKING_REF : ref}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
   return { schema: 1, sourceRef, roots: [...SUPERVISOR_ROOTS], entries: inventoryAtRef(root, sourceRef) };
 }
 
@@ -129,10 +131,10 @@ const git = (root: string, args: string[]): { ok: boolean; out: string } => {
 };
 
 /** A shallow checkout may lack the old sourceRef; trust only a baseline byte-identical to origin/main's. */
-function isUnchangedMainBaselineInShallowCheckout(root: string): boolean {
-  if (git(root, ['rev-parse', '--is-shallow-repository']).out !== 'true') return false;
+function isUnchangedMainBaselineInShallowCheckout(root: string, mainSha: string): boolean {
+  if (!mainSha || git(root, ['rev-parse', '--is-shallow-repository']).out !== 'true') return false;
   const work = git(root, ['hash-object', join(root, PLUGIN_FIRST_BASELINE)]);
-  const main = git(root, ['rev-parse', `origin/main:${PLUGIN_FIRST_BASELINE}`]);
+  const main = git(root, ['rev-parse', `${mainSha}:${PLUGIN_FIRST_BASELINE}`]);
   return work.ok && main.ok && work.out === main.out;
 }
 
@@ -146,14 +148,15 @@ export function checkPluginFirstRatchet(root: string): string[] {
   if (baseline.schema !== 1) throw new Error(`unsupported plugin-first baseline schema: ${String(baseline.schema)}`);
   if (JSON.stringify(baseline.roots) !== JSON.stringify(SUPERVISOR_ROOTS)) throw new Error('plugin-first baseline roots differ from SUPERVISOR_ROOTS — re-freeze from origin/main');
   const allowed = new Set(baseline.entries);
-  if (!isUnchangedMainBaselineInShallowCheckout(root)) {
+  const main = git(root, ['rev-parse', '--verify', `${MAIN_TRACKING_REF}^{commit}`]);
+  if (!isUnchangedMainBaselineInShallowCheckout(root, main.out)) {
     if (!git(root, ['merge-base', '--is-ancestor', baseline.sourceRef, 'HEAD']).ok) throw new Error(`plugin-first baseline sourceRef is not an ancestor of HEAD: ${baseline.sourceRef}`);
-    if (!git(root, ['merge-base', '--is-ancestor', baseline.sourceRef, 'origin/main']).ok) throw new Error(`plugin-first baseline sourceRef must come from origin/main: ${baseline.sourceRef}`);
+    if (!main.ok || !git(root, ['merge-base', '--is-ancestor', baseline.sourceRef, main.out]).ok) throw new Error(`plugin-first baseline sourceRef must come from origin/main: ${baseline.sourceRef}`);
     if (JSON.stringify(inventoryAtRef(root, baseline.sourceRef)) !== JSON.stringify(baseline.entries)) {
       throw new Error(`plugin-first baseline does not match sourceRef inventory: ${baseline.sourceRef}`);
     }
     // Race: an entry that reached main after the baseline was frozen is main's, not this PR's — tolerate it.
-    const base = git(root, ['merge-base', 'HEAD', 'origin/main']);
+    const base = git(root, ['merge-base', 'HEAD', main.out]);
     if (base.ok && base.out && base.out !== baseline.sourceRef) for (const e of inventoryAtRef(root, base.out)) allowed.add(e);
   }
   const current = inventoryFromTree(root);

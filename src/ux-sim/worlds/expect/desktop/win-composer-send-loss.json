@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-COMPOSER-SEND-LOSS": {
+      "expect": "green",
+      "reason": "A synthetic Windows Enter in the rendered Home composer starts one turn with the same text in the intended Chat project. Composition and Shift+Enter do not send, and repeat, duplicate click, and remount do not replay the turn.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

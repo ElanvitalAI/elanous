@@ -2,6 +2,7 @@
 // checklist (owner · status · claim history), main's landed PRs (git log), els panes (SEAT-STATE-ENUM state · since).
 // Every source is fail-soft: an unreadable one contributes nothing, so the view degrades to «fewer facts», never a throw.
 
+import { loadSeatAssignPolicy } from './seat-assign-policy.js';
 import { spawnSync } from 'node:child_process';
 import { buildHandPool, type HandPoolEntry, type PoolPane } from './hand-pool.js';
 
@@ -110,7 +111,17 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; c
       if (!seats.has(seat) && isDeclaredDynamicHandSeat(seat, lookupDeps)) seats.add(seat);
     }
   }
-  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, aliases, ...(paneStates ? { panes: paneStates } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
+  let writerWindowMs: number | undefined;
+  try { writerWindowMs = loadSeatAssignPolicy().wip1.activeWindowMs; } catch { /* no WIP policy → use the remaining pool facts */ }
+  // SEAT-POOL-IDLE-IGNORES-WIP — seats holding an active work lease are working, whatever their pane says.
+  let wipLeaseSeats: ReadonlySet<string> | undefined;
+  try {
+    const leaseMod = require('../nexus/cell-writer-lease.js') as typeof import('../nexus/cell-writer-lease.js');
+    const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    wipLeaseSeats = leaseMod.activeWipSeats(leaseMod.fileLeaseStore(leaseMod.cellWriterLeasePath(effectiveInstanceRoot())).read(), now, leaseMod.writerLeaseSilenceMin());
+  } catch { /* no readable lease ledger → the remaining pool facts decide */ }
+  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, aliases, ...(wipLeaseSeats ? { wipLeaseSeats } : {}),
+    ...(writerWindowMs !== undefined ? { writerWindowMs } : {}), ...(paneStates ? { panes: paneStates } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
   // SEAT-AREA-GUARD — a seat whose role says pool: false (graphs/policies/seat-roles.yaml) is not a hand, whatever its depth.
   // Pool seats with areas (MK · UX) stay; which cells fit them is the area rule at every pairing site (kit/seat-area).
   try {

@@ -95,8 +95,7 @@ export function elanStatusRow(agent: string, dir: string, elanBlock: unknown): E
 }
 
 /** The resident Elans = agents whose agent.yaml carries an `elan:` block (mode resident) under `agentsDir`. */
-export function residentElanRows(stateRoot: string, agentsDir: string, parseYaml: (text: string) => unknown): ElanStatusRow[] {
-  const rows: ElanStatusRow[] = [];
+export function* residentElanDefinitions(agentsDir: string, parseYaml: (text: string) => unknown): Generator<{ id: string; doc: Obj }> {
   let ids: string[] = [];
   try { ids = readdirSync(agentsDir).filter(d => !d.startsWith('_')).sort(); } catch { ids = []; }
   for (const id of ids) {
@@ -105,9 +104,13 @@ export function residentElanRows(stateRoot: string, agentsDir: string, parseYaml
     let doc: unknown = null;
     try { doc = parseYaml(readFileSync(p, 'utf8')); } catch { continue; }
     if (!isObj(doc) || !isObj(doc.elan)) continue;
-    rows.push(elanStatusRow(id, join(stateRoot, 'loop-agents', id), doc.elan));
+    yield { id, doc };
   }
-  return rows;
+}
+
+export function residentElanRows(stateRoot: string, agentsDir: string, parseYaml: (text: string) => unknown): ElanStatusRow[] {
+  return Array.from(residentElanDefinitions(agentsDir, parseYaml), ({ id, doc }) =>
+    elanStatusRow(id, join(stateRoot, 'loop-agents', id), doc.elan));
 }
 
 /** Human lines: one header line per Elan ⊕ indented detail lines. */

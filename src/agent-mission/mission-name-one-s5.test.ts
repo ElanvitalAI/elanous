@@ -1,3 +1,4 @@
+import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
 import { afterEach, expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -131,6 +132,7 @@ test('mission-out process runner pipes stdout into redacted contract WorkerEvent
     return child;
   }) as unknown as typeof spawn;
 
+  writeSyntheticMissionLease(root, 'claude');
   await runMissionOutWorker(root, rec.missionId, createProcessAgentRunner(root, fakeSpawn));
 
   expect(capturedStdio).toEqual(['pipe', 'pipe', 'pipe']);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UPDATE-SIGN-KEY-ED25519": {
+      "expect": "green",
+      "greenSince": "UPDATE-SIGN-KEY-ED25519 (this PR)",
+      "reason": "A key issued through eln secret in an isolated vault verifies a synthetic desktop update pointer and rejects tampering."
+    }
+  }
+}

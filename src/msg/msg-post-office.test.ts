@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ResourceLedger } from '../control-plane/ledger.js';
 
 import { clearPostOffice, ensurePostOffice, postOfficeFile, readPostOffice, writePostOffice, writeResidentPostOffice } from './msg-post-office.js';
@@ -61,13 +61,13 @@ test('ensurePostOffice is a no-op without a registration and does not spawn in t
   expect(await ensurePostOffice({ stateRoot: dir, alive: () => true, probe: async () => true, launch }))
     .toEqual({ state: 'listening', port: 47822 });
   expect(launches).toBe(0);
-  // 살아 있지만 응답이 없다(응답 없는 서비스) — 같은 포트로 다시 띄운다.
-  expect(await ensurePostOffice({ stateRoot: dir, alive: () => true, probe: async () => false, launch }))
-    .toEqual({ state: 'restarted', port: 47822 });
-  expect(launches).toBe(1);
-  expect(await ensurePostOffice({ stateRoot: dir, alive: () => false, probe: async () => true, launch }))
-    .toEqual({ state: 'restarted', port: 47822 });
-  expect(launches).toBe(2);
+  const timeouts: number[] = [];
+  expect(await ensurePostOffice({
+    stateRoot: dir, alive: () => true, vacant: async () => false, launch,
+    probe: async (_url, timeout) => { timeouts.push(timeout); return false; },
+  })).toEqual({ state: 'slow', port: 47822 });
+  expect(timeouts).toEqual([500, 2_000]);
+  expect(launches).toBe(0);
   // 실제 프로세스 발사는 격리 우주에서 열지 않는다 — 주입한 launch 가 없으면 skipped.
   expect(await ensurePostOffice({ stateRoot: dir, alive: () => false, probe: async () => false }))
     .toEqual({ state: 'skipped', reason: 'test-universe' });
@@ -80,23 +80,38 @@ test('a restart is ordered at the registered port and the discovery line survive
   const dir = root();
   const written = writePostOffice(dir, { port: 47822, pid: 4242 });
   const launched: number[] = [];
-  const ensured = await ensurePostOffice({ stateRoot: dir, alive: () => false, probe: async () => false, launch: input => { launched.push(input.port); } });
+  const ensured = await Promise.all(Array.from({ length: 5 }, () => ensurePostOffice({
+    stateRoot: dir, alive: () => false, vacant: async () => true, launch: input => { launched.push(input.port); },
+  })));
   // 발사는 등록 줄의 포트 그대로 — 다시 띄운 서비스가 구독자가 이미 아는 포트에 붙는다.
   expect(launched).toEqual([written.port]);
-  expect(ensured).toEqual({ state: 'restarted', port: written.port });
+  expect(ensured.filter(result => result.state === 'restarted')).toEqual([{ state: 'restarted', port: written.port }]);
   // 발견 줄은 남는다 — 다시 띄운 서비스가 자기 줄을 다시 적기 전까지 독자는 같은 포트를 본다.
   expect(readPostOffice(dir)).toEqual(written);
+});
+
+test('a live PID with a vacant port is recoverable', async () => {
+  const dir = root();
+  const info = writePostOffice(dir, { port: 47822, pid: process.pid });
+  const launched: number[] = [];
+  expect(await ensurePostOffice({
+    stateRoot: dir, probe: async () => false, vacant: async () => true,
+    launch: ({ port }) => { launched.push(port); },
+  })).toEqual({ state: 'restarted', port: info.port });
+  expect(launched).toEqual([info.port]);
+  clearPostOffice(dir);
 });
 
 test('an unrelated HTTP listener on the registered port is not mistaken for the SSE post office', async () => {
   const dir = root();
   const unrelated = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(null, { status: 204 }) });
+  const port = unrelated.port!;
   try {
-    writePostOffice(dir, { port: unrelated.port, pid: process.pid });
+    writePostOffice(dir, { port, pid: process.pid });
     const launched: number[] = [];
     expect(await ensurePostOffice({ stateRoot: dir, launch: ({ port }) => { launched.push(port); } }))
-      .toEqual({ state: 'restarted', port: unrelated.port });
-    expect(launched).toEqual([unrelated.port]);
+      .toEqual({ state: 'slow', port });
+    expect(launched).toEqual([]);
   } finally { unrelated.stop(true); }
 });
 
@@ -140,4 +155,38 @@ test('standalone registration keeps sse.json discovery when the control ledger c
   writeFileSync(join(dir, 'control', 'ledger.json'), 'broken ledger');
   const info = writePostOffice(dir, { port: 47827, pid: 4242 });
   expect(readPostOffice(dir)).toEqual(info);
+});
+
+test('an unregistered standalone closes its listener on refresh after current moves', async () => {
+  const dir = root();
+  const oldVersion = join(dir, 'versions', 'old');
+  const entry = join(oldVersion, 'node_modules', 'elanous', 'bin', 'elanous.mjs');
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, '');
+  const newVersion = join(dir, 'versions', 'new');
+  mkdirSync(newVersion);
+  const current = join(dir, 'current');
+  symlinkSync(oldVersion, current);
+  const stateRoot = join(dir, 'state');
+  const resident = await writeResidentPostOffice(stateRoot, { port: 47825 });
+  const stray = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('stray') });
+  const port = stray.port!;
+  try {
+    const stopped = new Promise<void>(resolve => {
+      // Exercise retirement on the next refresh without waiting for the production heartbeat.
+      expect(writePostOffice(stateRoot, { port, entry, refreshMs: 5, onObsolete: () => {
+        stray.stop(true);
+        resolve();
+      } })).toEqual(resident);
+    });
+    expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe('stray');
+    rmSync(current);
+    symlinkSync(newVersion, current);
+    await stopped;
+    await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
+    expect(readPostOffice(stateRoot)).toEqual(resident);
+  } finally {
+    stray.stop(true);
+    clearPostOffice(stateRoot);
+  }
 });

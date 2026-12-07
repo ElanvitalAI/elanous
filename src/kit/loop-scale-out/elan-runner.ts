@@ -118,6 +118,18 @@ export function reviewEvidence(dir: string, pr: number, head: string, sinceMs: n
     : { ok: false, exitCode: 1, summary: `review result not for PR ${pr}@${head12(head)} (${p})`, reason: 'stale-head', outcomeClass: 'permanent' };
 }
 
+/**
+ * The Elan's organ-count stop (kit elan-life budgetOver: `steps >= organsMax && a unit unfinished`) → «budget: organs <steps> ≥ <max>».
+ * Terra #43807 r1: it does NOT mean «capacity wait» in general — steps ≥ 1 is «an organ ran the door and the unit did not finish»
+ * (no review result · door crash), a real failure. Only steps 0 (no organ ever ran the door) is the host's, not the item's.
+ */
+export const ORGANS_BUDGET_REFUSAL = /^budget: organs (\d+) ≥ \d+/;
+/** infra only when the organ-count stop came before any organ ran the door (steps 0) · anything else stays a counted failure. */
+export function organsBudgetNeverRan(reason: string): boolean {
+  const m = ORGANS_BUDGET_REFUSAL.exec(reason);
+  return m !== null && Number(m[1]) === 0;
+}
+
 /** The decorator: eligible leases run as task Elans · everything else (and a refused start) runs through `inner` unchanged. */
 export function elanCapsuleRunner(inner: CapsuleDoorRunner, spec: ElanCapsuleSpec, ports: ElanCapsulePorts): CapsuleDoorRunner {
   return {
@@ -147,7 +159,11 @@ export function elanCapsuleRunner(inner: CapsuleDoorRunner, spec: ElanCapsuleSpe
         }
         if (ctx.signal.aborted) return { ok: false, exitCode: 130, summary: `elan ${r.id} stopped — capsule aborted`, reason: 'aborted', outcomeClass: 'infra' }; // lease lost: no attempt spent
         // a failed Elan is a failed capsule even when a receipt exists (it may not be this run's) — Terra #43005 r1
-        if (r.verdict !== 'done') return { ok: false, exitCode: 1, summary: `elan ${r.id} failed (${r.reason.slice(0, 160)})`.slice(0, 300), reason: 'elan-failed' };
+        // REVIEW-LOOP-SCALE-ORGANS-BUDGET: an organ-count stop before any organ ran the door («organs 0 ≥ n») is the host's —
+        // infra (no attempt spent · out of capsuleHealth; the executor caps infra streaks). Once an organ ran the door and the
+        // unit stayed unfinished («organs 1 ≥ 1») it is this item's failure: attempts · failStreak · breaker count it (Terra #43807 r1).
+        if (r.verdict !== 'done') return { ok: false, exitCode: 1, summary: `elan ${r.id} failed (${r.reason.slice(0, 160)})`.slice(0, 300), reason: 'elan-failed',
+          ...(organsBudgetNeverRan(r.reason) ? { outcomeClass: 'infra' as const } : {}) };
         let ev: CapsuleDoorOutcome | null = null;
         try { ev = ports.evidence(ctx.lease, invocation, since); } catch { ev = null; }
         if (ev) return { ...ev, summary: `elan ${r.id} ${r.verdict} · ${ev.summary}`.slice(0, 300) };

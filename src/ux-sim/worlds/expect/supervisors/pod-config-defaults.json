@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CFG-DEFAULT-HARNESS-GATES-5": {
+      "expect": "green",
+      "greenSince": "0.4.7 CFG-DEFAULT-HARNESS-GATES-5",
+      "reason": "The Pod snapshot carries local defaults and the effective budget policy with verified provenance."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# The judge (Claude OP 12-04 02:2x under 대표 «시간 줄이기 · 라디우스 줄이기»): tsgo — the native TypeScript compiler — is the default
+# judge of the land preflight and pregate changed-tsc when this exact version is installed in the tree (package.json devDependency);
+# otherwise tsc, recorded on the result line (`compiler=tsc fallback=…`). A tsgo run without a verdict (crash · signal) reruns with tsc.
+# Measured aws1 12-04: land program 180 s · 24 GB (tsc) → 37 s · 13 GB (tsgo) · affected kit 50 s · 8 GB → 15 s · 4.3 GB.
+# Known divergence on main 3f411ccc5e (file·line·code): 13 tsc-only TS2345 positions (test files) · 40 tsgo-only — tsc-only regressions
+# are caught by the daily main full-tsc safety net (scripts/tsc-main-safety-net.ts). A version bump = edit this line ⊕ package.json.
+tsgo_package: '@typescript/native-preview'
+tsgo_version: 7.0.0-dev.20260707.2

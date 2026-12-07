@@ -32,7 +32,7 @@ import { readHandStuckPolicy, summarizeStuckHands, type StuckHandEventIn, type S
 
 export type ConstraintKind =
   | 'green-judge' | 'green-linkage'
-  | 'land-dead' | 'hot-file-churn' | 'land-slots'
+  | 'land-dead' | 'conflict-backlog' | 'hot-file-churn' | 'land-slots'
   | 'pregate-blind' | 'pregate-wait'
   | 'hands-frozen' | 'ready-drought'
   | 'on-target';
@@ -40,7 +40,7 @@ export type ConstraintKind =
 export type LeverActor = 'machine' | 'op';
 
 export interface TpRefusal { readonly pr: number; readonly cls: string; readonly at: string; readonly files: readonly string[] }
-export interface TpOpenPr { readonly pr: number; readonly head: string; readonly author: string; readonly files: readonly string[]; readonly draft: boolean; readonly updatedAt?: string }
+export interface TpOpenPr { readonly pr: number; readonly head: string; readonly author: string; readonly files: readonly string[]; readonly draft: boolean; readonly updatedAt?: string; readonly body?: string; readonly headRefName?: string }
 export interface TpReceipt { readonly pr: number; readonly head: string; readonly host: string; readonly at: string; readonly tscExit: number | null; readonly author?: string }
 
 export type JudgeVerdictDecision = 'NOT_SIGNED' | 'SIGNABLE' | 'UNKNOWN';
@@ -174,6 +174,8 @@ export interface ThroughputSnapshot {
   /** THROUGHPUT-CELL-LINK-BOARD-SCOPE: board-scoped breakdown of recent lands (current/other/unattributed/sourceReadFailed). */
   readonly cellLinkScope?: CellLinkBoardScope | null;
   readonly land: { readonly readyToLand: number | null; readonly slots: number | null; readonly mode: string | null; readonly lastTickAgeMin: number | null; readonly avgTickMin: number | null;
+    /** Latest skip/merge-conflict decisions for current open PR heads. Missing or null means unmeasured. */
+    readonly conflictBacklog?: number | null;
     /** LAND-TICK-CEILING: the last tick's longest phase (decide · land · finisher · post) and its minutes. */
     readonly longestPhase?: { readonly name: string; readonly min: number } | null } | null;
   /** Churn refusals (merge conflict · stale-base revert · same-files overlap) in the last 2 h, with the PR's files. */
@@ -209,6 +211,11 @@ export interface LeverAction {
   readonly do: 'jud-green-batch' | 'merge-main-request' | 'pregate-route' | 'tsc-rerun' | 'stuck-decision-card';
   readonly to: readonly string[];
   readonly body: string;
+  /** Exact PR identity for a pregate route; the abbreviated dedupe key is not a checkout target. */
+  readonly pr?: number;
+  readonly head?: string;
+  readonly writerBody?: string;
+  readonly writerBranch?: string;
   /** Mail kind (absent = info: rides the digest). `request` opens the receiver's turn — only when the work waits on an idle seat. */
   readonly kind?: 'request';
 }
@@ -281,10 +288,11 @@ export const LEVERS: Readonly<Record<ConstraintKind, { readonly id: string; read
   'green-judge': { id: 'L-GREEN-BATCH', actor: 'machine', owner: 'JUDGE-BUTLER', mechanism: 'one card to the judge butler listing the green-triage (a) cells — same-head receipt ⊕ focused 0 ⊕ merged = sign green now', wake: 'JUDGE-BUTLER' },
   'green-linkage': { id: 'L-CELL-LINK', actor: 'op', owner: 'OP → authors', mechanism: 'landed PRs that cite no cell: add the PR to its cell (evidence add) · PR body «칸 닫음: <ID>»', wake: 'BRD' },
   'land-dead': { id: 'L-LAND-TICK', actor: 'machine', owner: 'next-action (d) · TRAIN-MANAGER', mechanism: 'one land-graph tick + outcome alarm (planner rule (d)); one refusal class on every PR = a tool fault, not the PRs', wake: 'TRAIN-MANAGER' },
+  'conflict-backlog': { id: 'L-REPAIR', actor: 'op', owner: 'TC', mechanism: 'repair conflicted open PR heads through the landing repair lane', wake: 'TC' },
   'hot-file-churn': { id: 'L-HOT-LANE', actor: 'machine', owner: 'authors · land graph', mechanism: 'merge-main request to every open PR in the hot lane now · land order = churn victims first (land-graph landOrder)', wake: 'TRAIN-MANAGER' },
   'land-slots': { id: 'L-SLOTS', actor: 'op', owner: 'OP', mechanism: 'consider increasing land.graph.slots (the overlap guard still serializes same-file PRs)', wake: 'GUARDIAN' },
   'pregate-blind': { id: 'L-TSC-BLIND', actor: 'machine', owner: 'author · GUARDIAN', mechanism: 'card: re-run pregate on another host — a tsc exit outside 0/1/2 or an empty tsc output is a failure, never «clean»', wake: 'GUARDIAN' },
-  'pregate-wait': { id: 'L-PREGATE-ROUTE', actor: 'machine', owner: 'authors · GUARDIAN', mechanism: 'card each waiting author the least-used local host: pregate.py <PR> --light --host <h>', wake: 'GUARDIAN' },
+  'pregate-wait': { id: 'L-PREGATE-ROUTE', actor: 'machine', owner: 'authors · GUARDIAN', mechanism: 'send each waiting writer a batch for the least-used local host: pregate.py <PR> --light --host <h>', wake: 'GUARDIAN' },
   'hands-frozen': { id: 'L-UNFREEZE', actor: 'op', owner: 'OP · coordinator', mechanism: 'answer the ✋ / turn a blanket ban into named cells + expiry', wake: 'COS' },
   'ready-drought': { id: 'L-SUPPLY', actor: 'op', owner: 'BRD', mechanism: 'harvest drafts with a PASS receipt to ready · split the top P0 into ≤45-min cells (planner (b)/(c) assigns)', wake: 'BRD' },
   'on-target': { id: 'L-NONE', actor: 'machine', owner: '-', mechanism: 'both targets met — heartbeat line only', wake: '-' },
@@ -764,6 +772,10 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   if (land && land.readyToLand !== null && land.readyToLand > 0 && s.graphLandsLastHour === 0
       && (land.lastTickAgeMin === null || land.lastTickAgeMin >= LAND_DEAD_TICK_MIN || (s.churn ?? []).length === 0))
     add('land-dead', `${land.readyToLand} PRs ready · land graph landed 0 in 60 min · last tick ${land.lastTickAgeMin ?? '?'} min ago · mode ${land.mode ?? '?'}`);
+  const conflictBacklogMin = 20;
+  const conflicts = land?.conflictBacklog;
+  const repairBlocked = land?.readyToLand === 0 && typeof conflicts === 'number' && Number.isSafeInteger(conflicts) && conflicts >= conflictBacklogMin;
+  if (repairBlocked) add('conflict-backlog', `${conflicts} open PRs skipped for merge conflicts · ready 0`);
   const churn = (s.churn ?? []).filter(r => CHURN_CLASSES.includes(r.cls));
   if (s.churn === null) unmeasured.push('churn');
   const hot = hotFiles(churn);
@@ -816,10 +828,10 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   // Which target misses by more (relative)? Unmeasured counts as no gap — «?» is never a reason to act.
   const gap = (v: number | null, t: number) => v === null || t <= 0 ? 0 : Math.max(0, (t - v) / t);
   const landGap = gap(s.landsLastHour, T.landsPerH); const greenGap = gap(s.greensLastHour, T.greensPerH);
-  const chain: 'green' | 'land' = greenGap > landGap ? 'green' : 'land';
-  const LAND_ORDER: ConstraintKind[] = ['land-dead', 'hot-file-churn', 'land-slots', 'pregate-blind', 'pregate-wait', 'hands-frozen', 'ready-drought'];
+  const chain: 'green' | 'land' = !repairBlocked && greenGap > landGap ? 'green' : 'land';
+  const LAND_ORDER: ConstraintKind[] = ['land-dead', 'conflict-backlog', 'hot-file-churn', 'land-slots', 'pregate-blind', 'pregate-wait', 'hands-frozen', 'ready-drought'];
   const order: ConstraintKind[] = chain === 'green' ? ['green-judge', 'green-linkage', ...LAND_ORDER] : [...LAND_ORDER, 'green-judge', 'green-linkage'];
-  const forceActive = active.some(a => a.kind === 'land-dead' || a.kind === 'hands-frozen' || a.kind === 'ready-drought');
+  const forceActive = active.some(a => a.kind === 'land-dead' || a.kind === 'conflict-backlog' || a.kind === 'hands-frozen' || a.kind === 'ready-drought');
   const binding = landGap === 0 && greenGap === 0 && !forceActive
     ? { kind: 'on-target' as const, signal: `lands ${s.landsLastHour ?? '?'}/${T.landsPerH} · greens ${s.greensLastHour ?? '?'}/${T.greensPerH}` }
     : order.map(k => active.find(a => a.kind === k)).find((a): a is Constraint => !!a)
@@ -828,7 +840,7 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   const safety: LeverAction[] = blind.map(r => {
     const other = s.pregateHosts.find(h => h !== r.host) ?? r.host;
     return { key: `tsc-rerun:${r.pr}:${r.head.slice(0, 12)}`, do: 'tsc-rerun', to: [...new Set([r.author ?? 'OP', 'OP'])],   // KPI-OWNERS 11-29: RES has no reader (ABSORBED_SEATS) — OP reads the re-run card with the author
-      body: `[처리량 · tsc-blind] #${r.pr} @${r.head.slice(0, 12)} receipt on ${r.host}: tsc exit ${r.tscExit ?? 'none'} — no type verdict (OOM/kill). Re-run: pregate.py ${r.pr} --light --host ${other} (tsc heap 14GB). An empty tsc output or an exit outside 0/1/2 is a failure, never «clean».` };
+      body: `[Throughput · tsc-blind] #${r.pr} @${r.head.slice(0, 12)} receipt on ${r.host}: tsc exit ${r.tscExit ?? 'none'} — no type verdict (OOM/kill). Re-run: pregate.py ${r.pr} --light --host ${other} (tsc heap 14GB). An empty tsc output or an exit outside 0/1/2 is a failure, never «clean».` };
   });
   const lever = leverFor(binding, s, { hot, waiting, judgeReady, judgeReadiness, judgeVerdictSummary, stuckHands, stuckCardOwners, nowMs, ceiling });
   return {
@@ -910,8 +922,8 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
       const heads = new Map((s.openPrs ?? []).map(p => [p.pr, p] as const));
       return { ...base, what: `route waiting pregates to ${host} (least used in 30 min)`, commands: [`pregate.py <PR> --light --host ${host}`],
         doneWhen: `median wait for a same-head receipt < ${PREGATE_WAIT_MIN} min`,
-        actions: x.waiting.flatMap(w => { const p = heads.get(w.pr); return p ? [{ key: `pregate-route:${p.pr}:${p.head.slice(0, 12)}`, do: 'pregate-route' as const, to: [p.author || 'OP'],
-          body: `[처리량 · pregate] #${p.pr} @${p.head.slice(0, 12)} has waited ${Math.round(w.sinceMin)} min for a same-head receipt — run: pregate.py ${p.pr} --light --host ${host} (least-used local host now).` }] : []; }) };
+        actions: x.waiting.flatMap(w => { const p = heads.get(w.pr); return p ? [{ key: `pregate-route:${p.pr}:${p.head.slice(0, 12)}`, do: 'pregate-route' as const, pr: p.pr, head: p.head, writerBody: p.body, writerBranch: p.headRefName, to: [p.author || 'OP'],
+          body: `[Throughput · pregate] #${p.pr} @${p.head.slice(0, 12)} has waited ${Math.round(w.sinceMin)} min for a same-head receipt — run: pregate.py ${p.pr} --light --host ${host} (least-used local host now).` }] : []; }) };
     }
     case 'hands-frozen': {
       const actions: LeverAction[] = x.stuckCardOwners.map(g => ({
@@ -932,6 +944,9 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
         actions,
       };
     }
+    case 'conflict-backlog':
+      return { ...base, what: 'TC reviews the landing repair queue and resolves or assigns blocked PR heads.',
+        commands: ['eln land graph status'], doneWhen: 'Fewer than 20 open PR heads are skipped for merge conflicts.', actions: [] };
     case 'ready-drought':
       return { ...base, what: `supply: ≥ ${s.targets.landsPerH} PRs in the pipeline — harvest PASS drafts to ready, split the top P0 into ≤45-min cells`, commands: ['gh pr list --draft --limit 200 --json number,headRefOid   # drafts with a same-head PASS receipt → gh pr ready', `eln release checklist green-triage --version ${v}   # (c) supply rows`],
         doneWhen: `pipeline ≥ ${s.targets.landsPerH} and ready cells ≥ ${READY_PER_IDLE_HAND}× free hands`, actions: [] };
@@ -942,9 +957,19 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
 
 // ── execute ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** One pregate card per resolved recipient per tick. Each action retains its own delivery key. */
+interface PregateMailBatch {
+  readonly recipient: string;
+  readonly actions: LeverAction[];
+}
+
+const pregateRecipientKey = (action: LeverAction, recipient: string) => `${action.key}:to:${recipient}`;
+
 export interface ThroughputActuators {
   /** Post one card (msg store) and return its id. */
   card(to: string, body: string, kind?: 'request'): Promise<string> | string;
+  /** Route unseated PRs through GUARDIAN; null means this PR has a named writer. */
+  routeUnseated?(action: LeverAction): Promise<{ launched: boolean; evidence: string } | { seat: string } | null> | { launched: boolean; evidence: string } | { seat: string } | null;
   /** Keys sent in the last 6 h (dedupe — one card per PR head per kind). */
   sentKeys(): ReadonlySet<string>;
   /** Keys sent before the six-hour window. */
@@ -960,24 +985,98 @@ export async function executeThroughput(v: ThroughputVerdict, act: ThroughputAct
   const all = [...v.safety, ...(v.lever.actor === 'machine' ? v.lever.actions : [])];
   const cap = Number.isSafeInteger(v.throughputCards) && v.throughputCards! >= 0 ? v.throughputCards! : 0;
   let remaining = cap;
+  const batches = new Map<string, PregateMailBatch>();
+  const queued = new Map<LeverAction, readonly string[]>();
+  const queuedKeys = new Set<string>();
   const sent = act?.sentKeys() ?? new Set<string>();
   const stale = act?.staleKeys?.() ?? new Set<string>();
   for (const a of all) {
+    let recipients = a.to;
+    if (stage === 'live' && act?.routeUnseated && a.do === 'pregate-route') {
+      try {
+        const routed = await act.routeUnseated(a);
+        if (routed && 'seat' in routed) recipients = [routed.seat];
+        else if (routed !== null) {
+          act.record({ at: v.at, key: a.key, do: a.do, desk: routed.evidence });
+          out.push({ key: a.key, status: routed.launched ? 'did' : 'would', evidence: routed.evidence });
+          continue;
+        }
+      } catch (e) { out.push({ key: a.key, status: 'failed', evidence: (e instanceof Error ? e.message : String(e)).slice(0, 160) }); continue; }
+    }
     if (sent.has(a.key)) { out.push({ key: a.key, status: 'skip', evidence: 'sent in the last 6 h' }); continue; }
     if (stage === 'live' && act && stale.has(a.key)) {
       act.record({ key: a.key, outcome: 'no-effect-skip' });
       out.push({ key: a.key, status: 'skip', evidence: 'no effect after 6 h' });
       continue;
     }
-    if (a.to.length > remaining) { out.push({ key: a.key, status: 'skip', evidence: v.throughputCards == null ? 'steward throughputCards unmeasured' : 'steward throughputCards exhausted' }); continue; }
-    remaining -= a.to.length;
+    if (a.do === 'pregate-route' || a.do === 'tsc-rerun') {
+      if (queuedKeys.has(a.key)) continue;
+      recipients = [...new Set(recipients.map(to => to.toUpperCase()))];
+      const pending = recipients.filter(to => {
+        const key = pregateRecipientKey(a, to);
+        return !sent.has(key) && !stale.has(key);
+      });
+      if (pending.length === 0) {
+        out.push({ key: a.key, status: 'skip', evidence: 'no pending pregate recipients' });
+        continue;
+      }
+      const cost = pending.filter(to => !batches.has(to)).length;
+      if (cost > remaining) {
+        out.push({ key: a.key, status: 'skip', evidence: v.throughputCards == null ? 'steward throughputCards unmeasured' : 'steward throughputCards exhausted' });
+        continue;
+      }
+      remaining -= cost;
+      queued.set(a, pending);
+      queuedKeys.add(a.key);
+      for (const to of pending) {
+        const batch = batches.get(to) ?? { recipient: to, actions: [] };
+        batch.actions.push(a);
+        batches.set(to, batch);
+      }
+      continue;
+    }
+    if (recipients.length > remaining) { out.push({ key: a.key, status: 'skip', evidence: v.throughputCards == null ? 'steward throughputCards unmeasured' : 'steward throughputCards exhausted' }); continue; }
+    remaining -= recipients.length;
     if (stage !== 'live' || !act) { out.push({ key: a.key, status: 'would', evidence: `${a.do} → ${a.to.join(',')}` }); continue; }
     try {
       const mails: string[] = [];
-      for (const to of a.to) mails.push(String(await act.card(to, a.body, a.kind)));
-      act.record({ at: v.at, key: a.key, do: a.do, to: a.to, mail: mails });
-      out.push({ key: a.key, status: 'did', evidence: `${a.do} → ${a.to.join(',')}${a.kind ? ` [${a.kind}]` : ''} (mail ${mails.join(",")})` });
+      for (const to of recipients) mails.push(String(await act.card(to, a.body, a.kind)));
+      act.record({ at: v.at, key: a.key, do: a.do, to: recipients, mail: mails });
+      out.push({ key: a.key, status: 'did', evidence: `${a.do} → ${recipients.join(',')}${a.kind ? ` [${a.kind}]` : ''} (mail ${mails.join(",")})` });
     } catch (e) { out.push({ key: a.key, status: 'failed', evidence: (e instanceof Error ? e.message : String(e)).slice(0, 160) }); }
+  }
+  if (stage !== 'live' || !act) {
+    for (const [action, recipients] of queued) {
+      out.push({ key: action.key, status: 'would', evidence: `${action.do} → ${recipients.join(',')}` });
+    }
+    return out;
+  }
+
+  const delivered = new Map<string, string>();
+  const failures = new Map<string, string>();
+  for (const { recipient, actions } of batches.values()) {
+    const body = actions.map(action => action.body).join('\n\n');
+    try {
+      const kind = actions.some(action => action.kind === 'request') ? 'request' : undefined;
+      delivered.set(recipient, String(await act.card(recipient, body, kind)));
+    } catch (e) {
+      failures.set(recipient, (e instanceof Error ? e.message : String(e)).slice(0, 160));
+    }
+  }
+  for (const [action, recipients] of queued) {
+    const mails = recipients.flatMap(to => delivered.has(to) ? [delivered.get(to)!] : []);
+    if (mails.length === recipients.length) {
+      act.record({ at: v.at, key: action.key, do: action.do, to: recipients, mail: mails });
+      out.push({ key: action.key, status: 'did', evidence: `${action.do} → ${recipients.join(',')} (mail ${mails.join(',')})` });
+      continue;
+    }
+    // Keep successful recipients out of the retry while leaving failed recipients eligible.
+    for (const to of recipients) {
+      const mail = delivered.get(to);
+      if (mail !== undefined) act.record({ at: v.at, key: pregateRecipientKey(action, to), do: action.do, to: [to], mail: [mail] });
+    }
+    const evidence = recipients.flatMap(to => failures.has(to) ? [`${to}: ${failures.get(to)}`] : []).join('; ');
+    out.push({ key: action.key, status: 'failed', evidence });
   }
   return out;
 }
@@ -985,7 +1084,7 @@ export async function executeThroughput(v: ThroughputVerdict, act: ThroughputAct
 /** The board line (THROUGHPUT-NOW.md first line) — one line, both numbers, the binding constraint, the lever. */
 export function boardLine(v: ThroughputVerdict): string {
   const n = (x: number | null) => x === null ? '?' : String(x);
-  return `${v.at.slice(11, 16)}Z 착지 ${n(v.measured.lands)}/${v.measured.targets.landsPerH} · 초록 ${n(v.measured.greens)}/${v.measured.targets.greensPerH} · 묶는 병목 ${v.binding.kind} → ${v.lever.id} (${v.lever.actor === 'machine' ? '기계' : 'OP'})`;
+  return `${v.at.slice(11, 16)}Z 착지 ${n(v.measured.lands)}/${v.measured.targets.landsPerH} · 초록 ${n(v.measured.greens)}/${v.measured.targets.greensPerH} · 묶는 병목 ${v.binding.kind} → ${v.lever.id} (${v.binding.kind === 'conflict-backlog' ? v.lever.owner : v.lever.actor === 'machine' ? '기계' : 'OP'})`;
 }
 
 /** The «처리량 제어» block (pulse table · `eln pulse next` · `eln pulse throughput`). */
@@ -996,7 +1095,7 @@ export function renderThroughputBlock(v: ThroughputVerdict, did: readonly Throug
   const others = v.active.filter(a => a.kind !== v.binding.kind);
   if (others.length) lines.push(`함께 켜진 신호: ${others.map(a => a.kind).join(' · ')}`);
   if (v.binding.kind !== 'on-target') {
-    lines.push(`${v.lever.actor === 'op' ? 'OP NEXT ACTION' : '기계 지렛대'} ${v.lever.id} (${v.lever.owner}): ${v.lever.what}`, ...v.lever.commands.map(c => `  $ ${c}`), `  done when: ${v.lever.doneWhen}`);
+    lines.push(`${v.binding.kind === 'conflict-backlog' ? 'REPAIR ACTION' : v.lever.actor === 'op' ? 'OP NEXT ACTION' : '기계 지렛대'} ${v.lever.id} (${v.lever.owner}): ${v.lever.what}`, ...v.lever.commands.map(c => `  $ ${c}`), `  done when: ${v.lever.doneWhen}`);
   }
   if (v.judgeVerdictSummary?.notSigned.length) {
     lines.push(`지금 서명 제외 (NOT_SIGNED): ${v.judgeVerdictSummary.notSigned.map(formatNotSignedItem).join(' · ')}`);

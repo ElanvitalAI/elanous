@@ -13,6 +13,7 @@ import {
   preflight, registryRuntime, resolveModel, seatFiles, shq, codexAccountCandidates,
   type HandSpawnPolicy, type HandsModels, type HostHand, type ModelPlan, type PreflightVerdict, type ProbeFacts, type SpawnRuntime,
 } from './index.js';
+import { agyBinPolicy } from '../../acp/agy-bin-policy.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../resource-facts/defaults.js';
 
 export interface RunResult { readonly status: number | null; readonly stdout: string; readonly stderr: string }
@@ -95,6 +96,13 @@ const SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8'];
 const short = (s: string, n = 160) => s.replace(/\s+/g, ' ').trim().slice(0, n);
 const hqDirName = (): string => DEFAULT_SEAT_STATE_SEGMENTS[0]!;
 
+/** The agy candidates and launch timeout the host probe walks — the same list as the ACP resolver (agy-bin-policy · #43184). */
+export function agyProbeVars(): Record<string, string> {
+  const { candidates, timeoutMs } = agyBinPolicy();
+  if (candidates.some((c) => /\s/.test(c))) throw new Error('body-login policy: agy bin candidates must not contain spaces');
+  return { HS_AGY_BINS: candidates.join(' '), HS_AGY_TIMEOUT_MS: String(timeoutMs) };
+}
+
 /** The host probe (bash ⊕ python3) — facts only: names of key variables, booleans and versions; never a value. */
 export function probeScript(plan: ModelPlan, accounts: readonly string[], policy: HandSpawnPolicy, claudeCommand: string): string {
   const homes = plan.runtime === 'codex' || (plan.runtime === 'eln' && plan.provider === CODEX_PROVIDER)
@@ -103,7 +111,9 @@ export function probeScript(plan: ModelPlan, accounts: readonly string[], policy
   const claudeCfg = plan.runtime === 'claude' && accounts[0] && accounts[0] !== 'default' ? fill(policy.claude.homeNamed, { account: accounts[0] }) : '';
   const vars: Record<string, string> = {
     HS_KEYS: keyEnvNames(policy).join(' '), HS_RUNTIME: plan.runtime, HS_CODEX_BIN: fill(policy.codex.pinBin, { version: policy.codex.pinVersion }),
-    HS_CODEX_HOMES: homes, HS_CLAUDE_CMD: claudeCommand, HS_CLAUDE_CFG: claudeCfg, HS_AGY_BIN: policy.agy.bin,
+    HS_CODEX_HOMES: homes, HS_CLAUDE_CMD: claudeCommand, HS_CLAUDE_CFG: claudeCfg,
+    // agy: the one resolver's candidates (body-login.yaml · vendor build first) ⊕ its launch timeout — AGY-TAB-BIN-RESOLVER.
+    ...(plan.runtime === 'agy' ? agyProbeVars() : {}),
   };
   return [
     ...Object.entries(vars).map(([k, v]) => `export ${k}=${shq(v)}`),
@@ -180,7 +190,19 @@ if rt == 'agy':
     gui = False
     if osn == 'darwin':
         rc, o = run(['launchctl', 'print', 'gui/%d' % os.getuid()], t=10); gui = rc == 0
-    out['agy'] = {'bin': os.access(E.get('HS_AGY_BIN', ''), os.X_OK), 'guiSession': gui}
+    # The ACP resolver's walk (AGY-BIN-GATEKEEPER): candidates in policy order · a copy whose --version does not answer within the
+    # launch timeout is Gatekeeper-held (stuck at _dyld_start) — killed, skipped, reported · the first that answers is the one launched.
+    t = max(1, int(E.get('HS_AGY_TIMEOUT_MS', '8000'))) / 1000.0; pick = None; held = []
+    for c in E.get('HS_AGY_BINS', '').split():
+        p = os.path.expanduser(c)
+        if not os.path.isabs(p) or not os.access(p, os.X_OK): continue
+        try:
+            r = subprocess.run([p, '--version'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=t, env=clean)
+            if r.returncode == 0: pick = p; break
+        except subprocess.TimeoutExpired:
+            held.append(p)
+        except Exception: pass
+    out['agy'] = {'bin': pick is not None, 'path': pick, 'held': held, 'guiSession': gui}
 print('HANDSPAWN-PROBE ' + json.dumps(out))`;
 
 /** The seat-folder script (one ssh): hand folders (kit hand-workspace) ⊕ wrapper ⊕ launch line ⊕ seat files ⊕ trust rows. */
@@ -293,7 +315,8 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   const f = facts!;
   const dir = `${f.home}/${hqDirName()}/seats/${seat}`;
   const hqRoot = `${f.home}/${hqDirName()}`;
-  const launch = launchScript({ seat, host: opts.host, dir, home: f.home, platform: f.platform, plan, ...(account ? { account } : {}), ...(hands.claude ? { claude: hands.claude } : {}) }, policy);
+  const offloadShimDir = hqOffloadShimDir(opts.host, f.home);
+  const launch = launchScript({ seat, host: opts.host, dir, home: f.home, platform: f.platform, plan, ...(account ? { account } : {}), ...(hands.claude ? { claude: hands.claude } : {}), ...(f.agy?.path ? { agyBin: f.agy.path } : {}), ...(offloadShimDir ? { offloadShimDir } : {}) }, policy);
   if (opts.dryRun) {
     return { ...who, outcome: 'dry-run', refusals: [], notes, steps, launch,
       line: `dry-run ${seat}@${opts.host} · ${opts.model}${account ? ` · ${account}` : ''} · ${verdict.cap?.line ?? ''}` };
@@ -303,9 +326,10 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   for (const item of policy.secrets.items[plan.runtime]) {
     const r = deps.run([deps.elnBin, 'secret', 'supply', item, '--to', `host:${opts.host}`, '--ttl', policy.secrets.ttl, '--json'], undefined, 120_000);
     if (r.status !== 0) {
-      const why = short((r.stderr || r.stdout || `exit ${r.status}`).split('\n').filter(Boolean).pop() ?? '', 120);
+      // A vault or transport failure can include sensitive diagnostics. Report only trusted metadata.
+      const why = r.status === null ? 'process did not return an exit code' : `exit ${r.status}`;
       step(`secret ${item} not supplied`);
-      return { ...who, outcome: 'refused', refusals: [`eln secret supply ${item} → host:${opts.host}: ${why}`], notes, steps, line: `refused ${seat}@${opts.host} · secret ${item} not supplied` };
+      return { ...who, outcome: 'refused', refusals: [`eln secret supply ${item} → host:${opts.host} failed (${why})`], notes, steps, line: `refused ${seat}@${opts.host} · secret ${item} not supplied` };
     }
     step(`secret ${item} → host:${opts.host} (lease ${policy.secrets.ttl})`);
   }
@@ -540,4 +564,15 @@ export async function spawnLive(opts: SpawnOptions & { readonly hq?: string }): 
   return spawnHand(opts, policy, hands, deps,
     (seat, platform) => remoteHandWrapper(hq, seat, deps.hqSeatsRoot(), { platform, ...(gate ? { gateDomain: gate } : {}) }),
     (seat, hqRoot) => remoteEnsureCommand(seat, hqRoot, 'remote'));
+}
+
+/** HEAVY-OFFLOAD: a hand opened ON the HQ gets the offload shim dir (heavy-offload.yaml paths.shim_dir) · any other host none. */
+function hqOffloadShimDir(host: string, home: string): string | undefined {
+  try {
+    const ho = require('../heavy-offload/index.js') as typeof import('../heavy-offload/index.js');
+    const policy = (require('../heavy-offload/live.js') as typeof import('../heavy-offload/live.js')).loadOffloadPolicy();
+    const { hqHosts } = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js');
+    if (!policy.enabled || !ho.isHq(policy, { [policy.hq.roleEnv]: undefined }, host, hqHosts())) return undefined;
+    return ho.expandHome(policy.paths.shimDir, home);
+  } catch { return undefined; }
 }

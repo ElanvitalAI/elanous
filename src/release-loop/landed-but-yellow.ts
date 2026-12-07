@@ -1,3 +1,4 @@
+import type { MergedPrRunner, MergedPrRunResult } from './merged-pr-runner-contract.js';
 import { ownerMatches, type ChecklistItem } from './checklist.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -115,9 +116,7 @@ export function landedButYellow(items: readonly ChecklistItem[], prs: readonly M
   return rows.sort((a, b) => Number(b.newer) - Number(a.newer));
 }
 
-export interface MergedPrRunResult { status: number | null; stdout: string; stderr: string; timedOut?: boolean }
-/** One `gh` invocation; resolves when the process exits. */
-export type MergedPrRunner = (command: string, args: readonly string[], cwd: string, timeoutMs?: number) => Promise<MergedPrRunResult>;
+export type { MergedPrRunner, MergedPrRunResult } from './merged-pr-runner-contract.js';
 
 export const MERGED_PR_LIMIT = 400;
 /** Concurrent `gh pr list` calls once the first page is full (LANDED-YELLOW-FAST · 10-21 prod: 24 sequential calls ≈ 145s). */

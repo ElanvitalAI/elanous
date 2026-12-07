@@ -17,6 +17,7 @@
 # (route-away → input cut → VM burst inside the budget) · the shared self-check ⊕ brain (`elan:` below) run after each pulse
 # (kit/elan-resident/pulse) · new hands come from the shared discovery · voice = one door (voice.door: COS · OP = budget/security).
 apiVersion: elanous/loop-agent@3
+authority: super
 mode: resident
 manifest:
   name: guardian
@@ -299,8 +300,8 @@ phase:
     rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', path: [lands], jsonl: true }
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
-# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
-kpis:   # the first is the one the retro and the v3 reflection read (본다 → 정상화: every case closed or with its owner)
+kpis:
+  - { name: prescription_consume_p50_min, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: situation }
   - { name: unnormalized_cases, tier: info, at_most: $policies.unnormalized_cases_max, unit: "건" }
   - { name: host_load_per_cpu, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
   - { name: orphans_over_2h, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
@@ -331,7 +332,6 @@ kpis:   # the first is the one the retro and the v3 reflection read (본다 → 
   - { name: world_guide_age_min, tier: info, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
   # ELAN-INTELLIGENCE-CONTRACT — the contract's own per-tick file (kit/elan-resident writeContractFile · silence ⊕ blind, target 0)
   - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }
-  - { name: prescription_consume_p50_min, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: pending, note: "처방 원장 행(desired-state) 생성→소비 지연 p50 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY(수호자 처방 소비)" }
   # HOSTS-FROM-REGISTRY-TAGS — the host-registry-reconcile graph's KPI file (graphs/loop-agents/guardian/nodes/host-reconcile.ts writeOrgans)
   - { name: host_registry_drift, tier: info, at_most: $policies.host_registry_drift_max, unit: "행", from: { file: host-registry.json, path: kpi.drift } }
   - { name: remnant_cost_usd_per_day, tier: info, at_most: $policies.remnant_cost_usd_per_day_max, unit: "$/일", from: { file: host-registry.json, path: kpi.remnantCostUsdPerDay } }
@@ -428,6 +428,8 @@ supervises:
   - { graph: gate-desk, kpis: [unnormalized_cases] }      # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 게이트 접수처 · 감독 GUARDIAN · D18 쌍)
   - { graph: guardian-survival, kpis: [] }                  # CORE-ELAN-DUTY-SLA-RECOVERY ③ 생존 의무(디스크 · 처방) — 두뇌 없이
   - { graph: homeostasis-outer-guardian, kpis: [] }         # 상호 감시: GUARDIAN 이 RUN-DOCTOR 의 의무 SLA 를 본다
+# LOOP-V4-WAVE2: RUN-DOCTOR watches the same completed pulse heartbeat as the homeostasis duty.
+stall_watch: { file: last-pulse.json, stall_after_min: 10, incident_owner: RUN-DOCTOR }
 wake:
   registered_as: guardian
   owner: OP   # the registry's exception card (no tick / goal missed) — sub-coordinator rank = OP 직속

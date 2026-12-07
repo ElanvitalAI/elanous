@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KPI-COUNT-DEFINITIONS": {
+      "expect": "green",
+      "reason": "The fed kpi CLI deduplicates first-parent PR numbers and reports missing Git or hand data as unknown.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

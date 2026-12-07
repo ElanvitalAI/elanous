@@ -1,0 +1,14 @@
+# Organization authority and its policy boundaries.
+profiles:
+  coordinator:
+    level: L0
+    allowedActions: [set-goals, set-priorities, set-policy, set-budgets]
+  super:
+    level: L1
+    allowedActions: [direct-supervisors, decide-within-policy, act-within-policy, own-domain-kpis]
+  supervisor:
+    level: L2
+    allowedActions: [observe-runs, diagnose-runs, repair-within-run-policy, escalate]
+  hand:
+    level: L3
+    allowedActions: [execute-assigned-work, report-outcome, escalate]

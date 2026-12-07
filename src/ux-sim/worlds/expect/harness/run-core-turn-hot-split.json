@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HOT-FILE-SPLIT-RUN-CORE-TURN-DE3CE9": {
+      "expect": "green",
+      "reason": "Synthetic overlap events record a decrease from 10.30 to 3.75 after seven days.",
+      "greenSince": "2026-12-07 HOT-FILE-SPLIT-RUN-CORE-TURN-DE3CE9"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/RES-ONBOARD-DARWIN-DETECT": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RES-ONBOARD-DARWIN-DETECT",
+      "reason": "The production actuator detects and sanitizes a synthetic native macOS host with Docker installed, and the onboarding driver registers it after synthetic catchup, auth, and smoke passes."
+    }
+  }
+}

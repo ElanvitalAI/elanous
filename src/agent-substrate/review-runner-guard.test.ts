@@ -20,12 +20,10 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 /** Ledger root + canonical cap file fixture; the cap value is the file content, as in K-EAST. */
-function fixture(capText: string) {
+function fixture(cap: number) {
   const root = mkdtempSync(join(tmpdir(), 'a204-review-ledger-'));
   roots.push(root);
-  const capFile = join(root, 'heavy-slot-review-cap.txt');
-  writeFileSync(capFile, `${capText}\n`);
-  return { root: join(root, 'review-acp-slots'), capFile };
+  return { root: join(root, 'review-acp-slots'), capOverride: () => cap };
 }
 
 /** Fake git: one merge commit in base..head whose remerge-diff is `remerge`. */
@@ -54,11 +52,12 @@ function fakeGh(state: { head: string; body: string }, calls: string[][]) {
   };
 }
 
-function cliDeps(o: { gh?: (args: string[]) => RunResult; git?: (args: string[]) => RunResult; clock: { now: number }; pid: number; alive?: Set<number> }) {
+function cliDeps(o: { capOverride?: () => number; gh?: (args: string[]) => RunResult; git?: (args: string[]) => RunResult; clock: { now: number }; pid: number; alive?: Set<number> }) {
   const lines: string[] = [];
   return {
     lines,
     deps: {
+      capOverride: o.capOverride,
       gh: o.gh ?? (() => ({ status: 1, stdout: '', stderr: 'gh not expected' })),
       git: o.git ?? (() => ({ status: 1, stdout: '', stderr: 'git not expected' })),
       now: () => o.clock.now, host: 'test-host', pid: o.pid,
@@ -82,31 +81,31 @@ describe('REVIEW-ACCEPT-MERGE-MAIN — a hand-resolved main merge is reviewed as
   });
 
   test('CLI preflight on a resolved merge exits 0, writes no terminal record, and begin admits', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: Date.UTC(2026, 10, 27) };
-    const pre = cliDeps({ git: fakeGit(ok('+resolved\n')), clock, pid: 101 });
-    const common = ['--ledger-root', root, '--cap-file', capFile, '--no-marker'];
+    const pre = cliDeps({ capOverride, git: fakeGit(ok('+resolved\n')), clock, pid: 101 });
+    const common = ['--ledger-root', root, '--no-marker'];
     expect(runReviewRunnerGuardCli(['preflight', '38029', '--head', HEAD, ...common], pre.deps)).toBe(0);
     expect(pre.last()).toMatchObject({ status: 'clean', reviewedDiff: 'merge-base', mergeBase: MERGE_BASE });
     expect(pre.last().refusal).toBeUndefined();
     expect(existsSync(join(root, 'terminal'))).toBe(false);
-    const begin = cliDeps({ gh: fakeGh({ head: HEAD, body: 'body' }, []), clock, pid: 103, alive: new Set([103]) });
+    const begin = cliDeps({ capOverride, gh: fakeGh({ head: HEAD, body: 'body' }, []), clock, pid: 103, alive: new Set([103]) });
     expect(runReviewRunnerGuardCli(['begin', '38029', '--seat', 'RES', '--engine', 'terra', ...common], begin.deps)).toBe(0);
     expect(begin.last()).toMatchObject({ status: 'acquired' });
   });
 
   test('an older needs-clean-branch terminal record is read as absent and removed', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: Date.UTC(2026, 10, 27) };
-    const ledger = new ReviewSlotLedger({ root, capFile, now: () => clock.now, host: 'test-host', pid: 104, pidAlive: () => false });
+    const ledger = new ReviewSlotLedger({ root, capOverride, now: () => clock.now, host: 'test-host', pid: 104, pidAlive: () => false });
     mkdirSync(join(root, 'terminal'), { recursive: true });
     writeFileSync(ledger.terminalPath('39824', HEAD), JSON.stringify({ refusal: 'needs-clean-branch',
       reason: 'main-merge-has-resolution-changes', authorAction: NEEDS_CLEAN_BRANCH_AUTHOR_ACTION, recordedAt: clock.now }));
     expect(ledger.terminalRefusal('39824', HEAD)).toBeUndefined();
     expect(existsSync(ledger.terminalPath('39824', HEAD))).toBe(false);
     const calls: string[][] = [];
-    const run = cliDeps({ git: fakeGit(ok('+resolved\n'), calls), clock, pid: 105 });
-    expect(runReviewRunnerGuardCli(['preflight', '39824', '--head', HEAD, '--ledger-root', root, '--cap-file', capFile], run.deps)).toBe(0);
+    const run = cliDeps({ capOverride, git: fakeGit(ok('+resolved\n'), calls), clock, pid: 105 });
+    expect(runReviewRunnerGuardCli(['preflight', '39824', '--head', HEAD, '--ledger-root', root], run.deps)).toBe(0);
     expect(calls.some((args) => args.includes('--remerge-diff'))).toBe(true);
   });
 });
@@ -189,14 +188,14 @@ describe('REVIEW-ACCEPT-MERGE-MAIN — real temp git repository', () => {
     expect(reviewed).toContain('-MAIN line2');
     expect(reviewed).not.toContain('main-only.txt');
     // CLI on the same real repo: exit 0, no terminal record.
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const fetchless = (args: string[]): RunResult => (args[0] === 'fetch' ? ok() : r.git(args));
-    const cli = cliDeps({ git: (args) => {
+    const cli = cliDeps({ capOverride, git: (args) => {
       // No remote in the temp repo: answer fetch and point FETCH_HEAD at main.
       if (args[0] === 'rev-parse' && args.includes('FETCH_HEAD^{commit}')) return ok(`${baseTip}\n`);
       return fetchless(args);
     }, clock: { now: Date.UTC(2026, 10, 27) }, pid: 302 });
-    expect(runReviewRunnerGuardCli(['preflight', '3', '--head', head, '--ledger-root', root, '--cap-file', capFile], cli.deps)).toBe(0);
+    expect(runReviewRunnerGuardCli(['preflight', '3', '--head', head, '--ledger-root', root], cli.deps)).toBe(0);
     expect(cli.last()).toMatchObject({ status: 'clean', reviewedDiff: 'merge-base', mergeBase: baseTip });
     expect(existsSync(join(root, 'terminal'))).toBe(false);
   });
@@ -211,23 +210,23 @@ describe('A204 #38060 r1 MF — an uncomputable remerge-diff is not proof of res
   });
 
   test('CLI preflight on an uncomputable merge exits 0 and leaves no terminal record', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: Date.UTC(2026, 10, 17) };
-    const run = cliDeps({ git: fakeGit(failed), clock, pid: 201 });
-    const common = ['--ledger-root', root, '--cap-file', capFile];
+    const run = cliDeps({ capOverride, git: fakeGit(failed), clock, pid: 201 });
+    const common = ['--ledger-root', root];
     expect(runReviewRunnerGuardCli(['preflight', '38060', '--head', HEAD, ...common], run.deps)).toBe(0);
     expect(run.last()).toMatchObject({ status: 'unmeasured', reason: 'main-merge-resolution-unknown' });
     expect(existsSync(join(root, 'terminal'))).toBe(false);
   });
 
   test('clear removes a terminal record by PR+head', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: Date.UTC(2026, 10, 17) };
-    const ledger = new ReviewSlotLedger({ root, capFile, now: () => clock.now, host: 'test-host', pid: 206, pidAlive: () => false });
+    const ledger = new ReviewSlotLedger({ root, capOverride, now: () => clock.now, host: 'test-host', pid: 206, pidAlive: () => false });
     mkdirSync(join(root, 'terminal'), { recursive: true });
     writeFileSync(ledger.terminalPath('38060', HEAD), JSON.stringify({ refusal: 'needs-clean-branch', reason: 'merge-resolution-unknown', recordedAt: clock.now }));
-    const clear = cliDeps({ clock, pid: 205 });
-    expect(runReviewRunnerGuardCli(['clear', '38060', '--head', HEAD, '--ledger-root', root, '--cap-file', capFile], clear.deps)).toBe(0);
+    const clear = cliDeps({ capOverride, clock, pid: 205 });
+    expect(runReviewRunnerGuardCli(['clear', '38060', '--head', HEAD, '--ledger-root', root], clear.deps)).toBe(0);
     expect(clear.last()).toMatchObject({ cleared: true });
     expect(existsSync(ledger.terminalPath('38060', HEAD))).toBe(false);
   });
@@ -235,17 +234,17 @@ describe('A204 #38060 r1 MF — an uncomputable remerge-diff is not proof of res
 
 describe('A204 identity freeze', () => {
   test('a body edit mid-review names body, the window and the author action; marker is updated', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: Date.UTC(2026, 10, 17, 1) };
     const state = { head: HEAD, body: 'original body' };
     const ghCalls: string[][] = [];
-    const run = cliDeps({ gh: fakeGh(state, ghCalls), clock, pid: 201, alive: new Set([201]) });
-    const common = ['--ledger-root', root, '--cap-file', capFile];
+    const run = cliDeps({ capOverride, gh: fakeGh(state, ghCalls), clock, pid: 201, alive: new Set([201]) });
+    const common = ['--ledger-root', root];
     expect(runReviewRunnerGuardCli(['begin', '38047', '--seat', 'OP', '--engine', 'claude-acp', ...common], run.deps)).toBe(0);
     expect(run.last()).toMatchObject({ status: 'acquired', markerCommentId: '4242', frozen: { head: HEAD, bodySha256: bodySha256('original body') } });
     expect(ghCalls.find((args) => args[1] === 'comment')?.join(' ')).toContain('리뷰 중 — 본문·head 동결');
 
-    const status = cliDeps({ clock, pid: 202, alive: new Set([201]) });
+    const status = cliDeps({ capOverride, clock, pid: 202, alive: new Set([201]) });
     expect(runReviewRunnerGuardCli(['status', '38047', ...common], status.deps)).toBe(0);
     expect(status.last()).toMatchObject({ frozen: true });
 
@@ -265,11 +264,11 @@ describe('A204 identity freeze', () => {
   });
 
   test('a new head mid-review names head only', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: Date.UTC(2026, 10, 17, 2) };
     const state = { head: HEAD, body: 'same body' };
-    const run = cliDeps({ gh: fakeGh(state, []), clock, pid: 301, alive: new Set([301]) });
-    const common = ['--ledger-root', root, '--cap-file', capFile, '--no-marker'];
+    const run = cliDeps({ capOverride, gh: fakeGh(state, []), clock, pid: 301, alive: new Set([301]) });
+    const common = ['--ledger-root', root, '--no-marker'];
     expect(runReviewRunnerGuardCli(['begin', '38047', '--seat', 'RES', '--engine', 'terra', ...common], run.deps)).toBe(0);
     state.head = HEAD_2;
     expect(runReviewRunnerGuardCli(['end', '38047', '--token', 'token-301', ...common], run.deps)).toBe(7);
@@ -278,26 +277,26 @@ describe('A204 identity freeze', () => {
 });
 
 describe('A204 single review-slot ledger', () => {
-  const ledger = (root: string, capFile: string, clock: { now: number }, pid: number, alive: Set<number>) => new ReviewSlotLedger({
-    root, capFile, now: () => clock.now, host: 'test-host', pid, pidAlive: (candidate) => alive.has(candidate), token: () => `token-${pid}`,
+  const ledger = (root: string, capOverride: () => number, clock: { now: number }, pid: number, alive: Set<number>) => new ReviewSlotLedger({
+    root, capOverride, now: () => clock.now, host: 'test-host', pid, pidAlive: (candidate) => alive.has(candidate), token: () => `token-${pid}`,
   });
 
   test('OP and RES launching the same PR+head: one wins, the other gets already-reviewing', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     const clock = { now: 1 };
     const alive = new Set([401, 402]);
-    const op = ledger(root, capFile, clock, 401, alive).acquire({ pr: '38047', head: HEAD, seat: 'OP', engine: 'claude-acp' });
-    const res = ledger(root, capFile, clock, 402, alive).acquire({ pr: '38047', head: HEAD.toUpperCase(), seat: 'RES', engine: 'terra' });
+    const op = ledger(root, capOverride, clock, 401, alive).acquire({ pr: '38047', head: HEAD, seat: 'OP', engine: 'claude-acp' });
+    const res = ledger(root, capOverride, clock, 402, alive).acquire({ pr: '38047', head: HEAD.toUpperCase(), seat: 'RES', engine: 'terra' });
     expect(op).toMatchObject({ status: 'acquired', slot: '1.d' });
     expect(res).toMatchObject({ status: 'already-reviewing', slot: '1.d', holder: { seat: 'OP', pid: 401 } });
   });
 
   test('the canonical cap file bounds different PRs; release frees the slot', () => {
-    const { root, capFile } = fixture('1');
+    const { root, capOverride } = fixture(1); // 출처: #43694 synthetic ledger capacity
     const clock = { now: 1 };
     const alive = new Set([501, 502]);
-    const first = ledger(root, capFile, clock, 501, alive);
-    const second = ledger(root, capFile, clock, 502, alive);
+    const first = ledger(root, capOverride, clock, 501, alive);
+    const second = ledger(root, capOverride, clock, 502, alive);
     expect(first.acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' })).toMatchObject({ status: 'acquired' });
     expect(second.acquire({ pr: '2', head: HEAD_2, seat: 'RES', engine: 'terra' })).toMatchObject({ status: 'cap-full', occupied: 1 });
     expect(first.release('token-501', { verdict: 'pass' })).toBe(true);
@@ -305,22 +304,22 @@ describe('A204 single review-slot ledger', () => {
   });
 
   test('legacy owner.txt slots count toward the cap and are never reclaimed here', () => {
-    const { root, capFile } = fixture('1');
+    const { root, capOverride } = fixture(1); // 출처: #43694 synthetic ledger capacity
     mkdirSync(join(root, '3.d'), { recursive: true });
     writeFileSync(join(root, '3.d', 'owner.txt'), 'pid=1 pr=9 engine=claude-acp\n');
     const clock = { now: DEFAULT_STALE_AFTER_MS * 4 };
-    expect(ledger(root, capFile, clock, 601, new Set()).acquire({ pr: '2', head: HEAD, seat: 'OP', engine: 'claude-acp' }))
+    expect(ledger(root, capOverride, clock, 601, new Set()).acquire({ pr: '2', head: HEAD, seat: 'OP', engine: 'claude-acp' }))
       .toMatchObject({ status: 'cap-full', reclaimed: [] });
     expect(existsSync(join(root, '3.d'))).toBe(true);
   });
 
   test('stale reclaim: a silent dead holder is archived; a silent live same-host holder is kept', () => {
-    const { root, capFile } = fixture('1');
+    const { root, capOverride } = fixture(1); // 출처: #43694 synthetic ledger capacity
     const clock = { now: 1 };
     const alive = new Set([701, 702]);
-    expect(ledger(root, capFile, clock, 701, alive).acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' })).toMatchObject({ status: 'acquired' });
+    expect(ledger(root, capOverride, clock, 701, alive).acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' })).toMatchObject({ status: 'acquired' });
     clock.now += DEFAULT_STALE_AFTER_MS + 1;
-    const waiter = ledger(root, capFile, clock, 702, alive);
+    const waiter = ledger(root, capOverride, clock, 702, alive);
     expect(waiter.acquire({ pr: '2', head: HEAD_2, seat: 'RES', engine: 'terra' })).toMatchObject({ status: 'cap-full', reclaimed: [] });
     alive.delete(701);
     const reclaimed = waiter.acquire({ pr: '2', head: HEAD_2, seat: 'RES', engine: 'terra' });
@@ -330,29 +329,24 @@ describe('A204 single review-slot ledger', () => {
   });
 
   test('a heartbeat keeps a holder fresh', () => {
-    const { root, capFile } = fixture('1');
+    const { root, capOverride } = fixture(1); // 출처: #43694 synthetic ledger capacity
     const clock = { now: 1 };
-    const holder = ledger(root, capFile, clock, 801, new Set());
+    const holder = ledger(root, capOverride, clock, 801, new Set());
     expect(holder.acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' })).toMatchObject({ status: 'acquired' });
     clock.now += DEFAULT_STALE_AFTER_MS;
     expect(holder.heartbeat('token-801')).toBe(true);
     clock.now += DEFAULT_STALE_AFTER_MS;
-    expect(ledger(root, capFile, clock, 802, new Set()).acquire({ pr: '2', head: HEAD_2, seat: 'RES', engine: 'terra' }))
+    expect(ledger(root, capOverride, clock, 802, new Set()).acquire({ pr: '2', head: HEAD_2, seat: 'RES', engine: 'terra' }))
       .toMatchObject({ status: 'cap-full' });
   });
 
   test('a mutex held by a live process returns ledger-busy instead of a second admission', () => {
-    const { root, capFile } = fixture('2');
+    const { root, capOverride } = fixture(2); // 출처: #43694 synthetic ledger capacity
     mkdirSync(join(root, '.ledger-mutex.d'), { recursive: true });
     writeFileSync(join(root, '.ledger-mutex.d', 'owner.json'), JSON.stringify({ pid: 901, host: 'test-host', at: 1 }));
     const clock = { now: 2 };
-    expect(ledger(root, capFile, clock, 902, new Set([901])).acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' }))
+    expect(ledger(root, capOverride, clock, 902, new Set([901])).acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' }))
       .toEqual({ status: 'ledger-busy' });
   });
 
-  test('a missing canonical cap file refuses admission instead of guessing a cap', () => {
-    const { root } = fixture('2');
-    expect(ledger(root, join(root, 'absent-cap.txt'), { now: 1 }, 1001, new Set()).acquire({ pr: '1', head: HEAD, seat: 'OP', engine: 'claude-acp' }))
-      .toEqual({ status: 'cap-unavailable', reason: 'review-cap-file-missing' });
-  });
 });

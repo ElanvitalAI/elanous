@@ -48,7 +48,18 @@ export type FeedbackKind =
   //                       agent.ask envelope kind 신설 불필요.)
   | 'media.image' //       MCP / generation 결과 그림. src + mediaType, 선택적 alt.
   | 'media.video' //       MCP / generation 결과 동영상. src, 선택적 posterSrc.
+  | 'organ.run'
   | 'media.job'; //        MCP generation job 진행. jobId + mediaKind + status.
+
+export interface OrganRunReceipt {
+  runId: string;
+  stageRef: string;
+  organ: string;
+  title: string;
+  members: readonly string[];
+  folder: string;
+  project: string | null;
+}
 
 export type FeedbackPhase = 'start' | 'delta' | 'update' | 'end';
 
@@ -307,6 +318,7 @@ export type FeedbackEnvelope =
   | (FeedbackEnvelopeBase & { kind: 'agent.chat-stream'; payload: AgentChatStreamPayload })
   | (FeedbackEnvelopeBase & { kind: 'media.image'; payload: MediaImagePayload })
   | (FeedbackEnvelopeBase & { kind: 'media.video'; payload: MediaVideoPayload })
+  | (FeedbackEnvelopeBase & { kind: 'organ.run'; payload: { receipt: OrganRunReceipt; result?: Record<string, unknown> } })
   | (FeedbackEnvelopeBase & { kind: 'media.job'; payload: MediaJobPayload });
 
 // ── Validation gates ─────────────────────────────────────────────────
@@ -326,6 +338,7 @@ export const FEEDBACK_KINDS: readonly FeedbackKind[] = [
   'media.image',
   'media.video',
   'media.job',
+  'organ.run',
 ] as const;
 
 const FEEDBACK_KIND_SET: ReadonlySet<string> = new Set(FEEDBACK_KINDS);

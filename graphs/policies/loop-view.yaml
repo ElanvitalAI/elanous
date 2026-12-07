@@ -16,6 +16,6 @@ view:
   mail_rows: 6
   lesson_rows: 5
   # File events (agent home · mail bell) are coalesced into one redraw at most this often (ms).
-  debounce_ms: 1000
+  debounce_ms: 2000
   # With no file event the screen still redraws this often so «N분 전» and «멈춤» stay true (seconds).
   age_redraw_sec: 30

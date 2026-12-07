@@ -237,6 +237,9 @@ test('same ✋ ask inside 30 min: no new row, the first row answers by reference
     expect(handAskReference(store, again).line).toBe(`✋ by reference: same ask as #${first.id} is still open at GUARDIAN — its answer resumes you; nothing new was sent`);
     const other = store.post({ ...ask, to: 'TC', body: '[✋] other cell', refs: ['block:b3', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-B'] }, { dedupe: true });
     expect(other.id).not.toBe(first.id);
+    store.post({ from: 'TC', to: 'TC-H-POOL-1', replyTo: first.id, body: 'The run is done.' });
+    store.post({ from: 'GUARDIAN', to: 'TC', replyTo: first.id, body: 'Private status for TC.' });
+    expect(handAskReference(store, again).answer).toBeNull();
     const answer = store.post({ from: 'GUARDIAN', to: 'TC-H-POOL-1', replyTo: first.id, body: 'minih run 77 exited 0 · receipt at runs/77' });
     const third = store.post({ ...ask, to: 'TC', body: '[✋] RES record?', refs: ['block:b4', 'reason:DEPENDENCY_WAIT', 'hand-ask:env:CELL-A'] }, { dedupe: true });
     expect(third.id).toBe(first.id);

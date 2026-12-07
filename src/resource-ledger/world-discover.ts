@@ -247,7 +247,7 @@ export const defaultProbeRunner: ProbeRunner = (host, local) => {
     : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', host, 'sh -s'], { input: PROBE_SCRIPT, encoding: 'utf8', timeout: 25_000, maxBuffer: 16 * 1024 * 1024 });
   if (r.error) return { ok: false, stdout: '', error: r.error.message };
   const stdout = r.stdout ?? '';
-  if (!stdout.includes('@@END')) return { ok: false, stdout, error: `probe incomplete (exit ${r.status ?? 'signal'}) ${(r.stderr ?? '').trim().slice(0, 200)}` };
+  if (r.status !== 0 || !parseProbe(stdout).complete) return { ok: false, stdout, error: `probe incomplete (exit ${r.status ?? 'signal'}) ${(r.stderr ?? '').trim().slice(0, 200)}` };
   return { ok: true, stdout, error: null };
 };
 
@@ -345,10 +345,11 @@ export function runSweep(src: SweepSources, now: Date, opts: { by?: string; path
   for (const host of src.hosts) {
     let outcome: ProbeOutcome;
     try { outcome = src.probe(host, host === src.localHost); } catch (e) { outcome = { ok: false, stdout: '', error: e instanceof Error ? e.message : String(e) }; }
+    const probe = outcome.ok ? parseProbe(outcome.stdout) : null;
     byId = view();
-    commit(host, outcome.ok
-      ? scopeEvents(byId, host, observeProbe(host, parseProbe(outcome.stdout), now), null, HOST_SWEPT_KINDS, host, at, by)
-      : scopeEvents(byId, host, null, outcome.error, HOST_SWEPT_KINDS, host, at, by));
+    commit(host, probe?.complete
+      ? scopeEvents(byId, host, observeProbe(host, probe, now), null, HOST_SWEPT_KINDS, host, at, by)
+      : scopeEvents(byId, host, null, outcome.error ?? 'probe output missing end marker', HOST_SWEPT_KINDS, host, at, by));
   }
   // Owner-chosen watch beats for non-watcher actors ride one more registries line (only if any moved).
   const wb = watchBeats(view(), beats.rows);

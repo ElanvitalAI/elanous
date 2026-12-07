@@ -5,10 +5,10 @@
 //                                one mail per hand) — the same path the steward tick runs, by my hand
 //   <cell…> --text "<answer>"  → my own answer: a ledger row bound to the block (survives later cell changes) ⊕ one mail to
 //                                the hand (from my seat) · --release sends the cell to the pool
-import { appendFileSync } from 'node:fs';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { appendBlockAnswer, blockAnswersPath } from '../work-pull/block-answers.js';
-import { liveBlockAnswerSweep, liveOpenBlocks, type SweepRow } from './block-answer-live.js';
+import { finishBlockRelease } from './block-answer.js';
+import { liveApplyDeps, liveBlockAnswerSweep, liveOpenBlocks, type SweepRow } from './block-answer-live.js';
 
 export interface WorkAnswerOpts { toMe?: boolean; pattern?: string; all?: boolean; text?: string; release?: boolean; seat?: string; json?: boolean }
 
@@ -34,27 +34,35 @@ export async function runWorkAnswerCli(cells: readonly string[], opts: WorkAnswe
     const open = liveOpenBlocks(now.getTime()).filter((b) => cells.includes(b.cell) && b.on.toUpperCase() === seat);
     if (!open.length) { console.error(`work answer: no open block on ${seat} for ${cells.join(' ')}`); return 5; }
     const root = effectiveInstanceRoot();
-    const { cellBlocksPath } = await import('../../steward/space/cell-block.js');
+    const release = opts.release ? liveApplyDeps(now, seat, false, 'work-answer', root) : null;
     const { MsgStore } = await import('../../msg/msg-store.js');
-    const store = new MsgStore();
+    const store = release ? null : new MsgStore();
     const done: string[] = [];
     try {
       for (const b of open) {
-        const action = opts.release ? 'release' : 'proceed';
+        if (release) {
+          const notice = { to: b.by, body: `[${seat} 회신 · ${b.version}] ${b.cell} — ${text}\n칸 ${b.cell} 은 풀로 갔다.`, voice: seat };
+          if (release.answer(b, { pattern: 'manual', action: 'release', text, releaseNotice: notice })
+            && finishBlockRelease(b, 'manual', notice, release)) {
+            done.push(b.cell);
+          } else {
+            console.error(`work answer: pool release for ${b.cell} could not be completed`);
+          }
+          continue;
+        }
         appendBlockAnswer(blockAnswersPath(root), { op: 'answer', at: now.toISOString(), version: b.version, cell: b.cell, blockAt: b.at, on: seat, by: seat,
-          pattern: 'manual', action, auto: false, source: 'work-answer', text: text.slice(0, 600) });
-        if (opts.release) appendFileSync(cellBlocksPath(root), `${JSON.stringify({ op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by: seat, on: b.on, reason: 'answer:manual' })}\n`);
+          pattern: 'manual', action: 'proceed', auto: false, source: 'work-answer', text: text.slice(0, 600) });
         try {
-          store.appendWithProvenance({ from: seat, to: b.by.toUpperCase(), kind: 'reply', intent: 'request', refs: [`cell:${b.cell}`, `blocked-on:${seat}`],
-            body: `[${seat} 회신 · ${b.version}] ${b.cell} — ${text}\n${opts.release ? `칸 ${b.cell} 은 풀로 갔다.` : `칸 ${b.cell} 은 너에게 먼저 돌아간다 — eln work next 로 다시 잡고 진행.`}` },
+          store?.appendWithProvenance({ from: seat, to: b.by.toUpperCase(), kind: 'reply', intent: 'request', refs: [`cell:${b.cell}`, `blocked-on:${seat}`],
+            body: `[${seat} 회신 · ${b.version}] ${b.cell} — ${text}\n칸 ${b.cell} 은 너에게 먼저 돌아간다 — eln work next 로 다시 잡고 진행.` },
           `work-answer:${b.version}:${b.cell}:${b.at}`);
         } catch { /* the answer row stands; the hand reads it at work next */ }
         done.push(b.cell);
       }
-    } finally { store.close(); }
+    } finally { store?.close(); release?.close(); }
     if (opts.json) console.log(JSON.stringify({ answered: done }));
     else console.log(`answered ${done.length}: ${done.join(' · ')}`);
-    return 0;
+    return done.length === open.length ? 0 : 1;
   }
   // Batch by pattern.
   const pattern = opts.pattern?.trim().toUpperCase();

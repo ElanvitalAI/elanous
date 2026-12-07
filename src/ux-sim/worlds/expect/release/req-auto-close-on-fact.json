@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/REQ-AUTO-CLOSE-ON-FACT": {
+      "expect": "green",
+      "reason": "One production requirement tick persists PR merge evidence and checklist done evidence for three repair requirements. A closed PR with an unfinished cell stays open.",
+      "greenSince": "2026-12-07 REQ-AUTO-CLOSE-ON-FACT"
+    }
+  }
+}

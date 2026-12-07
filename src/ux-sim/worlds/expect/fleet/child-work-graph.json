@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "fleet/HETERO-M1-VERBS-DEFAULT-5": {
+      "expect": "green",
+      "reason": "Each child completion enters the fleet graph launch path once and emits no standalone agent turn.",
+      "greenSince": "2026-12-07"
+    },
     "fleet/CHILD-WORK-GRAPH": {
       "expect": "green",
       "reason": "A document body runs its completion's work graph in a plain folder, is judged by the graph's terminals and writes a sha256 handoff the next body receives ready.",

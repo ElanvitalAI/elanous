@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OCCAM-STALE-PROCS-RETIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic retirement evidence covers the six PID probes, bootout and archive receipts, and both replacement health checks"
+    }
+  }
+}

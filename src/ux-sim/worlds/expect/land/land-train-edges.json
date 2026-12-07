@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "land/LAND-PREGATE-CARRY-CANDIDATES": {
+      "expect": "green",
+      "reason": "A stale measured base cannot hide an eligible receipt for the same patch, and carry stops when every candidate is ineligible.",
+      "greenSince": "2026-12-07"
+    },
     "land/LAND-TRAIN-EDGE-MAIN-MOVES": {
       "expect": "green",
       "reason": "main moves between check and land (another lane lands): the cars still land on the receipt of the main they were checked on (seeds 1..3)",

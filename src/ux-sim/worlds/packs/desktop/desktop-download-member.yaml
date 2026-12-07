@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-DOWNLOAD-MEMBER
+    module: src/ux-sim/sim-world/desktop/desktop-download-member.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HETERO-SCENARIOS-SA-SK": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "HETERO-SCENARIOS-SA-SK: all 17 rows S-A..S-K and H-1..H-6 pass simulation in union and have measured test-universe entries in docs/conductor/WORKER-UNIFY.md §5-U."
+    }
+  }
+}

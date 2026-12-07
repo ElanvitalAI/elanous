@@ -29,35 +29,26 @@ Symlinks resolve to their canonical target (two links → one attachment).
 
 ## Slash commands
 
-The commands you will use most. The TUI has more — open the help overlay with `/help` (or `/?`) for the full list.
+Use `/help` to open the Next TUI command and key guide.
 
 | Command | Alias | Purpose |
 |---------|-------|---------|
 | `/harness <sentence>` | | Hand work to the harness (also `plan`, `runs`, `stop <id>`) |
-| `/run-skill <name> [args]` | `/rs`, `/run` | Execute a SKILL.md |
-| `/provider` | `/p` | List providers + availability |
-| `/model [name]` | `/m` | Switch the active model (lists them with no argument) |
-| `/reasoning [off\|low\|medium\|high\|xhigh]` | `/r`, `/think` | Reasoning level |
-| `/resume [id]` | | Pick a past session, or load one by id prefix |
-| `/fork` | | Copy this session into a new one |
-| `/session list\|load\|new` | `/sess` | Manage sessions |
-| `/remaining` | | What each account has left |
+| `/provider` | | List providers and availability |
+| `/model <choice>` | | Select fast, normal, deep, or a model ID |
+| `/resume [row or ID prefix]` | | List previous chats or resume one |
+| `/session list` | | List previous chats. Use `/session load <row or ID prefix>` to resume one |
+| `/new` | | Start a new chat. `/session new` also starts a new chat |
+| `/remaining` | | Show usage and remaining quota |
 | `/memory list\|search\|add` | `/mem` | Memory |
 | `/directive <text>` | | Record an instruction as a Linear issue |
-| `/design` | `/design-check` | Design rulebooks this repository declares |
 | `/term` | `/terminal` | Terminal modal (spawn, attach, switch) |
-| `/setup` | | Setup wizard guide (`/setup reset` re-runs it next start) |
 | `/context` | `/ctx` | Table of attached files |
 | `/context clear [big]` | | Drop all attachments (or ≥100KB ones) |
 | `/context drop <id>` | | Drop a single attachment |
-| `/paste` | | Attach clipboard image (macOS) |
-| `/sync` | `/s` | Enter sync mode |
-| `/plugin list\|activate\|deactivate\|reload` | `/plugins` | Manage plugins |
-| `/clear` | `/cls` | Clear log pane (keeps attachments) |
-| `/help` | `/?` | Keybinding overlay |
-| `/quit` | `/q`, `/exit` | Exit |
-
-`elanous keys` prints every keybinding and slash command.
+| `/clear` | | Start a new chat |
+| `/help` | | Command and key guide |
+| `/quit` | `/exit` | Exit |
 
 ## Folded internal notes in chat
 
@@ -66,18 +57,6 @@ preceding text and folds the tail into one `● Internal notes folded · N lines
 press f to expand` line. With the log pane focused, press `f` to expand the
 most recent fold; press it again to collapse it. The tail is still available
 when expanded. Replies without that marker keep their usual display.
-
-## Argument autocomplete
-
-After typing a command name and a space, Tab / Up / Down navigate
-argument suggestions. Enter on an empty current arg accepts the
-selection and submits. Prefix filter is live: `/plugin activate s` + Tab
-completes to `sync` without scrolling.
-
-- `/plugin <subcmd>` → list, activate, deactivate, reload
-- `/plugin activate <name>` → every discovered plugin (built-in + user)
-- `/context drop <id>` → attachment ids currently in the registry
-- `/run-skill <name>` → skill directory names under `~/.claude/skills/`
 
 ## Log pane clipboard copy
 

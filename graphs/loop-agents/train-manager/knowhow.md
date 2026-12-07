@@ -61,3 +61,43 @@
 - 종류: playbook
 - 검증: 2026-12-05 참
 - 출처: 대표 12-05 08:31 · 상태: active
+
+## K-TRAIN-MANAGER-101 착지가 멈추면 이 순서로 본다 — 수만 세지 말고 거절 1위를 고친다 (2026-12-06)
+- 상황: 12-06 착지가 몇 시간 0 근처였는데 원인이 여러 겹(옛 사본에서 도는 열차 · 41커밋 뒤처진 러너 트리 · 면제 틱 정지 · 열차 1대)이었다.
+- 처방(힐링): ① 열차 서비스가 설치본(current)에서 도는가(launchd plist 경로) ② 착지 러너 트리(seats/OP 체크아웃)가 main 과 같은가 ③ 면제 틱 판정 나이(`eln land review-waiver status`) ④ 열차 compose cars 수(1대면 손잡이·사슬 확인) ⑤ 원장 거절 사유 상위 5 → 1위를 그 시간 안에 수리 ⑥ ratchet 플레이키(5s 타임아웃 = 부하). 같은 head 재게이트 · 꺼진 호스트 고정은 하지 않는다.
+- 재는 명령: eln land review-waiver status
+- 종류: playbook
+- 검증: 2026-12-06 참 (Claude OP · 12-06 착지 정체 진단)
+- 출처: 대표 12-06 «착지 점검 = 거절 사유 상위 → 1위 직접 수리» · 상태: active
+
+## K-TRAIN-MANAGER-102 직권 착지 rc 읽는 법 — rc=6 ratchet · rc=75 GitHub HOLD (2026-12-06)
+- 상황: op-direct-land 가 rc≠0 으로 끝나면 같은 PR 을 같은 head 로 되풀이해 시간이 샜다.
+- 처방(힐링): rc=6 = ratchet 실패 — 플레이키(부하 5s 타임아웃)면 1회만 재시도, 같은 head 반복 금지 · rc=75 = GitHub HOLD — 행위자/차선이 `ELANOUS_ACTOR=op-land-chain` 인지부터 · merge 뒤 fetch 경합 WARN 은 무해(착지는 됐다 — git log 로 확인).
+- 재는 명령: git log --oneline -5 origin/main
+- 종류: fact
+- 검증: 2026-12-06 참 (Claude OP)
+- 출처: OPS-RULES «운영 노하우 12-06» · 상태: active
+
+## K-TRAIN-MANAGER-103 열차가 옛 사본에서 돈다 — 서비스 경로부터 본다 (2026-12-06)
+- 상황: 12-06 열차 serve 가 launchd plist 에 박힌 옛 사본 경로에서 돌아 새 수리가 착지해도 효과가 없었다.
+- 처방(힐링): plist ProgramArguments 가 설치본 current 를 가리키는지 `plutil -p` 로 배열 전체 확인 · 바꾼 뒤엔 bootout + bootstrap(`kickstart -k` 는 plist 를 다시 읽지 않는다) · 상세 = guardian K-GUARDIAN-102.
+- 재는 명령: eln loop agent train-manager status
+- 종류: warning
+- 검증: 2026-12-06 참 (Claude OP)
+- 출처: OPS-RULES «운영 노하우 12-06» · 상태: active
+
+## K-TRAIN-MANAGER-104 착지 러너 트리(seats/OP)가 main 에서 뒤처지면 tsc 가 «빈 호스트» 로 깨진다 (2026-12-06)
+- 상황: 12-06 seats/OP 체크아웃이 main 보다 41커밋 뒤 — 러너가 그 트리로 타입검사를 돌려 «빈 호스트» 류 오류로 착지를 거절했다.
+- 처방(힐링): 착지 거절이 PR 과 무관한 tsc/경로 오류면 러너 트리를 먼저 `git rev-list --count HEAD..origin/main` 으로 잰다 · 0 이 아니면 트리를 main 으로 맞춘 뒤(WIP 보존) 다시 판정 — PR 탓으로 돌리지 않는다.
+- 재는 명령: git rev-list --count HEAD..origin/main
+- 종류: warning
+- 검증: 2026-12-06 참 (Claude OP)
+- 출처: OPS-RULES «운영 노하우 12-06» · 상태: active
+
+## K-TRAIN-MANAGER-105 리뷰 면제 틱 — 수집 비용 × 대상 수 · 잠금 · 예산 (2026-12-06)
+- 상황: 12-06 review-waiver 수집이 열린 PR 219개 전부의 영수 정체(rev-parse·merge-base·diff·patch-id)를 재느라 5분→15분+ · 기본 파일 잠금 30초가 산 런의 잠금을 깨 같은 면제를 두 번 돌릴 뻔 · 첫 단독 틱은 15분 레시피 타임아웃으로 «never (STALE)».
+- 처방(힐링): FAIL 있는 PR 만 잰다(#42929) · 잠금 stale = 정책 run.lock_stale_min(죽은 pid 만 즉시 회수) · 런 예산 run.budget_sec 120 + 입장 캐시 30분 + 미룬 PR 먼저(#42940) · 막힌 틱은 attempt 줄로 바로 보인다. 새 틱을 만들 땐 «대상 수 × 건당 비용» 을 먼저 재고 예산을 둔다.
+- 재는 명령: eln land review-waiver status
+- 종류: playbook
+- 검증: 2026-12-06 참 (#42929 · #42934 · #42940)
+- 출처: REVIEW-WAIVER-COLLECT-PREFILTER · REVIEW-WAIVER-BUDGET · 상태: active

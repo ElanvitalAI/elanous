@@ -1,0 +1,9 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: bookforge-pdf, version: 1.0.0, layer: flow, purpose: "Render and quality-check a manuscript PDF" }
+entry: render
+nodes:
+  - { id: render, type: capability, requires: bookforge.pdf@1 }
+edges:
+  - { from: render, on: outcome, map: { done: done, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit, bookforge.output] }

@@ -60,6 +60,7 @@ export interface RecentPregateReceipt {
 interface RawPregateReceipt {
   pr?: unknown;
   head?: unknown;
+  base?: unknown;
   host?: unknown;
   status?: unknown;
   focused?: unknown;
@@ -128,6 +129,9 @@ export function readPregateReceipt(
       ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
       ...parseFocusedBaseline(r.focusedBaseline),
       ...(typeof r.patchId === 'string' && sha40Pattern.test(r.patchId) ? { patchId: r.patchId } : {}),
+      // LAND-NO-SPIN (a): the main the receipt merged and measured on (pregate `base`) — a carried receipt is dropped when main
+      // since then touched its focused / own files (graphs/policies/land-no-spin.yaml pregate_carry).
+      ...(typeof r.base === 'string' && sha40Pattern.test(r.base) ? { base: r.base } : {}),
       ...(typeof r.patchIdVerbatim === 'string' && sha40Pattern.test(r.patchIdVerbatim) ? { patchIdVerbatim: r.patchIdVerbatim } : {}),
       ...(opts.red ? {
         red: {
@@ -162,6 +166,28 @@ export function indexPregateReceiptDirs(seatState: string, lane: PregateLane): M
     }
   }
   return out;
+}
+
+/**
+ * TRAIN-REBOARD-RECEIPT-MISS (12-07 13:38Z · #43843 · #43882): a lane index memoised for the LIFE of its holder. The land train
+ * serve holds one land deps object for the whole process, so a receipt written after its first lookup was never seen: the intake
+ * (fresh deps each pick) admitted the car and the pre-land check sent it back «no GREEN receipt for current head» until a restart.
+ * This index is still one readdir per lane while the lane is unchanged (a tick reads it once), and it reads the lane again as soon
+ * as the lane directory changed (a receipt dir was added, renamed or removed) — one stat per lookup.
+ */
+export function freshPregateReceiptIndex(seatState: () => string, o: { stamp?: (dir: string) => number | null } = {}): (pr: number, lane?: PregateLane) => string[] {
+  const stamp = o.stamp ?? ((dir: string) => { try { return statSync(dir).mtimeMs; } catch { return null; } });
+  const memo = new Map<PregateLane, { root: string; at: number | null; index: Map<number, string[]> }>();
+  return (pr, lane = 'PREGATE-GREEN') => {
+    const root = pregateLaneDir(lane, seatState());
+    const at = stamp(root);
+    let m = memo.get(lane);
+    if (!m || m.root !== root || m.at !== at || at === null) {
+      m = { root, at, index: indexPregateReceiptDirs(seatState(), lane) };
+      memo.set(lane, m);
+    }
+    return m.index.get(pr) ?? [];
+  };
 }
 
 /** Return the newest same-head pregate receipt for `(pr, head)` from a lane root (or explicit dir list). */

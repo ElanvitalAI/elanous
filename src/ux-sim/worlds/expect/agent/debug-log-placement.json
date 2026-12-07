@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "agent/ELN-AGENT-DEBUG-LOG-IN-WORKDIR": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELN-AGENT-DEBUG-LOG-IN-WORKDIR",
+      "reason": "A startup debug event reaches the selected state root and the agent work folder stays clean."
+    }
+  }
+}

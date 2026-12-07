@@ -45,6 +45,7 @@ export interface Fact {
   costUsd?: number;
   result?: string;
   ready?: number;
+  waitMinutes?: readonly number[];
   idle?: number;
   hands?: number;
   /** HAND-DONE-AUTO-REPORT — hand/done (source pregate): the kept pregate receipt (lane dir or receipt.json). */

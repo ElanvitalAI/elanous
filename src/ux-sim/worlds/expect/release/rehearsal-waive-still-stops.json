@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-REHEARSAL-WAIVE-STILL-STOPS": {
+      "expect": "green",
+      "reason": "An unsuccessful rehearsal receipt and empty release notes are recorded as advisories and cut starts in both profiles.",
+      "greenSince": "2026-12-07 RELEASE-REHEARSAL-WAIVE-STILL-STOPS"
+    }
+  }
+}

@@ -42,7 +42,7 @@ export const NO_RERERE_ARGS = ['-c', 'rerere.enabled=false'] as const;
 export const forgetOwnResolutions = (git: GitRun): void => { git(['-c', 'rerere.enabled=true', 'rerere', 'clear']); };
 
 export interface Hunk { start: number; end: number; ours: string[]; base: string[]; theirs: string[] }
-/** `clash` = a registry file whose SAME key changed differently on both sides (registry-merge.ts) — the author's rework case. */
+/** `clash` = a named definition whose meaning differs across both sides — the author's rework case. */
 export interface FileConflict { path: string; text: string; hunks: Hunk[]; clash?: { keys: string[]; lines: string[] } }
 export type HunkRule = 'append-union' | 'inline-insert' | 'import-union' | 'json-structural' | 'yaml-flow-map' | 'registry-structural'
   // REPAIR-LANE (landing-heal · policy.yaml repair_lane): generated file from main · main-deleted retired path · main-wins version key
@@ -359,7 +359,9 @@ export async function runLadderLlm(git: GitRun, worktree: string, remaining: rea
 
 /** (d) the card text: exact hunks of what is left (bounded). */
 export function conflictCard(what: string, remaining: readonly FileConflict[], maxChars = 3000): string {
-  const parts = [`needs-finisher: ${what} — ${remaining.length} file(s) the ladder (rerere → structural → LLM) could not resolve:`];
+  const semantic = remaining.length > 0 && remaining.every(f => f.clash);
+  const detail = semantic ? 'with conflicting definitions' : 'the ladder (rerere → structural → LLM) could not resolve';
+  const parts = [`needs-finisher: ${what} — ${remaining.length} file(s) ${detail}:`];
   for (const f of remaining) {
     if (f.clash) { parts.push(`  ${f.path} · semantic conflict (same key, different values): ${f.clash.keys.slice(0, 6).join(' · ')}`, ...f.clash.lines.slice(0, 8).map(l => `    ! ${l}`)); continue; }
     parts.push(`  ${f.path}${f.hunks.length ? ` · ${f.hunks.length} hunk(s)` : ' · not a text conflict (binary / delete-modify)'}`);

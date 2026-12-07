@@ -15,6 +15,7 @@
 // 세 얼굴: 관측 = the card itself (each line ends in `[src: <command>]`) ⊕ lens.json ⊕ `eln op world --json` /
 //    판단 근거 = the policy file values (stale_hours · obsolete_markers · coordinators · stale_tick_min) /
 //    수복과 인계 = every reader fails open to «?» and the unread list is printed; nothing here writes a ledger.
+import { isOpPoolOwner } from './op-pool.js';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -87,9 +88,10 @@ export function loadLensPolicy(path = lensPolicyPath()): LensPolicy {
 
 export interface BoardLens {
   version: string; total: number; green: number; open: number;
-  owners: Array<[string, number]>; opHeld: number;
-  /** OP-held cells another implementer already carries (owner OP/claude · evidence «implementing: Claude OP PR #…»). */
-  opImplementing: number; stale: number; obsolete: number; obsoleteIds: string[]; green1h: number;
+  owners: Array<[string, number]>;
+  /** Open cells with owner=OP. Work-next rules independently determine pull readiness. */
+  opPool: number;
+  stale: number; obsolete: number; obsoleteIds: string[]; green1h: number;
 }
 export interface LandLens {
   landed1h: number | null; landedToday: number | null;
@@ -132,7 +134,7 @@ const isOpen = (s: string) => s !== 'green' && s !== 'done';
  *  so an OPEN cell carrying the marker is one the cleanse missed). Title/body are not read (they describe, not decide). */
 export function boardLens(version: string, items: ReadonlyArray<Pick<ChecklistItem, 'id' | 'status' | 'owner' | 'updatedAt' | 'evidence'>>, now: Date, p: LensPolicy = DEFAULT_LENS_POLICY): BoardLens {
   const owners = new Map<string, number>();
-  let green = 0; let open = 0; let opHeld = 0; let opImplementing = 0; let stale = 0; let green1h = 0; const obsoleteIds: string[] = [];
+  let green = 0; let open = 0; let opPool = 0; let stale = 0; let green1h = 0; const obsoleteIds: string[] = [];
   const markers = p.obsoleteMarkers.map(m => m.toLowerCase());
   for (const i of items) {
     if (!isOpen(i.status)) {
@@ -144,16 +146,13 @@ export function boardLens(version: string, items: ReadonlyArray<Pick<ChecklistIt
     open++;
     const s = seatOf(i.owner) || '(none)';
     owners.set(s, (owners.get(s) ?? 0) + 1);
-    if (s === 'OP') {
-      opHeld++;
-      if (/^op\/claude\b/iu.test(i.owner ?? '') || /implementing:\s*claude op/iu.test(i.evidence ?? '')) opImplementing++;
-    }
+    if (isOpPoolOwner(i.owner)) opPool++;
     const t = Date.parse(i.updatedAt ?? '');
     if (Number.isFinite(t) && now.getTime() - t >= p.staleHours * HOUR) stale++;
     const text = (i.evidence ?? '').toLowerCase();
     if (markers.some(m => text.includes(m))) obsoleteIds.push(i.id);
   }
-  return { version, total: items.length, green, open, owners: [...owners].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), opHeld, opImplementing, stale,
+  return { version, total: items.length, green, open, owners: [...owners].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), opPool, stale,
     obsolete: obsoleteIds.length, obsoleteIds, green1h };
 }
 
@@ -276,7 +275,7 @@ const q = (v: number | null | undefined) => (v === null || v === undefined ? '?'
 export function lensNumbers(f: LensFacts): Record<string, number> {
   const out: Record<string, number> = {};
   const put = (k: string, v: number | null | undefined) => { if (typeof v === 'number') out[k] = v; };
-  put('open cells', f.board?.open); put('OP-held', f.board?.opHeld); put('stale', f.board?.stale); put('obsolete', f.board?.obsolete);
+  put('open cells', f.board?.open); put('OP pool', f.board?.opPool); put('stale', f.board?.stale); put('obsolete', f.board?.obsolete);
   put('green', f.board?.green); put('landed today', f.land?.landedToday); put('land queue', f.land?.openPrs);
   put('refused', f.land ? f.land.refused.reduce((a, [, n]) => a + n, 0) : null);
   put('idle hands', f.pool?.idle); put('WIP-1 conflicts', f.pool?.wip1.length); put('✋', f.hands?.length);
@@ -299,7 +298,7 @@ export function renderLensLines(f: LensFacts, now: Date, prev: { at: string; num
   const b = f.board;
   if (b) {
     L.push(`- Board ${b.version}: ${b.open} open / ${b.total} · by owner ${pairs(b.owners)} · stale(≥${p.staleHours}h) ${b.stale} · obsolete ${b.obsolete}${b.obsolete ? ` (${b.obsoleteIds.slice(0, 6).join(', ')}${b.obsoleteIds.length > 6 ? ', …' : ''})` : ''} [src: eln release checklist list --version ${b.version} --json]`);
-    if (b.opHeld) L.push(`  ⚠ OP holds ${b.opHeld} open cell(s)${b.opImplementing ? ` (${b.opImplementing} already carried by a Claude OP PR — judge/land those, do not re-assign)` : ''} — hands cannot pull the rest: hand out, set owner to the implementer, or drop obsolete [src: eln release checklist list --version ${b.version} --owner OP]`);
+    if (b.opPool) L.push(`  OP pool: ${b.opPool} open cell(s) · pull eligibility depends on work-next rules [src: eln release checklist list --version ${b.version} --owner OP]`);
   } else L.push('- Board: ? [src: eln release checklist list --version <active> --json]');
   if (f.prevBoard && f.prevBoard.open) L.push(`- Leftovers ${f.prevBoard.version}: ${f.prevBoard.open} open / ${f.prevBoard.total} (${pairs(f.prevBoard.owners, 4)}) — NOT the active board; move what still matters, leave the rest [src: eln release checklist status --version ${f.prevBoard.version}]`);
   const l = f.land;
@@ -588,7 +587,11 @@ export const lensSeenPath = (instanceRoot: string, seat: string) => join(instanc
 
 export function writeLensCache(instanceRoot: string, f: LensFacts): void { atomicJson(lensCachePath(instanceRoot), f); }
 export function readLensCache(instanceRoot: string): LensFacts | null {
-  try { return JSON.parse(readFileSync(lensCachePath(instanceRoot), 'utf8')) as LensFacts; } catch { return null; }
+  try {
+    const facts = JSON.parse(readFileSync(lensCachePath(instanceRoot), 'utf8')) as LensFacts;
+    if (facts.board && typeof facts.board.opPool !== 'number') return null;
+    return facts;
+  } catch { return null; }
 }
 export function readLensSeen(instanceRoot: string, seat: string): { at: string; numbers: Record<string, number> } | null {
   try { const v = JSON.parse(readFileSync(lensSeenPath(instanceRoot, seat), 'utf8')) as { at?: string; numbers?: Record<string, number> }; return v.at && v.numbers ? { at: v.at, numbers: v.numbers } : null; } catch { return null; }

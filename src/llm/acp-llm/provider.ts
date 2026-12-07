@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { firstAgyBinCandidate } from '../../acp/agy-bin-policy.js';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm/types.js';
 import { debug, redactSecretText } from '../../debug/log.js';
+import { tuiSeat } from '../../tui/slash/model.js';
 import type { AcpPermissionApprovalRequest } from '../../acp/client.js';
 import { onUrgentSteer } from '../../session/urgent-steer.js';
 import { ACP_LLM_BACKENDS, acpBackendInstalled, buildSessionMeta, effortOptionValue, mcpToolMatcher, modelWithEffort, parseAcpModelRef, type AcpLlmBackendId, type AcpLlmBackendProfile, type SubscriptionWindow } from './backends.js';
@@ -85,6 +86,16 @@ export interface AcpCallMetrics {
   effort: { asked: string; applied: boolean } | null;
   /** ACP-MCP-TOOL-LOSS — sessions opened without our tools and set aside before the prompt (each logged `mcp-tools-missing`). */
   toolsReattached?: number;
+}
+
+interface AcpResponseComplete {
+  provider: `${AcpLlmBackendId}-acp`;
+  seat: string | null;
+  sessionId: string | null;
+  model: string | null;
+  stopReason: string;
+  durationMs: number;
+  textChars: number;
 }
 
 type Item =
@@ -740,6 +751,18 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
         settled = true;
         metrics.totalMs = Date.now() - startedAt;
         debug.log('llm.acp', 'call', { ...metrics });
+        if (parsed.kind === 'text' && parsed.text.trim() && final.stopReason === 'end_turn' && !opts.signal?.aborted) {
+          const response: AcpResponseComplete = {
+            provider: `${backend}-acp`,
+            seat: tuiSeat() ?? null,
+            sessionId: opts.sessionId ?? null,
+            model: turn.model ?? null,
+            stopReason: final.stopReason,
+            durationMs: metrics.totalMs,
+            textChars: parsed.text.length,
+          };
+          debug.log('llm.response.complete', 'stream done', response);
+        }
         deps.onMetrics?.(metrics);
         yielded = true;
         for (const ev of tail) yield ev;

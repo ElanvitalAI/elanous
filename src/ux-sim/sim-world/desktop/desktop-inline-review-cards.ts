@@ -1,0 +1,100 @@
+import type { FeedbackEnvelope } from '../../../feedback/envelope.js';
+import { mcpResultImages } from '../../../feedback/media.js';
+import type { SimWorldScenario } from '../types.js';
+import { renderPwa } from './overview-render.js';
+
+const HISTORY = '../../../../apps/pwa/src/components/chat/ChatHistory.tsx';
+const ACCUMULATOR = '../../../../apps/pwa/src/lib/feedback-block-accumulator.ts';
+const screenshot = 'https://example.test/review.png';
+const decision = {
+  id: 'publish-review', title: 'Publish the draft?', situation: 'The preview is ready for review.',
+  options: [{ id: 'publish', label: 'Publish' }, { id: 'hold', label: 'Keep draft' }],
+  recommendation: { option: 'hold', why: 'Wait for sign-off.' },
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'DESKTOP-INLINE-REVIEW-CARDS',
+  title: 'Review steps, a diff, a screenshot, and a decision in the conversation',
+  async run(ctx) {
+    const { applyFeedbackEnvelope } = await import(ACCUMULATOR) as {
+      applyFeedbackEnvelope: (blocks: Array<Record<string, unknown>>, event: FeedbackEnvelope) => void;
+    };
+    const blocks: Array<Record<string, unknown>> = [{ kind: 'tool_use', id: 'edit', name: 'Edit', status: 'done' }];
+    applyFeedbackEnvelope(blocks, {
+      envelopeVersion: 1, sessionId: 'review', blockId: 'review-edit', parentToolCallId: 'edit',
+      kind: 'tool.diff', phase: 'end', emittedAt: 1, seq: 1, asciiFallback: [],
+      payload: {
+        filePath: 'draft.txt',
+        hunks: [{
+          oldStart: 1, oldLines: 2, newStart: 1, newLines: 4,
+          lines: [
+            { kind: 'ctx', text: 'Heading' },
+            { kind: 'del', text: 'Old draft' },
+            { kind: 'add', text: 'New draft' },
+            { kind: 'add', text: 'Review notes' },
+            { kind: 'add', text: 'Next steps' },
+          ],
+        }],
+      },
+    });
+    blocks.push(...mcpResultImages({ content: [{ uri: screenshot, description: 'Draft preview' }] })
+      .map((image) => ({ kind: 'image', ...image })));
+    const message = { id: 'review-turn', role: 'assistant', timestamp: 1, text: 'The draft is ready.', blocks };
+
+    let open = true;
+    const page = await renderPwa(HISTORY, 'ChatHistory', (path, method) => {
+      if (path === '/v1/decisions?status=open') return { decisions: open ? [decision] : [] };
+      if (method === 'POST' && path === '/v1/decisions/publish-review/decide') {
+        open = false;
+        return {};
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    }, { messages: [message], pending: false }, { pretendToBeVisual: true });
+
+    try {
+      const steps = page.doc.querySelector<HTMLDetailsElement>('[data-elanous-steps-capsule]');
+      const diff = page.doc.querySelector('[data-elanous-block-kind="tool_diff"]');
+      const summary = diff?.querySelector('button');
+      const image = page.doc.querySelector<HTMLImageElement>('[data-elanous-image-gallery] img');
+      const card = page.doc.querySelector('[data-decision-card="publish-review"]');
+      const check = (name: string, ok: boolean) => {
+        ctx.recorder.event('desktop.inline-review.check', { name, ok });
+        if (!ok) throw new Error(name);
+      };
+      const click = (element: Element | null | undefined) => page.act(() => (element as HTMLElement).click());
+      const preview = () => Array.from(diff?.querySelectorAll('[data-elanous-diff-preview] [data-elanous-line-kind]') ?? [])
+        .map((line) => line.textContent?.trim());
+
+      check('steps start folded', steps?.open === false && !!steps.querySelector('[data-elanous-tool-status="done"]'));
+      check('diff is visible while steps stay folded', !!diff && !diff.closest('details') &&
+        summary?.getAttribute('aria-expanded') === 'false' && ['draft.txt', '+3', '-1'].every((text) => summary.textContent?.includes(text)));
+      check('collapsed diff previews three changed lines', JSON.stringify(preview()) === JSON.stringify(['-Old draft', '+New draft', '+Review notes']));
+      check('screenshot and decision are visible in the conversation', image?.getAttribute('src') === screenshot &&
+        !image.closest('details') && !!card && !card.closest('details') && card.querySelectorAll('button').length === 2);
+
+      await click(steps?.querySelector('summary'));
+      check('steps expand', steps?.open === true);
+      await click(steps?.querySelector('summary'));
+      check('steps fold again', steps?.open === false);
+      await click(summary);
+      check('diff expands independently to show the full hunk', summary?.getAttribute('aria-expanded') === 'true' &&
+        !!diff?.querySelector('[data-elanous-hunk-index]')?.textContent?.includes('Next steps') && steps?.open === false);
+      await click(summary);
+      check('diff folds back to its preview', summary?.getAttribute('aria-expanded') === 'false' && preview().length === 3);
+      await click(image?.closest('button'));
+      const viewer = page.doc.querySelector('[data-elanous-image-viewer]');
+      check('screenshot opens inline', !!viewer);
+      await click(Array.from(viewer?.querySelectorAll('button') ?? []).find((button) => button.textContent === 'Close'));
+      check('screenshot viewer closes', !page.doc.querySelector('[data-elanous-image-viewer]'));
+      await click(Array.from(card?.querySelectorAll('button') ?? []).find((button) => button.textContent === 'Publish'));
+      check('decision submits the selected choice once and clears', JSON.stringify(page.requests.filter((r) => r.method === 'POST')) ===
+        JSON.stringify([{ path: '/v1/decisions/publish-review/decide', method: 'POST', body: { choice: 'publish' } }]) &&
+        !page.doc.querySelector('[data-decision-card]'));
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, diff: String(error) };
+    } finally {
+      await page.close();
+    }
+  },
+}];

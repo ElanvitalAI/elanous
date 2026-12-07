@@ -107,6 +107,10 @@ export function parseDiskFreeKb(value: string | undefined): number | null {
   return Number.isSafeInteger(kb) ? kb / 1024 : null;
 }
 
+export function validDiskFreeMb(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
 export function localDiskFreeMb(): number | null {
   try { const fs = statfsSync(homedir()); return fs.bavail * fs.bsize / 1024 ** 2; } catch { return null; }
 }

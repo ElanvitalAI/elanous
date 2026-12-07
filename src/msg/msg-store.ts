@@ -1,3 +1,4 @@
+import { hqWriteFrozen } from '../hq/write-freeze.js';
 import { defaultMsgStorePath } from './msg-path.js';
 import { msgWakeSeam, stewardMailSeam } from './msg-store-seams.js';
 import type { MessageEnvelope, MessageOrigin, TaskResultArtifact, TaskResultEnvelope } from './msg-envelope.js';
@@ -1571,6 +1572,9 @@ export class MsgStore {
   }
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
   post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
+    if (this.dbPath !== ':memory:' && hqWriteFrozen(dirname(dirname(this.dbPath)))) {
+      throw new Error('HQ write freeze is active; retry posting mail after it is lifted');
+    }
     let message = validateMessageEnvelope(input);
     let coordinator: string | undefined;
     if (message.to === '@coordinator' || message.to === 'OP') {

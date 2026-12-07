@@ -6,6 +6,11 @@
       "greenSince": "LAND-REPAIR-41899",
       "reason": "The ELS apply path launches on two simulated remote owners, observes seat identity on rerun, and performs no writes when a declared host is unavailable."
     },
+    "els/ELS-HOLDER-IDLE-CPU": {
+      "expect": "green",
+      "greenSince": "0.4.7 ELS-HOLDER-IDLE-CPU",
+      "reason": "A synthetic idle PTY uses the holder registry path and serves a real queued capabilities request without an idle control polling interval."
+    },
     "els/E-SEAT-STEER-BUSY-SHELL": {
       "expect": "green",
       "greenSince": "0.3.33 SEAT-STEER-PREEMPT",
@@ -70,6 +75,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 (ELS-SEAT-MIGRATE-ONE-COMMAND)",
       "reason": "Authenticated seat migration succeeds for codex and eln test-universe seats plus a non-core hand hybrid run (identity-bound stop + OS absence, runtime/model pin ignoring global llm.model, footer model check, priority-1 HANDOFF ahead of 16 queued items, LIVE 1-turn + mail roundtrip receipt, zero leaked secret values) and fails closed on PID reuse, footer mismatch, and missing pin across seeds 1-5 on both legacy and graph engines."
+    },
+    "els/CEO-TG-TO-ELS-OP-LIVE": {
+      "expect": "green",
+      "greenSince": "0.4.7 CEO-TG-TO-ELS-OP-LIVE",
+      "reason": "Synthetic pollers and Telegram transport exercise the real ELS ingress, signed OP reply ledger, durable outbox recovery, cursor catch-up, and five-minute takeover. Credential copy, exact PID cutover and rollback use isolated fixtures."
     },
     "els/E-EXITED-PANE-REAP": {
       "expect": "green",

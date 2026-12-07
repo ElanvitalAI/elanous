@@ -28,7 +28,7 @@ export const EVENTS_SCHEMA = 'kd-event-prep.events/1';
 // Elan's order (policy chain codex → claude-acp → gemini-acp); a step that cannot run is an event, never silent.
 export type Lane = 'captain' | 'mice' | 'design' | 'admin' | 'promo';
 export interface ElanInfo { readonly id: string; readonly name: string; readonly dept: string; readonly deptKo: string; readonly brains: readonly string[]; readonly tools: readonly string[] }
-const CLAUDE = process.env.KD_CLAUDE_MODEL ?? 'claude:claude-sonnet-5';
+const CLAUDE = process.env.KD_CLAUDE_MODEL ?? `claude:${lookupLlmTierSpec('anthropic', 'balanced').model}`;
 const GEMINI = process.env.KD_GEMINI_MODEL ?? 'agy:gemini-4-neon-high';
 export const ELANS: Readonly<Record<Lane, ElanInfo>> = {
   captain: { id: 'elan-captain', name: 'Captain Elan', dept: 'COMMON', deptKo: '공통 · 총괄', brains: [CLAUDE, GEMINI], tools: ['organ channel', 'consistency judge'] },
@@ -140,6 +140,7 @@ export interface Bag {
   /** the brain each Elan actually thought with (call=model ref). */
   brainsUsed: Record<string, string[]>;
   llm?: Pick<typeof import('../../src/llm.js'), 'codexOAuthAvailable' | 'streamLLM'>;
+  readCodexModelOverride?: () => string | undefined;
 }
 
 /** Reload what the steps wrote — Elans (LLM nodes) and code nodes share one truth: the files in the run folder. */
@@ -183,7 +184,9 @@ async function think(bag: Bag, lane: Lane, call: string, promptIn: string | read
     : prompt;
   const tried: string[] = [];
   for (const ref of elan.brains) {
-    const codexOverride = ref === 'codex' ? process.env.KD_CODEX_MODEL?.trim() : undefined;
+    const codexOverride = ref === 'codex'
+      ? (bag.readCodexModelOverride ? bag.readCodexModelOverride() : process.env.KD_CODEX_MODEL)?.trim()
+      : undefined;
     if (ref === 'codex' && !codexOverride && !llm.codexOAuthAvailable()) {
       tried.push('codex: no codex sign-in on this host');
       bag.log.emit({ kind: 'signal', lane, note: `${elan.name} brain skip — codex (no codex sign-in on this host)`, data: { call, brain: 'codex', skip: 'no-login' } });
@@ -528,10 +531,15 @@ export function createKdHandlers(bag: Bag): InProcessHandlerRegistry {
   const req = () => loadBag(bag).req!;
 
   const handlers: Record<string, InProcessHandler> = {
+    'watch-rfp': () => {
+      const path = join(dir('mice'), basename(bag.rfpPath));
+      copyFileSync(bag.rfpPath, path);
+      artifact('watch-rfp', path, 'Received the RFP for the proposal');
+      return ok({ rfp: path });
+    },
     // LLM · 마이스 — RFP → requirements JSON (the code node rfp-crosscheck checks its numbers against the RFP text)
     'rfp-analyze': async () => {
       const d = dir('mice');
-      copyFileSync(bag.rfpPath, join(d, basename(bag.rfpPath)));
       const r = await thinkJson<Requirements>(bag, 'mice', 'rfp-analyze', [
         'You are the MICE team Elan of an exhibition/event planning company. Analyze the RFP below (Korean) and return ONE JSON object exactly in this shape (values from the RFP; dates ISO; money in KRW numbers; sizes in metres; `sources` maps fields to the RFP page like "p.3"):',
         REQ_SHAPE, 'Keep names in Korean as written; clientEn/eventEn in English. List every required zone, deliverable, evaluation item and constraint.', '', '--- RFP ---', bag.rfpText]);

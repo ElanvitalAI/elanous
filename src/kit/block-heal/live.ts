@@ -22,7 +22,8 @@ export function liveBlockHeal(stateRoot: string, now: Date): { line: string; act
   if (process.env.BUN_TEST !== undefined || process.env.NODE_ENV === 'test') return null;
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
-  const { cellBlocksPath, readCellBlockRows } = require('../../steward/space/cell-block.js') as typeof import('../../steward/space/cell-block.js');
+  const { cellBlocksPath, openBlocks, readCellBlockRows } = require('../../steward/space/cell-block.js') as typeof import('../../steward/space/cell-block.js');
+  const { withCellBlockLedger } = require('../work-pull/block-close.js') as typeof import('../work-pull/block-close.js');
   const { openBlocksAllBoards } = require('../../fed-state/block-clock.js') as typeof import('../../fed-state/block-clock.js');
   const { loadFederationLadder } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
   const { missingParty } = require('../../fed-state/waiting-missing.js') as typeof import('../../fed-state/waiting-missing.js');
@@ -54,10 +55,15 @@ export function liveBlockHeal(stateRoot: string, now: Date): { line: string; act
         try { store.appendWithProvenance({ from: policy.sender, to, kind, intent: kind === 'decision' ? 'decision' : 'info', body, refs: [`cell:${cell}`, 'case:block-heal'] }, key); return true; } catch { return false; }
       },
       repoint: (b, to, why) => {
-        const prev = full.get(idOf(b));
-        if (!prev) return false;
-        const reason = `re-pointed from ${b.on} by ${policy.sender} (${why.slice(0, 120)})${prev.reason ? ` · ${prev.reason}` : ''}`;
-        try { appendFileSync(blocksFile, `${JSON.stringify({ ...prev, on: to, reason })}\n`); return true; } catch { return false; }
+        try {
+          return withCellBlockLedger(blocksFile, (append) => {
+            const prev = openBlocks(readCellBlockRows(blocksFile), b.version).get(b.cell);
+            if (!prev || prev.at !== b.at || prev.on !== b.on) return false;
+            const reason = `re-pointed from ${b.on} by ${policy.sender} (${why.slice(0, 120)})${prev.reason ? ` · ${prev.reason}` : ''}`;
+            append({ ...prev, on: to, reason });
+            return true;
+          });
+        } catch { return false; }
       },
       record: (row) => { try { mkdirSync(dirname(ledger), { recursive: true }); appendFileSync(ledger, `${JSON.stringify(row)}\n`); } catch { /* planned again next tick */ } },
     });

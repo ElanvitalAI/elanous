@@ -25,6 +25,7 @@ import { pickPoolHand, type HandPoolEntry } from './hand-pool.js';
 export { seatAssignPolicyPath, parseSeatAssignPolicy, loadSeatAssignPolicy, livePullRequiresDoneWhen, wipTakeoverRule, liveWipTakeoverRule } from './seat-assign-policy.js';
 export type { Wip1Policy, TakeoverPolicy, PullPolicy, SeatAssignPolicy } from './seat-assign-policy.js';
 import type { Wip1Policy } from './seat-assign-policy.js';
+import { wipWriterSeat } from './wip-writer.js';
 
 const ownerSeat = (owner: string | undefined): string => (owner ?? '').split('/')[0]!.trim().toUpperCase();
 
@@ -36,16 +37,7 @@ export function priorityRank(priority: string | undefined, p: Wip1Policy): numbe
 
 export type HeldCell = Pick<ChecklistItem, 'id' | 'status' | 'owner' | 'priority' | 'updatedAt'> & Partial<Pick<ChecklistItem, 'writer'>>;
 
-/** WORK-PULL-REACHES-ROSTER — who holds a cell: its writer (a hand claimed a coordinator-held cell · the coordinator stays
- *  owner) while the claim or the cell moved within the guard's active window, else its owner. A writer cell counts for
- *  that hand's WIP 1 and is never preempted (the veto path would move the coordinator's ownership) — refused instead. */
-const writerSeat = (c: HeldCell, nowMs: number, windowMs: number): string | undefined => {
-  const seat = c.writer?.seat?.trim().toUpperCase();
-  if (!seat) return undefined;
-  const last = Math.max(Date.parse(c.writer!.at), Date.parse(c.updatedAt));
-  return Number.isFinite(last) && nowMs - last <= windowMs ? seat : undefined;
-};
-const holderOf = (c: HeldCell, nowMs: number, windowMs: number): string => writerSeat(c, nowMs, windowMs) ?? ownerSeat(c.owner);
+const holderOf = (c: HeldCell, nowMs: number, windowMs: number): string => wipWriterSeat(c, nowMs, windowMs) ?? ownerSeat(c.owner);
 
 export type Wip1Decision =
   | { readonly kind: 'clear'; readonly stale: readonly HeldCell[] }
@@ -82,7 +74,7 @@ export function wip1Decide(input: { readonly seat: string; readonly cell: Pick<C
   readonly activity?: CellActivity }): Wip1Decision {
   const seat = input.seat.trim().toUpperCase();
   const mine = input.held.filter(c => c.id !== input.cell.id && c.status === 'yellow' && holderOf(c, input.nowMs, input.policy.activeWindowMs) === seat);
-  const writes = (c: HeldCell): boolean => writerSeat(c, input.nowMs, input.policy.activeWindowMs) === seat;
+  const writes = (c: HeldCell): boolean => wipWriterSeat(c, input.nowMs, input.policy.activeWindowMs) === seat;
   const entry = input.pool.find(e => e.seat.toUpperCase() === seat);
   const isActive = (c: HeldCell): boolean => {
     if (writes(c)) return true;

@@ -11,6 +11,7 @@ export interface DesktopTerminalLauncher {
   readonly key: string;
   /** One line shown when the command is not found ('' for the shell). */
   readonly install: string;
+  readonly gatekeeperMessage?: string;
 }
 
 export interface DesktopTerminalLaunchers {
@@ -55,7 +56,10 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
     if (!/^[a-z][a-z0-9-]*$/.test(id)) fail(`${field}.id`, 'must be lower-case letters, digits or -');
     if (ids.has(id)) fail('launchers', `repeats the id «${id}»`);
     ids.add(id);
-    const command = maybeText(entry.command, `${field}.command`).trim();
+    if (entry.body !== undefined && (entry.body !== 'agy' || id !== entry.body || entry.command !== undefined)) {
+      fail(`${field}.body`, 'must be agy, match the launcher id, and replace command');
+    }
+    const command = maybeText(entry.body ?? entry.command, `${field}.command`).trim();
     if (command !== '' && !COMMAND_RE.test(command)) fail(`${field}.command`, 'must be one program name (letters, digits, . _ -)');
     const key = text(entry.key, `${field}.key`);
     if (key.length !== 1) fail(`${field}.key`, 'must be one character');
@@ -63,7 +67,8 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
     keys.add(key);
     const install = maybeText(entry.install, `${field}.install`).trim();
     if (command !== '' && install === '') fail(`${field}.install`, 'must say how to install the command');
-    return { id, label: text(entry.label, `${field}.label`), command, key, install };
+    const gatekeeperMessage = entry.gatekeeper_message === undefined ? undefined : text(entry.gatekeeper_message, `${field}.gatekeeper_message`);
+    return { id, label: text(entry.label, `${field}.label`), command, key, install, ...(gatekeeperMessage ? { gatekeeperMessage } : {}) };
   });
   if (!launchers.some((launcher) => launcher.command === '')) fail('launchers', 'must include a plain shell (command: \'\')');
   const panes = record(doc.panes, 'panes');
@@ -84,6 +89,8 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
 /** What the daemon answers for one launcher: found on the shell's PATH or not. */
 export interface DesktopTerminalLauncherStatus extends DesktopTerminalLauncher {
   readonly installed: boolean;
+  readonly resolvedPath?: string | null;
+  readonly blockedReason?: string;
   /**
    * DESKTOP-SPLIT-AGENT-PICK (DESKTOP-SHELL-REDESIGN §4b «미설치/미로그인은 회색 + Fix»): signed in to its subscription —
    * true · false (the CLI says not signed in: the pane opens on its sign-in) · null/absent = not known or not applicable.
@@ -127,6 +134,7 @@ export function launcherSignIn(facts: readonly LauncherSignInFact[]): Readonly<R
 
 /** The picker's line for a launcher that cannot open yet: not installed → the install line · signed out → how to sign in. */
 export function launcherFixLine(status: DesktopTerminalLauncherStatus): string | null {
+  if (status.blockedReason) return status.blockedReason;
   if (!status.installed) return status.install ? `Not installed — ${status.install}` : 'Not installed';
   if (status.signedIn === false) return `Not signed in — opens on ${status.label}'s sign-in`;
   return null;

@@ -1,0 +1,5 @@
+schema: 1
+world: acp
+scenarios:
+  - id: ACP-PROVIDER-CATALOG
+    module: src/ux-sim/sim-world/acp/provider-catalog.ts

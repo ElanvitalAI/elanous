@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { boardOf, classifyTarget, excludedHeads, globRe, hostOrderFor, inParallel, keyCovered, noteRepairWake, parseRepairPolicy, readRepairWake, remoteFocused, repairedWaiting, repairLaneLine, selectTargets, type RepairPolicy, type RepairRow } from './repair-lane.js';
+import { appendRepairRow, boardOf, classifyTarget, excludedHeads, globRe, hostOrderFor, inParallel, keyCovered, landExcluded, loadRepairPolicy, noteRepairWake, parseRepairPolicy, readRepairRows, readRepairWake, remoteFocused, repairedWaiting, repairLaneLine, selectTargets, smartMergeEngineHash, type RepairPolicy, type RepairRow } from './repair-lane.js';
 import { GitWorld } from './fixture.js';
-import { isChurnRow, type LedgerRow } from '../../land-graph/land-graph.js';
+import { appendLedger, isChurnRow, type LedgerRow } from '../../land-graph/land-graph.js';
+import { repairRun } from '../../land-graph/repair-run.js';
 
 // 출처: #41190 scene literals (independent of policy.yaml)
 const P: RepairPolicy = { refusalsMin: 2, refusalsMinByClass: {}, windowH: 2, staleBehind: 300, perTickMax: 3, maxFailures: 3, takeMain: [], mainDeletionWins: [], mainWinsKeys: {}, generators: [], fix: [], reworkOwnerFallback: 'DSP', parallel: 2, focusedRoute: 'test-run', landWaitAlarmPerCap: 3 };
@@ -59,6 +60,13 @@ describe('targets · unrepairable · board', () => {
     expect(r.targets.map(t => `${t.pr}:${t.why}`)).toEqual(['301:merge-conflict 1× in 2h']);
     // the same rows under the old single threshold (2) → nobody
     expect(selectTargets({ prs: [{ number: 301, head: 'h301', branch: 'b301' }], policy: P, nowMs: NOW, landRows: [refused(301, 30)], triage: [], repairRows: [], behind: () => 5 }).targets).toEqual([]);
+  });
+  test('REPAIR-LANE-SKIP-DRAFTS: a draft never takes a repair slot — not when far behind, not when refused', () => {
+    // 출처: 12-07 repair-lane.jsonl — 77 repaired · 3 landed · 39 of 75 traced were drafts (land graph «skip · draft»)
+    const r = selectTargets({ prs: [{ number: 401, head: 'h401', branch: 'b401', draft: true, createdAt: at(9000) }, { number: 402, head: 'h402', branch: 'b402', draft: true }, { number: 403, head: 'h403', branch: 'b403', draft: false, createdAt: at(30) }], policy: P, nowMs: NOW,
+      landRows: [refused(402, 1), refused(402, 2)], triage: [], repairRows: [], behind: () => 400 });
+    expect(r.targets.map(t => t.pr)).toEqual([403]);
+    expect(r.waiting).toBe(1);
   });
   test('a PR onto another base (stack · release branch) is never a target — review r1 must-fix', () => {
     const r = selectTargets({ prs: [{ number: 201, head: 'h201', branch: 'b201', base: 'feat/parent' }, { number: 202, head: 'h202', branch: 'b202', base: 'main' }], policy: P, nowMs: NOW,
@@ -156,10 +164,165 @@ describe('④ wake dedupe · ⑤ downstream line', () => {
   });
 });
 
- test('ratchet refusal excludes exact real head even when stale or conflict triaged, not a new head or synthetic row', () => {
+  test('ratchet refusal excludes exact real head even when stale or conflict triaged, not a new head or synthetic row', () => {
   const prs = [1, 2, 3, 4].map(number => ({ number, head: `h${number}`, branch: `b${number}` }));
   const row = (pr: number, head: string, synthetic = false) => ({ at: at(1), pr, head, event: 'refused', cls: 'ratchet-preflight', synthetic });
   const out = selectTargets({ prs, policy: P, nowMs: NOW, landRows: [row(1, 'h1'), row(2, 'old'), row(3, 'h3', true)],
     triage: [{ pr: 1, head: 'h1', cls: 'incident', why: 'merge-conflict' }], repairRows: [], behind: () => 400 });
   expect(out.targets.map(t => t.pr)).toEqual([2, 3, 4]);
+});
+
+describe('REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE (Axis 1 registry list_keys settled + Axis 2 engineHash cache invalidation)', () => {
+  test('loadRepairPolicy parses registryPaths, registryListKeys, and deterministic smartMergeEngineHash that tracks policy + registry-merge changes', () => {
+    const loaded = loadRepairPolicy()!;
+    expect(loaded.registryPaths).toEqual([
+      'src/ux-sim/worlds/expect/supervisors.json',
+      'src/ux-sim/worlds/sim-world-supervisors.yaml',
+    ]);
+    expect(loaded.registryListKeys).toEqual(['id']);
+    expect(loaded.engineHash).toMatch(/^[0-9a-f]{16}$/);
+
+    const hBefore = smartMergeEngineHash({ policyText: 'registry_files:\n  paths: [a.yaml]\n', registryMergeText: 'v1' });
+    const hPolicyChanged = smartMergeEngineHash({ policyText: 'registry_files:\n  paths: [a.yaml]\n  list_keys: [id]\n', registryMergeText: 'v1' });
+    const hEngineChanged = smartMergeEngineHash({ policyText: 'registry_files:\n  paths: [a.yaml]\n  list_keys: [id]\n', registryMergeText: 'v2' });
+    expect(hBefore).not.toBe(hPolicyChanged);
+    expect(hPolicyChanged).not.toBe(hEngineChanged);
+    expect(smartMergeEngineHash({ policyText: 'registry_files:\n  paths: [a.yaml]\n  list_keys: [id]\n', registryMergeText: 'v2' })).toBe(hEngineChanged);
+  });
+
+  test('Axis 1 + Axis 2 in classifyTarget: keyed-list registry files settle as mechanical; stale/legacy semanticOnHead is invalidated while current engineHash stays semantic', () => {
+    const regYaml = 'src/ux-sim/worlds/sim-world-supervisors.yaml';
+    const regJson = 'src/ux-sim/worlds/expect/supervisors.json';
+    const w = new GitWorld({
+      [regYaml]: 'scenarios:\n  - { id: A, module: a.ts }\n',
+      [regJson]: '{\n  "entries": {\n    "supervisors/A": { "expect": "green" }\n  }\n}\n',
+      'src/own.ts': 'export const x = 1;\n',
+    });
+    try {
+      const regOnlyPr = w.onBranch('reg-pr', {
+        [regYaml]: 'scenarios:\n  - { id: A, module: a.ts }\n  - { id: PR1, module: pr1.ts }\n',
+        [regJson]: '{\n  "entries": {\n    "supervisors/A": { "expect": "green" },\n    "supervisors/PR1": { "expect": "green" }\n  }\n}\n',
+      }, 'reg-pr', 'main');
+      const codePr = w.onBranch('code-pr', { 'src/own.ts': 'export const x = 2;\n' }, 'code-pr', 'main');
+      w.onMain({
+        [regYaml]: 'scenarios:\n  - { id: A, module: a.ts }\n  - { id: MAIN1, module: m1.ts }\n',
+        [regJson]: '{\n  "entries": {\n    "supervisors/A": { "expect": "green" },\n    "supervisors/MAIN1": { "expect": "green" }\n  }\n}\n',
+        'src/own.ts': 'export const x = 3;\n',
+      });
+      w.l(['fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
+      const main = w.l(['rev-parse', 'origin/main']);
+
+      const polWithoutListKeys: RepairPolicy = { ...P, registryPaths: [regYaml, regJson], registryListKeys: [], engineHash: 'h-v2' };
+      const polV2: RepairPolicy = { ...P, registryPaths: [regYaml, regJson], registryListKeys: ['id'], engineHash: 'h-v2' };
+
+      // Without list_keys, registry files are not pre-settled as mechanical
+      expect(classifyTarget(w.landRun, { head: regOnlyPr, main, policy: polWithoutListKeys, semanticOnHead: false }).cls).toBe('normal');
+      // With list_keys (like #41497), registry-only conflicts settle as mechanical even if an older/legacy semanticOnHead existed
+      expect(classifyTarget(w.landRun, { head: regOnlyPr, main, policy: polV2, semanticOnHead: false }).cls).toBe('mechanical');
+      expect(classifyTarget(w.landRun, { head: regOnlyPr, main, policy: polV2, semanticOnHead: true, semanticEngineHash: null }).cls).toBe('mechanical');
+      expect(classifyTarget(w.landRun, { head: regOnlyPr, main, policy: polV2, semanticOnHead: true, semanticEngineHash: 'h-v1' }).cls).toBe('mechanical');
+      // If the CURRENT engineHash itself already proved a semantic clash (e.g. same-id edit) on this head, stay semantic
+      expect(classifyTarget(w.landRun, { head: regOnlyPr, main, policy: polV2, semanticOnHead: true, semanticEngineHash: 'h-v2' }).cls).toBe('semantic');
+
+      // Ordinary code conflict: stale/legacy semanticOnHead is invalidated -> normal (1 re-evaluation), matching hash -> semantic
+      expect(classifyTarget(w.landRun, { head: codePr, main, policy: polV2, semanticOnHead: true, semanticEngineHash: null }).cls).toBe('normal');
+      expect(classifyTarget(w.landRun, { head: codePr, main, policy: polV2, semanticOnHead: true, semanticEngineHash: 'h-v1' }).cls).toBe('normal');
+      expect(classifyTarget(w.landRun, { head: codePr, main, policy: polV2, semanticOnHead: true, semanticEngineHash: 'h-v2' }).cls).toBe('semantic');
+    } finally {
+      w.dispose();
+    }
+  });
+
+  test('excludedHeads invalidates stale/legacy rework rows on engineHash change while preserving vanished and current-engine rework', () => {
+    const rows: RepairRow[] = [
+      { at: at(60), pr: 41299, head: 'h1', result: 'rework', why: 'pre-41497 legacy semantic' },
+      { at: at(50), pr: 41300, head: 'h2', result: 'rework', why: 'old hash semantic', engineHash: 'h-v1' },
+      { at: at(40), pr: 41301, head: 'h3', result: 'rework', why: 'current hash semantic', engineHash: 'h-v2' },
+      { at: at(30), pr: 41302, head: 'h4', result: 'vanished', why: 'already on main', engineHash: 'h-v1' },
+      { at: at(20), pr: 41303, head: 'h5', result: 'rework', cause: 'train-pretsc', why: 'standalone typecheck failed' },
+    ];
+    const ex = excludedHeads(rows, { maxFailures: 3, engineHash: 'h-v2' });
+    expect([...ex.entries()].map(([k, v]) => `${k}:${v.state}`)).toEqual([
+      '41301@h3:rework',
+      '41302@h4:vanished',
+      '41303@h5:rework',
+    ]);
+  });
+
+  test('repairRun re-evaluates legacy pre-#41497 semantic-conflict/rework PRs once under new engineHash and never loops on genuine rework', async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'repair-cache-inv-'));
+    const regYaml = 'src/ux-sim/worlds/sim-world-supervisors.yaml';
+    const w = new GitWorld({ [regYaml]: 'scenarios:\n  - { id: A, module: a.ts }\n', 'src/code.ts': 'export const n = 1;\n' });
+    try {
+      const headReg = w.onBranch('pr-41299', { [regYaml]: 'scenarios:\n  - { id: A, module: a.ts }\n  - { id: B, module: b.ts }\n' }, 'pr-41299', 'main');
+      const headCode = w.onBranch('pr-41300', { 'src/code.ts': 'export const n = 2;\n' }, 'pr-41300', 'main');
+      w.onMain({ [regYaml]: 'scenarios:\n  - { id: A, module: a.ts }\n  - { id: M, module: m.ts }\n', 'src/code.ts': 'export const n = 3;\n' });
+      w.l(['fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
+      const main = w.l(['rev-parse', 'origin/main']);
+
+      // Seed legacy pre-#41497 ledger.jsonl (semantic-conflict without engineHash) AND repair-lane.jsonl (rework without engineHash).
+      appendLedger(stateRoot, { at: at(20), pr: 41299, head: headReg, mode: 'live', event: 'smart-merge', result: 'semantic-conflict', why: 'pre-41497 clash' });
+      appendLedger(stateRoot, { at: at(19), pr: 41299, head: headReg, mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'conflict' });
+      appendLedger(stateRoot, { at: at(18), pr: 41300, head: headCode, mode: 'live', event: 'smart-merge', result: 'semantic-conflict', why: 'pre-41497 code clash' });
+      appendLedger(stateRoot, { at: at(17), pr: 41300, head: headCode, mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'conflict' });
+      appendRepairRow(stateRoot, { at: at(15), pr: 41299, head: headReg, result: 'rework', why: 'legacy pre-sort semantic' });
+      appendRepairRow(stateRoot, { at: at(14), pr: 41300, head: headCode, result: 'rework', why: 'legacy pre-sort semantic' });
+
+      const polV2: RepairPolicy = {
+        ...P,
+        refusalsMinByClass: { 'merge-conflict': 1 },
+        registryPaths: [regYaml],
+        registryListKeys: ['id'],
+        engineHash: 'h-v2-after-41497',
+      };
+      // landExcluded under h-v2 must not keep legacy rework rows excluded
+      expect(landExcluded(stateRoot, [{ number: 41299, head: headReg }, { number: 41300, head: headCode }], polV2).size).toBe(0);
+
+      const prs = [
+        { number: 41299, head: headReg, base: 'main', draft: false, state: 'OPEN' as const, title: 'reg append', author: 'h1', files: [regYaml], headRef: 'pr-41299' },
+        { number: 41300, head: headCode, base: 'main', draft: false, state: 'OPEN' as const, title: 'code clash', author: 'h2', files: ['src/code.ts'], headRef: 'pr-41300' },
+      ];
+      const repairedCalls: Array<{ pr: number; cls?: string }> = [];
+      const tick1 = await repairRun({
+        stateRoot,
+        now: new Date(NOW),
+        prs,
+        policy: polV2,
+        incident: null,
+        behind: () => 5,
+        classify: (t, semanticOnHead) => classifyTarget(w.landRun, { head: t.head, main, policy: polV2, semanticOnHead }),
+        repair: (t) => {
+          repairedCalls.push({ pr: t.pr, cls: t.cls });
+          if (t.pr === 41299) return { pr: t.pr, head: t.head, result: 'repaired', newHead: 'repaired-41299-head', why: 'merged keyed list' };
+          return { pr: t.pr, head: t.head, result: 'rework', why: 'genuine code conflict' };
+        },
+        post: () => {},
+      });
+
+      // Tick 1: BOTH legacy-cached PRs re-evaluated once (0 short-circuited to semantic), 41299 classified mechanical, 41300 normal
+      expect(tick1.byClass).toEqual({ vanished: 0, mechanical: 1, semantic: 0, normal: 1 });
+      expect(repairedCalls).toEqual([{ pr: 41299, cls: 'mechanical' }, { pr: 41300, cls: 'normal' }]);
+      const written = readRepairRows(stateRoot);
+      expect(written.some(r => r.pr === 41300 && r.result === 'rework' && r.engineHash === 'h-v2-after-41497')).toBe(true);
+
+      // Tick 2 under the SAME engineHash: 41300 is now excluded by its h-v2 rework row (never loops!)
+      const tick2 = await repairRun({
+        stateRoot,
+        now: new Date(NOW + 60_000),
+        prs: [prs[1]!],
+        policy: polV2,
+        incident: null,
+        behind: () => 5,
+        classify: (t, semanticOnHead) => classifyTarget(w.landRun, { head: t.head, main, policy: polV2, semanticOnHead }),
+        repair: () => { throw new Error('must not re-evaluate genuine h-v2 rework on same engineHash'); },
+        post: () => {},
+      });
+      expect(tick2.targets).toEqual([]);
+      expect(tick2.outcomes).toEqual([]);
+      expect(landExcluded(stateRoot, [{ number: 41300, head: headCode }], polV2).has(41300)).toBe(true);
+    } finally {
+      w.dispose();
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
+  });
 });

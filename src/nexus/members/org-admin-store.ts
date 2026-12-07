@@ -4,6 +4,7 @@
 // No price numbers or quota defaults are hardcoded here; plan rows carry entitlements in `member_plan_catalog`.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Database } from 'bun:sqlite';
+import { ensureOrgsSchema } from './org-schema';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { nexusRootDir } from '../paths.js';
@@ -253,19 +254,8 @@ export function createOrgAdminStore(options: {
 
   const nowIso = () => new Date((options.now ?? Date.now)()).toISOString();
 
+  ensureOrgsSchema(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS orgs (
-      id TEXT PRIMARY KEY,
-      slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      display_name TEXT NOT NULL,
-      plan TEXT NOT NULL,
-      trial_ends_at TEXT,
-      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'grace', 'suspended')),
-      settings_json TEXT NOT NULL DEFAULT '{"appApprovalRequired":false}',
-      created_by TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS org_memberships (
       org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
       member_id TEXT NOT NULL,

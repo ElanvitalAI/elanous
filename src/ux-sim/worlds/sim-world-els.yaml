@@ -17,3 +17,5 @@ scenarios:
   - { id: E-SEAT-MIGRATE-ONE-COMMAND, module: src/ux-sim/sim-world/els/seat-migrate.ts }
   - { id: E-EXITED-PANE-REAP, module: src/ux-sim/sim-world/els/exited-pane-reap.ts }
   - { id: E-DECLARATIVE-REMOTE-WORKSPACE, module: src/ux-sim/sim-world/els/declarative-remote-workspace.ts }
+  - { id: CEO-TG-TO-ELS-OP-LIVE, module: src/ux-sim/sim-world/els/ceo-tg-op-live.ts }
+  - { id: ELS-HOLDER-IDLE-CPU, module: src/ux-sim/sim-world/els/holder-idle-cpu.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-CROSS-SEAT-SCREEN-READ": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The ELS tool socket returns a foreign screen and SVG to OP, denies foreign close, and denies both observations to an unrelated hand."
+    }
+  }
+}

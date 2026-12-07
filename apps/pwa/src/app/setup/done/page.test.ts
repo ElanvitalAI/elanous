@@ -47,7 +47,7 @@ describe('SetupDonePage — Phase 2 mount surface', () => {
     expect(html).not.toContain('Slack');
     expect(html.indexOf('곧장 chat 으로')).toBeLessThan(html.indexOf('다음 셋업(선택)'));
     expect(html.indexOf('다음 셋업(선택)')).toBeLessThan(html.indexOf('필요하면 더 셋업하기'));
-    for (const anchor of ['channels', 'voice', 'ios', 'personas', 'tools', 'advanced']) {
+    for (const anchor of ['channels', 'voice', 'ios', 'providers', 'personas', 'tools', 'advanced']) {
       expect(html).toContain(`setup-done-link-${anchor}`);
     }
     await act(async () => { tree.unmount(); });
@@ -60,8 +60,8 @@ describe('SETUP_LINKS inventory contract', () => {
     expect(channels?.description).toBe('Telegram / Discord 봇 연결');
     expect(channels?.description).not.toContain('Slack');
   });
-  test('exports 6 link cards', () => {
-    expect(SETUP_LINKS.length).toBe(6);
+  test('exports 7 link cards', () => {
+    expect(SETUP_LINKS.length).toBe(7);
   });
 
   test('every link has anchor + label + description + primary fields', () => {
@@ -87,11 +87,11 @@ describe('SETUP_LINKS inventory contract', () => {
     }
   });
 
-  test('3 primary + 3 optional split (matches design — 안 쓰는 사람 많은 항목은 collapsed)', () => {
+  test('3 primary + 4 optional split', () => {
     const primaryCount = SETUP_LINKS.filter((l) => l.primary).length;
     const optionalCount = SETUP_LINKS.filter((l) => !l.primary).length;
     expect(primaryCount).toBe(3);
-    expect(optionalCount).toBe(3);
+    expect(optionalCount).toBe(4);
   });
 
   test('personas anchor is in the optional (collapsed) set — per user feedback', () => {
@@ -107,6 +107,7 @@ describe('SETUP_LINKS inventory contract', () => {
       'channels',
       'ios',
       'personas',
+      'providers',
       'tools',
       'voice',
     ]);

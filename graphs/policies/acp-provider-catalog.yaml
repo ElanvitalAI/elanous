@@ -1,0 +1,2 @@
+registryUrl: https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+requestTimeoutMs: 5000

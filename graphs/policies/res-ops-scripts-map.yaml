@@ -25,7 +25,7 @@ policies:
     probe_lock_stale_min: 10
 scripts:
   - script_id: host-maint
-    title: "Host maintenance window drain and atomic admission restore"
+    title: "Host maintenance drain, admission restore, and worker SSH mesh check"
     owner: RES
     legacy_paths:
       - "seat-state/OP/tools/host-maint-window.sh"
@@ -36,6 +36,7 @@ scripts:
       - "host-maint.drain"
       - "host-maint.restore"
       - "host-maint.refused"
+      - "host-maint.mesh-check"
   - script_id: vm-auto
     title: "Cloud VM auto-start, overflow check, idle-stop, and lease adoption"
     owner: RES

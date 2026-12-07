@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-FU-ELS-LINUX-PEER-CRED": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "FU-ELS-LINUX-PEER-CRED: verifies Linux SO_PEERCRED decoding, /proc human ancestry allow, and fail-closed refusal on pane/zombie/unreadable procfs across 5 seeds."
+    }
+  }
+}

@@ -49,6 +49,8 @@ function mailCategory(body: string, spec: AgentShadowAgreementSpec): { category:
     const owner = spec.outOfScopeOwners.assign;
     return { category: 'assign', ...(owner ? { owner } : {}) };
   }
+  const declared = v.match(/^category[ \t]*:[ \t]*([a-z][a-z0-9-]*)[ \t]*$/mu)?.[1];
+  if (declared) return { category: spec.inScopeCategories.includes(declared) ? declared : null };
   if (/\b(?:repair|rework|conflict|fix)\b|수리|재작업|충돌|수정/u.test(v)) return { category: spec.inScopeCategories.includes('repair') ? 'repair' : null };
   if (/\b(?:land|landing|merge|pregate)\b|착지|병합|영수/u.test(v)) return { category: spec.inScopeCategories.includes('landing') ? 'landing' : null };
   if (/\b(?:tech|technical)\b|코드|기술|설계|구현|검토/u.test(v)) return { category: spec.inScopeCategories.includes('tech') ? 'tech' : null };

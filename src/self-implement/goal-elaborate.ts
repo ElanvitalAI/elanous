@@ -9,6 +9,7 @@
  * ⛔ 골의 KPI·판정 신호는 바꾸지 않는다 — 카드는 골 원문 «뒤에» 덧붙을 뿐이고 고정 층을 다시 쓰지 않는다.
  * ⭐ 순수 함수 ⊕ 주입한 LLM 호출 — 시험은 대본 응답으로 돈다(주입 사다리 L2).
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -421,10 +422,27 @@ export async function runArrivalElaboration(input: {
   prompt: string;
   cwd?: string;
   fileExists?: (path: string) => boolean;
+  gitProbe?: (args: string[], cwd: string) => { status: number | null; stdout: string };
   callLLM?: ElaborationCallLLM;
   observe: (event: string, data: Record<string, unknown>, opt?: { level?: 'warn' }) => void;
 }): Promise<{ prompt: string; parked: boolean; detail?: string }> {
-  const fileExists = input.fileExists ?? ((path: string) => existsSync(join(input.cwd ?? process.cwd(), path)));
+  const cwd = input.cwd ?? process.cwd();
+  const gitProbe = input.gitProbe ?? ((args: string[], dir: string) =>
+    spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  const gitOk = (args: string[]) => gitProbe(args, cwd).status === 0;
+  let commit: string | undefined;
+  const branchMatch = input.goal.match(/\b(?:PR\s*#\d+\s*\(\s*`([^`\r\n]+)`\s*\)|(?:repair|PR)\s+branch\s*[:=]?\s*`([^`\r\n]+)`)/i);
+  const branch = branchMatch?.[1] ?? branchMatch?.[2];
+  if (!input.fileExists && branch) {
+    for (const ref of [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`]) {
+      if (!gitOk(['check-ref-format', ref]) || !gitOk(['show-ref', '--verify', '--quiet', ref])) continue;
+      const resolved = gitProbe(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd);
+      if (resolved.status === 0 && resolved.stdout.trim()) commit = resolved.stdout.trim();
+      break;
+    }
+  }
+  const fileExists = input.fileExists ?? ((path: string) =>
+    existsSync(join(cwd, path)) || (commit !== undefined && gitOk(['cat-file', '-e', `${commit}:${path}`])));
   let outcome: ElaborationOutcome;
   try {
     outcome = await elaborateGoalOnArrival({ goal: input.goal, context: input.prompt, fileExists }, { callLLM: input.callLLM,

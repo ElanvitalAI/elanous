@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "guardian/LOOP-V4-WAVE2-GUARDIAN-STALL": {
+      "expect": "green",
+      "greenSince": "LOOP-V4-WAVE2",
+      "reason": "a stopped GUARDIAN pulse opens exactly one RUN-DOCTOR incident at the duty deadline"
+    },
     "guardian/GRD-PATROL-ZOMBIE": {
       "expect": "green",
       "greenSince": "2026-11-28 GUARDIAN-SUBS sim (this PR)",
@@ -215,6 +220,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 FUEL-KEYS-R3-EDGES (this PR)",
       "reason": "#40656 Terra r3 edges verified across 5 seeds × legacy/graph: undecodable exp+last_refresh→unknown, unrefreshedSoon scoped to codex-home credentials only (grok excluded), noModelFallback delete failure logged & recorded on case, first-candidate null usage emits explicit note, NONE routed via real claimModelDirective entry, tierOfPolicyModel honors policy tiers, YAML comments state explicit none"
+    },
+    "guardian/WORKER-HOST-SSH-MESH": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic four-host mesh detects two directed gaps, repairs all 12 links, performs zero second-run writes and refuses to overwrite an operator-owned line."
     }
   }
 }

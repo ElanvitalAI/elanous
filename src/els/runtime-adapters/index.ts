@@ -3,7 +3,7 @@
 // Design note: 내부 문서 `ELS-RUNTIME-ADAPTERS`.
 
 import { claudeAdapter, CLAUDE_PROMPT_HEAD } from './claude.js';
-import { codexAdapter } from './codex.js';
+import { codexAdapter, CODEX_PROMPT_HEAD } from './codex.js';
 import { promptRow, WORKING_HINT } from './common.js';
 import { ELN_BUSY_SCREEN, ELN_PROMPT_HEAD, ELN_TOOL_ROW, elnAdapter } from './eln.js';
 import { grokAdapter } from './grok.js';
@@ -27,13 +27,12 @@ export function detectRuntime(pane: { readonly cmdline?: readonly string[]; read
   return ADAPTERS.find((one) => one.detect(pane))?.id;
 }
 
-/** Screen rules when the runtime is not known: every agent's busy hints, the eln and Claude Code prompt heads, eln's
- *  tool row — exactly what `els status` read before adapters existed. */
+/** Screen rules for an unclassified foreground or a verified send's final empty-prompt check. */
 export const ANY_SCREEN: ScreenRules & { readonly prompt: RegExp } = {
   busy: [WORKING_HINT, ELN_BUSY_SCREEN],
-  promptHead: `${ELN_PROMPT_HEAD}|${CLAUDE_PROMPT_HEAD}`,
+  promptHead: `${ELN_PROMPT_HEAD}|${CLAUDE_PROMPT_HEAD}|${CODEX_PROMPT_HEAD}`,
   tool: ELN_TOOL_ROW,
-  prompt: promptRow([ELN_PROMPT_HEAD, CLAUDE_PROMPT_HEAD]),
+  prompt: promptRow([ELN_PROMPT_HEAD, CLAUDE_PROMPT_HEAD, CODEX_PROMPT_HEAD]),
 };
 
 /** The screen rules for a pane kind (unknown → ANY_SCREEN), with the prompt row built. */

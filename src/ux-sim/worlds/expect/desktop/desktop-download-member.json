@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-DOWNLOAD-MEMBER": {
+      "expect": "red",
+      "reason": "The signed-in member home does not offer either platform installer; installation is not verified.",
+      "redReason": "Member home exposes no Windows or macOS installer download link"
+    }
+  }
+}

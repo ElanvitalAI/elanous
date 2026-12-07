@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/SUPERVISE-VIA-WORKER-REGISTRY-2": {
+      "expect": "green",
+      "reason": "The shipped policies select exact restart, stop, and approval targets from one shared census.",
+      "greenSince": "2026-12-07 SUPERVISE-VIA-WORKER-REGISTRY-2 simulation"
+    }
+  }
+}

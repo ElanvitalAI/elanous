@@ -14,3 +14,4 @@ scenarios:
   - { id: J10, module: src/ux-sim/sim-world/judging/scenarios.ts }
   - { id: J-GOAL-SPEC-CORRECTION, module: src/ux-sim/sim-world/judging/goal-spec-correction.ts }
   - { id: J-JUD-GREEN-CREDENTIAL, module: src/ux-sim/sim-world/judging/jud-green-credential.ts }
+  - { id: J-QA-SIGN-REFUSED-AGG, module: src/ux-sim/sim-world/judging/qa-sign-refused-agg.ts }

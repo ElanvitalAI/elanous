@@ -19,6 +19,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { declaredAtomicInvariant, moduleOf } from '../self-dev/goal-rubric.js';
 
 // ---------- policy (graphs/policies/fleet-decompose.yaml) ----------
 
@@ -122,6 +123,8 @@ export const expandHomePath = (p: string): string => (p === '~' ? homedir() : p.
 // ---------- the cell text ----------
 
 export interface ParsedCell {
+  /** One invariant that requires all named modules to change together. */
+  readonly atomicInvariant?: string;
   readonly title: string;
   /** Repo paths the text names (deduplicated · in order). */
   readonly namedFiles: readonly string[];
@@ -185,7 +188,9 @@ export function parseCellText(goalText: string, policy: FleetDecomposePolicy): P
   const afterId = head.includes(' — ') ? head.split(' — ').slice(1).join(' — ') : head;
   const sep = new RegExp(policy.size.titleSeparators.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
   const titleScopeItems = Math.max(0, ...afterId.split(' — ').map((seg) => seg.split(sep).filter((x) => x.trim()).length));
-  return { title, namedFiles: named, doneWhen, doneWhenClauses: doneWhen ? countDoneWhenClauses(doneWhen) : 0, openQuestions, titleScopeItems };
+  const doneWhenClauses = doneWhen ? countDoneWhenClauses(doneWhen) : 0;
+  const atomicInvariant = doneWhenClauses === 1 ? declaredAtomicInvariant(text) : undefined;
+  return { title, namedFiles: named, doneWhen, doneWhenClauses, openQuestions, titleScopeItems, ...(atomicInvariant ? { atomicInvariant } : {}) };
 }
 
 // ---------- size ----------
@@ -215,9 +220,11 @@ export interface SizeVerdict {
   readonly title_scope_items: number;
   /** Files the goal lists itself (goals-file `files:` · existing or new). */
   readonly listed_files: number;
-  /** Launched as is: the goal lists 1..size.as_is_max_listed_files files — the bounds are not read. */
+  /** Author-declared invariant accepted as one CORE across modules. */
+  readonly atomic_invariant?: string;
+  /** Short explicit file list with no independent acceptance clauses at the big bound. */
   readonly as_is: boolean;
-  /** Each bound reached, e.g. «past_failures 4 ≥ 2». Empty = small. */
+  /** Each bound reached, e.g. «past_failures 4 ≥ 2». Retained for atomic CORE decisions. */
   readonly reasons: readonly string[];
   readonly files: readonly string[];
   readonly questions: readonly string[];
@@ -243,11 +250,14 @@ export function sizeGoal(input: {
     done_when_clauses: b.doneWhenClauses, title_scope_items: b.titleScopeItems };
   const isSub = !!input.goal.parent?.trim();
   const listed = new Set(input.goal.files ?? []).size;
-  // FLEET-BATCH-NO-REFUSE: a goal that lists its few files is a capsule's work as is (the lister already scoped it)
-  const asIs = !isSub && listed > 0 && listed <= policy.size.asIsMaxListedFiles;
+  // A short file list is scoped for one capsule unless the acceptance clauses reach the split bound.
+  const modules = new Set([...input.parsed.namedFiles, ...(input.goal.files ?? [])].map(moduleOf));
+  const atomicInvariant = !isSub && modules.size > 1 ? input.parsed.atomicInvariant : undefined;
+  const asIs = !isSub && !atomicInvariant && listed > 0 && listed <= policy.size.asIsMaxListedFiles
+    && m.done_when_clauses < b.doneWhenClauses;
   const reasons = isSub || asIs ? [] : (Object.keys(m) as (keyof typeof m)[]).filter((k) => m[k] >= bound[k]).map((k) => `${k} ${m[k]} ≥ ${bound[k]}`);
-  return { kind: isSub ? 'subcell' : 'cell', size_class: reasons.length > 0 ? 'big' : 'small', open_questions: isSub ? 0 : input.parsed.openQuestions.length,
-    ...m, listed_files: listed, as_is: asIs, reasons, files: input.files, questions: isSub ? [] : input.parsed.openQuestions };
+  return { kind: isSub ? 'subcell' : 'cell', size_class: reasons.length > 0 && !atomicInvariant ? 'big' : 'small', open_questions: isSub ? 0 : input.parsed.openQuestions.length,
+    ...m, listed_files: listed, as_is: asIs, ...(atomicInvariant ? { atomic_invariant: atomicInvariant } : {}), reasons, files: input.files, questions: isSub ? [] : input.parsed.openQuestions };
 }
 
 // ---------- outcomes ledger (past failures) ----------

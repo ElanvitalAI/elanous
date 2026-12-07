@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  applyTriage, countDuplicateWorkPairs, livePrTriagePolicy, parsePrTriagePolicy, prAgingPolicyPath, prWorkFingerprint, triageRows,
+  applyTriage, applyTriageWithSmartMerge, countDuplicateWorkPairs, livePrTriagePolicy, parsePrTriagePolicy, prAgingPolicyPath, prWorkFingerprint, triageRows,
   type TriageEffects, type TriagePr, type TriageJob,
 } from './index.js';
 
@@ -39,15 +39,17 @@ const acpPrs = (): TriagePr[] => [
 
 const recorder = () => {
   const closed: number[] = []; const comments: Array<{ pr: number; body: string }> = [];
+  const events: string[] = [];
   const fx: TriageEffects = {
     ready: () => ({ ok: true }),
-    close: pr => { closed.push(pr); return { ok: true }; },
+    close: pr => { closed.push(pr); events.push(`close #${pr}`); return { ok: true }; },
+    notifySuperseded: row => { events.push(`notice #${row.pr} -> #${row.dupOf}`); return { ok: true }; },
     comment: (pr, body) => { comments.push({ pr, body }); return { ok: true }; },
     launchPregate: () => ({ ok: true }),
     alive: () => false,
     incidents: () => ({ opened: [], open: 0 }),
   };
-  return { fx, closed, comments };
+  return { fx, closed, comments, events };
 };
 
 describe('TRIAGE-DUP-EVIDENCE · same umbrella cell is not duplicate work', () => {
@@ -84,12 +86,38 @@ describe('TRIAGE-DUP-EVIDENCE · same umbrella cell is not duplicate work', () =
       mk({ pr: 42210, title: 'feat(llm): effort, again (ACP-PARITY-EFFORT)', body: 'cell: ACP-PARITY-EFFORT\n', headRef: 'hand-7/acp-parity-effort', files: [...files.slice(0, 4), 'test/acp-parity-effort-2.test.ts', 'test/acp-parity-effort.test.ts'] }),
     ];
     const rows = triageRows(prs, pol, NOW);
-    expect(rows.find(r => r.pr === 42193)).toEqual({ pr: 42193, head: head(42193), cls: 'close', why: 'superseded by #42210 (same cell ACP-PARITY-EFFORT · changed files overlap #42210 0.83 ≥ 0.8)' });
+    expect(rows.find(r => r.pr === 42193)).toEqual({ pr: 42193, head: head(42193), cls: 'close', dupOf: 42210, why: 'superseded by #42210 (same cell ACP-PARITY-EFFORT · changed files overlap #42210 0.83 ≥ 0.8)' });
     expect(rows.find(r => r.pr === 42210)?.cls).toBe('pregate');
     const { fx, closed } = recorder();
     applyTriage(rows, pol, fx, {}, new Date(NOW));
     expect(closed).toEqual([42193]);
   });
+
+  test('a shared branch or goal does not supply supersession evidence', () => {
+    const newPr = mk({ pr: 42222, title: 'New (SIM-CELL-MODE)', headRef: 'synthetic/shared', files: ['src/mode.ts'] });
+    const oldPr = mk({ pr: 42221, title: 'Old (SIM-CELL-MODE)', headRef: 'synthetic/shared', files: ['docs/mode.md'] });
+    expect(triageRows([oldPr, newPr], pol, NOW).map(r => r.cls)).toEqual(['pregate', 'pregate']);
+    const goalPrs = [oldPr, newPr].map(p => ({ ...p, title: 'Mode', cell: null, body: 'Goal: implement-mode', files: ['src/mode.ts'] }));
+    expect(triageRows(goalPrs, pol, NOW).map(r => r.cls)).toEqual(['pregate', 'pregate']);
+  });
+
+  for (const apply of [applyTriage, applyTriageWithSmartMerge]) {
+    test(`${apply.name} delivers the supersession notice before close and blocks on delivery failure`, async () => {
+      const rows = triageRows([
+        mk({ pr: 42231, title: 'Old (SIM-CELL-MODE)', files: ['src/mode.ts'] }),
+        mk({ pr: 42232, title: 'New (SIM-CELL-MODE)', files: ['src/mode.ts'] }),
+      ], pol, NOW);
+      const { fx, events } = recorder();
+      const failed = await apply(rows, pol, { ...fx, notifySuperseded: () => ({ ok: false }) }, {}, new Date(NOW));
+      expect(failed.acts[0]?.state).toBe('failed');
+      expect(events).toEqual([]);
+      const closeFailed = await apply(rows, pol, { ...fx, close: () => ({ ok: false }) }, failed.jobs, new Date(NOW));
+      expect(closeFailed.acts[0]?.state).toBe('failed');
+      const succeeded = await apply(rows, pol, fx, closeFailed.jobs, new Date(NOW));
+      expect(succeeded.acts[0]?.state).toBe('closed');
+      expect(events).toEqual(['notice #42231 -> #42232', 'close #42231']);
+    });
+  }
 
   test('below the overlap threshold the same id is still a stack', () => {
     const prs = [
@@ -105,6 +133,9 @@ describe('TRIAGE-DUP-EVIDENCE · same umbrella cell is not duplicate work', () =
       mk({ pr: 42401, title: 'b (ACP-PARITY-TUI)', body: 'Supersedes #42400 — rebuilt on main.\n', files: ['src/z.ts'] }),
     ];
     expect(triageRows(prs, pol, NOW)[0]).toMatchObject({ pr: 42400, cls: 'close', why: 'superseded by #42401 (same cell ACP-PARITY-TUI · #42401 says supersedes #42400)' });
+    const [older, newer] = prs;
+    expect(triageRows([older!, { ...newer!, title: 'b (ACP-PARITY-EFFORT)' }], pol, NOW)[0]?.cls).toBe('pregate');
+    expect(triageRows([older!, { ...newer!, body: 'The question is whether this supersedes #42400.' }], pol, NOW)[0]?.cls).toBe('pregate');
   });
 
   test('a duplicate with a same-head GREEN receipt (or not draft) is never closed — one «keep or close?» comment per head', () => {

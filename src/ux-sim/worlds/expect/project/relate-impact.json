@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/relate-impact": {
+      "expect": "green",
+      "reason": "Project knowledge keeps one active dependency per pair and the chat tool returns cited task and milestone paths.",
+      "greenSince": "2026-12-07"
+    },
+    "project/relate-impact-edge": {
+      "expect": "green",
+      "reason": "The chat tool reports cycles and dangling IDs, and deleted file dependencies retain invalidation history.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

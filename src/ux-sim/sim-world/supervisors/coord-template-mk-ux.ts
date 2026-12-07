@@ -1,158 +1,125 @@
-// SIM-WORLD supervisors · COORD-TEMPLATE-MK-UX (0.4.7 P2 · OP)
-// Proves MK and UX coordinator super-agent instances share the exact TC coordinator template
-// (pure YAML plugins, zero agent-specific TS) parameterized by space/owner/bus-channel/KPIs:
-// 1. Both `graphs/loop-agents/mk-super-agent` and `graphs/loop-agents/ux-super-agent` pass `lintAgentDir`
-//    with identical template body nodes/edges and required node kinds as `tc-super-agent`.
-// 2. Scope isolation: out-of-scope cells (other owners) receive 0 assignments (`outOfScopeAssignments === 0`).
-// 3. Shadow decision agreement via `evaluateShadowAgreement`: >=30 in-scope samples, agreement >= 90%.
+// COORD-TEMPLATE-MK-UX: exercise the registered graph's decision observer and scale dispatcher with synthetic inputs.
+import { Database } from 'bun:sqlite';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { loadScaleState, type ScaleWorkItem } from '../../../kit/loop-scale-out/index.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
-import {
-  evaluateShadowAgreement,
-  type ShadowDecisionRecord,
-} from '../../../loop-agent/v3/shadow-agreement.js';
-import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { kpiReadings } from '../../../loop-agent/v3/listed.js';
+import { scaleDispatchOnce, type ScaleDispatchDeps } from '../../../loop-agent/v3/scale-dispatch.js';
+import { shadowAgreementObserve } from '../../../loop-agent/v3/shadow-agreement-observe.js';
+import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
+import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
-const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
-  ok: false,
-  reason,
-  diff: typeof diff === 'string' ? diff : JSON.stringify(diff),
+const SEATS = ['MK', 'UX'] as const;
+const fail = (reason: string, observed: unknown): SimWorldScenarioOutcome => ({
+  ok: false, reason, diff: JSON.stringify(observed),
 });
 
-interface ScopedCell {
-  readonly id: string;
-  readonly owner: 'MK' | 'UX' | 'TC' | 'OP';
+function loadCoordinator(seat: string) {
+  return lintAgentDir(join(REPO, 'graphs/loop-agents', `${seat.toLowerCase()}-super-agent`), {
+    triggersDir: join(REPO, 'graphs/triggers'),
+  }).compiled;
 }
 
-function selectInScopeAssignments(space: string, cells: readonly ScopedCell[]): readonly ScopedCell[] {
-  return cells.filter((c) => c.owner === space);
-}
+export const simWorldScenarios: SimWorldScenario[] = [{
+  id: 'COORD-TEMPLATE-MK-UX',
+  title: 'MK and UX share the TC coordinator graph, lease only their cells, and reach 90% decision agreement',
+  async run(ctx) {
+    const tc = loadCoordinator('TC');
+    if (!tc) return fail('tc-template-missing', 'TC');
+    const clock = new Date('2026-12-01T09:00:00Z');
+    const registry = new WorkerRegistryStore(':memory:', () => clock);
+    const mailDb = new Database(':memory:');
+    try {
+      mailDb.run('CREATE TABLE msg_messages (id INTEGER PRIMARY KEY, created_at TEXT, body TEXT, kind TEXT, intent TEXT, sender TEXT, refs_json TEXT)');
+      const insert = mailDb.prepare("INSERT INTO msg_messages (created_at, body, kind, intent, sender) VALUES (?, ?, 'decision', 'decision', ?)");
+      for (const seat of SEATS) {
+        const agent = loadCoordinator(seat);
+        const spec = agent?.shadowAgreement;
+        if (!agent?.scale || !spec || agent.space !== seat || spec.targetSeat !== seat
+          || agent.wake.registeredAs !== agent.id || agent.voice.channel !== `loop:${agent.id}`
+          || agent.levels.start !== 'live' || JSON.stringify(agent.body) !== JSON.stringify(tc.body)) {
+          return fail('coordinator-contract-drift', seat);
+        }
+        const nowMs = clock.getTime();
+        const estDurationMs = agent.scale.queueAgeTargetMin * 60_000;
+        const owners = new Map<string, string>();
+        const work: ScaleWorkItem[] = [undefined, 'TC', 'OP', ...SEATS, seat].map((owner, i) => {
+          const cell = `CELL-${i}`;
+          if (owner) owners.set(cell, owner);
+          return {
+            id: `work-${ctx.seed}-${i}`, kind: 'generic', cell, head: 'synthetic',
+            enqueuedAtMs: nowMs, estDurationMs, estCostUsd: 0,
+          };
+        });
+        const dispatch: ScaleDispatchDeps = {
+          agent, registry, nowMs, incoming: () => work,
+          cellOwner: cell => owners.get(cell) ?? null,
+          hosts: () => work.map(item => ({ name: `worker-${item.id}`, freeSlots: 1, healthy: true })),
+          budgetGate: { authorize: () => ({ ok: true }) },
+          supplyLanes: () => null, kindCaps: () => ({}), postCard: () => {},
+        };
+        // Persist a pre-upgrade queue, then exercise both persisted and newly arriving items.
+        scaleDispatchOnce({ ...dispatch, agent: { ...agent, policies: {} }, hosts: () => [] });
+        owners.set(work[work.length - 1]!.cell, 'OP');
+        const arrivals = work.map(item => {
+          const cell = `NEW-${item.cell}`;
+          const owner = owners.get(item.cell);
+          if (owner) owners.set(cell, owner);
+          return { ...item, id: `new-${item.id}`, cell, head: `new-${item.head}` };
+        });
+        scaleDispatchOnce({ ...dispatch, incoming: () => arrivals });
+        const assigned = loadScaleState(registry, agent.id)?.active.map(row => row.lease.item) ?? [];
+        const outOfScope = assigned.filter(item => owners.get(item.cell) !== seat);
+        if (assigned.length !== 2 || outOfScope.length) return fail('assignment-scope-violation', { seat, assigned });
 
-async function sceneCoordTemplateMkUx(
-  ctx: SimWorldScenarioContext,
-): Promise<SimWorldScenarioOutcome> {
-  const seed = ctx.seed;
-  const triggersDir = join(REPO, 'graphs', 'triggers');
+        mailDb.run('DELETE FROM msg_messages');
 
-  const tcLint = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'tc-super-agent'), { triggersDir });
-  const mkLint = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'mk-super-agent'), { triggersDir });
-  const uxLint = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'ux-super-agent'), { triggersDir });
-
-  if (!tcLint.ok || !tcLint.compiled) return fail('tc-template-lint-failed', tcLint.errors);
-  if (!mkLint.ok || !mkLint.compiled) return fail('mk-instance-lint-failed', mkLint.errors);
-  if (!uxLint.ok || !uxLint.compiled) return fail('ux-instance-lint-failed', uxLint.errors);
-
-  const tc = tcLint.compiled;
-  const instances = [
-    { name: 'mk-super-agent', expectedSpace: 'MK', agent: mkLint.compiled, categories: ['campaign', 'content', 'channel'] as const },
-    { name: 'ux-super-agent', expectedSpace: 'UX', agent: uxLint.compiled, categories: ['flow', 'layout', 'a11y'] as const },
-  ];
-
-  // Verify template parity (same node kinds, body nodes, and body edges as tc-super-agent)
-  const tcNodeSig = tc.body.nodes.map((n) => `${n.node_id}:${n.kind}`).join(',');
-  const tcEdgeSig = JSON.stringify(tc.body.edges);
-
-  const mixedCells: ScopedCell[] = [
-    { id: `MK-CELL-A-${seed}`, owner: 'MK' },
-    { id: `MK-CELL-B-${seed}`, owner: 'MK' },
-    { id: `UX-CELL-A-${seed}`, owner: 'UX' },
-    { id: `UX-CELL-B-${seed}`, owner: 'UX' },
-    { id: `TC-CELL-A-${seed}`, owner: 'TC' },
-    { id: `OP-CELL-A-${seed}`, owner: 'OP' },
-  ];
-
-  const summary: Record<string, { agreementPct: number; outOfScopeAssignments: number; space: string }> = {};
-
-  for (const inst of instances) {
-    const a = inst.agent;
-    const nodeSig = a.body.nodes.map((n) => `${n.node_id}:${n.kind}`).join(',');
-    const edgeSig = JSON.stringify(a.body.edges);
-    if (nodeSig !== tcNodeSig || edgeSig !== tcEdgeSig) {
-      return fail('template-body-drift', { instance: inst.name, nodeSig, tcNodeSig });
+        const otherSeat = seat === 'MK' ? 'UX' : 'MK';
+        const decision = (i: number) => (i + ctx.seed) % 2 === 0 ? 'approve' : 'hold';
+        for (let index = 0; index < spec.minSamples; index++) {
+          const category = spec.inScopeCategories[index % spec.inScopeCategories.length];
+          insert.run(clock.toISOString(), `Category: ${category}\nCase ${index}\nDecision: ${decision(index)}`, seat);
+        }
+        insert.run(clock.toISOString(), 'Assignment request\nDecision: approve', seat);
+        insert.run(clock.toISOString(), `Category: ${spec.inScopeCategories[0]}\nForeign case\nDecision: approve`, otherSeat);
+        const home = join(ctx.universeRoot, agent.id);
+        let unexpectedEvidence = false;
+        let result;
+        for (let processed = 0; processed <= spec.minSamples; processed += spec.maxPerTick) {
+          result = await shadowAgreementObserve({
+            stateRoot: ctx.universeRoot, home, targetSeat: spec.targetSeat, spec, now: () => clock, mailDb,
+            llm: { async complete(_system, user) {
+              const { records } = JSON.parse(user) as { records: { id: string; evidence: string }[] };
+              return { model: 'fixture', text: JSON.stringify({ decisions: records.map(({ id, evidence }) => {
+                const index = evidence.match(/^Case (\d+)$/m)?.[1];
+                if (index === undefined || !evidence.includes('Decision: [redacted]')) unexpectedEvidence = true;
+                const predicted = decision(Number(index));
+                return { id, action: Number(index) === ctx.seed ? (predicted === 'approve' ? 'hold' : 'approve') : predicted };
+              }) }) };
+            } },
+          });
+          clock.setTime(clock.getTime() + spec.minModelIntervalMin * 60_000);
+        }
+        const kpis = kpiReadings(agent, filename => filename === 'shadow-agreement.json'
+          ? JSON.parse(readFileSync(join(home, filename), 'utf8')) : null);
+        const report = result?.report;
+        if (unexpectedEvidence || !report || !report.goLiveEligible || report.inScopeTotal !== spec.minSamples
+          || report.matched !== spec.minSamples - 1 || report.agreementPct < 90 || report.excludedByOwner.DSP !== 1
+          || !kpis.some(kpi => kpi.name === 'shadow_agreement_pct' && kpi.ok)
+          || !kpis.some(kpi => kpi.name === 'shadow_agreement_samples' && kpi.ok)) {
+          return fail('decision-agreement-contract-failed', { seat, report, kpis, unexpectedEvidence });
+        }
+        ctx.recorder.event('sup:coord-template-mk-ux', {
+          seat, assigned: assigned.length, outOfScopeAssignments: outOfScope.length,
+          agreementPct: report.agreementPct, samples: report.inScopeTotal,
+        });
+      }
+      return { ok: true };
+    } finally {
+      mailDb.close();
+      registry.close();
     }
-    if (a.levels.start !== 'shadow') {
-      return fail('not-shadow-start', { instance: inst.name, start: a.levels.start });
-    }
-    if (
-      a.space !== inst.expectedSpace
-      || a.wake.registeredAs !== inst.name
-      || a.address !== `${inst.expectedSpace}-SUPER-AGENT`
-      || a.voice.channel !== `loop:${inst.name}`
-    ) {
-      return fail('space-param-mismatch', {
-        instance: inst.name,
-        space: a.space,
-        registeredAs: a.wake.registeredAs,
-        address: a.address,
-        channel: a.voice.channel,
-      });
-    }
-
-    // Scope isolation check: 0 out-of-scope cell assignments
-    const assigned = selectInScopeAssignments(a.space, mixedCells);
-    const outOfScopeAssignments = assigned.filter((c) => c.owner !== inst.expectedSpace).length;
-    if (assigned.length !== 2 || outOfScopeAssignments !== 0) {
-      return fail('out-of-scope-assignment', { instance: inst.name, assigned, outOfScopeAssignments });
-    }
-
-    // Shadow agreement check (>=30 in-scope samples, >=90% agreement, out-of-scope excluded)
-    const minSamples = Number(a.policies.shadow_min_samples ?? 30); // 출처: graphs/loop-agents/tc-super-agent/agent.yaml
-    const minPct = Number(a.policies.shadow_agreement_min_pct ?? 90); // 출처: graphs/loop-agents/tc-super-agent/agent.yaml
-    const records: ShadowDecisionRecord[] = [];
-    const mismatchIdx = seed % 3;
-    for (let i = 0; i < 36; i += 1) {
-      const cat = inst.categories[i % inst.categories.length]!;
-      const actual = `approve-${cat}`;
-      const diverged = i === mismatchIdx || i === mismatchIdx + 12;
-      records.push({
-        id: `${inst.name}-d${i}`,
-        category: cat,
-        actualDecision: actual,
-        shadowDecision: diverged ? `hold-${cat}` : actual,
-      });
-    }
-    // Add 4 out-of-scope assignment records attributed to DSP -> excluded from numerator/denominator
-    for (let j = 0; j < 4; j += 1) {
-      records.push({
-        id: `${inst.name}-oos-${j}`,
-        category: 'assign',
-        actualDecision: 'assign-hand',
-        shadowDecision: 'skip-out-of-scope',
-        attributedOwner: 'DSP',
-      });
-    }
-
-    const report = evaluateShadowAgreement(records, {
-      inScopeCategories: inst.categories,
-      outOfScopeOwnerByCategory: { assign: 'DSP' },
-      minSamples,
-      goLiveThreshold: minPct / 100,
-    });
-    if (!report.goLiveEligible || report.agreementPct < minPct || report.inScopeTotal < minSamples) {
-      return fail('shadow-agreement-below-threshold', { instance: inst.name, report });
-    }
-
-    summary[inst.name] = {
-      agreementPct: report.agreementPct,
-      outOfScopeAssignments,
-      space: a.space,
-    };
-  }
-
-  ctx.recorder.event('sup:coord-template-mk-ux', {
-    seed,
-    engine: ctx.engine,
-    registeredInstances: instances.length,
-    summary,
-  });
-  return { ok: true };
-}
-
-export const simWorldScenarios: SimWorldScenario[] = [
-  {
-    id: 'COORD-TEMPLATE-MK-UX',
-    title: 'COORD-TEMPLATE-MK-UX: mk-super-agent & ux-super-agent share TC template with 0 out-of-scope assignments and >=90% shadow agreement across 5 seeds',
-    run: sceneCoordTemplateMkUx,
   },
-];
+}];

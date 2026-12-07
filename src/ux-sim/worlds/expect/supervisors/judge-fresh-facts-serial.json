@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FRESH-FACTS-SERIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Remote PR facts preserve ordered signing and local receipt revalidation"
+    }
+  }
+}

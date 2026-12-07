@@ -51,5 +51,18 @@ picker:
     - { id: eln, label: Elanous, command: eln, providers: [], resume: '', prompt_arg: false }
     - { id: claude, label: Claude Code, command: claude, providers: [claude, anthropic], resume: '--continue', prompt_arg: true }
     - { id: codex, label: Codex, command: codex, providers: [codex], resume: 'resume --last', prompt_arg: true }
-    - { id: agy, label: Antigravity, command: agy, providers: [agy, gemini], resume: '', prompt_arg: false }
+    # The pane route resolves this program with the same policy as the terminal picker.
+    - { id: agy, label: Antigravity, body: agy, providers: [agy, gemini], resume: '', prompt_arg: false }
     - { id: shell, label: Shell, command: '', providers: [], resume: '', prompt_arg: false }
+
+# DESKTOP-CHAT-TERMINAL-WIDGET — compact output snapshot in Chat.
+chat_terminal:
+  tail_lines: 5
+  line_chars: 320
+  tools:
+    sideshell: SideShell
+    agent-mission: Agent mission
+    eln mission: Elanous mission
+  approval_options:
+    - { id: approve, label: Approve }
+    - { id: reject, label: Reject }

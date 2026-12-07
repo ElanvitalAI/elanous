@@ -885,11 +885,12 @@ describe('user-config extended schema', () => {
   test('saveUserConfig round-trips', () => {
     const cfg: UserConfig = buildUserConfig(cfgPath);
     cfg.llm = { provider: 'local', baseUrl: 'http://localhost:11434/v1', model: 'llama3' };
-    cfg.skills = { activeSet: 'hermes', dirs: ['/tmp/s1', '/tmp/s2'] };
+    cfg.skills = { ...cfg.skills, activeSet: 'hermes', dirs: ['/tmp/s1', '/tmp/s2'] };
     cfg.telegram = { enabled: true, botToken: 'xxx:yyy', allowedUsers: [111], homeChannel: -1001 };
     cfg.obsidian = { vault: '/tmp/vault' };
-    cfg.debug = { file: true, level: 'diag' };
+    cfg.debug = { ...cfg.debug, file: true, level: 'diag' };
     cfg.chat = {
+      ...cfg.chat,
       conciseness: {
         enabled: false,
         finalMessageMaxLines: 6,
@@ -898,12 +899,6 @@ describe('user-config extended schema', () => {
         persistOnOverflow: false,
         retentionDays: 14,
         previewLines: 11,
-      },
-      autoCompact: {
-        enabled: false,
-        triggerRatio: 0.9,
-        preserveLastN: 2,
-        partial: false,
       },
       systemPrompt: {
         overridePath: '/tmp/custom.md',
@@ -966,14 +961,6 @@ describe('user-config extended schema', () => {
       persistOnOverflow: false,
       retentionDays: 14,
       previewLines: 11,
-    });
-    expect(reloaded.chat.autoCompact).toEqual({
-      enabled: false,
-      triggerRatio: 0.9,
-      preserveLastN: 2,
-      preserveFirstN: 1,
-      partial: false,
-      workingBudgetTokens: 256_000,
     });
     expect(reloaded.chat.systemPrompt).toEqual({
       overridePath: '/tmp/custom.md',

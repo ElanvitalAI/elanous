@@ -29,6 +29,7 @@ export const rollupPath = (stateRoot: string): string => join(homeostasisHome(st
 
 export interface CyclePorts {
   dump(o: DumpOptions): Promise<DumpRun>;
+  releaseDumpDefinitions?(): void;
   /** owner (liaison `up` · null = unknown → the dump's L0) and SLA minutes of an address */
   liaison(address: string): { owner: string | null; slaMin: number | null };
   fleet(): FleetOutcome | null;
@@ -139,6 +140,7 @@ async function commitLocked(pc: PendingCycle): Promise<CycleResult> {
       drills.set(f.key, file);
     } catch { /* a drill that fails leaves the card without a page */ }
   }
+  ports.releaseDumpDefinitions?.();
   const page = join(home, 'latest.md');
   const line = homeostasisLine(dx);
   // ── send BEFORE commit (review fix 5): a card / storm / escalation is recorded as sent only when the post succeeded (id) or the
@@ -218,8 +220,19 @@ function drillExtras(stateRoot: string, id: string, d: AgentDump, policy: Homeos
 export const msgStoreOf = (stateRoot: string): string => join(stateRoot, 'msg', 'messages.db');
 
 export function liveCyclePorts(stateRoot: string, msgPath: string = msgStoreOf(stateRoot), selected?: HomeostasisPolicy): CyclePorts {
+  let collector: Promise<CyclePorts['dump']> | undefined;
+  const dump: CyclePorts['dump'] = async options => {
+    collector ??= import('../../loop-agent/v3/loop-dump-cli.js').then(module => module.createLoopDumpCollector());
+    return (await collector)(options);
+  };
   return {
-    async dump(o) { const { runLoopDump } = await import('../../loop-agent/v3/loop-dump-cli.js'); return runLoopDump(o); },
+    dump,
+    releaseDumpDefinitions() {
+      if (!collector) return;
+      collector = undefined;
+      // Reclaim the overview and drill definitions before opening the mail ledger.
+      Bun.gc(true);
+    },
     liaison(address) {
       try {
         const { loadLiaisonMap } = require('../liaison/index.js') as typeof import('../liaison/index.js');
@@ -272,7 +285,7 @@ export function liveCyclePorts(stateRoot: string, msgPath: string = msgStoreOf(s
     },
     post(key, to, body, kind) {
       try {
-        const { appendOnce } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+        const { appendOnce } = require('../../msg/append-once.js') as typeof import('../../msg/append-once.js');
         const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
         const store = openMsgStore(msgPath);
         try {
@@ -282,9 +295,8 @@ export function liveCyclePorts(stateRoot: string, msgPath: string = msgStoreOf(s
       } catch { return false; }
     },
     async drill(id) {
-      const { runLoopDump } = await import('../../loop-agent/v3/loop-dump-cli.js');
       const { renderAgentMd, loadLoopDumpPolicy } = await import('../../loop-agent/v3/loop-dump.js');
-      const r = await runLoopDump({ stateRoot, agent: id, write: false, seats: false, ...(msgPath ? { msgPath } : {}) });
+      const r = await dump({ stateRoot, agent: id, write: false, seats: false, ...(msgPath ? { msgPath } : {}) });
       const d = r.loops[0];
       return d ? { md: renderAgentMd(d, loadLoopDumpPolicy()), dump: d } : null;
     },

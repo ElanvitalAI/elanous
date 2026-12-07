@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "elan-comm/ELAN-COMM-SIM-MATRIX": {
-      "expect": "red",
-      "reason": "The organ event writer does not yet provide the communication envelope and ledger acknowledgements; transport situations remain unexercised.",
-      "redReason": "organ event has no idempotency key"
+      "expect": "green",
+      "greenSince": "0.4.7 ELAN-COMM-SIM-MATRIX",
+      "reason": "Synthetic transport events exercise durable communication and reconcile 100 organ ledger acknowledgements."
     }
   }
 }

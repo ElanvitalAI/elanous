@@ -16,7 +16,7 @@ import { agentEntry, remoteMark } from './agent-entry.js';
 import { heartbeatRow, isLoopTabTitle, loopFoldKey, loopsFoldedByDefault, loopsSubHead, type LoopFacts } from './loop-agents.js';
 import { CEO_CROWN_BADGE, formatCeoWaitingAge } from './ceo-badge-failover.js';
 import { WORKER_GROUP_FOLDED_BY_DEFAULT, workerGroupKey, workerGroupName, workerGroupSummaryParts } from './side-workers.js';
-import type { ParentSubagentGroup, SubagentStatusColor, SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
+import { liveParentPane, PARENT_GONE, type ElsGhost, type ParentSubagentGroup, type SubagentStatusColor, type SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
 
 export interface SpaceTabRow extends PaneRow {
   readonly command?: readonly string[];
@@ -24,6 +24,8 @@ export interface SpaceTabRow extends PaneRow {
   readonly agent?: string;
   /** ELS-TAB-STATE-BADGE: the server's stall verdict for the pane (a working pane with no event for the window). */
   readonly stalled?: boolean;
+  readonly capsuleGhost?: ElsGhost | null;
+  readonly liveParentProcess?: boolean;
   /** ELS-POD-TAB: the pane's physical place from the ls answer ({ host, runtime }); a pod runtime draws the tab badge. */
   readonly place?: { readonly host?: string; readonly runtime: 'process' | 'pod' };
   /** ELS-AGENTS-HIDE-SHELL: the server says the pane runs a bare shell now (kind «shell», or a shell command with no agent in front). */
@@ -45,8 +47,18 @@ const POD_BADGE = '[pod]';
 
 /** `els ls` rows with each pane's command (for its emoji); same order and the same skips as parsePaneRows. */
 export function withCommands(rows: readonly PaneRow[], listJson: string): SpaceTabRow[] {
-  let panes: unknown;
-  try { panes = (JSON.parse(listJson) as { panes?: unknown }).panes; } catch { panes = undefined; }
+  let listed: { panes?: unknown; capsules?: unknown } | undefined;
+  try { listed = JSON.parse(listJson); } catch { /* no metadata */ }
+  const panes = listed?.panes;
+  const ghosts = new Map<string, ElsGhost | null>();
+  if (Array.isArray(listed?.capsules)) {
+    for (const cap of listed.capsules) {
+      if (typeof cap?.workerId === 'string' && (cap.ghost === 'stalled' || cap.ghost === 'hidden' || cap.ghost === null)) {
+        ghosts.set(cap.workerId, cap.ghost);
+      }
+    }
+  }
+  const liveParents = new Set<string>();
   const commands = new Map<string, readonly string[]>();
   const agents = new Map<string, string>();
   const stalled = new Set<string>();
@@ -58,6 +70,7 @@ export function withCommands(rows: readonly PaneRow[], listJson: string): SpaceT
     for (const raw of panes) {
       const row = raw as { pane?: unknown; command?: unknown; kind?: unknown; fgCommand?: unknown; stalled?: unknown; place?: unknown };
       if (!raw || typeof row.pane !== 'string') continue;
+      if (liveParentPane(raw)) liveParents.add(row.pane);
       if (row.stalled === true) stalled.add(row.pane);
       const exit = (raw as { exit?: { reason?: unknown; tail?: unknown } }).exit;
       if (exit && typeof exit.reason === 'string') {
@@ -82,7 +95,10 @@ export function withCommands(rows: readonly PaneRow[], listJson: string): SpaceT
       }
     }
   }
-  return rows.map((row) => ({ ...row, ...facts.get(row.pane), ...(bareShells.has(row.pane) ? { bareShell: true } : {}), ...(commands.has(row.pane) ? { command: commands.get(row.pane)! } : {}), ...(agents.has(row.pane) ? { agent: agents.get(row.pane)! } : {}), ...(stalled.has(row.pane) ? { stalled: true } : {}), ...(places.has(row.pane) ? { place: places.get(row.pane)! } : {}), ...(exits.has(row.pane) ? { exit: exits.get(row.pane)! } : {}) }));
+  return rows.map((row) => {
+    const capsuleGhost = row.capsuleWorkerId ? ghosts.get(row.capsuleWorkerId) : undefined;
+    return { ...row, ...(capsuleGhost !== undefined ? { capsuleGhost } : {}), ...(liveParents.has(row.pane) && !row.remote ? { liveParentProcess: true } : {}), ...facts.get(row.pane), ...(bareShells.has(row.pane) ? { bareShell: true } : {}), ...(commands.has(row.pane) ? { command: commands.get(row.pane)! } : {}), ...(agents.has(row.pane) ? { agent: agents.get(row.pane)! } : {}), ...(stalled.has(row.pane) ? { stalled: true } : {}), ...(places.has(row.pane) ? { place: places.get(row.pane)! } : {}), ...(exits.has(row.pane) ? { exit: exits.get(row.pane)! } : {}) };
+  });
 }
 
 const AGENT_KINDS = new Set(['eln', 'codex', 'claude', 'grok']);
@@ -366,13 +382,36 @@ export const masterBadge = (row: { readonly master?: boolean }): string => row.m
 export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, height: number, home?: string, ceoPendingRed = 0, emptyCoordinators: readonly { wsId: string; name: string; remote?: string; stale?: boolean }[] = [], selectedEmpty?: string, agentsOrder: 'grouped' | 'status' = 'grouped', actingSeat?: string, listTop?: number, groupFolds: GroupFolds = new Map(), activeOnly = false, spacesTop?: number, loopFacts: ReadonlyMap<string, LoopFacts> = new Map(), recentlyIdle: ReadonlySet<string> = new Set(), ceoOldestAgeMs?: number, subagentUx?: SubagentUxProjection): SpaceListLayout {
   // ELS-SIDE-WORKER-GROUPS (대표 12-03): worker-registry rows whose parent is not a pane here are not tabs — they leave the
   // spaces and their counts and are drawn folded per parent in their own section after every tab (sideWorkerItems below).
+  const livePanes = new Set(rows.filter((row) => row.liveParentProcess).map((row) => row.pane));
+  const ghosts = new Map(subagentUx?.elsGhosts?.(livePanes));
+  const capsuleIds = new Set<string>();
+  for (const row of rows) {
+    if (!row.capsuleWorkerId) continue;
+    capsuleIds.add(row.capsuleWorkerId);
+    if (row.stale || row.capsuleGhost === null) ghosts.delete(row.capsuleWorkerId);
+    else if (row.capsuleGhost) ghosts.set(row.capsuleWorkerId, row.capsuleGhost);
+  }
+  const hiddenCount = [...ghosts.values()].filter((ghost) => ghost === 'hidden').length;
+  rows = rows.flatMap((row) => {
+    if (row.stale && row.capsuleGhost) return [{ ...row, capsuleGhost: null }];
+    const ghost = row.capsuleWorkerId ? ghosts.get(row.capsuleWorkerId) : undefined;
+    if (ghost === 'hidden') return [];
+    if (ghost === 'stalled') return [{ ...row, state: 'stalled', seatState: undefined, capsuleGhost: ghost }];
+    return [row];
+  });
+  const sidebarGroup = (pane: string): ParentSubagentGroup | undefined => {
+    const group = subagentUx?.parentGroup(pane);
+    if (!group) return undefined;
+    const stalled = group.children.filter((child) => child.state === 'working' && ghosts.has(child.workerId)).length;
+    return stalled ? { ...group, runningCount: group.runningCount - stalled, wipCount: group.wipCount - stalled } : group;
+  };
   const workerRows = rows.filter(isSideWorkerRow);
   if (workerRows.length > 0) rows = rows.filter((row) => !isSideWorkerRow(row));
   const listed = rows;
   rows = logicalSpaceRows(rows);
   const chosen = selectedEmpty ?? selectedSpace(rows, selectedPane);
   type Item = { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly color?: SubagentStatusColor; readonly bold?: boolean; readonly coordinator?: boolean; readonly dimTail?: string; readonly group?: { readonly ws: string; readonly folded: boolean }; readonly band?: { readonly name: string; readonly right: string }; readonly painted?: string };
-  const rowHasSubagentWip = (row: SpaceTabRow): boolean => (row.subagentWip ?? subagentUx?.parentGroup(row.pane)?.wipCount ?? 0) > 0;
+  const rowHasSubagentWip = (row: SpaceTabRow): boolean => (row.subagentWip ?? sidebarGroup(row.pane)?.wipCount ?? 0) > 0;
   const isRowActive = (row: SpaceTabRow): boolean => isActiveSeat(row) || rowHasSubagentWip(row);
   // 출처: OP #134199/#134203 — 스페이스 줄에는 동작 상태를 표시하지 않는다(조율자 ⭐ 표식과 원격 사망 ✕만).
   const isActing = (row: SpaceTabRow): boolean => !!actingSeat && !row.remote && row.seat === actingSeat;
@@ -467,24 +506,24 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
           if (twoLine && row.exit?.last) out.push({ text: headCells(`       ${row.exit.last}`, width), mode: 'dim' });
           continue;
         }
-        const subGroup = subagentUx?.parentGroup(row.pane);
+        const subGroup = sidebarGroup(row.pane);
         const mark = row.stale ? UNREACHABLE_MARK : leadMark(row, subGroup);
         const coordinator = isSpaceCoordinatorRow(row, space.name);
         // DEMO-FANOUT-LIVE-OP-SEAT: a worker child sits indented under its parent («↳») with ✓ once its task turn finished;
         // the parent carries «done/total» of its children.
         const child = !!row.parentPane && ordered.some((entry) => entry.row.pane === row.parentPane);
         const progress = workerProgress(row.pane, rows);
-        const subBadge = subGroup?.badgeText ? ` ${subGroup.badgeText}` : '';
         const indent = child ? '  ↳ ' : '';
         const entry = agentEntry({ name: `${row.seat ?? (row.agent && labelName(row) === row.agent ? space.name.toLocaleUpperCase() : labelName(row))}${row.remote ? `@${row.remote.toLowerCase()}` : ''}`, title: tabName(row.title), ...(row.agent ? { agent: row.agent } : {}), ...(row.model ? { model: row.model } : {}), ...(row.command ? { command: row.command } : {}), groupSpace: space.name, ...(row.remote ? { remote: row.remote } : {}), ...(row.lastEventAtMs ? { lastEventAtMs: row.lastEventAtMs } : {}), ...(row.display ? { display: row.display } : {}) }, now);
         const capsuleBadge = row.capsuleWorkerId ? [row.capsuleTier ? `[${row.capsuleTier}]` : undefined, row.capsuleElapsed].filter(Boolean).join(' ') : '';
-        const capsuleSuffix = capsuleBadge ? ` ${capsuleBadge}` : '';
+        const capsuleSuffix = row.capsuleGhost ? ` · ${PARENT_GONE}` : capsuleBadge ? ` ${capsuleBadge}` : '';
         const detail = row.capsuleWorkerId
           ? [row.capsuleKind, row.capsuleTier, row.capsuleElapsed, entry.detail].filter(Boolean).join(' · ')
           : entry.detail;
-        out.push({ text: badgedLine(` ${indent}${mark} ${isActing(row) ? '[OP 대행] ' : ''}${entry.head}`, `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${row.stale ? '' : unreadBadge(row)}${child && workerDone(row) ? ' ✓' : ''}${progress ? ` ${progress.done}/${progress.total}` : ''}${capsuleSuffix}`, width - 1), pane: row.pane, ws: space.wsId, ...(row.spaceCoordinator || coordinator ? { bold: true } : {}), ...(coordinator ? { coordinator: true } : {}), ...(entry.model ? { dimTail: entry.model } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
+        out.push({ text: badgedLine(` ${indent}${mark} ${isActing(row) ? '[OP 대행] ' : ''}${entry.head}`, `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${row.stale ? '' : unreadBadge(row)}${child && workerDone(row) ? ' ✓' : ''}${progress ? ` ${progress.done}/${progress.total}` : ''}${capsuleSuffix}`, width - 1), pane: row.pane, ws: space.wsId, ...(row.capsuleGhost ? { color: 'yellow' as const } : {}), ...(row.spaceCoordinator || coordinator ? { bold: true } : {}), ...(coordinator ? { coordinator: true } : {}), ...(entry.model ? { dimTail: entry.model } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
         if (twoLine && detail) out.push({ text: headCells(`    ${child ? '    ' : ''}${detail}`, width), mode: 'dim' });
         for (const sub of subagentUx?.elsLeftRows(row.pane) ?? []) {
+          if (ghosts.has(sub.workerId) || capsuleIds.has(sub.workerId)) continue;
           out.push({
             text: headCells(sub.text, width),
             pane: sub.spectatorPaneId,
@@ -566,6 +605,13 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
     }
     items.push(...workerItems);
   }
+  for (const group of subagentUx?.allGroups ?? []) {
+    for (const child of group.children) {
+      if (ghosts.get(child.workerId) !== 'stalled' || capsuleIds.has(child.workerId)) continue;
+      items.push({ text: headCells(`  ↳ ⏸ ${PARENT_GONE} · ${child.goal}`, width), color: 'yellow', pane: child.spectatorPaneId, ws: listed.find((row) => row.pane === selectedPane)?.wsId ?? listed[0]?.wsId ?? 'CAPSULES', ...(child.spectatorPaneId === selectedPane ? { mode: 'focus' as const } : {}) });
+    }
+  }
+  if (hiddenCount > 0) items.splice(agentsFrom < 0 ? 0 : agentsFrom + PINNED_AGENT_ROWS, 0, { text: headCells(` ${hiddenCount} stalled hidden`, width), mode: 'dim' });
   const head = height >= 3;
   const foot = height >= 2;
   const room = height - (head ? 1 : 0) - (foot ? 1 : 0);
@@ -685,13 +731,13 @@ export const isSideWorkerRow = (row: Pick<SpaceTabRow, 'capsuleHeadless' | 'caps
  * the line or ctrl+b on a member toggles it, the same group fold as a space); opened, each member under it with its real body
  * word. Groups keep first-seen order (a state change repaints, never moves a line). «Active» keeps only groups with a running member.
  */
-export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, groupFolds: GroupFolds = new Map(), activeOnly = false): { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly group?: { readonly ws: string; readonly folded: boolean } }[] {
+export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, groupFolds: GroupFolds = new Map(), activeOnly = false): { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly color?: SubagentStatusColor; readonly group?: { readonly ws: string; readonly folded: boolean } }[] {
   const groups = new Map<string, SpaceTabRow[]>();
   for (const row of workers) {
     const key = row.capsuleGroup ?? '';
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
-  const out: { text: string; ws?: string; pane?: string; mode?: 'focus' | 'dim'; group?: { ws: string; folded: boolean } }[] = [];
+  const out: { text: string; ws?: string; pane?: string; mode?: 'focus' | 'dim'; color?: SubagentStatusColor; group?: { ws: string; folded: boolean } }[] = [];
   for (const [group, members] of groups) {
     const running = members.some((row) => wordOfState(row.state) === 'working');
     const holdsSelection = members.some((row) => row.pane === selectedPane);
@@ -699,13 +745,15 @@ export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: s
     const key = workerGroupKey(group);
     const folded = groupFolds.get(key) ?? (holdsSelection ? false : WORKER_GROUP_FOLDED_BY_DEFAULT);
     const summary = workerGroupSummaryParts(members.map((row) => ({ state: wordOfState(row.state), ...(row.capsuleKind ? { kindLabel: row.capsuleKind } : {}), ...(row.capsuleFanout ? { fanout: row.capsuleFanout } : {}) })));
+    const stalled = members.filter((row) => row.capsuleGhost === 'stalled').length;
+    const stallTail = stalled ? ` · ${stalled} ${running ? 'stalled' : PARENT_GONE}` : '';
     const headText = ` ${folded ? GROUP_FOLDED : GROUP_OPEN} ${workerGroupName(group)} ▸ ${summary.main}`;
-    out.push({ text: fitKeepingTail(headText, summary.running, width), group: { ws: key, folded }, ...(running ? {} : { mode: 'dim' as const }) });
+    out.push({ text: fitKeepingTail(headText, summary.running + stallTail, width), group: { ws: key, folded }, ...(running ? {} : { mode: 'dim' as const }) });
     if (folded) continue;
     for (const row of members) {
       const title = row.capsuleFanout && row.title.startsWith(`${row.capsuleFanout}:`) ? row.title.slice(row.capsuleFanout.length + 1) : row.title;
-      const badge = row.capsuleElapsed ? ` ${row.capsuleElapsed}` : '';
-      out.push({ text: fitKeepingTail(`   ${leadMark(row)} ${title}`, badge, width - 1), pane: row.pane, ws: row.wsId, ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
+      const badge = row.capsuleGhost ? ` · ${PARENT_GONE}` : row.capsuleElapsed ? ` ${row.capsuleElapsed}` : '';
+      out.push({ text: fitKeepingTail(`   ${row.capsuleGhost ? STALL_MARK : leadMark(row)} ${title}`, badge, width - 1), pane: row.pane, ws: row.wsId, ...(row.capsuleGhost ? { color: 'yellow' as const } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
       // The kind word is on the group line when every member shares it; a member says its own only in a mixed group.
       const detail = [summary.mixed ? row.capsuleKind : undefined, row.capsuleTier].filter(Boolean).join(' · ');
       if (width >= 20 && detail) out.push({ text: headCells(`      ${detail}`, width), mode: 'dim' });
@@ -842,9 +890,14 @@ const tabStatusGlyph = (row: SpaceTabRow): string =>
 /** A tab in three parts, so a narrow row can cut the name and keep the ⭐ and the status glyph. */
 const tabParts = (row: SpaceTabRow, subagentBadge?: string): { head: string; name: string; tail: string } => {
   const glyph = tabStatusGlyph(row);
+  const downHost = row.stale && row.remote ? `⇄${row.remote}` : '';
   // ELS-POD-TAB: «[pod]» badges the tab row right after the name (the 📦 emoji stays in the dropdown — WHAT the pane
   // runs; «[pod]» is WHERE, a pod place under the host), inside the name part so a narrow row cuts it as the name gives way.
-  return { head: `${TAB_PAD}${row.spaceCoordinator ? '⭐ ' : ''}`, name: `${labelName(row).toUpperCase()}${row.remote ? ` ${remoteMark()}` : ''}${row.place?.runtime === 'pod' ? ` ${POD_BADGE}` : ''}`, tail: `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${subagentBadge ? ` ${subagentBadge}` : ''}${glyph ? ` ${glyph}` : ''}${TAB_PAD}` };
+  return {
+    head: `${TAB_PAD}${row.spaceCoordinator ? '⭐ ' : ''}`,
+    name: `${downHost ? `${downHost} ` : ''}${labelName(row).toUpperCase()}${row.remote && !downHost ? ` ${remoteMark()}` : ''}${row.place?.runtime === 'pod' ? ` ${POD_BADGE}` : ''}`,
+    tail: `${row.ceoBadge ? ` ${CEO_CROWN_BADGE}` : ''}${row.master ? ` ${masterBadge(row)}` : ''}${subagentBadge ? ` ${subagentBadge}` : ''}${glyph ? ` ${glyph}` : ''}${TAB_PAD}`,
+  };
 };
 
 /** A tab drawn into `room` cells: the name gives way first; ⭐, the status glyph and the padding stay while they fit at all. */

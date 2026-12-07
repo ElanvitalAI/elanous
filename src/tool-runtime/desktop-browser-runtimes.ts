@@ -6,6 +6,7 @@
 // judge = the result's `ok`/`code` (not-found · refused · bad-request · desktop-not-running) · repair/hand-off = a refused
 // password field or a closed app returns a sentence telling the agent to ask the person.
 
+import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
@@ -23,6 +24,8 @@ export interface DesktopBrowserDeps {
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>;
   screenshotDir: () => string;
   now: () => Date;
+  /** The desktop pane this agent runs in (ELANOUS_EVENT_PANE), named to the app as the browser's driver. */
+  paneId: () => string | undefined;
 }
 
 const defaultDeps: DesktopBrowserDeps = {
@@ -30,6 +33,7 @@ const defaultDeps: DesktopBrowserDeps = {
   fetchImpl: (url, init) => fetch(url, init),
   screenshotDir: () => join(tmpdir(), 'elanous-desktop-browser'),
   now: () => new Date(),
+  paneId: () => process.env[ENV_EVENT_PANE],
 };
 
 let deps: DesktopBrowserDeps = defaultDeps;
@@ -56,6 +60,16 @@ const NOT_RUNNING = 'The Elanous desktop app is not running (or its browser brid
 /** DESKTOP-BROWSER-CHAT-TOOLS — the catalog probe: the daemon chat turn lists desktop_browser_* only while this is true. */
 export function desktopBrowserBridgePresent(): boolean {
   return readBridges().length > 0;
+}
+
+/** Bind a multi-command workflow to the same actor bridge for its entire run. */
+export function selectDesktopBrowserInstance(): string {
+  const candidates = readBridges();
+  if (!candidates.length) throw new Error(NOT_RUNNING);
+  if (candidates.length !== 1) {
+    throw new Error(`Select one desktop browser instance. Available: ${candidates.map(c => c.id).join(', ')}.`);
+  }
+  return candidates[0]!.id;
 }
 
 type Candidate = { id: string; bridge: BridgeFile };
@@ -97,6 +111,10 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
 };
 
 /** One bridge round trip. Never throws: failures come back as {ok:false, code, error, output}. */
+/** Only a desktop pane's own PTY id (`split-…`) names a driver; any other pane id (els, a seat) is not a desktop cell. */
+const withDriverPane = (args: Record<string, unknown>, pane: string | undefined): Record<string, unknown> =>
+  typeof pane === 'string' && /^split-[\w.-]{1,120}$/.test(pane) && args.driverPane === undefined ? { ...args, driverPane: pane } : args;
+
 export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const candidates = readBridges();
   const instance = args.instance;
@@ -121,7 +139,8 @@ export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Rec
     const res = await deps.fetchImpl(`http://127.0.0.1:${bridge.port}/v1/browser/${ACTION[name]}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${bridge.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(actionArgs),
+      // DESKTOP-BROWSER-AS-CELL — an agent in a desktop pane names its pane, so the page pins that cell beside the browser.
+      body: JSON.stringify(withDriverPane(actionArgs, deps.paneId())),
       signal: controller.signal,
     });
     const body = await res.json().catch(() => ({ ok: false, code: 'bad-response', error: `HTTP ${res.status}` })) as Record<string, unknown>;
@@ -159,9 +178,9 @@ export function signInSentence(signIn: unknown): string {
 
 /** ELANOUS-BROWSER-OTP-AUTOFILL — a verification-code page the app can fill from Messages. */
 export function otpSentence(otpCode: unknown): string {
-  const o = otpCode as { fromMessages?: unknown; host?: unknown } | null | undefined;
-  if (!o || o.fromMessages !== true) return '';
-  return `\nVerification code page (${String(o.host)}): call desktop_browser_fill_otp (submit: true). The app fills the code texted to the person from Messages; you never see it. Do not ask for the code in chat.`;
+  const o = otpCode as { fromMessages?: unknown; fromRelay?: unknown; host?: unknown } | null | undefined;
+  if (!o || (o.fromMessages !== true && o.fromRelay !== true)) return '';
+  return `\nVerification code page (${String(o.host)}): call desktop_browser_fill_otp (submit: true). The app fills the code ${o.fromRelay ? 'from the member relay' : 'texted to the person from Messages'}; you never see it. Do not ask for the code in chat.`;
 }
 
 function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>): string {
@@ -319,5 +338,8 @@ export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAME
   spec: SPECS[name],
   // `mcp` + `tui` = the daemon chat turn joins it (boot/daemon-tools daemonMcpRuntimes), deferred and bridge-gated.
   surfaces: ['tui', 'mcp'],
-  run: (req, context) => run(name, { ...req, cursorMember: context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id }),
+  run: (req, context) => {
+    const member = context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id;
+    return run(name, { ...req, cursorMember: member, spaceMember: member });
+  },
 }));

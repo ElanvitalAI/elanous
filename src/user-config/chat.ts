@@ -1,3 +1,4 @@
+import { loadAutoCompactPolicy } from './auto-compact-policy.js';
 import { clampNum, positiveIntOr, str } from './coercion.js';
 
 // ── Chat presentation ───────────────────────────────────────────────
@@ -155,14 +156,7 @@ export const CHAT_DEFAULTS: ChatConfig = {
     retentionDays: 7,
     previewLines: 8,
   },
-  autoCompact: {
-    enabled: true,
-    triggerRatio: 0.85,
-    preserveLastN: 4,
-    preserveFirstN: 1,
-    partial: true,
-    workingBudgetTokens: 256_000,
-  },
+  autoCompact: loadAutoCompactPolicy(),
   compact: {
     verifyProbe: false,
     archiveEnabled: true,
@@ -252,7 +246,7 @@ export function parseChatConfig(raw: unknown): ChatConfig {
         ),
       },
       autoCompact: {
-        enabled: chatAutoCompact.enabled === false ? false : CHAT_DEFAULTS.autoCompact.enabled,
+        enabled: typeof chatAutoCompact.enabled === 'boolean' ? chatAutoCompact.enabled : CHAT_DEFAULTS.autoCompact.enabled,
         triggerRatio: clampNum(
           chatAutoCompact.triggerRatio,
           CHAT_DEFAULTS.autoCompact.triggerRatio,
@@ -271,7 +265,7 @@ export function parseChatConfig(raw: unknown): ChatConfig {
           0,
           100,
         ),
-        partial: chatAutoCompact.partial === false ? false : CHAT_DEFAULTS.autoCompact.partial,
+        partial: typeof chatAutoCompact.partial === 'boolean' ? chatAutoCompact.partial : CHAT_DEFAULTS.autoCompact.partial,
         workingBudgetTokens: positiveIntOr(
           chatAutoCompact.workingBudgetTokens,
           CHAT_DEFAULTS.autoCompact.workingBudgetTokens,

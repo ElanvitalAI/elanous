@@ -6,7 +6,7 @@
 # C: the captain's split must be the organ's own act, recorded with what it read — and on a user's machine it may think only
 #    with the subscription that user has.
 # A: one LLM turn per mission: the mission line ⊕ the organ's task members (role · duty) ⊕ the project folder's receptor facts
-#    (CONTEXT-INDEX ⊕ the files it lists, heads only) → units JSON (id · role · title · goal · doneWhen · checks) ⊕ cites (file:line).
+#    (CONTEXT-INDEX ⊕ the files it lists, mission-matched sections) → units JSON (id · role · title · goal · doneWhen · checks) ⊕ cites (file:line).
 #    Each cite is checked against what was shown; the record is the organ line `captain.decomposed`.
 version: 1
 
@@ -14,11 +14,14 @@ decompose:
   max_units: 8
   max_tokens: 6000
   timeout_ms: 420000
-  # the project folder the captain reads (receptor): the index file and up to files_max files it links, head_bytes each
+  # The index and linked files: section-number match first, then heading word overlap; ties use source order.
+  # No match or split failure falls back to the head, bounded by file_bytes.
   context:
     index: CONTEXT-INDEX.md
     files_max: 14
     head_bytes: 1800
+    section_bytes: 2400
+    file_bytes: 4800
   # a unit with no doneWhen gets its role's default (a code part lands through the harness graph · a document part's template
   # already says probe:artifact)
   default_done_when:

@@ -77,7 +77,7 @@ hands:
 # keeps its own name. Operator screens only — product UX text stays English and emoji-free here (src/kit/seat-area/display.ts).
 display:
   hand:
-    local: "🖐️ {seat}"
+    local: "{seat}"
     remote: "🛰️ {seat} · {host}"
   seat:
     remote: "{seat} · {host}"

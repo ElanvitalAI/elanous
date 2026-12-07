@@ -5,9 +5,9 @@
 // every terminal pane and chat grouped by project, then the Elans. Data = GET /v1/desktop/overview ⊕ /v1/projects ⊕ the
 // session store ⊕ /v1/usage. Re-read on focus and every page.refresh_ms while visible — never while hidden.
 //
-// Room left for 0.4.6 (no fake features here): each tile carries data-elanous-slot="handoff" (pane → pane arrows ·
-// DESKTOP-PANE-HANDOFF) and "receipt" (done receipt · same-file notice · DESKTOP-PANE-RECEIPTS); the grid carries
+// Each tile carries a "receipt" slot for done receipts and same-file notices (DESKTOP-PANE-RECEIPTS). The grid carries
 // data-elanous-slot="select" for «promote these panes to an Elan organ» (DESKTOP-PROMOTE-TO-ORGAN).
+import { NEW_CHAT_QUERY } from '@/lib/desktop-space';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { DESKTOP_MENU_TREE, isDesktopUserAgent, useDesktopShell } from '@/lib/desktop-menu-tree';
@@ -44,9 +44,14 @@ import { pickerChoiceForKey, pickerChoices, pickerSupply, type UsageRowFacts } f
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH, type DesktopTerminalLauncherStatus } from '../../../../../src/maturity/desktop-terminal-launchers';
 import { isOperationalSession } from '../../../../../src/maturity/desktop-menu-tree';
 
+import type { DesktopPaneHandoff, DesktopPaneInbox } from '../../../../../src/maturity/desktop-pane-handoff';
+
+import { DESKTOP_PANE_PROMOTION_PATH, type DesktopPanePromotion, type DesktopPromotedOrgan } from '../../../../../src/desktop-overview/pane-promotion';
+
 interface OverviewBody {
+  handoffs?: DesktopPaneInbox;
   panes: OverviewPane[];
-  elans: { ok: boolean; items: { id: string; title: string; steps: number; lastTickAt: string }[]; error?: string };
+  elans: { ok: boolean; items: { id: string; title: string; steps: number; lastTickAt: string }[]; organs?: readonly DesktopPromotedOrgan[]; error?: string };
 }
 interface StoreCard { id: string; title: string; projectId?: string; updatedAt: string; preview?: string }
 
@@ -54,6 +59,18 @@ const shortId = (id: string): string => id.replace(/^split-/, '').slice(-6);
 
 function Dot({ state }: { state: OverviewPane['state'] }) {
   return <span aria-hidden className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: STATUS_COLOR[PANE_STATE_DOT[state]] }} />;
+}
+
+function PaneHandoff({ handoff }: { handoff?: DesktopPaneHandoff }) {
+  if (!handoff) return null;
+  return (
+    <div className="border-t border-border px-3 py-2 text-xs">
+      <div data-handoff-from={handoff.from} data-handoff-to={handoff.to} className="break-all font-medium">
+        Handoff {handoff.from} → {handoff.to}
+      </div>
+      <p data-handoff-message className="whitespace-pre-wrap break-words">{handoff.message}</p>
+    </div>
+  );
 }
 
 export function DesktopOverview() {
@@ -82,15 +99,22 @@ export function DesktopOverview() {
     setWorkbenchHint(takeWorkbenchHint(typeof localStorage === 'undefined' ? null : localStorage));
   }, []);
   const [showAll, setShowAll] = useState(false);
+  const [selectedPanes, setSelectedPanes] = useState<readonly string[]>([]);
+  const [promoting, setPromoting] = useState(false);
+  const [promotion, setPromotion] = useState<DesktopPromotedOrgan | null>(null);
+  const [promotionError, setPromotionError] = useState('');
+  const overviewRead = useRef(0);
   const [launcherOf, setLauncherOf] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => { try { setLauncherOf(launchersFromMemory(window.localStorage)); } catch { /* no memory: badges from the panes */ } }, []);
 
   const load = useCallback(async () => {
+    const read = ++overviewRead.current;
     const [o, p, s] = await Promise.allSettled([
       client.fetchJson<OverviewBody>(DESKTOP_OVERVIEW_PATH),
       client.fetchJson<{ projects?: OverviewProject[] }>('/v1/projects'),
       client.fetchJson<{ sessions?: StoreCard[] }>('/v1/sessions/store'),
     ]);
+    if (read !== overviewRead.current) return;
     if (o.status === 'fulfilled') { setBody(o.value); setError(''); } else setError('The terminal panes could not be loaded.');
     if (p.status === 'fulfilled') setProjects(Array.isArray(p.value.projects) ? p.value.projects : []);
     if (s.status === 'fulfilled') {
@@ -130,6 +154,35 @@ export function DesktopOverview() {
   };
 
   const panes = body?.panes ?? [];
+  const organs = body?.elans.ok && !error ? body.elans.organs ?? [] : [];
+  const terminalIds = selectedPanes.filter((id) => panes.some((pane) => pane.terminalId === id));
+  const membershipUnconfirmed = promotion !== null && !organs.some((organ) =>
+    organ.id === promotion.id && organ.terminalIds.length === promotion.terminalIds.length &&
+    promotion.terminalIds.every((id) => organ.terminalIds.includes(id)),
+  );
+  useEffect(() => {
+    if (promotion && !membershipUnconfirmed) setPromotion(null);
+  }, [promotion, membershipUnconfirmed]);
+  const promote = async () => {
+    if (promoting || terminalIds.length === 0) return;
+    setPromoting(true);
+    setPromotionError('');
+    setPromotion(null);
+    const selection: DesktopPanePromotion = { terminalIds };
+    try {
+      const receipt = await client.fetchJson<DesktopPromotedOrgan>(DESKTOP_PANE_PROMOTION_PATH, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(selection),
+      });
+      setPromotion({ ...receipt, terminalIds });
+      setSelectedPanes([]);
+      await load();
+    } catch {
+      setPromotionError('Promotion failed. The selected panes are still available.');
+    } finally {
+      setPromoting(false);
+    }
+  };
+  const inbox = useMemo(() => new Map(body?.handoffs?.items.map((handoff) => [handoff.to, handoff])), [body?.handoffs]);
   const strip = useMemo(() => needsYouStrip(panes, DESKTOP_OVERVIEW), [panes]);
   const groups = useMemo(() => overviewGroups(panes, chats, projects, DESKTOP_OVERVIEW), [panes, chats, projects]);
   const supply = useMemo(() => pickerChoices(pickerSupply(usage, DESKTOP_OVERVIEW), launcherStatus === 'loading' ? null : launcherStatus), [usage, launcherStatus]);
@@ -189,7 +242,7 @@ export function DesktopOverview() {
   const toChat = (text: string) => {
     writeSharePrefill(text);
     setSessionId(forkSession());
-    window.location.assign('/app/chat/');
+    window.location.assign(`/app/chat/?${NEW_CHAT_QUERY}=`);
   };
   const submitAsk = async () => {
     const text = ask.trim();
@@ -328,6 +381,13 @@ export function DesktopOverview() {
         {showAll ? 'Hide all panes and chats' : `All panes and chats by project (${panes.length} · ${chats.length})`}
       </button>
       {showAll && <div data-elanous-slot="select" className="flex flex-col gap-5">
+        {terminalIds.length > 0 && (
+          <button type="button" data-elanous-promote onClick={() => void promote()} disabled={promoting}
+            className="self-start rounded border border-border px-3 py-1 text-sm hover:bg-muted">
+            {promoting ? 'Promoting…' : `Promote (${terminalIds.length})`}
+          </button>
+        )}
+        {body?.handoffs?.ok === false && <p role="status" className="text-xs text-muted-foreground">Pane handoffs could not be loaded.</p>}
         {groups.length === 0 && <p className="text-sm text-muted-foreground">Open a folder as a project, then start a pane or a chat in it.</p>}
         {groups.map((group) => (
           <section key={group.project?.id ?? 'none'} aria-label={group.label} data-elanous-overview-group={group.project?.id ?? 'none'}>
@@ -347,13 +407,23 @@ export function DesktopOverview() {
                     <span className="font-medium">{PANE_STATE_LABEL[pane.state]}</span>
                     <span className="ml-auto text-muted-foreground" title={pane.source === 'events' ? 'Reported by Elanous' : 'Read from the screen'}>{pane.source === 'events' ? 'reported' : 'screen'}</span>
                   </button>
+                  <code className="break-all px-3 pt-1 text-[10px] text-muted-foreground">{pane.terminalId}</code>
+                  <label className="flex items-center gap-2 px-3 py-1 text-xs">
+                    <input type="checkbox" aria-label={`Select pane ${pane.terminalId}`} data-elanous-select-pane={pane.terminalId}
+                      checked={selectedPanes.includes(pane.terminalId)} disabled={promoting}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setSelectedPanes((ids) => checked ? [...ids, pane.terminalId] : ids.filter((id) => id !== pane.terminalId));
+                      }} />
+                    Select
+                  </label>
                   <pre className="flex-1 overflow-hidden whitespace-pre-wrap break-all px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground">{pane.tail.join('\n') || ' '}</pre>
                   {pane.children.length > 0 && (
                     <ul className="border-t border-border px-3 py-1 text-[11px]" data-elanous-pane-children={pane.children.length}>
                       {pane.children.map((child) => <li key={child.id} className="truncate">↳ {child.label} <span className="text-muted-foreground">· {child.state}</span></li>)}
                     </ul>
                   )}
-                  <div data-elanous-slot="handoff" hidden />
+                  <PaneHandoff handoff={inbox.get(pane.terminalId)} />
                   <div data-elanous-slot="receipt" hidden />
                 </article>
               ))}
@@ -369,12 +439,25 @@ export function DesktopOverview() {
         ))}
       </div>}
 
-      <section aria-label="Elans" data-elanous-overview-elans={body?.elans.items.length ?? 0} className="border-t border-border pt-4">
+      <section aria-label="Elans" data-elanous-overview-elans={(body?.elans.items.length ?? 0) + organs.length} className="border-t border-border pt-4">
         <h2 className="mb-2 text-sm font-semibold">Elans</h2>
-        {!body ? null : body.elans.items.length === 0
-          ? <p className="text-sm text-muted-foreground">{body.elans.ok ? 'No Elans are working right now.' : 'Elans could not be loaded.'}</p>
+        {promotionError && <p role="alert">{promotionError}</p>}
+        {!promoting && membershipUnconfirmed && <p role="alert">Organ membership could not be confirmed. <button type="button" onClick={() => void load()}>Refresh Elans</button></p>}
+        {!body ? null : error || !body.elans.ok
+          ? <p role="alert" className="text-sm text-muted-foreground">Elans could not be loaded.</p>
+          : body.elans.items.length === 0 && organs.length === 0
+          ? <p className="text-sm text-muted-foreground">No Elans are working right now.</p>
           : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {organs.map((organ) => (
+                <article key={organ.id} data-elanous-promoted-organ={organ.id} className="rounded-lg border border-border p-3 text-sm">
+                  <h3 className="font-medium">{organ.title}</h3>
+                  <p className="text-xs text-muted-foreground">{organ.captain} · {organ.terminalIds.length} members</p>
+                  <ul aria-label="Organ members">
+                    {organ.terminalIds.map((id) => <li key={id} data-elanous-organ-member={id} className="font-mono text-xs">{id}</li>)}
+                  </ul>
+                </article>
+              ))}
               {body.elans.items.map((elan) => (
                 <article key={elan.id} className="rounded-lg border border-border p-3 text-sm" data-elanous-overview-elan={elan.id}>
                   <div className="flex items-center gap-2"><Dot state="running" /><span className="truncate font-medium">{elan.title}</span></div>

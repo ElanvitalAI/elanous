@@ -39,9 +39,9 @@ function inIsolatedGitWorktree<T>(run: (cwd: string) => T): T {
 }
 
 function isolatedCliEnvironment(home: string, env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { ELANOUS_CONFIG_DIR: inheritedConfigDir, ...inherited } = { ...process.env, ...env };
   return {
-    ...process.env,
-    ...env,
+    ...inherited,
     HOME: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_STATE_HOME: join(home, '.local', 'state'),
@@ -1347,5 +1347,106 @@ exec "$ELANOUS_SIM_REAL_GIT" "$@"
       rmSync(home, { recursive: true, force: true });
     }
   }, 90_000);
+
+  test('ratchet-preflight blocks push when src contains hardcoded host, model, or resource literals', () => {
+    const trailerMsg = (summary: string) =>
+      `${summary}\n\nSeat: OPC\nRuntime: eln\nModel: none\nRun: ratchet-preflight-test\nHost: test-host`;
+
+    // 1) Hardcoded host in src/ (caught by host-literals-new + resource-facts-literals)
+    const hostFixture = createTempGitRepo({
+      branch: 'feat/bad-host',
+      commits: [{
+        message: trailerMsg('add hardcoded host'),
+        files: { 'src/bad-host.ts': "export const target = 'mba';\n" },
+      }],
+    });
+    try {
+      const blocked = asText(runGitCliInProcess(hostFixture.repo, ['push', 'origin', 'refs/heads/feat/bad-host:refs/heads/feat/bad-host']));
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain('push ratchet-preflight refused');
+      expect(blocked.stderr).toContain('[host]');
+      expect(hostFixture.git(hostFixture.repo, ['ls-remote', hostFixture.remote, 'refs/heads/feat/bad-host']).trim()).toBe('');
+    } finally {
+      hostFixture.cleanup();
+    }
+
+    // 2) Hardcoded model in src/ (caught by llm-catalog-literals + resource-facts-literals)
+    const modelFixture = createTempGitRepo({
+      branch: 'feat/bad-model',
+      commits: [{
+        message: trailerMsg('add hardcoded model'),
+        files: { 'src/bad-model.ts': "export const model = 'claude-opus-4-6';\n" },
+      }],
+    });
+    try {
+      const blocked = asText(runGitCliInProcess(modelFixture.repo, ['push', 'origin', 'refs/heads/feat/bad-model:refs/heads/feat/bad-model']));
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain('push ratchet-preflight refused');
+      expect(blocked.stderr).toContain('[model]');
+      expect(modelFixture.git(modelFixture.repo, ['ls-remote', modelFixture.remote, 'refs/heads/feat/bad-model']).trim()).toBe('');
+    } finally {
+      modelFixture.cleanup();
+    }
+
+    // 3) Hardcoded resource path/seat/account in src/ (caught by resource-facts-literals)
+    const resourceFixture = createTempGitRepo({
+      branch: 'feat/bad-resource',
+      commits: [{
+        message: trailerMsg('add hardcoded resource'),
+        files: { 'src/bad-resource.ts': "export const root = '/elanous-hq/runs';\n" },
+      }],
+    });
+    try {
+      const blocked = asText(runGitCliInProcess(resourceFixture.repo, ['push', 'origin', 'refs/heads/feat/bad-resource:refs/heads/feat/bad-resource']));
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain('push ratchet-preflight refused');
+      expect(blocked.stderr).toContain('[resource]');
+      expect(resourceFixture.git(resourceFixture.repo, ['ls-remote', resourceFixture.remote, 'refs/heads/feat/bad-resource']).trim()).toBe('');
+    } finally {
+      resourceFixture.cleanup();
+    }
+  });
+
+  test('ratchet-preflight detects uncommitted working-tree violations and allows clean pushes or dry-run/delete', () => {
+    const trailerMsg = (summary: string) =>
+      `${summary}\n\nSeat: OPC\nRuntime: eln\nModel: none\nRun: ratchet-preflight-test\nHost: test-host`;
+
+    const fixture = createTempGitRepo({
+      branch: 'feat/clean-branch',
+      commits: [{
+        message: trailerMsg('clean src file'),
+        files: { 'src/clean.ts': "export const ok = 'from-catalog';\n" },
+      }],
+    });
+    try {
+      // An uncommitted working-tree file (not part of any commit) with a hardcoded host must
+      // block the push before anything reaches the remote — the preflight reads the working tree.
+      const dirtyPath = join(fixture.repo, 'src/uncommitted.ts');
+      writeFileSync(dirtyPath, "export const host = 'msb1';\n");
+      const blocked = asText(runGitCliInProcess(fixture.repo, ['push', 'origin', 'refs/heads/feat/clean-branch:refs/heads/feat/clean-branch']));
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain('push ratchet-preflight refused');
+      expect(blocked.stderr).toContain('src/uncommitted.ts');
+      expect(fixture.git(fixture.repo, ['ls-remote', fixture.remote, 'refs/heads/feat/clean-branch']).trim()).toBe('');
+
+      // Dry-run is not blocked by ratchet-preflight
+      const dryRun = asText(runGitCliInProcess(fixture.repo, ['push', '--dry-run', 'origin', 'refs/heads/feat/clean-branch:refs/heads/feat/clean-branch']));
+      expect(dryRun.status).toBe(0);
+
+      // Remove the offending uncommitted file -> clean working tree passes preflight and pushes
+      rmSync(dirtyPath);
+      const cleanPush = asText(runGitCliInProcess(fixture.repo, ['push', 'origin', 'refs/heads/feat/clean-branch:refs/heads/feat/clean-branch']));
+      expect(cleanPush.status).toBe(0);
+      expect(fixture.git(fixture.repo, ['ls-remote', fixture.remote, 'refs/heads/feat/clean-branch']).trim()).toContain('refs/heads/feat/clean-branch');
+
+      // Deleting a remote ref is not blocked even if dirty again
+      writeFileSync(dirtyPath, "export const model = 'gpt-5.4';\n");
+      const delPush = asText(runGitCliInProcess(fixture.repo, ['push', 'origin', ':refs/heads/feat/clean-branch']));
+      expect(delPush.status).toBe(0);
+      expect(fixture.git(fixture.repo, ['ls-remote', fixture.remote, 'refs/heads/feat/clean-branch']).trim()).toBe('');
+    } finally {
+      fixture.cleanup();
+    }
+  });
 
 });

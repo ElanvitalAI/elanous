@@ -3,6 +3,7 @@ version: 1
 launcher: graph-run
 entry_node: watch
 terminal_nodes: [done, failed]
+terminal_status: { done: done, failed: failed }
 nodes:
   - node_id: watch
     kind: subgraph

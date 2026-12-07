@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { agentTriggerLoop } from '../../../loop-agent/v3/agent-trigger.js';
+import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { runSimWorldPackInProcess } from '../kernel.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
@@ -15,6 +17,27 @@ afterEach(() => {
 });
 
 describe('COORD-TEMPLATE-MK-UX sim-world conformance', () => {
+  test('registered coordinators share the TC body and observe decisions in their own live space', () => {
+    const load = (seat: string) => lintAgentDir(join(REPO, 'graphs/loop-agents', `${seat.toLowerCase()}-super-agent`), {
+      triggersDir: join(REPO, 'graphs/triggers'),
+    }).compiled;
+    const tc = load('TC');
+    expect(tc).toBeDefined();
+    for (const seat of ['MK', 'UX']) {
+      const id = `${seat.toLowerCase()}-super-agent`;
+      const trigger = join(REPO, 'graphs/triggers', `${id}.yaml`);
+      expect(readFileSync(trigger, 'utf8')).toContain(`from_agent: ${id}`);
+      expect(agentTriggerLoop(trigger, id)).toMatchObject({ owner: seat });
+      expect(load(seat)).toMatchObject({
+        body: tc!.body,
+        space: seat,
+        levels: { start: 'live' },
+        wake: { registeredAs: id },
+        shadowAgreement: { targetSeat: seat, agreementMinPct: 90 },
+      });
+    }
+  });
+
   for (const seed of [1, 2, 3, 4, 5]) { // 출처: COORD-TEMPLATE-MK-UX 5-seed sim requirement
     test(`seed ${seed} passes on legacy and graph engines`, async () => {
       const runDir = mkdtempSync(join(tmpdir(), `sim-coord-mk-ux-s${seed}-`));
@@ -29,6 +52,8 @@ describe('COORD-TEMPLATE-MK-UX sim-world conformance', () => {
         expectBaseFile: null,
         runDir,
       });
+      for (const row of out.rows) if (row.actual !== 'pass') throw new Error(JSON.stringify(row));
+
       expect(out.rows.map((r) => `${r.engine}:${r.actual}:${r.verdict}`)).toEqual([
         'legacy:pass:pass',
         'graph:pass:pass',

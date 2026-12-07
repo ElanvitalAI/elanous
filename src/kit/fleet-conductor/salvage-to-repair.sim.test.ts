@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeRoute, readLedger, type ConductorPorts, type GoalRow } from './graph-nodes.js';
+import { hostBatchCapacity, loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeRoute, readLedger, type ConductorPorts, type GoalRow } from './graph-nodes.js';
 import { classifyEnvelope } from './index.js';
 
 const policy = loadFleetConductorPolicy();
@@ -81,10 +81,12 @@ describe('FLEET-SALVAGE-TO-REPAIR · place', () => {
       const launches: Array<{ host: string; ids: string[] }> = [];
       const ports = {
         hosts: () => ['spot-aws-1'],
+        batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }),
         preemptible: (h: string) => h.startsWith('spot-'),
         accountPin: () => ({ account: null, why: 'sim' }),
         launch: (host: string, _b: string, g: Array<{ id: string }>) => { launches.push({ host, ids: g.map(x => x.id) }); return { ok: true, detail: 'launched' }; },
       } as unknown as ConductorPorts;
+      expect(hostBatchCapacity({ now: NOW, dir, runId: 'r1', policy, ports }, 'spot-aws-1')).toMatchObject({ slots: 1, limitedBy: 'cpu' });
       expect(nodePlace({ now: NOW, dir, runId: 'r1', policy, ports }).outcome).toBe('placed');
       expect(launches).toEqual([{ host: 'spot-aws-1', ids: ['CELL-A'] }]);
       expect(readLedger({ dir }).goals['LAND-REPAIR-43132']!.status).toBe('verified');

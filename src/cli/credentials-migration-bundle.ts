@@ -22,10 +22,10 @@ for (const entry of SERVICE_KEY_CATALOG.filter((row) => row.kind === 'api-key'))
 
 export function migrationStaticSlots(id: string): readonly string[] | undefined { return staticSlotsById.get(id); }
 export function isExportableMigrationStaticId(id: string): boolean { return staticSlotsById.has(id); }
-export function assertDistinctMigrationStaticIds(ids: readonly string[]): void {
+export function assertDistinctMigrationStaticIds(ids: readonly string[], resolveSlots = migrationStaticSlots): void {
   const slots = new Set<string>();
   for (const id of ids) {
-    const aliases = migrationStaticSlots(id);
+    const aliases = resolveSlots(id);
     if (!aliases) throw new Error('INVALID_MIGRATION_CONTENTS');
     for (const slot of aliases) {
       if (slots.has(slot)) throw new Error('INVALID_MIGRATION_CONTENTS');

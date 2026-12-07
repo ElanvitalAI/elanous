@@ -216,12 +216,15 @@ function inventoryAtRef(root: string, ref: string): Pick<PluginOnlyBaseline, 'pl
   }
 }
 
+const MAIN_TRACKING_REF = 'refs/remotes/origin/main';
+
 export function regenerateBaseline(root: string, ref: string): PluginOnlyBaseline {
-  const sourceRef = execFileSync('git', ['rev-parse', ref], { cwd: root, encoding: 'utf8' }).trim();
-  return { schema: 1, sourceRef, ...inventoryAtRef(root, ref) };
+  const sourceRef = execFileSync('git', ['rev-parse', '--verify', `${ref === 'origin/main' ? MAIN_TRACKING_REF : ref}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
+  return { schema: 1, sourceRef, ...inventoryAtRef(root, sourceRef) };
 }
 
-function isUnchangedMainBaselineInShallowCheckout(root: string): boolean {
+function isUnchangedMainBaselineInShallowCheckout(root: string, mainSha: string): boolean {
+  if (!mainSha) return false;
   try {
     const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
       cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
@@ -232,7 +235,7 @@ function isUnchangedMainBaselineInShallowCheckout(root: string): boolean {
     const workingBaselineBlob = execFileSync('git', ['hash-object', baselinePath], {
       cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    const mainBaselineBlob = execFileSync('git', ['rev-parse', `origin/main:${PLUGIN_ONLY_BASELINE}`], {
+    const mainBaselineBlob = execFileSync('git', ['rev-parse', `${mainSha}:${PLUGIN_ONLY_BASELINE}`], {
       cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return workingBaselineBlob === mainBaselineBlob;
@@ -247,14 +250,18 @@ export function checkPluginOnlyRatchet(root: string): string[] {
   // Shallow test checkouts may not contain the old sourceRef object even though
   // this unchanged baseline is already part of origin/main. Trust only that
   // exact main blob; PR edits to the frozen baseline still require full ancestry.
-  if (!isUnchangedMainBaselineInShallowCheckout(root)) {
+  const main = spawnSync('git', ['rev-parse', '--verify', `${MAIN_TRACKING_REF}^{commit}`], {
+    cwd: root, encoding: 'utf8',
+  });
+  const mainSha = main.status === 0 ? main.stdout.trim() : '';
+  if (!isUnchangedMainBaselineInShallowCheckout(root, mainSha)) {
     try {
       execFileSync('git', ['merge-base', '--is-ancestor', baseline.sourceRef, 'HEAD'], { cwd: root, stdio: 'ignore' });
     } catch {
       throw new Error(`plugin-only baseline sourceRef is not an ancestor of HEAD: ${baseline.sourceRef}`);
     }
     try {
-      execFileSync('git', ['merge-base', '--is-ancestor', baseline.sourceRef, 'origin/main'], { cwd: root, stdio: 'ignore' });
+      execFileSync('git', ['merge-base', '--is-ancestor', baseline.sourceRef, mainSha], { cwd: root, stdio: 'ignore' });
     } catch {
       throw new Error(`plugin-only baseline sourceRef must come from origin/main: ${baseline.sourceRef}`);
     }

@@ -39,3 +39,7 @@ capacity:
   max_load_per_cpu: 0.85      # load1 / ncpu above this = busy (skipped)
   max_fact_age_min: 15        # an older load fact counts as unmeasured (ranked after the measured hosts, never dropped)
   min_mem_avail_gb: 12        # free RAM below this = busy (one full tsc needs 7–9 GB ⊕ headroom)
+
+# Ordered source trees relative to the remote HOME.
+land_remote:
+  source_dirs: [source/elanous-agent, source/elanous-ready]

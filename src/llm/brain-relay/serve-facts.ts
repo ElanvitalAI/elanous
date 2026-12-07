@@ -4,7 +4,7 @@
 import { readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RelayPinFacts } from '../../kit/fleet-conductor/graph-nodes.js';
-import { liveRelayPolicy, type RelayPolicy } from './policy.js';
+import { liveRelayPolicy, parseHqRelayRef, relayBrainFor, type RelayPolicy } from './policy.js';
 
 export function relayUrlFile(): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -33,17 +33,43 @@ const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return 
 export function clearRelayUrl(path = relayUrlFile()): void { try { rmSync(path, { force: true }); } catch { /* gone */ } }
 
 /** Pure: the pin facts from the advertised URL (or null) and the policy. */
-export function relayPinFacts(url: string | null, policy: RelayPolicy, urlWhy = 'no relay serving on HQ (eln brain relay serve not running)'): RelayPinFacts {
+export function relayPinFacts(
+  url: string | null,
+  policy: RelayPolicy,
+  urlWhy = 'no relay serving on HQ (eln brain relay serve not running)',
+  body = { kind: 'spot-capsule', onHq: false },
+  hasToken?: () => boolean,
+): RelayPinFacts {
   if (!policy.enabled) return { url: null, backend: null, why: 'mix.yaml hq_relay is off or absent' };
-  const backend = policy.order.find(id => policy.backends[id]?.enabled) ?? null;
-  if (!backend) return { url: null, backend: null, why: 'no enabled hq_relay backend' };
+  const pick = relayBrainFor(policy, body.kind, body.onHq);
+  const backend = parseHqRelayRef(pick.model ?? undefined)?.backend ?? null;
+  if (!backend) return { url: null, backend: null, why: pick.why };
   if (!url) return { url: null, backend, why: urlWhy };
+  if (hasToken && !hasToken()) return { url: null, backend, why: 'no usable brain-relay token for this host' };
   return { url, backend, why: `relay ${url} · ${backend}` };
 }
 
-export function liveRelayPinFacts(): RelayPinFacts {
+/** Use the owner-side lease metadata for remote placement. HQ can check its own key cache. */
+function capsuleHasRelayToken(host: string, onHq: boolean): boolean {
+  try {
+    if (onHq) {
+      const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
+      return Boolean(keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'));
+    }
+    const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
+    const { readStaticLeaseRecords, staticLeaseStatus } = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
+    const lease = readStaticLeaseRecords(getElanousConfigDir()).filter(row =>
+      row.id === 'brain-relay' && row.targetType === 'host' && row.target === host.toLowerCase()).pop();
+    return Boolean(lease && Number.isFinite(Date.parse(lease.expiresAt)) && staticLeaseStatus(lease, Date.now()) === 'active');
+  } catch {
+    return false;
+  }
+}
+
+export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: string }): RelayPinFacts {
   let text: string | null = null;
   try { text = readFileSync(relayUrlFile(), 'utf8'); } catch { text = null; }
   const r = readRelayUrl(text, pidAlive);
-  return relayPinFacts(r.url, liveRelayPolicy().policy, r.why);
+  const hasToken = body ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
+  return relayPinFacts(r.url, liveRelayPolicy().policy, r.why, body, hasToken);
 }

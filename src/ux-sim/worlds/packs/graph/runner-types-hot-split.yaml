@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: HOT-FILE-SPLIT-RUNNER-TYPES-89D151
+    module: src/ux-sim/sim-world/graph/runner-types-hot-split.ts

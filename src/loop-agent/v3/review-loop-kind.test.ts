@@ -15,7 +15,7 @@ import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triageP
 import { emptyReviewLoopState, readReviewLoopState, writeReviewLoopState } from '../../kit/review-loop/index.js';
 import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 
-const policies = { overload_streak_max: 2, overload_cool_min: 30, no_result_min: 15, retry_max: 1, review_waiting_max: 0, train_request_max_age_min: 720 };
+const policies = loadCard('review-loop').policies;
 const now = new Date('2027-01-04T01:00:00Z');
 const headOf = (pr: number, gen = 'ab') => `${pr.toString(16).padStart(8, '0')}${gen.repeat(16)}`;
 const k = (pr: number, head: string) => `${pr}@${head.slice(0, 12)}`;
@@ -78,6 +78,7 @@ test('retry-exhausted wait remains visible after its incident has been recorded'
   const w = world([{ pr, head }]);
   const state = w.state();
   state.retries[key] = 2;
+  state.retryFailedAt = { [key]: now.toISOString() };
   state.incidents.push(key);
   writeReviewLoopState(w.home, state);
   const { obs, planned } = await w.tick();
@@ -113,6 +114,34 @@ test('five waiting PRs with no free slot stay visible with a rejection reason', 
   expect(w.started).toEqual([]);
   expect(obs.subjects.map(s => s.summary)).toEqual(waits.map(wait => `#${wait.pr} @${wait.head.slice(0, 12)} 미발사: 빈 슬롯 0`));
 });
+test('same ledger records five waiting targets after over-cap notes have already been sent', async () => {
+  const waits = [51301, 51302, 51303, 51304, 51305].map(pr => ({ pr, head: headOf(pr) }));
+  const w = world(waits);
+  const state = w.state();
+  state.overCapNoted = waits.map(x => k(x.pr, x.head));
+  writeReviewLoopState(w.home, state);
+  const body = createReviewLoopBody({ stateRoot: w.stateRoot, card: w.card }, { ...w.deps, overCap: () => 'synthetic over cap' });
+  const memory = fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor);
+  await tickAgent(w.card, body, { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null }, now, { policies });
+  const cases = readFileSync(join(w.home, 'cases.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const tick = cases.find(row => row.kind === 'tick');
+  expect(tick.why).toContain('대상 5');
+  expect(tick.why).toContain('행동 0/0');
+  expect(w.state().kpi?.review_waiting).toBe(5);
+});
+
+test('synthetic waiting one tick records one target and one action', async () => {
+  const pr = 51311; const w = world([{ pr, head: headOf(pr) }]);
+  const body = createReviewLoopBody({ stateRoot: w.stateRoot, card: w.card }, { ...w.deps, overCap: () => 'synthetic over cap' });
+  const memory = fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor);
+  await tickAgent(w.card, body, { memory, post: () => 1, beat: () => {}, speak: () => {}, llm: null }, now, { policies });
+  const cases = readFileSync(join(w.home, 'cases.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const tick = cases.find(row => row.kind === 'tick');
+  expect(w.state().kpi?.review_waiting).toBe(1);
+  expect(tick.why).toContain('대상 1');
+  expect(tick.why).toContain('행동 1/1');
+});
+
 test('five waiting PRs dispatch in one tick with twelve free slots', async () => {
   const waits = [51101, 51102, 51103, 51104, 51105].map(pr => ({ pr, head: headOf(pr) }));
   const w = world(waits, { freeSlots: 12 });
@@ -327,3 +356,22 @@ test('two separate ticks racing on one shared slot launch at most one review', a
     })));
   }
 }, 20_000);
+
+test('settling a successful fallback clears only the actual reviewer overload streak', async () => {
+  const pr = 43690; // 출처: #43690 · fallback attribution regression.
+  const head = headOf(pr);
+  const w = world([{ pr, head }]);
+  const state = w.state();
+  const at = now.toISOString();
+  state.runs.push({ pr, head, reviewer: 'claude-acp', token: null, pid: null, startedAt: at, attempt: 1, log: '' }); // 출처: #43690 · first attempt selected Claude.
+  state.overload['claude-acp'] = { streak: 2, lastAt: at }; // 출처: #43690 · prior Claude streak at the test policy threshold.
+  state.overload.terra = { streak: 2, lastAt: at }; // 출처: #43690 · Terra also has a prior streak.
+  writeReviewLoopState(w.home, state);
+  const model = reviewerModel('terra', loadReviewMixPolicy());
+  w.save(pr, head, 'PASS', { reviewer: 'terra', model, respondedModel: model, fallback: 'Claude dispatch refused' });
+  await w.tick();
+  const settled = w.state();
+  expect(settled.settled[k(pr, head)]?.reviewer).toBe('terra');
+  expect(settled.overload['claude-acp']).toEqual(state.overload['claude-acp']);
+  expect(settled.overload.terra?.streak).toBe(0); // 출처: #43690 · successful reviewer has no consecutive overloads.
+});

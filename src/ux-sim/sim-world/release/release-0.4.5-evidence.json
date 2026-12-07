@@ -1,0 +1,20 @@
+{
+  "cut": {
+    "version": "0.4.5",
+    "at": "2026-12-04T19:46:44Z",
+    "sha": "b39363cd74d48f1f0118e73d30a3c89c1e3ccb39",
+    "source": "https://github.com/joosung80/elanous-agent/commit/b39363cd74d48f1f0118e73d30a3c89c1e3ccb39"
+  },
+  "publication": {
+    "version": "0.4.5",
+    "at": "2026-12-04T21:01:12Z",
+    "sha": "d04b486e553530e07320c12b7d4b4c61ab9bcd08",
+    "source": "https://api.github.com/repos/joosung80/elanous-agent/git/tags/98e42336df23ab04be8cc9145fee9490b27738f4"
+  },
+  "landing": {
+    "base": "main",
+    "mergedAt": "2026-12-04T20:17:10Z",
+    "sha": "0ba64cfada779eaceec6436e0b712116cc8fffe6",
+    "source": "https://github.com/joosung80/elanous-agent/pull/42791"
+  }
+}

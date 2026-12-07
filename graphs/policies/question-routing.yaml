@@ -31,10 +31,9 @@ pass_senders: [CROWN, CEO, HUMAN]
 # executor resolves to the asking seat.
 asker_owners: [ASKER, HAND]
 
-# Message kinds / intents treated as a question when targeting `targets` (decision · request · consult are NOT questions:
-# a decision someone waits on bypasses — see `bypass`). No intent is a question by itself (the ledger intents are
-# request · decision · info · alert).
-question_kinds: [question, hand-raise, hand_raise]
+# Question gate entry kinds. A decision someone waits on bypasses (see bypass).
+# Auto rules additionally require an explicit question or request kind, including when a ref or Jev names the rule.
+question_kinds: [question, request, hand-raise, hand_raise]
 question_intents: []
 # A ref with one of these prefixes marks a question shape even without kind (the producer named the policy shape).
 question_ref_prefixes: ["policy-shape:"]
@@ -144,3 +143,29 @@ rules:
         - "policy-shape:human-only-crown-card-direct"
         - "cause:human-only"
         - "cause:human-decision"
+
+# QA-UP-MAIL-QUESTION-HAND-HAND-5D85EA
+# Match the QA ledger's role family on both sides. Only structured hits use the existing audited batch.
+# Unmatched questions stay with their addressed peer, with no classifier call.
+peer_questions:
+  role: HAND
+  rules:
+    - id: peer-cell-owner-lookup
+      category: auto_rule
+      rule: "Look up the current cell owner before asking another hand."
+      enforce_door: "eln work who <cell>"
+      owner: ASKER
+      match:
+        refs_any:
+          - "policy-shape:coordinator-cell-pool-release"
+          - "cause:coordinator-owned-pool-empty"
+    - id: peer-open-prerequisite
+      category: delegated_authority
+      rule: "Open a missing prerequisite or subcell using your delegated authority."
+      enforce_door: "eln release checklist add <id> <title>"
+      owner: HAND
+      match:
+        refs_any:
+          - "policy-shape:subcell-open-delegated"
+          - "cause:missing-subcell"
+          - "cause:missing-prereq-cell"

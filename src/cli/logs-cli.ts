@@ -44,7 +44,7 @@ import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-con
 import { debug } from '../debug/log.js';
 import { tokenizeGrepPhrase } from '../domains/logs-tool.js';
 import { LOG_AXIS_CATEGORIES, knownLogAxes, resolveLogAxis } from '../mss/logging/log-axis.js';
-import { runTurnLifeTraceCli } from './turn-life-trace.js';
+import type { LogsCliOpts, LogTarget, LogTargetOpts, LogTargetResolution } from './logs-contract.js';
 import { KNOWN_LOG_EVENT_NAMES } from './log-event-names.js';
 import { bookmarkAttachDefaults } from './remote-resolve.js';
 import { RemotesStore } from './remotes.js';
@@ -55,76 +55,12 @@ import { redactSecretText } from '../debug/log.js';
 // 타입 전용 — `graph-templates` 는 typescript 를 무는 모듈이라 «런타임 정적 의존»으로 두지 않는다.
 import type { GraphTemplate } from '../self-implement/graph-templates.js';
 
-export interface LogsCliOpts {
-  follow?: boolean;
-  /** Value-less `-r` — default remote bookmark. Names go on `--remote <name>`. */
-  r?: boolean;
-  /** Named remote bookmark (`--remote <name>`). `true` means default, matching `-r`. */
-  remote?: string | boolean;
-  level?: string;
-  surface?: string;
-  /** ★ 하니스 공간 필터(2026-07-21·Docker `docker logs <id>` 동형) — kind(self-implement|dev-harness|
-   *  solve-mission)면 그 공간 surface(harness:<kind>) exact, 그 외(run id·branch slug)면 전 harness 공간 +
-   *  id grep(병렬 self-dev per-run 격리 조회). harness-space 장치의 관측 소비자. */
-  space?: string;
-  category?: string;
-  exactCategory?: string;
-  /** Read-side category axis expanded to exactCategories. */
-  axis?: string;
-  /** Without --axis, discover known axes; with --axis, show stored-category diagnostics. */
-  explain?: boolean;
-  /** ⭐ 「실제로 뜬 카테고리 전수」 — 계측 목록과 차집합을 내기 위한 표면(`OBS-T122`). */
-  listCategories?: boolean;
-  /** ⭐ 「이 카테고리에 어떤 이벤트가 뜨나」 — 카테고리 필터 하의 이벤트별 발화 수. */
-  listEvents?: boolean;
-  event?: string;
-  grep?: string;
-  /** Exact structured callId, e.g. for turn-life wakeup calls. */
-  trace?: string;
-  /** rework-budget data.recurrenceDisagreement 값 필터. */
-  reworkRecurrenceDisagreement?: string;
-  since?: string;
-  topFailures?: boolean;
-  threshold?: string;
-  /** ⭐ 창의 **끝**을 닫는다 — `--since` 와 대칭(상대 표기·ISO·epoch). */
-  until?: string;
-  /**
-   * ⭐ **역방향 페이지 커서** — 이 `id` **보다 오래된** 것만 준다.
-   * ⛔ 없으면 `--since` 를 넓혀도 **최근 상한만큼**만 오고 과거로 못 간다(2026-07-29 실측).
-   */
-  before?: string;
-  session?: string;
-  limit?: string;
-  json?: boolean;
-  /** --json 출력에서 JSON data 문자열을 파싱된 값으로 내보낸다. */
-  jsonData?: boolean;
-  /** cwd 레포의 `.elanous-test/` 스토어를 본다 (LF7-b). */
-  test?: boolean;
-  /** 레지스트리에 등록된 인스턴스 이름으로 타겟 (LF7-b). */
-  instance?: string;
-  /** 전 인스턴스 연합 조회 — read-only 병합 (LF7-b). */
-  all?: boolean;
-  /** --all 연합에 격리 test 인스턴스도 포함(기본 제외 · Phase A). */
-  includeTest?: boolean;
-  /** ⭐ 런 종료 «이후» L0 커버리지를 열린 스토어들(부모·Pod)의 걸음 행으로 다시 조인해 센다(ARG-L0-COVER). */
-  recompute?: boolean;
-  /** --recompute 조인 키 — runId. */
-  run?: string;
-  /** --recompute 조인 키 — journeyKey(Pod 자식이 물려받는 키). */
-  journey?: string;
-  /** --recompute 대상 그래프 id (기본 self-implement). */
-  graph?: string;
-}
+export type { LogsCliOpts, LogTarget } from './logs-contract.js';
 
 // ── 인스턴스 타겟 해석 (LF7-b) ────────────────────────────────────────
 //
 // 정책: 쓰기는 물리 격리·읽기는 연합. CLI 조회는 전부 read-only open —
 // 타 인스턴스 스토어에 마이그레이션 포함 어떤 write 도 하지 않는다.
-
-export interface LogTarget {
-  name: string;
-  dbPath: string;
-}
 
 export interface ResolveTargetDeps {
   cwd?: string;
@@ -155,9 +91,9 @@ function prodTarget(): LogTarget {
 }
 
 export function resolveLogTargets(
-  opts: Pick<LogsCliOpts, 'test' | 'instance' | 'all'> & { includeTest?: boolean },
+  opts: LogTargetOpts,
   deps: ResolveTargetDeps = {},
-): { targets: LogTarget[]; error?: string } {
+): LogTargetResolution {
   // `--all --instance <name>` 는 연합 후보군을 해당 인스턴스로 좁히는 조회다.
   // `--test` 는 cwd 기반의 별도 스코프이므로 다른 명시 스코프와만 배타적이다.
   if (opts.test && (opts.instance || opts.all)) {
@@ -489,7 +425,7 @@ export function nonCurrentScopeNames(
 /** 요청이 렌더 게이팅 대상(카테고리 접두 또는 --surface tui)이면 힌트 문자열, 아니면 null.
  *  실제 억제 상태(level.json.render)를 읽어 정직하게 안내한다(OH9). */
 export function renderGatedHint(
-  opts: LogsCliOpts,
+  opts: Pick<LogsCliOpts, 'category' | 'exactCategory' | 'surface'>,
   /** ⭐ 억제 상태 주입 seam — 파일(level.json)을 안 건드리고 두 갈래를 결정론적으로 잰다. */
   readRender: () => boolean | null = readScopedRenderLogs,
   /** 호출자 스코프 밖의 실제 조회 대상 이름. 있으면 로컬 level.json을 읽지 않는다. */
@@ -741,7 +677,7 @@ export function podObservationGapNotice(
 }
 
 /** Select ledger roots independently of DB existence; --all includes registered roots with no logs.db. */
-function podLedgerDirectories(opts: LogsCliOpts, targets: readonly LogTarget[], instances: readonly LogInstanceView[]): string[] {
+function podLedgerDirectories(opts: Pick<LogTargetOpts, 'all' | 'instance' | 'includeTest'>, targets: readonly LogTarget[], instances: readonly LogInstanceView[]): string[] {
   const roots = targets.map(({ dbPath }) => dirname(dirname(dbPath)));
   if (opts.all && !opts.instance) {
     roots.push(dirname(dirname(prodTarget().dbPath)));
@@ -947,17 +883,22 @@ export function eventNameVerdict(event?: string): string | null {
     : `안내: 지정한 이벤트 이름은 이 정적 목록에 없습니다: ${quoteShellArg(name)}. 이 목록은 별칭·래퍼·동적 producer 를 못 봅니다 — 목록 부재는 저장소 부재가 아닙니다.`;
 }
 
+type RequeryOpts = Pick<LogsCliOpts,
+  'level' | 'surface' | 'space' | 'category' | 'exactCategory' | 'event' | 'grep' | 'since' | 'session' | 'limit'
+>;
+type QueryOpts = RequeryOpts & Pick<LogsCliOpts, 'axis' | 'trace' | 'until' | 'before'>;
+
 type RequeryFilter = {
   flag: string;
-  option: keyof LogsCliOpts;
+  option: keyof RequeryOpts;
   field: keyof LogQuery;
-  applies: (query: LogQuery, opts?: LogsCliOpts) => boolean;
-  omit: (query: LogQuery, opts?: LogsCliOpts) => LogQuery;
+  applies: (query: LogQuery, opts?: RequeryOpts) => boolean;
+  omit: (query: LogQuery, opts?: RequeryOpts) => LogQuery;
 };
 
 function fieldRequeryFilter(
   flag: string,
-  option: keyof LogsCliOpts,
+  option: keyof RequeryOpts,
   field: keyof LogQuery,
 ): RequeryFilter {
   return {
@@ -1001,7 +942,7 @@ const REQUERY_FILTERS: readonly RequeryFilter[] = [
   fieldRequeryFilter('--limit', 'limit', 'limit'),
 ];
 
-function requeryFilterArgs(opts: LogsCliOpts): string {
+function requeryFilterArgs(opts: RequeryOpts): string {
   return REQUERY_FILTERS.flatMap(({ flag, option }) => {
     const value = opts[option];
     return typeof value === 'string' ? [flag, quoteShellArg(value)] : [];
@@ -1016,7 +957,7 @@ function requeryFilterArgs(opts: LogsCliOpts): string {
 export function zeroResultFilterRelaxationWarning(
   query: LogQuery,
   countMatching: (candidate: LogQuery) => number,
-  opts?: LogsCliOpts,
+  opts?: RequeryOpts,
 ): string {
   const applied = REQUERY_FILTERS.filter((filter) => filter.applies(query, opts));
   if (applied.length === 0) return '안내: 적용된 필터가 없어 뺄 축이 없습니다.';
@@ -1026,7 +967,7 @@ export function zeroResultFilterRelaxationWarning(
 
 /** 빈 단일/부분 연합 조회에서만 타 등록 인스턴스의 같은 필터 일치 수를 fail-soft로 탐침한다. */
 export function probeOtherInstanceMatches(
-  opts: LogsCliOpts,
+  opts: Pick<LogTargetOpts, 'all' | 'includeTest'>,
   query: LogQuery,
   targetPaths: readonly string[],
   instances: readonly LogInstanceView[] = readLogInstances(),
@@ -1053,7 +994,7 @@ export function probeOtherInstanceMatches(
 }
 
 /** 인스턴스 탐침 결과를 사람용 재조회 안내로만 렌더한다. */
-export function otherInstanceHint(matches: readonly { name: string; count: number }[], opts: LogsCliOpts): string | null {
+export function otherInstanceHint(matches: readonly { name: string; count: number }[], opts: RequeryOpts): string | null {
   if (matches.length === 0) return null;
   const found = matches.map((match) => `${match.name} ${match.count}건`).join(' · ');
   const filters = requeryFilterArgs(opts);
@@ -1065,7 +1006,7 @@ export function otherInstanceHint(matches: readonly { name: string; count: numbe
 export function otherInstanceMajorityWarning(
   shown: number,
   matches: readonly { name: string; count: number }[],
-  opts: LogsCliOpts,
+  opts: RequeryOpts,
 ): string | null {
   const elsewhere = matches.reduce((sum, match) => sum + match.count, 0);
   if (shown <= 0 || elsewhere <= shown) return null;
@@ -1078,7 +1019,7 @@ export function otherInstanceMajorityWarning(
     + `    전체를 보려면: elanous logs --all --include-test${filters ? ` ${filters}` : ''}`;
 }
 
-export function buildQuery(opts: LogsCliOpts): { query: LogQuery; error?: string } {
+export function buildQuery(opts: QueryOpts): { query: LogQuery; error?: string } {
   const q: LogQuery = {};
   if (opts.level) {
     if (!(opts.level in LOG_LEVEL_ORDER)) {
@@ -1202,7 +1143,9 @@ function readRegisteredStoreScope(): { instances: LogInstanceView[]; queryStatus
 }
 
 interface RunLogsCliDeps {
-  resolveTargets?: (opts: LogsCliOpts) => { targets: LogTarget[]; error?: string };
+  /** Load the trace handler only when a turn-life trace is requested. */
+  loadTurnLifeTrace?: () => Promise<Pick<typeof import('./turn-life-trace.js'), 'runTurnLifeTraceCli'>>;
+  resolveTargets?: (opts: LogTargetOpts) => LogTargetResolution;
   readRender?: () => boolean | null;
   /** Test seam for zero-result diagnostic re-counts; normal CLI reads use opened stores. */
   countMatching?: (candidate: LogQuery) => number;
@@ -1217,7 +1160,7 @@ type RemoteLogsFetchResult =
   | { readonly ok: false; readonly status: number; readonly reason: string };
 
 /** `-r` is value-less (default bookmark). Names go on `--remote <name>`. */
-export function resolveLogsRemoteFlag(opts: LogsCliOpts): string | boolean | undefined {
+export function resolveLogsRemoteFlag(opts: Pick<LogsCliOpts, 'r' | 'remote'>): string | boolean | undefined {
   if (opts.remote !== undefined) return opts.remote;
   if (opts.r === true) return true;
   return undefined;
@@ -1235,7 +1178,7 @@ function logsRemoteHttpOrigin(host: string): string {
   return parsed.origin;
 }
 
-function logQuerySearchParams(query: LogQuery, opts: LogsCliOpts): URLSearchParams {
+function logQuerySearchParams(query: LogQuery, opts: Pick<LogsCliOpts, 'since' | 'until'>): URLSearchParams {
   const params = new URLSearchParams();
   if (query.minLevel) params.set('level', query.minLevel);
   if (query.surfaces?.length) params.set('surface', query.surfaces.join(','));
@@ -1262,7 +1205,7 @@ function logQuerySearchParams(query: LogQuery, opts: LogsCliOpts): URLSearchPara
   return params;
 }
 
-function remoteLogsUrl(host: string, query: LogQuery, opts: LogsCliOpts): string {
+function remoteLogsUrl(host: string, query: LogQuery, opts: Pick<LogsCliOpts, 'since' | 'until'>): string {
   const origin = logsRemoteHttpOrigin(host);
   const params = logQuerySearchParams(query, opts);
   const qs = params.toString();
@@ -1395,7 +1338,7 @@ export function renderRemoteLogJsonLine(row: Record<string, unknown>, bookmark: 
 }
 
 async function runLogsCliRemote(
-  opts: LogsCliOpts,
+  opts: QueryOpts & LogTargetOpts & Pick<LogsCliOpts, 'follow' | 'json'>,
   remote: string | boolean,
   deps: RunLogsCliDeps,
 ): Promise<number> {
@@ -1830,7 +1773,7 @@ export function renderJoinedL0Coverage(result: JoinedL0Coverage): string {
 
 /** `--recompute` 조회 — 열린 스토어들의 걸음 이벤트 행을 «전부» 모아 조인 계층이 이 런/여정인지 판정하게 넘긴다. */
 async function runLogsCoverageRecompute(
-  opts: LogsCliOpts,
+  opts: Pick<LogsCliOpts, 'run' | 'journey' | 'graph' | 'json'>,
   opened: ReadonlyArray<{ name: string; store: LogStore }>,
   storesNotQueried: readonly string[],
 ): Promise<number> {
@@ -1960,7 +1903,12 @@ export async function runLogsCli(opts: LogsCliOpts, deps: RunLogsCliDeps = {}): 
   }
   if (missing.length > 0) console.error(`elanous logs: 스킵 — ${missing.join(' · ')}`);
   // ② TC P0 — 단일 id 재구성: id(turnId·capsuleId·eventId)가 붙은 turn-life 사건만 시간순으로 잇는다.
-  if (opts.trace !== undefined && opts.category === 'turn-life') return await runTurnLifeTraceCli({ ...opts, trace: opts.trace });
+  if (opts.trace !== undefined && opts.category === 'turn-life') {
+    // The trace handler imports resolveLogTargets from this module.
+    for (const { store } of opened) store.close();
+    const { runTurnLifeTraceCli } = await (deps.loadTurnLifeTrace?.() ?? import('./turn-life-trace.js'));
+    return runTurnLifeTraceCli({ ...opts, trace: opts.trace });
+  }
   // ⭐ 런 종료 «이후» 조인 재계산 — 별도 표시 모드다(기본 조회·런 종료 관측·원장 형식 무변경).
   if (opts.recompute === true) return runLogsCoverageRecompute(opts, opened, missingNames);
   if (opts.topFailures) {
@@ -2435,7 +2383,7 @@ const logsCmd = program.command('logs')
   // ⛔ `-r` 은 값을 받지 않는다 — default 북마크만. 이름은 `--remote <name>` 으로만 준다.
   .option('-r', 'query logs on the default remote bookmark (does not take a value)')
   .option('--remote <name>', 'query logs on a named remote bookmark via GET /v1/logs')
-  .action(async (o: import('./logs-cli.js').LogsCliOpts) => {
+  .action(async (o: LogsCliOpts) => {
     const { runLogsCli } = await import('./logs-cli.js');
     process.exitCode = await runLogsCli(o);
   });

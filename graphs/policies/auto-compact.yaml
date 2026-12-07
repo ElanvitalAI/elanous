@@ -1,0 +1,9 @@
+# Default chat auto-compaction policy.
+version: 1
+auto_compact:
+  enabled: true
+  trigger_ratio: 0.85
+  preserve_last_n: 4
+  preserve_first_n: 1
+  partial: true
+  working_budget_tokens: 256000

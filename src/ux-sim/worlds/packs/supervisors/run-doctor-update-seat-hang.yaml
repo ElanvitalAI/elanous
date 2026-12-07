@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GCP3-UPDATE-SEAT-HANG, module: src/ux-sim/sim-world/supervisors/run-doctor-update-seat-hang.ts }

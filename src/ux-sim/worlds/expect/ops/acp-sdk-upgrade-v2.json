@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ACP-SDK-UPGRADE-V2": {
+      "expect": "green",
+      "greenSince": "ACP-SDK-UPGRADE-V2",
+      "reason": "Native v2 and both v1 fallback paths preserve streamed text, tool updates, token usage, and turn completion."
+    }
+  }
+}

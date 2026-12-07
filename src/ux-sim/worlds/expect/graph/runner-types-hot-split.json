@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HOT-FILE-SPLIT-RUNNER-TYPES-89D151": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The synthetic seven-day receipt records runner types overlap falling from 4.35 to 0.65 after adaptive and release contracts move into separate files."
+    }
+  }
+}

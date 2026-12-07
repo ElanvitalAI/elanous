@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { debug } from '../debug/log.js';
 import { isGithubGitRemote, runGithubRemoteCall } from './remote-call.js';
 
 const call = {
@@ -10,6 +11,26 @@ const call = {
 };
 
 describe('GithubRemoteCall', () => {
+  test('loads the default debug logger through a dynamic import', async () => {
+    const source = await Bun.file(new URL('./remote-call.ts', import.meta.url)).text();
+    const imports = new Bun.Transpiler({ loader: 'ts' }).scanImports(source);
+    expect(imports.filter(({ path }) => path === '../debug/log.js')).toEqual([
+      { path: '../debug/log.js', kind: 'dynamic-import' },
+    ]);
+  });
+
+  test('the default logger records completion and cannot replace the original error', async () => {
+    const log = spyOn(debug, 'log').mockImplementation(() => { throw new Error('sink down'); });
+    const failure = new Error('remote call failed');
+    try {
+      await expect(runGithubRemoteCall(call, async () => { throw failure; })).rejects.toBe(failure);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith('github.transport', 'complete', expect.objectContaining({ ok: false }));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test('runs the original call and emits one completion with safe metadata', async () => {
     const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
     const times = [100, 115];

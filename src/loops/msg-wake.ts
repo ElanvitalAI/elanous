@@ -22,6 +22,7 @@
 //    재두드림 «전»에 그 주소 미읽음을 잰다 — 0 이면 두드리지 않고 줄을 지운다(`dropped-read` · H4-FOLLOW ③).
 
 import { Database } from 'bun:sqlite';
+import { isOrgAuthority, type OrgAuthority } from '../org/org-contract.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -273,7 +274,7 @@ export function registrySnapshot(deps: WakeDeps): RegistrySnapshot {
   return { routed: readSeatRegistry(path, contents) };
 }
 
-function v2SeatAsV1(entry: { address: string; host: string; runtime: string; delivery: string; session?: string; replyBody: SeatRegistryEntry['replyBody']; optIn: boolean }): SeatRegistryEntry {
+function v2SeatAsV1(entry: SeatRegistryEntryV2): SeatRegistryEntry {
   // Only an agent adapter with a session injects (herdr). A human seat never injects, even with optIn.
   // queue/parked/none stay wake=none so they are not a deferred cron tick and not a herdr target.
   // Host and replyBody stay on the entry; wake=none only disables injection (see wakeResolutionForSeat).
@@ -281,6 +282,7 @@ function v2SeatAsV1(entry: { address: string; host: string; runtime: string; del
   return {
     address: entry.address, host: entry.host, wake: inject ? entry.session?.startsWith('els:') ? 'els' : 'herdr' : 'none', replyBody: entry.replyBody,
     optIn: entry.runtime === 'human' ? false : entry.optIn,
+    ...(entry.authority ? { authority: entry.authority } : {}),
     ...(inject && entry.session ? { target: entry.session } : {}),
   };
 }
@@ -582,6 +584,7 @@ export interface RegisterSeatPaneOptions {
   replace?: boolean;
   /** The agent body in the pane (eln · claude-code · codex). Absent keeps what the registry had. */
   runtime?: SeatAgentRuntime;
+  authority?: OrgAuthority;
 }
 
 export interface RegisterSeatPaneResult {
@@ -617,6 +620,7 @@ function atomicPrivateWrite(path: string, contents: string, replace = false): vo
 export function registerSeatPaneAddress(input: RegisterSeatPaneOptions, deps: WakeDeps = {}): RegisterSeatPaneResult {
   const address = canonicalSeatId(input.address);
   if (messageRouteFor(address)?.wake) throw new Error(`loop address is not a seat: ${address}`);
+  if (input.authority !== undefined && !isOrgAuthority(input.authority)) throw new Error('invalid seat authority');
   const host = input.host.trim();
   if (!host) throw new Error('host is required (use local or an SSH alias)');
   if (host === 'unknown' || !/^(?:local|[A-Za-z0-9][A-Za-z0-9.-]{0,252})$/.test(host)) throw new Error('invalid host (use local or an SSH alias)');
@@ -651,12 +655,14 @@ export function registerSeatPaneAddress(input: RegisterSeatPaneOptions, deps: Wa
     const hasBinding = previous !== undefined && (previous.target !== undefined || previous.wake !== 'none');
     if (hasBinding && changed && !input.replace) throw new Error(`seat ${address} already points to ${previous.host}:${previous.target ?? '(none)'}; pass --replace to update`);
     const runtime = input.runtime ?? previous?.runtime;
+    const authority = input.authority ?? previous?.authority;
     const entry: SeatRegistryEntry = {
       address, host, target: paneId, wake: kind, replyBody: previous?.replyBody ?? 'agent',
       // Rebinding revokes consent unless this command explicitly opts the new target in.
       optIn: input.enableWake === true ? true : changed ? false : previous?.optIn ?? false,
       ...(runtime === undefined ? {} : { runtime }),
       ...(previous?.aliases?.length ? { aliases: previous.aliases } : {}),
+      ...(authority ? { authority } : {}),
     };
     const nextSeats = [...seats.filter(row => row.address !== address), entry].sort((a, b) => a.address.localeCompare(b.address));
     const next = JSON.stringify({ version: 1, seats: nextSeats }, null, 2) + '\n';

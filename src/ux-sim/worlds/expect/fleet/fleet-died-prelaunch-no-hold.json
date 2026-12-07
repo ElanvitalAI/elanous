@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-DIED-PRELAUNCH-NO-HOLD": {
+      "expect": "green",
+      "reason": "Harvest re-queues pre-launch deaths without a host hold, and keeps the cooldown for dead PIDs.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

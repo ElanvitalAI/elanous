@@ -1,5 +1,6 @@
 'use client';
 
+import { OrganRunCard } from './OrganRunCard';
 import { useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { MARKDOWN_REMARK_PLUGINS } from '@/lib/markdown-render';
@@ -22,14 +23,20 @@ import { PerfTickSparkline } from './blocks/PerfTickSparkline';
 import { McpAppBlock } from './blocks/McpAppBlock';
 import { CreativeWidgetCard } from './blocks/CreativeWidgetCard';
 import { AppCardWidget } from './blocks/AppCardWidget';
+import { ScheduleCard } from './blocks/ScheduleCard';
 import { ImageGallery, type GalleryImage } from './blocks/ImageGallery';
 import { SheetWidget } from './blocks/SheetWidget';
+import { FoundValuesCard } from './blocks/FoundValues';
 import { GoogleSheetWidget, WorkbookWidget } from './blocks/WorkbookWidget';
 import { googleSheetLink } from '@/lib/workbook';
 import { extractLanguage, extractText } from '@/lib/code-block-preview';
-import { sheetSourceOfLanguage } from '@/lib/rich-widgets';
+import { parseDecisionJson, pdfHref, sheetSourceOfLanguage } from '@/lib/rich-widgets';
+import { InlineDecisionCard } from './blocks/InlineDecisionCard';
+import { PdfCard } from './blocks/PdfCard';
 import { browserWidget, durationWords, workedForMs } from '@/lib/browser-activity';
 import { BrowserWidget } from './BrowserWidget';
+import { terminalWidget } from '@/lib/terminal-activity';
+import { TerminalRunWidget } from './blocks/TerminalRunWidget';
 
 // 근거 URL 인용은 새 탭으로 연다 — 같은 탭 이동이면 bare 웹채팅(대화 상태 메모리뿐)이 사라진다.
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
@@ -40,7 +47,12 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
 }
 /** DESKTOP-CHAT-RICH-WIDGETS — a ```csv / ```tsv block in an answer is a sheet, not code. */
 function RichPre({ children }: { children?: ReactNode }) {
-  const source = sheetSourceOfLanguage(extractLanguage(children));
+  const language = extractLanguage(children);
+  if (language === 'decision') {
+    const card = parseDecisionJson(extractText(children));
+    if (card) return <InlineDecisionCard card={card} />;
+  }
+  const source = sheetSourceOfLanguage(language);
   if (source) return <SheetWidget text={extractText(children)} source={source} />;
   return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
 }
@@ -56,6 +68,8 @@ function RichParagraph({ node, children }: { node?: HastNode; children?: ReactNo
   const kids = (node?.children ?? []).filter((c) => !(c.type === 'text' && !(c.value ?? '').trim()));
   const only = kids.length === 1 && kids[0]!.tagName === 'a' ? kids[0]! : null;
   const href = typeof only?.properties?.href === 'string' ? only.properties.href : undefined;
+  const pdf = pdfHref(href ?? (kids.length === 1 && kids[0]?.type === 'text' ? kids[0].value ?? '' : ''));
+  if (pdf) return <PdfCard href={pdf} />;
   if (only && googleSheetLink(href)) {
     const label = (only.children ?? []).map((c) => c.value ?? '').join('').trim();
     return <GoogleSheetWidget href={href!} {...(label && label !== href ? { label } : {})} />;
@@ -248,7 +262,7 @@ function ToolPill({
 /** Phase B-2/B-3 (PWA chat streaming · 2026-05-06) — multimodal block
  *  renderer. text → markdown; image → inline `<img>`; tool_use →
  *  status pill with optional args expand. */
-function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatBlock[]; showCards: boolean; mobileSimple?: boolean }) {
+function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = false }: { blocks: ChatBlock[]; showCards: boolean; mobileSimple?: boolean; previewDiff?: boolean }) {
   // DESKTOP-CHAT-RICH-WIDGETS — pictures next to each other become one gallery (thumbnail grid · click = full view).
   const galleryAt = new Map<number, GalleryImage[]>();
   const inGallery = new Set<number>();
@@ -279,11 +293,17 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
           return run ? <ImageGallery key={idx} images={run} /> : null;
         }
         if (block.kind === 'creative_widget') return <CreativeWidgetCard key={block.id} id={block.id} />;
+        if (block.kind === 'found_values') return <FoundValuesCard key={`found-${block.toolId}`} found={block.found} />;
         if (block.kind === 'app_card') return <AppCardWidget key={`app-${block.app.id}`} app={block.app} />;
+        if (block.kind === 'schedule') return <ScheduleCard key={`schedule-${block.proposal.id}`} initial={block.proposal} />;
+        if (block.kind === 'schedule_error') return <p key={`schedule-error-${idx}`} data-elanous-schedule-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">Schedule not proposed: {block.reason}</p>;
         if (block.kind === 'sheet') {
           return <SheetWidget key={`sheet-${idx}`} text={block.text} source={block.source} name={block.name} />;
         }
         if (block.kind === 'workbook') return <WorkbookWidget key={`workbook-${idx}`} name={block.name} data={block.data} />;
+        if (block.kind === 'organ_run') return <OrganRunCard key={block.receipt.runId} block={block} />;
+        if (block.kind === 'decision') return <InlineDecisionCard key={`decision-${idx}`} card={block.card} />;
+        if (block.kind === 'pdf') return <PdfCard key={`pdf-${idx}`} href={block.href} pages={block.pages} />;
         if (block.kind === 'tool_use') {
           return (
             <div key={`${block.id}-${idx}`}>
@@ -317,7 +337,7 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
         // tool.diff / tool.search-hit renderers. Same blockId merge
         // discipline as the M3 agent.* blocks.
         if (block.kind === 'tool_diff') {
-          return <DiffBlock key={`diff-${block.blockId}`} block={block} />;
+          return <DiffBlock key={`diff-${block.blockId}`} block={block} preview={previewDiff} />;
         }
         if (block.kind === 'tool_search_hits') {
           return <SearchHitList key={`search-${block.blockId}`} block={block} />;
@@ -367,12 +387,12 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   const finalText = split ? message.text.slice(message.finalTextStart ?? 0) : '';
   const priorText = split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
   const visible = blocks.filter((block) =>
-    block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
-    || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'creative_widget' || block.kind === 'app_card',
+    block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
+    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error',
   );
   const hidden = blocks.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'
-    || block.kind === 'agent_plan' || block.kind === 'tool_diff'
+    || block.kind === 'agent_plan'
     || block.kind === 'tool_search_hits' || block.kind === 'tool_progress'
     || block.kind === 'perf_session' || block.kind === 'debug_session',
   );
@@ -398,16 +418,18 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   const running = message.streaming ? toolSteps.filter((block) => block.status === 'running').at(-1)?.name : undefined;
   // DESKTOP-SIMPLE-MODE — the agent's browser work as one card (null when the turn never used the browser).
   const browser = browserWidget(blocks, !!message.streaming, Date.now());
+  const terminal = terminalWidget(blocks);
   const workedMs = completed ? workedForMs(blocks) : null;
-  if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails) return null;
+  if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal) return null;
   return (
     <div className="flex flex-col gap-2">
       {message.incomplete && <span role="status" className="text-xs text-muted-foreground">
         {message.meta?.stopReason === 'aborted' ? '응답 중단됨' : '응답 오류'}
       </span>}
       {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
+      {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
       {finalText.trim() && <CardTextBody text={finalText} showCards />}
-      {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} />}
+      {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} previewDiff />}
       {cards.map((card, index) => <ElanousCard key={`stream-card-${index}`} card={card} />)}
       {hasDetails && <details className="group text-xs text-muted-foreground" data-elanous-minimal-details
         {...(toolSteps.length > 0 ? { 'data-elanous-steps-capsule': '', 'data-elanous-step-count': String(toolSteps.length) } : {})}>
@@ -515,6 +537,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
     </div>;
   }
 
+  const terminal = !isUser ? terminalWidget(message.blocks ?? []) : null;
   return (
     <div className={cn('flex gap-3 px-4 py-3', isUser ? 'justify-end' : 'justify-start')} data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
       <div
@@ -525,6 +548,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
             : 'w-full max-w-3xl text-foreground',
         )}
       >
+        {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
         {useBlocks
           ? <BlocksBody blocks={message.blocks!} showCards={!isUser} mobileSimple={mobileSimple} />
           : <CardTextBody text={message.text} showCards={!isUser} />}

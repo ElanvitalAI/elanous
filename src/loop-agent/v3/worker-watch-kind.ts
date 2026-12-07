@@ -1,8 +1,13 @@
-import { liveWorkerCensus, type WorkerCensus } from '../../worker/census.js';
+import type { WorkerCensus } from '../../worker/census.js';
 import { stallSignals, type WorkerProfile } from '../../worker/profile.js';
 import { WORKER_KINDS } from '../../nexus/worker-registry/types.js';
 import type { AgentBody, AgentPorts, Observation } from '../runtime.js';
 import type { AgentCard } from '../card.js';
+
+async function readLiveCensus(now?: number): Promise<WorkerCensus> {
+  const { liveWorkerCensus } = await import('../../worker/census.js');
+  return liveWorkerCensus({ now });
+}
 
 export interface WorkersTarget {
   readonly kind: readonly string[];
@@ -58,7 +63,7 @@ export interface WorkerWatchDeps {
 }
 
 /** Live controls use existing worker/seat doors; unsupported workers fail rather than recording a fictitious action. */
-export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoot: string, census: (now?: number) => Promise<WorkerCensus> = now => liveWorkerCensus({ now })): WorkerWatchDeps {
+export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoot: string, census: (now?: number) => Promise<WorkerCensus> = readLiveCensus): WorkerWatchDeps {
   return {
     census,
     doors: {
@@ -131,7 +136,7 @@ export async function runWorkerWatch(input: {
   readonly now: number;
   readonly census?: () => Promise<WorkerCensus>;
 }): Promise<readonly WorkerProfile[]> {
-  const census = await (input.census ?? (() => liveWorkerCensus({ now: input.now })))();
+  const census = await (input.census ?? (() => readLiveCensus(input.now)))();
   const targets = selectWorkerTargets(census, input.target, input.now);
   for (const target of targets) await input.doors[input.target.door](target.id);
   return targets;

@@ -208,14 +208,14 @@ describe('authoringPayment — the live entry', () => {
     const p = await authoringPayment('planning', { roleModelOverride: 'solar-pro3' });
     expect(p).toEqual({ pay: 'subscription', account: null, why: 'explicit model pin solar-pro3 — ordinary rule' });
   });
-  test('a guardian sample older than 30 min → ACP (a reset window may still read L3)', async () => {
+  test('a stale guardian sample → ACP (a reset window may still read L3)', async () => {
     const at = new Date(Date.now() - 90 * 60_000).toISOString();
     recordLlmPolicyEvent({ event: 'llm-state', at, by: 'GUARDIAN', revision: null, phase: 'normal', phaseSince: at,
       levels: { 'openai-codex:default': { level: 'L3', since: at } } }, process.env.RESOURCE_FACTS_LEDGER!);
     resetLlmDecisionCache();
     const p = await authoringPayment('planning', { config: { llm: { provider: 'openai-codex', model: 'm' } } as never });
     expect(p.pay).toBe('acp');
-    expect(p.why).toBe('guardian level sample is 90 min old (> 30) — window fullness not trusted, no subscription');
+    expect(p.why).toBe('guardian level sample is 90 min old (> 45) — window fullness not trusted, no subscription');
   });
 });
 

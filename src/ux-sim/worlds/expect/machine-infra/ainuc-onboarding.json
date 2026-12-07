@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/RES-ONBOARD-AINUC": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic SSH, pregate, and installed Windows chat receipts exercise acceptance, failure, and WSL restart recovery."
+    }
+  }
+}

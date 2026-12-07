@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-FRESH-FACTS-SERIAL
+    module: src/ux-sim/sim-world/supervisors/judge-fresh-facts-serial.ts

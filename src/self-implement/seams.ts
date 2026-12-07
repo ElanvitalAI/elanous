@@ -1206,6 +1206,8 @@ export interface DefaultSeamsOptions {
    *  agent-substrate·staged 하니스와 동일 엔진) 배선. 미주입 시 reviewDiff 미노출(gate 통과=바로 병합결정·
    *  리뷰 스킵). dev-harness 의 llmReview 와 동일 형태(streamLLM 래퍼). */
   llmReview?: (prompt: string) => Promise<string>;
+  /** ACP transport seam for test-universe rework judgment. */
+  reworkAcp?: import('../kit/authoring-llm/index.js').AuthoringAcpDeps;
   /** Optional independent reviewer for reviewDiff only; other judgment calls retain llmReview. */
   subscriptionReviewLLM?: (prompt: string) => Promise<string>;
   /** TA-POD-REVIEW-PROVIDER-ALLOW — recovery-planning calls only (escalation triage before the next implementation
@@ -1693,6 +1695,30 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
     const ordinal = (gateVerifyOrdinals.get(runId) ?? 0) + 1;
     gateVerifyOrdinals.set(runId, ordinal);
     return { runId, ordinal };
+  };
+  const reworkJudge = async (prompt: string): Promise<string> => {
+    try {
+      return await o.llmReview!(prompt);
+    } catch (error) {
+      const { classifyReviewProviderFailure } = await import('../self-dev/review-provider-fallback.js');
+      const message = error instanceof Error ? error.message : String(error);
+      const credentialFailure = classifyReviewProviderFailure(message) === 'credentials-unavailable';
+      const credentialSkip = message.startsWith('no-review-provider:')
+        && /=(?:no-credential|codex-mirror-missing)(?:,|\s|$)/.test(message);
+      if (!credentialFailure && !credentialSkip) throw error;
+      const { resolveCurrentInstance } = await import('../instance/current.js');
+      if (resolveCurrentInstance().kind !== 'test') throw error;
+      const { streamAuthoringAcpFallback } = await import('../kit/authoring-llm/index.js');
+      try {
+        return await streamAuthoringAcpFallback('review', [{ role: 'user', content: prompt }], () => {}, {
+          usagePhase: 'rework-judgment',
+        }, error, o.reworkAcp);
+      } catch {
+        // Keep the existing credential-blocked outcome after the ACP chain is exhausted.
+        if (credentialFailure) throw error;
+        throw new Error('Rework provider credentials unavailable', { cause: error });
+      }
+    }
   };
   const escalateGoalClarifications = o.llmReview ? (() => {
     try {
@@ -3115,7 +3141,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       // ★ 진단 합성 seam(#1·2026-07-22 대표 PLAN) — 재투입 전 raw 실패/리뷰 지적을 "왜 실패했나(근본)+어떻게
       //   고칠지(방향)"로 1스텝 진단. 사람이 하던 외부 진단을 내부화 → fixing agent 가 raw 재시도 아닌 근본
       //   소화(C1 Bug2 "replace it with" 자기모순류를 스스로 진단). llmReview(동일 LLM 래퍼) 재사용·fail-soft.
-      judgmentCallLLM: async ({ prompt }) => o.llmReview!(prompt),
+      judgmentCallLLM: async ({ prompt }) => reworkJudge(prompt),
       classifyCallLLM: async ({ prompt }) => o.llmReview!(prompt),
       // E1 GOAL-ELABORATE-ON-ARRIVAL — 착수 구체화 카드 작성·판정(같은 LLM 래퍼 · 실패는 카드 없이 진행).
       elaborateCallLLM: async ({ prompt, systemPrompt }) => o.llmReview!(systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt),
@@ -3301,7 +3327,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
           `이후 진단은 다음 구현 에이전트가 근본부터 고치도록 각 항목에 1)왜 실패했나 2)어떻게 고칠까를 간결히 5개 이내로 쓴다.`,
         ].join('\n');
         try {
-          const raw = await o.llmReview!(prompt);
+          const raw = await reworkJudge(prompt);
           const reclass = (await import('./rework-policy.js')).reclassifyImpossibleEvidence(raw, note);
           const out = reclass.response;
           if (reclass.applied) {

@@ -12,9 +12,28 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { parse } from 'yaml';
 
+export const hqNetworkStatePath = (root = effectiveInstanceRoot()): string =>
+  join(root, 'loop-agents', 'guardian', 'hq-network.json');
+
+/** Read once per route so an observed outage does not multiply SSH timeouts across the pool. */
+export function hqNetworkDegraded(root?: string): boolean {
+  try {
+    const state = JSON.parse(readFileSync(hqNetworkStatePath(root), 'utf8')) as { since?: string };
+    return typeof state.since === 'string' && Number.isFinite(Date.parse(state.since));
+  } catch { return false; }
+}
+
+export interface NetworkAvailabilityPolicy {
+  readonly commonFailureFraction: number;
+  readonly maxDegradedMin: number;
+  readonly hqProbeUrl: string;
+}
+
 export interface AvailabilityPolicy {
+  readonly network?: NetworkAvailabilityPolicy;
   /** Minutes a host may stay unanswered before it is marked unavailable (0 = at once). */
   readonly unreachableAfterMin: number;
   /** Seconds one `tailscale status` read is reused across probes. */
@@ -32,7 +51,14 @@ export function parseAvailabilityPolicy(text: string): AvailabilityPolicy {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`host-availability policy: invalid availability.${key}`);
     return v;
   };
-  return { unreachableAfterMin: num('unreachable_after_min'), tailnetStatusTtlSec: num('tailnet_status_ttl_sec') };
+  const base = { unreachableAfterMin: num('unreachable_after_min'), tailnetStatusTtlSec: num('tailnet_status_ttl_sec') };
+  if (a?.common_failure_fraction === undefined && a?.max_degraded_min === undefined && a?.hq_probe_url === undefined) return base;
+  const commonFailureFraction = num('common_failure_fraction');
+  const hqProbeUrl = a?.hq_probe_url;
+  if (commonFailureFraction <= 0.5 || commonFailureFraction > 1 || typeof hqProbeUrl !== 'string' || new URL(hqProbeUrl).protocol !== 'https:') {
+    throw new Error('host-availability policy: invalid HQ network probe configuration');
+  }
+  return { ...base, network: { commonFailureFraction, maxDegradedMin: num('max_degraded_min'), hqProbeUrl } };
 }
 
 /** Unreadable policy → the behaviour before the policy existed: unavailable at once, no tailnet cache. */
@@ -97,23 +123,49 @@ export function tailnetPresence(alias: string, target: string | null, peers: rea
   return 'unknown';
 }
 
-let peersMemo: { at: number; peers: TailnetPeer[] } | null = null;
+export function interpretTailnetStatus(result: { status: number | null; stdout: string | null; error?: Error }): {
+  peers: TailnetPeer[]; selfFailure: string | null;
+} {
+  if (result.error || result.status !== 0) {
+    const reason = (result.error as NodeJS.ErrnoException | undefined)?.code ?? result.status ?? 'unknown';
+    return { peers: [], selfFailure: `HQ tailnet status failed (${reason})` };
+  }
+  try {
+    const json = result.stdout ?? '';
+    const status = JSON.parse(json) as { BackendState?: unknown; Self?: { Online?: boolean } };
+    if (typeof status?.BackendState !== 'string' || !status.BackendState) throw new Error('missing backend state');
+    const offline = status.BackendState !== 'Running' || status.Self?.Online === false;
+    return { peers: parseTailnetPeers(json), selfFailure: offline ? 'HQ tailnet is offline' : null };
+  } catch {
+    return { peers: [], selfFailure: 'HQ tailnet status is invalid' };
+  }
+}
+
+let peersMemo: ({ at: number } & ReturnType<typeof interpretTailnetStatus>) | null = null;
+function tailnetStatus(policy: AvailabilityPolicy, nowMs: number) {
+  if (!peersMemo || nowMs - peersMemo.at >= policy.tailnetStatusTtlSec * 1000) {
+    const result = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5_000 });
+    peersMemo = { at: nowMs, ...interpretTailnetStatus(result) };
+  }
+  return peersMemo;
+}
+
+export function liveTailnetSelfFailure(): string | null {
+  return tailnetStatus(liveAvailabilityPolicy(), Date.now()).selfFailure;
+}
 const targetMemo = new Map<string, string | null>();
 
 /** Live: is this ssh alias offline on the tailnet? One `tailscale status` per TTL, one `ssh -G` per alias. Never throws;
  *  no tailscale / no match → 'unknown'. */
 export function liveTailnetPresence(alias: string, policy: AvailabilityPolicy = liveAvailabilityPolicy(), nowMs = Date.now()): 'online' | 'offline' | 'unknown' {
   try {
-    if (!peersMemo || nowMs - peersMemo.at >= policy.tailnetStatusTtlSec * 1000) {
-      const r = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5_000 });
-      peersMemo = { at: nowMs, peers: r.status === 0 ? parseTailnetPeers(r.stdout ?? '') : [] };
-    }
+    const status = tailnetStatus(policy, nowMs);
     if (!targetMemo.has(alias)) {
       const g = spawnSync('ssh', ['-G', alias], { encoding: 'utf8', timeout: 5_000 });
       const line = (g.stdout ?? '').split('\n').find(l => l.startsWith('hostname '));
       targetMemo.set(alias, line ? line.slice('hostname '.length).trim() : null);
     }
-    return tailnetPresence(alias, targetMemo.get(alias) ?? null, peersMemo.peers);
+    return tailnetPresence(alias, targetMemo.get(alias) ?? null, status.peers);
   } catch { return 'unknown'; }
 }
 

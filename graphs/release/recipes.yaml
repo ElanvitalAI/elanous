@@ -188,3 +188,18 @@ rla-nexus-restart:
 rla-nexus-build:
   command: 'bun scripts/release-loop/hand-response-node.ts rla-nexus-build'
   timeout_ms: 1800000
+
+desktop-feed-plan:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts"'
+  timeout_ms: 600000
+desktop-feed-approval:
+  approval: 'Approve the staged stable or rollback desktop feed publish from {{input.stagedDir}}. Review the channel versions in the plan receipt before approving.'
+desktop-feed-upload:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts"'
+  timeout_ms: 1800000
+desktop-feed-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts"'
+  timeout_ms: 120000
+desktop-feed-autopsy:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts"'
+  timeout_ms: 30000

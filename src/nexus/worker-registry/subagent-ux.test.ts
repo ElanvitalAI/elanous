@@ -543,3 +543,39 @@ describe('SUBAGENT-WORKING-UX cross-surface canonical projection', () => {
     expect(serialized).toContain('ghp_***');
   });
 });
+
+test('ELS liveness keeps live work, stalls orphaned work in yellow, and summarizes hidden rows', () => {
+  let nowMs = Date.parse('2026-12-05T06:00:00Z');
+  const store = new WorkerRegistryStore(':memory:', () => new Date(nowMs));
+  try {
+    const add = (id: string, kind: 'cli' | 'inline-agent', parent?: string) => {
+      store.registerWorker({ id, goal: id, kind, parent });
+      store.setActualState(id, 'working');
+    };
+    add('quiet-old', 'inline-agent', 'gone');
+    nowMs = Date.parse('2026-12-06T11:40:00Z');
+    add('quiet-recent', 'inline-agent', 'gone');
+    nowMs = Date.parse('2026-12-06T11:59:00Z');
+    add('living', 'cli');
+    add('active-recent', 'inline-agent', 'living');
+    nowMs = Date.parse('2026-12-06T12:00:00Z');
+
+    const ux = readSubagentUxFromStore(store);
+    expect([...ux.elsGhosts!(new Set()).entries()].sort()).toEqual([
+      ['quiet-old', 'hidden'], ['quiet-recent', 'stalled'],
+    ]);
+    const view = layoutSpaceList([
+      { pane: 'living', wsId: 'ws', workspace: 'Work', title: 'Parent', state: 'idle' },
+    ], 'living', 75, 20, undefined, 0, [], undefined, 'status', undefined, undefined, undefined,
+    false, undefined, undefined, undefined, undefined, ux);
+    expect(view.lines.find((line) => line.includes('active-recent'))).toContain('\x1b[32m');
+    expect(view.lines.find((line) => line.includes('quiet-recent'))).toContain('\x1b[33m');
+    const sidebar = stripAnsi(view.lines.join('\n'));
+    expect(sidebar).toContain('⏸ stalled · parent gone · quiet-recent');
+    expect(sidebar).toContain('1 stalled hidden');
+    expect(sidebar).not.toContain('quiet-old');
+    expect(store.getWorker('quiet-old')?.actualState).toBe('working');
+  } finally {
+    store.close();
+  }
+});

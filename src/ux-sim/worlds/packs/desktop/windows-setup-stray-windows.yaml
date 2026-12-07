@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-SETUP-STRAY-WINDOWS
+    module: src/ux-sim/sim-world/desktop/windows-setup-stray-windows.ts

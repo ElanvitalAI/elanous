@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { memoryRoot } from '../memory.js';
+import { memoryRoot } from './memory-files.js';
 
 const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const SEAT_IN_PATH = /(?:^|\/)seats\/([A-Za-z][A-Za-z0-9_-]{0,63})(?:\/|$)/;

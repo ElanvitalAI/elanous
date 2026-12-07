@@ -1,0 +1,5 @@
+schema: 1
+world: seat-mail
+scenarios:
+  - id: HAND-RAISE-OWNER-ROUTE-4
+    module: src/ux-sim/sim-world/seat-mail/hand-raise-owner-route-4.ts

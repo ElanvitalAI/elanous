@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { withCliStdinFifo } from '../ux-sim/cli-stdin-fifo.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { helpCacheDir, helpCacheKey, readHelpCache, writeHelpCache } from './help-cache.js';
 
@@ -19,7 +20,7 @@ const root = mkdtempSync(join(tmpdir(), 'cli-lazy-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 interface Forbidden { path?: string; prefix?: string; why: string }
-interface HotCommand { args: string[]; budget: number; cached?: boolean; env?: Record<string, string> }
+interface HotCommand { args: string[]; budget: number; cached?: boolean; stdin?: string; env?: Record<string, string> }
 const policy = parse(readFileSync(join(repo, 'graphs/policies/cli-lazy-import.yaml'), 'utf8')) as { forbidden: Forbidden[]; commands: HotCommand[] };
 
 // The gate's own isolation markers would change the routes under test.
@@ -30,7 +31,7 @@ function universe(name: string): NodeJS.ProcessEnv {
   return { ...baseEnv, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), ELANOUS_STATE_DIR: join(home, 'state'), ELANOUS_TRACK: 'CLI-LAZY-PROBE', NO_COLOR: '1' };
 }
 
-async function run(args: string[], env: NodeJS.ProcessEnv, preload: string[] = []): Promise<{ status: number; stdout: string; stderr: string; modules: string[] }> {
+async function run(args: string[], env: NodeJS.ProcessEnv, preload: string[] = [], stdinText?: string): Promise<{ status: number; stdout: string; stderr: string; modules: string[] }> {
   const dir = mkdtempSync(join(root, 'run-'));
   const out = join(dir, 'modules.json');
   const wrapper = join(dir, 'entry.mjs');
@@ -41,11 +42,12 @@ async function run(args: string[], env: NodeJS.ProcessEnv, preload: string[] = [
     + `for (const path of ${JSON.stringify(preload)}) await import(path);\n`
     + `process.argv = [process.argv[0], ${JSON.stringify(entry)}, ...process.argv.slice(2)];\n`
     + `await import(${JSON.stringify(entry)});\n`);
-  const r = await simCli(args, {
+  const invoke = (stdinFile?: string) => simCli(args, {
     mode: 'spawn', entrypoint: wrapper, injectTestFlag: false, cwd: repo, timeoutMs: 90_000,
-    stateRoot: env.ELANOUS_STATE_DIR!, env: { ...env, ELANOUS_STATE_DIR: undefined },
-    allowPaths: [[], ['work'], ['release', 'checklist'], ['side', 'ls'], ['git'], ['loop', 'agent'], ['loop', 'body'], ['hq', 'fence'], ['fed'], ['usage']],
+    stdinFile, stateRoot: env.ELANOUS_STATE_DIR!, env: { ...env, ELANOUS_STATE_DIR: undefined },
+    allowPaths: [[], ['work'], ['release', 'checklist'], ['side', 'ls'], ['git'], ['loop', 'agent'], ['loop', 'body'], ['hq', 'fence'], ['fed'], ['usage'], ['job'], ['bus'], ['self', 'utterance'], ['world', 'facts'], ['mission', 'status'], ['brain', 'status'], ['msg', 'thread'], ['cli', 'kpi']],
   });
+  const r = stdinText === undefined ? await invoke() : await withCliStdinFifo(join(dir, 'stdin'), stdinText, invoke);
   let modules: string[] = [];
   try { modules = JSON.parse(readFileSync(out, 'utf8')) as string[]; } catch { /* the guard below reports an empty list */ }
   return { status: r.exitCode, stdout: r.stdout, stderr: r.stderr, modules: modules.map((p) => p.slice(repo.length + 1)) };
@@ -67,15 +69,19 @@ describe('CLI-LAZY-IMPORT · hot commands stay on the light lane', () => {
   for (const command of policy.commands) {
     test(`${command.args.join(' ')} — no forbidden module · ≤ ${command.budget} src modules`, async () => {
       const env = { ...universe(`u-${command.args.slice(0, 3).join('-').replace(/[^a-z0-9]+/gi, '_')}`), ...command.env };
-      let r = await run(command.args, env);
+      let r = await run(command.args, env, [], command.stdin);
       if (command.cached) {
         // First run fills the cache through the full tree; the second run is the one users repeat.
         expect(r.modules).toContain('src/index.ts');
         const first = r.stdout;
-        r = await run(command.args, env);
+        r = await run(command.args, env, [], command.stdin);
         expect(r.stdout).toBe(first);
       }
       console.log(`[cli-lazy] ${command.args.join(' ')} → rc ${r.status} · src modules ${r.modules.length}`);
+      if (command.stdin) {
+        expect(r.status).toBe(0);
+        expect(r.stdout).toMatch(/utterance [a-f0-9]+ 기록/);
+      }
       expect(r.modules.length).toBeGreaterThan(0);
       expect(r.stderr).not.toContain('unknown command');
       expect(r.stderr).not.toContain('Cannot find module');

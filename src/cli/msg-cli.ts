@@ -28,6 +28,7 @@ import { parseScheduledAt, scheduleOneShotMail, scheduledOneShotDbPath } from '.
 import { archiveDeliveredRows, defaultArchivePath, MSG_ARCHIVE_DEFAULT_DAYS } from '../msg/msg-archive.js';
 import { cleanupSeatCursors, formatSeatCursorCleanup } from '../msg/seat-cursor-cleanup.js';
 import { buildMsgHookOutput, seatFromCwd, type MsgHookEvent, type MsgHookFormat } from '../msg/msg-hook.js';
+import { isOrgAuthority } from '../org/org-contract.js';
 import { readSeatRegistry, SEAT_AGENT_RUNTIMES, seatRegistryPath, type SeatAgentRuntime } from '../loops/seat-registry.js';
 import { seatOfElsPane, seatOfFolder, seatStateRoot, type SeatIdentityEnv } from '../seat/seat-identity.js';
 import { MAIL_FALLBACK_MS, runMailFallback, spawnMailFallback } from '../msg/msg-mail-fallback.js';
@@ -726,17 +727,12 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     }
   };
 
-  /**
-   * Installed post-office supervision: a registered `msg serve --sse` that no longer answers is restarted on
-   * its recorded port. Nothing is spawned when no service registered itself, so a plain post is unchanged.
-   */
   const supervisePostOffice = async (): Promise<void> => {
     const result = await ensurePostOffice({ stateRoot: officeRoot(),
       ...(deps.postOfficeAlive ? { alive: deps.postOfficeAlive } : {}),
       ...(deps.postOfficeProbe ? { probe: deps.postOfficeProbe } : {}),
       ...(deps.postOfficeLaunch ? { launch: deps.postOfficeLaunch } : {}) });
-    if (result.state === 'restarted')
-      out.error(`msg: post office 재시작 (port ${result.port}) — 원장이 정본이라 저장된 글은 다시 밀린다`);
+    if (result.state !== 'absent') debug.log('msg.post', 'post-office-check', result);
   };
 
   msg.command('mail-fallback', { hidden: true }).description('(internal) 60s safety net for an eln seat: one «check your mail» knock when nothing was received')
@@ -1155,8 +1151,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           new Promise<void>(resolve => { sinkTimer = setTimeout(resolve, 1000); }),
         ]).finally(() => clearTimeout(sinkTimer));
       } catch { /* observability is fail-open */ }
-      // 설치본을 갈아 끼우면 우편국(SSE)은 조용히 사라진다 — 등록해 둔 서비스가 응답하지 않으면 같은 포트로 다시 띄운다.
-      // 재시작도 관측도 post 의 성패를 바꾸지 않는다.
+      // Post-office supervision has no bearing on the committed write.
       try { await supervisePostOffice(); } catch { /* post office is fail-open */ }
       try {
         const woke = await (deps.wake ?? wakeRecipient)(posted.to, posted.id, { from, ...(opts.kind === undefined ? {} : { kind: opts.kind }) },
@@ -1240,16 +1235,20 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     .requiredOption('--host <host>', 'local or remote SSH alias')
     .option('--wake', 'allow this registered seat to receive message wake prompts')
     .option('--replace', 'replace an existing pane address')
+    .option('--authority <profile>', 'Seat authority profile: coordinator | super | supervisor | hand')
     .option('--runtime <body>', 'agent body in the pane: eln | claude-code | codex (eln ⊕ autowake = no typing, 60s fallback only)')
     .option('--json')
-    .action((rawSeat: string, opts: { herdrPane?: string; elsPane?: string; tmuxSession?: string; host: string; wake?: boolean; replace?: boolean; runtime?: string; json?: boolean }) => run(() => {
+    .action((rawSeat: string, opts: { herdrPane?: string; elsPane?: string; tmuxSession?: string; host: string; wake?: boolean; replace?: boolean; runtime?: string; authority?: string; json?: boolean }) => run(() => {
       if ([opts.herdrPane, opts.elsPane, opts.tmuxSession].filter(Boolean).length !== 1) throw new Error('choose exactly one of --herdr-pane, --els-pane or --tmux-session');
       if (opts.runtime !== undefined && !SEAT_AGENT_RUNTIMES.includes(opts.runtime as SeatAgentRuntime)) throw new Error('--runtime must be eln, claude-code or codex');
+      const authority = opts.authority;
+      if (authority !== undefined && !isOrgAuthority(authority)) throw new Error('--authority must be coordinator, super, supervisor or hand');
       const result = registerSeatPaneAddress({
         address: canonicalSeatId(rawSeat), paneId: (opts.elsPane ?? opts.herdrPane ?? opts.tmuxSession)!, host: opts.host,
         ...(opts.elsPane ? { kind: 'els' as const } : opts.tmuxSession ? { kind: 'tmux' as const } : {}),
         ...(opts.wake ? { enableWake: true } : {}), ...(opts.replace ? { replace: true } : {}),
         ...(opts.runtime === undefined ? {} : { runtime: opts.runtime as SeatAgentRuntime }),
+        ...(authority ? { authority } : {}),
       }, deps.wakeDeps);
       emit(result, opts.json, () => out.log(`${result.address}\t${result.host}:${result.paneId}\t${result.changed ? 'registered' : 'unchanged'}\twake=${result.wakeEnabled ? 'on' : 'off'}`));
     })());
@@ -1695,16 +1694,33 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       if (rawPort === undefined) throw new Error('--port or ELANOUS_MSG_SSE_PORT is required');
       const port = integer(rawPort, '--port', 0, 0, 65535);
       const store = openRead();
+      let service: ReturnType<typeof startMsgSseServer> | undefined;
       try {
-        const service = startMsgSseServer({ store, token: (deps.authToken ?? (() => ensureAuthToken().token))(),
-          port, hostname: opts.host });
-        // 발견 줄 — 설치본을 갈아 끼운 뒤 `msg post` 가 이 줄을 읽어 죽은 서비스를 같은 포트로 다시 띄운다.
-        writePostOffice(officeRoot(), { port: service.port });
-        out.log(`msg SSE listening on ${opts.host}:${service.port}`);
-        const stop = () => { service.stop(); store.close(); clearPostOffice(officeRoot()); };
+        const token = (deps.authToken ?? (() => ensureAuthToken().token))();
+        try { service = startMsgSseServer({ store, token, port, hostname: opts.host }); }
+        catch (error) {
+          throw new Error(`post office could not bind ${opts.host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        const listener = service;
+        const stop = () => {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          listener.stop();
+          store.close();
+          clearPostOffice(officeRoot(), process.pid, listener.port);
+        };
+        writePostOffice(officeRoot(), {
+          port: listener.port,
+          replacingPid: Number(process.env.ELANOUS_MSG_SSE_REPLACING_PID),
+          onObsolete: () => {
+            try { debug.log('msg.sse', 'standalone-obsolete', { port: listener.port }); }
+            finally { stop(); }
+          },
+        });
+        out.log(`msg SSE listening on ${opts.host}:${listener.port}`);
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
-      } catch (error) { store.close(); throw error; }
+      } catch (error) { service?.stop(); store.close(); throw error; }
     })());
 
   // MSG-THREE-VERBS (0.4.7 P1): keep public `eln msg` top-level subcommands <= 10 (MSG_PUBLIC_SUBCOMMANDS);

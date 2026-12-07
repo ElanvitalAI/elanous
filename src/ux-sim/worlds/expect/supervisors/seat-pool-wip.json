@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SEAT-POOL-IDLE-IGNORES-WIP": {
+      "expect": "green",
+      "greenSince": "2026-12-07 (SEAT-POOL-IDLE-IGNORES-WIP)",
+      "reason": "A hand with an idle pane and a WIP writer hold is excluded from the idle KPI and steward assignments until the hold expires."
+    }
+  }
+}

@@ -1453,7 +1453,7 @@ describe('selfImplementRuntime — 자연어 dispatch 출처', () => {
       async () => ({ path: missingGoalFile }),
     );
     expect(result.kind).toBe('failed');
-    expect(result.reason).toContain('goal file missing');
+    expect(result.kind === 'failed' ? result.reason : undefined).toContain('goal file missing');
     expect(runnerCalls).toBe(0);
   });
 

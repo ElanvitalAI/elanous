@@ -1,3 +1,6 @@
+import { arbiterTransferEvents } from '../hq/transfer-events.js';
+import type { HqTransferEvent } from '../hq/transfer-events.contract.js';
+import { getUserConfig } from '../user-config/reader.js';
 import { readHqLease } from '../hq/hq.js';
 import { fileLeaseStore } from '../hq/lease.js';
 import { readFileSync } from 'node:fs';
@@ -17,10 +20,12 @@ export interface ControlStatusRow {
   state: ControlStatusState;
   text: string;
   reason?: string;
+  transfer?: HqTransferEvent;
 }
 
 export interface ControlStatusDeps {
   readLease?: () => ReturnType<typeof readHqLease> | Promise<ReturnType<typeof readHqLease>>;
+  readTransfers?: () => HqTransferEvent[];
   readVersion?: () => ControlStatusRow | Promise<ControlStatusRow>;
   /** Prefix that holds this machine's install.json. Defaults to ~/.local/share/elanous. */
   installRoot?: string;
@@ -86,8 +91,18 @@ export async function collectControlStatus(deps: ControlStatusDeps = {}): Promis
     const readLease = deps.readLease ?? readControlHqLease;
     const { record, ageSeconds, expired } = await readLease();
     if (!record) return missing('집', '본부 임대 기록 없음');
-    return { row: '집', state: expired ? 'warn' : 'ok',
-      text: `본부 ${record.holder} · 세대 ${record.generation} · ${ageSeconds}초 전 · ${expired ? '만료' : '유효'}` };
+    const arbiter = !deps.readLease && getElanousConfigDirOverride() === undefined ? getUserConfig().hq?.arbiter : undefined;
+    const readTransfers = deps.readTransfers ?? (arbiter ? () => arbiterTransferEvents(arbiter).recent() : undefined);
+    let transfer: HqTransferEvent | undefined;
+    let reason: string | undefined;
+    try {
+      transfer = readTransfers?.().reverse().find(event => event.generation === record.generation && event.to === record.holder);
+    } catch {
+      reason = 'HQ transfer history unavailable';
+    }
+    return { row: '집', ...(reason ? { reason } : {}), ...(transfer ? { transfer } : {}), state: expired ? 'warn' : 'ok',
+      text: `본부 ${record.holder} · 세대 ${record.generation} · ${ageSeconds}초 전 · ${expired ? '만료' : '유효'}`
+        + (transfer ? ` · ${transfer.at} · ${transfer.actor} · ${transfer.from} → ${transfer.to} · ${transfer.reason}` : '') };
   });
   await add('판', deps.readVersion ?? (() => localInstallVersionRow(deps.installRoot)));
   await add('자원', deps.readResources ?? (() => missing('자원', '기계별 Pod 실행/대기/실패·풀 상한·호스트 부하 원천 미연결')));

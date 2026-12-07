@@ -1,3 +1,5 @@
+import { requestedProjectFromPromptMeta } from '../project/session-context.js';
+import { conveneTurn } from './daemon-tools/convene-organ.js';
 // CV-3 DM-1 — Daemon multi-LLM runtime composer.
 //
 // File-disjoint partner of `createDaemonRunTurn` (single-LLM legacy
@@ -121,11 +123,13 @@ export function createDaemonMultiLlmRunTurn(
       await legacyRunTurn(turnCtx);
       return;
     }
+    const member = turnCtx.audience === 'member';
+    const organTurn = { member, project: member ? undefined : requestedProjectFromPromptMeta(turnCtx.promptMeta) };
     if (opts.acpSessionCwd) {
       const resolver = createToolCwdResolver({ tools: opts.tools ?? 'none', toolCwd: turnCtx.cwd });
-      await turnToolCwd.run(resolver, () => multiBridge(turnCtx));
+      await turnToolCwd.run(resolver, () => conveneTurn.run(organTurn, () => multiBridge(turnCtx)));
     } else {
-      await multiBridge(turnCtx);
+      await conveneTurn.run(organTurn, () => multiBridge(turnCtx));
     }
   };
 }

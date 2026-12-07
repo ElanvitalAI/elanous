@@ -19,3 +19,9 @@ scenarios:
     module: src/ux-sim/sim-world/graph/verbs-by-default.ts
   - id: VERBS-DEFAULT-FAILED-VERB
     module: src/ux-sim/sim-world/graph/verbs-by-default.ts
+  - id: HETERO-M1-VERBS-DEFAULT-1
+    module: src/ux-sim/sim-world/graph/completion-verb-coverage.ts
+  - id: VERBS-DEFAULT-TOOL-CAP
+    module: src/ux-sim/sim-world/graph/verbs-default-edges.ts
+  - id: VERBS-DEFAULT-PARTIAL-FAN-OUT
+    module: src/ux-sim/sim-world/graph/verbs-default-edges.ts

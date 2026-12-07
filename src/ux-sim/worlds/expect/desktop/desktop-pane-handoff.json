@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PANE-HANDOFF": {
+      "expect": "green",
+      "reason": "Mission sends between two synthetic panes. Overview shows sender → receiver and the exact message, surfaces inbox read failure, and displays no message after a failed write or empty input.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

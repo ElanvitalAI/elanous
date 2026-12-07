@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/HOT-FILE-SPLIT-NODE-KINDS-4CEBD8": {
+      "expect": "green",
+      "greenSince": "0.4.7 HOT-FILE-SPLIT-NODE-KINDS-4CEBD8",
+      "reason": "Synthetic overlap snapshots drive the production hot-split tick and ledger from registration through a single seven-day measured receipt."
+    }
+  }
+}

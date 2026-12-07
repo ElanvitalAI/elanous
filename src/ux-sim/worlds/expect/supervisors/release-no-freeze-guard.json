@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-NO-FREEZE-GUARD-7": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RELEASE-NO-FREEZE-GUARD-7",
+      "reason": "Runs both HQ maintenance graphs while publication is in progress and checks that landing and rail admission stay open."
+    }
+  }
+}

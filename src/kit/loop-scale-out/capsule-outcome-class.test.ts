@@ -97,3 +97,26 @@ test('permanent parks at once even without retry_max in agent.yaml (terra r1)', 
     expect(ex.queuedItems().length).toBe(0);
   } finally { registry.close(); }
 });
+
+test('REVIEW-LOOP-SCALE-ORGANS-BUDGET: infra never retries forever — every (retry_max+1)-th infra in a row is counted, so an infra-only item parks (Terra #43807 r1)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'capsule-class-infra-cap-')); dirs.push(dir);
+  let now = Date.parse('2026-12-06T05:00:00Z');
+  const registry = new WorkerRegistryStore(join(dir, 'wr.sqlite'));
+  try {
+    registry.upsertHost({ name: 'h1' });
+    // retry_max 2 · back-off 10 min (independent literals, not read from agent.yaml)
+    const ex = new ScaleOutExecutor({ agentId: 'cap', policy: { queueAgeTargetMin: 10, maxParallel: 2, perHost: 2, shardBy: 'cell+head', leaseTtlMin: 2, retryMax: 2, retryBackoffMin: 10, parkMin: 240 }, registry, now: () => now });
+    ex.enqueue([{ id: 'BUSY', kind: 'e4-run', cell: 'CELL-BUSY', head: HEAD, pr: 2, enqueuedAtMs: now - 3_600_000, estDurationMs: 60_000, estCostUsd: 0 }], now);
+    const parkedAfter: boolean[] = [];
+    for (let k = 0; k < 6; k++) {
+      const [l] = ex.dispatchTick({ hosts: [{ name: 'h1', freeSlots: 2, healthy: true }], budgetGate: { authorize: () => ({ ok: true }) }, nowMs: now });
+      expect(l?.item.id).toBe('BUSY');
+      await executeLeasedCapsules({ executor: ex, leases: [l!], runner: { async run() { return { ok: false, exitCode: 1, summary: 'review slot unavailable: cap-full', outcomeClass: 'infra' }; } },
+        signSink: { signerId: 'X', sign: () => {} }, renewIntervalMs: 0, now: () => now });
+      parkedAfter.push(ex.parkedItems().some((p) => p.id === 'BUSY'));
+      now += 10 * 60_000 + 1;
+    }
+    // infra #3 and #6 are counted (attempt 1 · attempt 2 = retry_max → parked); the other four spend nothing
+    expect(parkedAfter).toEqual([false, false, false, false, false, true]);
+  } finally { registry.close(); }
+});

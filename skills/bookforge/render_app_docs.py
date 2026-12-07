@@ -186,9 +186,9 @@ def check_dependencies():
     return None
 
 
-def run_script(name: str, project: Path):
+def run_script(name: str, project: Path, *args: str, engine: Path = ENGINE, timeout: int = 180):
     """Call the bundled vendor script as-is. No globals patch, no wrapper."""
-    script = ENGINE / "scripts" / name
+    script = engine / "scripts" / name
     env = dict(os.environ)
     typst = find_typst()
     if typst:
@@ -199,8 +199,8 @@ def run_script(name: str, project: Path):
     extra = os.pathsep.join(user_site_packages())
     if extra:
         env["PYTHONPATH"] = extra + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    result = subprocess.run([sys.executable, str(script), str(project)],
-                            capture_output=True, text=True, timeout=180, env=env)
+    result = subprocess.run([sys.executable, str(script), str(project), *args],
+                            capture_output=True, text=True, timeout=timeout, env=env)
     return result.returncode, (result.stderr or result.stdout)[-2000:]
 
 

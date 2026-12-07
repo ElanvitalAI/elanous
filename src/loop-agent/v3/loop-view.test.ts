@@ -23,7 +23,7 @@ describe('membership', () => {
     expect(m.get('steward-mail')).toEqual({ id: 'steward-mail', address: 'COS', space: 'OP', declared: true, l0: 'OP' });
     expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'SUP', declared: true, l0: 'OP' }); // FEDERATION-YAML-1201 (#41531): duty escalation-parent → l0 OP · space SUP 는 agent.yaml 선언 불변
     expect(m.get('dsp')).toEqual({ id: 'dsp', address: 'DSP', space: 'OP', declared: true, l0: 'OP' });
-    expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'SUP', declared: true, l0: 'RELEASE-ROCKET' });
+    expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'SUP', declared: true, l0: 'OP' }); // SELF-ESCALATION-GUARD (#42820 · agent.yaml supervisor): L0 = one step up = OP, never itself
     expect(m.get('judge-butler')?.space).toBe('SUP'); // FEDERATION-YAML-1201 (#41531): JUD 탭 폐쇄(12-01) → duty escalation-parent · l0 OP · space: SUP 선언
   });
   test('orgSpaceOfSeat: a conversational seat is its own space · a loop-agent seat climbs the ladder', () => {

@@ -8,6 +8,7 @@
 #     attributed to DSP and excluded from TC shadow agreement numerator/denominator.
 #   - Capsule scale-out runs through the shared `loop-scale-out.dispatch` kind (`kit/loop-scale-out`).
 apiVersion: elanous/loop-agent@3
+authority: super
 manifest:
   name: tc-super-agent
   version: 1.0.0

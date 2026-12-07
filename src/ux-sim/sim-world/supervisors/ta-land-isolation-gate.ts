@@ -20,12 +20,8 @@ import {
   type PrInfo,
   type Receipt,
 } from '../../../land-graph/land-graph.js';
-import {
-  classifyIsolationExit,
-  extractLandRefusalDeaths,
-  isolationCause,
-  legacyIsolationUnmeasured,
-} from '../../../land-graph/red-receipt.js';
+import { extractLandRefusalDeaths } from '../../../land-graph/refusal-deaths.js';
+import { classifyIsolationExit, isolationCause, legacyIsolationUnmeasured } from '../../../land-graph/red-receipt.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');

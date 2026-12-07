@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { resolveCallerIdentity, type AllocEnv } from '../../allocation/identity.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { withFileLockSync } from '../../storage/file-lock.js';
 import { currentRateWindow, liveRateLimitFetch, markExhausted, rateGate, readRateWindowFile, type RateWindow, type RateWindowPolicy } from './rate-window.js';
 
 export interface GhGovernorPolicy {
@@ -212,7 +213,8 @@ export interface GovernorDeps {
 
 export interface Cooldown {
   readonly until: number; readonly at: number; readonly durationSec: number; readonly reason: string;
-  readonly seat: string; readonly label: string; readonly hits: number;
+  /** Seat that first observed the limit response in this cooldown window. */
+  readonly firstHitBy: string; readonly label: string; readonly hits: number;
 }
 
 export const governorHome = (stateRoot: string): string => join(stateRoot, 'gh-governor');
@@ -238,9 +240,9 @@ function writeJsonAtomic(path: string, value: unknown): void {
 
 function readCooldownFile(stateRoot: string): Cooldown | null {
   try {
-    const c = JSON.parse(readFileSync(cooldownPath(stateRoot), 'utf8')) as Partial<Cooldown>;
+    const c = JSON.parse(readFileSync(cooldownPath(stateRoot), 'utf8')) as Partial<Cooldown> & { seat?: string };
     return typeof c.until === 'number' && typeof c.at === 'number' && typeof c.durationSec === 'number'
-      ? { until: c.until, at: c.at, durationSec: c.durationSec, reason: String(c.reason ?? ''), seat: String(c.seat ?? '?'), label: String(c.label ?? ''), hits: Number(c.hits ?? 1) }
+      ? { until: c.until, at: c.at, durationSec: c.durationSec, reason: String(c.reason ?? ''), firstHitBy: String(c.firstHitBy ?? c.seat ?? '?'), label: String(c.label ?? ''), hits: Number(c.hits ?? 1) }
       : null;
   } catch { return null; }
 }
@@ -252,22 +254,27 @@ export function activeCooldown(d: Pick<GovernorDeps, 'stateRoot' | 'now'>): Cool
 }
 
 /** Record a limit hit: Retry-After when GitHub gave one, else the default; a repeat hit soon after the last one escalates. */
-export function noteRateLimit(d: GovernorDeps, hit: RateLimitHit, label: string): Cooldown {
-  const now = d.now();
-  const prev = readCooldownFile(d.stateRoot);
-  const p = d.policy.cooldown;
-  // Still cooling: another caller's answer arrived late — keep the cooldown (no extension storm), count the hit.
-  if (prev && prev.until > now) {
-    const kept = { ...prev, hits: prev.hits + 1 };
-    writeJsonAtomic(cooldownPath(d.stateRoot), kept);
-    return kept;
-  }
-  const repeat = prev !== null && now - prev.until <= p.escalateWindowSec * 1000;
-  const base = hit.retryAfterSec ?? (repeat ? prev!.durationSec * p.escalateFactor : p.defaultSec);
-  const durationSec = Math.min(p.maxSec, Math.max(1, Math.round(base)));
-  const c: Cooldown = { until: now + durationSec * 1000, at: now, durationSec, reason: hit.text || 'rate limit', seat: d.seat, label, hits: 1 };
-  writeJsonAtomic(cooldownPath(d.stateRoot), c);
-  return c;
+export function noteRateLimit(d: GovernorDeps, hit: RateLimitHit, label: string, kind?: 'rest' | 'graphql'): Cooldown {
+  const path = cooldownPath(d.stateRoot);
+  mkdirSync(governorHome(d.stateRoot), { recursive: true });
+  return withFileLockSync(`${path}.lock`, () => {
+    const now = d.now();
+    const prev = readCooldownFile(d.stateRoot);
+    const p = d.policy.cooldown;
+    // Still cooling: another caller's answer arrived late — keep the cooldown (no extension storm), count the hit.
+    if (prev && prev.until > now) {
+      const kept = { ...prev, hits: prev.hits + 1 };
+      writeJsonAtomic(path, kept);
+      return kept;
+    }
+    const repeat = prev !== null && now - prev.until <= p.escalateWindowSec * 1000;
+    const base = hit.retryAfterSec ?? (repeat ? prev!.durationSec * p.escalateFactor : p.defaultSec);
+    const durationSec = Math.min(p.maxSec, Math.max(1, Math.round(base)));
+    const reason = (hit.text || 'rate limit') + (kind ? quotaGap(d, kind, now) : '');
+    const c: Cooldown = { until: now + durationSec * 1000, at: now, durationSec, reason, firstHitBy: d.seat, label, hits: 1 };
+    writeJsonAtomic(path, c);
+    return c;
+  }, { breakDeadHolder: true });
 }
 
 /** `cache` = the gh-proxy door answered an identical read from its shared cache (kit/gh-proxy/door.ts) — no GitHub call, never budgeted. */
@@ -298,8 +305,26 @@ export function readLedgerWindow(stateRoot: string, fromMs: number, toMs: number
   return rows;
 }
 
-const reachedGitHub = (r: LedgerRow): boolean => r.k === 'graphql' && (r.o === 'ok' || r.o === 'fail' || r.o === 'rate-limited');
-const lastHour = (d: Pick<GovernorDeps, 'stateRoot' | 'now'>): LedgerRow[] => { const now = d.now(); return readLedgerWindow(d.stateRoot, now - 3_600_000, now).filter(reachedGitHub); };
+// Compare the latest sample to calls recorded during the same quota window, through the sample time.
+function quotaGap(d: GovernorDeps, kind: 'rest' | 'graphql', now: number): string {
+  const unavailable = ' · possible raw-gh bypass gap unavailable';
+  try {
+    const sample = d.rateWindow?.() ?? readRateWindowFile(d.stateRoot);
+    const bucket = sample?.[kind === 'rest' ? 'core' : 'graphql'];
+    if (!sample || !bucket) return unavailable;
+    const reset = bucket.reset * 1000;
+    const start = reset - 3_600_000;
+    if (reset <= now || sample.at < start || sample.at > now) return unavailable;
+
+    const sum = readLedgerWindow(d.stateRoot, start, sample.at)
+      .filter(r => reachedGitHub(r, kind)).length;
+    const gap = Math.max(0, bucket.limit - bucket.remaining - sum);
+    return ` · possible raw-gh bypass gap: ${gap} (ledger sum ${sum}, remaining ${bucket.remaining}/${bucket.limit})`;
+  } catch { return unavailable; }
+}
+
+const reachedGitHub = (r: LedgerRow, kind: 'rest' | 'graphql'): boolean => r.k === kind && (r.o === 'ok' || r.o === 'fail' || r.o === 'rate-limited');
+const lastHour = (d: Pick<GovernorDeps, 'stateRoot' | 'now'>): LedgerRow[] => { const now = d.now(); return readLedgerWindow(d.stateRoot, now - 3_600_000, now).filter(r => reachedGitHub(r, 'graphql')); };
 /** The actor a ledger row is billed to (rows written before GH-BUDGET-PER-ACTOR carry no `a` = the seat itself). */
 export const rowActor = (r: Pick<LedgerRow, 's' | 'a'>): string => r.a ?? seatActor(r.s);
 
@@ -418,7 +443,7 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
   const cool = activeCooldown(d);
   if (cool) {
     appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: 'cooldown' });
-    return { allow: false, outcome: 'cooldown', message: `[gh-governor] SKIPPED ${c.label} · GitHub cooldown until ${clock(cool.until)} (${Math.ceil((cool.until - d.now()) / 1000)}s left · ${cool.reason || 'rate limit'} · set by ${cool.seat} at ${clock(cool.at)}) — 재시도 금지, 만료 뒤 다시 · 대안: ${GIT_ALTERNATIVES}` };
+    return { allow: false, outcome: 'cooldown', message: `[gh-governor] SKIPPED ${c.label} · GitHub cooldown until ${clock(cool.until)} (${Math.ceil((cool.until - d.now()) / 1000)}s left · ${cool.reason || 'rate limit'} · first observed by ${cool.firstHitBy} at ${clock(cool.at)}) — retry after cooldown · alternatives: ${GIT_ALTERNATIVES}` };
   }
   // GH-QUOTA-BURN-1204: GitHub's own counter first — an exhausted kind holds every call (read and write) until its reset; at the
   // read floor reads hold and writes keep the rest. Every caller (lane · seat · unattributed) obeys: the account is one.
@@ -491,7 +516,7 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
       return null;
     } catch { /* fall back to the cooldown */ }
   }
-  return hit ? noteRateLimit(d, hit, c.label) : null;
+  return hit ? noteRateLimit(d, hit, c.label, c.kind) : null;
 }
 
 export interface RawGhRun { readonly status: number | null; readonly stdout: Buffer; readonly stderr: Buffer }

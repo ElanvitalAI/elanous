@@ -68,6 +68,12 @@ export type RoomCardGate = (card: RoomCard, option: { readonly key: string; read
   { readonly status: 400 | 409; readonly error: string; readonly message: string } | null;
 export interface RoomCardAnswer { readonly choice: string; readonly by: RoomMemberAddress; readonly byName?: string; readonly at: number }
 
+export interface RoomTelegramOrigin {
+  readonly chatId: number;
+  readonly topicId: number;
+  readonly messageId: number;
+}
+
 export type RoomEvent =
   | { readonly type: 'room.created'; readonly room: string; readonly space: RoomSpace; readonly title: string; readonly by: string; readonly at: number; readonly dm?: readonly string[] }
   | { readonly type: 'member.joined'; readonly room: string; readonly member: RoomMemberAddress; readonly name?: string; readonly by: string; readonly at: number }
@@ -77,7 +83,7 @@ export type RoomEvent =
   | { readonly type: 'room.paused'; readonly room: string; readonly reason: string; readonly at: number }
   | { readonly type: 'room.resumed'; readonly room: string; readonly by: string; readonly at: number }
   | { readonly type: 'read.marked'; readonly room: string; readonly member: RoomMemberAddress; readonly seq: number; readonly at: number }
-  | { readonly type: 'message.posted'; readonly room: string; readonly message: RoomMessage; readonly at: number }
+  | { readonly type: 'message.posted'; readonly room: string; readonly message: RoomMessage; readonly at: number; readonly telegram?: RoomTelegramOrigin }
   | { readonly type: 'card.answered'; readonly room: string; readonly card: string; readonly choice: string; readonly by: RoomMemberAddress; readonly byName?: string; readonly at: number }
   | { readonly type: 'reaction.added' | 'reaction.removed'; readonly room: string; readonly message: string; readonly emoji: string; readonly by: string; readonly at: number }
   | { readonly type: 'message.edited'; readonly room: string; readonly message: string; readonly body: string; readonly by: string; readonly at: number }
@@ -222,7 +228,7 @@ export interface RoomLedger {
   readonly leave: (principal: RoomPrincipal, roomId: string) => RoomResult<RoomSummary>;
   readonly invite: (principal: RoomPrincipal, roomId: string, agent: string) => RoomResult<RoomSummary>;
   readonly removeAgent: (principal: RoomPrincipal, roomId: string, agent: string) => RoomResult<RoomSummary>;
-  readonly post: (principal: RoomPrincipal, roomId: string, input: RoomPostInput) => RoomResult<RoomPostOutcome>;
+  readonly post: (principal: RoomPrincipal, roomId: string, input: RoomPostInput, telegram?: RoomTelegramOrigin) => RoomResult<RoomPostOutcome>;
   /** Server lines (router notices) — no principal, never routed. */
   readonly system: (roomId: string, body: string, replyTo?: string) => RoomMessage | undefined;
   readonly read: (principal: RoomPrincipal, roomId: string, options?: { readonly after?: number; readonly limit?: number; readonly thread?: string }) => RoomResult<{ readonly lastSeq: number; readonly rev: number; readonly messages: RoomMessageViewModel[]; readonly cards: Readonly<Record<string, RoomCardAnswer>> }>;
@@ -241,7 +247,7 @@ export interface RoomLedger {
   readonly pin: (principal: RoomPrincipal, roomId: string, messageId: string, pinned: boolean) => RoomResult<RoomSummary>;
   /** Messages whose overlay changed after `rev` (in the memory window), as people see them now. */
   readonly changedSince: (principal: RoomPrincipal, roomId: string, rev: number) => RoomResult<{ readonly rev: number; readonly messages: RoomMessageViewModel[] }>;
-  readonly onMessage: (listener: (message: RoomMessage, room: RoomState) => void) => { readonly dispose: () => void };
+  readonly onMessage: (listener: (message: RoomMessage, room: RoomState, telegram?: RoomTelegramOrigin) => void) => { readonly dispose: () => void };
   /** Router internals: the projection of one room (no access check — callers are server code). */
   readonly roomState: (roomId: string) => RoomState | undefined;
   readonly dispose: () => void;
@@ -258,7 +264,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
   const lim = options.policy.ledger;
   const path = join(options.dir, ROOMS_EVENT_FILE);
   const rooms = new Map<string, RoomState>();
-  const listeners = new Set<(m: RoomMessage, room: RoomState) => void>();
+  const listeners = new Set<(m: RoomMessage, room: RoomState, telegram?: RoomTelegramOrigin) => void>();
   const changeListeners = new Set<(event: RoomEvent) => void>();
   const waiters = new Set<{ room: string; after: number; rev?: number; resolve: (m: RoomMessage | 'changed' | undefined) => void; timer: ReturnType<typeof setTimeout> }>();
   const channelMeta: ChannelMeta = { policy: { ...DEFAULT_POLICY, maxPerSenderPerMinute: lim.agentPostsPerMinute } };
@@ -275,6 +281,10 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
     for (const line of readFileSync(path, 'utf8').split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line) as RoomEvent); } catch { /* torn line */ } }
     return out;
   };
+
+  const lastTelegramMessage = new Map<string, number>();
+  const telegramKey = (room: string, thread: string | undefined, telegram: RoomTelegramOrigin) =>
+    `${room}:${thread ?? ''}:${telegram.chatId}:${telegram.topicId}`;
 
   const project = (event: RoomEvent): void => {
     if (event.type === 'room.created') {
@@ -317,6 +327,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         break;
       case 'read.marked': if (event.seq > (room.reads.get(event.member) ?? 0)) room.reads.set(event.member, event.seq); break;
       case 'message.posted':
+        if (event.telegram) lastTelegramMessage.set(telegramKey(event.room, event.message.thread, event.telegram), event.telegram.messageId);
         room.lastSeq = event.message.seq;
         room.lastAt = event.message.at;
         room.recent.push(event.message);
@@ -340,7 +351,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
     if (event.type === 'message.posted') {
       const room = rooms.get(event.room)!;
       for (const w of [...waiters]) if (w.room === event.room && event.message.seq > w.after) { waiters.delete(w); clearTimeout(w.timer); w.resolve(event.message); }
-      for (const l of listeners) { try { l(event.message, room); } catch { /* a listener never breaks a post */ } }
+      for (const l of listeners) { try { l(event.message, room, event.telegram); } catch { /* a listener never breaks a post */ } }
     }
   };
 
@@ -380,10 +391,10 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
     append({ type: 'member.joined', room: room.id, member: principal.address, ...(principal.name ? { name: principal.name } : {}), by: principal.address, at: now() });
     return accept(true);
   };
-  const appendMessage = (room: RoomState, partial: Omit<RoomMessage, 'id' | 'seq' | 'at' | 'room'>): RoomMessage => {
+  const appendMessage = (room: RoomState, partial: Omit<RoomMessage, 'id' | 'seq' | 'at' | 'room'>, telegram?: RoomTelegramOrigin): RoomMessage => {
     const seq = room.lastSeq + 1;
     const message: RoomMessage = { id: `rmsg-${seq}-${randomBytes(3).toString('hex')}`, seq, at: now(), room: room.id, ...partial };
-    append({ type: 'message.posted', room: room.id, message, at: message.at });
+    append({ type: 'message.posted', room: room.id, message, at: message.at, ...(telegram ? { telegram } : {}) });
     return message;
   };
   const findMessage = (room: RoomState, id: string): RoomMessage | undefined =>
@@ -495,7 +506,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       }
       return accept(summary(room, principal));
     },
-    post(principal, roomId, input) {
+    post(principal, roomId, input, telegram) {
       const found = visible(principal, roomId);
       if (!found.ok) return found;
       const room = found.value;
@@ -514,6 +525,9 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         const root = typeof input.thread === 'string' ? findMessage(room, input.thread) : undefined;
         if (!root) return refuse(400, 'bad-thread', `no message ${String(input.thread)} in this room`);
         thread = root.thread ?? root.id;
+      }
+      if (telegram && telegram.messageId <= (lastTelegramMessage.get(telegramKey(roomId, thread, telegram)) ?? 0)) {
+        return refuse(409, 'telegram-duplicate', 'Telegram message already imported');
       }
       const human = principal.kind === 'human';
       let card: RoomCard | undefined;
@@ -585,7 +599,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         kind: input.kind === 'answer' && !human ? 'answer' : 'say', from: principal.address, fromKind: human ? 'human' : 'agent',
         ...(human && principal.name ? { fromName: principal.name } : {}), body,
         ...(to.length ? { to } : {}), ...(replyTo ? { replyTo: replyTo.id } : {}), ...(thread ? { thread } : {}), ...(card ? { card } : {}), ...(broadcast ? { broadcast } : {}),
-      });
+      }, telegram);
       if (human) append({ type: 'read.marked', room: room.id, member: principal.address, seq: message.seq, at: message.at });
       return accept({ message, route: to.filter((a) => room.agents.has(a)), notInvited: [...notInvited] });
     },

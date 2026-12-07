@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: AUTOPSY-PR-REFUSED-THEN-CLOSED-STALE-HEAD
+    module: src/ux-sim/sim-world/land/autopsy-pr-refused-then-closed-stale-head.ts

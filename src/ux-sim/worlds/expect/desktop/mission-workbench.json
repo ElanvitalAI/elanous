@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MISSION-WORKBENCH": {
+      "expect": "green",
+      "reason": "The owner route projects mission progress, reads terminal output, settles a pane-scoped approval once, and serves the matching completed artifact cross-origin.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

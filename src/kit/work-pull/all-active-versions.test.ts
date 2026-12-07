@@ -43,7 +43,7 @@ function add(version: string, cell: Parameters<typeof addItem>[1], by: string): 
   try { addItem(version, cell); } finally { delete process.env.ELANOUS_TRACK; }
 }
 const COORD = new Set(['TC', 'OP']);
-/** The shipped policy with a 10-min coordinator hold (the shipped value is 0 — lent at once). */
+/** The shipped policy with a 10-min coordinator hold. */
 const HOLD10 = (): PullPolicy => ({ ...loadPullPolicy(), coordinatorHoldMin: 10 });
 function boards(versions: readonly string[], nowMs: number, rows: Record<string, unknown>[] = [], policy: PullPolicy = HOLD10()): WorkNextBoards {
   return {
@@ -65,7 +65,7 @@ const cellOn = (v: string, id: string) => listChecklist(v).items.find((i) => i.i
 const ONE_MINUTE_MS = 60_000;
 
 describe('policy coordinator_hold_min', () => {
-  test('the shipped file says 0 (lent at once) · absent = 0 · 10 parses · negative = error', () => {
+  test('the shipped file says 0 · absent = 0 · 10 parses · negative = error', () => {
     const base = 'coordinator_depths: [1, 2]\norder:\n  priorities: [P0]\nwriter:\n  lease_min: 45\n  progress: [claim]\nblock:\n  resolve_on: [reply-to]\n';
     expect(loadPullPolicy().coordinatorHoldMin).toBe(0);
     expect(parsePullPolicy(base).coordinatorHoldMin).toBe(0);
@@ -82,17 +82,17 @@ describe('policy coordinator_hold_min', () => {
   });
 });
 
-describe('① + ② default `work next` — current board 0 claimable → a TC-held code cell on the next board', () => {
-  test('idle past the hold → claimed as writer on 9.9.10 (owner stays TC) · the version is named', () => {
+describe('default work next across active boards', () => {
+  test('an expired coordinator hold leaves the cell with its owner and advances to the ready pool cell', () => {
     universe();
-    add(CUR, { id: 'CUR-HELD', title: 'held by another hand', priority: 'P0', owner: 'HAND-02', doneCriterion: 'x' }, 'HAND-02');
-    add(NEXT, { id: 'TC-CODE', title: 'tc code cell', priority: 'P0', owner: 'TC', dispatchKind: 'code', doneCriterion: 'tests pass' }, 'TC');
+    add(CUR, { id: 'TC-CODE', title: 'tc code cell', priority: 'P0', owner: 'TC', dispatchKind: 'code', doneCriterion: 'tests pass' }, 'TC');
+    add(NEXT, { id: 'POOL-CODE', title: 'pool code cell', priority: 'P1', doneCriterion: 'tests pass' }, 'TC');
     const rows: Record<string, unknown>[] = [];
     const r = workNextAcrossBoards('HAND-11', boards([CUR, NEXT], Date.now() + 30 * ONE_MINUTE_MS, rows));
-    expect([r.code, r.code === 0 && r.cell.id, r.version, r.versionReason, r.tried]).toEqual([0, 'TC-CODE', NEXT, 'fallthrough: 9.9.9 claimable 0', [CUR, NEXT]]);
-    expect(r.code === 0 && r.from).toBe('TC');
-    expect([cellOn(NEXT, 'TC-CODE')?.owner, cellOn(NEXT, 'TC-CODE')?.writer?.seat]).toEqual(['TC', 'HAND-11']);
-    expect(rows.filter((x) => x.outcome === 'claimed').map((x) => [x.version, x.cell, x.writer])).toEqual([[NEXT, 'TC-CODE', 'HAND-11']]);
+    expect([r.code, r.code === 0 && r.cell.id, r.version, r.versionReason, r.tried]).toEqual([0, 'POOL-CODE', NEXT, 'fallthrough: 9.9.9 claimable 0', [CUR, NEXT]]);
+    expect([cellOn(CUR, 'TC-CODE')?.owner, cellOn(CUR, 'TC-CODE')?.writer]).toEqual(['TC', undefined]);
+    expect(cellOn(NEXT, 'POOL-CODE')?.owner).toBe('HAND-11');
+    expect(rows.find((x) => x.version === CUR && x.outcome === 'empty')).toMatchObject({ skipped: { 'coordinator-owned': ['TC-CODE'] } });
   });
 
   test('a TC-held design/policy (decision) cell is NOT claimed — exit 3 over both boards', () => {
@@ -112,16 +112,21 @@ describe('① + ② default `work next` — current board 0 claimable → a TC-h
     expect(cellOn(NEXT, 'TC-FRESH')?.writer).toBeUndefined();
     const last = rows.filter((x) => x.version === NEXT && x.outcome === 'empty').at(-1) as { skipped?: Record<string, unknown> } | undefined;
     expect(last?.skipped?.['coordinator-hold']).toEqual(['TC-FRESH']);
-    // The shipped policy (hold 0) lends the same fresh cell at once.
+    // The shipped policy also keeps the cell with its coordinator.
     const shipped = workNextAcrossBoards('HAND-11', boards([CUR, NEXT], Date.now() + 1 * ONE_MINUTE_MS, [], loadPullPolicy()));
-    expect([shipped.code, shipped.code === 0 && shipped.cell.id, shipped.version]).toEqual([0, 'TC-FRESH', NEXT]);
+    expect([shipped.code, shipped.tried]).toEqual([3, [CUR, NEXT]]);
   });
 
-  test('the same fresh cell last changed by a hand (it released it) is lent at once', () => {
+  test('a cell returned to its coordinator stays there until it is released to the pool', () => {
     universe();
     add(NEXT, { id: 'TC-RETURNED', title: 'returned by a hand', priority: 'P0', owner: 'TC', dispatchKind: 'code', doneCriterion: 'tests pass' }, 'HAND-02');
     const r = workNextAcrossBoards('HAND-11', boards([CUR, NEXT], Date.now() + 1 * ONE_MINUTE_MS));
-    expect([r.code, r.code === 0 && r.cell.id, r.version]).toEqual([0, 'TC-RETURNED', NEXT]);
+    expect(r.code).toBe(3);
+    expect(cellOn(NEXT, 'TC-RETURNED')?.owner).toBe('TC');
+    expect(swapOwnerIf(NEXT, 'TC-RETURNED', { expectedOwner: 'TC', to: null, actor: 'TC', reason: 'Release to the pool' }).outcome).toBe('swapped');
+    expect(workNextAcrossBoards('HAND-11', boards([CUR, NEXT], Date.now() + ONE_MINUTE_MS))).toMatchObject({
+      code: 0, version: NEXT, cell: { id: 'TC-RETURNED' },
+    });
   });
 });
 

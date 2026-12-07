@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REMOTE-CHILD-TEST-UNIVERSE-6": {
+      "expect": "green",
+      "greenSince": "2026-12-07 REMOTE-CHILD-TEST-UNIVERSE-6",
+      "reason": "Test, sim and prod parents reconcile empty, mixed and large remote batches against startup and credential-mirror records, including failed children."
+    }
+  }
+}

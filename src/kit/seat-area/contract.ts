@@ -13,6 +13,7 @@
 // 세 얼굴: 관측 = `eln seat contract`(결속된 자리 전부 · 이상 줄) ⊕ 부트 카드 «자리 계약» 절 · 판단 근거 = 선언 ⊕ 결속 행만(규칙 ·
 //          LLM 0 · 텍스트 휴리스틱 0) · 수복과 인계 = 미등록 손(`unregistered`)·런타임 미선언(`no-runtime`)은 이상 줄로 OP 에 보인다 —
 //          seat-roles.yaml 한 줄 또는 탭 재기동(`els seat`)이 고친다. 읽기 실패는 사다리 범위(옛 동작)로 내려간다.
+import { livePullPolicy } from '../work-pull/policy.js';
 import { dirname } from 'node:path';
 import { liveSeatRoles, seatRuleOf, type SeatAreas, type SeatKind, type SeatRolesPolicy } from './index.js';
 
@@ -324,7 +325,7 @@ export function contractLine(c: SeatContract): string {
 }
 
 // ── live reads ───────────────────────────────────────────────────────────────────────────────────
-// Loaded inside the call (the boot card sits on the TUI conversation start · kit/work-pull ⇄ steward load order).
+// Loaded inside the call (the boot card sits on the TUI conversation start).
 
 export interface LiveContractInputs {
   readonly policy: SeatRolesPolicy;
@@ -345,8 +346,7 @@ export function liveContractInputs(opts: { seatStateRoot?: string } = {}): LiveC
   const reg = require('../../loops/seat-registry.js') as typeof import('../../loops/seat-registry.js');
   const read = reg.readSeatRegistry(reg.seatRegistryPath(stateRoot));
   const { loadFederationLadder } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
-  let defaultLeaseMin = 45;
-  try { defaultLeaseMin = (require('../work-pull/index.js') as typeof import('../work-pull/index.js')).livePullPolicy().policy.writerLeaseMin; } catch { /* the work-pull default */ }
+  const defaultLeaseMin = livePullPolicy().policy.writerLeaseMin;
   return {
     policy: liveSeatRoles().policy,
     bindings: read.status === 'ready' ? read.registry.seats : [],

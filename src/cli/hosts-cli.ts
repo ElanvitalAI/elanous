@@ -1,3 +1,4 @@
+import { liveReviewSlots } from '../kit/stage-slots/live.js';
 import type { Command } from 'commander';
 import { desiredSha as readDesiredSha } from '../nexus/host-registry/desired-sha.js';
 import { classifyHost, DEFAULT_STALE_MS } from '../nexus/host-registry/classify.js';
@@ -47,8 +48,7 @@ sha=re.findall(r'\\b[0-9a-fA-F]{40}\\b',version)
 if len(sha)!=1: raise RuntimeError('installed SHA unavailable')
 pods=json.loads(run(['kubectl','get','pods','-A','--field-selector','status.phase=Running','-o','json']))
 if not isinstance(pods.get('items'),list): raise RuntimeError('invalid pod response')
-home=pathlib.Path.home(); cap=int((home/'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt').read_text().strip())
-if cap<1 or cap>16: raise RuntimeError('invalid review slot capacity')
+home=pathlib.Path.home(); cap=int(sys.argv[1])
 base=home/'.cache/elanous-heavy-slot-review'
 if not base.is_dir(): raise RuntimeError('review slot state unavailable')
 used=0
@@ -61,8 +61,10 @@ for i in range(cap):
 print(json.dumps(dict(installedSha=sha[0],load=os.getloadavg()[0],cpus=os.cpu_count(),pods=len(pods['items']),reviewUsed=used,reviewCapacity=cap)))`;
 
 async function probeCloudVm(host: string): Promise<VmProbe> {
+  const slots = liveReviewSlots();
+  if (!slots) throw new Error('review slot policy unavailable');
   const encoded = Buffer.from(VM_PROBE).toString('base64');
-  const remoteCommand = `python3 -c 'exec(__import__("base64").b64decode("${encoded}"))'`;
+  const remoteCommand = `python3 -c 'exec(__import__("base64").b64decode("${encoded}"))' ${slots.cap}`;
   const { stdout } = await execFileAsync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, remoteCommand], { timeout: 60_000 });
   return JSON.parse(stdout) as VmProbe;
 }

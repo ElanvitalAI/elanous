@@ -39,6 +39,8 @@ bodies:
   elanous: { via: native, supply: null, bin: eln, fit: { code: 0.9, doc: 0.9, data: 0.85, research: 0.85, design: 0.8, ops: 0.9 } }
   codex: { via: structured, supply: codex, bin: codex, fit: { code: 0.95, doc: 0.8, data: 0.85, research: 0.7, design: 0.7, ops: 0.85 } }
   claude: { via: structured, supply: claude, bin: claude, fit: { code: 0.9, doc: 0.95, data: 0.85, research: 0.85, design: 0.9, ops: 0.8 } }
+  # HETERO-CLI-BODY-KIND: provisional Grok fit for pool scheduling; measured yield is a follow-up.
+  grok: { via: structured, supply: grok, bin: grok, fit: { code: 0.8, doc: 0.8, data: 0.8, research: 0.85, design: 0.75, ops: 0.8 } }
   agy: { via: structured, supply: agy, bin: agy, fit: { code: 0.8, doc: 0.85, data: 0.8, research: 0.9, design: 0.85, ops: 0.7 } }
   # HETERO-M2-BODY-HANDLER: two more bodies a graph node may pin with `handler:body` (door = graphs/contracts/hetero-body.yaml doors).
   # copilot's own modes below do not list them — copilot keeps its four bodies; the handler reads every row here (the ONE body list).

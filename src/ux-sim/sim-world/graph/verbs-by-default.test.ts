@@ -6,7 +6,8 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-con
 import { realRunBash, runGraph } from '../../../graph-runner/runner.js';
 import { loadVerbCatalog } from '../../../graph-runner/verb-catalog.js';
 import { COMPLETION_KINDS, handTask } from '../../../task-agent/task-hand.js';
-import { readVerbCompositions, resolvedComposition } from './verbs-by-default.js';
+import { createSimWorldRecorder } from '../recorder.js';
+import { readVerbCompositions, resolvedComposition, simWorldScenarios, type VerbExecutionEvidence } from './verbs-by-default.js';
 
 test('every completion default matches its cataloged verb calls and together they reach every verb', () => {
   const { catalog, errors } = loadVerbCatalog();
@@ -67,5 +68,35 @@ test('live watch-brief evaluates the predicate after Task Hand drafts completion
   } finally {
     resetElanousConfigDir();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the watch scene records a live launch and the executed unit exit', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'verbs-execution-'));
+  const scenarioId = 'VERBS-DEFAULT-WATCH';
+  const world = 'graph';
+  const engine = 'graph';
+  const seed = 1;
+  const observed: unknown[] = [];
+  const recorder = createSimWorldRecorder({ dir: universeRoot, world, scenario: scenarioId, engine, seed });
+  setElanousConfigDir(universeRoot);
+  try {
+    const scenario = simWorldScenarios.find(row => row.id === scenarioId);
+    if (!scenario) throw new Error('Missing watch scene');
+    const outcome = await scenario.run({
+      world, scenarioId, engine, seed, universeRoot, random: () => 0,
+      device: () => { throw new Error('Unexpected device'); },
+      recorder: { ...recorder, event: (kind, data) => {
+        if (kind === 'verbs-default.execution') observed.push(data);
+      } },
+    });
+    expect(outcome).toEqual({ ok: true });
+    const expected: Partial<VerbExecutionEvidence> = { completion: 'watch-brief', launched: true };
+    expect(observed).toEqual([expect.objectContaining({
+      ...expected, call: expect.objectContaining({ unit: 'verb-watch', version: 1, exit: 'done' }),
+    })]);
+  } finally {
+    resetElanousConfigDir();
+    rmSync(universeRoot, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: HAND-WORKTREE-AGE-HYGIENE
+    module: src/ux-sim/sim-world/hands/hand-worktree-age-hygiene.ts

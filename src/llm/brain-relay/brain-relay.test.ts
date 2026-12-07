@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { RelayAdmission } from './admission';
-import { loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
+import { loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayBrainFor, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
 import { readRelayUrl, relayPinFacts } from './serve-facts';
 import { startBrainRelay } from './serve';
 import { accountPinFor, relayPin } from '../../kit/fleet-conductor/graph-nodes';
@@ -101,15 +101,19 @@ describe('fleet pin (SPOT · acp-hq-relay)', () => {
   });
   test('no relay serving = the OpenRouter pin alone (as before) and the reason', () => {
     const acc = loadFleetConductorPolicy().placement.account;
-    const pin = relayPin(acc.preemptible, pick, relayPinFacts(null, policy()));
+    const pin = relayPin(acc.preemptible, pick, relayPinFacts(null, { ...policy(), bodies: { 'spot-capsule': 'remote' } }));
     expect(pin.env).toEqual({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' });
     expect(pin.why).toContain('HQ relay not used: no relay serving on HQ');
     expect(relayPin(acc.preemptible, pick, { url: 'http://x;rm -rf/', backend: 'claude', why: '' }).env?.ELANOUS_LLM_MODEL).toBe('vendor/sim-or-model');
   });
-  test('a permanent host keeps its codex pin', () => {
+  test('BRAIN-DOOR: hq_relay.bodies.spot-capsule off → the spot pin is the OpenRouter brain alone, with the reason', () => {
     const acc = loadFleetConductorPolicy().placement.account;
-    expect(accountPinFor(false, acc, (p) => ({ verdict: 'ok', provider: p, account: 'default', model: 'm', why: 'y' }), undefined, { url: 'http://100.64.0.9:7841', backend: 'claude', why: '' }))
-      .toEqual({ account: 'default', why: 'y' });
+    const facts = relayPinFacts('http://100.64.0.9:7841', { ...policy(), bodies: { 'spot-capsule': 'off' } });
+    expect(facts.url).toBeNull();
+    const pin = relayPin(acc.preemptible, pick, facts);
+    expect(pin.env).toEqual({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' });
+    expect(pin.why).toContain('hq_relay.bodies.spot-capsule is off');
+    expect(relayPinFacts('http://100.64.0.9:7841', { ...policy(), bodies: { 'spot-capsule': 'remote' } })).toMatchObject({ backend: 'claude' });
   });
 });
 
@@ -134,4 +138,22 @@ test('serve refuses a non-tailnet bind (0.0.0.0 · LAN) · loopback only when as
   const s = await startBrainRelay({ hostname: '127.0.0.1', port: 0, token: 't'.repeat(24), advertise: null, allowLoopback: true });
   expect(s.url).toStartWith('http://127.0.0.1:');
   s.stop();
+});
+
+describe('BRAIN-DOOR — one brain door for every body (policy contract)', () => {
+  test('the live mix.yaml routes the five remote body kinds through the relay', () => {
+    const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
+    expect(r.errors).toEqual([]);
+    expect(r.policy.bodies).toEqual({ 'spot-capsule': 'remote', 'fleet-capsule': 'remote', 'self-implement': 'remote', 'child-harness': 'remote', 'hand-mission': 'remote' });
+  });
+  test('relayBrainFor: remote body → hq:<first backend> · on HQ only when `all` · off/unknown kind → its own brain', () => {
+    const p = { ...policy({}, { claude: 1, codex: 1 }), bodies: { 'self-implement': 'remote', 'child-harness': 'all', 'hand-mission': 'off' } as const };
+    expect(relayBrainFor(p, 'self-implement', false).model).toBe('hq:claude');
+    expect(relayBrainFor(p, 'self-implement', true).model).toBeNull();
+    expect(relayBrainFor(p, 'child-harness', true).model).toBe('hq:claude');
+    expect(relayBrainFor(p, 'hand-mission', false).model).toBeNull();
+    expect(relayBrainFor(p, 'unknown-body', false).why).toContain('is off');
+    expect(relayBrainFor({ ...p, backends: { ...p.backends, claude: { ...p.backends.claude!, enabled: false } } }, 'self-implement', false).model).toBe('hq:codex');
+    expect(parseRelayPolicy({ hq_relay: { backends: {}, bodies: { 'self-implement': 'sometimes' } } }).errors.join(' ')).toContain('hq_relay.bodies.self-implement');
+  });
 });

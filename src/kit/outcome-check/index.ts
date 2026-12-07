@@ -129,6 +129,8 @@ export interface OutcomePorts {
   readonly conditions: Pick<ConditionProbes, 'readLines' | 'mtimeMs' | 'readJson' | 'lastMailAt' | 'lastSeenAt' | 'now'>;
   /** Receipt states of one mail (any recipient) · null = the store cannot be read. */
   receiptStates(messageId: number): readonly string[] | null;
+  /** undefined selects the existing wake probe. null means the selected evidence source is unreadable. */
+  wakeReceipt?(rb: Readback, through: Date): "ack" | "sent-as" | false | null | undefined;
   readonly stateRoot: string;
   readonly seatState: string;
 }
@@ -146,7 +148,7 @@ function filled<T>(v: T, vars: Record<string, string>): T {
 
 /** The generic answer to a contract readback: true = the expected event came at/after the action · false = not yet ·
  *  null = unreadable (→ «미측정» at the deadline). A row without `expect` → null (the caller's own probe answers it). */
-export async function outcomeProbe(rb: Readback, ports: OutcomePorts): Promise<boolean | null> {
+async function contractProbe(rb: Readback, ports: OutcomePorts): Promise<boolean | null> {
   const ex = rb.expect as Carried | undefined;
   if (!ex?.source) return null;
   const vars: Record<string, string> = { stateRoot: ports.stateRoot, seatState: ports.seatState, ...(ex.vars ?? {}) };
@@ -166,16 +168,34 @@ export async function outcomeProbe(rb: Readback, ports: OutcomePorts): Promise<b
   return occ.at !== null && occ.at >= since;
 }
 
+async function probeWithEvidence(rb: Readback, ports: OutcomePorts, now: Date, fallback?: (rb: Readback) => boolean | null) {
+  if (rb.action === 'wake') {
+    const evidence = ports.wakeReceipt?.(rb, new Date(Math.min(now.getTime(), Date.parse(rb.deadlineAt))));
+    if (evidence !== undefined) return typeof evidence === 'string' ? { ok: true, evidence } : { ok: evidence };
+  }
+  const ok = rb.expect ? await contractProbe(rb, ports) : fallback?.(rb) ?? null;
+  return { ok, evidence: ok && rb.action === 'wake' ? 'turn' : undefined };
+}
+
+export async function outcomeProbe(rb: Readback, ports: OutcomePorts): Promise<boolean | null> {
+  return (await probeWithEvidence(rb, ports, ports.conditions.now())).ok;
+}
+
 /** Answer every row first (the probe is async), then hand kit/incident a synchronous probe over the answers. */
 async function walk(io: IncidentIo, now: Date, ports: OutcomePorts, filter: (rb: Readback) => boolean, fallback?: (rb: Readback) => boolean | null): Promise<ReadbackCheck> {
   const answers = new Map<string, boolean | null>();
+  const evidence = new Map<string, string>();
   for (const rb of readReadbacks(io.stateRoot)) {
     if ((rb.state !== 'pending' && rb.state !== 'retry') || !filter(rb)) continue;
     let ok: boolean | null;
-    try { ok = rb.expect ? await outcomeProbe(rb, ports) : fallback ? fallback(rb) : null; } catch { ok = null; }
+    try {
+      const result = await probeWithEvidence(rb, ports, now, fallback);
+      ok = result.ok;
+      if (result.evidence) evidence.set(rb.id, result.evidence);
+    } catch { ok = null; }
     answers.set(rb.id, ok);
   }
-  return checkReadbacks(io, now, rb => answers.get(rb.id) ?? null, { where: rb => answers.has(rb.id) });
+  return checkReadbacks(io, now, rb => answers.get(rb.id) ?? null, { where: rb => answers.has(rb.id), evidence: rb => evidence.get(rb.id) });
 }
 
 /** The auditor's walk: every readback a door registered (checker = contracts.door_checker) ⊕ the ladder clocks of the

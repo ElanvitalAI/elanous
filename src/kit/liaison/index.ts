@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = 사건 팬아웃 버스 줄(refs incident:<key> ⊕ seat:<구독자> ⊕ liaison:<kind>) ⊕ `<snapshots>/situation.json` ⊕ WORLD·루프 턴의
 //          «상황» 줄 / 판단 근거 = liaison-map.yaml(answerable · sla_min · up · events · kpi_tree) ⊕ throughput-targets.yaml /
 //          수복과 인계 = answerable=false 상대의 대기는 up 으로(fed-state waiting-missing) · 구독 사건의 답은 예산 밖 · lint 빨강 = eln federation lint.
+import { lintFlowKpi, type FlowKpiContract } from '../../federation/flow-kpi.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -26,6 +27,7 @@ export interface Actor {
   readonly address: string; readonly kind: ActorKind; readonly area: string; readonly answerable: Answerable; readonly slaMin: number;
   readonly up: string | null; readonly side: readonly string[]; readonly down: readonly string[];
   /** Seat KPIs declared here (loop KPIs live in agent.yaml) — name → direction. */
+  readonly primaryKpi?: string;
   readonly kpis: Readonly<Record<string, 'at_least' | 'at_most'>>;
 }
 export interface LiaisonEvent {
@@ -73,7 +75,7 @@ export function parseLiaisonMap(text: string): { map: LiaisonMap | null; errors:
     if (!Number.isFinite(slaMin)) { errors.push(`actors.${address}: sla_min (minutes ≥ 0) required`); continue; }
     const kpis: Record<string, 'at_least' | 'at_most'> = {};
     for (const [n, d] of Object.entries(obj(r.kpis))) if (d === 'at_least' || d === 'at_most') kpis[n] = d; else errors.push(`actors.${address}.kpis.${n}: at_least | at_most`);
-    actors.set(address, { address, kind, area: String(r.area ?? ''), answerable, slaMin, up: up(r.up) || null, side: list(r.side), down: list(r.down), kpis });
+    actors.set(address, { address, kind, area: String(r.area ?? ''), answerable, slaMin, up: up(r.up) || null, side: list(r.side), down: list(r.down), ...(typeof r.primary_kpi === 'string' ? { primaryKpi: r.primary_kpi } : {}), kpis });
   }
   const rnr = parseRnr(y.rnr, errors);
   const events: LiaisonEvent[] = [];
@@ -233,6 +235,10 @@ export const originRef = (host: string, id: number): string => `origin:${host}:$
 
 export interface Situation {
   readonly at: string;
+  readonly readyToClaimPerH?: number | null;
+  readonly blockResolveP50Min?: number | null;
+  readonly prescriptionConsumeP50Min?: number | null;
+  readonly fleetGoalsToPrRatio?: number | null;
   readonly landsPerH: number | null; readonly greensPerH: number | null;
   readonly targets: { readonly lands_per_hour: number; readonly greens_per_hour: number };
   readonly slots: number | null; readonly readyPrs: number | null; readonly idleHands: number | null;
@@ -384,7 +390,7 @@ export interface LiaisonLintInput {
   /** org-map seats (every one must resolve to an actor). */
   readonly orgSeats: readonly string[];
   /** graphs/loop-agents: address · voices · KPI name → direction · voice.per_hour_max · its L0 seat. */
-  readonly loopAgents: readonly { readonly id: string; readonly address: string; readonly voices: readonly string[]; readonly kpis: Readonly<Record<string, 'at_least' | 'at_most' | null>>; readonly voicePerHour: number | null; readonly l0: string | null }[];
+  readonly loopAgents: readonly { readonly id: string; readonly address: string; readonly voices: readonly string[]; readonly kpis: Readonly<Record<string, 'at_least' | 'at_most' | null>>; readonly voicePerHour: number | null; readonly l0: string | null; readonly declaredKpis?: FlowKpiContract['declared'] }[];
   /** throughput-targets.yaml `targets` keys. */
   readonly targetKeys: readonly string[];
 }
@@ -435,6 +441,15 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
     const l = loopAddr.get(addr); const a = map.actors.get(addr);
     return { ...(a?.kpis ?? {}), ...(l?.kpis ?? {}) };
   };
+  for (const actor of map.actors.values()) {
+    if (!actor.primaryKpi) continue;
+    const loop = loopAddr.get(actor.address);
+    const stage = kt.stages.find(row => row.owner === actor.address && row.kpi === actor.primaryKpi);
+    out.push(...lintFlowKpi({
+      address: actor.address, expected: actor.primaryKpi,
+      declared: loop?.declaredKpis ?? [], measure: stage?.measure ?? null,
+    }));
+  }
   const used = new Set<string>();
   for (const st of kt.stages) {
     if (!known(st.owner)) { err('kpi-stage-owner', `kpi_tree ${st.stage}: owner ${st.owner || '(none)'} is not an actor`); continue; }
@@ -466,10 +481,12 @@ export function readLoopAgentFacts(repoRoot: string = REPO_ROOT, l0Of: (duty: st
     const ident = obj(y.identity); const sup = obj(y.supervisor);
     const kpis: Record<string, 'at_least' | 'at_most' | null> = {};
     for (const k of Array.isArray(y.kpis) ? y.kpis : []) { const r = obj(k); if (typeof r.name === 'string') kpis[r.name] = 'at_least' in r ? 'at_least' : 'at_most' in r ? 'at_most' : null; }
+    const declaredKpis = (Array.isArray(y.kpis) ? y.kpis : []).map(obj).flatMap(kpi =>
+      typeof kpi.name === 'string' ? [{ name: kpi.name, tier: typeof kpi.tier === 'string' ? kpi.tier : null }] : []);
     const ph = obj(y.voice).per_hour_max;
     // supervisor.liaison: up — the L0 is this map's up (escalationTarget) · never itself
     const l0 = sup.liaison === 'up' ? null : typeof sup.seat === 'string' ? up(sup.seat) : typeof sup.duty === 'string' ? l0Of(sup.duty) : null;
-    return [{ id: String(ident.id ?? id), address: up(ident.address) || up(id), voices: list(ident.voices), kpis, voicePerHour: typeof ph === 'number' ? ph : null, l0 }];
+    return [{ id: String(ident.id ?? id), address: up(ident.address) || up(id), voices: list(ident.voices), kpis, declaredKpis, voicePerHour: typeof ph === 'number' ? ph : null, l0 }];
   });
 }
 

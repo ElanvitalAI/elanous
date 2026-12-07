@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
-import { addItem, listChecklist, swapOwnerIf } from '../../release-loop/checklist.js';
+import { addItem, listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
 import { workNext, readyCells, poolCandidates, type BoardCell, type WorkNextDeps } from './work-next.js';
 
 const V = '9.9.9';
@@ -25,6 +25,21 @@ function deps(over: Partial<WorkNextDeps> = {}, rows: Record<string, unknown>[] 
     ...over,
   };
 }
+
+describe('pool candidate safety', () => {
+  test('a ready-PR cell is excluded; if the PR protection lookup errors, it fails closed too', () => {
+    const cells = [
+      { id: 'READY-PR', title: 'ready PR', status: 'yellow', updatedAt: '2026-11-25T00:00:00Z' },
+      { id: 'FREE', title: 'free', status: 'yellow', updatedAt: '2026-11-25T00:00:00Z' },
+    ] as const satisfies readonly BoardCell[];
+    const common = { seat: 'TC-1', scope: 'TC', nowMs: NOW, scopeOf: () => 'TC', lastActiveMs: () => undefined,
+      isCoordinator: () => false, isJudge: () => false, priorityOrder: [], skills: [], liveWriter: () => undefined };
+    const protectedCells = poolCandidates(cells, { ...common, prProtected: (c) => c.id === 'READY-PR' }).map((c) => c.cell.id);
+    expect(protectedCells).toEqual(['FREE']);
+    const lookupFailure = poolCandidates(cells, { ...common, prProtected: () => { throw new Error('PR lookup unavailable'); } });
+    expect(lookupFailure).toEqual([]);
+  });
+});
 
 describe('predecessor safety in both selectors', () => {
   test('missing or unfinished predecessors block; green and done predecessors allow selection', () => {
@@ -75,6 +90,53 @@ describe('eln work next', () => {
     expect([r.code, r.line]).toEqual([4, 'WIP 1 — continue your own cell MINE · my cell · done-when: my cell']);
     expect(listChecklist(V).items.find((i) => i.id === 'FREE')?.owner).toBeUndefined();
     expect(rows.map((x) => [x.seat, x.outcome, x.cell])).toEqual([['TC-1', 'wip', 'MINE']]);
+  });
+
+  test('an atomic WIP conflict exits 4 before another cell can be claimed or written', () => {
+    ledger();
+    addItem(V, { id: 'FIRST', title: 'candidate', priority: 'P0' });
+    addItem(V, { id: 'SECOND', title: 'fallback candidate', priority: 'P1' });
+    const rows: Record<string, unknown>[] = [];
+    const attempts: string[] = [];
+    const r = workNext('TC-1', deps({
+      swap: (id) => { attempts.push(id); return { outcome: 'lost', wipConflict: 'FIRST' }; },
+    }, rows));
+    expect([r.code, r.line]).toEqual([4, 'WIP 1 — concurrent claim already holds FIRST']);
+    expect(attempts).toEqual(['FIRST']);
+    expect(rows.map((row) => [row.outcome, row.cell, row.why])).toEqual([['lost', 'FIRST', 'wip-conflict']]);
+    expect(listChecklist(V).items.map((item) => item.owner)).toEqual([undefined, undefined]);
+  });
+
+  test('unclaim followed by stale WIP restoration exits 4 atomically without writing either candidate', () => {
+    const staleVersion = '9.9.8';
+    ledger();
+    addItem(V, { id: 'FIRST', title: 'candidate', priority: 'P0' });
+    addItem(V, { id: 'SECOND', title: 'fallback candidate', priority: 'P1' });
+    addItem(staleVersion, { id: 'STALE-WIP', title: 'previously held cell', priority: 'P1', owner: 'OP-1' });
+    expect(setWriterIf(staleVersion, 'STALE-WIP', {
+      expectedOwner: 'OP-1', expectedWriter: null, to: 'TC-1', actor: 'TC-1', reason: 'initial WIP',
+    }).outcome).toBe('swapped');
+    expect(setWriterIf(staleVersion, 'STALE-WIP', {
+      expectedOwner: 'OP-1', expectedWriter: 'TC-1', to: null, actor: 'TC-1', reason: 'unclaim',
+    }).outcome).toBe('swapped');
+
+    const attempts: string[] = [];
+    const r = workNext('TC-1', deps({
+      walkedVersions: [staleVersion],
+      swap: (id, input) => {
+        attempts.push(id);
+        const restored = setWriterIf(staleVersion, 'STALE-WIP', {
+          expectedOwner: 'OP-1', expectedWriter: null, to: 'TC-1', actor: 'TC-1', reason: 'stale WIP restoration race',
+        });
+        expect(restored.outcome).toBe('swapped');
+        return swapOwnerIf(V, id, input);
+      },
+    }));
+
+    expect(r).toMatchObject({ code: 4, line: 'WIP 1 — concurrent claim already holds STALE-WIP' });
+    expect(attempts).toEqual(['FIRST']);
+    expect(listChecklist(V).items.map((item) => item.owner)).toEqual([undefined, undefined]);
+    expect(listChecklist(staleVersion).items.find((item) => item.id === 'STALE-WIP')?.writer?.seat).toBe('TC-1');
   });
 
   test('IDLE-WITH-WORK-CLAIM-FOR: a wait-parked own cell (open park · unanswered) is out of WIP 1 → the next cell; answered → WIP again', () => {

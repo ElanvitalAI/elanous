@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-TERMINAL-WIDGET": {
+      "expect": "green",
+      "reason": "ACP tool updates render Running, Waiting for approval, and Done in Chat. Mounting and updates emit zero focus events. One Open in Workbench click emits one event with the terminal session ID.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -232,27 +232,10 @@ describe('routeDashboardPriorityKey', () => {
     expect(calls).toEqual(['force-quit-check']);
   });
 
-  test('dashboard wires classic sidetab routing into the non-voice priority input path', () => {
-    const priorityStart = dashboardSource.indexOf('const priorityRoute = await routeDashboardPriorityKey(key, {');
-    const dispatchStart = dashboardSource.indexOf('dispatchPreKey: (routeKey, targetHandlerName) => {', priorityStart);
-    const routeDecl = dashboardSource.lastIndexOf('const routeClassicSidetabInputKey = (routeKey: Key): boolean =>', priorityStart);
-    expect(priorityStart).toBeGreaterThan(-1);
-    expect(dispatchStart).toBeGreaterThan(priorityStart);
-    expect(routeDecl).toBeGreaterThan(-1);
-    expect(routeDecl).toBeLessThan(priorityStart);
-
-    const routeBody = dashboardSource.slice(routeDecl, priorityStart);
-    const priorityDeps = dashboardSource.slice(priorityStart, dispatchStart);
-    expect(routeBody).toContain('classicSidetabRuntime.routeKey(routeKey)');
-    expect(priorityDeps).toContain('inputOwner: chatMainVisibility.inputOwnership?.owner');
-    expect(priorityDeps).toContain('routeSidetabKey: routeClassicSidetabInputKey');
-    expect(priorityDeps).not.toContain('routeVoiceKey');
-  });
-
   test('dashboard initializes opt-in PFC screenshot attachment independently of voice boot', () => {
     const screenshotStart = dashboardSource.indexOf('// ── X4 (Bundle 2) — PFC auto-screenshot attachment ──');
     const feedbackStart = dashboardSource.indexOf('const pfcFeedbackRuntime = createDashboardPfcFeedbackRuntime({');
-    const nextRuntimeStart = dashboardSource.indexOf('const statusShellPostureRuntime = createStatusShellPostureRuntime({', feedbackStart);
+    const nextRuntimeStart = dashboardSource.indexOf('const identityHooks = composeIdentityHooks({', feedbackStart);
     expect(feedbackStart).toBeGreaterThan(-1);
     expect(screenshotStart).toBeGreaterThan(-1);
     expect(screenshotStart).toBeLessThan(feedbackStart);

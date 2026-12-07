@@ -14,9 +14,19 @@ export interface DesktopMenuEntry {
   readonly visible: boolean;
   readonly requires: readonly DesktopMenuRequirement[];
 }
+/** DESKTOP-BROWSER-RAIL — a rail item that does something on the cells page instead of being a screen of its own. */
+export type DesktopRailAction = 'open-browser';
+const RAIL_ACTIONS: ReadonlySet<string> = new Set<DesktopRailAction>(['open-browser']);
 export interface DesktopRailEntry extends DesktopMenuEntry {
+  /** A screen: its route. An action item: the page it acts on (the page that draws the cells). */
   readonly route: `/${string}`;
   readonly position: 'top' | 'bottom';
+  /** Present on an action item (not a screen): what clicking it does. */
+  readonly action?: DesktopRailAction;
+  /** The keyboard shortcut shown next to the item (display text, e.g. «⌘⇧B»). */
+  readonly shortcut?: string;
+  /** The icon name the rail draws (an action item has no screen icon to borrow). */
+  readonly icon?: string;
 }
 export interface DesktopAppMenuEntry extends DesktopMenuEntry {
   readonly route: `/${string}`;
@@ -94,7 +104,15 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
     const field = `rail[${index}]`;
     const position = record(item, field).position ?? 'top';
     if (position !== 'top' && position !== 'bottom') fail(`${field}.position`, 'must be top or bottom');
-    return { ...entry(item, field), route: route(record(item, field).route, `${field}.route`), position: position as 'top' | 'bottom' };
+    const doc = record(item, field);
+    const action = doc.action === undefined ? undefined
+      : RAIL_ACTIONS.has(String(doc.action)) ? doc.action as DesktopRailAction : fail(`${field}.action`, `«${String(doc.action)}» is not a known rail action`);
+    return {
+      ...entry(item, field), route: route(doc.route, `${field}.route`), position: position as 'top' | 'bottom',
+      ...(action ? { action } : {}),
+      ...(doc.shortcut !== undefined ? { shortcut: text(doc.shortcut, `${field}.shortcut`) } : {}),
+      ...(doc.icon !== undefined ? { icon: text(doc.icon, `${field}.icon`) } : {}),
+    };
   }), 'rail');
   const menu = uniqueIds(list(doc.menu, 'menu').map((item, index) => {
     const field = `menu[${index}]`;
@@ -106,7 +124,7 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
     accelerators.add(item.accelerator);
   }
   const defaultRoute = route(doc.default_route, 'default_route');
-  if (!rail.some((item) => item.route === defaultRoute && item.visible)) fail('default_route', `«${defaultRoute}» must be a visible rail route`);
+  if (!rail.some((item) => !item.action && item.route === defaultRoute && item.visible)) fail('default_route', `«${defaultRoute}» must be a visible rail route`);
   const chrome = uniqueIds(list(doc.chrome, 'chrome').map((item, index) => entry(item, `chrome[${index}]`)), 'chrome');
   const chats = record(doc.chats, 'chats');
   if (chats.group_by !== 'project') fail('chats.group_by', 'must be project');
@@ -156,8 +174,19 @@ export function desktopEntryShown(item: DesktopMenuEntry, context: DesktopMenuCo
 /** A rail route is shown when the tree lists it and its entry is shown. A route the tree does not list is not shown. */
 export function desktopRailShown(tree: DesktopMenuTree, href: string, context: DesktopMenuContext): boolean {
   const path = href.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') || '/';
-  const item = tree.rail.find((candidate) => candidate.route === path);
+  const item = tree.rail.find((candidate) => !candidate.action && candidate.route === path);
   return item ? desktopEntryShown(item, context) : false;
+}
+
+/** The screen entry of a rail route (its label, its place) — action items are never a route's entry. */
+export function desktopRailScreen(tree: DesktopMenuTree, href: string): DesktopRailEntry | undefined {
+  const path = href.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') || '/';
+  return tree.rail.find((candidate) => !candidate.action && candidate.route === path);
+}
+
+/** DESKTOP-BROWSER-RAIL — the rail's action items (Browser …) shown to this viewer, in the policy's order. */
+export function desktopRailActions(tree: DesktopMenuTree, context: DesktopMenuContext): readonly (DesktopRailEntry & { readonly action: DesktopRailAction })[] {
+  return tree.rail.filter((item): item is DesktopRailEntry & { readonly action: DesktopRailAction } => !!item.action && desktopEntryShown(item, context));
 }
 
 /** A chrome piece is shown when its entry is shown; an id the tree does not list stays shown (it is not this tree's). */

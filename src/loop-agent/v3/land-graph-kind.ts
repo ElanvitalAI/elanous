@@ -17,6 +17,7 @@ import { readBook, type FinishBook } from '../../land-graph/finisher.js';
 import { landFiredPath, landOrder, readLedger, tickLand, type LandDeps, type LedgerRow, type PrInfo, type TickResult } from '../../land-graph/land-graph.js';
 import { loadLivePolicy } from '../../kit/lane-pins/index.js';
 import { lanes, policyOrder, slotAdvice, type Lane, type LandPolicy, type SlotAdvice } from '../../land-graph/lane-order.js';
+import { landedLastHour, landedToday } from '../../fed-observe/kpi-definitions.js';
 import { landMetrics, type LandMetrics } from '../../land-graph/metrics.js';
 import type { LandVoiceInput } from '../../land-graph/voice.js';
 import type { SweepReport } from '../../land-graph/main-cell-link.js';
@@ -65,6 +66,8 @@ export function loadAgentCards(dir: string, fallbackSoul: string, env: LintEnv =
 
 export interface LandTickPorts {
   memory: TickMemory;
+  /** Git process boundary for the shared landing definition. */
+  runLandGit?: Parameters<typeof landedLastHour>[1];
   /** One line into the agent's own channel (els `loop:<id>`) — never mail. Fail-open. */
   channel(line: string): void;
   book?(): FinishBook;
@@ -82,7 +85,13 @@ export type LandTickOutcome = 'completed' | 'skipped' | 'failed' | 'locked' | 'r
 export interface LandTickReport {
   at: string; startedAt?: string; outcome?: LandTickOutcome; reason?: string; recordError?: string;
   level: TickLevel; mode: string; locked: boolean;
-  landed: number[]; kpi: LandMetrics | null; breaches: string[]; posted: string[];
+  landed: number[]; kpi: (Omit<LandMetrics, 'landsLastHour' | 'landsToday'> & {
+    landsLastHour: number | null;
+    landsToday: number | null;
+    /** Also distinguishes Git-backed reports from older ledger-only snapshots. */
+    ledgerLandsLastHour?: number;
+    ledgerLandsToday?: number;
+  }) | null; breaches: string[]; posted: string[];
   lanes: Lane[]; slots: SlotAdvice | null; error?: string;
   /** GH-BUDGET-GOVERNOR ④: the body skipped this tick (open-PR read failed) — not an exception; the next tick retries. */
   skipped?: 'gh-error';
@@ -154,7 +163,14 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
   const now = d.now(); const at = now.toISOString();
   const rows = readLedger(d.stateRoot);
   const open = prs.filter(p => p.state === 'OPEN');
-  const kpi = landMetrics({ rows, tick: res, book: (ports.book ?? (() => readBook(d.stateRoot)))(), prs: open, now });
+  const ledgerMetrics = landMetrics({ rows, tick: res, book: (ports.book ?? (() => readBook(d.stateRoot)))(), prs: open, now });
+  const kpi = {
+    ...ledgerMetrics,
+    ledgerLandsLastHour: ledgerMetrics.landsLastHour,
+    ledgerLandsToday: ledgerMetrics.landsToday,
+    landsLastHour: landedLastHour(now, ports.runLandGit),
+    landsToday: landedToday(now, ports.runLandGit),
+  };
   const state = ports.memory.readState();
   const knowhow = (): KnowhowSink | null => {
     if (ports.knowhow !== undefined) return ports.knowhow;
@@ -188,7 +204,7 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
     at, startedAt: started, outcome: recErr ? 'record-failed' : 'completed',
     ...(recErr ? { reason: recErr, recordError: recErr, error: recErr } : {}),
     level: lvl, mode: res.mode, locked: false, landed: res.landed, kpi, breaches: v.breaches.map(b => b.line), posted: v.posted,
-    lanes: lanes(open).slice(0, 8), slots: slotAdvice(d.slots, kpi.waitingForSlot, kpi.landsLastHour, landsTarget),
+    lanes: lanes(open).slice(0, 8), slots: kpi.landsLastHour === null ? null : slotAdvice(d.slots, kpi.waitingForSlot, kpi.landsLastHour, landsTarget),
     decisions: res.decisions, ...withCells, ...(res.aging ? { aging: res.aging } : {}),
     ...(smart ? { smart: { choices: v.choices, lessons: smart.lessons.filter(l => l.status === 'active').length, created: smart.learned.created, cleared: smart.learned.cleared, promoted: smart.learned.promoted, resolved: smart.reflection.resolved } } : {}),
   };
@@ -203,7 +219,7 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
         ...(res.reaped ?? []).filter(r => r.action !== 'would-close').map(r => ({ v: 1 as const, at, agent: c.id, status: (r.action === 'closed' ? 'acted' : 'failed') as 'acted' | 'failed', action: 'close-stale', target: `pr:#${r.pr}`, what: `${r.action} #${r.pr}`, why: r.why, before: 'open · stale', after: r.action === 'closed' ? 'closed' : null, evidence: [`pr:#${r.pr}`], undo: r.action === 'closed' ? `gh pr reopen ${r.pr}` : null, source: 'tick' as const, by: c.address })),
       ]);
     } catch { /* fail-soft */ }
-    ports.memory.appendCase({ at, kind: 'tick', subject: `landed ${res.landed.length}`, why: `ready ${kpi.ready}/${kpi.judged} · lands/h ${kpi.landsLastHour} · breaches ${v.breaches.length}`, refs: res.landed.map(n => `pr:#${n}`), extra: { started, supervisedBy: l0Of(c, names.l0Fallback) } });
+    ports.memory.appendCase({ at, kind: 'tick', subject: `landed ${res.landed.length}`, why: `ready ${kpi.ready}/${kpi.judged} · lands/h ${kpi.landsLastHour ?? '?'} · breaches ${v.breaches.length}`, refs: res.landed.map(n => `pr:#${n}`), extra: { started, supervisedBy: l0Of(c, names.l0Fallback) } });
   }
   return report;
 }

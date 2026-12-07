@@ -1,0 +1,25 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runSimKit } from '../../simkit/run.js';
+
+test('SUPERVISE-VIA-WORKER-REGISTRY-2 yields a green SimKit receipt', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'simkit-worker-watch-'));
+  try {
+    const { graphStatus, receipt } = await runSimKit({
+      ref: 'loop-agent/worker-watch', seeds: [1], isolate: 'inline', parent,
+      publish: () => null, sourceHead: null,
+      // The scene never opens sockets. Keep its port bookkeeping local to this run.
+      isolationDeps: { lockParent: parent, portFree: async () => true },
+    });
+    expect({
+      graphStatus, verdict: receipt.verdict, events: receipt.events,
+      diffs: receipt.runs.flatMap(run => run.firstDiff ? [run.firstDiff] : []),
+    }).toMatchObject({ graphStatus: 'done', verdict: 'green', diffs: [] });
+    expect(receipt.scenes).toEqual(['SUPERVISE-VIA-WORKER-REGISTRY-2']);
+    expect(receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});

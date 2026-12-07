@@ -10,8 +10,9 @@ import { assertResourceLedgerUrl } from '../../scripts/resource-ledger-url.js';
 import type { Command } from 'commander';
 import { getUserConfig } from '../user-config/reader.js';
 import { parsePodPool, resolvePodPoolSpec } from '../task-orchestrator/surfaces/pod-pool.js';
-import { activeResourceLeases, parseResourceLedgerEvents, readResourceLedger, reconcileResourceLeases, reassignResourcePools, resourceLedgerPath, resourceMatrix,
-  RESOURCE_LANES, type ResourceLane, type ResourceMeasurement } from '../resource-ledger/resource-ledger.js';
+import { activeResourceLeases, parseResourceLedgerEvents, readResourceLedger, reassignResourcePools, resourceLedgerPath,
+  RESOURCE_LANES, type ResourceLane } from '../resource-ledger/resource-ledger.js';
+import { reconcileResourceLeases, resourceMatrix, type ResourceMeasurement } from '../resource-ledger/resource-lease-measurement.js';
 
 export interface ResourceCommandRunner { (command: string, args: string[], host?: string): { status: number | null; stdout: string; stderr: string } }
 export interface ResourceLedgerCliDeps {

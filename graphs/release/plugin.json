@@ -11,9 +11,18 @@
         "release.cut.due"
       ],
       "graphs": [
-        "./release-loop.yaml"
+        "./release-loop.yaml",
+        "./desktop-feed-publish.yaml"
       ],
       "graphManifests": {
+        "desktop-feed-publish": {
+          "purpose": "Publish one staged desktop build to the update feed and verify it through the CDN.",
+          "allow": {
+            "recipes": ["desktop-feed-plan", "desktop-feed-upload", "desktop-feed-verify", "desktop-feed-autopsy"]
+          },
+          "hitl": ["desktop-feed-approval"],
+          "terminal": { "done": "success", "failed": "failure" }
+        },
         "release-loop": {
           "purpose": "Run the Elanous 0.x release workflow as one policy-bound graph instance.",
           "allow": {

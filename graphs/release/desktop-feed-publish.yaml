@@ -1,0 +1,36 @@
+# Manual input: stagedDir is an absolute path to a staged desktop feed folder.
+# The plan receipt records channel versions and approval requirements. The autopsy
+# receipt records the failure class for operators before the graph ends.
+graph_id: desktop-feed-publish
+version: 1
+entry_node: plan
+terminal_nodes: [done, failed]
+terminal_status: { done: done, failed: failed }
+nodes:
+  - { node_id: plan, kind: gate, recipe: 'cmd:desktop-feed-plan', max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [publish, rollback-approval, refuse]
+      rules:
+        - { when: 'plan_eligible != true', choice: refuse }
+        - { when: 'plan_rollback == true', choice: rollback-approval }
+        - { when: 'plan_stable == true', choice: rollback-approval }
+        - { when: 'plan_eligible == true', choice: publish }
+      default_choice: refuse
+  - { node_id: desktop-feed-approval, kind: hitl, recipe: 'approval:desktop-feed-approval', max_visits: 1 }
+  - { node_id: upload, kind: gate, recipe: 'cmd:desktop-feed-upload', max_visits: 1 }
+  - { node_id: verify-cdn, kind: gate, recipe: 'cmd:desktop-feed-verify', max_visits: 1 }
+  - { node_id: autopsy, kind: agent, recipe: 'cmd:desktop-feed-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: plan, on: outcome, map: { ok: route, fail: route, error: route } }
+  - { from: route, on: outcome, map: { publish: upload, rollback-approval: desktop-feed-approval, refuse: autopsy, failed: autopsy, hitl: autopsy } }
+  - { from: desktop-feed-approval, on: outcome, map: { ok: upload, approved: upload, rejected: autopsy, fail: autopsy, error: autopsy } }
+  - { from: upload, on: outcome, map: { ok: verify-cdn, fail: autopsy, error: autopsy } }
+  - { from: verify-cdn, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

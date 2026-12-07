@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/CHAIN-CUT-MAIL-QUEUE-KIND-R2-2": {
+      "expect": "green",
+      "reason": "Graph body and land graph kind have no eager mail-queue kind imports.",
+      "greenSince": "2026-12-07 CHAIN-CUT-MAIL-QUEUE-KIND-R2-2 boundary simulation"
+    }
+  }
+}

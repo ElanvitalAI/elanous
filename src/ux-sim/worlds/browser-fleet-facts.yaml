@@ -1,0 +1,5 @@
+# Synthetic world facts. These hosts and the document origin never make network requests.
+browser_hosts:
+  - browser-fixture-east
+  - browser-fixture-west
+document_origin: https://fleet.example.test

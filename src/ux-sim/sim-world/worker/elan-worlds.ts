@@ -28,7 +28,8 @@ import { loadFailureRoutePolicy, routeForRunAction } from '../../../kit/failure-
 import { lintAgentDir, type CompiledAgent } from '../../../loop-agent/v3/agent-yaml.js';
 import { resetElanWorldCache, startElan, weighJob, type ElanDeps, type ElanResult } from '../../../loop-agent/v5/elan-life.js';
 import { parseElanPack, recipesFor } from '../../../loop-agent/v5/elan-pack.js';
-import type { SecretLeasePort } from '../../../loop-agent/v5/secrets.js';
+import { DecisionLedger } from '../../../decisions/decision-ledger.js';
+import { requestSecretLeaseCard, type SecretLeasePort } from '../../../loop-agent/v5/secrets.js';
 import type { ElanSignalKind } from '../../../loop-agent/v5/task-spec.js';
 import { minimalWorld, type ElanWorld } from '../../../loop-agent/v5/world.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -74,7 +75,7 @@ export function loadWorldCatalog(path = ELAN_WORLD_CATALOG_PATH): WorldCatalog {
 
 // ---------- the trace ----------
 
-export type TraceKind = 'wake' | 'sense' | 'plan' | 'organ' | 'autopsy' | 'adapt' | 'signal' | 'ask' | 'world' | 'result';
+export type TraceKind = 'wake' | 'sense' | 'plan' | 'organ' | 'autopsy' | 'adapt' | 'signal' | 'ask' | 'world' | 'lease' | 'revoke' | 'result';
 export interface TraceStep { readonly kind: TraceKind; readonly text: string; readonly ok?: boolean | null }
 export interface WorldTrace {
   readonly world: string;
@@ -133,14 +134,14 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
   const spawnsAt = new Map<number, number>();
   const lastRung = new Map<string, string>();
 
-  const walk = (organ: string, goal: string, concurrent: number): Omit<Attempt, 'organ' | 'unit' | 'goal'> => {
+  const walk = (organ: string, goal: string, concurrent: number, leased: boolean): Omit<Attempt, 'organ' | 'unit' | 'goal'> => {
     const pick = upFamilies.length && assign ? spawnBrain(assign, upFamilies) : null;
     const brain = pick ? pick.family : null;
     if (!brain) return { brain: null, ok: false, why: 'no brain is up in this world', kind: 'provider-rejected' };
     const install = common.install_min * row.physics.fs_factor;
     if (organ === 'subagent' && install > common.subagent_tool_limit_min) return { brain, ok: false, why: `make: install + focused tests ${install} min > the subagent tool limit ${common.subagent_tool_limit_min} min`, kind: 'unconverged' };
     if (organ !== 'subagent' && concurrent > slots.slots) return { brain, ok: false, why: `make: killed — ${concurrent} capsules on ${slots.slots} RAM slot(s) (${row.host.ram_mb} MiB host)`, kind: 'unconverged-decomposable' };
-    if (row.physics.github === 'none') return { brain, ok: false, why: 'make: push refused — no GitHub credential on this host', kind: 'awaiting-human' };
+    if (row.physics.github === 'none' && !leased) return { brain, ok: false, why: 'make: push refused — no GitHub credential on this host', kind: 'awaiting-human' };
     if (row.physics.push_approval) return { brain, ok: false, why: 'make: push refused — the organization requires a person to approve pushes', kind: 'awaiting-human' };
     if (fivexx > 0) { fivexx -= 1; return { brain, ok: false, why: 'make: push — remote 500 Internal Server Error', kind: 'transient' }; }
     const gate = /^gate: (.+)$/mu.exec(goal)?.[1];
@@ -158,7 +159,10 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
       const prev = lastRung.get(unit);
       if (prev && prev !== id) push('adapt', `${unit}: grew a heavier organ ${prev} → ${id} (L1 variant · climb_after)`);
       lastRung.set(unit, id);
-      const w = walk(id, goal, concurrent);
+      const leased = Array.isArray(input.params?.leases) && input.params.leases.some(
+        lease => lease.name === 'github-token' && activeLeases.has(lease.leaseId),
+      );
+      const w = walk(id, goal, concurrent, leased);
       const down = row.brains.filter(b => !b.up).map(b => b.family);
       if (w.brain && down.length && !steps.some(s => s.kind === 'adapt' && s.text.startsWith('brain'))) {
         push('adapt', `brain fallback: ${down.join(' · ')} down → ${w.brain} (worker-profile spawn_brains family order)`);
@@ -178,9 +182,29 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
   });
 
   const fleet: WorkerFleet = createWorkerFleet({ store, policy: loadWorkerFleetPolicy(), drivers: ['subagent', 'hand', 'child-harness', 'ta'].map(makeDriver) });
+  const decisions = new DecisionLedger({ stateDir: dir, now, resolveVersion: () => ({ released: null, dev: '0.4.7', codename: null }) });
+  const requestedNames = new Map<string, readonly string[]>();
+  const activeLeases = new Set<string>();
   const leasePort: SecretLeasePort = {
-    async lease(name) { return { name, leaseId: `lease-${name}` }; },
-    async revoke() { return true; },
+    ...(row.physics.github === 'none' ? {
+      async request(input) {
+        const card = requestSecretLeaseCard(decisions, input);
+        requestedNames.set(card, input.names);
+        push('ask', `${card} · credential lease ${input.names.join(', ')}`);
+        return card;
+      },
+    } satisfies Pick<SecretLeasePort, 'request'> : {}),
+    async lease(name) {
+      if (!secrets.includes(name)) return { refused: 'Lease not offered' };
+      const leaseId = `lease-${name}`;
+      activeLeases.add(leaseId);
+      push('lease', name);
+      return { name, leaseId };
+    },
+    async revoke(lease) {
+      push('revoke', lease.name);
+      return activeLeases.delete(lease.leaseId);
+    },
   };
   const world = (): ElanWorld => {
     const m = minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'subagent', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH', 'HOME'] });
@@ -208,6 +232,7 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
     let refused: string | null = null;
     let wakes = 0;
     const seen = { location: false, secret: false };
+    const envelopeHints = new Set<string>();
     for (;;) {
       wakes += 1;
       const w = world();
@@ -222,6 +247,7 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
       if ('refused' in h) { refused = h.refused; push('result', `refused — ${h.refused}`, false); break; }
       result = await h.done;
       const r = result;
+      for (const hint of r.hints ?? []) envelopeHints.add(hint.text);
       for (const wch of r.weights.slice(1)) push('adapt', `weight ${wch.weight} — ${wch.why}`);
       for (const s of r.signals) push('signal', `${s.kind} → ${s.owner ?? 'held'} · ${s.body}`);
       // the world answers only what the Elan signalled or asked for (one more wake each, never pushed into the goal)
@@ -232,20 +258,24 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
         push('world', `world guide answered «${missingPlace}» on the next tick → wake again`); continue;
       }
       const secret = row.answers?.secret;
-      const askedSecret = secret && !secrets.includes(secret) && r.needsApproval.some(c => c.includes(secret));
-      if (secret && askedSecret && !seen.secret) {
+      const card = decisions.list({ status: 'open' }).find(entry => r.needsApproval.includes(entry.id));
+      const askedSecret = secret && !secrets.includes(secret)
+        && card && requestedNames.get(card.id)?.includes(secret);
+      if (secret && card && askedSecret && !seen.secret) {
+        decisions.decide(card.id, 'a', { kind: 'human' }, 'Synthetic world guide answer');
+        clock += 1;
         seen.secret = true; secrets.push(secret);
-        push('world', `the person answered the card once — lease ${secret} offered → wake again`); continue;
+        push('world', `Answered ${card.id} on the next tick · lease ${secret} offered`); continue;
       }
       break;
     }
     const verdict: 'done' | 'failed' = result?.verdict ?? 'failed';
     const reason = result?.reason ?? refused ?? 'no result';
     const outcome = verdict === 'done' ? 'done' : row.gap ? 'missing-organ' : 'untyped-failure';
-    const hints = [...new Set(attempts.flatMap(a => {
+    const hints = [...new Set([...envelopeHints, ...attempts.flatMap(a => {
       const extra = a.goal.toLowerCase();
       return HINT_WORDS.filter(wd => new RegExp(`\\b${wd}\\b`, 'u').test(extra));
-    }))];
+    })])];
     if (result) push('result', verdict === 'done'
       ? `done · ${result.units.filter(u => u.done).length}/${result.units.length} units · organs ${result.steps} · ticks ${result.ticks} · hints ${hints.length}`
       : `${result.selfDestruct ? 'self-destruct' : 'failed'} · ${reason} · missing organ → ${row.gap?.cell ?? 'untyped'}`, verdict === 'done');
@@ -285,6 +315,20 @@ async function catalogScene(ctx: SimWorldScenarioContext): Promise<SimWorldScena
   return { ok: true };
 }
 
+async function askOnceScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const catalog = loadWorldCatalog();
+  const row = catalog.worlds.find(w => w.id === 'W-no-github-token');
+  if (!row) return fail('missing-fixture', 'W-no-github-token');
+  const trace = await runElanWorld(row, catalog.request, catalog.physics_common, ctx.seed);
+  for (const step of trace.steps) ctx.recorder.event(`world.${step.kind}`, { world: row.id, ...step });
+  ctx.recorder.event('simkit.metric', { tasks: 1, completed: trace.verdict === 'done' ? 1 : 0, hints: trace.hints.length, calls: trace.organs.length });
+  const sequence = trace.steps.filter(s => ['ask', 'world', 'lease', 'organ', 'revoke'].includes(s.kind)).map(s => s.kind);
+  if (sequence.join(',') !== 'ask,world,lease,organ,organ,organ,organ,revoke') return fail('credential-sequence', sequence.join(','));
+  if (trace.verdict !== 'done' || trace.wakes !== 2 || trace.hints.length !== 0) return fail('done-when', trace.reason);
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: 'ELAN-WORLD-ASK-ONCE', title: 'Raise one credential card, lease on the next wake, and finish with zero hints', run: askOnceScene },
   { id: 'ELAN-WORLDS-CATALOG', title: 'one task Elan · one goal · the world catalog: every world done with 0 hints or a typed missing organ (gap cell)', run: catalogScene },
 ];

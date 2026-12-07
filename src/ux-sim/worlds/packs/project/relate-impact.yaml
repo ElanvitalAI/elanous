@@ -1,0 +1,7 @@
+schema: 1
+world: project
+scenarios:
+  - id: relate-impact
+    module: src/ux-sim/sim-world/project/relate-impact.ts
+  - id: relate-impact-edge
+    module: src/ux-sim/sim-world/project/relate-impact.ts

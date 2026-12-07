@@ -20,6 +20,7 @@
 // 세 얼굴: 관측 = `eln seat pool` usage table ⊕ KPI line ⊕ {stateRoot}/loop-agents/guardian/hand-pool.json · 판단 근거 = the
 //          fed-state rows only (work · hand demand/opened/closed/first-turn-failed/released) ⊕ the YAML · 수복과 인계 = up/down
 //          go through the burst seat door; an anomaly is one incident mail to the cell's coordinator (once per window).
+import { workProgress } from '../stall-elan/zombie.js';
 import type { Fact } from '../../fed-state/ledger.js';
 import type { WorkEvent } from '../../fed-state/work-event.js';
 import { sustainedOver } from '../stage-slots/index.js';
@@ -122,7 +123,7 @@ export function openedHands(facts: readonly Fact[]): OpenedHand[] {
 /** Seats quarantined now: a first-turn-failed row within quarantine_h. */
 export function quarantinedSeats(facts: readonly Fact[], nowMs: number, policy: Pick<HandPoolScalePolicy, 'quarantineH'>): Set<string> {
   const since = nowMs - policy.quarantineH * 60 * MIN;
-  return new Set(facts.filter((f) => f.type === 'hand' && f.state === 'first-turn-failed' && f.seat && tsOf(f) >= since).map((f) => up(f.seat)));
+  return new Set(facts.filter((f) => f.type === 'hand' && (f.state === 'first-turn-failed' || f.state === 'quarantined') && f.seat && tsOf(f) >= since).map((f) => up(f.seat)));
 }
 
 /** The ritual's latest `released` row per seat (kit/hand-release writes it · this kit only reads it). */
@@ -187,7 +188,7 @@ export function usageSessions(events: readonly WorkEvent[], released: readonly P
 /** A live pool hand (src/seat/hand-pool.ts HandPoolEntry, the fields this kit reads). */
 export interface PoolHand { readonly seat: string; readonly home: string; readonly state: 'idle' | 'working' | 'no-pane'; readonly cell?: string; readonly since?: number; readonly pane?: string;
   /** working: the coordinator whose claim put it on the cell (hand-pool.ts scope) — the incident's fallback addressee. */
-  readonly scope?: string }
+  readonly scope?: string; readonly heartbeatAt?: number }
 
 /**
  * A session the ledger left open (no end row) ends when the pool row says the hand moved on — the pool row is the live
@@ -218,7 +219,7 @@ export interface HandUsageRow {
 }
 export interface CoordinatorUsageRow { readonly coordinator: string; readonly handMin: number; readonly hands: number; readonly sessions: number; readonly results: Readonly<Record<string, number>> }
 export type PoolAnomalyRule = 'working-without-cell' | 'cell-multi-writer';
-export interface PoolAnomaly { readonly rule: PoolAnomalyRule; readonly key: string; readonly to: string; readonly hands: readonly string[]; readonly cell: string | null; readonly why: string }
+export interface PoolAnomaly { readonly rule: PoolAnomalyRule; readonly key: string; readonly to: string; readonly hands: readonly string[]; readonly cell: string | null; readonly why: string; readonly since?: number }
 export interface PoolKpi {
   /** Mean busy share of the live hands over the window (0–1) · null = no live hand. */
   readonly utilization: number | null;
@@ -241,7 +242,7 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 export function poolUsage(input: {
   now: number; windowMin: number; policy: Pick<HandPoolScalePolicy, 'workingWithoutCellMin' | 'sampleMaxAgeMin' | 'quarantineH'>;
-  sessions: readonly UsageSession[]; pool: readonly PoolHand[]; samples: readonly DemandSample[]; opened: readonly OpenedHand[]; quarantined: ReadonlySet<string>;
+  sessions: readonly UsageSession[]; pool: readonly PoolHand[]; progress?: ReadonlyMap<string, number>; samples: readonly DemandSample[]; opened: readonly OpenedHand[]; quarantined: ReadonlySet<string>;
 }): PoolUsage {
   const lo = input.now - input.windowMin * MIN;
   const live = input.pool.filter((h) => h.state !== 'no-pane');
@@ -273,7 +274,7 @@ export function poolUsage(input: {
   const latest = input.samples.at(-1);
   const sampleAgeMin = latest ? (input.now - latest.at) / MIN : null;
   const fresh = latest && sampleAgeMin !== null && sampleAgeMin <= input.policy.sampleMaxAgeMin ? latest : null;
-  const anomalies = poolAnomalies({ now: input.now, policy: input.policy, pool: input.pool, sessions });
+  const anomalies = poolAnomalies({ now: input.now, ...(input.progress ? { progress: input.progress } : {}), policy: input.policy, pool: input.pool.filter(h => !input.quarantined.has(up(h.seat))), sessions });
   const openedWin = input.opened.filter((o) => o.at >= lo);
   const failed = openedWin.filter((o) => o.firstTurnFailed).length;
   const utils = handRows.filter((r) => r.state !== 'no-pane').map((r) => r.util);
@@ -293,18 +294,19 @@ export function poolUsage(input: {
  *     cannot say what the hand works on → its home coordinator.
  *   cell-multi-writer — two or more hands hold one cell (open sessions or the pool's cell) → the cell's coordinator.
  */
-export function poolAnomalies(input: { now: number; policy: Pick<HandPoolScalePolicy, 'workingWithoutCellMin'>; pool: readonly PoolHand[]; sessions: readonly UsageSession[] }): PoolAnomaly[] {
+export function poolAnomalies(input: { now: number; policy: Pick<HandPoolScalePolicy, 'workingWithoutCellMin'>; pool: readonly PoolHand[]; sessions: readonly UsageSession[]; progress?: ReadonlyMap<string, number> }): PoolAnomaly[] {
   const out: PoolAnomaly[] = [];
   const sessions = settleSessions(input.sessions, input.pool);
   const openBySeat = new Map(sessions.filter((s) => s.end === undefined).map((s) => [s.hand, s] as const));
   for (const h of input.pool) {
     const seat = up(h.seat);
     if (h.state !== 'working' || h.cell || openBySeat.has(seat) || h.since === undefined) continue;
-    const min = (input.now - h.since) / MIN;
+    const since = Math.max(h.since, h.heartbeatAt ?? h.since, input.progress?.get(seat) ?? h.since);
+    const min = (input.now - since) / MIN;
     if (min < input.policy.workingWithoutCellMin) continue;
     // No cell = no cell owner: the coordinator of the hand's last session (who it was working for), else its home coordinator.
     const lastCoord = [...sessions].reverse().find((s) => s.hand === seat && s.coordinator !== '?')?.coordinator;
-    out.push({ rule: 'working-without-cell', key: `working-without-cell|${seat}`, to: lastCoord ?? up(h.home), hands: [seat], cell: null,
+    out.push({ rule: 'working-without-cell', key: `working-without-cell|${seat}`, to: lastCoord ?? up(h.home), hands: [seat], cell: null, since,
       why: `${seat} ${h.pane ?? 'WORKING'} ${Math.round(min)}분 — 점유 칸 없음(eln work next 로 칸을 잡거나 인계 칸을 주인이 배정)` });
   }
   const holders = new Map<string, { hands: Set<string>; coordinator: string }>();
@@ -326,7 +328,7 @@ export function poolAnomalies(input: { now: number; policy: Pick<HandPoolScalePo
 
 // ── the scale plan ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type PoolScaleBlock = 'no-demand-signal' | 'not-sustained' | 'cooldown' | 'max' | 'budget';
+export type PoolScaleBlock = 'no-demand-signal' | 'not-sustained' | 'cooldown' | 'max' | 'impl-slots' | 'budget';
 export interface PoolScalePlan {
   readonly up: number;
   /** close now (low use · the ritual's released row seen after their last session). */
@@ -347,15 +349,18 @@ export function spentTodayUsd(opened: readonly OpenedHand[], nowMs: number, cost
   return round2(opened.reduce((n, o) => n + Math.max(0, Math.min(o.closedAt ?? nowMs, nowMs) - Math.max(o.at, dayStart)) / 3_600_000, 0) * costPerHandHourUsd);
 }
 
-export function planPoolScale(input: {
+export interface ImplOpenLimit {
+  /** Fresh implementation slots limit openings per pool tick. A missing snapshot leaves the policy step in force. */
+  readonly implCap?: number | null;
+}
+
+export function planPoolScale(input: ImplOpenLimit & {
   now: number; policy: HandPoolScalePolicy; costPerHandHourUsd: number;
   samples: readonly DemandSample[]; pool: readonly PoolHand[]; usage: Pick<PoolUsage, 'hands'>; sessions: readonly UsageSession[];
   opened: readonly OpenedHand[]; quarantined: ReadonlySet<string>; released: ReadonlyMap<string, number>;
-  /** STAGE-SLOTS-BY-PRESSURE (`impl` stage): fresh cap from the guardian's stage-slots snapshot (null/absent = policy.maxHands). */
-  implCap?: number | null;
 }): PoolScalePlan {
   const p = input.policy; const now = input.now;
-  const maxHands = typeof input.implCap === 'number' && Number.isFinite(input.implCap) ? Math.min(p.maxHands, Math.max(0, Math.floor(input.implCap))) : p.maxHands;
+  const maxHands = p.maxHands;
   const live = input.pool.filter((h) => h.state !== 'no-pane');
   const spent = spentTodayUsd(input.opened, now, input.costPerHandHourUsd);
   const quarantined = [...input.quarantined].sort();
@@ -373,16 +378,23 @@ export function planPoolScale(input: {
     const lastUp = Math.max(0, ...input.opened.map((o) => o.at));
     if (now - lastUp < p.sustainUpMin * MIN) return { ...base, up: 0, blocked: 'cooldown', why: `${head} — 직전 늘림 ${Math.round((now - lastUp) / MIN)}분 전(${p.sustainUpMin}분에 한 걸음)` };
     const room = maxHands - live.length;
-    if (room <= 0) return { ...base, up: 0, blocked: 'max', why: `${head} — 손 ${live.length} = 상한 ${maxHands}` };
+    if (room <= 0) return { ...base, up: 0, blocked: 'max', why: `${head} — Live hands ${live.length} reached the pool maximum of ${maxHands}` };
+    const openLimit = typeof input.implCap === 'number' && Number.isFinite(input.implCap)
+      ? Math.max(0, Math.floor(input.implCap)) : p.step;
+    if (openLimit === 0) return { ...base, up: 0, blocked: 'impl-slots', why: `${head} — No implementation slots available for openings` };
     // Money (Terra r1 #40827): an open hand costs until it closes — reserve the rest of the day for every hand this scale
     // keeps open AND for each new one, so the day budget holds even if nothing closes before midnight.
     const d = new Date(now); const hoursLeft = (new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() - now) / 3_600_000;
     const unit = input.costPerHandHourUsd * hoursLeft;
     const committed = round2(spent + input.opened.filter((o) => o.closedAt === undefined).length * unit);
     const affordable = unit > 0 ? Math.floor((p.budgetUsdPerDay - committed) / unit + 1e-9) : Infinity;
-    const n = Math.min(p.step, room, affordable);
+    const n = Math.min(p.step, room, affordable, openLimit);
     if (n <= 0) return { ...base, up: 0, blocked: 'budget', why: `${head} — 오늘 $${spent} · 자정까지 예약 $${committed} + 손 하나 $${round2(unit)} > 하루 예산 $${p.budgetUsdPerDay}` };
-    return { ...base, up: n, why: `${head} ${p.sustainUpMin}분 지속 → 손 +${n}${n < p.step ? (n === room ? ` (상한 ${maxHands})` : ` (예산 $${p.budgetUsdPerDay})`) : ''}` };
+    const limit = n >= p.step ? ''
+      : n === room ? ` (pool maximum ${maxHands})`
+      : n === openLimit ? ` (${openLimit} implementation slots this tick)`
+      : ` (daily budget $${p.budgetUsdPerDay})`;
+    return { ...base, up: n, why: `${head} ${p.sustainUpMin}분 지속 → 손 +${n}${limit}` };
   }
   // Down: only when the demand is at or under the target, oldest-idle first, at most one step, never under min_hands.
   const util = new Map(input.usage.hands.map((r) => [r.hand, r] as const));
@@ -468,17 +480,17 @@ export function settleOpened(opened: readonly OpenedHand[], pool: readonly PoolH
   });
 }
 
-export interface PoolTick { readonly usage: PoolUsage; readonly plan: PoolScalePlan; readonly facts: readonly Fact[]; readonly policy: HandPoolScalePolicy; readonly implCap?: number | null }
+export interface PoolTick extends ImplOpenLimit { readonly usage: PoolUsage; readonly plan: PoolScalePlan; readonly facts: readonly Fact[]; readonly policy: HandPoolScalePolicy }
 
 /** Fold the ledger rows and the pool into usage ⊕ plan — the live measure and the sims run this same fold. `events` =
  *  handUsageEvents(facts) (passed in: fed-state owns that fold). */
-export function tickFrom(input: { now: number; windowMin?: number; policy: HandPoolScalePolicy; costPerHandHourUsd: number; facts: readonly Fact[]; events: readonly WorkEvent[]; pool: readonly PoolHand[]; implCap?: number | null }): PoolTick {
+export function tickFrom(input: ImplOpenLimit & { now: number; windowMin?: number; policy: HandPoolScalePolicy; costPerHandHourUsd: number; facts: readonly Fact[]; events: readonly WorkEvent[]; pool: readonly PoolHand[] }): PoolTick {
   const { now, policy, facts, pool } = input;
   const sessions = usageSessions(input.events, facts);
   const opened = settleOpened(openedHands(facts), pool);
   const quarantined = quarantinedSeats(facts, now, policy);
   const samples = demandSamples(facts);
-  const usage = poolUsage({ now, windowMin: input.windowMin ?? policy.lowUtilWindowMin, policy, sessions, pool, samples, opened, quarantined });
+  const usage = poolUsage({ now, windowMin: input.windowMin ?? policy.lowUtilWindowMin, policy, sessions, pool, progress: workProgress(facts), samples, opened, quarantined });
   const plan = planPoolScale({ now, policy, costPerHandHourUsd: input.costPerHandHourUsd, samples, pool, usage, sessions, opened, quarantined, released: releasedAt(facts), ...(input.implCap !== undefined ? { implCap: input.implCap } : {}) });
   return { usage, plan, facts, policy, ...(input.implCap !== undefined ? { implCap: input.implCap } : {}) };
 }

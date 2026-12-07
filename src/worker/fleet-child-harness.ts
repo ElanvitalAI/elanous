@@ -22,8 +22,9 @@
 // graph's terminal_status · done = ≥1 envelope) — and at its end, BEFORE cleanup, writes its elanous/handoff@1 manifest (full on done ·
 // partial on a goal-timeout/budget stop · none on a supervisor stop). The old one-turn `document` agent runtime is gone (no dual path).
 import { spawn as spawnProcess, execFileSync, type ChildProcess } from 'node:child_process';
+import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
@@ -51,7 +52,7 @@ import {
   findCapsuleRun, latestGraphWalk, withLedgerFacts,
   type ChildHarnessEngine, type ChildHarnessEngineSettings,
 } from './child-harness-graph.js';
-import { fillRuntimeArgv, workerFleetPolicyPath, type FleetCleanup, type FleetDriver, type FleetDriverPolicy } from './fleet.js';
+import { fillRuntimeArgv, workerFleetPolicyPath, type FleetDriver, type FleetDriverPolicy } from './fleet.js';
 import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { capsulePregateAfterDone, type CapsulePregateOutcome } from './capsule-pregate.js';
 import { screenTail } from './fleet-hand.js';
@@ -59,10 +60,14 @@ import { readArtifactEnvelopes } from '../kit/elan-organ/artifact.js';
 import { loadHeteroBodyContract, parseHandoffReference, type HeteroBodyContract, type HandoffReference } from '../kit/hetero-body/contract.js';
 import { fillWorkGraphArgv, judgeBodyEnd, parseWorkGraphRunEnd, pickWorkGraph, workGraphId, workGraphInput, writeBodyHandoff } from './child-work-graph.js';
 import {
-  elanWorkdirBody, elanWorkdirCleanupVerdict, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir,
-  resolveCurrentElanWorkdir, sweepElanAutopsy, validateElanWorkdirContract, withContractEln, writeElanAutopsyMarker,
+  elanWorkdirBody, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir,
+  resolveCurrentElanWorkdir, sweepElanAutopsy, validateElanWorkdirContract, withContractEln,
   type ElanWorkdirContract, type ElanWorkdirPolicy,
 } from './workdir-contract.js';
+
+import { capsuleCheckouts, handbackArtifacts, nestedWorktrees, prBranchCheckout, salvageAndRemoveCapsuleWorktree } from './fleet-child-harness-worktree.js';
+
+export { capsuleCheckouts, handbackArtifacts, nestedWorktrees, prBranchCheckout } from './fleet-child-harness-worktree.js';
 
 /** The git and process operations the driver needs — production: real git / ps; a test universe may wrap them. */
 export interface ChildHarnessHost {
@@ -123,22 +128,6 @@ export const realChildHarnessHost: ChildHarnessHost = {
   },
 };
 
-/** Sum RSS for a root and all descendants from one host ps snapshot; missing root is unmeasured. */
-export function processTreeRssBytes(root: number, snapshot: string): number | null {
-  const rows = snapshot.split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line))
-    .filter((row): row is RegExpExecArray => row !== null)
-    .map((row) => ({ pid: Number(row[1]), parent: Number(row[2]), rss: Number(row[3]) }));
-  if (!rows.some((row) => row.pid === root)) return null;
-  const included = new Set([root]);
-  let previous = 0;
-  while (included.size !== previous) {
-    previous = included.size;
-    for (const row of rows) if (included.has(row.parent)) included.add(row.pid);
-  }
-  const kb = rows.reduce((sum, row) => sum + (included.has(row.pid) ? row.rss : 0), 0);
-  return kb > 0 ? kb * 1024 : null;
-}
-
 interface Capsule {
   readonly id: string;
   /** The source repo (null = a plain body: it works in its own contract dir, no git — ELAN-BODY-NO-GIT-WORKDIR). */
@@ -162,59 +151,13 @@ interface Capsule {
   /** The loop's end — set once, after the last turn's process exited. */
   end: ChildHarnessContinueResult | null;
   outputPr: string | null;
+  timeoutSalvageFailure: { readonly path: string; readonly reason: string } | null;
   /** HETERO-M1-WORKGRAPH-RUNTIME: the plain body's elanous/handoff@1 manifest (null = none written). */
   handoff: HandoffReference | null;
   ended: Promise<ChildHarnessContinueResult>;
 }
 
 /** The one line a supervisor reads for a capsule that did not finish: state · reason · turns · session · last reply. */
-/** CAPSULE-RULES-GATE-BEFORE-PR: the first checkout that is on a branch whose remote head equals the checkout's HEAD — the PR head
- *  the child pushed (git only · a detached checkout or an unpushed head is not it) · null = none. */
-export function prBranchCheckout(checkouts: readonly string[], remote: string, git: (cwd: string, args: readonly string[]) => string): { checkout: string; branch: string } | null {
-  for (const c of checkouts) {
-    try {
-      const branch = git(c, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
-      if (!branch || branch === 'HEAD') continue;
-      const head = git(c, ['rev-parse', 'HEAD']).trim();
-      const remoteHead = git(c, ['ls-remote', remote, `refs/heads/${branch}`]).trim().split(/\s+/)[0] ?? '';
-      if (head && remoteHead === head) return { checkout: c, branch };
-    } catch { /* not a checkout · no remote — the next one */ }
-  }
-  return null;
-}
-
-/** The capsule worktree's nested harness worktrees (`<worktree>.worktrees/*` · self implement makes its own branch checkout there). */
-export function nestedWorktrees(worktree: string): string[] {
-  const dir = `${worktree}.worktrees`;
-  try { return readdirSync(dir).map(n => join(dir, n)); } catch { return []; }
-}
-
-/** Every checkout self implement made for this capsule: `<worktree>.worktrees/*` ⊕ the registered worktrees whose path holds
- *  `<capsule dir name>.worktrees/` (the harness parents them under its own worktree root — live 12-04 gcp4:
- *  `~/.elanous/worktrees/capsule-<hash>/<id>.worktrees/self-impl-…`, not next to the capsule). */
-export function capsuleCheckouts(worktree: string, git: (cwd: string, args: readonly string[]) => string): string[] {
-  const marker = `/${basename(worktree)}.worktrees/`;
-  let registered: string[] = [];
-  try {
-    registered = git(worktree, ['worktree', 'list', '--porcelain']).split('\n')
-      .filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length)).filter((p) => p.includes(marker));
-  } catch { /* the directory scan below still answers */ }
-  return [...new Set([...nestedWorktrees(worktree), ...registered])];
-}
-
-/** Copy every `artifacts/` tree the body wrote (envelopes ⊕ their files) into the body's artifacts dir · returns the copied roots. */
-export function handbackArtifacts(checkouts: readonly string[], into: string): string[] {
-  const copied: string[] = [];
-  for (const c of checkouts) {
-    const src = join(c, 'artifacts');
-    if (!existsSync(src) || src === into) continue;
-    mkdirSync(into, { recursive: true });
-    cpSync(src, into, { recursive: true, force: false, errorOnExist: false });
-    copied.push(src);
-  }
-  return copied;
-}
-
 export function childHarnessIncompleteSummary(end: ChildHarnessContinueResult): string {
   const lines = end.reply.trim().split('\n').filter((l) => l.trim());
   const verdictLine = lines.find((line) => /\bverdict\s*=\s*(?:needs-decompose|indivisible|needs-design)\b/i.test(line));
@@ -262,50 +205,16 @@ export interface ChildHarnessDriverOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
+function hasSingleVerifyHowBlock(goal: string): boolean {
+  const markers = goal.match(/<!--\s*\/?verify_how\s*-->/gu);
+  if (markers?.length !== 2) return false;
+
+  const block = /^<!-- verify_how -->[ \t]*\r?$([\s\S]*?)^<!-- \/verify_how -->[ \t]*\r?$/mu.exec(goal);
+  return Boolean(block?.[1]?.trim());
+}
+
 export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChildHarnessHost, options: ChildHarnessDriverOptions = {}): ChildHarnessFleetDriver {
   const capsules = new Map<string, Capsule>();
-
-  const salvageAndRemove = (c: Capsule): FleetCleanup => {
-    const salvaged: string[] = [];
-    const left: { path: string; reason: string }[] = [];
-    try {
-      // this capsule's own commits → patches: the range starts at the base sha recorded at spawn. `--not --remotes` is not used —
-      // a bare object store whose refs/remotes are stale would list the default branch's newer commits as the capsule's.
-      const ahead = host.git(c.worktree, ['rev-list', '--reverse', `${c.baseSha}..HEAD`]).trim().split('\n').filter(Boolean);
-      if (ahead.length > 0) {
-        mkdirSync(c.salvageDir, { recursive: true });
-        const files = host.git(c.worktree, ['format-patch', '-o', c.salvageDir, `${c.baseSha}..HEAD`]).trim();
-        salvaged.push(...files.split('\n').filter(Boolean));
-      }
-      if (host.git(c.worktree, ['status', '--porcelain']).trim()) {
-        host.git(c.worktree, ['add', '-A']);
-        mkdirSync(c.salvageDir, { recursive: true });
-        const diffPath = join(c.salvageDir, 'uncommitted.diff');
-        writeFileSync(diffPath, host.git(c.worktree, ['diff', '--cached', '--binary', 'HEAD']));
-        salvaged.push(diffPath);
-      }
-    } catch (error) {
-      // nothing could be saved — the worktree stays (never delete work that was not salvaged)
-      left.push({ path: c.worktree, reason: `salvage failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` });
-      return { salvaged, removed: [], left };
-    }
-    // a capsule that failed by itself keeps its worktree for autopsy (the salvage above is made either way)
-    const ended = c.end?.state === 'done' ? 'done' : c.stopReason !== null ? 'stopped' : 'failed';
-    if (elanWorkdirCleanupVerdict(c.workdir, ended) === 'keep') {
-      const reason = `kept for autopsy (${c.end?.state ?? 'no end'}: ${(c.end?.reason ?? '').slice(0, 120)}) · swept after ${c.workdir.cleanup.autopsyMaxAgeH}h`;
-      try {
-        writeElanAutopsyMarker(c.salvageDir, { worktree: c.worktree, repo: c.repo!, keptAt: (options.now ?? (() => new Date()))().toISOString(), reason, maxAgeH: c.workdir.cleanup.autopsyMaxAgeH });
-        return { salvaged, removed: [], left, kept: [{ path: c.worktree, reason }] };
-      } catch { /* no marker = nobody would sweep it — remove as usual */ }
-    }
-    try {
-      host.git(c.repo!, ['worktree', 'remove', '--force', c.worktree]);
-      return { salvaged, removed: [c.worktree], left };
-    } catch (error) {
-      left.push({ path: c.worktree, reason: `worktree remove failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` });
-      return { salvaged, removed: [], left };
-    }
-  };
 
   return {
     id: 'child-harness',
@@ -393,7 +302,10 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         repair = t.target;
       }
       // the verify_how block (reproduce · failing test) is code-work evidence — a non-code work-graph body gets the goal alone
-      const brief = workGraph ? (input.goal ?? '').replace(/\n*<!-- verify_how -->[\s\S]*?<!-- \/verify_how -->\s*$/u, '').trim() : buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy, policyPath));
+      const brief = workGraph ? (input.goal ?? '').replace(/\n*<!-- verify_how -->[\s\S]*?<!-- \/verify_how -->\s*$/u, '').trim()
+        : typeof params.askRunId === 'string' && params.askRunId
+          ? (hasSingleVerifyHowBlock(input.goal) ? input.goal! : `${input.goal}\n\n<!-- verify_how -->\n${resolveBriefPolicy(fleetPolicy, policyPath).brief!.verifyHow}\n<!-- /verify_how -->`)
+          : buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy, policyPath));
       const goalText = repair && repairPolicy ? `${repairNote(repairPolicy, repair)}\n\n${brief}` : brief;
       const nowMs = (options.now ?? (() => new Date()))().getTime();
       if (!plain) try { sweepElanAutopsy(body.salvageRoot, nowMs, (r, w) => { host.git(r, ['worktree', 'remove', '--force', w]); }); } catch { /* a sweep never blocks a spawn */ }
@@ -420,6 +332,15 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         const parentPolicy = process.env[HARNESS_POLICY_ENV];
         env = { ...body.env, [HARNESS_POLICY_ENV]: parentPolicy ? `${parentPolicy}\n\n${CHILD_HARNESS_END_INSTRUCTION}` : CHILD_HARNESS_END_INSTRUCTION };
       }
+      if (typeof params.askRunId === 'string' && params.askRunId.trim()) {
+        env.ELANOUS_PARENT_RUN_ID = params.askRunId;
+        if (typeof params.seat === 'string' && params.seat.trim()) env.ELANOUS_HARNESS_SEAT = params.seat;
+        if (!repair && engine === 'graph' && !workGraph && typeof params.base === 'string' && params.base) {
+          const index = template.indexOf('--base');
+          if (index < 0 || index + 1 >= template.length) throw new Error('ask fleet graph runtime has no --base argument');
+          template[index + 1] = params.base;
+        }
+      }
       if (repair) template = fillRepairRuntimeArgv(template, repair);
       // the base is the caller's (a cell's head) · a repair's is the PR head · git's own default is the repo's HEAD
       const baseSha = repo ? host.git(repo, ['rev-parse', '--verify', `${repair ? repair.head : baseRef}^{commit}`]).trim() : '';
@@ -431,7 +352,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const capsule = {
         id, repo, worktree, plain, salvageDir: plain ? join(dirname(worktree), 'salvage') : join(body.salvageRoot!, id), baseSha,
         workdir: { ...body, base: { ref: repair ? `${repairPolicy!.remote}/${repair.branch}` : baseRef, sha: baseSha || null } },
-        current: null, out: '', engine, stopReason: null, end: null, outputPr: null, handoff: null,
+        current: null, out: '', engine, stopReason: null, end: null, outputPr: null, timeoutSalvageFailure: null, handoff: null,
       } as Omit<Capsule, 'ended'> as Capsule;
       const runTurn = async (turnArgv: readonly string[]): Promise<{ out: string; exitCode: number | null }> => {
         turnNo += 1;
@@ -544,6 +465,9 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         const at = salvageCheckout(worktree, capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), baseSha, salvagePolicy.remote, (cwd, args) => host.git(cwd, args));
         const s = salvagePush({ id, goal: input.goal ?? '', baseSha, end, policy: salvagePolicy,
           ops: { git: (args) => host.git(at, args), openDraftPr: (pr) => host.openDraftPr!(at, pr) } });
+        if (isGoalTimeoutStop(capsule.stopReason) && !s.pushed && s.line !== 'nothing to salvage') {
+          capsule.timeoutSalvageFailure = { path: at, reason: s.line };
+        }
         if (s.line !== 'nothing to salvage') emit({ kind: 'output', stream: 'stdout', text: `child harness ${s.line}\n` });
         const salvagedNo = s.pushed && s.prUrl ? prRefInReply(s.prUrl) : null;
         if (salvagedNo && repo && s.branch) { capsule.outputPr = `${repo}#${salvagedNo}`; salvaged = { checkout: at, branch: s.branch }; }
@@ -633,9 +557,15 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const c = capsules.get(id);
       if (!c) throw new Error(`child harness ${id} is not in this process`);
       await c.ended;
+      // Keep the failed salvage checkout and its capsule available for a manual retry.
+      if (c.timeoutSalvageFailure) return { salvaged: [], removed: [], left: [c.timeoutSalvageFailure] };
       // a plain body has nothing to salvage or remove: its work dir and artifacts are the run's own record under the universe
       if (c.plain || !existsSync(c.worktree)) return { salvaged: [], removed: [], left: [] };
-      return salvageAndRemove(c);
+      return salvageAndRemoveCapsuleWorktree({
+        repo: c.repo!, worktree: c.worktree, salvageDir: c.salvageDir, baseSha: c.baseSha, workdir: c.workdir,
+        ended: c.end?.state === 'done' ? 'done' : c.stopReason !== null ? 'stopped' : 'failed',
+        endState: c.end?.state, endReason: c.end?.reason,
+      }, (cwd, args) => host.git(cwd, args), options.now ?? (() => new Date()));
     },
 
     async rss(id) {

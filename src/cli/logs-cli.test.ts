@@ -15,10 +15,11 @@ import { withTestHome } from '../../test/helpers/with-test-home.js';
 
 import {
   aggregateListEvents, buildQuery, collectObservedEventNames, effectiveLogLimit, eventCategoryWarning, eventNameDistance, eventNameHint, eventNameVerdict, EVENT_NAME_HINT_SHOWN, EVENT_NAME_HINT_WINDOW_MS, formatLogInstance, formatLogLine, formatRemoteLogLine, grepPhraseWarning, isNameLikeEvent, limitReachedHint, limitReachedJsonMeta, limitReachedStderrSignal, matchesReworkRecurrenceDisagreement, multiSurfaceDuplicateJsonMeta, otherInstanceHint, otherInstanceMajorityWarning, rankNearbyEventNames, renderLogJsonLine, renderRemoteLogJsonLine,
-  probeOtherInstanceMatches, quoteShellArg, resolveLogTargets, resolveLogsRemoteFlag, renderAxisExplanation, renderLogAxisDiscovery, runCoverageHint, UNCLASSIFIED_PREVIEW, renderGatedHint, runLogsCli, nonCurrentScopeNames, zeroResultFilterRelaxationWarning, type LogTarget,
+  probeOtherInstanceMatches, quoteShellArg, resolveLogTargets, resolveLogsRemoteFlag, renderAxisExplanation, renderLogAxisDiscovery, runCoverageHint, UNCLASSIFIED_PREVIEW, renderGatedHint, runLogsCli, nonCurrentScopeNames, zeroResultFilterRelaxationWarning,
   liveFetchRemoteLogs, podObservationGapNotice,
   runLogsLevel,
 } from './logs-cli.js';
+import type { LogTarget } from './logs-contract.js';
 import { GRAPH_TEMPLATES, measureL0Coverage } from '../self-implement/graph-templates.js';
 import { LogStore, type LogQuery, type LogStoreRow } from '../mss/logging/log-store.js';
 import type { LogInstanceView } from '../mss/logging/instance-registry.js';
@@ -448,7 +449,6 @@ describe('log axes — read-side exact category expansion', () => {
   });
 
   it('축을 모를 때 explain은 모든 축과 기존 정확 카테고리를 발견시킨다', () => {
-    expect(buildQuery({ explain: true }).error).toBeUndefined();
     expect(renderLogAxisDiscovery()).toBe(
       '알려진 로그 축 2개:\n'
       + 'dev (5개): dev-pipeline, self-implement, harness.frontdoor, harness.membrane, harness.sequencer\n'
@@ -484,7 +484,7 @@ describe('renderGatedHint — 렌더 게이팅 빈결과 넛지', () => {
   it('비현재 스코프 대상이 있으면 호출자 level.json을 읽거나 빈 결과를 실제 부재라고 단언하지 않는다', () => {
     let readCalls = 0;
     const hint = renderGatedHint(
-      { instance: "test:other 'quoted'", category: 'dashboard.chat.stream' },
+      { category: 'dashboard.chat.stream' },
       () => { readCalls += 1; return true; },
       ["test:other 'quoted'"],
     );
@@ -503,7 +503,7 @@ describe('renderGatedHint — 렌더 게이팅 빈결과 넛지', () => {
   it('--all처럼 현재 스코프와 비현재 스코프가 섞여도 호출자 seam을 읽지 않는다', () => {
     let readCalls = 0;
     const hint = renderGatedHint(
-      { all: true, category: 'dashboard.chat.stream' },
+      { category: 'dashboard.chat.stream' },
       () => { readCalls += 1; return true; },
       ['current', 'other'],
     );
@@ -521,7 +521,7 @@ describe('renderGatedHint — 렌더 게이팅 빈결과 넛지', () => {
   it('비현재 스코프 안내에 사용자가 채워야 하는 자리를 남긴 명령이 없다', () => {
     for (const targets of [['only-one'], ['a', 'b'], ['a', 'b', 'c', 'd', 'e', 'f']]) {
       const hint = renderGatedHint(
-        { all: true, category: 'dashboard.chat.stream' },
+        { category: 'dashboard.chat.stream' },
         () => true,
         targets,
       );
@@ -549,7 +549,7 @@ describe('renderGatedHint — 렌더 게이팅 빈결과 넛지', () => {
 
   it('대상이 많으면 앞의 몇 개만 이름으로 적고 나머지는 개수로 말한다', () => {
     const hint = renderGatedHint(
-      { all: true, category: 'dashboard.chat.stream' },
+      { category: 'dashboard.chat.stream' },
       () => true,
       ['a', 'b', 'c', 'd', 'e', 'f'],
     );

@@ -486,7 +486,8 @@ download_latest_asset() {
 INSTALL_CHANNEL=dev
 if [ -z "$SOURCE" ] && [ "$IS_CHECKOUT" -eq 0 ]; then
   INSTALL_CHANNEL=official
-  RELEASE_BASE="${ELANOUS_RELEASE_BASE:-https://github.com/ElanvitalAI/elanous/releases}"
+  PUBLIC_RELEASE_BASE="https://github.com/ElanvitalAI/elanous/releases"
+  RELEASE_BASE="${ELANOUS_RELEASE_BASE:-$PUBLIC_RELEASE_BASE}"
   if [ -n "${ELANOUS_VERSION:-}" ]; then
     RELEASE_DIR="${RELEASE_BASE%/}/download/v${ELANOUS_VERSION}/"
   else
@@ -501,9 +502,15 @@ if [ -z "$SOURCE" ] && [ "$IS_CHECKOUT" -eq 0 ]; then
       http://*|https://*)
         download_latest_asset "$PACKAGE_URL" "$TMP/package.tgz" "$TMP/package.headers" || { echo "⛔ download failed: $PACKAGE_URL" >&2; exit 1; }
         RELEASE_TAG="$(awk 'tolower($1) == "location:" { $1=""; sub(/^[[:space:]]*/, ""); sub(/\r$/, ""); print }' "$TMP/package.headers" | sed -nE 's#^https?://[^[:space:]]*/releases/download/([^/?]+)/elanous\.tgz([?][^[:space:]]*)?$#\1#p' | tail -n 1)"
-        [ -n "$RELEASE_TAG" ] || { echo "⛔ latest release redirect did not identify an immutable tag; refusing checksum fallback: $PACKAGE_URL" >&2; exit 1; }
-        PACKAGE_URL="${RELEASE_BASE%/}/download/$RELEASE_TAG/elanous.tgz"
-        CHECKSUM_URL="${RELEASE_BASE%/}/download/$RELEASE_TAG/SHA256SUMS"
+        if [ -n "$RELEASE_TAG" ]; then
+          PACKAGE_URL="${RELEASE_BASE%/}/download/$RELEASE_TAG/elanous.tgz"
+          CHECKSUM_URL="${RELEASE_BASE%/}/download/$RELEASE_TAG/SHA256SUMS"
+        elif [ "${RELEASE_BASE%/}" = "$PUBLIC_RELEASE_BASE" ] || [ "$LAST_DOWNLOAD_URL" != "$PACKAGE_URL" ]; then
+          echo "⛔ latest release redirect did not identify an immutable tag; refusing checksum fallback: $PACKAGE_URL" >&2
+          exit 1
+        fi
+        # Static feeds serve the latest archive directly. The paired checksum below
+        # must still match before installation, including if latest moves between requests.
         ;;
       *)
         # Local file release fixtures have no HTTP redirect chain or tag Location header.

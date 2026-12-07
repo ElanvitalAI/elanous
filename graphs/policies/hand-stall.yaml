@@ -15,6 +15,7 @@ version: 1
 
 # 분류 9종(표시 순서 · 라벨) — idle 은 «일감 있음/없음/모름» 을 함께 적는다.
 kinds:
+  zombie-working: "Frozen while working"
   working: "▶ 진행"
   approval: "⏸ 승인 창"
   pregate: "🧪 pregate 대기"
@@ -75,6 +76,12 @@ screen_hints:
 
 # ── 사다리(손 종류별 · 분 = 그 상태에 들어온 뒤 경과) ─────────────────
 ladder:
+  zombie-working:
+    rungs: [probe-zombie, restart-hand, release-lease, quarantine-zombie, escalate-stall]
+    unacked_min: 5
+    release_min: 15
+    owner: OP
+    probe_text: "Please acknowledge your assignment and report your current work."
   # 승인 창: 안전 명령이면 즉시 자동 승인(OP 영수 문) · 아니면 card_min 뒤 OP 카드.
   approval: { safe_approve: true, card_min: 5, owner: OP }
   # 외부 결정·의존(정비 호스트 포함): 10분 안 해소/대체 또는 결정 주인 기한 카드 · 기한 넘으면 사람(escalate_to).

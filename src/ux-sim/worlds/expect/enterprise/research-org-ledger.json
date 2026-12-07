@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/RESEARCH-ORG-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-07 LAND-REPAIR-43494",
+      "reason": "Research resolves explicit organization keys against the member ledger and reflects a status update on the next turn while preserving sourced milestones."
+    }
+  }
+}

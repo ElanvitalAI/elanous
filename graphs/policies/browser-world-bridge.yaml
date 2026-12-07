@@ -85,6 +85,11 @@ brain:
   framing_tokens: 128
 
 # «Promote this step to a graph node»: receipt → a graph runner node (graphs/catalog/node-kinds.yaml).
+playbooks:
+  dir: browser-world/playbooks
+  graph: graphs/browser-world/playbook-coevolve.yaml
+  min_successes: 2
+
 promote:
   kinds:
     # subgraph nodes carry the unit contract the graph runner asks for (graphs/default-loop.yaml shape).
@@ -103,6 +108,25 @@ cli:
 shell:
   timeout_ms: 30000
   output_chars: 6000
+
+# Public HWP/HWPX attachment read and inline checklist report.
+kr_docs:
+  graph: graphs/browser-world/kr-docs.yaml
+  max_bytes: 16777216
+  timeout_ms: 30000
+  run_timeout_ms: 190000
+  max_document_chars: 12000
+  max_report_chars: 10000
+  max_rows: 12
+  certificate_phrases:
+    - 인증서 필요
+    - 금융인증서
+    - 공동인증서
+    - 공인인증서
+    - 간편인증
+    - joint certificate
+    - public certificate
+    - digital certificate
 
 # The desktop built-in browser shows the world panel as a drawer under the page (toolbar button «Elanous»). The same panel
 # component (apps/world-panel/world-panel.js) is the extension's side panel and the web chat's panel.
@@ -154,6 +178,13 @@ verbs:
     consent: once
     step: doc
 
+  - id: kr-docs
+    label: Read Korean RFP
+    help: Download the public HWP or HWPX attachment and create a summary and checklist
+    via: kr-docs
+    consent: each
+    step: doc
+
   - id: shell
     label: Run as a command
     help: Run the selected text as one command on this computer (no shell — one program and its arguments)
@@ -182,3 +213,12 @@ verbs:
     needs_input: true
     consent: card
     step: dispatch
+
+  # ELANOUS-BROWSER-EXT-ACCOUNT-7
+  - id: member-publish
+    label: Publish page text
+    help: Publicly share the selected text or page text under the test member handle entered in the request field
+    via: member-publish
+    needs_input: true
+    consent: each
+    step: act

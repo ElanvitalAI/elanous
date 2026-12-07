@@ -27,6 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       leaseSwitch: () => { host.holder = 'primary'; return { ok: true, measurement: 'lease switched' }; },
       promoteServices: () => { host.services = 'primary'; return { ok: true, measurement: 'services started' }; },
       verify: () => ({ ok: host.primaryData === 'standby-write' && host.holder === 'primary' && host.services === 'primary', measurement: 'handback checked' }),
+      reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
       rollback: () => { rollbacks++; return { ok: true, measurement: 'rolled back' }; },
     };
     const result = await runHqMoveGraph({ to: 'primary', direction: 'handback', apply: true, runsRoot: join(ctx.universeRoot, 'runs'), ports });

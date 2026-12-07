@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELN-BLOCKED-BANNER-STALE
+    module: src/ux-sim/sim-world/ops/eln-blocked-banner-stale.ts

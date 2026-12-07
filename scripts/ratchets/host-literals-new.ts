@@ -9,7 +9,7 @@
  * Host vocabulary = the resource-facts host pattern ∪ every host in the registry seed ∪ guardian spot names — so a host added to
  * the seed is guarded from then on with no edit here.
  *
- *   bun scripts/ratchets/host-literals-new.ts                 # diff = merge-base(RATCHET_BASE_REF | origin/main, HEAD) .. worktree
+ *   bun scripts/ratchets/host-literals-new.ts                 # diff = merge-base(RATCHET_BASE_REF | ELANOUS_GATE_BASE_SHA | origin/main, HEAD) .. worktree
  *   bun scripts/ratchets/host-literals-new.ts --base <ref>
  * No base reachable (shallow tarball) → says so and passes: the check needs a diff to judge.
  */
@@ -60,7 +60,11 @@ export function runHostLiteralsGate(opts: { cwd?: string; base?: string; log?: (
   const cwd = opts.cwd ?? ROOT; const log = opts.log ?? ((m: string) => console.log(m));
   const git = (...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   let base: string;
-  try { base = git('merge-base', opts.base ?? process.env.RATCHET_BASE_REF ?? 'origin/main', 'HEAD').trim(); }
+  const ref = opts.base ?? process.env.RATCHET_BASE_REF ?? process.env.ELANOUS_GATE_BASE_SHA ?? 'origin/main';
+  try {
+    const main = git('rev-parse', '--verify', '--end-of-options', `${ref === 'origin/main' ? 'refs/remotes/origin/main' : ref}^{commit}`).trim();
+    base = git('merge-base', main, 'HEAD').trim();
+  }
   catch { log('host-literals-new: no merge-base reachable — nothing to judge (pass)'); return 0; }
   const diff = git('diff', '--unified=0', '--no-color', '--no-ext-diff', base, '--', ...SCOPES);
   const bad = newHostLiterals(diff);

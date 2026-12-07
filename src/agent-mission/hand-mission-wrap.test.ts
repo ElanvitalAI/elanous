@@ -329,7 +329,7 @@ describe('HAND-MISSION-WRAP-PILOT — 13-scenario verification matrix', () => {
     const pair = defaultPilotHandPair('local');
     expect(pair.map((p) => p.agent)).toEqual(['agy', 'claude']);
 
-    const backends: readonly MissionAgent[] = ['agy', 'claude', 'codex'];
+    const backends = ['agy', 'claude', 'codex'] as const satisfies readonly MissionAgent[];
     for (const [idx, backend] of backends.entries()) {
       const seat = `pilot-${backend}-1`;
       const h = createHarness('idle');

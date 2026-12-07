@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CFG-DEFAULT-HARNESS-GATES-5
+    module: src/ux-sim/sim-world/supervisors/pod-config-defaults.ts

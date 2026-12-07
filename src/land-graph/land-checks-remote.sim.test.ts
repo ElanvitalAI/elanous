@@ -35,6 +35,15 @@ function world(down: Set<string>) {
   return { io, ssh };
 }
 
+test('quota error from remote command is unmeasured without a preflight result', () => {
+  const w = world(new Set());
+  w.io.ssh = () => ({ status: 1, stdout: '', stderr: 'API rate limit exceeded for GitHub REST core' });
+  const result = runRemoteCheck('tsc', { pr: '42400', head: HEAD, main: MAIN, tree: '/repo', hosts: ['gcp4'] }, w.io, RUN);
+  expect([result.status, result.rc, result.line, result.tried]).toEqual([
+    'unmeasured', 2, '', [{ host: 'gcp4', status: 'unmeasured', why: 'no-result' }],
+  ]);
+});
+
 test('both land checks run on the host with the most room — never mbp (busy), never gcp1 (HQ)', () => {
   const hosts = rankHostsByCapacity(WORLD, POL, NOW).ordered;
   expect(hosts).toEqual(['gcp4', 'aws1']);

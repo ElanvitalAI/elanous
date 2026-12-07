@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-DEV-TASK": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic land receipts cross the seven-of-ten boundary, and the real checklist store registers a recorded development organ gap once across releases."
+    }
+  }
+}

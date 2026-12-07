@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "mail/HQ-MAIL-FENCE": {
-      "expect": "red",
-      "reason": "Messages posted on the non-holder home are overwritten by the standby snapshot during handback.",
-      "redReason": "handback overwrites non-HQ local mail"
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The real handback merge preserves all three messages from the non-holder home in the corrected SQLite fixture."
     }
   }
 }

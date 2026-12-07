@@ -11,7 +11,10 @@ import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { carryProofAt, landedIn, ownChangeLines, prDelta, receiptDeltaFacts } from '../kit/smart-merge/delta.js';
-import { loadJudgeStandards, receiptValidity } from '../kit/judge-standards/index.js';
+import { resolveRefSha } from '../git-fs/read-head.js';
+import { prFactsPolicyHash } from '../kit/pr-facts/envelope.js';
+import { createFreshFacts, createPrFactsPort } from '../kit/pr-facts/port.js';
+import { receiptDeltaVerdict } from '../kit/pr-facts/worker.js';
 import { readReleaseGraphVersion, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold-ledger/hold-ledger.js';
@@ -61,8 +64,29 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   // trail (features.sqlite) — the same live context green-triage builds (src/land-graph/pr-binding.ts · read once per wake)
   const binding = (require('../land-graph/pr-binding.js') as typeof import('../land-graph/pr-binding.js')).liveBindingContext(stateRoot, items);
   const prs = cells.filter(c => c.status === 'yellow').flatMap(c => evidencePrRefs(c.evidence ?? '')).filter(pr => triage.merged.has(pr));
+  const codeRoot = join(import.meta.dir, '..', '..');
+  const build = installedBuildSha(codeRoot);
+  const policyHash = (() => { try { return prFactsPolicyHash(codeRoot); } catch { return null; } })();
+  const deskLive = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
+  const deskStore = deskLive.liveDeskStore(stateRoot);
+  let kinds: ReturnType<typeof deskLive.loadJobKinds> | undefined;
+  const deskKinds = () => kinds ??= deskLive.loadJobKinds();
+  const envelope = createPrFactsPort({
+    home: butlerHome(stateRoot),
+    inputs: () => {
+      const main = resolveRefSha({ commonGitDir: HQ_REPO_DIR }, 'refs/remotes/origin/main');
+      return build && policyHash && main ? { build, policyHash, main } : null;
+    },
+    desk: () => ({ store: deskStore, kinds: deskKinds() }),
+    by: BUTLER_SEAT,
+    prefetchMax: GREEN_RULES.prMetaFetchPerTick,
+    log: (outcome, row) => {
+      try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.pr-facts', outcome, row); }
+      catch { /* observation only */ }
+    },
+  });
   const collectorDeps: CollectorDeps = {
-    merged: triage.merged, landedHead: pr => landed.get(pr) ?? null, cacheDir: butlerHome(stateRoot),
+    envelope, merged: triage.merged, landedHead: pr => landed.get(pr) ?? null, cacheDir: butlerHome(stateRoot),
     cells: items, pipelineCells: binding.pipeline!, ...(binding.trail ? { trail: binding.trail } : {}), metaFetchPerTick: GREEN_RULES.prMetaFetchPerTick,
     prMeta: pr => {
       const r = spawnSync('gh', ['pr', 'view', String(pr), '--json', 'headRefOid,files,title,body,headRefName'], { cwd: HQ_REPO_DIR, encoding: 'utf8', timeout: 30_000 });
@@ -94,8 +118,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     receiptDelta: (pr, oldHead, head) => {
       const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
       if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
-      const v = receiptValidity({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) }, loadJudgeStandards());
-      return v.valid ? { valid: true, line: v.line } : { valid: false, line: v.line, rerunFocusedFor: v.rerunFocusedFor };
+      return receiptDeltaVerdict({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) });
     },
     security: (pr, head) => landDeps.security(pr, head),
     ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
@@ -114,7 +137,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   })).filter(inJudgeDomain);
   let restrictionSnapshot: RestrictionSnapshot | null = null;
   try { restrictionSnapshot = loadRestrictionSnapshot(join(import.meta.dir, '../../graphs/policies/judging.yaml')); } catch { /* unknown is fail-closed for signing */ }
-  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build: installedBuildSha(join(import.meta.dir, '..', '..')), cells, prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
+  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build, cells, prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
   const memory = fileMemory(stateRoot);
   const post = (key: string, to: string, body: string, kind = 'request'): number | null => {
     const w = appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, body, kind, intent: kind === 'status' || kind === 'info' ? 'info' : 'decision', refs: [key] }));
@@ -124,7 +147,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     memory, merged: new Set(triage.merged.keys()),
     sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
-    freshFacts: (cell) => collectPrFacts(evidencePrRefs(cell.evidence ?? ''), collectorDeps),
+    freshFacts: createFreshFacts(collectorDeps, cell => evidencePrRefs(cell.evidence ?? '')),
     readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; return { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; },
     leaseOf: (cell) => leaseSeatFor(cell),
     judgeCriterion: input => classifyBoardRequirements(input),
@@ -190,14 +213,12 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     // signing reads them). The old in-tick ports (runEvidence · runSimScene) are gone from the live wiring.
     desk: (() => {
       const gd = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
-      const gl = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
-      const root = effectiveInstanceRoot();
       return {
         submit: (kind: 'e4-evidence' | 'sim-scene' | 'pregate-light', params: Readonly<Record<string, string>>) => {
-          const r = gd.submit(gl.liveDeskStore(root), gl.loadJobKinds(), { kind, by: BUTLER_SEAT, params }, Date.now());
+          const r = gd.submit(deskStore, deskKinds(), { kind, by: BUTLER_SEAT, params }, Date.now());
           return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt };
         },
-        collect: () => gd.collect(gl.liveDeskStore(root), BUTLER_SEAT),
+        collect: () => gd.collect(deskStore, BUTLER_SEAT).filter(job => job.kind !== 'pr-facts'),
       };
     })(),
     post,

@@ -67,6 +67,7 @@ export function cardToSummary(card: SessionStoreCard): SessionSummary {
 export class SessionsService {
   private readonly api: SessionsStoreApi;
   private cache: SessionSummary[] = [];
+  private listError = false;
   private listeners = new Set<() => void>();
   /** Reference count of subscribers requesting "active" polling
    *  (e.g. picker mount). 0 = idle. */
@@ -95,6 +96,11 @@ export class SessionsService {
    *  polling list() themselves. */
   list(): readonly SessionSummary[] {
     return this.cache;
+  }
+
+  /** Distinguish a failed list read from a successful empty list. */
+  hasListError(): boolean {
+    return this.listError;
   }
 
   /** Begin background polling at the configured idle cadence + SSE
@@ -229,19 +235,28 @@ export class SessionsService {
   private async fetchAndStore(): Promise<void> {
     try {
       const body = await this.api.list();
+      if (body?.ok === false) throw new Error('Session store reported a list failure');
       const cards = Array.isArray(body?.sessions) ? body.sessions : [];
       const next = cards.map(cardToSummary);
+      const recovered = this.listError;
+      this.listError = false;
       // Skip notify when shape is identical (cheap stringify check —
       // list 가 작아 cost 무시할 만함). 빈번한 idle poll 시 React
       // re-render 폭발 방지.
-      if (sameShape(this.cache, next)) return;
+      if (sameShape(this.cache, next) && !recovered) return;
       this.cache = next;
       for (const fn of this.listeners) {
         try { fn(); } catch { /* listener must not break poll loop */ }
       }
     } catch (err) {
       debugLog('webterm.sessions.fetch.error', { err: String(err) });
-      // 네트워크 오류 시 cache 유지 — picker 가 stale 데이터로 fallback.
+      // Keep stale cache, but never present a failed read as a successful empty list.
+      if (!this.listError) {
+        this.listError = true;
+        for (const fn of this.listeners) {
+          try { fn(); } catch { /* listener must not break poll loop */ }
+        }
+      }
     }
   }
 }

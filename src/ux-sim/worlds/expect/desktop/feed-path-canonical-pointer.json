@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FEED-PATH-CANONICAL-POINTER": {
+      "expect": "green",
+      "reason": "Synthetic observations read the checked-in design and publishing manual and verify that each specifies only the root feed pointer.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

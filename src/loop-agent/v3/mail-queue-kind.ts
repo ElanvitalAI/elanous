@@ -21,16 +21,32 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import type { BodyEnv } from '../registry.js';
+// The queue needs only the leaf environment contract, not the registry's full BodyEnv.
+import type { MailQueueEnv } from './mail-queue-contract.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
-import { agentHome } from '../memory.js';
-import { pn } from '../policy-context.js';
-import { errorLine } from '../../kit/incident/read-failure.js';
 import type { StewardReason } from '../../kit/mail-route/steward-mail.js';
 import type { DecisionRouting } from '../../kit/decision-routing/index.js';
-import { delegateRoute, DELEGATED_FROM_REF, DECISION_KIND_REF } from '../../kit/decision-routing/mail-delegate.js';
 import type { OpInbound } from '../../kit/decision-routing/op-inbound.js';
-import { threadBacklog, type LoopThreadsDecl, type ThreadStat } from '../../kit/loop-threads/index.js';
+import type { LoopThreadsDecl, ThreadStat } from '../../kit/loop-threads/index.js';
+
+// Synchronous loaders preserve the queue's existing call boundaries.
+interface MailQueueRuntime {
+  memory(): typeof import('../memory.js');
+  policy(): typeof import('../policy-context.js');
+  failures(): typeof import('../../kit/incident/read-failure.js');
+  delegation(): typeof import('../../kit/decision-routing/mail-delegate.js');
+  threads(): typeof import('../../kit/loop-threads/index.js');
+}
+
+const runtime: MailQueueRuntime = {
+  memory: () => require('../memory.js'),
+  policy: () => require('../policy-context.js'),
+  failures: () => require('../../kit/incident/read-failure.js'),
+  delegation: () => require('../../kit/decision-routing/mail-delegate.js'),
+  threads: () => require('../../kit/loop-threads/index.js'),
+};
+
+const pn = (name: string): number => runtime.policy().pn(name);
 
 export const MAIL_QUEUE_KIND = 'mail-queue.observe';
 const REPO = resolve(import.meta.dir, '../../..');
@@ -371,8 +387,8 @@ interface Planned { readonly item: QueueItem; readonly t: Triage }
 const flat = (s: string, n: number): string => { const f = s.replace(/\s+/gu, ' ').trim(); return f.length <= n ? f : `${f.slice(0, n - 1)}…`; };
 const handKey = (it: QueueItem): string | null => (it.hand ? (it.hand.blockId ? `block:${it.hand.blockId}` : `root:${it.hand.rootId}`) : null);
 
-export function createMailQueueBody(env: BodyEnv, deps: MailQueueDeps = liveMailQueueDeps(env)): AgentBody {
-  const home = agentHome(env.stateRoot, env.card.id);
+export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liveMailQueueDeps(env)): AgentBody {
+  const home = runtime.memory().agentHome(env.stateRoot, env.card.id);
   let pack: MailQueuePack | null = null;
   let st: MailQueueState = readQueueState(home);
   let work: Planned[] = [];
@@ -504,6 +520,7 @@ export function createMailQueueBody(env: BodyEnv, deps: MailQueueDeps = liveMail
     const routing = deps.routing?.() ?? null;
     let bounces = 0;
     if (routing) {
+      const { delegateRoute, DELEGATED_FROM_REF } = runtime.delegation();
       const keep: Planned[] = [];
       // S7: an original that already went to its owner and came back (the owner re-posted it · or its mail names `delegated-from:`) is
       // a bounce — never delegated again (no ping-pong) · it goes to the seat as a first-class card at once
@@ -567,7 +584,7 @@ export function createMailQueueBody(env: BodyEnv, deps: MailQueueDeps = liveMail
       { id: 'delegate', usedSec: delegateUsedSec, budgetSec: pn('thread_delegate_budget_sec'), lagMin: routing ? Math.round(delegateOldestMs / 6_000) / 10 : null, done: delegated, deferred: delegateDeferred },
       { id: 'calibrate', usedSec: null, budgetSec: 0, lagMin: cal?.lagMin ?? null, done: cal?.lastAgeMin === null || cal === null ? 0 : 1, deferred: cal?.waiting ?? 0 },
     ];
-    const backlog = decl ? threadBacklog(env.card.id, decl, threadStats, st.threadOver ?? {}) : { next: st.threadOver ?? {}, incidents: [], over: [] as string[] };
+    const backlog = decl ? runtime.threads().threadBacklog(env.card.id, decl, threadStats, st.threadOver ?? {}) : { next: st.threadOver ?? {}, incidents: [], over: [] as string[] };
     st.threadOver = backlog.next;
     save();
     const inboundRows = pack.recipients.filter(r => r !== pack!.actor).map(r => deps.inbound?.(r, now));
@@ -817,6 +834,7 @@ export function createMailQueueBody(env: BodyEnv, deps: MailQueueDeps = liveMail
         const seats = [...new Set(rows.map(w => w.item.to))];
         const lines = rows.slice(0, 6).map(w => `#${w.item.id} ${w.item.from} ${w.t.route!.kind} ${flat(w.item.body, 120)}`);
         const body = `[${actor()} · 주인 위임 · ${kinds.join('·')} → ${target} · 기한 ${dueMin}분] ${seats.join('·')} 앞으로 온 결정 ${rows.length}건 — 결정 등급 표상 주인이 ${target}(OP 아님) · 닫고 답은 보낸 이에게 · 못 닫으면 사다리 한 칸 위 — ${lines.join(' │ ')}${rows.length > 6 ? ` │ 그 밖 ${rows.length - 6}건` : ''} · 근거 msg:${ids.slice(0, 12).join(' msg:')}`;
+        const { DELEGATED_FROM_REF, DECISION_KIND_REF } = runtime.delegation();
         const refs = ['steward-mail:delegate', ...seats.map(s => `${DELEGATED_FROM_REF}${s}`), ...kinds.map(k => `${DECISION_KIND_REF}${k}`), ...ids.map(i => `msg:${i}`)];
         const out = deps.post({ from: actor(), to: target, kind: 'request', intent: 'decision', refs, body, key: `steward-mail:delegate:${target}:${ids.join(',')}`.slice(0, 200), deadlineAt: new Date(ctx.now.getTime() + dueMin * 60_000).toISOString() });
         if (out === null) return { ok: false, line: `${target}: 위임 우편 쓰기 실패 — 다음 틱` };
@@ -926,8 +944,8 @@ export function createMailQueueBody(env: BodyEnv, deps: MailQueueDeps = liveMail
 const lowerS = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 
 /** The live doors. `o.storePath` / `o.ladder` = a sim universe's own ledger and ladder (the doors stay the real ones). */
-export function liveMailQueueDeps(env: BodyEnv, o: { storePath?: string; ladder?: import('../../msg/hand-raise-ladder.js').FederationLadder; writerPorts?: import('../../steward/space/writer-resolver.js').WriterCheckPorts; instanceRoot?: string } = {}): MailQueueDeps {
-  const home = agentHome(env.stateRoot, env.card.id);
+export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; ladder?: import('../../msg/hand-raise-ladder.js').FederationLadder; writerPorts?: import('../../steward/space/writer-resolver.js').WriterCheckPorts; instanceRoot?: string } = {}): MailQueueDeps {
+  const home = runtime.memory().agentHome(env.stateRoot, env.card.id);
   type MsgMod = typeof import('../../msg/msg-store.js');
   const msg = (): MsgMod => require('../../msg/msg-store.js') as MsgMod;
   const path = () => o.storePath ?? msg().defaultMsgStorePath();
@@ -977,9 +995,9 @@ export function liveMailQueueDeps(env: BodyEnv, o: { storePath?: string; ladder?
             };
           });
         });
-      } catch (e) { lastReadError = errorLine(e); return null; }
+      } catch (e) { lastReadError = runtime.failures().errorLine(e); return null; }
     },
-    depth(recipient) { try { return withStore(false, s => s.unreadCount(recipient)); } catch (e) { lastReadError = errorLine(e); return null; } },
+    depth(recipient) { try { return withStore(false, s => s.unreadCount(recipient)); } catch (e) { lastReadError = runtime.failures().errorLine(e); return null; } },
     async jev(item, pack) {
       try {
         const { jevDecide } = await import('../../kit/jev-decide/index.js');
@@ -1094,7 +1112,7 @@ export function liveMailQueueDeps(env: BodyEnv, o: { storePath?: string; ladder?
       try { return (require('../../kit/decision-routing/index.js') as typeof import('../../kit/decision-routing/index.js')).loadDecisionRouting(); } catch { return null; }
     },
     threads() {
-      try { return (require('../../kit/loop-threads/index.js') as typeof import('../../kit/loop-threads/index.js')).readLoopThreads(env.card.id, join(REPO, 'graphs', 'loop-agents')); } catch { return null; }
+      try { return runtime.threads().readLoopThreads(env.card.id, join(REPO, 'graphs', 'loop-agents')); } catch { return null; }
     },
     calibration(now) {
       try {

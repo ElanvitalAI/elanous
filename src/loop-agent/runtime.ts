@@ -60,6 +60,8 @@ export interface AgentBody {
   observe(ctx: BodyCtx): Promise<Observation> | Observation;
   plan(obs: Observation, ctx: BodyCtx): readonly PlannedAction[];
   readonly actions: Readonly<Record<string, ActionDef>>;
+  /** Actions whose planner and executor enforce a separate slot budget. Card rights still apply. */
+  readonly slotLimitedActions?: ReadonlySet<string>;
   /** Observe actual tick outcomes after the rights gate, including shadow and deferred actions. */
   onTickEnd?(ctx: BodyCtx, acted: readonly string[]): void;
   /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
@@ -73,6 +75,7 @@ export interface AgentBody {
 export interface VoiceLlm { complete(system: string, user: string, opts?: { readonly exclude?: readonly string[] }): Promise<{ text: string; model: string; trail?: readonly string[]; runtime?: string }> }
 export interface AgentPorts {
   readonly memory: AgentMemory;
+  writeFrozen?(): boolean;
   /** Durable mail, deduped by key (null = already sent). */
   post(key: string, to: string, body: string, kind?: string): number | string | null;
   beat(b: { name: string; saw: number; everyMin: number; err?: string; last?: string }): void;
@@ -349,9 +352,14 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       mem.appendCase({ at, kind: 'planned', subject: `${pa.action}:${pa.target}`, why: `권한 꺼짐(카드 rights.actions 밖) — ${pa.why}`, decidedBy: card.address, supervisedBy: card.supervisor });
     }
     // a parked target does not take a slot of max_per_tick from the targets that can still move (SUPERVISOR-JOURNAL-DEFECTS)
-    r.plan = planned.filter(p => card.rights.actions.includes(p.action) && !isParked(state, `${p.action}:${p.target}`, now)).slice(0, Math.max(0, card.rights.maxPerTick - r.actionSlotsUsed));
-    // Reserve slots across every act-node visit, even if an attempt is deferred.
-    r.actionSlotsUsed += r.plan.length;
+    r.plan = planned.filter(p => {
+      if (!card.rights.actions.includes(p.action) || isParked(state, `${p.action}:${p.target}`, now)) return false;
+      if (r.body.slotLimitedActions?.has(p.action)) return true;
+      if (r.actionSlotsUsed >= card.rights.maxPerTick) return false;
+      // Reserve slots across every act-node visit, even if an attempt is deferred.
+      r.actionSlotsUsed += 1;
+      return true;
+    });
     if (r.lvl === 'shadow') for (const pa of r.body.plan(obs, ctx).slice(0, card.rights.maxPerTick))
       mem.appendCase({ at, kind: 'planned', subject: `${pa.action}:${pa.target}`, why: `shadow — ${pa.why}`, decidedBy: card.address, supervisedBy: card.supervisor });
     // a failure streak older than the pattern window is forgotten (its target is long gone or long fixed)
@@ -551,6 +559,12 @@ export type TickNodeRunner = (agentId: string) => Promise<StepOutcome>;
 
 export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null; nodeRunners?: Readonly<Record<string, TickNodeRunner>> } = {}): Promise<TickReport> {
   return withPolicies(opts.policies ?? baseCard.policies, async () => {
+    if (ports.writeFrozen?.()) {
+      return { id: baseCard.id, at: now.toISOString(), level: levelOf(baseCard, ports.memory).level,
+        subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null,
+        kpiLine: kpiLine(baseCard.kpi, null), breach: null, escalated: false, candidates: [], promoted: [],
+        error: 'HQ write freeze is active' };
+    }
     const mem = ports.memory; const card = nowCard(baseCard, mem); const at = now.toISOString();
     const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state: mem.readState(), ctx: null, obs: null, ok: null, err: null, subjectLost: false,
       plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],

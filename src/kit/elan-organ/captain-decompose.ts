@@ -20,7 +20,7 @@ import type { OrganSpec } from './spec.js';
 export interface CaptainStep { readonly route: string }
 export interface CaptainPolicy {
   readonly maxUnits: number; readonly maxTokens: number; readonly timeoutMs: number;
-  readonly context: { readonly index: string; readonly filesMax: number; readonly headBytes: number };
+  readonly context: { readonly index: string; readonly filesMax: number; readonly headBytes: number; readonly sectionBytes: number; readonly fileBytes: number };
   readonly defaultDoneWhen: Readonly<Record<string, readonly string[]>>;
   readonly profiles: Readonly<Record<string, { readonly captain: readonly CaptainStep[]; readonly members: Readonly<Record<string, string>> }>>;
 }
@@ -41,7 +41,7 @@ export function parseCaptainPolicy(text: string): CaptainPolicy {
   if (!profiles.hq) throw new Error('elan-captain.yaml: profiles.hq is required');
   return {
     maxUnits: pos(dc.max_units, 'max_units'), maxTokens: pos(dc.max_tokens, 'max_tokens'), timeoutMs: pos(dc.timeout_ms, 'timeout_ms'),
-    context: { index: String(dc.context?.index ?? 'CONTEXT-INDEX.md'), filesMax: pos(dc.context?.files_max, 'context.files_max'), headBytes: pos(dc.context?.head_bytes, 'context.head_bytes') },
+    context: { index: String(dc.context?.index ?? 'CONTEXT-INDEX.md'), filesMax: pos(dc.context?.files_max, 'context.files_max'), headBytes: pos(dc.context?.head_bytes, 'context.head_bytes'), sectionBytes: pos(dc.context?.section_bytes, 'context.section_bytes'), fileBytes: pos(dc.context?.file_bytes, 'context.file_bytes') },
     defaultDoneWhen: Object.fromEntries(Object.entries(dc.default_done_when ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.map(String) : []])),
     profiles,
   };
@@ -55,16 +55,75 @@ export function pickProfile(requested: string | null | undefined, configuredProv
   return configuredProviders.length > 0 && others.length === 0 && policy.profiles['codex-only'] ? 'codex-only' : 'hq';
 }
 
-export interface ContextFile { readonly file: string; readonly lines: readonly string[] }
+export interface ContextSection { readonly heading: string; readonly startLine: number; readonly endLine: number; readonly bytes: number }
+export interface ContextFile {
+  readonly file: string; readonly lines: readonly string[]; readonly lineNumbers?: readonly number[];
+  readonly sections?: readonly ContextSection[]; readonly fallbackReason?: string;
+}
 
-/** The project folder the captain may read: the index and the files it links (relative · inside the folder), heads only. */
-export function projectContext(folder: string, policy: CaptainPolicy): ContextFile[] {
+/** UTF-8 prefix that never emits an incomplete character. */
+function bytePrefix(text: string, limit: number): string {
+  let out = ''; let used = 0;
+  for (const char of text) { const n = Buffer.byteLength(char); if (used + n > limit) break; out += char; used += n; }
+  return out;
+}
+
+/** Read the index and linked files, selecting headings by section number then word overlap. */
+export function projectContext(folder: string, policy: CaptainPolicy, mission = ''): ContextFile[] {
   const out: ContextFile[] = [];
   const index = join(folder, policy.context.index);
   if (!existsSync(index)) return out;
-  const head = (p: string): string[] => readFileSync(p, 'utf8').slice(0, policy.context.headBytes).split('\n');
-  out.push({ file: policy.context.index, lines: head(index) });
+  const words = (s: string): Set<string> => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  const missionWords = words(mission.replace(/§\s*\d+[a-z]{0,2}(?:\.\d+[a-z]{0,2})*(?!\d)/giu, ''));
+  const numbers = (s: string): string[] => [...s.toLowerCase().matchAll(/§\s*(\d+[a-z]{0,2}(?:\.\d+[a-z]{0,2})*)(?!\d)/gu)].map(m => m[1]!);
+  const missionNumbers = new Set(numbers(mission));
+  const select = (file: string, text: string): ContextFile => {
+    const fallback = (reason?: string): ContextFile => ({ file, lines: bytePrefix(text.slice(0, policy.context.headBytes), policy.context.fileBytes).split('\n'), sections: [], ...(reason ? { fallbackReason: reason } : {}) });
+    const lines = text.split('\n');
+    const headings: { heading: string; start: number; level: number; number: number; overlap: number }[] = [];
+    let fence: { char: string; length: number } | undefined;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i]!;
+      const fm = /^ {0,3}(`{3,}|~{3,})/u.exec(l);
+      if (fm) { const mark = fm[1]!; if (!fence) fence = { char: mark[0]!, length: mark.length }; else if (mark[0] === fence.char && mark.length >= fence.length && /^ {0,3}(?:`+|~+)\s*$/u.test(l)) fence = undefined; continue; }
+      if (fence || !/^ {0,3}#{1,6}(?:\s+|$)/u.test(l)) continue;
+      const headingWords = words(l.replace(/§\s*\d+[a-z]{0,2}(?:\.\d+[a-z]{0,2})*(?!\d)/giu, ''));
+      const plainNumber = /^ {0,3}#{1,6}\s+(\d+[a-z]{0,2}(?:\.\d+[a-z]{0,2})*)(?!\d)(?=\s|[.)、:]|$)/u.exec(l.toLowerCase())?.[1];
+      headings.push({ heading: l, start: i, level: /^ {0,3}(#+)/u.exec(l)![1]!.length, number: [...numbers(l), ...(plainNumber ? [plainNumber] : [])].some(n => missionNumbers.has(n)) ? 1 : 0, overlap: [...headingWords].filter(w => missionWords.has(w)).length });
+    }
+    if (fence) return fallback('section split failed: unclosed code fence');
+    if (!headings.length) return fallback('section split failed: no markdown headings');
+    const ranked = headings.map((h, i) => ({ ...h, end: headings.slice(i + 1).find(next => next.level <= h.level)?.start ?? lines.length }))
+      .filter(h => h.number || h.overlap).sort((a, b) => b.number - a.number || b.overlap - a.overlap || a.start - b.start);
+    if (!ranked.length) return fallback();
+    const selected: { heading: string; startLine: number; endLine: number; bytes: number; lines: string[] }[] = [];
+    let used = 0;
+    for (const h of ranked) {
+      let sectionUsed = 0;
+      for (let start = h.start; start < h.end;) {
+        if (selected.some(s => start + 1 >= s.startLine && start + 1 <= s.endLine)) { start++; continue; }
+        let end = start + 1;
+        while (end < h.end && !selected.some(s => end + 1 >= s.startLine && end + 1 <= s.endLine)) end++;
+        const separator = selected.length ? 1 : 0;
+        const limit = Math.min(policy.context.sectionBytes - sectionUsed, policy.context.fileBytes - used - separator);
+        if (limit <= 0) break;
+        const content = bytePrefix(lines.slice(start, end).join('\n'), limit).replace(/\n$/u, '');
+        if (content) {
+          const selectedLines = content.split('\n');
+          const bytes = Buffer.byteLength(content);
+          selected.push({ heading: h.heading, startLine: start + 1, endLine: start + selectedLines.length, bytes, lines: selectedLines });
+          used += bytes + separator;
+          sectionUsed += bytes + 1;
+        }
+        start = end;
+      }
+    }
+    if (!selected.length) return fallback('section selection failed: byte budget too small');
+    selected.sort((a, b) => a.startLine - b.startLine);
+    return { file, lines: selected.flatMap(s => s.lines), lineNumbers: selected.flatMap(s => s.lines.map((_, i) => s.startLine + i)), sections: selected.map(({ lines: _lines, ...section }) => section) };
+  };
   const text = readFileSync(index, 'utf8');
+  out.push(select(policy.context.index, text));
   const seen = new Set<string>();
   for (const m of text.matchAll(/`(context\/[^`\s*]+?\.(?:md|json|yaml|csv|txt))`/gu)) {
     const rel = normalize(m[1]!);
@@ -72,7 +131,7 @@ export function projectContext(folder: string, policy: CaptainPolicy): ContextFi
     const p = join(folder, rel);
     if (!existsSync(p) || !statSync(p).isFile()) continue;
     seen.add(rel);
-    out.push({ file: rel, lines: head(p) });
+    out.push(select(rel, readFileSync(p, 'utf8')));
     if (out.length > policy.context.filesMax) break;
   }
   return out;
@@ -80,7 +139,7 @@ export function projectContext(folder: string, policy: CaptainPolicy): ContextFi
 
 export function decomposePrompt(mission: string, spec: OrganSpec, context: readonly ContextFile[], policy: CaptainPolicy): { system: string; user: string } {
   const roles = spec.members.filter(m => m.kind === 'task').map(m => `- ${m.role}: ${m.duty ?? ''}${m.template ? ` (template ${m.template})` : ''}`);
-  const ctx = context.map(c => `=== ${c.file}\n${c.lines.map((l, i) => `${i + 1}| ${l}`).join('\n')}`).join('\n\n');
+  const ctx = context.map(c => `=== ${c.file}\n${c.lines.map((l, i) => `${c.lineNumbers?.[i] ?? i + 1}| ${l}`).join('\n')}`).join('\n\n');
   return {
     system: [
       `You are the captain Elan of the organ «${spec.id}». Split the mission into at most ${policy.maxUnits} independent units, one per part a department Elan can finish alone.`,
@@ -120,19 +179,19 @@ export function parseDecomposition(text: string, spec: OrganSpec, context: reado
     units.push({ id, role, title: typeof o.title === 'string' ? o.title.slice(0, 120) : id, goal, ...(doneWhen.length ? { doneWhen } : {}), ...(checks.length ? { checks: checks as CopilotCheck[] } : {}) });
   }
   if (!units.length && !refused.length) refused.push('no units in the answer');
-  const shown = new Map(context.map(c => [c.file, c.lines.length]));
+  const shown = new Map(context.map(c => [c.file, new Set(c.lines.map((_, i) => c.lineNumbers?.[i] ?? i + 1))]));
   const cites: string[] = []; const refusedCites: string[] = [];
   for (const c of Array.isArray(j.cites) ? j.cites : []) {
     if (typeof c !== 'string') continue;
     const mm = /^(.+?):(\d+)$/u.exec(c.trim());
     const n = mm ? shown.get(normalize(mm[1]!)) : undefined;
-    if (mm && n !== undefined && Number(mm[2]) >= 1 && Number(mm[2]) <= n) cites.push(`${normalize(mm[1]!)}:${mm[2]}`); else refusedCites.push(c);
+    if (mm && n !== undefined && n.has(Number(mm[2]))) cites.push(`${normalize(mm[1]!)}:${mm[2]}`); else refusedCites.push(c);
   }
   return { units, cites, refusedCites, refused, why: typeof j.why === 'string' ? j.why.slice(0, 300) : '' };
 }
 
 /** The cited lines' own text (for the record — what the captain read, verbatim). */
 export function citedLines(cites: readonly string[], context: readonly ContextFile[]): { cite: string; text: string }[] {
-  const byFile = new Map(context.map(c => [c.file, c.lines]));
-  return cites.map(c => { const [f, n] = [c.slice(0, c.lastIndexOf(':')), Number(c.slice(c.lastIndexOf(':') + 1))]; return { cite: c, text: (byFile.get(f)?.[n - 1] ?? '').slice(0, 200) }; });
+  const byFile = new Map(context.map(c => [c.file, new Map(c.lines.map((line, i) => [c.lineNumbers?.[i] ?? i + 1, line]))]));
+  return cites.map(c => { const [f, n] = [c.slice(0, c.lastIndexOf(':')), Number(c.slice(c.lastIndexOf(':') + 1))]; return { cite: c, text: (byFile.get(f)?.get(n) ?? '').slice(0, 200) }; });
 }

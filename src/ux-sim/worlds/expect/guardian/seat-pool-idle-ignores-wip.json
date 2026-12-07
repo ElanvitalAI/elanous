@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SEAT-POOL-IDLE-IGNORES-WIP": {
+      "expect": "green",
+      "greenSince": "2026-12-07 SEAT-POOL-IDLE-IGNORES-WIP",
+      "reason": "A hand holding an active work lease stays working (never idle), is never picked or offered by the steward matching table, and returns to idle and assignment eligibility once the lease is released with no other blocker."
+    }
+  }
+}

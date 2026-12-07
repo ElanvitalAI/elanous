@@ -32,7 +32,7 @@ export function formatRanking(r: CapacityRanking): string {
 export function liveCapacityRanking(nowMs = Date.now()): CapacityRanking {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-  const facts = rf.resourceFacts();
+  const facts = rf.resourceFacts({ fresh: true });
   const routable = new Set(rf.hostsFor('tsc', { facts }));
   const candidates = facts.hosts.filter(h => routable.has(h.host)).map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq }));
   return rankHostsByCapacity(candidates, loadCapacityPolicy(), nowMs);

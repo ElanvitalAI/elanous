@@ -61,16 +61,16 @@ describe('HQ declaration', () => {
 
 describe('resource facts: the declared HQ is the HQ — no office host is the HQ by default', () => {
   const policy = { hosts: { 'cloud-hq': { roles: ['gate', 'test', 'hand'], paid: true, paidApproved: true } } } as const;
-  test('declared HQ never runs heavy work; the old office HQ is a plain capacity host', () => {
+  test('declared HQ excludes gates and hands; the old office HQ is a plain capacity host', () => {
     const f = resolveFacts({ actors: [], policy, hqHost: 'cloud-hq' });
     expect(hqHosts(f)).toEqual(['cloud-hq']);
-    expect(hostsFor('pregate', { facts: f })).not.toContain('cloud-hq');
-    expect(hostsFor('hand-placement', { facts: f })).toContain('cloud-hq');
+    expect(hostsFor('pregate', { facts: f, probe: host => ({ host, reachable: true, load1: 1, ncpu: 4, diskFreeMb: 30_000 }) })).not.toContain('cloud-hq');
+    expect(hostsFor('hand-placement', { facts: f })).not.toContain('cloud-hq');
     expect(f.hosts.find(h => h.host === 'mshq')?.hq).toBe(false);
   });
   test('no HQ known → nobody is marked HQ by default; with the HQ undeclared the same VM is a gate host', () => {
     const f = resolveFacts({ actors: [], policy, hqHost: null });
     expect(hqHosts(f)).toEqual([]);
-    expect(hostsFor('pregate', { facts: f })).toContain('cloud-hq');
+    expect(hostsFor('pregate', { facts: f, probe: host => ({ host, reachable: true, load1: 1, ncpu: 4, diskFreeMb: 30_000 }) })).toContain('cloud-hq');
   });
 });

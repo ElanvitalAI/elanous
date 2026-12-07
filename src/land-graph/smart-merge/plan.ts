@@ -10,6 +10,11 @@ export interface ArgRule {
   atLeast?: number;
   below?: number;
   minSamples?: number;
+  /** SMART-MERGE-SKIP-LLM-LATCH: what one sample is — `run` (one smart-merge run with that type: ok = all its resolutions of the
+   *  type ok) or `resolution` (one resolved file · the old unit: a 6-file failure counted 6). Absent = resolution. */
+  unit?: 'run' | 'resolution';
+  /** half-open: while the rule holds, one try of the skipped step after this many minutes since its last try (a sample · self-release). */
+  probeEveryMin?: number;
 }
 
 export interface SmartMergeGraphPolicy {
@@ -39,6 +44,11 @@ const str = (v: unknown, what: string): string => {
   return v.trim();
 };
 
+const unitOf = (v: unknown, what: string): 'run' | 'resolution' => {
+  if (v !== 'run' && v !== 'resolution') throw new Error(`smart-merge-graph policy: ${what} must be run | resolution`);
+  return v;
+};
+
 /** graphs/policies/smart-merge-graph.yaml → typed policy · throws on a missing / malformed field (fail closed: no run). */
 export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy {
   const y = parseYaml(text) as Record<string, any>;
@@ -52,6 +62,8 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
       ...(r.at_least !== undefined ? { atLeast: num(r.at_least, `arg.rules[${i}].at_least`) } : {}),
       ...(r.below !== undefined ? { below: num(r.below, `arg.rules[${i}].below`) } : {}),
       ...(r.min_samples !== undefined ? { minSamples: num(r.min_samples, `arg.rules[${i}].min_samples`) } : {}),
+      ...(r.unit !== undefined ? { unit: unitOf(r.unit, `arg.rules[${i}].unit`) } : {}),
+      ...(r.probe_every_min !== undefined ? { probeEveryMin: num(r.probe_every_min, `arg.rules[${i}].probe_every_min`) } : {}),
     };
   });
   const brains = Array.isArray(y.llm?.brains) ? y.llm.brains.map((b: unknown, i: number) => str(b, `llm.brains[${i}]`)) : [];
@@ -169,6 +181,8 @@ export interface AdaptPlan {
   skipLlm: boolean;
   knownToLlm: boolean;
   fired: string[];
+  /** rules that hold but let this run try the step (half-open probe · probe_every_min since the type's last try) */
+  probes: string[];
 }
 
 export function adaptPlan(rows: readonly LedgerRow[], policy: SmartMergeGraphPolicy, prFiles: readonly string[], nowMs: number): AdaptPlan {
@@ -181,7 +195,14 @@ export function adaptPlan(rows: readonly LedgerRow[], policy: SmartMergeGraphPol
   for (const r of recent.filter((x) => x.resolver === policy.llm.resolver)) for (const res of r.resolutions) {
     const s = successRate[res.type] ?? { ok: 0, n: 0, rate: null }; s.n += 1; if (res.ok) s.ok += 1; s.rate = s.ok / s.n; successRate[res.type] = s;
   }
-  const plan: AdaptPlan = { facts: { fileConflicts, successRate }, serialize: [], skipLlm: false, knownToLlm: false, fired: [] };
+  // per-run unit (SMART-MERGE-SKIP-LLM-LATCH): one run with the type = one sample, ok when every resolution of the type in it is ok
+  const mine = recent.filter((x) => x.resolver === policy.llm.resolver);
+  const runRate = (type: string) => {
+    const runs = mine.filter((r) => r.resolutions.some((x) => x.type === type));
+    const ok = runs.filter((r) => r.resolutions.every((x) => x.type !== type || x.ok)).length;
+    return { ok, n: runs.length, rate: runs.length ? ok / runs.length : null, lastAt: runs.reduce((m, r) => Math.max(m, r.at), -Infinity) };
+  };
+  const plan: AdaptPlan = { facts: { fileConflicts, successRate }, serialize: [], skipLlm: false, knownToLlm: false, fired: [], probes: [] };
   for (const rule of policy.arg.rules) {
     if (rule.fact === 'file_conflicts' && rule.action === 'serialize' && rule.atLeast !== undefined) {
       const hot = prFiles.filter((f) => (fileConflicts[f] ?? 0) >= rule.atLeast!);
@@ -190,8 +211,14 @@ export function adaptPlan(rows: readonly LedgerRow[], policy: SmartMergeGraphPol
     }
     const m = /^success_rate\.(\w+)$/.exec(rule.fact);
     if (m && rule.below !== undefined) {
-      const s = successRate[m[1]!];
+      const run = rule.unit === 'run' ? runRate(m[1]!) : null;
+      const s = run ?? successRate[m[1]!];
       if (!s || s.rate === null || s.n < (rule.minSamples ?? 1) || s.rate >= rule.below) continue;
+      // half-open: the type's last try is older than probe_every_min → this run tries it (its row is the next sample)
+      if (rule.probeEveryMin !== undefined) {
+        const lastAt = run ? run.lastAt : mine.filter((r) => r.resolutions.some((x) => x.type === m[1])).reduce((x, r) => Math.max(x, r.at), -Infinity);
+        if (nowMs - lastAt >= rule.probeEveryMin * 60_000) { plan.probes.push(rule.id); continue; }
+      }
       if (rule.action === 'skip-llm') plan.skipLlm = true;
       if (rule.action === 'known-to-llm') plan.knownToLlm = true;
       plan.fired.push(rule.id);

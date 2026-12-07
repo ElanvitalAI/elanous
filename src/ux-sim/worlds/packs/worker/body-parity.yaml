@@ -1,6 +1,8 @@
 schema: 1
 world: worker
 scenarios:
+  - id: BODY-VERIFY-PARITY
+    module: src/ux-sim/sim-world/worker/body-verify-parity.ts
   - id: BODY-PARITY
     module: src/ux-sim/sim-world/worker/body-parity.ts
   - id: BODY-FALLBACK
@@ -15,3 +17,5 @@ scenarios:
     module: src/ux-sim/sim-world/worker/body-parity.ts
   - id: BODY-OUTPUT-LINE
     module: src/ux-sim/sim-world/worker/body-parity.ts
+  - id: HETERO-M2-BODY-ADAPTER-2
+    module: src/ux-sim/sim-world/worker/body-adapter-dispatch.ts

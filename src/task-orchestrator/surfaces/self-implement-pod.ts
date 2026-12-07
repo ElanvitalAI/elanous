@@ -12,6 +12,7 @@
 // 부작용(kubectl·파일)은 주입받는다 — 시험은 가짜 kubectl 로 누른다.
 
 import { taPodDeadlineSeconds } from '../../task-agent/work-order.js';
+import { loadPodBudgetGatePolicy } from './pod-budget-gate-policy.js';
 import { podBunCacheVolume } from './pod-bun-cache.js';
 import { resolveTaPodDietPlan } from './ta-pod-diet.js';
 import { issuePodCodexLease, ownerPodLeaseTransport, type PodLeaseTransport } from './pod-codex-lease.js';
@@ -474,12 +475,13 @@ async function measureHostBudgetSnapshot(childLlm: PodBudgetChildLlm, env: NodeJ
 async function hostPlanningCodexQuota(account: string, deps?: ReadBudgetInputsDeps): Promise<{ usable: boolean; reason?: string }> {
   try {
     const { readBudgetInputs } = await import('../../self-implement/budget-gate.js');
+    const { planningCodexWeeklyMaxUsedPercent } = loadPodBudgetGatePolicy();
     const inputs = readBudgetInputs(deps);
     const candidate = inputs.codexCandidates.find((item) => item.name === account);
     const configuredCap = inputs.maxUsedPercent['openai-codex'];
     const cap = typeof configuredCap === 'number' && Number.isFinite(configuredCap) ? configuredCap : DEFAULT_BUDGET_GATE_MAX_USED_PERCENT['openai-codex']!;
     if (!candidate || typeof candidate.usedPercent !== 'number' || !Number.isFinite(candidate.usedPercent)) return { usable: false, reason: 'quota-unmeasured' };
-    if (candidate.reached === true || candidate.usedPercent >= Math.min(cap, 80)) return { usable: false, reason: 'quota-exhausted' }; // 출처: OP #93793 주간 80% 상한
+    if (candidate.reached === true || candidate.usedPercent >= Math.min(cap, planningCodexWeeklyMaxUsedPercent)) return { usable: false, reason: 'quota-exhausted' };
     return { usable: true };
   } catch { return { usable: false, reason: 'quota-unavailable' }; }
 }

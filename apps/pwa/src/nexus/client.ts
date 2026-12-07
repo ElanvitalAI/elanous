@@ -14,6 +14,7 @@
 
 import { reportAuthRequired } from '../lib/auth-required';
 import { debugLog } from '../lib/debug';
+import type { ProviderCatalogResult } from '../../../../src/acp/provider-catalog-contract';
 import type {
   NexusHealth,
   NexusSnapshot,
@@ -23,6 +24,7 @@ import type {
 } from './types';
 
 const TASK_CARDS_PATH = '/v1/task-cards';
+const PROVIDER_CATALOG_PATH = '/v1/acp/provider-catalog';
 
 export interface CredentialSlotWire {
   id: string;
@@ -265,6 +267,8 @@ export interface NexusClient {
   }>;
   /** BACKLOG #2 — connected/not-configured per integration channel. */
   getPlatforms(): Promise<{ platforms: PlatformEntry[] }>;
+  getProviderCatalog(signal?: AbortSignal): Promise<ProviderCatalogResult>;
+  addCatalogProvider(id: string, signal?: AbortSignal): Promise<{ ok: true }>;
   // ---- /setup wizard (Phase 1 · 2026-05-19) ----
   /** PWA `/setup` Phase 1 — LLM provider catalog for the first-boot
    *  picker. Server-authoritative (mirrors DASHBOARD_PROVIDER_SETUP_OPTIONS).
@@ -1541,6 +1545,8 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     getModelTier: () => request('GET', '/v1/config/model-tier'),
     putModelTier: (body) => request('PUT', '/v1/config/model-tier', body),
     getPlatforms: () => request('GET', '/v1/platforms'),
+    getProviderCatalog: (signal) => request('GET', PROVIDER_CATALOG_PATH, undefined, { signal }),
+    addCatalogProvider: (id, signal) => request('POST', PROVIDER_CATALOG_PATH, { id }, { signal }),
     // ---- /setup wizard (Phase 1 · 2026-05-19) ----
     getLlmProviders: () => request<LlmProvidersResponse>('GET', '/v1/setup/llm-providers'),
     setLlmProvider: (body) => request<SetLlmProviderResponse>('POST', '/v1/setup/llm-provider', body),

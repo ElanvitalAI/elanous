@@ -32,7 +32,7 @@ export interface ExternalGoal {
 interface Row {
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string; route: 'goal'; why: string;
   status: string; attempts: number; at: string; goal: string; brain: 'llm'; triedHosts: string[]; pr?: number | null; cls?: string;
-  summary?: string; host?: string;
+  summary?: string; host?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; askHost?: string;
 }
 
 const readJson = <T>(p: string, fb: T): T => { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } };
@@ -84,14 +84,21 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const elan = String((req.params as Record<string, unknown> | undefined)?.elan ?? req.owner ?? 'elan');
       const text = req.goal ?? '';
       const unit = text.split('\n')[0]!.slice(0, 40);
-      const id = elanGoalId(elan, unit);
+      const params = req.params as Record<string, unknown> | undefined;
+      const askRunId = typeof params?.askRunId === 'string' && params.askRunId ? params.askRunId : undefined;
+      const id = askRunId ? elanGoalId('ask', askRunId) : elanGoalId(elan, unit);
       const goal: ExternalGoal = { id, title: text.split('\n')[0]!.slice(0, 160), goal: text, done: 'the PR is open, its pregate is green and the train can take it', priority: 'P0', world: o.world, version: o.version };
       const w = withConductorLock(o.dir, runId, now(), o.staleMin, (l) => {
         const prior = l.goals[id];
         if (prior && !['failed', 'card', 'carded', 'done'].includes(prior.status)) return 'kept';
         l.goals[id] = { id, version: goal.version, kind: 'implement', world: goal.world, priority: goal.priority, title: goal.title, done: goal.done, route: 'goal',
           why: `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`, status: 'verified', attempts: 0, at: now().toISOString(),
-          goal: goal.goal, brain: 'llm', triedHosts: [] };
+          goal: goal.goal, brain: 'llm', triedHosts: [],
+          ...(askRunId ? { askRunId } : {}),
+          ...(askRunId && typeof params?.askHost === 'string' ? { askHost: params.askHost } : {}),
+          ...(typeof params?.base === 'string' ? { base: params.base } : {}),
+          ...(typeof params?.seat === 'string' ? { seat: params.seat } : {}),
+          ...(typeof params?.correlation === 'string' ? { correlation: params.correlation } : {}) };
         return 'queued';
       });
       if (!w.ok) return { ok: false, refused: `busy: ${w.busy}`, selection: null };

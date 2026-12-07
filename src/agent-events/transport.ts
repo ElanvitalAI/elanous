@@ -4,6 +4,7 @@
 // (SendFrame = agent frames for the els emitter, SendCeoFrame = ceo frames for the ceo producer): the union never leaks
 // into els callers' send callbacks (src/els/agent-events.test.ts TS2345).
 import { createConnection } from 'node:net';
+import type { DesktopPaneHandoffFrame } from '../maturity/desktop-pane-handoff.js';
 import type { AgentEventFrame } from './protocol.js';
 import type { CeoIngressFrame } from './ceo-ingress.js';
 
@@ -24,7 +25,7 @@ export type SendCeoFrame = (socketPath: string, frame: CeoIngressFrame) => Promi
 export interface SendFrameOpts { readonly answerTimeoutMs?: number; readonly paneAuth?: { readonly token: string; readonly pid: number } }
 
 /** Direction-agnostic wire client: accepts either frame kind; each caller's seam stays narrow. */
-export const sendFrameOverSocket = <F extends AgentEventFrame | CeoIngressFrame>(
+export const sendFrameOverSocket = <F extends AgentEventFrame | CeoIngressFrame | DesktopPaneHandoffFrame>(
   socketPath: string, frame: F, opts: SendFrameOpts = {},
 ): Promise<FrameAnswer> => new Promise((resolve) => {
   let buffered = '';

@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: TA-LAND-LAND-RATCHET-UNMEASURED, module: src/ux-sim/sim-world/land/ta-land-ratchet-unmeasured.ts }

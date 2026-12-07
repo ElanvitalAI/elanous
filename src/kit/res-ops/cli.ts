@@ -1,8 +1,10 @@
 // RES-OPS-SCRIPTS-ABSORB (0.4.2 P1):
 // Single CLI entrypoint called by the zero-logic thin wrappers under `scripts/res-ops/*.ts`.
 import { readFileSync } from 'node:fs';
+import type { HostExecDeps } from '../host-exec/index.js';
 import type { ResOpsScriptId } from './actor-ledger.js';
 import { runHostMaintDrain, runHostMaintRestore, type HostMaintState } from './host-maint.js';
+import { runHostMaintMeshCheck } from './host-maint-mesh.js';
 import { evaluatePoolGate, type PoolGateMemberProbe, type PoolGateMemberState } from './pool-gate.js';
 import { loadResOpsScriptMap } from './registry.js';
 import { collectResUtil, type HostUtilSample } from './res-util.js';
@@ -14,7 +16,7 @@ function flag(argv: readonly string[], name: string): string | undefined {
   return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : undefined;
 }
 
-export async function runResOpsCli(scriptId: ResOpsScriptId, argv: readonly string[]): Promise<number> {
+export async function runResOpsCli(scriptId: ResOpsScriptId, argv: readonly string[], hostExecDeps?: HostExecDeps): Promise<number> {
   const map = loadResOpsScriptMap();
   const entry = map.scripts.find((s) => s.scriptId === scriptId);
   if (!entry) {
@@ -37,6 +39,16 @@ export async function runResOpsCli(scriptId: ResOpsScriptId, argv: readonly stri
     if (scriptId === 'host-maint') {
       const mode = flag(argv, '--mode') ?? 'drain';
       const host = flag(argv, '--host') ?? '';
+      if (mode === 'mesh-check') {
+        const peer = flag(argv, '--peer');
+        if (!host || !peer || dryRun) {
+          console.error('res-ops host-maint: mesh-check requires --host <worker> and --peer <worker> and executes live');
+          return 2;
+        }
+        const res = runHostMaintMeshCheck({ stateRoot, actor, host, peer }, hostExecDeps);
+        console.log(JSON.stringify(res));
+        return res.ok ? 0 : 1;
+      }
       const configPath = flag(argv, '--config') ?? '';
       const rosterPath = flag(argv, '--roster') ?? '';
       if (mode === 'restore') {

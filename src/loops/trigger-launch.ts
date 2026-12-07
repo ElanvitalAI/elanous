@@ -21,6 +21,7 @@ import type { Database } from 'bun:sqlite';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { resultFingerprint, warnMemo } from './trigger-memo.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
 
 export type LaunchStatus = 'running' | 'done' | 'failed' | 'killed' | 'lost';
@@ -57,11 +58,22 @@ export function ensureLaunchTable(db: Database): void {
     status TEXT NOT NULL,
     ended_at TEXT,
     error TEXT,
+    result_fp TEXT,
     input_json TEXT NOT NULL
   )`);
+  if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'result_fp'").get()) {
+    try { db.exec('ALTER TABLE graph_trigger_launches ADD COLUMN result_fp TEXT'); }
+    catch (error) {
+      if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'result_fp'").get()) warnMemo(error);
+    }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_graph ON graph_trigger_launches (graph_id, status)');
+  db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_recent ON graph_trigger_launches (graph_id, started_at)');
   // One OPEN launch per (trigger, window, attempt): a racing tick inserts nothing; a manual re-arm after the run ended may launch again.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS graph_trigger_launches_open_key ON graph_trigger_launches (launch_key) WHERE status = 'running'");
+  db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_memo_alarms (
+    graph_id TEXT NOT NULL, result_fp TEXT NOT NULL, PRIMARY KEY (graph_id, result_fp)
+  )`);
 }
 
 function launchFrom(r: Record<string, unknown>): LaunchRow {
@@ -87,10 +99,22 @@ export function recordLaunchPid(db: Database, runId: string, pid: number, pidSta
 }
 
 /** Close a launch once (only a `running` row moves): the child's own report, the collector's lost/killed verdict. */
-export function finishLaunch(db: Database, runId: string, status: Exclude<LaunchStatus, 'running'>, at: string, error?: string | null): boolean {
+export function finishLaunch(db: Database, runId: string, status: Exclude<LaunchStatus, 'running'>, at: string, error?: string | null, resultFp?: string): boolean {
   ensureLaunchTable(db);
+  const errorText = error ? error.slice(0, 500) : null;
+  try {
+    return db.transaction(() => {
+      const finished = db.query<{ graph_id: string }, [string, string, string | null, string | null, string]>(
+        "UPDATE graph_trigger_launches SET status = ?, ended_at = ?, error = ?, result_fp = ? WHERE run_id = ? AND status = 'running' RETURNING graph_id")
+        .get(status, at, errorText, resultFp ?? null, runId);
+      if (!finished) return false;
+      db.query('DELETE FROM graph_trigger_memo_alarms WHERE graph_id = ? AND result_fp IS NOT ?')
+        .run(finished.graph_id, status === 'failed' ? resultFp ?? null : null);
+      return true;
+    })();
+  } catch (err) { warnMemo(err); }
   return db.query(`UPDATE graph_trigger_launches SET status = ?, ended_at = ?, error = ? WHERE run_id = ? AND status = 'running'`)
-    .run(status, at, error ? error.slice(0, 500) : null, runId).changes === 1;
+    .run(status, at, errorText, runId).changes === 1;
 }
 
 export function readLaunch(db: Database, runId: string): LaunchRow | null {
@@ -302,6 +326,7 @@ export async function runLaunchChild(
   runId: string,
   stateRoot: string,
   run?: (graphPath: string, input: unknown, runId: string, signal?: AbortSignal) => Promise<{ status: string; error?: string }>,
+  now = () => new Date(),
 ): Promise<{ status: string; error?: string }> {
   const launch = readLaunch(db, runId);
   if (!launch) throw new Error(`no launch row for run ${runId}`);
@@ -313,6 +338,7 @@ export async function runLaunchChild(
   process.on('SIGTERM', onSignal);
   process.on('SIGINT', onSignal);
   let result: { status: string; error?: string };
+  let resultFp: string | undefined;
   try {
     if (!existsSync(launch.graphPath)) throw new Error(`graph file missing: ${launch.graphPath}`);
     const input = JSON.parse(launch.inputJson) as unknown;
@@ -325,6 +351,11 @@ export async function runLaunchChild(
         ...(signal ? { signal } : {}),
         deps: { root: stateRoot },
       });
+      try {
+        const { triggerDeclDefaults } = await import('./trigger-registry.js');
+        const memo = triggerDeclDefaults().memo;
+        if (memo?.enabled && (state.status === 'done' || state.status === 'failed')) resultFp = resultFingerprint(state, memo.ignoreFields);
+      } catch (error) { warnMemo(error); }
       return { status: state.status, ...(state.status === 'done' ? {} : { error: state.reason ?? `ended at ${state.path.at(-1) ?? '?'}` }) };
     }))(launch.graphPath, input, runId, controller.signal);
   } catch (error) {
@@ -333,7 +364,7 @@ export async function runLaunchChild(
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
   }
-  finishLaunch(db, runId, result.status === 'done' ? 'done' : 'failed', new Date().toISOString(), result.error ?? null);
+  finishLaunch(db, runId, result.status === 'done' ? 'done' : 'failed', now().toISOString(), result.error ?? null, resultFp);
   return result;
 }
 

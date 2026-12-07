@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/W-TA-WORKER-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "ELS-ORCH-TA-WORKER-FU-FB9D42F5: a synthetic failed wake closes the active node and graph before the TA worker posts one correlated failure receipt. A foreign wake and dry-run wake cannot finish the run."
+    }
+  }
+}

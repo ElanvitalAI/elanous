@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELN-MCP-CONNECTOR-OUTWARD": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "External MCP access is scoped and revocable, and cloud browsing follows the overflow policy and budget."
+    }
+  }
+}

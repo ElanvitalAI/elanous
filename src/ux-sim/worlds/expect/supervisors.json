@@ -2,6 +2,7 @@
   "schema": 1,
   "entries": {
     "supervisors/AGY-HQ-HOME": {"expect":"green", "greenSince":"AGY-HQ-HOME", "reason":"Vendor install reaches human OAuth, then verified ACP supply reopens review"},
+    "supervisors/SUPERVISE-VIA-WORKER-REGISTRY-1": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY-1", "reason":"Shipped policies act on stalled, orphaned, and four-day approval workers from one synthetic registry, excluding an early approval and a child with an unknown parent"},
     "supervisors/SUP-WORKER-STALL-RESTART": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"stalled worker enters run-doctor restart door"},
     "supervisors/SUP-WORKER-ORPHAN-STOP": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"orphan worker enters macrophage stop door"},
     "supervisors/SUP-WORKER-APPROVAL-CARD": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"four-day approval enters admin card door"},
@@ -584,6 +585,11 @@
       "expect": "green",
       "greenSince": "2026-11-28 JUDGE-SIM-RECEIPT (this PR)",
       "reason": "named scene receipt with one regression record → not signed «regression 1 (regression@graph·s3)» (5 seeds · legacy+graph)"
+    },
+    "supervisors/QA-UP-JUDGE-NOT-SIGNED-D7DF77": {
+      "expect": "green",
+      "greenSince": "2026-12-07 QA-UP-JUDGE-NOT-SIGNED-D7DF77 (this PR)",
+      "reason": "In equal three-hour windows, the judge evidence desk closes 12 of 18 own-E4 gaps through verified signs, leaving unanswered judge:not-signed below half."
     },
     "supervisors/JB-SIM-E4": {
       "expect": "green",
@@ -1255,6 +1261,7 @@
       "reason": "Release loop fault paths: read-fail -> auto surgery, write-fail -> auto surgery, concurrent same-version -> single-flight lock + 1 board flip, mid-run restart -> resume without re-running cut/rehearsal + board-flip + update-all (5 seeds · legacy+graph)"
     },
     "supervisors/LAND-SMART-MERGE-REGISTRY": {"expect": "green", "greenSince": "2026-12-01 LAND-SMART-MERGE-NOT-REFUSE (this PR)", "reason": "4 hands add entries to the same registry JSON + YAML on a real git repo (H4 reuses H2's key with another value) → DSP predicts 3 at claim · run-doctor overlap notices 2 (H2 · H4 → #101 lands first) · review forecast auto 2 / semantic 1 · land graph: every merge-conflict handed to the smart-merge refresh → auto-merged 3 ⊕ 1 semantic rework case (key renamed → merged) · landed 4 · refusals not handed to smart-merge 0 · churn signal 1 · untouched registry lines byte-identical (5 seeds · legacy+graph)"},
+    "supervisors/LAND-SMART-MERGE-SEMANTIC-GUARD": {"expect": "green", "greenSince": "0.4.7 LAND-SMART-MERGE-SEMANTIC-GUARD", "reason": "A text-clean Git merge with two independently added homeostasis definitions produces one writer rework case and no automatic push. The author separates the definitions and the new head refreshes."},
     "supervisors/REPAIR-LANE": {"expect": "green", "greenSince": "2026-12-01 REPAIR-LANE (this PR)", "reason": "landing-heal repair lane on a real git repo: 4 stale-base PRs (import union with a focused re-run · retired deletion · stale only · generated index) ⊕ 2 registry PRs refused twice ⊕ 1 semantic → 6 repaired by plain push and landed (R2 again after R1) ⊕ 1 rework case to DSP · focused RED ×3 → nothing pushed → unrepairable off the land line · a hand pushing mid-repair is never overwritten · per-tick cap 2·2·1 (5 seeds · legacy+graph)"},
     "supervisors/REPAIR-THROUGHPUT": {"expect": "green", "greenSince": "2026-12-01 REPAIR-THROUGHPUT (this PR)", "reason": "repair lane throughput on the shipped policy (*/10 · 12 per tick · 6 at once): synthetic 150 queue → pre-sort settles 15 vanished ⊕ 15 semantic without a slot · 120 repaired in 97 min (≈ 74/h vs 6/h) · focused remote only (3 hosts 25 each · HQ 0) · host down → next · all down → transient then repaired · P0 first · churn refusal wakes once (dedupe) and goes first · repaired-waiting over land cap × 3 → guardian alarm"},
     "supervisors/HQ-MOVE-FEDERATION-REHEARSAL": {
@@ -1314,6 +1321,7 @@
       "greenSince": "2026-12-01 HARNESS-AS-WORKER (this PR)",
       "reason": "HARNESS-AS-WORKER (WORKER-UNIFY §6-7 · APGW §6f junction b): synthetic loop agent dispatches v3.3 graph-call via shared spawnHarnessWorker contract (registered as pane-agent), emits ONE CapsuleDoneEvent to TUI/Telegram + effect-window KPI judge, and supports one-door stop (5 seeds · legacy+graph)"
     },
+    "supervisors/LAND-FINISHER-TO-DESK": {"expect": "green", "greenSince": "2026-12-07", "reason": "The tick queues a slow refresh, the desk retries a lost worker, and the tick harvests a single outcome before admitting the new head."},
     "supervisors/LAND-DECIDE-INCREMENTAL": {
       "expect": "green",
       "greenSince": "2026-12-01 LAND-DECIDE-INCREMENTAL (this PR)",

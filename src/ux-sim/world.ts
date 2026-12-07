@@ -71,6 +71,7 @@ import { siWarmSha256, type SiWarmCommand, type SiWarmReply, type SiWarmReturned
 import type { ChildPodReuseOperations } from '../task-orchestrator/surfaces/pod-child-reuse.js';
 import type { AppSimulationResult } from '../nexus/apps/app-simulation.js';
 import { runMultiActorSimulation } from './multi-actor-world.js';
+import type { SuiteCase, SuiteReceipt, SuiteTarget } from './world-contract.js';
 
 /** Catalog world-event IDs map to the concrete simulation input handled by this runner. */
 const WORLD_EVENT_TO_SCENARIO_INPUT: Readonly<Record<string, string>> = {
@@ -169,19 +170,8 @@ export interface ScenarioReceiptDiff {
   readonly differences: readonly ScenarioReceiptDifference[];
 }
 
-/** Structural contract shared with runWorldRegressionSuite (R-MKT #36347). */
-export type SuiteTarget = 'sim' | 'real';
-export interface SuiteCase {
-  readonly id: string;
-  readonly worldFile: string;
-  readonly scenarioFile: string;
-  readonly baselineFile: string;
-}
-export interface SuiteReceipt {
-  readonly pass: boolean;
-  readonly steps: readonly { readonly id: string; readonly outcome: string; readonly invariant: string; readonly durationMs: number | null }[];
-  readonly eventKinds: readonly string[];
-}
+export type { SuiteCase, SuiteReceipt, SuiteTarget } from './world-contract.js';
+
 /** Build the R-MKT injection callback. `real` stays unmeasured until an OS-isolated worker
  * exists; an in-process adapter cannot enforce cancellation or write boundaries. */
 export function createWorldRegressionTargetRunner(): {
@@ -2219,12 +2209,32 @@ function executableOnPath(name: string): string | null {
   return null;
 }
 
-function linuxNetworkSandbox(testRoot: string, cwd: string): { command: string; args: string[] } {
+/** How the sim runner is isolated from the network: `os` = an OS sandbox (sandbox-exec · unshare -rn · bwrap) · `in-process` =
+ *  SIM-ISOLATION-AUTO-UNBLOCK fallback — no OS sandbox could start, so the runner runs bare under the in-process API guard
+ *  (runInWorld: fetch · http(s) · net · tls · dgram · dns · child spawns) plus proxy env pointing at a dead local port. */
+export type SimSandboxIsolation = 'os' | 'in-process';
+export interface SimSandboxCommand { command: string; args: string[]; isolation: SimSandboxIsolation; env?: Record<string, string>; note?: string;
+  /** the AppArmor userns sysctl was lifted 1 → 0 by this call (a host change, reported on its own even when the re-probe failed) */
+  lifted?: string }
+
+/** Ubuntu 24.04 (AppArmor) blocks unprivileged user namespaces: kernel.apparmor_restrict_unprivileged_userns = 1. */
+export const APPARMOR_USERNS_SYSCTL = 'kernel.apparmor_restrict_unprivileged_userns';
+const APPARMOR_USERNS_FILE = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
+
+/** The fallback's proxy env: every proxy-honouring client (bun fetch · curl · git · pip …) dials a closed local port. */
+export const SIM_PROXY_BLOCK_ENV: Readonly<Record<string, string>> = Object.freeze({
+  HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9',
+  http_proxy: 'http://127.0.0.1:9', https_proxy: 'http://127.0.0.1:9', all_proxy: 'http://127.0.0.1:9',
+  NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1',
+  ELANOUS_SIM_WORLD_ISOLATION: 'in-process',
+});
+
+function linuxOsSandbox(testRoot: string, cwd: string): SimSandboxCommand | null {
   const probeOptions = { cwd, encoding: 'utf8' as const, env: process.env, timeout: 10_000 };
   const unshare = executableOnPath('unshare');
   if (unshare) {
     const probe = childProcess.spawnSync(unshare, ['-rn', process.execPath, '-e', 'process.exit(0)'], probeOptions);
-    if (!probe.error && probe.status === 0) return { command: unshare, args: ['-rn', process.execPath] };
+    if (!probe.error && probe.status === 0) return { command: unshare, args: ['-rn', process.execPath], isolation: 'os' };
   }
 
   const bwrap = executableOnPath('bwrap');
@@ -2232,11 +2242,45 @@ function linuxNetworkSandbox(testRoot: string, cwd: string): { command: string; 
     const rootView = ['--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
     const probe = childProcess.spawnSync(bwrap, [...rootView, '--chdir', cwd, process.execPath, '-e', 'process.exit(0)'], probeOptions);
     if (!probe.error && probe.status === 0) {
-      return { command: bwrap, args: [...rootView, '--bind', testRoot, testRoot, '--chdir', cwd, process.execPath] };
+      return { command: bwrap, args: [...rootView, '--bind', testRoot, testRoot, '--chdir', cwd, process.execPath], isolation: 'os' };
     }
   }
 
-  throw new Error('network-zero simulation requires a usable Linux unshare -rn or bwrap --unshare-net; refusing to execute without OS network isolation');
+  return null;
+}
+
+/** SIM-ISOLATION-AUTO-UNBLOCK (대표 12-07 «시뮬잡도 24.04 에서도 가능하게») — the sim must run on every Ubuntu 24.04 host:
+ *  ① the OS sandbox · ② AppArmor userns restriction seen → lift it once without a prompt (`sudo -n` — only where the host already
+ *  grants passwordless sudo; the user-consent path is the cell's UX) and probe again · ③ still none → run under the in-process guard
+ *  with the proxy block env, marked `in-process` (a measurement, never «0 measured»). ELANOUS_SIM_REQUIRE_OS_SANDBOX=1 keeps the old
+ *  refusal for a caller that must have OS isolation. */
+function linuxNetworkSandbox(testRoot: string, cwd: string): SimSandboxCommand {
+  const first = linuxOsSandbox(testRoot, cwd);
+  if (first) return first;
+  const refuse = 'network-zero simulation requires a usable Linux unshare -rn or bwrap --unshare-net; refusing to execute without OS network isolation';
+  // strict callers keep the old refusal BEFORE any host change (Terra #43750 r1)
+  if (process.env.ELANOUS_SIM_REQUIRE_OS_SANDBOX === '1') throw new Error(refuse);
+  const readRestrict = (): string | null => { try { return readFileSync(APPARMOR_USERNS_FILE, 'utf8').trim(); } catch { return null; } };
+  const before = readRestrict();
+  const restricted = before !== null && before !== '0';
+  let lifted = false;
+  const liftNote = `${APPARMOR_USERNS_SYSCTL} lifted ${before} → 0 (sudo -n) — persist it: echo ${APPARMOR_USERNS_SYSCTL}=0 | sudo tee /etc/sysctl.d/60-elanous-sim-userns.conf`;
+  // a test run never changes the host (bun test sets NODE_ENV=test) — Terra #43750 r1
+  const underTest = process.env.NODE_ENV === 'test' || process.env.BUN_TEST !== undefined;
+  if (restricted && !underTest && process.env.ELANOUS_SIM_NO_AUTO_UNBLOCK !== '1') {
+    const lift = childProcess.spawnSync('sudo', ['-n', 'sysctl', '-qw', `${APPARMOR_USERNS_SYSCTL}=0`], { encoding: 'utf8', timeout: 10_000 });
+    lifted = !lift.error && lift.status === 0 && readRestrict() === '0';
+    if (lifted) {
+      const again = linuxOsSandbox(testRoot, cwd);
+      if (again) return { ...again, lifted: liftNote };
+    }
+  }
+  const why = lifted
+    ? 'unshare -rn / bwrap still unusable after the AppArmor lift — a cause other than AppArmor'
+    : restricted
+      ? `AppArmor blocks unprivileged user namespaces (${APPARMOR_USERNS_SYSCTL}=${before}) — to restore OS isolation: sudo sysctl -w ${APPARMOR_USERNS_SYSCTL}=0`
+      : 'no usable unshare -rn or bwrap --unshare-net on this host';
+  return { command: process.execPath, args: [], isolation: 'in-process', env: { ...SIM_PROXY_BLOCK_ENV }, note: `in-process network guard only: ${why}`, ...(lifted ? { lifted: liftNote } : {}) };
 }
 
 // ELN-TUI-ELSCONTROL-TOOL — a sim-world fake device that must be a real unix-socket server (the els control door: the
@@ -2280,8 +2324,16 @@ export function darwinNetworkZeroProfile(osTmpdir: string = tmpdir()): string {
 }
 
 /** OS network-zero wrapper for scripts/sim-world-runner.ts; the caller appends the runner path. Shared with the sim-world kernel. */
-export function sandboxedRunnerCommand(testRoot: string, cwd: string): { command: string; args: string[] } {
-  if (process.platform === 'darwin') return { command: '/usr/bin/sandbox-exec', args: ['-p', darwinNetworkZeroProfile(), process.execPath] };
+/** SIM-ISOLATION-AUTO-UNBLOCK: the isolation events a run must carry into its summary (both runner paths). */
+export function sandboxIsolationEvents(c: SimSandboxCommand): Array<{ kind: 'isolation-auto-unblocked' | 'isolation-in-process'; detail: string }> {
+  return [
+    ...(c.lifted ? [{ kind: 'isolation-auto-unblocked' as const, detail: c.lifted }] : []),
+    ...(c.isolation === 'in-process' ? [{ kind: 'isolation-in-process' as const, detail: c.note ?? 'in-process network guard only' }] : []),
+  ];
+}
+
+export function sandboxedRunnerCommand(testRoot: string, cwd: string): SimSandboxCommand {
+  if (process.platform === 'darwin') return { command: '/usr/bin/sandbox-exec', args: ['-p', darwinNetworkZeroProfile(), process.execPath], isolation: 'os' };
   if (process.platform === 'linux') return linuxNetworkSandbox(testRoot, cwd);
   throw new Error(`network-zero simulation has no supported OS sandbox for ${process.platform}; refusing to execute without network isolation`);
 }
@@ -2291,7 +2343,7 @@ function invokeSandboxedWorldRunner(
   scenarioFile: string,
   networkProbe = false,
   targetEnv?: { readonly target: ScenarioTarget; readonly realGuards?: ValidatedScenarioRealGuards },
-): string {
+): { output: string; isolation: ReturnType<typeof sandboxIsolationEvents> } {
   const testRoot = getTestStateRoot();
   if (!testRoot) throw new Error('sim worlds require an explicit --test universe');
   const cwd = process.cwd();
@@ -2301,7 +2353,7 @@ function invokeSandboxedWorldRunner(
   const args = [...sandbox.args, runner];
   const child = childProcess.spawnSync(command, args, {
     cwd, encoding: 'utf8',
-    env: { ...process.env, ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
+    env: { ...process.env, ...(sandbox.env ?? {}), ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
       ELANOUS_SIM_WORLD_SCENARIO: resolve(scenarioFile), ELANOUS_SIM_WORLD_OS_SANDBOXED: '1',
       ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0',
       ...(targetEnv ? {
@@ -2313,8 +2365,10 @@ function invokeSandboxedWorldRunner(
       } : {}) },
   });
   if (child.error) throw child.error;
-  if (child.status !== 0) throw new Error((child.stderr || child.stdout || `sandbox runner exited ${child.status}`).trim());
-  return child.stdout.trim();
+  const isolation = sandboxIsolationEvents(sandbox);
+  const tail = isolation.length ? ` [${isolation.map((e) => `${e.kind}: ${e.detail}`).join(' · ')}]` : '';
+  if (child.status !== 0) throw new Error(`${(child.stderr || child.stdout || `sandbox runner exited ${child.status}`).trim()}${tail}`);
+  return { output: child.stdout.trim(), isolation };
 }
 
 function readScenarioTargetDeclaration(scenarioFile: string): ScenarioTargetDeclaration {
@@ -2342,10 +2396,13 @@ export async function runWorldScenario(
   if (realGuards && existsSync(realGuards.stopFile)) {
     throw new Error(`real target stop switch active: ${realGuards.stopFile}`);
   }
-  const output = invokeSandboxedWorldRunner(world, scenarioFile, false, { target: selection.target, realGuards });
+  const { output, isolation } = invokeSandboxedWorldRunner(world, scenarioFile, false, { target: selection.target, realGuards });
   let result: WorldScenarioResult;
+  const isolationTail = isolation.length ? ` [${isolation.map((e) => `${e.kind}: ${e.detail}`).join(' · ')}]` : '';
   try { result = JSON.parse(output) as WorldScenarioResult; }
-  catch { throw new Error(`sim world runner returned invalid JSON: ${output}`); }
+  catch { throw new Error(`sim world runner returned invalid JSON: ${output}${isolationTail}`); }
+  // SIM-ISOLATION-AUTO-UNBLOCK: the isolation events ride in the result's observations (this path has no kernel summary events)
+  if (isolation.length) result = { ...result, observations: [...(result.observations ?? []), ...isolation.map((e) => ({ event: e.kind, verdict: e.detail }))] };
   const completed = applyDeviceFidelity(result) as WorldScenarioResult;
   recordSimWorldCoverage({ world, deviceIds: result.devices, pass: completed.pass, verdict: completed.verdict, recordingIds: result.recordingIds,
     scenarioFile, observations: completed.observations });
@@ -2431,7 +2488,7 @@ export function writeScenarioStopSwitch(
 
 /** Integration probe through the same runner and OS policy used by runWorldScenario. */
 export async function verifyWorldNetworkIsolation(world: SimWorld, scenarioFile: string): Promise<boolean> {
-  const output = invokeSandboxedWorldRunner(world, scenarioFile, true);
+  const { output } = invokeSandboxedWorldRunner(world, scenarioFile, true);
   try { return (JSON.parse(output) as { networkBlocked?: unknown }).networkBlocked === true; }
   catch { throw new Error(`sim world network probe returned invalid JSON: ${output}`); }
 }

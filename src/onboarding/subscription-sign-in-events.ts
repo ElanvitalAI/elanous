@@ -17,6 +17,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { agyBrowserSignIn } from './agy-browser-sign-in.js';
 import { sanitizeLine } from './sign-in-sanitize.js';
 import type { SignInDeps, SignInResult, SubscriptionVendor, VendorState } from './subscription-sign-in.js';
 
@@ -38,8 +39,8 @@ export interface EventIo {
   answer: (id: string) => Promise<unknown>;
 }
 
-/** Vendors the app can finish without a terminal. Antigravity (Google) is a full-screen TUI that needs /exit — not here yet. */
-export const DESKTOP_SIGN_IN_VENDORS: readonly SubscriptionVendor[] = ['codex', 'claude', 'grok', 'glm', 'openrouter'];
+/** Vendors the app can finish without a user-facing terminal. */
+export const DESKTOP_SIGN_IN_VENDORS: readonly SubscriptionVendor[] = ['codex', 'claude', 'agy', 'grok', 'glm', 'openrouter'];
 
 /** The shim directory: `open` (macOS), `xdg-open` (Linux), `browser` ($BROWSER) — URLs go to the sink, anything else to the real tool. */
 export function writeOpenShims(dir: string, sink: string, platform: NodeJS.Platform = process.platform): { pathPrefix: string; browser: string } {
@@ -67,7 +68,7 @@ export function writeOpenShims(dir: string, sink: string, platform: NodeJS.Platf
 }
 
 /** Watch the sink: every new URL line → one open-url event. Returns a stop function. */
-export function watchUrlSink(sink: string, onUrl: (url: string) => void, intervalMs = 250): () => void {
+export function watchUrlSink(sink: string, onUrl: (url: string) => void, intervalMs = 250): (() => void) & { flush: () => void } {
   let seen = 0;
   const tick = () => {
     let text = '';
@@ -79,7 +80,7 @@ export function watchUrlSink(sink: string, onUrl: (url: string) => void, interva
     }
   };
   const timer = setInterval(tick, intervalMs);
-  return () => { tick(); clearInterval(timer); };
+  return Object.assign(() => { tick(); clearInterval(timer); }, { flush: tick });
 }
 
 /** Run a vendor command with pipes (no terminal): its lines become sanitized `line` events. */
@@ -207,20 +208,45 @@ export async function runSignInEvents(service: string | undefined, deps: RunSign
   env.BROWSER = shims.browser;
   // Detection runs vendor status commands, and one of them (`agy -p /usage` signed out) opens Google's sign-in page by
   // itself (measured 12-03 on a clean macOS HOME). A page is shown only after the person picked a way in.
-  let armed = !!service;
+  let armed = false;
+  let agyActive = false;
+  let agyUrlShown: string | undefined;
+  const openAgyUrl = (url: string) => {
+    // A PTY settle callback can see a URL prefix before the rest of the write arrives.
+    if (agyUrlShown && (url.length <= agyUrlShown.length || !url.startsWith(agyUrlShown))) return;
+    agyUrlShown = url;
+    emit({ t: 'open-url', url });
+  };
   const stop = watchUrlSink(sink, (url) => {
-    if (armed) emit({ t: 'open-url', url });
+    if (agyActive) openAgyUrl(url);
+    else if (armed) emit({ t: 'open-url', url });
     else emit({ t: 'line', text: `A sign-in page opened while checking subscriptions was not shown (${sanitizeLine(url)}).` });
   });
   try {
     const kit = await import('./subscription-sign-in.js');
-    const hooks = eventDeps({ emit, answer }, { describe: kit.describeVendorState, ready: kit.ready, label: kit.SIGN_IN_CHOICE_LABEL }, () => { armed = true; });
+    armed = !!service && kit.parseVendorName(service) !== 'agy';
+    const hooks = eventDeps({ emit, answer }, { describe: kit.describeVendorState, ready: kit.ready, label: kit.SIGN_IN_CHOICE_LABEL }, () => { stop.flush(); armed = true; });
     const run = deps.run ?? (async (s, d) => (await import('./subscription-sign-in-cli.js')).runSignInCommand(s, d));
     // ChatGPT: Elanous's own sign-in (it opens its page through the shim and writes ~/.codex/auth.json, so the `codex` command
     // shares the login). The `codex login` CLI opens the browser itself on macOS (LaunchServices, not `open`/$BROWSER —
     // measured 12-04 on mbp), so in the app it is not used.
     const binary = (v: Parameters<typeof kit.vendorBinary>[0]) => (v === 'codex' ? null : kit.vendorBinary(v, env));
-    const result = await run(service, { ...hooks, isTTY: true, env, wsl: false, binary });
+    const result = await run(service, {
+      ...hooks, isTTY: true, env, wsl: false, binary,
+      agyBrowserSignIn: async (command, childEnv, timeoutMs, ptyOutputSettleMs) => {
+        armed = false;
+        stop.flush();
+        agyActive = true;
+        agyUrlShown = undefined;
+        try {
+          return await agyBrowserSignIn(command, childEnv, timeoutMs, ptyOutputSettleMs, openAgyUrl);
+        } finally {
+          stop.flush();
+          agyActive = false;
+        }
+      },
+    });
+    stop.flush();
     emit(result?.ok
       ? { t: 'done', ok: true, ...(result.brain ? { vendor: result.brain.vendor, model: result.brain.model } : {}) }
       : { t: 'done', ok: false, reason: result?.reason ?? 'stopped' });

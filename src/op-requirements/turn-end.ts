@@ -7,8 +7,8 @@ import { debug } from '../debug/log.js';
 import { liveByWake, routeDormant } from '../kit/mail-route/dormant.js';
 import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
 import {
-  decideTurnEnd, markStale, noteContinuationOpened, readStore, requirementStorePath, routeBlocked, seedRequirements, migrateUnreferencedDirectives, writeStore,
-  type Requirement, type SeedInput, type WaitFor, type WaitState,
+  decideTurnEnd, markStale, noteContinuationOpened, readStore, requirementStorePath, routeBlocked, seedRequirements, migrateUnreferencedDirectives, reconcileP0Closures, writeStore,
+  type P0ClosureFacts, type Requirement, type SeedInput, type WaitFor, type WaitState,
 } from './requirement-loop.js';
 import { boardVersion } from '../release-loop/board-version.js';
 
@@ -106,17 +106,52 @@ async function mailRecipients(): Promise<(msgId: string) => string | undefined> 
   }
 }
 
+/** Generated repair and auto cells carry an exact PR source. Mentions in prose are not bindings. */
+export function p0ClosureCell(version: string, item: { id: string; status: string; source?: string }): P0ClosureFacts['cells'][number] {
+  const pr = Number(/^PR #([1-9]\d*)$/u.exec(item.source ?? '')?.[1]);
+  return { version, id: item.id, status: item.status, ...(Number.isSafeInteger(pr) ? { pr } : {}) };
+}
+
 /** P0 cells of the current release owned by OP ⊕ OP's open follow-up commitments bound to a waker. */
-async function defaultGather(seat: string): Promise<{ seed: SeedInput; waitState: (r: Requirement) => WaitState }> {
+async function defaultGather(seat: string, requirements: readonly Requirement[]): Promise<{ seed: SeedInput; waitState: (r: Requirement) => WaitState }> {
   const seed: SeedInput = {};
-  try {
-    const { listChecklist, ownerMatches } = await import('../release-loop/checklist.js');
-    const { releaseLedgerRoot } = await import('../instance/resolve.js');
-    const version = boardVersion();
-    seed.p0Cells = listChecklist(version, releaseLedgerRoot()).items
-      .filter((item) => item.priority === 'P0' && ownerMatches(item.owner, seat))
-      .map((item) => ({ version, id: item.id, title: item.title, status: item.status, ...(item.owner ? { owner: item.owner } : {}) }));
-  } catch (error) { debug.log(CATEGORY, 'gather-failed', { source: 'checklist', error: String(error).slice(0, 200) }); }
+  const { listChecklist, ownerMatches } = await import('../release-loop/checklist.js');
+  const { releaseLedgerRoot } = await import('../instance/resolve.js');
+  let currentVersion: string | undefined;
+  try { currentVersion = boardVersion(); }
+  catch (error) { debug.log(CATEGORY, 'gather-failed', { source: 'board-version', error: String(error).slice(0, 200) }); }
+  const tracked = new Map<string, Set<string>>();
+  for (const row of requirements) {
+    if (row.source.kind !== 'p0-cell' || (row.status !== 'open' && row.status !== 'blocked' && row.status !== 'expired')) continue;
+    const { version, cellId } = row.source;
+    const ids = tracked.get(version) ?? new Set<string>();
+    ids.add(cellId);
+    tracked.set(version, ids);
+  }
+  const cells: P0ClosureFacts['cells'][number][] = [];
+  for (const version of new Set(currentVersion ? [currentVersion, ...tracked.keys()] : tracked.keys())) {
+    try {
+      const items = listChecklist(version, releaseLedgerRoot()).items;
+      const owned = version === currentVersion
+        ? items.filter(item => item.priority === 'P0' && ownerMatches(item.owner, seat))
+        : [];
+      if (version === currentVersion) seed.p0Cells = owned.map(item => ({ ...item, version }));
+      const existing = tracked.get(version);
+      const ownedIds = new Set(owned.map(item => item.id));
+      for (const item of items) {
+        if (!existing?.has(item.id) && !ownedIds.has(item.id)) continue;
+        cells.push(p0ClosureCell(version, item));
+      }
+    } catch (error) { debug.log(CATEGORY, 'gather-failed', { source: 'checklist', version, error: String(error).slice(0, 200) }); }
+  }
+  let mergedPrs: ReadonlySet<number> = new Set();
+  if (cells.some(cell => cell.pr !== undefined && cell.status !== 'green' && cell.status !== 'done')) {
+    try {
+      const { defaultGreenTriageGitLog, parseMergeLog } = await import('../release-loop/green-triage.js');
+      mergedPrs = new Set(parseMergeLog(defaultGreenTriageGitLog().log).keys());
+    } catch (error) { debug.log(CATEGORY, 'gather-failed', { source: 'merged-prs', error: String(error).slice(0, 200) }); }
+  }
+  seed.p0ClosureFacts = { cells, mergedPrs };
   const wakerStatus = new Map<string, { status: WaitState; wait: WaitFor }>();
   try {
     const { CommitmentLedger } = await import('../commitment/ledger.js');
@@ -149,15 +184,17 @@ export async function runRequirementTurnEnd(deps: RequirementTurnEndDeps): Promi
   const log = deps.log ?? ((c, e, d) => debug.log(c, e, d));
   const now = (deps.now ?? (() => new Date()))();
   const path = requirementStorePath(deps.stateRoot ? deps.stateRoot() : await defaultStateRoot(), deps.seat);
+  const gathered = await (deps.gather ?? (() => defaultGather(deps.seat!, readStore(path).requirements)))();
   const store = readStore(path);
+  const alreadyClosed = new Set(store.requirements.filter(r => r.status === 'closed').map(r => r.id));
   // R ④ — CEO requirements stored before this build with no evidence refs close as «superseded: pre-unify migration» (one digest line).
   const migrated = migrateUnreferencedDirectives(store, now.toISOString());
   if (migrated.length) {
     log(CATEGORY, 'superseded-pre-unify', { requirementIds: migrated, count: migrated.length });
     deps.notify?.(`requirements: ${migrated.length} pre-unify CEO item(s) without cell/PR/metric refs closed as superseded (pre-unify migration)`);
   }
-  const gathered = await (deps.gather ?? (() => defaultGather(deps.seat!)))();
   seedRequirements(store, { ...gathered.seed, ...(deps.humanTurn ? { directives: [{ human: true, ...deps.humanTurn }] } : {}) }, now.toISOString());
+  if (gathered.seed.p0ClosureFacts) reconcileP0Closures(store, gathered.seed.p0ClosureFacts, now.toISOString());
   const decision = decideTurnEnd(store, { now, waitState: gathered.waitState });
   if (decision.escalated.length) log(CATEGORY, 'escalated', { requirementIds: decision.escalated, count: decision.escalated.length });
   for (const e of decision.expired) log(CATEGORY, 'expired', { requirementId: e.requirementId, line: e.line });
@@ -185,6 +222,14 @@ export async function runRequirementTurnEnd(deps: RequirementTurnEndDeps): Promi
   }
   if (decision.capped.length) log(CATEGORY, 'capped', { requirementIds: decision.capped });
   writeStore(path, store);
+  for (const r of store.requirements) {
+    if (r.source.kind !== 'p0-cell' || r.status !== 'closed' || alreadyClosed.has(r.id)) continue;
+    const evidence = r.evidence;
+    if (evidence?.kind === 'pr' || evidence?.kind === 'checklist') {
+      const ref = evidence.kind === 'pr' ? `pr:${evidence.number}` : `checklist:${evidence.cellId}:${evidence.status}`;
+      log(CATEGORY, 'closed', { requirementId: r.id, evidence: ref });
+    }
+  }
   return result;
 }
 

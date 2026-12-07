@@ -61,6 +61,12 @@ export interface ResolveTimeZoneDeps {
  *  못한다(실측 확인). 반면 `Intl` 은 OS 설정을 직접 읽어 그 경우에도 올바른 지역을
  *  돌려준다. 그래서 env 보다 OS 를 **뒤**에 두되 fallback 으로 반드시 둔다. */
 let configTimeZoneSource: (() => string | undefined) | undefined;
+let storedTimeZoneSource: (() => string | undefined) | undefined;
+
+/** Standalone scheduling registers its lightweight reader before full config is loaded. */
+export function setStoredTimeZoneSource(fn: () => string | undefined): void {
+  storedTimeZoneSource = fn;
+}
 
 /** Config 소유자가 로드될 때 등록한다. 이 바닥 모듈은 config 를 로드하지 않는다.
  * 반환된 함수는 이전 소스를 복원한다(격리 테스트에서만 사용). */
@@ -74,7 +80,7 @@ export function resolveTimeZone(deps: ResolveTimeZoneDeps = {}): ResolvedTimeZon
   let cfg = deps.configTimeZone;
   if (!('configTimeZone' in deps)) {
     try {
-      cfg = configTimeZoneSource?.();
+      cfg = (configTimeZoneSource ?? storedTimeZoneSource)?.();
     } catch { /* config 미가용(부팅 초기·격리 테스트) — 아래로 */ }
   }
   if (typeof cfg === 'string' && isValidTimeZone(cfg.trim())) {

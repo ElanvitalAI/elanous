@@ -8,7 +8,7 @@
 // Q 어떻게 «충족·만료 때만 주인을 한 번 깨우는» 약속을 실제로 지키나 — 쌓인 1,449 를 한꺼번에 깨우지 않고?
 // A 그래프 러너 레시피 하나(graphs/triggers/cond-watch-sweep.yaml · 5분)가 전 자리의 armed 깨우개를 한 번씩 잰다:
 //   · 지평을 `staleMs`(30분) 넘게 지난 것 = 묵은 것 → 아무도 깨우지 않고 정리(retireStaleWaker): 로컬 원장 조건이 지금 차
-//     있으면 약속을 근거와 함께 닫고(조용한 satisfied), 아니면 `stale` 로 거둔다. 사실은 기록되고 아무도 깨우지 않는다.
+//     있거나 PR이 머지됐으면 약속을 근거와 함께 닫는다(조용한 satisfied). PR 탐침 실패는 다음 틱에 다시 잰다.
 //   · 다른 살아 있는 감시가 지키는 것 = 건너뜀(두 번 깨우지 않는다).
 //   · 나머지 = evaluateWaker 그대로(충족 → 약속 닫고 한 번 깨움 · 만료 → 한 번 깨움 · 아니면 대기). 한 틱의 깨움은 `maxWakes`
 //     까지 — 넘치면 다음 틱으로 미룬다(깨움 폭주 막이).
@@ -102,16 +102,28 @@ export async function sweepConditions(opts: SweepOptions = {}, deps: SelfTimerDe
   for (const seat of seats) {
     try { armed.push(...listWakers(seat, { ...deps, root }).filter(w => w.status === 'armed')); } catch { /* a half-written file reads next tick */ }
   }
-  // Oldest horizon first — the longest-waiting owner hears first when the wake cap bites.
-  armed.sort((a, b) => Date.parse(a.deadlineAt) - Date.parse(b.deadlineAt) || a.id.localeCompare(b.id));
+  const isStalePr = (w: WakerRecord) => w.autoClose && w.condition.startsWith('pr-merged:') &&
+    now.getTime() - Date.parse(w.deadlineAt) > staleMs;
+  // Give stale PR retries a turn after watches that have never had a post-horizon probe.
+  const retryAt = (w: WakerRecord) => {
+    if (!isStalePr(w) || !w.lastCheckedAt) return 0;
+    const checkedAt = Date.parse(w.lastCheckedAt);
+    return checkedAt > Date.parse(w.deadlineAt) ? checkedAt : 0;
+  };
+  armed.sort((a, b) => retryAt(a) - retryAt(b) || Date.parse(a.deadlineAt) - Date.parse(b.deadlineAt) || a.id.localeCompare(b.id));
   const rows: SweepRow[] = [];
   let wakes = 0; let probes = 0;
+  let stalePrProbeFailed = false;
   for (const w of armed) {
     const row = (outcome: SweepOutcome, evidence?: string) => rows.push({ seat: w.seat, wakerId: w.id, condition: w.condition, outcome, ...(evidence ? { evidence } : {}) });
     const overdue = now.getTime() - Date.parse(w.deadlineAt);
     try {
       if (overdue > staleMs) {
         if (opts.dryRun) { row('would-retire'); continue; }
+        if (isStalePr(w)) {
+          if (stalePrProbeFailed || probes >= maxProbes) { row('deferred'); continue; }
+          probes++;
+        }
         const r = await retireStaleWaker(w.seat, w.id, { ...deps, root });
         row(r.outcome, r.waker.evidence);
         continue;
@@ -131,7 +143,10 @@ export async function sweepConditions(opts: SweepOptions = {}, deps: SelfTimerDe
       const tick = await evaluateWaker(w.seat, w.id, { ...deps, root });
       row(tick.outcome, tick.waker.evidence);
       if (WAKE_OUTCOMES.has(tick.outcome)) wakes++;
-    } catch { row('unmeasured'); }
+    } catch {
+      if (isStalePr(w)) stalePrProbeFailed = true;
+      row('unmeasured');
+    }
   }
   const counts: Partial<Record<SweepOutcome, number>> = {};
   for (const r of rows) counts[r.outcome] = (counts[r.outcome] ?? 0) + 1;

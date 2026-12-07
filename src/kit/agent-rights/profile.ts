@@ -162,11 +162,11 @@ const repoRootDefault = (): string => resolve(import.meta.dir, '../../..');
 export const profilePath = (name: string, repoRoot = repoRootDefault()): string => join(repoRoot, 'graphs', 'policies', 'agent-rights', `${name}.yaml`);
 
 /** `graphs/policies/agent-rights/<name>.yaml` → the profile. Throws on a missing / broken file. */
-export function loadProfile(name: string, repoRoot = repoRootDefault()): RightsProfileDef {
+export function loadProfile(name: string, repoRoot = repoRootDefault(), parseYaml: (text: string) => unknown = parse): RightsProfileDef {
   if (!NAME_RE.test(name)) throw new Error(`agent-rights profile: ${name} is not a profile name`);
   const p = profilePath(name, repoRoot);
   if (!existsSync(p)) throw new Error(`agent-rights profile: no ${p}`);
-  const doc = parse(readFileSync(p, 'utf8')) as Record<string, unknown> | null;
+  const doc = parseYaml(readFileSync(p, 'utf8')) as Record<string, unknown> | null;
   const r = parseProfile(doc?.profile);
   if (!r.profile) throw new Error(`agent-rights profile ${name}: ${r.errors.join(' · ')}`);
   return r.profile;
@@ -188,19 +188,19 @@ function convergeDenyRules(raw: unknown, ref: string): ProfileDenyRule[] {
 }
 
 /** The `rights:` block of an agent.yaml. Pure on the given loaders. `dir` = the agent dir (relative `also` files). */
-export function resolveAgentRights(raw: unknown, dir: string, repoRoot = repoRootDefault()): { rights: EffectiveRights | null; errors: string[] } {
+export function resolveAgentRights(raw: unknown, dir: string, repoRoot = repoRootDefault(), parseYaml: (text: string) => unknown = parse): { rights: EffectiveRights | null; errors: string[] } {
   if (raw === undefined || raw === null) return { rights: null, errors: [] };
   if (!isObj(raw)) return { rights: null, errors: ['rights must be { profile: <name>, also?: [<ref>] }'] };
   const name = s(raw.profile);
   let profile: RightsProfileDef;
-  try { profile = loadProfile(name, repoRoot); } catch (e) { return { rights: null, errors: [`rights.profile: ${(e as Error).message}`] }; }
+  try { profile = loadProfile(name, repoRoot, parseYaml); } catch (e) { return { rights: null, errors: [`rights.profile: ${(e as Error).message}`] }; }
   const errors: string[] = []; const tables: RightsTable[] = []; const extra: ProfileDenyRule[] = []; const refs: string[] = [`graphs/policies/agent-rights/${name}.yaml`];
   for (const ref of strs(raw.also)) {
     const [file, key] = ref.split('#');
     const path = file!.startsWith('graphs/') ? join(repoRoot, file!) : join(dir, normalize(file!));
     if (!file || isAbsolute(file) || normalize(file).startsWith('..') || !existsSync(path)) { errors.push(`rights.also: ${ref} not found`); continue; }
     try {
-      const doc = parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+      const doc = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
       const sec = doc?.[key ?? 'rights'];
       if (isObj(sec) && Array.isArray(sec.actions)) {
         const t = file!.startsWith('graphs/') ? loadRights(ref, repoRoot) : parseRights(sec).table;

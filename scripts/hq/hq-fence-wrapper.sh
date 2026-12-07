@@ -42,6 +42,8 @@ FL_LOCAL="$CONFIG_DIR/hq/local.json"
 FL_SEEN="$HOME/.elanous-hq/seen-generation"
 if [ -z "$LIMIT" ]; then WHY=unknown-role
 elif [ $# -eq 0 ] || [ -z "$*" ]; then WHY=no-command
+elif [ -e "$CONFIG_DIR/hq/WRITE-FREEZE" ] || [ -L "$CONFIG_DIR/hq/WRITE-FREEZE" ] ||
+     [ -e "${ELANOUS_STATE_DIR:-$CONFIG_DIR}/hq/WRITE-FREEZE" ] || [ -L "${ELANOUS_STATE_DIR:-$CONFIG_DIR}/hq/WRITE-FREEZE" ]; then WHY=write-freeze
 elif [ -z "$TIMEOUT" ]; then WHY=no-watchdog
 elif [ -L "$FL_CACHE" ] || [ ! -f "$FL_CACHE" ] || [ ! -r "$FL_CACHE" ]; then WHY=cache-unreadable
 elif [ -L "$FL_HOST_FILE" ] || [ ! -f "$FL_HOST_FILE" ] || [ ! -r "$FL_HOST_FILE" ]; then WHY=no-host-file

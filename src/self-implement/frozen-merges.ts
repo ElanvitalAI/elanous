@@ -1,7 +1,7 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dlopen, FFIType } from 'bun:ffi';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tryAdvisoryFileLock } from '../storage/advisory-file-lock.js';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
 import { enterJourneyNode, exitJourneyNode, passJourneyNode, withJourneyNodeSync } from '../self-dev/graph-journey-nodes.js';
@@ -15,45 +15,17 @@ export type ResumedMerge = FrozenMerge & { resumed: true };
 
 function queuePath(root: string): string { return join(root, 'landing-freeze-pending.json'); }
 
-/** flock(2) through bun:ffi — the kernel drops the lock when its holder exits, so there is no stale lock to reclaim
- *  and no reclaim race. The lock file itself is never deleted (unlinking a flock file would split later lockers). */
-const LOCK_EX = 2, LOCK_NB = 4;
-let flockCall: ((fd: number, op: number) => number) | undefined;
-function flock(fd: number, op: number): number {
-  if (!flockCall) {
-    const names = process.platform === 'darwin' ? ['libc.dylib'] : ['libc.so.6', `libc.musl-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}.so.1`];
-    let lastError: unknown;
-    for (const name of names) {
-      try {
-        const lib = dlopen(name, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-        flockCall = (descriptor, operation) => lib.symbols.flock(descriptor, operation) as number;
-        break;
-      } catch (error) { lastError = error; }
-    }
-    if (!flockCall) throw new Error(`flock unavailable (${names.join(', ')}): ${String(lastError)}`);
-  }
-  return flockCall(fd, op);
-}
-
-export function tryLandingLock(path: string): (() => void) | null {
-  mkdirSync(dirname(path), { recursive: true });
-  const fd = openSync(path, 'a', 0o600);
-  if (flock(fd, LOCK_EX | LOCK_NB) !== 0) { closeSync(fd); return null; }
-  let released = false;
-  return () => { if (!released) { released = true; closeSync(fd); } };
-}
-
-function tryLock(path: string): (() => void) | null { return tryLandingLock(path); }
+export function tryLandingLock(path: string): (() => void) | null { return tryAdvisoryFileLock(path); }
 
 function lockedQueue<T>(root: string, action: () => T): T {
   mkdirSync(root, { recursive: true });
   const path = join(root, 'landing-freeze-pending.lock');
   const deadline = Date.now() + 5_000;
-  let release = tryLock(path);
+  let release = tryLandingLock(path);
   while (!release) {
     if (Date.now() >= deadline) throw new Error(`frozen merge queue lock busy: ${path}`);
     Bun.sleepSync(25);
-    release = tryLock(path);
+    release = tryLandingLock(path);
   }
   try { return action(); }
   finally { release(); }
@@ -168,7 +140,7 @@ export function claimPath(key: { prNumber: number; repoRoot: string }, root: str
 
 function claimFrozenMerge(entry: FrozenMerge, root: string): { release: () => void } | null {
   mkdirSync(root, { recursive: true });
-  const release = tryLock(claimPath(entry, root));
+  const release = tryLandingLock(claimPath(entry, root));
   return release ? { release } : null;
 }
 
@@ -236,7 +208,7 @@ function admitLandingMergeUnobserved(
         const key = { prNumber: claimKey.prNumber, repoRoot: repoIdentity(claimKey.repoRoot), headCommit: claimKey.headCommit };
         const queued = () => readQueue(root).some((item) => item.prNumber === key.prNumber && item.repoRoot === key.repoRoot);
         if (existsSync(claimPath(key, root)) || queued()) {
-          const probe = tryLock(claimPath(key, root));
+          const probe = tryLandingLock(claimPath(key, root));
           if (!probe) { landing.end(); return { kind: 'taken' }; }
           claim = { release: probe };
           ownHead = key;

@@ -413,6 +413,35 @@ test('registry isolates invalid root and stage while retaining valid loop entrie
   expect(JSON.stringify(listAllLoops(f.opts))).not.toBe('[]');
 });
 
+test('a duplicate loop graph_id isolates only the clashing graphs and keeps the rest listing (LOOP-DUP-GRAPHID)', () => {
+  const f = fixture();
+  // 12-07: graphs/ops/codex-mirror.yaml ⊕ graphs/triggers/codex-mirror.yaml shared graph_id codex-mirror → the whole
+  // registry threw and `eln loop list` · `loop status DSP|BRD|COS` went red. Three copies to show every twin is dropped.
+  for (const dir of ['ops', 'triggers', 'zz']) {
+    mkdirSync(join(f.root, 'graphs', dir), { recursive: true });
+    writeFileSync(join(f.root, 'graphs', dir, 'twin.yaml'), "graph_id: twin\nloop:\n  root: 수호자\n  trigger:\n    cron: '*/30 * * * *'\n");
+  }
+  const logged: unknown[] = [];
+  const log = spyOn(debug, 'log').mockImplementation((_cat: string, event: string, data?: unknown) => { if (event === 'graph-duplicate-id') logged.push(data); });
+  const written: string[] = [];
+  const stderr = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { written.push(String(chunk)); return true; });
+  try {
+    expect(listLoops(f.opts).map(loop => loop.id)).toEqual(['daily', 'event']);
+    expect(written.filter(line => line.includes('duplicate loop graph_id twin'))).toHaveLength(1);
+    expect(listLoops(f.opts).map(loop => loop.id)).toEqual(['daily', 'event']);
+    expect(written.filter(line => line.includes('duplicate loop graph_id twin'))).toHaveLength(1);
+    expect(loopStatus('daily', f.opts)).toMatchObject({ id: 'daily' });
+    expect(() => loopStatus('twin', f.opts)).toThrow('loop isolated: duplicate graph_id twin (graphs/ops/twin.yaml · graphs/triggers/twin.yaml · graphs/zz/twin.yaml)');
+    expect(() => listAllLoops(f.opts)).not.toThrow();
+  } finally { log.mockRestore(); stderr.mockRestore(); }
+  expect(logged[0]).toEqual({ id: 'twin', files: ['graphs/ops/twin.yaml', 'graphs/triggers/twin.yaml', 'graphs/zz/twin.yaml'] });
+  // a copy the registry drops anyway (off-list root) never isolates a valid one, whatever the file order
+  writeFileSync(join(f.root, 'graphs', 'aa-solo.yaml'), "graph_id: solo\nloop:\n  root: 수호자\n  trigger:\n    events: [manual]\n");
+  writeFileSync(join(f.root, 'graphs', 'zz', 'solo.yaml'), "graph_id: solo\nloop:\n  root: 기타\n  trigger:\n    events: [manual]\n");
+  const quiet = spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try { expect(listLoops(f.opts).map(loop => loop.id)).toEqual(['solo', 'daily', 'event']); } finally { quiet.mockRestore(); }
+});
+
 test('new graph cron uses the state root and rejects cron metacharacters', () => {
   const f = fixture();
   expect(loopCronLogPath('daily', f.stateRoot)).toBe(join(f.stateRoot, 'loop-logs', 'elanous-loop-daily.log'));
@@ -497,7 +526,8 @@ test('loop CLI exposes the five lifecycle actions with safe mutation flags', () 
   const program = new Command();
   registerLoopCommands(program);
   const loop = program.commands.find(c => c.name() === 'loop');
-  expect(loop?.commands.map(c => c.name())).toEqual(['body', 'agent', 'list', 'activity', 'status', 'start', 'stop', 'cron', 'run', 'package', 'trigger', 'index', 'owners', 'view', 'butler', 'demote', 'promote', 'guardian']);
+  // contains, not equals: later loop verbs (homeostasis · dump · probe · templates) must not turn this lifecycle check red
+  expect(loop?.commands.map(c => c.name())).toEqual(expect.arrayContaining(['body', 'agent', 'list', 'activity', 'status', 'start', 'stop', 'cron', 'run', 'package', 'trigger', 'index', 'owners', 'view', 'butler', 'demote', 'promote', 'guardian']));
   expect(loop?.commands.find(c => c.name() === 'start')?.options.map(o => o.long)).toContain('--yes');
   expect(loop?.commands.find(c => c.name() === 'stop')?.options.map(o => o.long)).toContain('--yes');
   expect(loop?.commands.find(c => c.name() === 'run')?.options.map(o => o.long)).toContain('--dry-run');

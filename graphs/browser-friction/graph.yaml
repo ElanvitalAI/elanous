@@ -1,0 +1,31 @@
+# Observations are ledger counts. The decision uses the policy threshold, independent of the partner prose.
+# Failed stages are recorded in the graph run. Retry the CLI after restoring the model or output directory.
+graph_id: browser-friction-absorb
+version: 1
+entry_node: read-ledgers
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: read-ledgers, kind: observe, recipe: 'handler:read-ledgers', max_visits: 1 }
+  - { node_id: group, kind: agent, recipe: 'handler:group', max_visits: 1 }
+  - { node_id: partner-report, kind: prompt, recipe: 'prompt:partner-report', max_visits: 1 }
+  - node_id: repeated-gap
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [draft, report-only]
+      rules:
+        - { when: 'group_eligible > 0', choice: draft }
+      default_choice: report-only
+  - { node_id: draft, kind: agent, recipe: 'handler:draft', max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: 'handler:verify', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: read-ledgers, on: outcome, map: { ok: group, fail: failed } }
+  - { from: group, on: outcome, map: { ok: partner-report, fail: failed } }
+  - { from: partner-report, on: outcome, map: { ok: repeated-gap, fail: failed } }
+  - { from: repeated-gap, on: outcome, map: { draft: draft, report-only: verify, failed: failed } }
+  - { from: draft, on: outcome, map: { ok: verify, fail: failed } }
+  - { from: verify, on: outcome, map: { ok: done, fail: failed } }

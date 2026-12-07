@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-REHEARSAL-WAIVE-STILL-STOPS
+    module: src/ux-sim/sim-world/release/rehearsal-waive-still-stops.ts

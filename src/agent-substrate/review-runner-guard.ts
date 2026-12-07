@@ -11,7 +11,7 @@
  *   the end names exactly which side changed (#38047 body edited mid-review).
  * - one review-slot ledger: OP and RES launches share the existing
  *   `review-acp-slots/<n>.d` registry, keyed by PR+head, bounded by the canonical
- *   review cap file (read, never written).
+ *   review cap from stage-slots policy and the guardian snapshot.
  *
  * Every side effect goes through injected seams so tests use fake git/gh/fs clocks.
  */
@@ -211,11 +211,9 @@ export const TERMINAL_REFUSAL_REASONS: ReadonlySet<string> = new Set<string>();
 
 export interface LedgerDeps {
   root: string;
-  /** Canonical review cap file (K-EAST heavy-slot-review-cap.txt). Read only. */
-  capFile: string;
-  /** STAGE-SLOTS-AUTO ③: the guardian's review cap (graphs/policies/stage-slots.yaml stages.review · fresh snapshot) — when it
-   *  answers a number it replaces the cap file · null = stale / absent → the cap file. */
+  /** Optional injected cap source. Production reads the guardian and stage-slots policy. */
   capOverride?(): number | null;
+  stateRoot?: string;
   now(): number;
   host: string;
   pid: number;
@@ -232,17 +230,6 @@ export type AcquireResult =
   | { status: 'terminal-refusal'; record: Record<string, unknown> }
   | { status: 'ledger-busy' }
   | { status: 'cap-unavailable'; reason: string };
-
-export function readCanonicalReviewCap(capFile: string): { cap: number } | { reason: string } {
-  try {
-    const raw = readFileSync(capFile, 'utf8').trim();
-    if (!/^\d+$/.test(raw)) return { reason: 'review-cap-not-integer' };
-    const cap = Number(raw);
-    return cap >= 1 ? { cap } : { reason: 'review-cap-disabled' };
-  } catch {
-    return { reason: 'review-cap-file-missing' };
-  }
-}
 
 function safeKey(pr: string, head: string): string {
   return `${pr.replace(/\D/g, '')}-${head.toLowerCase().replace(/[^0-9a-f]/g, '')}`;
@@ -314,10 +301,11 @@ export class ReviewSlotLedger {
     return reclaimed;
   }
 
-  /** The cap in force: the guardian's review cap when fresh, else the canonical cap file. */
+  /** The cap in force, shared with review planning. */
   cap(): { cap: number } | { reason: string } {
-    const o = (() => { try { return this.deps.capOverride?.() ?? null; } catch { return null; } })();
-    return typeof o === 'number' && Number.isInteger(o) && o >= 1 ? { cap: o } : readCanonicalReviewCap(this.deps.capFile);
+    const { liveReviewSlots } = require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js');
+    const slots = liveReviewSlots({ now: this.deps.now(), stateRoot: this.deps.stateRoot, capOverride: this.deps.capOverride });
+    return slots ? { cap: slots.cap } : { reason: 'review-cap-policy-unavailable' };
   }
 
   reclaimStale(): { reclaimed: string[] } | { status: 'ledger-busy' } | { status: 'cap-unavailable'; reason: string } {

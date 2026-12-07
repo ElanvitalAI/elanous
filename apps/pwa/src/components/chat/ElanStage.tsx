@@ -27,6 +27,7 @@ import { HitlCardFor } from '@/components/hitl/HitlCard';
 import { useHitlDecisionFor } from '@/components/hitl/hitl-store';
 import { debugLog } from '@/lib/debug';
 import { onStageLink, postStageLink, stageWorkUrl, type StageLink } from '@/lib/stage-link';
+import { OrganStageSelection } from './OrganRunCard';
 import { useIsDesktopApp } from './use-stage-link';
 import { elapsedLabel } from '@/lib/work-canvas';
 import {
@@ -44,11 +45,11 @@ interface StageFeed { state: StageState; policy: StagePolicy | null; animateFrom
  * DESKTOP-SIDE-PANEL-WORK: inside the desktop app (`organLink`) the list is read even with no project, and every organ start /
  * end on it goes out as a «live» / «dissolved» link — the side panel's Work tab follows real organs, not only this chat's bloom.
  */
-function useStageFeed(project: string | null, organLink: ((link: StageLink) => void) | null): StageFeed {
+function useStageFeed(project: string | null, organLink: ((link: StageLink) => void) | null, selected: string | null): StageFeed {
   const { client } = useDaemon();
   const [feed, setFeed] = useState<StageFeed>({ state: initialStage(), policy: null, animateFrom: 1, lastLineAt: 0, stale: false });
   useEffect(() => {
-    if (!project && !organLink) return;
+    if (!project && !organLink && !selected) return;
     const ac = new AbortController();
     (async () => {
       const policy = (await stageApi.policy(client)).policy;
@@ -77,7 +78,8 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
           for (const o of moves.dissolved) organLink({ kind: 'dissolved', organ: o });
           if (moves.started.length || moves.dissolved.length) debugLog('desktop.stage', { started: moves.started, dissolved: moves.dissolved });
         }
-        const organ = organForChat(list.organs, project);
+        const target = selected ? list.organs.find(o => o.organ === selected) : null;
+        const organ = selected && !target?.dissolved ? target : organForChat(list.organs, project);
         // An organ already running when the chat opened is caught up without replaying its old movements.
         const catchUp = first;
         first = false;
@@ -127,7 +129,7 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
       }
     })().catch((e) => { if (!ac.signal.aborted) { setFeed((f) => ({ ...f, stale: true })); debugLog('desktop.stage', { error: e instanceof Error ? e.message : String(e) }); } });
     return () => ac.abort();
-  }, [client, project, organLink]);
+  }, [client, project, organLink, selected]);
   return feed;
 }
 
@@ -353,7 +355,8 @@ export function WireLayer({ wires, rects, state, policy }: { wires: readonly Sta
  */
 export function ElanStage({ project, children }: { project: string | null; children: ReactNode }) {
   const desktop = useIsDesktopApp();
-  const feed = useStageFeed(project, desktop ? desktopOrganLink : null);
+  const [selection, setSelection] = useState<{ project: string | null; stageRef: string } | null>(null);
+  const feed = useStageFeed(project, desktop ? desktopOrganLink : null, selection?.project === project ? selection.stageRef : null);
   const { state, policy, animateFrom, lastLineAt, stale } = feed;
   const reduceMotion = usePrefersReducedMotion();
   const effectsOn = useStageEffectsPref();
@@ -538,8 +541,13 @@ export function ElanStage({ project, children }: { project: string | null; child
   const cols = members.length <= 1 ? 'grid-cols-1' : members.length <= 4 || (wide && !desktop) ? 'grid-cols-2' : 'grid-cols-3';
   const captain = state.captain ? state.tiles[state.captain] : undefined;
 
+  const openRun = (stageRef: string) => {
+    setSelection({ project, stageRef });
+    setFolded(false);
+  };
   if (!bloomed || !policy || !captain) {
     return (
+      <OrganStageSelection.Provider value={openRun}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {state.phase === 'dissolved' && state.organ && (
           <div data-elanous-stage-summary className="mx-4 mt-3 shrink-0 rounded-lg border border-border bg-card px-3 py-2 text-sm">
@@ -560,14 +568,16 @@ export function ElanStage({ project, children }: { project: string | null; child
         )}
         {children}
       </div>
+      </OrganStageSelection.Provider>
     );
   }
 
   const ticker = state.ticker[state.ticker.length - 1];
   return (
+    <OrganStageSelection.Provider value={openRun}>
     <div ref={root} data-elanous-elan-stage={state.organ ?? ''} data-phase={state.phase} data-folded={folded ? '' : undefined} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
-        <span className="rounded-full border border-border px-2 py-0.5 font-medium">Organ {state.organ} · g{state.gen} · {state.order.length} Elans</span>
+        <span className="rounded-full border border-border px-2 py-0.5 font-medium">{state.title ?? state.organ} · g{state.gen} · {state.order.length} Elans</span>
         {stale && <span data-elanous-stage-stale className="text-[var(--status-need,#e2412f)]">stale — reconnecting</span>}
         <span className="min-w-0 flex-1 truncate text-muted-foreground" data-elanous-stage-ticker>{!motion && ticker ? `${ticker.type}${ticker.who ? ` · ${state.tiles[ticker.who]?.name ?? ticker.who}` : ''} · ${ticker.text}` : state.title ?? ''}</span>
         <span className="shrink-0 text-muted-foreground"><kbd>⌘⇧T</kbd> {folded ? 'unfold' : 'fold'} · <kbd>⌘1–{Math.min(policy.tiles.focusKeys, shown.shown.length)}</kbd> focus</span>
@@ -630,5 +640,6 @@ export function ElanStage({ project, children }: { project: string | null; child
       {!folded && wires.length > 0 && <WireLayer wires={wires} rects={wireRects} state={state} policy={policy} />}
       <canvas ref={canvas} aria-hidden className="pointer-events-none absolute inset-0 h-full w-full" data-elanous-stage-fx />
     </div>
+    </OrganStageSelection.Provider>
   );
 }

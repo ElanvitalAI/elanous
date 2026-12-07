@@ -27,7 +27,7 @@ import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
   compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, hasWouldRunSteps, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
-  releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
+  releaseHome, releaseRunnableSince, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
 } from '../release-loop/release-graph-exec.js';
 import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
 import { liveReleaseSlots, readStageSignals, recordStageSignal, stageSignalsPath } from '../kit/stage-slots/live.js';
@@ -78,6 +78,7 @@ export function recordReleaseStageSignal(
   waiting: number,
   capOverride: number | null,
   nowMs: number,
+  waitMinutes?: readonly number[],
 ): boolean {
   try {
     const sigPath = stageSignalsPath(stateRoot);
@@ -111,7 +112,7 @@ export function recordReleaseStageSignal(
     if (rehearsalRed > 0) refused['rehearsal-red'] = rehearsalRed;
     if (rollback > 0) refused.rollback = rollback;
     const cap = capOverride ?? 1;
-    return recordStageSignal(releaseSignalOf({ waiting, cap, done, refused }, new Date(nowMs)), { path: sigPath });
+    return recordStageSignal(releaseSignalOf({ waiting, cap, done, refused, waitMinutes }, new Date(nowMs)), { path: sigPath });
   } catch { return false; }
 }
 
@@ -478,7 +479,12 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
           const signalNowMs = Math.max(nowMs, d.now().getTime());
           const signalEntries = liveMode ? liveEntries : activeEntries;
           const refreshed = signalEntries.map(({ version }) => ({ version, state: loadRun(stateRoot, version) })).filter((x): x is { version: string; state: RunState } => !!x.state);
-          recordReleaseStageSignal(stateRoot, refreshed, part.waiting.length, releaseSlots?.cap ?? null, signalNowMs);
+          const waiting = new Set(part.waiting);
+          const waitMinutes = liveEntries.filter(({ version }) => waiting.has(version)).flatMap(({ state }) => {
+            const since = releaseRunnableSince(state, nowMs, d.planOptions);
+            return since === null || since > nowMs ? [] : [(nowMs - since) / 60_000];
+          });
+          recordReleaseStageSignal(stateRoot, refreshed, part.waiting.length, releaseSlots?.cap ?? null, signalNowMs, waitMinutes);
         }
         mkdirSync(join(stateRoot, 'release-graph'), { recursive: true });
         // Goal file for the trigger registry (file-mtime): proves the tick ran this window.

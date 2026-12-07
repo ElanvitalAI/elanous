@@ -10,6 +10,9 @@
 //   BRAIN-DOOR-BUDGET-OUT-CARD  subscriptions out and the credit budget spent → a refusal flagged all-out ⊕ exactly one card
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { accountPinFor, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadRelayPolicy } from '../../../llm/brain-relay/policy.js';
+import { readRelayUrl, relayPinFacts } from '../../../llm/brain-relay/serve-facts.js';
 import { BrainDoor, catalogCandidate, type DoorIo } from '../../../kit/brain-door/live.js';
 import { fleetBrainCheck } from '../../../kit/brain-door/fleet.js';
 import { probeHere } from '../../../kit/brain-door/probe.js';
@@ -89,7 +92,7 @@ async function driveOrgan(r: Rig, host: string, endOf: (route: string) => { ok: 
     return c.ok ? { route: c.id, why: c.why, skipped: c.skipped.map(s => ({ route: s.id, why: s.why })) } : { refused: c.refused, skipped: c.skipped.map(s => ({ route: s.id, why: s.why })) };
   };
   const used: string[] = []; const events: Array<Record<string, unknown>> = [];
-  let state: OrganState | null = null; let board = emptyBoard(); let tick = 0;
+  let state: OrganState | null = null; let board = emptyBoard(); let organMs = T0;
   const deps: LiveOrganDeps = {
     door: { async open(_n, _b, start) { const h = await start(); return 'refused' in h ? h : { body: `body:${h.elan}`, handle: h }; }, release() {} },
     async start(req) {
@@ -108,8 +111,13 @@ async function driveOrgan(r: Rig, host: string, endOf: (route: string) => { ok: 
     },
     async tick(facts, now, tickDeps) { const res = await organTick(spec, state, facts, board, now, tickDeps); state = res.state; board = res.board; return res; },
     emit(line) { events.push(line); },
-    now: () => new Date(T0 + tick++ * 1000),
-    sleep: async () => {},
+    now: () => new Date(organMs),
+    sleep: async () => {
+      // Advance simulated time through the production retry backoff.
+      const retries = Object.values(state?.units ?? {}).flatMap(u => u.retry && !u.retry.blocked ? [Date.parse(u.retry.nextAt)] : []);
+      organMs = Math.max(organMs + 1_000, ...retries);
+      r.clock.ms = organMs;
+    },
   };
   await driveLiveOrgan({ spec, units: [{ id: 'plan', role: 'plan', goal: 'write the plan' }], maxTicks: 30, tickEveryMs: 1 }, deps);
   return { routes: used, events };
@@ -234,6 +242,39 @@ export const brainDoorScenarios: readonly SimWorldScenario[] = [
         { reason: 'the refusal does not name the budget', ok: !a.ok && a.refused.includes('daily_credit_budget') },
         { reason: 'not exactly one card', ok: r.cards.length === 1 },
         { reason: 'the fleet hook did not name the reason', ok: typeof fleet === 'string' && fleet.startsWith('no healthy brain on host-b/child-harness') },
+      ]);
+    },
+  },
+  {
+    id: 'BRAIN-DOOR-PERMANENT-CAPSULE-SCOPE',
+    title: 'A permanent remote capsule uses the serving HQ relay and returns to its existing draw when the relay dies',
+    async run(ctx) {
+      const { policy } = loadRelayPolicy(join(import.meta.dir, '../../../../graphs/policies/llm/mix.yaml'));
+      const acc = loadFleetConductorPolicy().placement.account;
+      const pick: Parameters<typeof accountPinFor>[2] = (provider) => provider === acc.preemptible.fallbackProvider
+        ? { verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'credits open' }
+        : { verdict: 'subscription', provider, account: 'fixture-account', model: null, why: 'window open' };
+      const draw = { order: [acc.provider], hostRefusal: () => null };
+      const url = 'http://100.64.0.8:7841';
+      const place = (onHq: boolean, alive: boolean, hasToken = true) => {
+        const serving = readRelayUrl(`${url}\n1234\n`, () => alive);
+        const relay = relayPinFacts(serving.url, policy, serving.why, { kind: 'fleet-capsule', onHq }, () => hasToken);
+        return accountPinFor(false, acc, pick, draw, relay);
+      };
+      const remote = place(false, true);
+      const hq = place(true, true);
+      const dead = place(false, false);
+      const noToken = place(false, true, false);
+      return verdict(ctx, [
+        { reason: 'the permanent remote capsule did not receive the relay pin', ok: remote.account === null
+          && remote.env?.ELANOUS_LLM_MODEL === 'hq:claude' && remote.env.ELANOUS_BRAIN_RELAY_URL === url
+          && remote.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL === 'fixture/fallback' },
+        { reason: 'the HQ capsule lost its existing draw', ok: hq.account === 'fixture-account' && !hq.env
+          && hq.why.includes('this body runs on HQ') },
+        { reason: 'the stale relay did not fall back to the draw with a reason', ok: dead.account === 'fixture-account'
+          && !dead.env && dead.why.includes('relay process 1234 is gone') },
+        { reason: 'the capsule without a relay token lost its existing draw', ok: noToken.account === 'fixture-account'
+          && !noToken.env && noToken.why.includes('no usable brain-relay token') },
       ]);
     },
   },

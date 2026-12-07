@@ -7,6 +7,13 @@ interface GraphSnapshot {
   remainingEdges: string[];
 }
 
+interface ScopeFollowUp {
+  path: string;
+  owner: string;
+  edit: string;
+  verification: string;
+}
+
 function snapshot(packet: string, section: string): GraphSnapshot {
   const body = packet.split(`## ${section}\n`)[1]?.split('\n## ')[0] ?? '';
   const size = /^TSC_GRAPH .*\blargestScc=(\d+)/m.exec(body)?.[1];
@@ -32,4 +39,24 @@ test('the parent packet records a measured outcome and accounts for every remain
     expect(followups.sort()).toEqual([...candidate.remainingEdges].sort());
   }
   expect(packet).toContain('## Focused verification');
+});
+
+test('the scope-blocked handoff assigns and verifies the dispatcher edit', () => {
+  const packet = readFileSync(new URL('./chain-cut-logs-cli.md', import.meta.url), 'utf8');
+  const review = packet.split('## PR readiness review\n')[1]?.split('\n## ')[0] ?? '';
+  const followUps: ScopeFollowUp[] = [...review.matchAll(
+    /^\| `(src\/[^\x60]+)` \| ([^|\n]+) \| ([^|\n]+) \| ([^|\n]+) \|$/gm,
+  )].map(([, path, owner, edit, verification]) => ({
+    path: path!, owner: owner!, edit: edit!, verification: verification!,
+  }));
+  const base = snapshot(packet, 'Baseline graph');
+  const candidate = snapshot(packet, 'Candidate graph');
+  expect(review).toContain(`Largest SCC: ${base.largestScc} → ${candidate.largestScc} (reduction ${base.largestScc - candidate.largestScc})`);
+  expect(review).toContain('Cut status: scope-blocked');
+  expect(followUps).toContainEqual({
+    path: 'src/cli/logs-cli.ts',
+    owner: 'OP',
+    edit: expect.stringContaining('shared target resolver'),
+    verification: expect.stringContaining('tsc-radius.ts graph --why src/cli/logs-cli.ts'),
+  });
 });

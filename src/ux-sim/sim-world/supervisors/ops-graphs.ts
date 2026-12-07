@@ -41,8 +41,8 @@ const policy = () => loadOpsWorkPolicy();
 const docOf = (id: string): Record<string, unknown> => parse(readFileSync(GRAPH(id), 'utf8')) as Record<string, unknown>;
 const nodesOf = (id: string): Array<{ node_id: string; input?: Record<string, unknown> }> => (docOf(id).nodes as Array<{ node_id: string; input?: Record<string, unknown> }>);
 const LONG_NODE = nodesOf('rail').reduce((a, b) => (Number(b.input?.timeout_ms ?? 0) > Number(a.input?.timeout_ms ?? 0) ? b : a)).node_id;
-const PARTIAL_NODE = nodesOf('codex-mirror').find(n => Array.isArray(n.input?.partial_rc)
-  && Object.keys(((docOf('codex-mirror').ops as Record<string, Record<string, Record<string, unknown>>>).arg.on_fail) ?? {}).includes(n.node_id))!.node_id;
+const PARTIAL_NODE = nodesOf('codex-mirror-ops').find(n => Array.isArray(n.input?.partial_rc)
+  && Object.keys(((docOf('codex-mirror-ops').ops as Record<string, Record<string, Record<string, unknown>>>).arg.on_fail) ?? {}).includes(n.node_id))!.node_id;
 const IRREVERSIBLE_NODE = Object.keys(((docOf('direct-land').ops as Record<string, Record<string, Record<string, unknown>>>).rights.nodes) ?? {})[0]!;
 
 /** The fake world: per node a queue of shell results (default rc 0) · every call recorded. */
@@ -101,9 +101,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const merge = wl.calls.find(c => c.node === IRREVERSIBLE_NODE)!;
         if (merge.env.OPS_IN_PR !== String(41300 + seed)) return fail('merge-input', `seed ${seed}: ${merge.env.OPS_IN_PR}`);
         const wm = world({ push: [{ stdout: `== ${host}\npushed\n` }] });
-        const mirror = await runGraph(GRAPH('codex-mirror'), { quiet: true, deps: deps(u, wm) });
-        if (mirror.status !== 'done' || !same(wm.nodes(), ['hosts', 'push', 'profile', 'grok'])) return fail('codex-mirror', `seed ${seed}: ${mirror.status} ${JSON.stringify(wm.nodes())}`);
-        if (rows(u, 'codex-mirror').find(r => r.nodeId === PARTIAL_NODE)?.stdout !== `== ${host}\npushed\n`) return fail('mirror-ledger', `seed ${seed}`);
+        const mirror = await runGraph(GRAPH('codex-mirror-ops'), { quiet: true, deps: deps(u, wm) });
+        if (mirror.status !== 'done' || !same(wm.nodes(), ['hosts', 'push', 'profile', 'grok'])) return fail('codex-mirror-ops', `seed ${seed}: ${mirror.status} ${JSON.stringify(wm.nodes())}`);
+        if (rows(u, 'codex-mirror-ops').find(r => r.nodeId === PARTIAL_NODE)?.stdout !== `== ${host}\npushed\n`) return fail('mirror-ledger', `seed ${seed}`);
         if (u.incidents.length) return fail('incident', `seed ${seed}: ${JSON.stringify(u.incidents)}`);
       }
       return done(ctx, 'normal');
@@ -129,8 +129,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (!same(w.nodes(), [...before, ...RAIL_STEPS])) return fail('rail-path', `seed ${seed}: ${JSON.stringify(w.nodes())}`);
         if (!same(readArgLedger(ledger).map(x => [x.phase, x.effect ?? null]), [['decided', null], ['applied', null], ['effect', 'helped']])) return fail('arg-ledger', `seed ${seed}`);
         const wm = world({ push: [{ rc: 1, stderr: 'auth store locked\n' }] });
-        const m1 = await runGraph(GRAPH('codex-mirror'), { quiet: true, deps: deps(u, wm) });
-        const m2 = await superviseOpsRun({ graphPath: GRAPH('codex-mirror'), runId: m1.runId, root: u.root, policy: pol, argLedgerPath: ledger, runOptions: { quiet: true, deps: deps(u, wm) } });
+        const m1 = await runGraph(GRAPH('codex-mirror-ops'), { quiet: true, deps: deps(u, wm) });
+        const m2 = await superviseOpsRun({ graphPath: GRAPH('codex-mirror-ops'), runId: m1.runId, root: u.root, policy: pol, argLedgerPath: ledger, runOptions: { quiet: true, deps: deps(u, wm) } });
         if (m1.status !== 'failed' || m2.change?.by !== 'GUARDIAN' || m2.resumed?.status !== 'done' || !same(wm.nodes(), ['hosts', 'push', 'push', 'profile', 'grok']))
           return fail('mirror-arg', `seed ${seed}: ${m1.status} ${m2.change?.by} ${m2.resumed?.status} ${JSON.stringify(wm.nodes())}`);
         const rail = readOpsHeader(parse(readFileSync(GRAPH('rail'), 'utf8')) as Record<string, unknown>).header;
@@ -178,14 +178,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const seed of seeds(ctx)) {
         const u = universe(ctx, 'down', seed); const down = HOSTS[(seed + 2) % HOSTS.length]!;
         const w = world({ hosts: [{ stdout: HOSTS.filter(h => h !== down).join('\n'), stderr: `SKIP ${HOSTS[(seed + 3) % HOSTS.length]}\n` }], push: [{ rc: 2, stdout: `== ${down}\nPUSH-FAIL ${down} rc=255\n` }] });
-        const run = await runGraph(GRAPH('codex-mirror'), { quiet: true, deps: deps(u, w) });
+        const run = await runGraph(GRAPH('codex-mirror-ops'), { quiet: true, deps: deps(u, w) });
         if (run.status !== 'done' || !same(w.nodes(), ['hosts', 'push', 'profile', 'grok'])) return fail('partial-path', `seed ${seed}: ${run.status} ${JSON.stringify(w.nodes())}`);
         if (!same(u.incidents, [{ key: `codex-mirror-push:${run.runId}`, owner: 'GUARDIAN' }])) return fail('partial-incident', `seed ${seed}: ${JSON.stringify(u.incidents)}`);
-        const push = rows(u, 'codex-mirror').find(r => r.nodeId === PARTIAL_NODE);
+        const push = rows(u, 'codex-mirror-ops').find(r => r.nodeId === PARTIAL_NODE);
         if (push?.outcome !== 'partial' || push.rc !== 2 || !String(push.stdout).includes(`PUSH-FAIL ${down}`)) return fail('partial-ledger', `seed ${seed}: ${JSON.stringify(push)}`);
         // all reachable hosts push fine (the probe skipped the down ones) → no incident at all
         const u2 = universe(ctx, 'down-skip', seed); const w2 = world({ hosts: [{ stdout: down, stderr: `SKIP ${HOSTS[(seed + 4) % HOSTS.length]}\n` }] });
-        const quiet = await runGraph(GRAPH('codex-mirror'), { quiet: true, deps: deps(u2, w2) });
+        const quiet = await runGraph(GRAPH('codex-mirror-ops'), { quiet: true, deps: deps(u2, w2) });
         if (quiet.status !== 'done' || u2.incidents.length) return fail('skip-alarm', `seed ${seed}: ${quiet.status} ${JSON.stringify(u2.incidents)}`);
       }
       return done(ctx, 'host-down');
@@ -234,7 +234,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const clean = `30 7-23/2 * * * hq-fence release-run 'zsh ${ss}/OP/tools/rail-regular-2h.sh'\n*/2 * * * * eln loop trigger tick --if-stale 100`;
         const t0 = tick(clean, known, 0);
         if (t0.findings.length || mails.length || lines.length) return fail('false-alarm', `seed ${seed}: ${JSON.stringify(t0.findings.map(f => f.path))}`);
-        const extra = ['idle-nudge.sh', 'tmp-gc.sh', 'land-pulse-loop.sh', 'fed-board.sh', 'knowhow-sweep-nightly.sh'][seed % 5]!;
+        // land-pulse-loop.sh is registered now (graphs/triggers/land-graph.yaml replaces) — the «unregistered» pick must stay unregistered
+        const extra = ['idle-nudge.sh', 'tmp-gc.sh', 'land-pulse-probe.sh', 'fed-board.sh', 'knowhow-sweep-nightly.sh'][seed % 5]!;
         const owner = ['COS', 'GUARDIAN', 'TRAIN-MANAGER', 'BRD', 'MEMORY-STEWARD'][seed % 5]!;
         const dirty = `${clean}\n*/5 * * * * zsh ~/hq/seat-state/OP/tools/${extra}`;
         const t1 = tick(dirty, known, 1);

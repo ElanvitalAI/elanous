@@ -2,7 +2,10 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { runGraph } from '../graph-runner/runner.js';
+import { loadOpsWorkPolicy, readOpsHeader } from '../kit/ops-work/index.js';
+import { readStepContext, runOpsStep, type ShellPort } from '../kit/ops-work/step.js';
 import {
   classifyGhQuotaFailure,
   directLandQuotaIncidentPath,
@@ -21,6 +24,8 @@ import {
   type RawGhRun,
 } from '../kit/gh-governor/index.js';
 import { runSelfReviewCliCommand, type SelfReviewCliDeps } from '../agent-substrate/self-review-cli.js';
+import { fileLeaseStore } from '../hq/lease.js';
+import type { HqDeps } from '../hq/hq.js';
 
 const temps: string[] = [];
 const mkTemp = (prefix: string): string => {
@@ -70,6 +75,180 @@ function setupPrRepo(pr: number): { remote: string; repo: string; mainSha: strin
 
 const okGh = (out = ''): RawGhRun => ({ status: 0, stdout: Buffer.from(out), stderr: Buffer.alloc(0) });
 
+function holderDeps(): HqDeps {
+  const root = mkTemp('dl-hq-');
+  const path = join(root, 'lease.json');
+  writeFileSync(path, JSON.stringify({ holder: 'new-hq', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }));
+  return { config: { hostName: 'new-hq', standby: '' }, hostPath: join(root, 'host'), localPath: join(root, 'local.json'),
+    store: fileLeaseStore(path, () => 200), now: () => 200, log: () => {} };
+}
+
+describe('direct land execution boundary', () => {
+  test('direct landing follows the valid lease holder after headquarters relocation', () => {
+    const { repo, headSha } = setupPrRepo(41807);
+    const root = mkTemp('dl-lease-');
+    const leasePath = join(root, 'lease.json');
+    writeFileSync(leasePath, JSON.stringify({ holder: 'old-hq', generation: 1, acquiredAt: 50, renewedAt: 50, ttlSeconds: 1500 }));
+    const store = fileLeaseStore(leasePath, () => 200);
+    const previous = store.read().raw;
+    expect(JSON.parse(previous!).holder).toBe('old-hq');
+    expect(store.cas(previous, JSON.stringify({ holder: 'new-hq', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
+    const deps = (host: string): HqDeps => ({ config: { hostName: host, standby: '' }, hostPath: join(root, `${host}.host`),
+      localPath: join(root, `${host}.json`), store: fileLeaseStore(leasePath, () => 200), now: () => 200, log: () => {} });
+    const calls: string[] = [];
+    const gh = (_repo: string, args: readonly string[]) => {
+      calls.push(args.join(' '));
+      return { ok: true, status: 0, stdout: 'merged\n', stderr: '' };
+    };
+    const common = { repo, pr: 41807, expectedHead: headSha, snapshotRow: null, gh };
+    const former = executeDirectLandGitFirst({ ...common, hqDeps: deps('old-hq') });
+    expect(former.outcome).toBe('refused');
+    if (!former.ok) expect(former.reason).toBe('Direct landing must run on lease holder new-hq.');
+    expect(calls).toEqual([]);
+    const current = executeDirectLandGitFirst({ ...common, hqDeps: deps('new-hq') });
+    expect(current.outcome).toBe('landed');
+    expect(calls).toEqual([`pr merge 41807 --squash --match-head-commit ${headSha}`]);
+  });
+
+  test('expired, released, absent or unreadable leases refuse without writes', () => {
+    const { repo, headSha } = setupPrRepo(41808);
+    const root = mkTemp('dl-invalid-lease-');
+    const path = join(root, 'lease.json');
+    const hqDeps: HqDeps = { config: { hostName: 'new-hq', standby: '' }, hostPath: join(root, 'host'),
+      localPath: join(root, 'local.json'), store: fileLeaseStore(path, () => 2000), now: () => 2000, log: () => {} };
+    const calls: string[] = [];
+    const gh = (_repo: string, args: readonly string[]) => {
+      calls.push(args.join(' '));
+      return { ok: true, status: 0, stdout: '', stderr: '' };
+    };
+    for (const text of [null, '{', JSON.stringify({ holder: 'new-hq', generation: 2, renewedAt: 100, ttlSeconds: 100 }),
+      JSON.stringify({ holder: 'new-hq', generation: 2, renewedAt: 0, ttlSeconds: 1500 })]) {
+      if (text === null) rmSync(path, { force: true }); else writeFileSync(path, text);
+      const result = executeDirectLandGitFirst({ repo, pr: 41808, expectedHead: headSha, snapshotRow: null, gh, hqDeps });
+      expect(result.outcome).toBe('refused');
+      if (!result.ok) expect(result.reason).toBe('Direct landing requires a valid headquarters lease.');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test('lease transfer after ready stops before merge', () => {
+    const { repo, headSha } = setupPrRepo(41809);
+    const hqDeps = holderDeps();
+    const calls: string[] = [];
+    const result = executeDirectLandGitFirst({ repo, pr: 41809, expectedHead: headSha, hqDeps, readyIfDraft: true,
+      snapshotRow: { number: 41809, headRefOid: headSha, baseRefName: 'main', isDraft: true, files: [] },
+      gh: (_repo, args) => {
+        calls.push(args.join(' '));
+        hqDeps.store!.cas(hqDeps.store!.read().raw, JSON.stringify({ holder: 'other-hq', generation: 3, renewedAt: 100, ttlSeconds: 1500 }));
+        return { ok: true, status: 0, stdout: '', stderr: '' };
+      } });
+    expect(result.outcome).toBe('refused');
+    if (!result.ok) expect(result.reason).toBe('Direct landing must run on lease holder other-hq.');
+    expect(calls).toEqual(['pr ready 41809']);
+  });
+
+  test('repeated and concurrent requests report only one landing when the merge service rejects an already merged PR', async () => {
+    const root = mkTemp('dl-concurrent-');
+    const leasePath = join(root, 'lease.json');
+    const mergedPath = join(root, 'merged');
+    writeFileSync(leasePath, JSON.stringify({ holder: 'new-hq', generation: 2, renewedAt: 100, ttlSeconds: 1500 }));
+    const directUrl = new URL('./direct-land-git.ts', import.meta.url).href;
+    const leaseUrl = new URL('../hq/lease.ts', import.meta.url).href;
+    const program = `
+      import { executeDirectLandGitFirst } from ${JSON.stringify(directUrl)};
+      import { fileLeaseStore } from ${JSON.stringify(leaseUrl)};
+      import { writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const root = process.env.TEST_ROOT, id = process.env.TEST_ID;
+      const head = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const git = (_repo, args) => ({ ok: true, status: 0, stderr: '', stdout:
+        args[0] === 'ls-remote' ? head + '\\trefs/pull/41810/head\\n' :
+        args[0] === 'rev-parse' || args[0] === 'merge-base' ? 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n' :
+        args[0] === 'diff' ? 'feature.ts\\n' : '' });
+      const gh = () => {
+        try { writeFileSync(join(root, 'merged'), 'merged', { flag: 'wx' });
+          return { ok: true, status: 0, stdout: 'merged', stderr: '' };
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          return { ok: false, status: 1, stdout: '', stderr: 'already merged' };
+        }
+      };
+      const hqDeps = { config: { hostName: 'new-hq', standby: '' }, hostPath: join(root, id + '.host'),
+        localPath: join(root, id + '.json'), store: fileLeaseStore(join(root, 'lease.json'), () => 200), now: () => 200, log: () => {} };
+      console.log(JSON.stringify(executeDirectLandGitFirst({ repo: root, pr: 41810, expectedHead: head, snapshotRow: null, git, gh, hqDeps }).outcome));
+    `;
+    const invoke = async (id: string): Promise<string> => {
+      const child = Bun.spawn([process.execPath, '-e', program], { env: { ...process.env, TEST_ROOT: root, TEST_ID: id }, stdout: 'pipe', stderr: 'pipe' });
+      const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect({ exit, err }).toEqual({ exit: 0, err: '' });
+      return JSON.parse(out.trim()) as string;
+    };
+    const concurrent = await Promise.all([invoke('one'), invoke('two'), invoke('three')]);
+    expect(concurrent.filter(outcome => outcome === 'landed')).toHaveLength(1);
+    expect(concurrent.filter(outcome => outcome === 'failed')).toHaveLength(2);
+    expect(await invoke('repeat')).toBe('failed');
+    expect(readFileSync(mergedPath, 'utf8')).toBe('merged');
+  });
+
+  test('the existing direct-land graph stops before merge at each failed gate on the lease holder', async () => {
+    const { repo, headSha } = setupPrRepo(41811);
+    const hqDeps = holderDeps();
+    const runtime = resolve(import.meta.dir, '../..');
+    const graph = join(runtime, 'graphs/ops/direct-land.yaml');
+    const policy = loadOpsWorkPolicy();
+    const guards = ['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check'];
+    for (const failing of [null, ...guards]) {
+      const root = mkTemp('dl-graph-');
+      const calls: string[] = [];
+      const writes: string[] = [];
+      const shell: ShellPort = async (_body, options) => {
+        const node = String(options.env.OPS_NODE);
+        calls.push(node);
+        if (node === 'merge') {
+          const result = executeDirectLandGitFirst({ repo, pr: 41811, expectedHead: headSha, snapshotRow: null, hqDeps,
+            gh: (_repo, args) => { writes.push(args.join(' ')); return { ok: true, status: 0, stdout: 'merged', stderr: '' }; } });
+          return { rc: result.ok ? 0 : 1, stdout: '', stderr: '', timedOut: false };
+        }
+        return { rc: node === failing ? 1 : node === 'batch-receipt' ? 3 : 0, stdout: '', stderr: '', timedOut: false };
+      };
+      const deps = { root, runBash: async (_body: string, options: { env?: NodeJS.ProcessEnv }) => {
+        const env = { ...process.env, ...options.env, ELANOUS_ACTOR: 'OP' };
+        const { ctx, doc } = readStepContext(env);
+        const result = await runOpsStep(ctx, doc, { shell, policy, header: readOpsHeader(doc).header, env, now: () => new Date('2026-12-01T05:00:00Z'),
+          vars: { stateRoot: root, seatState: join(root, 'seat-state'), runtime }, raise: () => 'opened', pidAlive: () => true });
+        return { stdout: `${JSON.stringify(result)}\n`, stderr: '', exitCode: 0 };
+      } } as never;
+      const result = await runGraph(graph, { quiet: true, input: { pr: '41811', head: headSha, reason: 'test', extra: '/tmp/test' }, deps });
+      if (failing === null) {
+        expect(result.status).toBe('done');
+        expect(calls).toEqual(['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'merge']);
+        expect(writes).toEqual([`pr merge 41811 --squash --match-head-commit ${headSha}`]);
+      } else {
+        expect(result.status).toBe('failed');
+        expect(calls).toContain(failing);
+        expect(calls).not.toContain('merge');
+        expect(writes).toEqual([]);
+      }
+    }
+  });
+
+  test('head and base gates refuse before any merge write', () => {
+    const { repo, headSha } = setupPrRepo(41806);
+    const writes: string[] = [];
+    const gh = (_repo: string, args: readonly string[]) => {
+      writes.push(args.join(' '));
+      return { ok: true, status: 0, stdout: 'ok\n', stderr: '' };
+    };
+    const hqDeps = holderDeps();
+    const wrongHead = executeDirectLandGitFirst({ repo, pr: 41806, expectedHead: 'f'.repeat(40), snapshotRow: null, gh, hqDeps });
+    const wrongBase = executeDirectLandGitFirst({ repo, pr: 41806, expectedHead: headSha, hqDeps,
+      snapshotRow: { number: 41806, headRefOid: headSha, baseRefName: 'release/0.4', files: [] }, gh });
+    expect(wrongHead.outcome).toBe('refused');
+    expect(wrongBase.outcome).toBe('refused');
+    expect(writes).toEqual([]);
+  });
+});
+
 describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
   test('done criterion: direct land succeeds under GraphQL read exhaustion with <= 2 gh calls (1 merge, 0 reads)', () => {
     const { repo, mainSha, headSha } = setupPrRepo(41801);
@@ -80,6 +259,7 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
       repo,
       pr: 41801,
       expectedHead: headSha,
+      hqDeps: holderDeps(),
       stateRoot,
       snapshotRow: null,
       gh: (_r, args) => {
@@ -114,6 +294,7 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
       repo,
       pr: 41801,
       expectedHead: headSha,
+      hqDeps: holderDeps(),
       stateRoot,
       readyIfDraft: true,
       snapshotRow: { number: 41801, headRefOid: headSha, baseRefName: 'main', isDraft: true, files: [{ path: 'feature.ts' }] },
@@ -136,6 +317,7 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
       repo,
       pr: 41802,
       expectedHead: headSha,
+      hqDeps: holderDeps(),
       stateRoot,
       now: fixedNow,
       snapshotRow: null,
@@ -152,6 +334,7 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
       repo,
       pr: 41802,
       expectedHead: headSha,
+      hqDeps: holderDeps(),
       stateRoot,
       now: fixedNow,
       snapshotRow: null,

@@ -12,7 +12,6 @@ import { KNOWHOW_PACK_DUPLICATE_RETIRED } from '../../knowhow/pack.js';
 import { PROMOTION_SWEEP_ABSORBED_INTO_LEARN_NODE, sweepLessonPromotions } from '../../knowhow/promotion-sweep.js';
 import { LessonLedger } from '../../lessons/lesson-ledger.js';
 import {
-  createLearnKnowhowNodeHandler,
   promoteRecurringLessons,
   readPromotedKnowhowClauses,
   runLearnKnowhowNode,
@@ -58,6 +57,9 @@ describe('KNOWHOW-SWEEP-INTO-LEARN-NODE', () => {
 
     // 3rd occurrence: v3 learn-knowhow node inside beginSmart promotes exactly 1 clause.
     ledger.recur('pregate-hang', { source: 'run-3', by: 'sim' });
+    for (const rung of ['structure', 'ratchet-or-lint', 'test'] as const) {
+      ledger.ruleOutPromotionCheck('pregate-hang', { rung, reason: 'Synthetic fallback fixture', by: 'sim' });
+    }
     const store = fileSmartStore(join(dir, 'agent-home'));
     const session = beginSmart({
       cfg: makeSmartConfig(true),
@@ -95,9 +97,6 @@ describe('KNOWHOW-SWEEP-INTO-LEARN-NODE', () => {
       input: { stateDir: dir },
       deps: {
         root: join(dir, 'runs'),
-        inProcessHandlers: {
-          'learn-knowhow': createLearnKnowhowNodeHandler({ now: FIXED_NOW }),
-        },
       },
     });
     expect(run.status).toBe('done');

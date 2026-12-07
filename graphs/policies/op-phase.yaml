@@ -16,8 +16,12 @@ default_phase: NORMAL       # no open desired row (none yet · until passed) →
 # max_until_h bounds a forgotten phase (a set without --until gets default_until_h).
 phases:
   NORMAL:       { targets: null,                                     fast: false, default_until_h: 0,  max_until_h: 0,  why: "평시 — throughput-targets.yaml 숫자 · 보통 규칙" }
-  ACCEL:        { targets: { lands_per_hour: 20, greens_per_hour: 10 }, fast: true,  default_until_h: 2,  max_until_h: 8,  why: "대표 «가속» — FAST 창 · 손잡이 한 단 올림" }
-  SURGE:        { targets: { lands_per_hour: 30, greens_per_hour: 15 }, fast: true,  default_until_h: 2,  max_until_h: 4,  why: "발행 직전·적체 소화 — 손잡이 끝까지(가드는 그대로)" }
+  # PHASE-TARGETS-NOT-BELOW-STANDING (12-07 · 대표 13:0x «결국 시간당 착지 50»): LAND-TARGET-50 (#43536) raised the standing number to 50
+  # but ACCEL still carried 20 — the guardian opens ACCEL on its own (KPI-TARGET-CAPACITY), so «accelerate» LOWERED the target to 20 and
+  # the fleet conductor read «lands 20 ≥ target 20 → want 0» with 56 goals waiting. ACCEL = the standing numbers ⊕ the FAST window;
+  # SURGE sits above them.
+  ACCEL:        { targets: null,                                     fast: true,  default_until_h: 2,  max_until_h: 8,  why: "대표 «가속» — FAST 창 · 손잡이 한 단 올림" }
+  SURGE:        { targets: { lands_per_hour: 60, greens_per_hour: 15 }, fast: true,  default_until_h: 2,  max_until_h: 4,  why: "발행 직전·적체 소화 — 손잡이 끝까지(가드는 그대로)" }
   MAINT:        { targets: { lands_per_hour: 5,  greens_per_hour: 3 },  fast: false, default_until_h: 2,  max_until_h: 3,  why: "본부 정비 창(수호자 2시간) — 착지 줄이고 자원 비움" }
   BUDGET-TIGHT: { targets: { lands_per_hour: 10, greens_per_hour: 5 },  fast: false, default_until_h: 12, max_until_h: 24, why: "예산 빠듯 — 유료 VM·OR 줄이고 구독 안에서만" }
   RECOVERY:     { targets: null,                                     fast: false, default_until_h: 0.5, max_until_h: 2, why: "수습 — 같은 원인 폭증(런 닥터) · 영향 kind 의뢰 보류 · 같은 원인 칸 배정 중지 · 주인 수리 우선 레인 · 같은 원인 영수 서명 보류" }

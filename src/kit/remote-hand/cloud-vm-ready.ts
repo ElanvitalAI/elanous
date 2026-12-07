@@ -12,6 +12,7 @@
  * Also renders the Linux golden-image bake script and policy loader for `graphs/policies/cloud-vm-hand-ready.yaml`.
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../resource-facts/defaults.js';
@@ -26,7 +27,8 @@ export type CloudVmCheckId =
   | 'hq_ssh_key'
   | 'linux_seat_paths'
   | 'node_pty_native'
-  | 'els_systemd_user';
+  | 'els_systemd_user'
+  | 'source_tree_fresh';
 
 export interface CloudVmHandReadyPolicy {
   readonly version: number;
@@ -63,6 +65,7 @@ const DEFAULT_CLOUD_VM_POLICY: CloudVmHandReadyPolicy = {
     'node_pty_native',
     'els_systemd_user',
     'tailscale_online',
+    'source_tree_fresh',
   ],
   goldenImagePackages: ['build-essential', 'python3', 'git', 'curl', 'openssh-client'],
 };
@@ -104,6 +107,98 @@ export function loadCloudVmHandReadyPolicy(policyPath = CLOUD_VM_POLICY_PATH): C
   } catch {
     return DEFAULT_CLOUD_VM_POLICY;
   }
+}
+
+export interface SourceTreePolicy {
+  readonly checkout: string;
+  readonly origin: string;
+  readonly maxBehindMinutes: number;
+  readonly lockFile: string;
+  readonly installStamp: string;
+}
+
+/** This policy is mandatory: an unreadable or malformed policy must not admit a worker. */
+export function loadSourceTreePolicy(policyPath = CLOUD_VM_POLICY_PATH): SourceTreePolicy {
+  const raw = parseYaml(readFileSync(policyPath, 'utf8'))?.source_tree;
+  const path = (v: unknown): v is string => typeof v === 'string' && /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/.test(v);
+  if (!raw || !path(raw.checkout) || !path(raw.lock_file) || !path(raw.install_stamp)
+      || typeof raw.origin !== 'string' || !/^https:\/\/[A-Za-z0-9./_-]+$/.test(raw.origin)
+      || !Number.isSafeInteger(raw.max_behind_minutes) || raw.max_behind_minutes < 1) {
+    throw new Error('invalid source_tree policy');
+  }
+  return { checkout: raw.checkout, origin: raw.origin, maxBehindMinutes: raw.max_behind_minutes,
+    lockFile: raw.lock_file, installStamp: raw.install_stamp };
+}
+
+export type SourceTreeExec = (host: string, script: string, args: readonly string[]) => { status: number | null; stdout: string; stderr: string };
+const sshSourceTree: SourceTreeExec = (host, script, args) => {
+  const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
+    `bash -s -- ${args.map(quote).join(' ')}`], { input: script, encoding: 'utf8', timeout: 600_000 });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
+};
+const SOURCE_PROBE = `set -euo pipefail
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+repo="$HOME/$1"; origin="$2"; max="$3"; lock="$4"; stamp="$5"
+[ -d "$repo/.git" ] || { echo source-tree-missing; exit 1; }
+status=$(git -C "$repo" status --porcelain --untracked-files=normal) || { echo status-failed; exit 1; }
+[ -z "$status" ] || { echo dirty-tree; exit 1; }
+[ "$(git -C "$repo" remote get-url origin)" = "$origin" ] || { echo origin-mismatch; exit 1; }
+head=$(git -C "$repo" rev-parse HEAD)
+remote=$(git -C "$repo" ls-remote --exit-code "$origin" refs/heads/main | cut -f1)
+[ -n "$remote" ] || exit 1
+if [ "$head" != "$remote" ]; then
+  # SPOT-SOURCE-PROBE-FETCH (12-07): ls-remote names a sha it does not fetch — main moves during the prepare's bun install
+  # (≈ 20–50 lands/h), so the re-probe judged a merely-behind tree «unknown» and failed onboarding. Fetch the named commit first.
+  git -C "$repo" cat-file -e "$remote^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin main >/dev/null 2>&1 || true
+  git -C "$repo" merge-base --is-ancestor "$head" "$remote" || { echo unknown-or-diverged-head; exit 1; }
+  first=$(git -C "$repo" rev-list --reverse "$head..$remote" | head -1)
+  age=$(( $(date +%s) - $(git -C "$repo" show -s --format=%ct "$first") ))
+  [ "$age" -ge 0 ] && [ "$age" -le "$((max * 60))" ] || { echo source-tree-stale; exit 1; }
+fi
+[ -f "$repo/$lock" ] && [ -f "$repo/$stamp" ] && [ -x "$repo/node_modules/.bin/tsc" ] || { echo dependencies-missing; exit 1; }
+[ "$(sha "$repo/$lock")" = "$(cat "$repo/$stamp")" ] || { echo lock-mismatch; exit 1; }
+echo source-tree-fresh
+`;
+const SOURCE_PREPARE = `set -euo pipefail
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+repo="$HOME/$1"; origin="$2"; lock="$4"; stamp="$5"
+[ "$(uname -s)" = Linux ] || { echo not-linux; exit 1; }
+if [ ! -e "$repo" ]; then
+  mkdir -p "$(dirname "$repo")"
+  git clone --branch main "$origin" "$repo"
+  touch "$repo/.git/elanous-source-tree-managed"
+fi
+[ -d "$repo/.git" ] && [ -f "$repo/.git/elanous-source-tree-managed" ] || { echo unmanaged-or-worktree; exit 1; }
+[ "$(git -C "$repo" remote get-url origin)" = "$origin" ] || { echo origin-mismatch; exit 1; }
+worktrees=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {n++} END {print n+0}')
+[ "$worktrees" = 1 ] || { echo linked-worktrees-present; exit 1; }
+status=$(git -C "$repo" status --porcelain --untracked-files=normal) || { echo status-failed; exit 1; }
+[ -z "$status" ] || { echo dirty-tree; exit 1; }
+git -C "$repo" fetch origin main
+git -C "$repo" checkout --detach origin/main
+cd "$repo"
+export PATH="$HOME/.bun/bin:$PATH"
+mkdir -p "$(dirname "$stamp")"
+: > "$stamp"
+bun install --frozen-lockfile
+sha "$lock" > "$stamp"
+echo source-tree-prepared
+`;
+
+/** Probe, prepare only Linux, then re-probe. Neither a successful SSH exit nor install alone proves freshness. */
+export function sanitizeSourceTree(host: string, platform: RemoteHandPlatform, policy = loadSourceTreePolicy(), run: SourceTreeExec = sshSourceTree): CloudVmCheckResult {
+  if (!HOST_RE.test(host)) throw new Error(`cloud-vm sanitize: invalid host ${host}`);
+  const args = [policy.checkout, policy.origin, String(policy.maxBehindMinutes), policy.lockFile, policy.installStamp];
+  const probe = () => run(host, SOURCE_PROBE, args);
+  let r = probe();
+  let remediated = false;
+  if (r.status !== 0 && platform === 'linux') {
+    const preparation = run(host, SOURCE_PREPARE, args);
+    if (preparation.status === 0) { r = probe(); remediated = r.status === 0; }
+    else r = preparation;
+  }
+  return { id: 'source_tree_fresh', ok: r.status === 0, remediated, detail: redactSecrets((r.stdout || r.stderr).trim().slice(0, 300)) };
 }
 
 /** Render the persistent `systemd --user` unit for `els serve` on Linux cloud VMs (replaces ephemeral `nohup`). */
@@ -220,6 +315,8 @@ export interface CloudVmSanitizeDeps {
   readonly checkElsSystemd: (host: string, unitName: string) => { readonly active: boolean; readonly enabled: boolean; readonly linger: boolean; readonly detail: string };
   readonly installElsSystemd: (host: string, unitName: string, unitBody: string) => { readonly ok: boolean; readonly detail: string };
   readonly verifyRebootAutoStart?: (host: string, unitName: string) => { readonly ok: boolean; readonly detail: string };
+  readonly checkSourceTree?: (host: string) => { readonly ok: boolean; readonly detail: string };
+  readonly prepareSourceTree?: (host: string) => { readonly ok: boolean; readonly detail: string };
 }
 
 /** Never leak raw secret strings into readiness reports or failure details. */
@@ -342,6 +439,21 @@ export function sanitizeCloudVmHost(
     if (!rb.ok) failures.push('els-reboot-autostart-failed');
   } else if (systemdActive) {
     rebootVerified = true;
+  }
+
+  if (policy.requiredChecks.includes('source_tree_fresh')) {
+    let measured = deps.checkSourceTree?.(host) ?? { ok: false, detail: 'source-tree-probe-unavailable' };
+    let fixed = false;
+    if (!measured.ok && platform === 'linux' && deps.prepareSourceTree) {
+      const prepared = deps.prepareSourceTree(host);
+      if (prepared.ok) {
+        measured = deps.checkSourceTree?.(host) ?? { ok: false, detail: 'source-tree-probe-unavailable' };
+        fixed = measured.ok;
+      } else measured = prepared;
+    }
+    checks.push({ id: 'source_tree_fresh', ok: measured.ok, remediated: fixed, detail: redactSecrets(measured.detail) });
+    if (fixed) remediated.push('source_tree_fresh');
+    if (!measured.ok) failures.push('source-tree-not-ready');
   }
 
   const ready = failures.length === 0 && checks.every(c => c.ok);

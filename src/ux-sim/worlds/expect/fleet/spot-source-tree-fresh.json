@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-SOURCE-TREE-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "A spot worker is excluded during source preparation, admitted only after remeasurement and onboarding, and excluded after preparation fails."
+    }
+  }
+}

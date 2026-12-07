@@ -1,0 +1,5 @@
+schema: 1
+world: browser-companion
+scenarios:
+  - id: ELANOUS-BROWSER-EXT-ACCOUNT-6
+    module: src/ux-sim/sim-world/browser-companion/account-pairing.ts

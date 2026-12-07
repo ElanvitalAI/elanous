@@ -186,7 +186,12 @@ export function foldRefusals(rows: readonly Rec[], sinceMs: number, p: PipelineC
   for (const r of rows) {
     const at = typeof r.at === 'string' ? Date.parse(r.at) : NaN;
     if (!Number.isFinite(at) || at < sinceMs || typeof r.event !== 'string' || !p.events.includes(r.event)) continue;
-    if (r.event === 'train.intake-skip' && Array.isArray(r.skipped)) { for (const s of r.skipped) if (s && typeof s === 'object') add(s as Rec); continue; }
+    if (r.event === 'train.intake-skip' && Array.isArray(r.skipped)) {
+      for (const s of r.skipped) {
+        if (s && typeof s === 'object' && (s as Rec).kind !== 'defer') add(s as Rec);
+      }
+      continue;
+    }
     add(r);
   }
   const top = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, p.top).map(([reason, n]) => ({ reason, n }));

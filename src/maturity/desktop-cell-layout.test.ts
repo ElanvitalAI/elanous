@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { appFrameAllow, appFrameSandbox, stripItemRects, toggleGrid, cellLayout, cellStateStorageKey, defaultCellState, endDriving, focusCell, gridColumnsFor, openCell, parseDesktopCellLayout, readCellState, startDriving, writeCellState, type CellKind } from './desktop-cell-layout';
+import { appFrameAllow, appFrameSandbox, stripItemRects, toggleGrid, cellLayout, cellStateStorageKey, defaultCellState, endDriving, focusCell, gridColumnsFor, openCell, parseDesktopCellLayout, readCellState, reconcileNativeCells, startDriving, BROWSER_CELL_ID, writeCellState, type CellKind } from './desktop-cell-layout';
 
 const policy = parseDesktopCellLayout(parse(readFileSync(join(import.meta.dir, '../../graphs/policies/desktop-layout.yaml'), 'utf8')));
 const mint = (): ((k: CellKind) => string) => { let n = 0; return (k) => `${k}-${++n}`; };
@@ -107,6 +107,23 @@ describe('desktop cell layout policy', () => {
     const rects = stripItemRects(policy, l);
     expect(rects.length).toBe(8);
     expect(rects.every((r) => r.y >= 0 && r.y + r.h <= 100 + 0.001)).toBe(true);
+  });
+
+  test('a different terminal taking the wheel mid-drive is re-pinned beside the browser; stopping goes back to what was before the first driver', () => {
+    let s = defaultCellState(policy, mint());
+    s = openCell(s, { id: 'a', kind: 'terminal', terminalId: 'split-a', launcher: 'shell' }, policy);
+    s = openCell(s, { id: 'b', kind: 'terminal', terminalId: 'split-b', launcher: 'shell' }, policy);
+    s = focusCell(s, 'chat-1');
+    const native = (driver: string, driving = true) => ({ browser: { open: true, poppedOut: false, driving, title: '', driver }, files: { open: false } });
+    s = reconcileNativeCells(s, native('split-a'), policy, 'chat-1');
+    expect([s.focus, s.companion, s.driving?.agent]).toEqual([BROWSER_CELL_ID, 'a', 'a']);
+    s = reconcileNativeCells(s, native('split-b'), policy, 'chat-1');
+    expect([s.focus, s.companion, s.driving?.agent]).toEqual([BROWSER_CELL_ID, 'b', 'b']);
+    expect(reconcileNativeCells(s, native('split-b'), policy, 'chat-1')).toBe(s);
+    const before = s.driving?.before;
+    s = reconcileNativeCells(s, native('', false), policy, 'chat-1');
+    expect(s.driving).toBeNull();
+    expect({ focus: s.focus, companion: s.companion }).toEqual({ focus: before!.focus, companion: before!.companion });
   });
 });
 

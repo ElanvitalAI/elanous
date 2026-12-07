@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-MANAGER-TICK-SINGLE-FLIGHT": {
+      "expect": "green",
+      "reason": "A long tick excludes overlapping runs, shares one Git snapshot without per-PR fetches, and records completion after success and retry.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

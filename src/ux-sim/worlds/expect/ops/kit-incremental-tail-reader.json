@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KIT-INCREMENTAL-TAIL-READER": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The live graph event follower recovers a split record and follows a replaced and truncated ledger."
+    }
+  }
+}

@@ -1,0 +1,17 @@
+load:
+  essential: [mail, lease, ledger, landing-graph, hq-operations]
+  anywhere: [pregate, full-gate, tsc, test-run, ta-launch, hand-placement, review, burst, loop-view]
+  # Process signatures for workloads that must run on worker hosts.
+  process_patterns:
+    pregate: '(?:\bpregate\.py\b|\bpreflight-host\b)'
+    full-gate: '\bself gate\b'
+    tsc: '(?:^|[/ ])tsc(?:\.js)?(?: |$)'
+    test-run: '\bbun test\b'
+    ta-launch: '\b(?:ta-launch|test-agent)\b'
+    hand-placement: '\b(?:worker spawn|hand-worker)\b'
+    review: '\b(?:review-runner|pr review)\b'
+    burst: '\bburst-worker\b'
+    loop-view: '\b(?:loop view|loop-view)\b'
+  max_per_cpu: 1
+  window_minutes: 1440
+  max_sample_gap_minutes: 5

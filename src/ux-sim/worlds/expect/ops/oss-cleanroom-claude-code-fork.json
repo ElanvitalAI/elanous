@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OSS-CLEANROOM-CLAUDE-CODE-FORK": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "OSS cleanroom gate verifies zero non-public fork product traces in src/ and apps/, catches regressions, and validates all 56 provenance records."
+    }
+  }
+}

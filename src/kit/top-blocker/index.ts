@@ -9,23 +9,28 @@
 // A: `rankTopBlocker` is pure. It takes candidates from the fed snapshot (anomaly rules · open blocks), the hour's
 //    throughput verdict and the handler results of the same run. It ranks them with the weights in
 //    graphs/policies/op-world.yaml `top_blocker` (weight first, count breaks ties). If the leading kind names a handler
-//    that has a result in this run, the route is AUTO. The line then carries only that result, and OP does nothing. If
-//    the kind has no handler, or the handler produced nothing, or the auto episode outlived `auto_grace_min`, the route
-//    is OP. The line then tells the turn to act on it first, before mail. The episode ledger
-//    (<fed-state>/top-blocker.jsonl) feeds the KPI «blockers closed without OP» (`topBlockerKpi`).
-// Faces: observe = the line (rank · ids · owner · re-check) on all five tools from one latest.json · judge = the policy
-//    weights and handler names (YAML) · heal = the handler acts first; OP gets only what no prescription covers or what the
-//    prescription failed to close.
+//    that has a result in the recheck window, the route is AUTO until the episode exceeds its grace period.
+//    Otherwise the line names the accountable owner or the next rung. Unowned kinds surface as owner gaps.
+//    The episode ledger measures the share of closures handled entirely by the system.
 import { parse as parseYaml } from 'yaml';
+import type { LiaisonMap } from '../liaison/index.js';
+import { accountableOf } from '../liaison/rnr.js';
 import { MINUTE_MS } from '../kpi/index.js';
 
-export type TopRoute = 'auto' | 'op' | 'none';
+export type TopRoute = 'auto' | 'owner' | 'op' | 'none';
 
-export interface TopKindPolicy { readonly weight: number; readonly owner: string; readonly handler: string | null }
+export interface TopKindPolicy {
+  readonly weight: number;
+  readonly owner?: string;
+  readonly handler: string | null;
+  readonly stage?: string;
+  readonly ladder?: readonly string[];
+  readonly assignWithinMin?: number;
+}
 export interface TopBlockerPolicy {
   /** Minutes until the line's «re-check» time. */
   readonly recheckMin: number;
-  /** An AUTO episode older than this climbs to OP (the prescription did not close it). */
+  /** An episode still open at this age reaches the last rung of its prescription. */
   readonly autoGraceMin: number;
   /** A throughput verdict older than this is not a candidate. */
   readonly throughputFreshMin: number;
@@ -34,7 +39,7 @@ export interface TopBlockerPolicy {
   readonly kpiWindowH: number;
   readonly ledgerKeep: number;
   readonly kinds: Readonly<Record<string, TopKindPolicy>>;
-  /** false = the policy file could not be read: nothing routes AUTO (every candidate goes to OP). */
+  /** false = the policy file could not be read: nothing routes AUTO. */
   readonly readable: boolean;
 }
 
@@ -44,7 +49,6 @@ export interface BlockerCandidate {
   readonly count: number;
   readonly signal: string;
   readonly ids: readonly string[];
-  readonly owner?: string;
   readonly result?: string | null;
 }
 
@@ -58,7 +62,7 @@ export interface TopBlocker {
   readonly route: TopRoute;
   readonly handler: string | null;
   readonly result: string | null;
-  /** Why the route is OP (no prescription · no result · grace passed). */
+  /** Why a candidate needs an accountable owner to act. */
   readonly why: string | null;
   readonly recheckAt: string;
   readonly since: string;
@@ -88,7 +92,14 @@ export function parseTopBlockerPolicy(text: string): TopBlockerPolicy {
       const o = (v ?? {}) as Record<string, unknown>;
       const weight = num(o.weight);
       if (weight === null) continue;
-      kinds[k] = { weight, owner: typeof o.owner === 'string' && o.owner.trim() ? o.owner.trim() : 'OP', handler: typeof o.handler === 'string' && o.handler.trim() ? o.handler.trim() : null };
+      const string = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+      const owner = string(o.owner);
+      const stage = string(o.stage);
+      const ladder = Array.isArray(o.ladder) ? o.ladder.flatMap(value => string(value) ?? []) : [];
+      const assignWithinMin = num(o.assign_within_min);
+      kinds[k] = { weight, handler: string(o.handler) ?? null,
+        ...(owner ? { owner } : {}), ...(stage ? { stage } : {}),
+        ...(ladder.length ? { ladder } : {}), ...(assignWithinMin !== null ? { assignWithinMin } : {}) };
     }
     const need = [num(t.recheck_min), num(t.auto_grace_min), num(t.throughput_fresh_min), num(t.snapshot_stale_min), num(t.kpi_window_h), num(t.ledger_keep)];
     if (need.some(x => x === null) || !Object.keys(kinds).length) return unreadable();
@@ -111,34 +122,53 @@ export function episodeStart(rows: readonly TopLedgerRow[], kind: string): strin
   return since;
 }
 
-function routeOf(c: BlockerCandidate, p: TopBlockerPolicy, rows: readonly TopLedgerRow[], nowMs: number): { route: TopRoute; why: string | null; handler: string | null; since: string } {
-  const k = p.kinds[c.kind];
+function stageOwnerOf(kind: string, stage: string | undefined, map: LiaisonMap | null): string | undefined {
+  if (!map) return undefined;
+  const kpi = kind.replaceAll('-', '_');
+  const domain = stage ?? map.kpiTree.stages.find(s => s.kpi === kpi)?.stage ?? kind;
+  return map.rnr.domains.get(domain)?.kind === 'stage' ? accountableOf(map.rnr, domain) ?? undefined : undefined;
+}
+
+function routeOf(c: BlockerCandidate, p: TopBlockerPolicy, rows: readonly TopLedgerRow[], nowMs: number, map: LiaisonMap | null):
+  Pick<TopBlocker, 'route' | 'owner' | 'why' | 'handler' | 'since'> {
+  const k = Object.hasOwn(p.kinds, c.kind) ? p.kinds[c.kind] : undefined;
   const handler = k?.handler ?? null;
   const since = episodeStart(rows, c.kind) ?? new Date(nowMs).toISOString();
-  if (!p.readable) return { route: 'op', why: 'policy unreadable (graphs/policies/op-world.yaml top_blocker)', handler, since };
-  if (!handler) return { route: 'op', why: 'no prescription in policy', handler, since };
-  if (!c.result) return { route: 'op', why: `prescription ${handler} produced no result this run`, handler, since };
-  // Grace counts from the episode start: a prescription that has not closed its blocker in auto_grace_min hands it to OP,
-  // and the episode stays on OP until it closes (no flip back to AUTO on the next run).
+  const owner = k?.owner ?? stageOwnerOf(c.kind, k?.stage, map);
+  const handoff = (to: string, why: string, op = k?.owner === 'OP'): Pick<TopBlocker, 'route' | 'owner' | 'why' | 'handler' | 'since'> =>
+    ({ owner: to, route: op && to === 'OP' ? 'op' : 'owner', why, handler, since });
+  if (!owner) return handoff('ORG-SENSOR', `owner-gap ${c.kind}`);
+  if (!p.readable) return handoff(owner, 'top_blocker policy unreadable');
+  if (!handler) return handoff(owner, 'no prescription');
   const ageMin = (nowMs - Date.parse(since)) / MINUTE_MS;
-  if (ageMin >= p.autoGraceMin) return { route: 'op', why: `prescription ${handler} has not closed it in ${Math.round(ageMin)}m (grace ${p.autoGraceMin}m)`, handler, since };
-  return { route: 'auto', why: null, handler, since };
+  const ladder = k?.ladder;
+  if (ageMin >= p.autoGraceMin) {
+    const final = ladder?.at(-1);
+    const why = `prescription ${handler} has not closed it in ${Math.round(ageMin)}m (grace ${p.autoGraceMin}m)`;
+    return handoff(final ?? 'OP', final && final !== 'OP' ? `${why} · report outcome to OP` : why, true);
+  }
+  if (c.result) return { route: 'auto', owner, why: null, handler, since };
+  const due = k?.assignWithinMin;
+  if (due !== undefined && ageMin >= due && ladder?.[1]) {
+    return handoff(ladder[1], `prescription ${handler} produced no result within ${due}m`);
+  }
+  return handoff(owner, `prescription ${handler} produced no result this run${due === undefined ? '' : ` · assign within ${due}m of onset`}`);
 }
 
 /** Pure: candidates → ONE top blocker (weight · then count · then kind name). No candidate → route «none». */
-export function rankTopBlocker(cands: readonly BlockerCandidate[], p: TopBlockerPolicy, rows: readonly TopLedgerRow[], now: Date): TopBlocker {
+export function rankTopBlocker(cands: readonly BlockerCandidate[], p: TopBlockerPolicy, rows: readonly TopLedgerRow[], now: Date, map: LiaisonMap | null = null): TopBlocker {
   const nowMs = now.getTime();
-  const live = cands.filter(c => c.count > 0 && (!p.readable || c.kind in p.kinds));
+  const live = cands.filter(c => c.count > 0);
   const weight = (c: BlockerCandidate) => p.kinds[c.kind]?.weight ?? 0;
   const sorted = [...live].sort((a, b) => weight(b) - weight(a) || b.count - a.count || a.kind.localeCompare(b.kind));
   const recheckAt = new Date(nowMs + (Number.isFinite(p.recheckMin) ? p.recheckMin : 0) * MINUTE_MS).toISOString();
   const routes: Record<string, TopRoute> = {};
-  const routed = sorted.map(c => ({ c, r: routeOf(c, p, rows, nowMs) }));
+  const routed = sorted.map(c => ({ c, r: routeOf(c, p, rows, nowMs, map) }));
   for (const { c, r } of routed) routes[c.kind] = r.route;
   const top = routed[0];
   if (!top) return { at: now.toISOString(), kind: 'none', count: 0, signal: 'no ranked blocker in this snapshot', ids: [], owner: '-', route: 'none', handler: null, result: null, why: null, recheckAt, since: now.toISOString(), routes, candidates: 0 };
   const { c, r } = top;
-  return { at: now.toISOString(), kind: c.kind, count: c.count, signal: c.signal, ids: c.ids.slice(0, 6), owner: c.owner ?? p.kinds[c.kind]?.owner ?? 'OP',
+  return { at: now.toISOString(), kind: c.kind, count: c.count, signal: c.signal, ids: c.ids.slice(0, 6), owner: r.owner,
     route: r.route, handler: r.handler, result: c.result ?? null, why: r.why, recheckAt, since: r.since, routes, candidates: sorted.length };
 }
 
@@ -155,7 +185,8 @@ export function topBlockerLine(t: TopBlocker, tzOffsetMin: number): string {
   const ids = t.ids.length ? ` · ids ${t.ids.join(' ')}` : '';
   const head = `🎯 Top blocker: ${t.kind} ×${t.count} — ${one(t.signal, 160)}${ids} · owner ${t.owner} · since ${hm(t.since, tzOffsetMin)} · re-check ${hm(t.recheckAt, tzOffsetMin)}`;
   if (t.route === 'auto') return `${head} · AUTO ${t.handler}: ${one(t.result ?? '', 120)} — handled by the system, no OP action`;
-  return `${head} · OP: ${t.why ?? 'no prescription'} → make this the FIRST action of this turn (before mail)`;
+  if (t.route === 'op' && t.owner === 'OP') return `${head} · ${t.why ?? 'no prescription'} → make this the FIRST action of this turn (before mail)`;
+  return `${head} · ${t.why ?? 'no prescription'} → ${t.owner}`;
 }
 
 /** Pure KPI: closed blocker episodes in the window, and how many closed with every row AUTO (no OP · no human). */
@@ -233,7 +264,26 @@ export function fedCandidates(x: FedCandidateInput, p: TopBlockerPolicy, now: Da
   }
   const t = x.throughput;
   if (t && t.verdict !== 'on-target' && now.getTime() - Date.parse(t.at) <= p.throughputFreshMin * MINUTE_MS && !byRule.has(t.verdict)) {
-    out.push({ kind: t.verdict, count: 1, signal: `${t.signal ?? t.verdict}${t.lever ? ` → ${t.lever}` : ''}`, ids: [], ...(t.owner ? { owner: t.owner } : {}), result: res(t.verdict) });
+    out.push({ kind: t.verdict, count: 1, signal: `${t.signal ?? t.verdict}${t.lever ? ` → ${t.lever}` : ''}`, ids: [], result: res(t.verdict) });
   }
   return out;
+}
+
+// ── JUDGE-QUEUE-HANDLER-RESULT (12-07 P0) ──────────────────────────────────────────────────────────────────────────
+// S: judge-queue named the handler «throughput:green-judge», which only has a result when greens/h are under target — with greens
+//    15/h ≥ 10 the queue (21 · median wait 12h29m) read «prescription produced no result» every run and climbed to OP as prose.
+// A: the judge-queue prescription is the judge butler's own tick (it owns the queue: signs · desk sim/E4 runs · review requests).
+//    Its last-tick.json (fresh) is the result; a tick that moved nothing on the queue = no result (OP), as before.
+
+/** The judge butler's last tick as the handler result (null = stale, unreadable, or nothing moved on the queue). */
+export function judgeButlerResult(tick: unknown, now: Date, freshMin: number): string | null {
+  if (!tick || typeof tick !== 'object') return null;
+  const t = tick as Record<string, unknown>;
+  const at = typeof t.at === 'string' ? Date.parse(t.at) : Number.NaN;
+  if (!Number.isFinite(at) || now.getTime() - at > freshMin * MINUTE_MS) return null;
+  const len = (x: unknown) => (Array.isArray(x) ? x.length : 0);
+  const num = (o: unknown, k: string) => { const v = o && typeof o === 'object' ? (o as Record<string, unknown>)[k] : 0; return typeof v === 'number' && Number.isFinite(v) ? v : 0; };
+  const signed = len(t.signed); const submitted = num(t.desk, 'submitted'); const e4 = num(t.e4, 'tried'); const escalated = len(t.escalated);
+  if (signed + submitted + e4 + escalated === 0) return null;
+  return `judge butler tick ${new Date(at).toISOString().slice(11, 16)}Z · signed ${signed} · desk runs ${submitted} · E4 ${e4} · escalated ${escalated}`;
 }

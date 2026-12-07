@@ -725,8 +725,10 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       new Date(now()).toISOString(),
     );
     if (!found) return undefined;
-    const slot = options.store.appSlotForMember(found.memberId);
-    if (!slot || slot.appId !== found.appId) return null;
+    const slot =
+      options.store.appSlotById?.(found.memberId, found.appId) ??
+      options.store.appSlotForMember(found.memberId);
+    if (!slot || slot.memberId !== found.memberId || slot.appId !== found.appId) return null;
     if (appSlug && slot.appSlug !== appSlug) return null;
     const plan = options.store.memberPlanForMember(found.memberId);
     const userSlug = options.store.publicUserSlugForMember(found.memberId);
@@ -784,8 +786,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       userSlug,
     };
   };
-  const synchronizeAppSlot = (memberId: string): MemberAppSlot | null => {
-    const slot = options.store.appSlotForMember(memberId);
+  const ensureAppSlotLifecycle = (slot: MemberAppSlot | null): MemberAppSlot | null => {
     if (slot) {
       // The member DB keeps the event as an outbox. Replaying this stable creation event repairs
       // a prior lifecycle-store outage without creating another app or copying template data.
@@ -797,6 +798,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
     }
     return slot;
   };
+  const synchronizeAppSlot = (memberId: string): MemberAppSlot | null =>
+    ensureAppSlotLifecycle(options.store.appSlotForMember(memberId));
 
   return {
     ...(options.capabilityProviders
@@ -1785,8 +1788,14 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
               new Date(now()).toISOString(),
             )
           : null;
-        const webSlot =
-          appSlug && member ? options.store.appSlotForMember(member.id) : null;
+        const webSlots =
+          appSlug && member
+            ? (options.store.appSlotsForMember?.(member.id) ??
+              (() => {
+                const slot = options.store.appSlotForMember(member.id);
+                return slot ? [slot] : [];
+              })())
+            : [];
         // MEMBER-CONNECT-NO-MOUNT: a store-issued connect session proves the member and their own slot.
         const connect =
           !member && bearer?.startsWith("aps_")
@@ -1797,7 +1806,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             ? connect
             : appSlug
               ? member
-                ? webSlot?.appSlug === appSlug
+                ? webSlots.some((slot) => slot.appSlug === appSlug)
                   ? { memberId: member.id }
                   : null
                 : options.resolveVerifiedOwner?.(
@@ -2456,6 +2465,15 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             json({ error: "app-slot-already-exists" }, 409),
             webOrigin,
           );
+        if (created.outcome === "slot-limit-reached")
+          return withCors(
+            request,
+            json(
+              { error: "app-slot-limit-reached", limit: created.limit },
+              409,
+            ),
+            webOrigin,
+          );
         if (created.outcome === "slug-invalid")
           return withCors(
             request,
@@ -2474,7 +2492,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             json({ error: "event-code-required" }, 403),
             webOrigin,
           );
-        synchronizeAppSlot(member.id);
+        ensureAppSlotLifecycle(created.slot);
         return withCors(
           request,
           json({ appSlot: publicSlot(created.slot) }, 201),
@@ -2907,13 +2925,19 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           });
         let slot: ReturnType<MemberStore["appSlotForMember"]>;
         try {
-          slot = options.store.appSlotForMember(exchanged.memberId);
+          slot =
+            options.store.appSlotById?.(exchanged.memberId, exchanged.appId) ??
+            options.store.appSlotForMember(exchanged.memberId);
         } catch {
           return exchangeResponse("slot-lookup-failed", 503, {
             error: "app-session-unavailable",
           });
         }
-        if (!slot || slot.appId !== exchanged.appId)
+        if (
+          !slot ||
+          slot.appId !== exchanged.appId ||
+          (slot.memberId !== undefined && slot.memberId !== exchanged.memberId)
+        )
           return exchangeResponse("slot-missing", 404, {
             error: "app-slot-not-found",
           });

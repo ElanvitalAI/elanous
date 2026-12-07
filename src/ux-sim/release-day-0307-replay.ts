@@ -251,7 +251,8 @@ async function simulateGraphProposal(graphSource: string, runId: string, policy:
   mkdirSync(join(universeRoot, 'release/0.3.6'), { recursive: true });
   writeFileSync(join(universeRoot, 'release/0.3.6/release.json'), JSON.stringify({ sourceCommit: gateBase }));
   writeFileSync(proposalPath, graphSource);
-  for (const file of ['release-loop.yaml', 'recipes.yaml', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
+  for (const file of ['release-loop.yaml', 'desktop-feed-publish.yaml', 'recipes.yaml', 'release-graph.schema.yaml',
+    'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
     copyFileSync(join(REPO_ROOT, 'graphs/release', file), join(proposalRoot, file));
   const plugin = requireRecord(JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')), 'release graph plugin');
   const extensions = requireRecord(plugin.extensions, 'plugin extensions');

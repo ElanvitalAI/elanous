@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { writeScopedTypecheckConfig } from './scoped-typecheck-config.js';
+import { reverseImportAffectedRoots } from './pwa-import-graph.js';
 
 function fixture(): string {
   // realpath: macOS tmpdir is a symlink (/var → /private/var) and the config path comes back resolved.
@@ -110,3 +111,82 @@ describe('writeScopedTypecheckConfig', () => {
     }
   }, 90_000);
 });
+
+function assetGraphFixture(files: Record<string, string>, run: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'asset-graph-'));
+  try {
+    for (const [file, content] of Object.entries(files)) {
+      mkdirSync(join(dir, file, '..'), { recursive: true });
+      writeFileSync(join(dir, file), content);
+    }
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('reverseImportAffectedRoots computes TS roots when a dependency imports ./x.facts.yaml and ./y.json', () => {
+  assetGraphFixture({
+    'src/root.ts': "import { value } from './module.ts'; export { value };",
+    'src/module.ts': "import './x.facts.yaml'; import data from './y.json'; export const value = data;",
+    'src/y.json': '{}',
+    'src/y.json.ts': 'export {};',
+  }, (dir) => {
+    const result = reverseImportAffectedRoots(dir, new Set(['src/module.ts']), {
+      listFiles: () => ['src/root.ts', 'src/module.ts', 'src/y.json.ts'],
+      readFile: (path) => readFileSync(path, 'utf8'),
+    });
+    expect(result.failure).toBeUndefined();
+    expect([...(result.roots ?? [])].sort()).toEqual(['src/module.ts', 'src/root.ts']);
+    const asset = reverseImportAffectedRoots(dir, new Set(['src/y.json.ts']), {
+      listFiles: () => ['src/root.ts', 'src/module.ts', 'src/y.json.ts'],
+      readFile: (path) => readFileSync(path, 'utf8'),
+    });
+    expect(asset.failure).toBeUndefined();
+    expect([...(asset.roots ?? [])]).toEqual(['src/y.json.ts']);
+  });
+});
+
+for (const ext of ['yaml', 'yml', 'json', 'md', 'txt', 'css', 'svg', 'png', 'html', 'jsonl', 'tsv', 'csv']) {
+  for (const kind of ['import', 'require'] as const) {
+    for (const exists of [false, true]) {
+      test(`${kind} of ${exists ? 'existing' : 'missing'} .${ext} is a leaf`, () => {
+        const statement = kind === 'import' ? `import './asset.${ext}';` : `require('./asset.${ext}');`;
+        const candidate = `src/asset.${ext}.ts`;
+        assetGraphFixture({
+          'src/root.ts': "import './module.ts';",
+          'src/module.ts': `${statement} export const value = 1;`,
+          [candidate]: 'export {};',
+          ...(exists ? { [`src/asset.${ext}`]: 'asset' } : {}),
+        }, (dir) => {
+          const options = {
+            listFiles: () => ['src/root.ts', 'src/module.ts', candidate],
+            readFile: (path: string) => readFileSync(path, 'utf8'),
+          };
+          const result = reverseImportAffectedRoots(dir, new Set(['src/module.ts']), options);
+          expect(result.failure).toBeUndefined();
+          expect([...(result.roots ?? [])].sort()).toEqual(['src/module.ts', 'src/root.ts']);
+          const candidateResult = reverseImportAffectedRoots(dir, new Set([candidate]), options);
+          expect(candidateResult.failure).toBeUndefined();
+          expect([...(candidateResult.roots ?? [])]).toEqual([candidate]);
+        });
+      });
+    }
+  }
+}
+
+for (const ext of ['ts', 'tsx', 'js']) {
+  for (const kind of ['import', 'require'] as const) {
+    test(`missing .${ext} ${kind} fails closed`, () => {
+      const statement = kind === 'import' ? `import './z.${ext}';` : `require('./z.${ext}');`;
+      assetGraphFixture({ 'src/root.ts': `${statement} export {};` }, (dir) => {
+        const result = reverseImportAffectedRoots(dir, new Set(['src/root.ts']), {
+          listFiles: () => ['src/root.ts'],
+          readFile: (path) => readFileSync(path, 'utf8'),
+        });
+        expect(result.failure).toBe(`src/root.ts 의 리터럴 import ./z.${ext} 해석 실패`);
+        expect(result.roots).toBeUndefined();
+      });
+    });
+  }
+}

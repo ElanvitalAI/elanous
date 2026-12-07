@@ -103,10 +103,11 @@ describe('PLUGIN-FIRST-RATCHET — synthetic PRs', () => {
     expect(() => checkPluginFirstRatchet(root)).toThrow('plugin-first baseline missing: scripts/ratchets/plugin-first-supervisor.baseline.json');
   });
 
-  test('race: an entry that reached origin/main after the freeze is tolerated for a PR based on it', () => {
+  test('tolerates landed entries using remote main even when a stale local branch shadows it', () => {
     const root = syntheticMain();
     git(root, 'checkout', '-q', 'main');
     put(root, 'src/steward/landed.ts', 'export function landedTick() { return 1; }\n');
+    git(root, 'update-ref', 'refs/heads/origin/main', 'HEAD');
     commit(root, 'landed on main after the freeze');
     git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     git(root, 'checkout', '-q', '-b', 'pr2');

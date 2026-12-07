@@ -14,8 +14,8 @@ import { isPlainObject } from '../primitives/guards.js';
 // additional sinks (e.g. `StderrSink`) via `debug.registerSink(sink)`.
 //
 // Four INDEPENDENT gates:
-//   - fileEnabled  — persist to `<cwd>/log/debug-<ts>.log` (project-
-//                    local). Default ON (auto-capture from startup).
+//   - fileEnabled  — persist a debug trail. The standalone agent uses
+//                    the instance state root. Default ON from startup.
 //                    Users disable via config.debug.file=false or
 //                    `/debug file off`.
 //   - mirrorEnabled — mirror each event into chatLines via mirrorHook.
@@ -68,6 +68,10 @@ import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { perf } from '../perf-counters.js';
 import { getSessionCwd, getSessionProjectRoot } from '../session/working-dir.js';
+import { extractConfigDirFlag } from '../cli/config-dir-flag.js';
+import { extractTestStateDirFlag } from '../cli/test-state-dir-flag.js';
+import { commandPath, extractTestFlag, resolveTestRoot } from '../cli/test-flag.js';
+import { effectiveStateRoot, normRoot } from '../instance/resolve.js';
 import { getFlags } from '../mss/feature-flags.js';
 import { getOrCreateElanousId } from '../mss/identity-store.js';
 import { getParentSpanId, getSpanId, getTraceId } from '../mss/trace-context.js';
@@ -185,11 +189,28 @@ function isWithinSourceRoot(target: string): boolean {
   return rel === '' || (!(rel === '..' || rel.startsWith(`..${sep}`)) && !isAbsolute(rel));
 }
 
-/** Log directory stays next to Elanous source during development. External session
- *  projects instead use their existing `.elanous` directory, keeping internal logs
- *  out of the project root. Failed directory creation retains the home fallback.
- *  Both candidates are eagerly created so no manual mkdir step is required. */
+/** The singleton can load before the CLI applies instance flags. Read the
+ *  same flags without consuming argv so early events follow the agent state. */
+function agentLogDir(argv: readonly string[]): string | undefined {
+  if (commandPath(argv)[0] !== 'agent') return undefined;
+  const testState = extractTestStateDirFlag(argv);
+  const test = extractTestFlag(testState.argv);
+  const explicit = extractConfigDirFlag(test.argv).dir;
+  const testRoot = test.globalFound
+    ? resolveTestRoot(process.cwd(), test.globalExplicitDir)
+    : undefined;
+  const root = explicit ?? testRoot ?? testState.dir ?? effectiveStateRoot();
+  return join(normRoot(root), 'debug');
+}
+
+/** Agent file sinks stay in state. Other surfaces retain their project
+ *  log locations and the existing fallback for an unwritable directory. */
 function resolveLogDir(): string {
+  const agentDir = agentLogDir(process.argv);
+  if (agentDir !== undefined) {
+    try { mkdirSync(agentDir, { recursive: true }); } catch { /* file writes stay best-effort */ }
+    return agentDir;
+  }
   const sessionCwd = getSessionCwd();
   const local = isWithinSourceRoot(sessionCwd)
     ? join(sessionCwd, 'log')
@@ -209,7 +230,7 @@ function resolveLogDir(): string {
 }
 const LOG_DIR = resolveLogDir();
 
-/** Debug log directory; source sessions use `<sessionCwd>/log`, others `.elanous/debug`. */
+/** Debug log directory for the current process. */
 export function debugLogDir(): string { return LOG_DIR; }
 
 /** ISO-ish timestamp without separators: `20260415034521`. Used as

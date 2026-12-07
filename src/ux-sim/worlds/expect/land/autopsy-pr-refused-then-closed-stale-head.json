@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/AUTOPSY-PR-REFUSED-THEN-CLOSED-STALE-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "All seven stale-head refusals are routed to pregate and land only after a passing receipt for the current head."
+    }
+  }
+}

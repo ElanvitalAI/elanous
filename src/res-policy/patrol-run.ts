@@ -206,6 +206,8 @@ export interface PatrolRunDeps {
   readonly runVmCommand: (command: string) => { status: number | null; output: string };
   readonly recordDecision: typeof recordResDecision;
   readonly postCard: (card: { to: string; body: string }, key: string) => void;
+  /** Optional isolated observer for simulation tests; absent from production dependencies. */
+  readonly simulationObserver?: (now: Date, snapshot: PatrolSnapshot) => void;
   /** Release schedules for the release-window guard; null = unreadable (forces shadow). Absent = none known. */
   readonly releaseSchedules?: () => readonly ReleaseScheduleLike[] | null;
 }
@@ -274,6 +276,7 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
     hosts: mergedHosts, chains: planReap(rows), pregateInflight: pregateInflight(deps.inflightDir(), deps.alive),
     vms, vmSpentTodayUsd: vmSpentTodayUsd(policy, vms, now), ...(credentials ? { credentials } : {}),
   };
+  deps.simulationObserver?.(now, snapshot);
   const result = evaluatePatrol(snapshot, policy, prev, now);
 
   const reaped: Array<{ sessionId: string | null; action: string; ok: boolean; detail: string }> = [];
@@ -333,7 +336,7 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
         : { pending: batched.pending, ...(batched.lastCardAt ? { lastCardAt: batched.lastCardAt } : {}), ...(batched.lastCardTo ? { lastCardTo: batched.lastCardTo } : {}) })
       : { ...(prev.lastCardAt ? { lastCardAt: prev.lastCardAt } : {}), ...(prev.lastCardTo ? { lastCardTo: prev.lastCardTo } : {}), ...(carded ? { lastCardAt: now.toISOString(), lastCardTo: carded } : {}) };
     writePatrolState(statePath, { ...result.next, vmSpentTodayUsd: snapshot.vmSpentTodayUsd, ...cardState,
-      lastTick: { at: now.toISOString(), mode: observeOnly ? 'shadow' : mode, findings: result.findings, ...(forcedShadow ? { forcedShadow } : {}) } });
+      lastTick: { at: now.toISOString(), mode: observeOnly ? 'shadow' : mode, findings: result.findings, vm: vmOut, ...(forcedShadow ? { forcedShadow } : {}) } });
   }
   debug.log('res.patrol', 'tick', { mode, dormant, findings: result.findings.length, fresh: result.fresh.length, cleared: result.cleared.length,
     reaped: reaped.length, vm: vmOut.length, carded, unmeasured: unmeasured.length, dryRun: opts.dryRun === true, observeOnly, forcedShadow });

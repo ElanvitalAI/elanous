@@ -1,0 +1,100 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import {
+  loadReviewStagePolicy, memoryReviewLedgerStore, projectReviewLedger, recordReviewResult,
+} from '../../kit/stage-ledger/review.js';
+import { emptyTrainResult } from './body.js';
+import { parseLandTrainPolicy, type Car } from './plan.js';
+import { parseQueue, pickTrain, serveQueue, type QueueLine, type ServeDeps } from './queue.js';
+import { reviewSettledOn } from './review-dispatch.js';
+
+const policy = parseLandTrainPolicy(readFileSync(new URL('../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
+
+function car(pr: number, file: string): Car {
+  return { pr, head: pr.toString(16).padStart(40, 'a'), files: [file], changedLines: 1,
+    priorRefusals: 0, receipt: 'GREEN', reviewCleared: true };
+}
+
+function scene(cars: Car[], queue: string) {
+  let lines = parseQueue(queue);
+  const requeued: QueueLine[] = [];
+  const events: Record<string, unknown>[] = [];
+  const store = memoryReviewLedgerStore();
+  const io = { store, policy: loadReviewStagePolicy().policy! };
+  const reviewSettled = (pr: number, head: string) => reviewSettledOn(projectReviewLedger(store.rows), pr, head);
+  const deps: ServeDeps = {
+    queue: {
+      read: () => lines,
+      take: (prs) => { lines = lines.filter(({ pr }) => !prs.includes(pr)); },
+      requeue: (back) => { requeued.push(...back); lines = [...back, ...lines]; },
+    },
+    resolve: async (prs) => ({ cars: cars.filter(({ pr }) => prs.includes(pr)), skipped: [] }),
+    reviewSettled,
+    ledger: (event) => { events.push(event); },
+    runTrain: async () => { throw new Error('unexpected train run'); },
+    wait: async () => {},
+  };
+  function settle(c: Car, verdict: 'WARN' | 'FAIL' = 'WARN') {
+    expect(recordReviewResult(io, { pr: c.pr, head: c.head, actor: 'SELF-REVIEW', via: 'self-review',
+      reviewer: 'terra', reviewed: true, verdict, must: verdict === 'FAIL' ? ['unresolved finding'] : [], securityFindings: [] }, new Date('2026-12-07T00:00:00Z')).ok).toBe(true);
+  }
+  return { deps, events, requeued, reviewSettled, settle };
+}
+
+test('#43711 unsettled p0 hub boards alone ahead of settled normal cars', async () => {
+  const hub = car(43711, 'package.json');
+  const normals = [43712, 43713].map(pr => car(pr, `src/car-${pr}.ts`));
+  const s = scene([...normals, hub], '43712\n43713\n43711|p0 operator');
+  s.settle(hub, 'FAIL');
+  for (const normal of normals) s.settle(normal);
+  expect(s.reviewSettled(hub.pr, hub.head)).toBe(false);
+  expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([hub]);
+  expect(s.events).toEqual([{ event: 'train.intake-skip', skipped: normals.map(({ pr }) =>
+    expect.objectContaining({ pr, reason: 'class' })) }]);
+});
+
+test('settled reorder within p0 logs an omitted car with no review row', async () => {
+  const missing = car(43711, 'package.json');
+  const settled = car(43712, 'src/normal.ts');
+  const s = scene([missing, settled], '43711|p0 first\n43712|p0 second');
+  s.settle(settled);
+  expect(s.reviewSettled(missing.pr, missing.head)).toBe(false);
+  expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([settled]);
+  expect(s.events).toEqual([{ event: 'train.intake-skip', skipped: [
+    expect.objectContaining({ pr: missing.pr, reason: 'class', pushedBack: true }),
+  ] }]);
+});
+
+test('busy files, stack-parent wait and resolver skips share one row per pick', async () => {
+  const parent = car(43180, 'src/shared.ts');
+  const child = car(43181, 'src/child.ts');
+  const s = scene([parent, child], '43180\n43181|stack-parent:#43180\n43182');
+  const closed = { pr: 43182, why: 'state CLOSED' };
+  s.deps.resolve = async (prs) => ({ cars: [parent, child], skipped: prs.includes(closed.pr) ? [closed] : [] });
+  const deferred = [
+    expect.objectContaining({ pr: parent.pr, reason: 'busy-files' }),
+    expect.objectContaining({ pr: child.pr, reason: 'stack-wait', with: [parent.pr] }),
+  ];
+  for (const skipped of [[...deferred, closed], deferred]) {
+    expect(await pickTrain(s.deps, policy, new Set(parent.files), new Set())).toEqual([]);
+    expect(s.events.at(-1)).toEqual({ event: 'train.intake-skip', skipped });
+  }
+  expect(s.events).toHaveLength(2);
+});
+
+test('unpark requeues the original p0 mark with the stack-parent mark', async () => {
+  const child = car(43711, 'package.json');
+  const s = scene([child], '43711|p0 stack-parent:#43710');
+  let now = 0;
+  let runs = 0;
+  const result = { ...emptyTrainResult(), status: 'done' };
+  s.deps.landed = () => true;
+  s.deps.now = () => now;
+  s.deps.wait = async (ms) => { now += ms; };
+  s.deps.stop = () => runs === 2;
+  s.deps.runTrain = async () => ++runs === 1 ? {
+    ...result, sentBack: [{ pr: child.pr, why: 'hold', park: { head: child.head, backoff: true } }],
+  } : result;
+  await serveQueue(s.deps, policy);
+  expect(s.requeued).toEqual([{ pr: child.pr, note: expect.stringMatching(/^p0 stack-parent:#43710 .*unparked:/) }]);
+});

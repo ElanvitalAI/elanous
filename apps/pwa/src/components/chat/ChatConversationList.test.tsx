@@ -9,6 +9,7 @@ import { ChatConversationList, conversationTime, conversationTitle } from './Cha
 let tree: ReactTestRenderer | undefined;
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 afterEach(async () => {
   if (tree) await act(async () => tree!.unmount());
   tree = undefined;
@@ -17,6 +18,8 @@ afterEach(async () => {
   else delete (globalThis as { window?: Window }).window;
   if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
   else delete (globalThis as { localStorage?: Storage }).localStorage;
+  if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+  else delete (globalThis as { navigator?: Navigator }).navigator;
 });
 
 const now = Date.now();
@@ -25,7 +28,7 @@ const cards = [
   { id: 'current', title: '', preview: '첫 줄\n둘째 줄', updatedAt: new Date(now - 60_000).toISOString(), messageCount: 3, source: 'cli', active: true, createdAt: '' },
 ];
 
-async function mount(list: typeof cards = cards, titleRequestFails = false) {
+async function mount(list: typeof cards = cards, titleRequestFails = false, listRequestFails = false) {
   const saved = new Map<string, string>();
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     setItem: (key: string, value: string) => saved.set(key, value),
@@ -37,6 +40,7 @@ async function mount(list: typeof cards = cards, titleRequestFails = false) {
   const client = { fetchJson: async (path: string, init?: RequestInit) => {
     calls.push({ path, init });
     if (init?.method === 'PATCH') return { ok: true, meta: { ...list[0], title: JSON.parse(String(init.body)).title } };
+    if (listRequestFails && path.includes('/v1/sessions/store')) throw Error('list unavailable');
     if (titleRequestFails && ++requests > 1) throw Error('title unavailable');
     return { sessions: list };
   }, sessionStoreEventsUrl: () => '' };
@@ -45,7 +49,10 @@ async function mount(list: typeof cards = cards, titleRequestFails = false) {
   await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ChatConversationList /></DaemonContext.Provider>); });
   await act(async () => { await getSessionsService(client as never).forceRefresh(); });
   const buttons = () => tree!.root.findAllByType('button');
-  return { buttons, selected, saved, requests: () => requests, calls };
+  return {
+    buttons, selected, saved, requests: () => requests, calls,
+    recoverList: () => { listRequestFails = false; },
+  };
 }
 
 test('이름 변경 saves through the stored-session API and updates the visible title', async () => {
@@ -92,6 +99,20 @@ test('search filters both title and preview; choosing an item switches to its id
   await act(async () => input.props.onChange({ target: { value: '둘째 줄' } }));
   expect(JSON.stringify(tree!.toJSON())).toContain('첫 줄');
   expect(JSON.stringify(tree!.toJSON())).not.toContain('프로젝트 이야기');
+});
+
+test('desktop retry recovers a failed list read and shows the successful empty state', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Electron/33.0' } });
+  const { buttons, calls, recoverList } = await mount([], false, true);
+  expect(tree!.root.findByProps({ role: 'alert' }).children).toContain('Could not load chats. ');
+  expect(JSON.stringify(tree!.toJSON())).not.toContain('No chats yet');
+  const retry = buttons().find((button) => button.children.join('') === 'Retry')!;
+  const callsBeforeRetry = calls.length;
+  recoverList();
+  await act(async () => retry.props.onClick());
+  expect(calls.slice(callsBeforeRetry).some(({ path }) => path === '/v1/sessions/store')).toBe(true);
+  expect(tree!.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  expect(JSON.stringify(tree!.toJSON())).toContain('No chats yet');
 });
 
 test('one «새 대화» (no duplicate in the empty list) switches to a fresh id; no project controls', async () => {

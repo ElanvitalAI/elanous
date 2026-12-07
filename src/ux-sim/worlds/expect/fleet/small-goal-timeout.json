@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-SMALL-GOAL-TIMEOUT-1": {
+      "expect": "green",
+      "greenSince": "2026-12-07 FLEET-SMALL-GOAL-TIMEOUT-1",
+      "reason": "Minute budgets and proportional goal caps are checked against independent literals."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/convene-stale-generation": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Chat supersedes a dead CLI generation and refuses a live one."
+    },
+    "elan/convene-stale-generation-edge": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Chat distinguishes PID reuse, remote event age, and live sign-off."
+    }
+  }
+}

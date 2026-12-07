@@ -22,6 +22,7 @@ export interface LandCheckResult {
   errors: string[]; secs: number; tried: { host: string; status: string; why?: string }[];
 }
 export interface LandChecksPolicy {
+  sourceDirs?: string[];
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
@@ -101,7 +102,10 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   const m = mg as Record<string, unknown>;
   const optional = (value: unknown, key: string): number | undefined => value === undefined ? undefined : positive(value, key);
   const waitSec = optional(sr.wait_sec, 'slots.wait_sec'); const pollSec = optional(sr.poll_sec, 'slots.poll_sec');
-  return { sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'),
+  const remote = doc.land_remote as Record<string, unknown> | undefined;
+  const sourceDirs = remote?.source_dirs;
+  if (!Array.isArray(sourceDirs) || !sourceDirs.length || sourceDirs.some(d => typeof d !== 'string' || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(d) || d.split('/').some((part: string) => part === '.' || part === '..'))) throw new Error('invalid land_remote.source_dirs');
+  return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'),
     memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
     ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}) } };
 }
@@ -154,7 +158,10 @@ export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
     },
     ssh(host, args, stdinFile, timeoutMs) {
       try {
-        const result = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, 'bash', '-s', '--', ...args],
+        // OpenSSH joins command arguments into a remote shell command; quote each value at that boundary.
+        const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+        const command = ['env', quote(`ELN_LAND_SRC_DIRS=${args[4] ?? ''}`), 'bash', '-s', '--', ...args.slice(0, 4).map(quote)].join(' ');
+        const result = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, command],
           { input: readFileSync(stdinFile), encoding: 'utf8', timeout: timeoutMs });
         return { status: (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
       } catch (error) { return { status: null, stdout: '', stderr: String(error) }; }
@@ -188,7 +195,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
   const run = (host: string): boolean => {
     const remote = `/tmp/land-check-${kind}-${input.pr}-${input.head.slice(0, 12)}-${process.pid}.bundle`;
     const copied = bundle !== null && io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000);
-    const result = io.ssh(host, [input.pr, input.head, input.main, copied ? remote : '-'], scriptPath(kind), policy.timeoutSec[kind] * 1000);
+    const result = io.ssh(host, [input.pr, input.head, input.main, copied ? remote : '-', (policy.sourceDirs ?? []).join(':')], scriptPath(kind), policy.timeoutSec[kind] * 1000);
     const parsed = parseCheckOutput(kind, result.stdout);
     const fail = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
     const status = result.status === 255 || result.status === 124 ? 'unmeasured' : parsed.status;
@@ -249,8 +256,9 @@ export function runnerDrift(root = resolve(import.meta.dir, '../..')): string[] 
 /** One line for the land output: the result plus why it is unmeasured (reason) — 12-06 the CLI dropped the reason (host= only). */
 export function resultLine(kind: LandCheckKind, r: LandCheckResult, main: string, head: string, drift: string[] | null): string {
   const reason = r.status === 'unmeasured' ? /\breason=\S+(?:\s+waited=\S+)?/.exec(r.line)?.[0] ?? 'reason=no-result' : '';
+  const src = /(?:^|\s)src=\S+/.exec(r.line)?.[0].trim() ?? '';
   const stale = drift?.length ? `runner=stale(${drift.map(f => f.split('/').at(-1)).join(',')})` : '';
-  return [`${kind === 'tsc' ? 'TSC' : 'ISOLATION'}_PREFLIGHT result=${r.status} main=${main} head=${head} host=${r.host} secs=${r.secs}`, reason, stale].filter(Boolean).join(' ');
+  return [`${kind === 'tsc' ? 'TSC' : 'ISOLATION'}_PREFLIGHT result=${r.status} main=${main} head=${head} host=${r.host} secs=${r.secs}`, reason, src, stale].filter(Boolean).join(' ');
 }
 
 /** The routable tsc hosts ranked by the guardian's capacity facts (one line to stderr says the order and why). */

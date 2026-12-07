@@ -11,6 +11,7 @@
 # an errored / unreachable hand) ⊕ the «엘란 지능 계약» record per tick (src/kit/stall-elan/contract — every KPI breach = an action
 # or a «missing organ» row · no «?» KPI · build sha = activation proof).
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 mode: resident
 manifest:
   name: run-doctor
@@ -39,6 +40,7 @@ supervisor:
   duty: escalation-parent   # FEDERATION-YAML-1201 (대표 12-01 18:5x «런닥터 상으로»): L0 = OP — landing resolves to TRAIN-MANAGER (a sibling loop)
 # v2 card fields that live only here — graphs/loop-agents/run-doctor/goal.yaml is GENERATED from this file (eln loop agent gen run-doctor)
 card:
+  control_kpi: re_success_ratio
   name: 런 닥터
   role: &purpose 실패한 TA 런·RED pregate·tsc 시간초과마다 진단 카드를 쓰고, 기반(infra) 실패는 다른 호스트로 한 번 자동 재실행한다.
   temperament: &voice 진단은 분류·처방 한 줄. 같은 처방을 두 번 반복하지 않는다.
@@ -59,6 +61,8 @@ card:
     - deadline-card
     - escalate-stall
     # RUN-DOCTOR-FULL-ELAN (대표 12-03 16:2x) — the ladder's rungs past a card: same-session restart · provider repair / brain switch · lease release → DSP
+    - probe-zombie
+    - quarantine-zombie
     - restart-hand
     - provider-repair
     - release-lease
@@ -71,53 +75,7 @@ card:
   voice_role: coordinator
   fallback_seat: TC
 goal: "실패→재성공 비율을 0.5 이상으로 — 진단 카드 ⊕ 기반 실패 자동 재실행 1회"
-policies:   # tier ① — the only numbers (the body reads them through pv() · change behaviour here, not in code)
-  re_success_ratio_min: 0.5
-  hand_stall_p50_min_max: 10
-  stalled_hands_over_10m_max: 0
-  max_per_tick: 4
-  cooldown_min: 30
-  escalate_after_min: 120
-  heartbeat_every_min: 10
-  subject_lost_ticks: 3   # unreadable subject this many ticks → reattach proposal to the L0
-  window_h: 24   # RED·실패 런을 보는 창
-  settle_min: 60   # 첫 RED 뒤 재성공을 셀 때까지 기다림
-  retry_max_age_h: 6   # 이보다 오래된 기반 RED 는 재시도하지 않음
-  # LOOP-EXCEPTION-WATCH (순찰대 · reconcile: 본다 → 정상화 → 다시 본다 · kit/case-ledger 도메인 loop-exception)
-  loop_exception_min: 5   # 이보다 어린 트리거 exception 은 레지스트리 자체 재시도 몫
-  rail_window_min: 20   # 레일(설치 ⊕ els kickstart) 뒤 이 안에 난 예외 = 재기동 사고 → 한 번 정상화
-  loop_normalize_attempts: 2   # 정상화 사다리: ① 다시 돌림 ② 이유를 잡으며 다시 돌림 → 그다음은 주인(L0) 카드
-  loop_case_sla_min: 60   # 이 안에 정상(마지막 실행 done)으로 안 돌아오면 사다리와 상관없이 올린다 — «본 채로» 남지 않음
-  dead_loop_retry_min: 60   # DEAD-LOOP-DEPUTY (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE 12-04): 카드 뒤에도 이만큼 계속 예외인 루프는 런 닥터(대리)가 레지스트리 문으로 다시 돌린다 — 그래프당 이 간격에 1회
-  # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
-  act_grace_min: 0   # an action's outcome is known when it returns (acted | failed) — no waiting
-  lesson_repeat_min: 3   # the same action failing 3× in a row on one kind of subject → ONE lesson with the cause
-  reflect_window_min: 60
-  lesson_cap: 12   # active lessons kept (oldest evicted)
-  knowhow_promote_min: 1   # the lesson becomes one knowhow line at once (marker-deduped · plan reads it next tick)
-  knowhow_cap: 5   # learned knowhow lines per agent, total
-  plan_ambiguity_margin: 0   # the shell plan is deterministic (body plan ⊕ knowhow ⊕ fallback)
-  unacted_penalty: 0.25
-  plan_llm_per_hour: 0
-  retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
-  cost_act: 0
-  desk_why_repeat_min: 3   # WORKSPACE-BY-NEED ④: GATE-DESK jobs failing for the same folded reason this many times in window_h = one diagnosis card
-  # ── RUN-DOCTOR-FULL-ELAN — the hand-stall Elan (src/kit/stall-elan) ⊕ the resident organs (src/kit/elan-resident · `elan:` below) ──
-  hands_stalled_min_max: 15   # KPI: the longest current hand stall (minutes · any host · stale build / provider error / host down included)
-  stall_to_resolve_p50_max: 15   # KPI: median stall → resolve minutes in stall_resolve_window_h (none resolved yet = the oldest open stall)
-  hands_idle_with_work_max: 0   # KPI: hands idle while the board holds work for them
-  stall_resolve_window_h: 24
-  stall_demand_min: 10   # a hand waiting this long counts in the Elan's demand (= stalled_hands_over_10m's threshold)
-  stall_release_after_min: 30   # an errored / unreachable / silent hand holding WIP this long → release-lease (the cell goes back to DSP)
-  provider_error_repeat: 2   # the provider error seen on this many looks in a row → the repair becomes a brain-switch proposal to GUARDIAN
-  self_check_after_min: 15   # «rules have no rung left but hands still stalled» / «breach, nothing acted» this long = a breach (> the ladder's 10-min rungs)
-  brain_per_hour_max: 4   # judge turns per hour — only on a self-check breach
-  brain_timeout_sec: 90
-  brain_picks_max: 3   # actions one judge turn may add (each still passes the action's own checks · max_per_tick caps the tick)
-  brain_choice_hands_max: 6   # the brain's table: stalled hands considered (oldest first) × their fenced rungs
-  # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
-  block_resolve_p50_max_min: 60   # Source: graphs/policies/block-heal.yaml escalate.after_min 60 — 한 단계 오르기 전에 풀린다
-  deputy_takeover_max_min: 15   # Source: incident P0 사다리 한 단 15분(throughput-targets drop · severity P0)
+policies: policies.yaml
 # RUN-DOCTOR-FULL-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i). Brain tier (대표 12-03 «핵심 3 apex · 나머지
 # terra»): RUN-DOCTOR = brain-high (terra subscription first · uses.yaml loop-voice grades). Brain blocked = the rules' ladder alone.
 elan:
@@ -125,15 +83,14 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
-# kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
 kpis:
+  - { name: block_resolve_p50_min, tier: primary, at_most: $policies.block_resolve_p50_max_min, unit: "분", source: situation }
   - { name: re_success_ratio, tier: info, at_least: $policies.re_success_ratio_min, unit: "비율" }
   - { name: hand_stall_p50_min, tier: info, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
   - { name: stalled_hands_over_10m, tier: info, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
   - { name: hands_stalled_min, tier: info, at_most: $policies.hands_stalled_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: handsStalledMin } }
   - { name: stall_to_resolve_p50, tier: info, at_most: $policies.stall_to_resolve_p50_max, unit: "분", from: { file: hand-stall-kpi.json, path: stallToResolveP50 } }
   - { name: hands_idle_with_work, tier: info, at_most: $policies.hands_idle_with_work_max, unit: "손", from: { file: hand-stall-kpi.json, path: handsIdleWithWork } }
-  - { name: block_resolve_p50_min, tier: primary, at_most: $policies.block_resolve_p50_max_min, unit: "분", source: pending, note: "열린 칸 막힘 열림→해소 p50 · 원장 = loop-agents/run-doctor/block-heal.jsonl(#42816) — 해소 시각 집계 노드 없음 · RUN-DOCTOR-BLOCKS-SELF-HEAL 후속" }
   - { name: deputy_takeover_min, tier: info, at_most: $policies.deputy_takeover_max_min, unit: "분", source: pending, note: "수호자 duty:late → RUN-DOCTOR 대리 인수까지 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
@@ -152,7 +109,7 @@ never_auto: &never
   - "파괴·비밀·노출 명령 승인(hand-stall.yaml safe_approval 밖)"
   - "승인 창에 키 입력"
   - "우편 답으로 승인 창이 풀렸다고 보기(승인은 OP 영수 문 하나)"
-  - "오류·호스트 다운·무출력이 아닌 손의 임대 반납"
+  - "오류·호스트 다운·무출력·진행 없는 WORKING 이 아닌 손의 임대 반납"
   - "유료 두뇌 전환 실행(제안까지 · 결정은 대표)"
 soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice load it · aliases = one definition with the card
   purpose: *purpose
@@ -216,6 +173,8 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: deadline-card, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }
   - { id: escalate-stall, channel: mail, target: receiver, serves: [stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50, hands_idle_with_work], cost: $policies.cost_act }
   # RUN-DOCTOR-FULL-ELAN rungs (src/loop-agent/bodies/run-doctor.ts · each reuses an existing door)
+  - { id: probe-zombie, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min], cost: $policies.cost_act }
+  - { id: quarantine-zombie, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50], cost: $policies.cost_act }
   - { id: restart-hand, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50], cost: $policies.cost_act, fallback: deadline-card }      # hand-tab-health same-session door
   - { id: provider-repair, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50], cost: $policies.cost_act, fallback: deadline-card }   # resume line → brain-switch proposal (GUARDIAN)
   - { id: release-lease, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, hands_idle_with_work], cost: $policies.cost_act, fallback: deadline-card }       # kit/hand-release ritual ⊕ DSP card

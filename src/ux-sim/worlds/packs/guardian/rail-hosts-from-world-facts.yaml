@@ -1,0 +1,11 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: RAIL-NEW-SPOT
+    module: src/ux-sim/sim-world/guardian/rail-hosts-scenes.ts
+  - id: RAIL-UNSAFE-HOST
+    module: src/ux-sim/sim-world/guardian/rail-hosts-scenes.ts
+  - id: RAIL-PRE-CRON-FAILURE
+    module: src/ux-sim/sim-world/guardian/rail-hosts-scenes.ts
+  - id: RAIL-LINUX-HQ-PARTIAL
+    module: src/ux-sim/sim-world/guardian/rail-hosts-scenes.ts

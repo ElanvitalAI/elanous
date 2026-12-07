@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-CROSS-SEAT-SCREEN-READ
+    module: src/ux-sim/sim-world/ops/op-cross-seat-screen-read.ts

@@ -589,7 +589,7 @@ test('RELEASE-POSTPUB: a wrongly saved post-gate binding is rejected before any 
     const recipes = readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8');
     writeFileSync(graphPath, graph);
     writeFileSync(recipePath, recipes);
-    for (const file of ['plugin.json', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
+    for (const file of ['plugin.json', 'desktop-feed-publish.yaml', 'release-graph.schema.yaml', 'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
       copyFileSync(join(import.meta.dir, '../../graphs/release', file), join(releaseDir, file));
     let childCalls = 0;
     const runBash = async () => { childCalls++; return { exitCode: 1, stdout: '{"outcome":"fail"}\n', stderr: '' }; };

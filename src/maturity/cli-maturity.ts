@@ -1,13 +1,14 @@
 import type { Command } from 'commander';
 import { program } from '../index.js';
-import { FEATURE_MATURITY, type Maturity, type Role } from './feature-maturity.js';
+import { CLI_ROOT_GRADES } from './cli-root-grades.js';
+import type { Maturity, Role } from './feature-maturity.js';
 
 /** Commander owns aliases; the table contains canonical command names only. */
 export function cliRootMaturity(name: string, commands: readonly Command[] = program.commands): Maturity | undefined {
   const command = commands.find((entry) => entry.name() === name || entry.aliases().includes(name));
   const canonical = command?.name() ?? name;
-  return Object.prototype.hasOwnProperty.call(FEATURE_MATURITY.cliRoot, canonical)
-    ? FEATURE_MATURITY.cliRoot[canonical as keyof typeof FEATURE_MATURITY.cliRoot]
+  return Object.prototype.hasOwnProperty.call(CLI_ROOT_GRADES, canonical)
+    ? CLI_ROOT_GRADES[canonical as keyof typeof CLI_ROOT_GRADES]
     : undefined;
 }
 

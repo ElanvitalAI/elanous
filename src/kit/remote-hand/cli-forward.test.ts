@@ -82,3 +82,12 @@ describe('remote mode end to end — a plain-command tab sees the HQ ledger', ()
     expect(env.ELANOUS_TRACK).toBe('HAND-89');
   });
 });
+
+test('PR-40171: federation and steward commands forward only on the remote side', () => {
+  const wrapper = '/fixture/seats/HAND-A/.hq-bin/eln';
+  const env = { ELANOUS_HQ_ELN: wrapper };
+  for (const args of [['fed', 'status'], ['steward', 'status']]) {
+    expect(remoteHandCliForward(args, env)).toEqual([wrapper, ...args]);
+    expect(remoteHandCliForward(args, { ...env, ELANOUS_HQ_FORWARDED: '1' })).toBeNull();
+  }
+});

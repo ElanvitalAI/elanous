@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOT-FILE-SPLIT-TSC-RADIUS-F290FE": {
+      "expect": "green",
+      "reason": "Synthetic feature edits produce a measured seven-day decrease from 13.19 to 2.40 through the production overlap judge.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

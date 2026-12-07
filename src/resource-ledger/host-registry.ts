@@ -245,13 +245,22 @@ export function detectDrift(input: {
       heal: { op: 'add', host: name, kind: 'vm', addTags: [`cloud:${inst.provider}`, ...(name !== inst.name ? [`cloud-name:${inst.name}`] : [])], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) ${inst.state}` },
       safe: true });
   }
+  const complete = schema.reconcile.providers.length > 0 && schema.reconcile.providers.every(p => input.measured.includes(p));
   for (const h of input.active) {
-    const p = cloudTagOf(h);
-    if (!p || !input.measured.includes(p) || matched.has(`${p}:${h.host}`)) continue;
+    const tagged = cloudTagOf(h);
+    // A row with no cloud tag: its provider from the declared host-name prefix (spot rows) · else a paid preemptible row is
+    // judged against every provider, only when all of them were measured. Neither = never called missing.
+    const byName = tagged ? null : Object.entries(schema.reconcile.providerHostPrefixes ?? {}).find(([pre]) => h.host.startsWith(pre))?.[1] ?? null;
+    const untaggedSpot = !tagged && !byName && h.paid && h.preemptible === true && complete;
+    if (!tagged && !byName && !untaggedSpot) continue;
+    const prov = tagged ?? byName;
+    if (prov ? !input.measured.includes(prov) || matched.has(`${prov}:${h.host}`) || present.some(i => i.provider === prov && registryHostFor(i, [h], schema) === h.host)
+      : input.instances.some(i => registryHostFor(i, [h], schema) === h.host)) continue;
+    const p = prov ?? 'unknown';
     // A host that still answers (route health healthy) or is the HQ is a naming drift, never a dead VM: alert, do not retire.
     const safe = !h.hq && h.health !== 'healthy';
-    out.push({ kind: 'registry-missing', host: h.host, provider: p, detail: `registry row ${h.host} (cloud:${p}) has no instance in ${p}${safe ? '' : ` — not retired automatically (${h.hq ? 'HQ' : 'still healthy'})`}`,
-      heal: { op: 'retire', host: h.host, reason: `reconcile: no ${p} instance for ${h.host}` }, safe });
+    out.push({ kind: 'registry-missing', host: h.host, provider: p, detail: `registry row ${h.host} ${prov ? `(${tagged ? 'cloud' : 'name'}:${p}) has no instance in ${p}` : 'has no instance in any measured provider'}${safe ? '' : ` — not retired automatically (${h.hq ? 'HQ' : 'still healthy'})`}`,
+      heal: { op: 'retire', host: h.host, reason: `reconcile: no ${prov ?? 'measured provider'} instance for ${h.host}` }, safe });
   }
   return out;
 }

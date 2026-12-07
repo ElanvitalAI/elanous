@@ -41,6 +41,16 @@ describe('smart-merge scenarios', () => {
   }
 });
 
+test('AUTOPSY-LAND-GH-ERROR records a stale-read refusal and lands the same head after refresh recovery', async () => {
+  const scenario = simWorldScenarios.find(s => s.id === 'AUTOPSY-LAND-GH-ERROR');
+  const { ctx, events } = makeCtx(1);
+  expect(await scenario?.run(ctx)).toEqual({ ok: true });
+  expect(events).toContainEqual({
+    kind: 'smart-merge:land-gh-error-recovery',
+    data: { refusals: 1, outageFetches: 3, backoffFetches: 0, recoveryFetches: 1, landed: 1 },
+  });
+});
+
 describe('smart-merge registration', () => {
   const world = join(import.meta.dir, '../../worlds');
   test('pack yaml lists the scenarios on scenarios.ts', () => {
@@ -54,7 +64,7 @@ describe('smart-merge registration', () => {
       'SM-GH-SNAPSHOT-5SEATS', 'SM-GH-SECONDARY-COOLDOWN', 'SM-GH-HEAD-MOVED-MID-REFRESH', 'SM-GH-SEAT-BUDGET', 'SM-GH-BUDGET-ACTOR-ISOLATION', 'SM-GH-REST-QUOTA-ZERO', 'SM-GH-PR-VIEW-SNAPSHOT',
       'SM-GH-MIRROR-20FETCH', 'SM-GH-MIRROR-STALE-FALLBACK', 'SM-GH-SHIM-COOLDOWN-VIEW', 'SM-GH-SHIM-100-VIEWS',
       'SM-LATEST-LOCAL-GIT-SOURCE', 'SM-LATEST-LOCAL-GIT-FAIL-STALE', 'SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK', 'SM-LATEST-LOCAL-GIT-ONE-REFRESHER', 'SM-GH-GLOBAL-GRAPHQL-CAP',
-      'LBT-FOUR-READY', 'LBT-BISECT', 'LBT-EXCLUDE',
+      'AUTOPSY-LAND-GH-ERROR', 'LBT-FOUR-READY', 'LBT-BISECT', 'LBT-EXCLUDE', 'PR-GUARD-HUNK-OVERLAP-STALE-BASE',
     ]);
     for (const row of pack.scenarios) expect(row.module).toBe('src/ux-sim/sim-world/smart-merge/scenarios.ts');
     expect(simWorldScenarios.map((s) => s.id)).toEqual(pack.scenarios.map((row: { id: string }) => row.id));

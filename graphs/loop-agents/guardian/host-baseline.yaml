@@ -60,6 +60,15 @@ items:
     sense: { run: { argv: [~/.local/share/elanous/bin/elanous, provider, codex, account, list], count: 'source=mirror' } }
     expect: { equals_on: { target: self, sense: { run: { argv: [~/.local/share/elanous/bin/elanous, provider, codex, account, list], count: 'storeKey=' } } } }
     fix: { run: { on: self, argv: [~/.local/share/elanous/bin/elanous, agent-mission, mirror, push, '{target}'] } }   # 주인 쪽 push · refresh 토큰은 옮기지 않는다
+  # ── HQ 두뇌 릴레이 (HQ-ACP-RELAY · WORKER-UNIFY §20) ──
+  - id: brain-relay-resident
+    on: self
+    why: 스팟 캡슐의 구독 두뇌(hq:<backend>)는 본부 릴레이가 상주해야 붙는다 — 없으면 캡슐이 전부 OpenRouter 폴백으로 내려간다 · 본부를 옮기면 새 본부에 설치
+    # loaded in launchd, not only a plist on disk (a failed bootstrap leaves no plist · an unloaded agent reads «no») · and serving the
+    # HQ state (--hq: an agent installed under another --state-dir reads «no» → install --hq replaces it)
+    sense: { run: { argv: [~/.local/share/elanous/bin/elanous, brain, relay, resident, --hq], count: 'resident=yes' } }
+    expect: { equals: 1 }
+    fix: { run: { argv: [~/.local/share/elanous/bin/elanous, brain, relay, install, --hq], revert: [~/.local/share/elanous/bin/elanous, brain, relay, uninstall] } }
   # ── els 서버 ──
   - id: els-server-installed
     on: remote

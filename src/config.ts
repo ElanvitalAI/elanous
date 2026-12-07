@@ -2,7 +2,8 @@ import { existsSync, realpathSync } from 'fs';
 import { effectiveInstanceRoot, effectiveStateRoot, normRoot, prodInstanceRoot } from './instance/resolve.js';
 import { resolveStaticLeaseCopy, StaticLeaseExpiredError, type ActiveStaticLease } from './secret/static-lease-consumer.js';
 import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
 import { listSshHosts } from './ssh/ssh-hosts.js';
 import { isInstalledPackagePath } from './instance/installed-package.js';
@@ -23,7 +24,7 @@ export const LOCAL_AGENTS_DIR = join(REMOTE_HOME, '.claude/agents');
  *    `ELANOUS_DATA_DIR` 가 있으면 그것이 이긴다.
  */
 export function resolveDataDir(
-  codeRoot: string = resolve(import.meta.dir, '..'),
+  codeRoot: string = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
   deps: { env?: NodeJS.ProcessEnv; home?: string; instanceRoot?: () => string; hasGit?: (dir: string) => boolean } = {},
 ): string {
   const env = deps.env ?? process.env;

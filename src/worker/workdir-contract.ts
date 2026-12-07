@@ -183,6 +183,7 @@ const inside = (p: string, root: string): boolean => {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 };
 const safeId = (id: string): string => id.replace(/[^A-Za-z0-9._-]/gu, '-').slice(0, 96) || 'body';
+export const elanRunDir = (stateRoot: string, run: string, policy: ElanWorkdirPolicy): string => join(norm(stateRoot), policy.dirs.runs, safeId(run));
 
 /** Resolve the run's contract ONCE in the parent (pure). Bodies get `elanWorkdirBody(contract, id)` — never a re-derivation. */
 export function resolveElanWorkdirContract(f: ElanWorkdirParentFacts, policy: ElanWorkdirPolicy): ElanWorkdirContract {
@@ -195,7 +196,7 @@ export function resolveElanWorkdirContract(f: ElanWorkdirParentFacts, policy: El
     : (f.installed ? 'installed' : 'tree');
   const argv = policy.configDirFlag.includes(f.universe) && !base.includes('--config-dir') ? [...base, '--config-dir', norm(f.configDir)] : base;
   const binDir = join(stateRoot, policy.dirs.bin, digest(argv.join('\0')));
-  const runDir = join(stateRoot, policy.dirs.runs, safeId(f.run));
+  const runDir = elanRunDir(stateRoot, f.run, policy);
   const env: Record<string, string> = {};
   for (const k of policy.envKeep) { const v = f.parentEnv[k]; if (typeof v === 'string') env[k] = v; }
   const parentPath = (f.parentEnv.PATH ?? '').split(delimiter).filter((p) => p && norm(p) !== norm(binDir));
@@ -307,13 +308,9 @@ export function validateElanWorkdirContract(c: unknown, o: ElanWorkdirValidateOp
       else if (o.exists?.(wt)) no('worktree-shared', `worktree ${wt} already exists — a body never reuses another body's worktree`);
     }
   }
-  // a mission worker runs the person's own CLI hands (codex · claude) with their hand env (missionChildEnv) — its contract checks
-  // the universe, the stamp, the eln and the dirs; the env allowlist is the Elan bodies' (organ · capsule · batch goal).
-  if (o.scope !== 'mission') {
-    const allowed = new Set([...o.policy.envKeep, ...o.policy.contractVars, ...(o.extraEnv ?? [])]);
-    const extra = Object.keys(c.env).filter((k) => !allowed.has(k));
-    if (extra.length) no('env-not-allowlisted', `env names outside the allowlist: ${extra.sort().join(', ')}`);
-  }
+  const allowed = new Set([...o.policy.envKeep, ...o.policy.contractVars, ...(o.extraEnv ?? [])]);
+  const extra = Object.keys(c.env).filter((k) => !allowed.has(k));
+  if (extra.length) no('env-not-allowlisted', `env names outside the allowlist: ${extra.sort().join(', ')}`);
   return reasons.length ? { ok: false, reasons } : { ok: true };
 }
 
@@ -420,7 +417,7 @@ export function currentElanWorkdirFacts(input: CurrentElanWorkdirInput): ElanWor
   const launcher = installed ? installedBin('eln', env as NodeJS.ProcessEnv) : null;
   return {
     run: input.run,
-    universe: input.universe ?? (kind === 'prod' ? 'prod' : 'test'),
+    universe: input.universe ?? (env.ELANOUS_SIM_UNIVERSE === '1' ? 'sim' : kind === 'prod' ? 'prod' : 'test'),
     prodRoot: prodInstanceRoot(), stateRoot, configDir: stateRoot,
     stateDirSource: stateDirSourceForChild(stateRoot, env as NodeJS.ProcessEnv),
     runtimeRoot, installed, execPath: process.execPath,

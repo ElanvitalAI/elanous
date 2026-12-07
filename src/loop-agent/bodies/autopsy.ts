@@ -18,6 +18,7 @@
 //          «분할로 대체» …) — the reader took only the PR body. The text now includes the last comments, and a death whose row says
 //          `unclassified` but whose fresh evidence classifies gets `reclassify` (a newer row for the same id — the ladder step
 //          that was missing; a death with still no evidence stays unclassified and goes to OP, never a guess).
+import { classifyRunFailure, runFailureEvidence } from '../../kit/failure-class/run.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
@@ -25,7 +26,7 @@ import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subj
 import { agentHome } from '../memory.js';
 import { readJsonlFile, scanRunLedgers } from './run-lifecycle-shared.js';
 import { pn } from '../policy-context.js';
-import { extractLandRefusalDeathsWithRepairs } from '../../land-graph/red-receipt.js';
+import { extractLandRefusalDeathsWithRepairs } from '../../land-graph/refusal-deaths.js';
 import { computeHandsPerLand, countHandRaiseFacts } from '../../fed-state/kpi.js';
 import { readFacts } from '../../fed-state/ledger.js';
 import { cellBlocksPath, readCellBlockRows } from '../../steward/space/cell-block.js';
@@ -44,6 +45,7 @@ export interface Death {
   readonly id: string; readonly kind: DeathKind; readonly ref: string; readonly at: string;
   /** Structured cause when the source has one (RefusalClass · stop class · node outcome · prior refusal of the PR · hand root cause). */
   readonly cls: string | null;
+  readonly site?: string;
   /** Bounded free text (refusal line · closing comment · resolved answer) — used only when cls is null. */
   readonly text: string;
   /** HAND-RAISE-ZERO-BY-DESIGN — structured fields of a resolved hand-raise (`reasons`, `answerText`, `cell`). */
@@ -79,7 +81,11 @@ export function classifyDeath(
     }
     return { cls: 'unclassified', basis: 'none' };
   }
-  const prefix = d.kind === 'land-refused' ? 'land' : d.kind === 'pr-closed' ? 'pr' : 'run';
+  if (d.kind === 'run-died') {
+    const { cls, kind } = classifyRunFailure(d);
+    return { cls, basis: kind === 'unknown' ? 'none' : 'structured' };
+  }
+  const prefix = d.kind === 'land-refused' ? 'land' : 'pr';
   if (d.cls) return { cls: `${prefix}:${d.cls}`, basis: 'structured' };
   if (d.kind === 'pr-closed') {
     const t = d.text;
@@ -165,8 +171,7 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
       if (!runs) unknown.push('run-ledger');
       else for (const r of runs) {
         if (!r.terminal?.failed || Date.parse(r.terminal.at) < since) continue;
-        const cls = r.terminal.kind === 'stop' ? r.terminal.cls : r.lastNodeOutcome ? `${r.graphId}:${r.lastNodeOutcome}` : r.stage ? `${r.graphId}@${r.stage}` : null;
-        deaths.push({ id: `run:${r.runId}`, kind: 'run-died', ref: `run:${r.runId}`, at: r.terminal.at, cls, text: '' });
+        deaths.push({ id: `run:${r.runId}`, kind: 'run-died', ref: `run:${r.runId}`, at: r.terminal.at, ...runFailureEvidence(r), text: '' });
       }
       // resolved hand-raises (steward/cell-blocks.jsonl: block paired with later resume)
       try {

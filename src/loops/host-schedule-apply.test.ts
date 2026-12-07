@@ -158,8 +158,9 @@ describe('HOST-SCHEDULE-RUN-RECIPE — cmd:host-schedule-run', () => {
     expect(readFileSync(join(stateRoot, 'loops', 'host-schedule', `${files[0]!.id}.log`), 'utf8')).toContain('to-log\n');
 
     const failed = await run(1);
-    expect(failed.path).toEqual(['run', 'done']);
-    expect(existsSync(stamp(1))).toBe(true);
+    expect(failed.status).toBe('failed');
+    expect(failed.path).toEqual(['run', 'failed']);
+    expect(existsSync(stamp(1))).toBe(false);
     expect(ledger()[1]).toMatchObject({ outcome: 'fail', exitCode: 3, stderrTail: 'boom\n' });
 
     const hung = await run(2);

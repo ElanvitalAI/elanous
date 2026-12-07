@@ -20,7 +20,7 @@ const cell = (id: string, status: ChecklistItem['status'], owner: string, update
   ({ id, title: id, status, owner, evidence, updatedAt: ago(updatedMin), updatedBy: 'sim' });
 const hand = (seat: string, state: HandPoolEntry['state']): HandPoolEntry => ({ seat, home: 'TC', state, lent: false, closeCandidate: false });
 
-describe('board lens — stale · obsolete · OP-held · implementer-carried', () => {
+describe('board lens — stale · obsolete · OP pool · implementer-carried', () => {
   const items = [
     cell('A', 'green', 'TC', 30), cell('B', 'done', 'OP', 3000),
     cell('C', 'yellow', 'OP', 10), cell('D', 'yellow', 'OP', 2000), // D stale (≥24h)
@@ -29,9 +29,13 @@ describe('board lens — stale · obsolete · OP-held · implementer-carried', (
     cell('G', 'done', 'JUD', 30, 'obsolete: JUD-RELIEF-RESPEC #40451'), // closed obsolete → not counted
     cell('H', 'red', 'OP/claude', 1500), // stale · carried (OP/claude subseat)
   ];
+  test('bare OP ownership identifies the pool without asserting pull readiness', () => {
+    const b = boardLens('0.4.7', items, NOW);
+    expect(b).toMatchObject({ opPool: 3 });
+  });
   test('counts', () => {
     const b = boardLens('0.3.38', items, NOW);
-    expect([b.total, b.green, b.open, b.opHeld, b.opImplementing, b.stale, b.obsolete, b.green1h]).toEqual([8, 3, 5, 4, 2, 2, 1, 1]);
+    expect([b.total, b.green, b.open, b.opPool, b.stale, b.obsolete, b.green1h]).toEqual([8, 3, 5, 3, 2, 1, 1]);
     expect(b.obsoleteIds).toEqual(['F']);
     expect(b.owners).toEqual([['OP', 4], ['TC', 1]]);
   });
@@ -140,7 +144,7 @@ describe('sim world — collectWorldLens numbers match the sources', () => {
       loops: () => ({ total: 15, exceptions: [{ id: 'release-traffic', at: at(42) }], unnormalized: 1 }),
       agentLint: () => [{ id: 'autopsy', ok: true, errors: [] }, { id: 'silence-watch', ok: false, errors: ['wake.trigger needs exactly one of cron (5 fields) | condition'] }],
     });
-    expect([f.board?.open, f.board?.opHeld, f.board?.stale, f.prevBoard?.open, f.prevBoard?.total]).toEqual([4, 2, 1, 2, 3]);
+    expect([f.board?.open, f.board?.opPool, f.board?.stale, f.prevBoard?.open, f.prevBoard?.total]).toEqual([4, 2, 1, 2, 3]);
     expect([f.land?.landed1h, f.land?.openPrs, f.land?.droppedClosed]).toEqual([2, 2, 1]);
     expect(f.pool?.wip1).toEqual([{ seat: 'TC-H-CX-1', cells: ['D', 'E'] }]);
     expect(f.supervisors).toEqual([
@@ -170,7 +174,7 @@ describe('Δ since your last turn', () => {
     expect(deltaLine(null, base, NOW)).toBe('- Δ since your last turn: first card (no previous numbers)');
     expect(deltaLine({ at: ago(30), numbers: lensNumbers(base) }, base, NOW)).toBe('- Δ since your last turn (30m ago): no change');
     const next: LensFacts = { ...base, mail: [{ seat: 'TC', unacked: 40, oldestAt: ago(1560) }], board: boardLens('0.3.38', [], NOW) };
-    expect(deltaLine({ at: ago(45), numbers: lensNumbers(base) }, next, NOW)).toBe('- Δ since your last turn (45m ago): open cells -1 · OP-held -1 · mail TC +4');
+    expect(deltaLine({ at: ago(45), numbers: lensNumbers(base) }, next, NOW)).toBe('- Δ since your last turn (45m ago): open cells -1 · OP pool -1 · mail TC +4');
   });
   test('turn path: cached card, advance writes the seen numbers, stale cache is labelled', () => {
     const inst = tmp();

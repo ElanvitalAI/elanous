@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "seat-mail/HAND-RAISE-OWNER-ROUTE-4": {
+      "expect": "green",
+      "greenSince": "0.4.7 HAND-RAISE-OWNER-ROUTE-4",
+      "reason": "Original owner receives the hand, non-owner replies leave it open, and the steward writes one first-class OP escalation at ten minutes."
+    }
+  }
+}

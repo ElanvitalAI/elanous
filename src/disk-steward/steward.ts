@@ -72,6 +72,8 @@ export interface DiskStewardOptions {
   apply?: boolean;
   /** 원장 밖에서 바로 넘기는 대상(순찰·밤 정리 등). */
   targets?: ReclaimTarget[];
+  /** Recovery uses only the reviewed plan and leaves the normal ledger and refs alone. */
+  explicitTargetsOnly?: boolean;
   /** Optional local top-level sweep; only old, unregistered, non-git, non-symlink directories become candidates. */
   unregisteredSweep?: UnregisteredSweep;
   /** 한 판에 지우는 상한(넘치면 다음 판으로). 기본 50. */
@@ -201,11 +203,11 @@ export async function runDiskSteward(opts: DiskStewardOptions = {}, deps: DiskSt
   const releaseWindow = (deps.isReleaseWindow ?? defaultIsReleaseWindow)(now);
   const protectedRoots = [...(deps.protectedRoots ?? defaultProtectedRoots()), stateDir];
 
-  const state = readState(stateDir);
-  const read = readReclaimLedger(ledgerPath, state.offset);
+  const state = opts.explicitTargetsOnly ? { offset: 0, pending: [], pendingRefs: [] } : readState(stateDir);
+  const read = opts.explicitTargetsOnly ? { requests: [], nextOffset: 0, malformed: 0 } : readReclaimLedger(ledgerPath, state.offset);
   // 같은 경로는 한 번만 — 뒤에 온 요청이 이긴다(pending → 원장 → 직접 대상 순).
   const byPath = new Map<string, ReclaimTarget>();
-  const unregistered = opts.unregisteredSweep ? discoverUnregisteredDirectories(opts.unregisteredSweep, now.getTime()) : [];
+  const unregistered = !opts.explicitTargetsOnly && opts.unregisteredSweep ? discoverUnregisteredDirectories(opts.unregisteredSweep, now.getTime()) : [];
   for (const t of [...state.pending, ...read.requests, ...(opts.targets ?? []), ...unregistered]) {
     if (typeof t.path !== 'string' || !isAbsolute(t.path)) continue;
     byPath.set(resolve(t.path), { ...t, path: resolve(t.path) });
@@ -221,7 +223,7 @@ export async function runDiskSteward(opts: DiskStewardOptions = {}, deps: DiskSt
     result.entries.push({ path: t.path, kind: t.kind, ...(t.owner ? { owner: t.owner } : {}), ...(t.requester ? { requester: t.requester } : {}), action, reason });
   };
   const finish = (nextState: StewardState | null): DiskStewardResult => {
-    if (apply && nextState) {
+    if (apply && nextState && !opts.explicitTargetsOnly) {
       try { writeState(stateDir, nextState); }
       catch (error) { result.error = `state-write-failed: ${error instanceof Error ? error.message : String(error)}`; }
     }
@@ -306,7 +308,7 @@ export async function runDiskSteward(opts: DiskStewardOptions = {}, deps: DiskSt
 
   // ref·prune — 발행 창 밖에서만. 창 안이면 다음 판으로 미룬다.
   let nextRefs: PendingRef[] = [];
-  if (apply) {
+  if (apply && !opts.explicitTargetsOnly) {
     const allRefs = [...pendingRefs, ...deadBranches];
     for (const ref of allRefs) touchedRepos.add(ref.commonDir);
     if (releaseWindow) {
@@ -419,7 +421,7 @@ export function defaultReadTree(path: string): TreeInfo | null {
 }
 
 /** 낮은 우선순위로 지운다 — macOS 는 배경 QoS(`taskpolicy -b`), 그 밖은 `nice -n 19`. */
-function defaultRemoveDir(path: string): { ok: boolean; error?: string } {
+export function defaultRemoveDir(path: string): { ok: boolean; error?: string } {
   const [cmd, args] = process.platform === 'darwin'
     ? ['taskpolicy', ['-b', 'rm', '-rf', '--', path]] as const
     : ['nice', ['-n', '19', 'rm', '-rf', '--', path]] as const;

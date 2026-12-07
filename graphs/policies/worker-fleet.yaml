@@ -288,11 +288,10 @@ batch:
   # capsules — pregate · ratchet · tsc keep them. msb1 hit load 108–128/32 while 16 nested decompose batches each computed «cores −
   # load» before the load rose. A small single machine (< min_cpus) keeps every core.
   gate_reserve: { min_cpus: 16, cpus: 4 }
-  max_parallel: 8
   poll_ms: 2000              # how often the batch collects a running capsule
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
   # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep
   # organ). A body whose deliverable is a model's work (the work-graph runtime of deliverable_runtime) holds its own RSS, runs no test
-  # and spends no local core — the load never gates it; RAM and max_parallel still do.
+  # and spends no local core — the load never gates it; RAM and LLM still do.
   light_bodies: { kinds: [document, data, media], capsule_rss_mb: 450 }
   refuse_local_on_hq: true

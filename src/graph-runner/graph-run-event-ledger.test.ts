@@ -23,16 +23,18 @@ test('fake run replays ten ordered events and follows only newly appended matche
     appendGraphRunEvent(path, events[7]!); // replay of one pending outbox envelope is idempotent
     expect(readGraphRunEvents(path).map(event => event.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     appendFileSync(path, '{"interrupted":'); // an interrupted append is repaired before the next envelope
+    const follower = watchGraphRunEvents(root, 'fake-graph', 'fake-run',
+      { follow: true, type: 'node-end', signal: controller.signal });
     const observed: number[] = [];
-    const following = (async () => {
-      for await (const event of watchGraphRunEvents(root, 'fake-graph', 'fake-run',
-        { follow: true, type: 'node-end', signal: controller.signal })) observed.push(event.sequence);
-    })();
-    // The first next() registers the watcher before this append reaches the ledger.
-    await new Promise(resolve => setTimeout(resolve, 20));
+    for (let index = 0; index < 4; index++) {
+      const next = await follower.next();
+      if (next.done) break;
+      observed.push(next.value.sequence);
+    }
+    // Complete while the generator is paused at a yield. Its final drain then runs without relying on fs.watch timing.
     for (const event of events.slice(8)) appendGraphRunEvent(path, event);
     writeFileSync(join(dirname(path), 'fake-run.json'), JSON.stringify({ status: 'done' }));
-    await following;
+    for await (const event of follower) observed.push(event.sequence);
     expect(observed).toEqual([2, 4, 6, 8, 10]);
     expect(readGraphRunEvents(path).map(event => event.sequence)).toEqual(events.map(event => event.sequence));
   } finally {

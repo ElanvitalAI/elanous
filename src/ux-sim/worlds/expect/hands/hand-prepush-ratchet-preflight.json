@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-PREPUSH-RATCHET-PREFLIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-06 HAND-PREPUSH-RATCHET-PREFLIGHT",
+      "reason": "runGitCli push path runs working-tree ratchet-preflight for hardcoded host, model, and resource literals, blocks failing pushes before hitting remote, and allows clean pushes."
+    }
+  }
+}

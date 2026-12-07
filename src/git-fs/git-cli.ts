@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
@@ -632,6 +633,14 @@ function guardPushOwnership(args: string[]): PushOwnershipDecision {
  *  유효하지 않은 바이트가 U+FFFD 로 변형되므로(관측: `[239,191,189,…]`), 디코딩·재조합 없이 원 바이트를
  *  그대로 통과시킨다. 재시도 관문(`runGitWithRetry`)은 동기 계약이라 청크 스트리밍과 양립하지 않는다 —
  *  스트리밍하면 재시도 시 이미 내보낸 바이트가 중복된다. ⇒ 동기 버퍼링 + 무손실 통과가 올바른 화해다. */
+function isDeleteOnlyPushRefspec(args: string[]): boolean {
+  const parsed = parsePushArgs(args);
+  const supplied = pushPositionals(parsed.args);
+  if (supplied.length === 0) return false;
+  const refspecs = supplied[0]!.includes(':') ? supplied : supplied.slice(1);
+  return refspecs.length > 0 && refspecs.every((refspec) => refspec.startsWith(':'));
+}
+
 export function runGitCli(args: string[]): void {
   const startedAt = performance.now();
   const subcommand = gitSubcommand(args);
@@ -694,8 +703,31 @@ export function runGitCli(args: string[]): void {
       }
     }
   }
-  const pushTarget = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked ? preparePushVerification(ownership.args) : undefined;
-  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked
+  let pushRatchetBlocked = false;
+  let pushRatchetNotice: string | undefined;
+  if (
+    subcommand === 'push'
+    && !ownership.blocked
+    && !pushAttributionBlocked
+    && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')
+    && !isDeleteOnlyPushRefspec(ownership.args)
+  ) {
+    const repoRoot = runGitQuery(ownership.args, ['rev-parse', '--show-toplevel'], process.env)?.trim()
+      || gitCommandCwd(ownership.args);
+    const { runPushRatchetPreflight } = createRequire(import.meta.url)('./ratchet-preflight.js') as typeof import('./ratchet-preflight.js');
+    const preflight = runPushRatchetPreflight(repoRoot);
+    if (!preflight.ok) {
+      pushRatchetBlocked = true;
+      pushRatchetNotice = preflight.message ?? 'push refused by ratchet-preflight';
+      debug.log('git.cli', 'ratchet-preflight-refused', {
+        repoRoot,
+        violationCount: preflight.violations.length,
+        violations: preflight.violations.slice(0, 12),
+      });
+    }
+  }
+  const pushTarget = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked && !pushRatchetBlocked ? preparePushVerification(ownership.args) : undefined;
+  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked && !pushRatchetBlocked
     ? pinPushSource(ownership.args, pushTarget) : { args: ownership.args };
   pinnedHookState = sourcePin.hookState;
   pushHookCheckArgs = sourcePin.hookState ? ownership.args : undefined;
@@ -704,11 +736,14 @@ export function runGitCli(args: string[]): void {
     ? { status: 1, stdout: '', stderr: ownership.notice ?? 'push refused by owner guard' }
     : pushAttributionBlocked
       ? { status: 1, stdout: '', stderr: pushAttributionNotice ?? 'push refused by attribution guard' }
-      : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
-        : runGitWithRetry(sourcePin.args, runner);
+      : pushRatchetBlocked
+        ? { status: 1, stdout: '', stderr: pushRatchetNotice ?? 'push refused by ratchet-preflight' }
+        : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
+          : runGitWithRetry(sourcePin.args, runner);
   if (sourcePinError) rawStderr = Buffer.from(`${sourcePinError}\n`);
   else if (ownership.blocked && ownership.notice) rawStderr = Buffer.from(`${ownership.notice}\n`);
   else if (pushAttributionBlocked && pushAttributionNotice) rawStderr = Buffer.from(`${pushAttributionNotice}\n`);
+  else if (pushRatchetBlocked && pushRatchetNotice) rawStderr = Buffer.from(`${pushRatchetNotice}\n`);
   else {
     if (ownership.notice) stderrChunks.push(Buffer.from(`${ownership.notice}\n`));
     if (pushAttributionNotice) stderrChunks.push(Buffer.from(`[git] ${pushAttributionNotice}\n`));
@@ -730,7 +765,7 @@ export function runGitCli(args: string[]): void {
   if (endsWithoutLf(rawStderr)) stderrChunks.push(Buffer.from('\n'));
 
   const initialExitCode = result.status ?? 1;
-  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !pushAttributionBlocked && !sourcePinError
+  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !pushAttributionBlocked && !pushRatchetBlocked && !sourcePinError
     ? verifyPushAfterFailure(pushTarget, args)
     : undefined;
   const exitCode = pushVerification?.primaryOutcome === 'CONFIRMED_APPLIED' ? 0 : initialExitCode;

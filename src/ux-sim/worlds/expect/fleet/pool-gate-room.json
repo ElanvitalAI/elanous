@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/POOL-GATE-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "Ten queued PRs use host RAM/CPU room, including a spot host."
+    }
+  }
+}

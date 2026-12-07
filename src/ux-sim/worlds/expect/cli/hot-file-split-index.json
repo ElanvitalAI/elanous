@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/HOT-FILE-SPLIT-INDEX-A2A171": {
+      "expect": "green",
+      "greenSince": "0.4.7 HOT-FILE-SPLIT-INDEX-A2A171",
+      "reason": "Synthetic overlap reproduces the 60.77 board baseline and emits one measurement of 1.08 after the full seven-day window."
+    }
+  }
+}

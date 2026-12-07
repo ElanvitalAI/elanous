@@ -450,6 +450,27 @@ function liveRemoteMigratePorts(): RemoteMigratePorts {
   };
 }
 
+async function migrateLocalHand(seat: string) {
+  const { runSeatControl } = await import('../../cli/seat-control-cli.js');
+  const { listPtyManifestRowsStrict } = await import('../../pty-shell/pty-manifest.js');
+  const { requestRemotePtyControl } = await import('../../pty-shell/pty-control-ipc.js');
+  return runSeatControl(seat, 'migrate', { sender: () => 'OP', rows: listPtyManifestRowsStrict,
+    send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options) });
+}
+
+/** Ask els to restart in place at the turn boundary, preserving the session. */
+export async function restartHandSession(seat: string, address: string): Promise<{ ok: boolean; line: string }> {
+  const remote = await remoteHandPaneLive(seat);
+  if (remote) {
+    if (remote.address !== address) return { ok: false, line: `${seat} changed panes before restart` };
+    const result = await remoteSeatMigrate(seat, remote, liveRemoteMigratePorts());
+    return { ok: result.ok, line: result.ok ? `${seat} accepted a same-session restart` : `${seat} could not restart in place` };
+  }
+  const result = await migrateLocalHand(seat);
+  return { ok: result.status === 'success', line: result.status === 'success'
+    ? `${seat} accepted a same-session restart` : `${seat} could not restart in place` };
+}
+
 export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
   return {
     async rows(now) {
@@ -498,16 +519,14 @@ export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
           // HAND-IDLE-ROOT: a hand on another els host — that host's own update-seat (the local doors below cannot see it)
           const remote = await remoteHandPaneLive(seat);
           if (remote) return await remoteSeatMigrate(seat, remote, liveRemoteMigratePorts());
-          const { runSeatControl } = await import('../../cli/seat-control-cli.js');
           const { listPtyManifestRowsStrict, stampPtyManifestSeat } = await import('../../pty-shell/pty-manifest.js');
-          const { requestRemotePtyControl } = await import('../../pty-shell/pty-control-ipc.js');
           // Stamp blank manifest seat for tabs booted without seat-state/<SEAT> so migrate door can reach them.
           try {
             const unseated = listPtyManifestRowsStrict().filter(r => r.kind === 'tui' && r.alive && !(r.seat ?? '').trim() && seatOfWorkdir(r.workdir) === seat);
             if (unseated.length === 1) stampPtyManifestSeat(unseated[0]!.id, seat);
           } catch { /* fall through to migrate / exit+resume */ }
           // OP's door (DSP's L0) — seat-control authorizes OP · same pane, same session, current install
-          const r = await runSeatControl(seat, 'migrate', { sender: () => 'OP', rows: listPtyManifestRowsStrict, send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options) });
+          const r = await migrateLocalHand(seat);
           if (r.status === 'success') return { ok: true, mode: 'migrate', line: 'seat-control migrate 수락(다음 턴 경계 · 같은 세션)' };
           // migrate door unavailable (e.g. seat-not-running / blank manifest seat) → fall through to exit+resume reopen
         }

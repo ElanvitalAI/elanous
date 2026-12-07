@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-ELN-BOUNDARY-BASELINE-ZERO-1": {
+      "expect": "green",
+      "reason": "Real client socket and recording runtime preserve recording results without cross-boundary implementation imports.",
+      "greenSince": "ELS-ELN-BOUNDARY-BASELINE-ZERO-1 contract scene"
+    }
+  }
+}

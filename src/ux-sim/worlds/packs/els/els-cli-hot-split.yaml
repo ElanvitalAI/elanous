@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: HOT-FILE-SPLIT-ELS-CLI-54E0C1
+    module: src/ux-sim/sim-world/els/els-cli-hot-split.ts

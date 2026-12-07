@@ -1,0 +1,5 @@
+schema: 1
+world: cli
+scenarios:
+  - id: CHAIN-CUT-UX-SIM-WORLD-5
+    module: src/ux-sim/sim-world/cli/git-push-timeout.ts

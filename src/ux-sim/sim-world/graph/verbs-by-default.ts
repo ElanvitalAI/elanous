@@ -2,10 +2,16 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { defaultVerbCatalogPath, loadVerbCatalog } from '../../../graph-runner/verb-catalog.js';
-import { runGraph, validateUnitCalls } from '../../../graph-runner/runner.js';
+import { runGraph, validateUnitCalls, type GraphRunState } from '../../../graph-runner/runner.js';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 import { COMPOSITION_ROOT, handTask, selectTaskComposition, type CompletionKind } from '../../../task-agent/task-hand.js';
 import type { SimWorldScenario } from '../types.js';
+
+export interface VerbExecutionEvidence {
+  completion: CompletionKind;
+  launched: boolean;
+  call?: NonNullable<GraphRunState['unitCalls']>[number];
+}
 
 interface CompositionRow {
   file: string;
@@ -34,18 +40,58 @@ const compositions = readVerbCompositions();
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   ...loaded.catalog.verbs.map((verb): SimWorldScenario => ({
     id: `VERBS-DEFAULT-${verb.verb.toUpperCase()}`,
-    title: `A default work graph visits the ${verb.verb} verb`,
+    title: `Task Hand launches a default work graph and executes ${verb.verb}`,
     async run(ctx) {
       const entry = Object.entries(compositions).find(([, row]) => row.verbs.includes(verb.verb));
       if (!entry) return { ok: false, reason: `No default calls ${verb.verb}`, diff: verb.verb };
-      const [kind, row] = entry;
-      const { path, units } = resolvedComposition(kind as CompletionKind, row);
+      const [key, row] = entry;
+      const completion = key as CompletionKind;
+      const { path, units } = resolvedComposition(completion, row);
       const calls = [verb, ...verb.variants].map(unit => unit.call);
       const node = [...units].find(([, unit]) => calls.includes(`${unit.template.graphId}@${unit.template.version}`))?.[0];
-      const run = await runGraph(path, { dryRun: true, quiet: true, deps: { root: ctx.universeRoot } });
-      ctx.recorder.event('verbs-default.visit', { completion: kind, file: row.file, node, path: run.path });
-      return run.status === 'done' && node !== undefined && run.path.includes(node)
-        ? { ok: true } : { ok: false, reason: 'The expected verb did not complete', diff: run.path.join(' → ') };
+      const result = { outcome: 'done', result: { findings: [], summary: 'Synthetic work result' }, evidence: {}, undo: {} };
+      const handler = () => ({ ok: true, ...result });
+      const commandOutcomes: Readonly<Record<string, string>> = {
+        'verb-verify:prepare': 'gate',
+        'verb-verify:gate': 'pass',
+        'verb-verify:review': 'pass',
+      };
+      let run: GraphRunState | undefined;
+      const handed = await handTask({
+        text: 'Complete the simulated work.',
+        completion,
+        live: true,
+        statePath: join(ctx.universeRoot, 'tasks.json'),
+        graphRunner: async (selectedPath, options) => {
+          if (selectedPath !== path) throw new Error(`Unexpected default graph: ${selectedPath}`);
+          run = await runGraph(selectedPath, {
+            ...options,
+            routeGraphEvents: false,
+            deps: {
+              ...options.deps,
+              root: ctx.universeRoot,
+              nodeLifecycle: ctx.recorder.nodeLifecycle,
+              inProcessHandlers: { 'ta-decide': handler, 'ta-execute': handler, 'ta-remember': handler },
+              runBash: async (_body, opts) => {
+                const context = opts?.env?.ELANOUS_GRAPH_CONTEXT;
+                if (!context) throw new Error('Missing graph command context');
+                const { graphId, nodeId } = JSON.parse(readFileSync(context, 'utf8'));
+                const outcome = commandOutcomes[`${graphId}:${nodeId}`] ?? result.outcome;
+                ctx.recorder.event('verbs-default.inject-outcome', { graphId, nodeId, outcome });
+                return { stdout: JSON.stringify({ ...result, outcome }), stderr: '', exitCode: 0 };
+              },
+            },
+          });
+          return run;
+        },
+      });
+      const call = run?.unitCalls?.find(executed =>
+        executed.node === node && calls.includes(`${executed.unit}@${executed.version}`));
+      const evidence: VerbExecutionEvidence = { completion, launched: handed.launched, call };
+      ctx.recorder.event('verbs-default.execution', { ...evidence, status: run?.status, path: run?.path });
+      return handed.launched && run?.status === 'done' && call?.exit === 'done' && call.steps > 0
+        ? { ok: true } : { ok: false, reason: 'The expected verb did not execute successfully',
+          diff: JSON.stringify({ ...evidence, status: run?.status, path: run?.path, reason: run?.reason }) };
     },
   })),
   {

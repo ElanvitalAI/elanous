@@ -35,8 +35,38 @@ if [[ -f $PHASE_HELPER ]]; then
   fi
 fi
 
+# Resolve targets before Git, SSH, or the desired-SHA ledger can be touched.
+RAIL_SUBSET=1
+if [[ -n ${RAIL_HOSTS:-} ]]; then
+  HOSTS=(${=RAIL_HOSTS})
+else
+  _workers=$("${RAIL_FACTS_CLI:-$ELANOUS_BIN}" world facts get workers --json) || {
+    print -u2 "rail-now: world-fact workers unavailable"
+    exit 1
+  }
+  _workers=$(print -r -- "$_workers" | python3 -c '
+import json, re, sys
+hosts = json.load(sys.stdin)
+if not isinstance(hosts, list) or any(not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", h) or h == "local" for h in hosts):
+    sys.exit("rail-now: invalid worker list")
+print(" ".join(dict.fromkeys(hosts)))
+') || exit 1
+  HOSTS=(local ${=_workers})
+  (( _LINUX )) || RAIL_SUBSET=0
+fi
+if (( ${#HOSTS} == 0 )); then
+  print -u2 "rail-now: no rail targets"
+  exit 2
+fi
+for _host in "${HOSTS[@]}"; do
+  if [[ ! $_host =~ '^[A-Za-z0-9][A-Za-z0-9._-]*$' ]]; then
+    print -u2 "rail-now: unsafe hostname: $_host"
+    exit 2
+  fi
+done
+
 # Ensure OP-rail-edge exists and knows latest origin/main before wrapping in `eln rail run`.
-[ -d "$RAIL_EDGE" ] || _git -C "$REPO_GIT" worktree add -q --detach "$RAIL_EDGE" origin/main || { print -u2 "rail-now: OP-rail-edge 만들기 실패"; exit 1; }
+[ -d "$RAIL_EDGE" ] || _git -C "$REPO_GIT" worktree add -q --detach "$RAIL_EDGE" refs/remotes/origin/main || { print -u2 "rail-now: OP-rail-edge 만들기 실패"; exit 1; }
 cd "$RAIL_EDGE" && _git fetch -q origin main || { print -u2 "rail-now: origin/main fetch 실패"; exit 1; }
 
 # Self-wrap under `eln rail run` so concurrent runs serialize on .rail-now.lock and DESIRED.json/DESIRED.prev.json are managed atomically.
@@ -50,17 +80,6 @@ if [[ ${ELANOUS_RAIL_LOCK_HELD:-0} != 1 ]]; then
   exec "$ELANOUS_BIN" rail run --rail-dir "$RAIL_DIR" --pin-repo "$RAIL_EDGE" --hosts "${RAIL_HOSTS:-all}" --rollback-on-fail -- zsh "$_script" "$@"
 fi
 
-HOSTS=(local mbp msb1 minih minim5 elanainuc-wsl elangram-wsl gcp1 gcp2 aws1 aws2)
-if [ -n "${RAIL_HOSTS:-}" ]; then
-  HOSTS=(${=RAIL_HOSTS})
-  RAIL_SUBSET=1
-elif (( _LINUX )); then
-  HOSTS=(local aws2 gcp3)
-  RAIL_SUBSET=1
-else
-  RAIL_SUBSET=0
-fi
-
 # Skip unreachable hosts cleanly (override with RAIL_SKIP_PROBE=1 in isolated harnesses).
 if [[ ${RAIL_SKIP_PROBE:-0} != 1 ]]; then
   _live=(); _dead=(); _tmp=$(mktemp -d)
@@ -68,7 +87,11 @@ if [[ ${RAIL_SKIP_PROBE:-0} != 1 ]]; then
   for _h in ${HOSTS[@]}; do if [ "$_h" = local ] || [ -e "$_tmp/$_h" ]; then _live+=($_h); else _dead+=($_h); fi; done; rm -rf "$_tmp"
   if [ ${#_dead[@]} -gt 0 ]; then print "rail-now: 꺼진 호스트 건너뜀 = ${_dead[*]} (live = ${_live[*]})"; HOSTS=(${_live[@]}); RAIL_SUBSET=1; fi
 fi
-rail_has() { (( RAIL_SUBSET == 0 )) || (( ${HOSTS[(Ie)$1]} )); }
+if (( ${#HOSTS} == 0 )); then
+  print -u2 "rail-now: no reachable rail targets"
+  exit 1
+fi
+rail_has() { (( ${HOSTS[(Ie)$1]} )); }
 
 # Resolve exact pinned SHA; catchup (`RAIL_USE_DESIRED=1`) requires 1 host and reads host/global desired.
 _ds="${RAIL_PINNED_SHA:-${RAIL_SHA:-}}"
@@ -150,8 +173,8 @@ if [[ ${RAIL_USE_DESIRED:-0} == 1 && $RAIL_SUBSET == 1 ]]; then
   exit 0
 fi
 
-if ! rail_has gcp1; then
-  print "rail-now: subset=${HOSTS[*]} — gcp1 미러·image-pin 건너뜀(SKIP_PIN 이 없어도 부분 레일은 핀을 돌리지 않는다)"
+if (( _LINUX && RAIL_SUBSET )) || ! rail_has gcp1; then
+  print "rail-now: subset=${HOSTS[*]} — skipping mirror and image pin"
   exit 0
 fi
 

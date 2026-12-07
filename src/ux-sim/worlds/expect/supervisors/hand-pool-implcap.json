@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-POOL-IMPLCAP-UNIT-MISMATCH": {
+      "expect": "green",
+      "reason": "Seventeen live hands, two opening slots, and 479 ready cells yield two openings. Four conflict attempts or a throughput shortfall alone hold the implementation cap.",
+      "greenSince": "2026-12-06 HAND-POOL-IMPLCAP-UNIT-MISMATCH"
+    }
+  }
+}

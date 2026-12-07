@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-world/ELANOUS-BROWSER-KR-DOCS": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELANOUS-BROWSER-KR-DOCS",
+      "reason": "The browser verb returns a checklist sheet citing the downloaded fixture and offers a certificate handoff to the person's browser."
+    }
+  }
+}

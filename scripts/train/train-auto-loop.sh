@@ -317,7 +317,7 @@ PY
   done
   if [ $(cut -f1 $Q 2>/dev/null | grep -cE '^[0-9]+$') -lt $MIN_PRS ]; then sleep 60; continue; fi
   (cd $SEAT && eln git fetch origin main >/dev/null 2>&1)
-  B=$(git -C $SEAT rev-parse origin/main 2>/dev/null)
+  B=$(git -C $SEAT rev-parse --verify refs/remotes/origin/main^{commit} 2>/dev/null)
   [[ "$B" =~ ^[0-9a-f]{40}$ ]] || { log "base 해석 실패"; sleep 60; continue; }
   # 선택은 공용 선택 잠금 안에서: 다른 열차 claim 을 빼고 고른 뒤 바로 내 claim 을 적는다
   sel_lock || { log "선택 잠금 대기 초과"; sleep 60; continue; }

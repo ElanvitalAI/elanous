@@ -33,6 +33,7 @@ import { pullLedgerPath } from './sources.js';
 import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
 import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
 import { cellBlocksPath, readCellBlockRows, workBlock, type CellBlockRow } from './cell-block.js';
+import { closeCellBlock, withCellBlockLedger } from '../../kit/work-pull/block-close.js';
 import { defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly } from '../../msg/msg-store.js';
 
 // HAND-MODEL-MIX — every claim door sets the hand model (seat/model-by-difficulty claimModelDirective · read at call time).
@@ -207,6 +208,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   })();
   const out: WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } = {
     ownPrCells: ownPrs,
+    ...(ctx.hostDisk ? { hostDisk: ctx.hostDisk } : {}),
     restrictionOf: (hand, cell) => restrictionRequest.ok
       ? { version: restrictionRequest.bound.version, ids: restrictionRequest.bound.matching({ hand, cell }).map((entry) => entry.id) }
       : { version: 'read-error', ids: [], error: restrictionRequest.error },
@@ -341,7 +343,10 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     requireDoneWhen: livePullRequiresDoneWhen,
     resume: (cell, by) => {
       const block = ctx.blocks(version).open.get(cell.id);
-      if (block) appendJsonl(cellBlocksPath(effectiveInstanceRoot()), { op: 'resume', at: new Date(now).toISOString(), version, cell: cell.id, by, on: block.on } satisfies CellBlockRow);
+      if (block) closeCellBlock(cellBlocksPath(effectiveInstanceRoot()), {
+        disposition: 'close-only', blockAt: block.at,
+        row: { op: 'resume', at: new Date(now).toISOString(), version, cell: cell.id, by, on: block.on },
+      });
     },
   };
   return out;
@@ -576,8 +581,11 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   const refs = (opts.ref ?? []).map((r) => r.trim()).filter(Boolean);
   const badRef = refs.find((r) => !BLOCK_REF_SHAPE.test(r));
   if (badRef) { console.error(`work block: --ref ${badRef} is not pr:<n> · run:<id> · cell:<id>`); return 2; }
-  const result = workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '', ...(opts.kind ? { kind: opts.kind } : {}), ...(about ? { about } : {}), ...(refs.length ? { refs } : {}) }, {
+  const { liveBlockTargetPane } = await import('../../kit/work-pull/block-target.js');
+  const targetPane = await liveBlockTargetPane(opts.on ?? '');
+  const result = withCellBlockLedger(blocksFile, (record) => workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '', ...(opts.kind ? { kind: opts.kind } : {}), ...(about ? { about } : {}), ...(refs.length ? { refs } : {}) }, {
     hq: ladder.hq,
+    targetPane,
     refuseWip: (s, id) => blockWipRefusal(s, id, liveSeatWip(s, id, version), pull),
     refuseKind: (kind, id) => blockKindRefusal(kind, id, pull),
     defaultKind: pull.blockDefaultKind,
@@ -586,14 +594,14 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
     cells: () => listChecklist(version).items as readonly BoardCell[],
     scopeOf: (s) => ladder.parentOf(s).toUpperCase(),
     blocks: () => readCellBlockRows(blocksFile),
-    swap: (id, input) => swapOwnerIf(version, id, input),
-    setWriter: (id, input) => setWriterIf(version, id, input),
+    swap: (id, input) => swapOwnerIf(version, id, { ...input, captureParkedRevision: true }),
+    setWriter: (id, input) => setWriterIf(version, id, { ...input, captureParkedRevision: true }),
     mail: ({ to, body, refs }) => {
       const store = openMsgStore(defaultMsgStorePath());
       try { return store.append({ from: BLOCK_MAIL_SENDER, to, body, kind: 'steward-exception', intent: 'request', refs }).id; } finally { store.close(); }
     },
-    record: (row) => appendJsonl(blocksFile, row),
-  });
+    record,
+  }));
   if (result.code === 0) recordFact({ ...workEventFact({ seat, cell: cellId, event: 'blocked', source: 'work-block' }), to: (opts.on ?? '').toUpperCase(), kind: (opts.reason ?? '').slice(0, 120) });
   if (result.code === 0) onHandWorkEnded({ seat, cell: cellId, event: 'blocked' }); // HAND-RELEASE-SANITIZE — a shared hand returns to the pool
   // HOLD-AUTO-REGISTER (rail 80 · the HOLD ledger stayed empty 4 cycles): a block that names a HOLD by another seat registers

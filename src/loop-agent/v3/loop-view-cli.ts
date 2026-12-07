@@ -1,17 +1,22 @@
 // `eln loop view <agent|address>` — LOOP-AGENT-SPACE (대표 11-30 08:2x): one loop agent's live view (its els tab · `els loop open`).
 // Collection = loop-view.ts collectLoopView · screen = tui/widgets/scenes/loop-agent-view.ts · terminal loop = tui/board-terminal.ts
-// (the Release Board's). Refresh is event-driven: the agent home and the mail bell dir are watched; a slow timer (policy
-// age_redraw_sec) keeps «N분 전» and «멈춤» true. No tick, no ack, no cursor move.
+// (the Release Board's). The age timer paints cached data. Agent files and recipient bells trigger collection.
 // LOOP-TAB-TALK (대표 12-01 09:5x): the live tab is also a conversation — a «대화» section (the thread with the agent) and an input
 // line; Enter sends the person's line through the agent's own doors (loop-tab-talk.ts sayToLoopAgent · the speaker proof is
 // tabSpeakerVerdict) and the agent's reply joins the thread on its next tick. `--once` / `--json` stay read-only.
+import { statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { ALL_SEAT_BELL, seatBellDir, seatBellFile } from '../../msg/seat-bell.js';
+import { canonicalMessageAddress } from '../../msg/msg-store.js';
+import { agentHome } from '../memory.js';
 import type { Command } from 'commander';
+import { LOOP_VIEW_VISIBILITY_DIR, loopViewVisibility } from '../../els/loop-view-visibility.js';
 import { cardsRoot } from '../card.js';
 import { liveStateRoot } from '../live.js';
-import { collectLoopView, loadLoopViewPolicy, storeMailPort, type LoopMailPort, type LoopViewPolicy, type LoopViewSnapshot } from './loop-view.js';
+import { ageLoopView, collectLoopView, loadLoopViewPolicy, resolveLoopTarget, storeMailPort, type LoopMailPort, type LoopViewPolicy, type LoopViewSnapshot } from './loop-view.js';
 import { historyFrame, renderLoopAgentView, renderLoopAgentViewNoData, type LoopHistoryView } from '../../tui/widgets/scenes/loop-agent-view.js';
 import { historyEntries, historyKey, historyScaleLine, initialHistoryScroll, type HistoryDump, type HistoryScroll } from './loop-history.js';
-import type { BoardTerminalSession } from '../../tui/board-terminal.js';
+import type { BoardTerminalOptions, BoardTerminalSession } from '../../tui/board-terminal.js';
 import type { OrgMap } from '../../org/org-map.js';
 import type { LoopTalkView } from '../../tui/widgets/scenes/loop-agent-view.js';
 import type { ThreadRow } from './loop-tab-talk.js';
@@ -32,7 +37,7 @@ export interface LoopViewSessionInput {
    * LOOP-VIEW-HISTORY — present = the tab shows one scrolling history (the `eln loop dump` collector's facts for this agent) instead
    * of the fixed sections. `load` is the dump collector (runLoopDump · no second collector); `timeZone` only for sims.
    */
-  readonly history?: { load(): Promise<HistoryDump | null>; readonly timeZone?: string };
+  readonly history?: { key?(agentId: string): string; load(): Promise<HistoryDump | null>; readonly timeZone?: string };
 }
 
 const PASTE_MARK = /\u001b\[20[01]~/gu;
@@ -54,15 +59,22 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
   let dump: HistoryDump | null = null;
   let historyNote: string | null = null;
   let loading: Promise<void> | null = null;
-  let quiet = false;
+  let wantedHistoryKey: string | undefined;
+  let loadedHistoryKey: string | undefined;
   let scroll: HistoryScroll = initialHistoryScroll;
   let layout = { rows: 1, total: 0, keys: [] as string[] };
   const loadHistory = (): Promise<void> => {
     if (!i.history) return Promise.resolve();
     if (loading) return loading;
+    const key = wantedHistoryKey;
+    if (key !== undefined && key === loadedHistoryKey) return Promise.resolve();
     loading = i.history.load()
-      .then(d => { dump = d; historyNote = d ? null : '이 에이전트의 덤프가 없음'; }, (e: unknown) => { historyNote = `히스토리를 읽지 못함(${e instanceof Error ? e.message : String(e)})`; })
-      .finally(() => { loading = null; quiet = true; try { repaint(); } finally { quiet = false; } });
+      .then(d => { loadedHistoryKey = key; dump = d; historyNote = d ? null : '이 에이전트의 덤프가 없음'; }, (e: unknown) => { historyNote = `히스토리를 읽지 못함(${e instanceof Error ? e.message : String(e)})`; })
+      .finally(() => {
+        loading = null;
+        if (key !== wantedHistoryKey) void loadHistory();
+        repaint();
+      });
     return loading;
   };
   const historyView = (): LoopHistoryView | undefined => {
@@ -78,7 +90,7 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
     note = '보내는 중…';
     sending = i.talk.speak(text, at)
       .then(r => { note = r.line; if (r.ok) draft = ''; }, (e: unknown) => { note = `✕ 보내지 못함(${e instanceof Error ? e.message : String(e)})`; })
-      .finally(() => { sending = null; repaint(); });
+      .finally(() => { sending = null; refresh(); repaint(); });
   };
   /** One chunk of keys into the input line. Returns true to quit. */
   const typeKeys = (data: string): boolean => {
@@ -100,16 +112,18 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
       err = null;
     } catch (e) { err = e instanceof Error ? e.message : String(e); }
     if (i.talk) { try { thread = i.talk.thread(); } catch { thread = null; } }
-    if (quiet) quiet = false; else void loadHistory();
+    if (snap && i.history?.key) wantedHistoryKey = i.history.key(snap.id);
+    void loadHistory();
   };
   const talkView = (): LoopTalkView | undefined => (i.talk ? { thread, draft, note } : undefined);
   return {
     refresh,
     frame: (w, h) => {
       if (!snap) return renderLoopAgentViewNoData(i.target, err ?? '읽는 중', w, h);
+      const aged = ageLoopView(snap, i.now?.() ?? new Date());
       const hv = historyView();
-      if (!hv) return renderLoopAgentView(snap, w, h, talkView());
-      const f = historyFrame(snap, w, h, hv, talkView());
+      if (!hv) return renderLoopAgentView(aged, w, h, talkView());
+      const f = historyFrame(aged, w, h, hv, talkView());
       layout = { rows: f.rows, total: f.total, keys: f.keys };
       return f.lines;
     },
@@ -128,6 +142,41 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
     settled: () => sending ?? Promise.resolve(),
     historyReady: () => loading ?? Promise.resolve(),
   };
+}
+
+/** Watch directories so that atomic replacement of an input does not strand a file watcher on an old inode. */
+export function loopViewBoardOptions(policy: LoopViewPolicy, home: () => string, msgPath: string, addresses: readonly string[]): BoardTerminalOptions {
+  const inbox = seatBellDir(msgPath);
+  const bells = new Set([...addresses.map(canonicalMessageAddress), ALL_SEAT_BELL].map(seatBellFile));
+  return {
+    tickMs: Math.max(10_000, policy.ageRedrawSec * 1000),
+    debounceMs: Math.max(2000, policy.debounceMs),
+    paintOnlyTick: true,
+    paintOnlyRepaint: true,
+    watch: () => {
+      const agent = home();
+      return [agent, dirname(agent), join(agent, 'journal'), join(agent, 'v3'), join(agent, 'knowhow'), inbox, dirname(inbox)];
+    },
+    acceptWatchEvent: (path, name) => {
+      if (path === inbox) return name !== null && bells.has(name);
+      if (path === dirname(inbox) && name === 'inbox') return true;
+      const agent = home();
+      if (path === dirname(agent)) return name !== null && join(path, name) === agent;
+      if (path === join(agent, 'journal')) return name !== null && /^\d{4}-\d{2}-\d{2}\.jsonl$/u.test(name);
+      if (path === join(agent, 'v3')) return name === 'state.json';
+      return (path === agent || path === join(agent, 'knowhow')) && !name?.endsWith('.tmp');
+    },
+  };
+}
+
+export function loopHistoryKey(home: string, journals: readonly string[]): string {
+  const inputs = ['state.json', 'cases.jsonl', 'speak.jsonl', 'last-tick.json', 'last-scale.json', 'v3/state.json'].map(file => join(home, file));
+  return JSON.stringify([...inputs, ...journals].map(path => {
+    try {
+      const st = statSync(path);
+      return [path, st.mtimeMs, st.size];
+    } catch { return [path]; }
+  }));
 }
 
 export function registerViewCommand(loop: Command): void {
@@ -151,11 +200,22 @@ export function registerViewCommand(loop: Command): void {
         if (talk) { const prev = close; close = () => { prev(); talk.close(); }; }
         // LOOP-VIEW-HISTORY: the history is the `eln loop dump` collector's (this agent · this host · no file written · no log query)
         const { runLoopDump } = await import('./loop-dump-cli.js');
-        const history = o.json ? undefined : { load: async () => (await runLoopDump({ agent: target, write: false, logs: false, seats: false, stateRoot })).loops[0] ?? null };
-        const session = loopViewSession({ target, cardsRoot: cardsRoot(), stateRoot, policy, mail, msgPath, org: loadOrgMap().org, ...(talk ? { talk: talk.port } : {}), ...(history ? { history } : {}) });
+        const { journalFilesFor, loadLoopDumpPolicy } = await import('./loop-dump.js');
+        const sinceMs = live ? loadLoopDumpPolicy().sinceDefaultMin * 60_000 : 0;
+        const history = o.json ? undefined : {
+          key: live ? (id: string) => {
+            const home = agentHome(stateRoot, id);
+            const now = Date.now();
+            let journals: string[] = [];
+            try { journals = journalFilesFor(join(home, 'journal'), now - sinceMs, now); } catch { /* retry on the next event */ }
+            return loopHistoryKey(home, journals);
+          } : undefined,
+          load: async () => (await runLoopDump({ agent: target, write: false, logs: false, seats: false, stateRoot, msgPath })).loops[0] ?? null,
+        };
+        const org = loadOrgMap().org;
+        const session = loopViewSession({ target, cardsRoot: cardsRoot(), stateRoot, policy, mail, msgPath, org, ...(talk ? { talk: talk.port } : {}), ...(history ? { history } : {}) });
         const width = o.width ? Number(o.width) : undefined; const height = o.height ? Number(o.height) : undefined;
-        session.refresh();
-        await session.historyReady();
+        if (!live) { session.refresh(); await session.historyReady(); }
         if (o.json) { const s = session.snapshot(); if (!s) throw new Error(session.error() ?? 'no snapshot'); console.log(JSON.stringify(s)); return; }
         if (o.once || !out.isTTY) {
           if (!session.snapshot()) { console.error(`loop view: ${session.error() ?? 'no snapshot'}`); process.exitCode = 1; return; }
@@ -163,8 +223,12 @@ export function registerViewCommand(loop: Command): void {
           return;
         }
         const { runBoardTerminal } = await import('../../tui/board-terminal.js');
-        await runBoardTerminal(session, { ...(width ? { width } : {}), ...(height ? { height } : {}), tickMs: policy.ageRedrawSec * 1000, debounceMs: policy.debounceMs, mouse: true,
-          watch: () => session.snapshot()?.watch ?? [],
+        const { decl } = resolveLoopTarget(cardsRoot(), target, org);
+        const visibilityDir = process.env[LOOP_VIEW_VISIBILITY_DIR];
+        await runBoardTerminal(session, {
+          ...loopViewBoardOptions(policy, () => agentHome(stateRoot, decl.id), msgPath, [decl.address, ...(decl.voices ?? [])]),
+          ...(width ? { width } : {}), ...(height ? { height } : {}), mouse: true,
+          ...(visibilityDir ? { visibility: loopViewVisibility(visibilityDir) } : {}),
           colorize: (l) => l.replace(/^ {2}\S+ \S+ (?:행동|판단|실행|발화) (?:failed|denied|exception|timeout|refused|rc=\S+)\b.*$|^ {8}✕ .*$|^ {2}.*⏸ 멈춤.*$/u, m => `\x1b[31m${m}\x1b[39m`).replace(/^✕.*$|(?<= )멈춤(?= )/u, m => `\x1b[31m${m}\x1b[39m`).replace(/^●/u, '\x1b[32m●\x1b[39m') });
       } catch (e) { console.error(`loop view: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { close(); }
     });
@@ -176,7 +240,6 @@ export function registerViewCommand(loop: Command): void {
  * bus · the agent's wake.signal).
  */
 async function liveTalkPort(a: { target: string; stateRoot: string; msgPath: string; policy: LoopViewPolicy }): Promise<{ port: LoopTalkPort; close(): void } | undefined> {
-  const { resolveLoopTarget } = await import('./loop-view.js');
   const { loadOrgMap } = await import('../../org/org-map.js');
   const talk = await import('./loop-tab-talk.js');
   const { openMsgStore, openMsgStoreReadOnly } = await import('../../msg/msg-store.js');

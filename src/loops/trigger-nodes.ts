@@ -9,7 +9,7 @@ import { defaultMsgStorePath } from '../msg/msg-store.js';
  *                 writes a shadow receipt instead and posts nothing, so shadow runs alongside the legacy path
  *                 without a duplicate effect. Optional input `receipt: <jsonl path>` appends one line per window
  *                 (`{"window": …, "posted": true|false}`) after the post (or the shadow receipt) — a ledger-line goal.
- *   retro-draft — (input `every: hour` = once per clock hour, the op-pulse node) the measured half of a seat retro, done by the graph itself (11-25 OP retro loss: three wake paths
+ *   retro-draft — (input `every: hour` = once per clock hour, the hourly retro node) the measured half of a seat retro, done by the graph itself (11-25 OP retro loss: three wake paths
  *                 — watchdog self-mail, CLAUDE-OP mail, this graph's old `wake` — all relied on OP choosing to write the
  *                 file, and the wake path folded or capped them away). Runs the declared measure commands, appends one
  *                 draft section (once per window) to the retro file, then — live only — appends ONE `retro-turn` entry
@@ -278,6 +278,7 @@ const defaultRun: RunMeasure = (cmd, timeoutMs) => {
 /** The retro-turn prompt: two lines only, under the draft this window wrote. */
 export function retroTurnPrompt(file: string, marker: string, unfilled: readonly string[] = []): string {
   return [
+    '[Hourly retro] Use Bloom level 4 to analyze relationships and recurring patterns in the measurements. Use Bloom level 5 to choose the highest-leverage action using that evidence.',
     `[retro · graph] 실측 초안을 ${file} 에 덧붙였다(${marker}).`,
     `그 초안 맨 아래 «${RETRO_HYPOTHESIS}» 와 «${RETRO_KNOB}» 및 ${RETRO_REQUIRED.join(' · ')} 빈칸을 채워라. 실제 행동과 근거 ID를 적고, 행동이 없으면 미완으로 둔다.`,
     ...(unfilled.length ? [`같은 파일의 지난 초안 ${unfilled.length}개(${unfilled.join(' · ')})도 판단 두 줄이 비어 있다 — 이 턴에 같이 채운다(그 시간의 실측을 근거로).`] : []),
@@ -345,7 +346,7 @@ export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () 
   const node = ctx.nodeInput ?? {};
   const now = (deps.now ?? (() => new Date()))();
   const window = input.window ?? now.toISOString();
-  const stamp = retroHourStamp(now);
+  const stamp = retroHourStamp(retroSlot(node, window, now));
   const file = expandTemplate(str(node.file, 'file').replaceAll('{yyyymmdd}', stamp.yyyymmdd).replaceAll('{hh}', stamp.hh), vars(input), window);
   mkdirSync(dirname(file), { recursive: true });
   const release = acquireLockSync(`${file}.lock`, { staleMs: 600_000, breakDeadHolder: true, maxTries: 2400 });
@@ -360,6 +361,11 @@ export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () 
   } finally { release(); }
 }
 
+function retroSlot(node: Record<string, unknown>, window: string, now: Date): Date {
+  const scheduled = node.hour_from_window === true ? Date.parse(window) : NaN;
+  return Number.isFinite(scheduled) ? new Date(scheduled) : now;
+}
+
 function retroDraftLocked(ctx: NodeContext, deps: { run?: RunMeasure; now?: () => Date; proxyReport?: (now: Date) => string[]; enqueueTurn?: (entry: DivertedEntry) => void } = {}): Record<string, unknown> {
   const input = ctx.input ?? {};
   const node = ctx.nodeInput ?? {};
@@ -367,7 +373,7 @@ function retroDraftLocked(ctx: NodeContext, deps: { run?: RunMeasure; now?: () =
   const v = vars(input);
   const now = (deps.now ?? (() => new Date()))();
   const window = input.window ?? now.toISOString();
-  const stamp = retroHourStamp(now);
+  const stamp = retroHourStamp(retroSlot(node, window, now));
   const rawFile = str(node.file, 'file')
     .replaceAll('{yyyymmdd}', stamp.yyyymmdd)
     .replaceAll('{hh}', stamp.hh);
@@ -381,10 +387,9 @@ function retroDraftLocked(ctx: NodeContext, deps: { run?: RunMeasure; now?: () =
     }
   }
   const run = deps.run ?? defaultRun;
-  // `every: hour` (op-pulse absorbed op-retro · LOOP-AUDIT-APPLY 11-26): the pulse fires every 15–90 min, the retro stays
-  // once per clock hour — the first pulse of the hour drafts it, later ones in that hour skip.
+  // Use the scheduled hour for deduplication across delayed runs and retries.
   const hourly = node.every === 'hour';
-  const marker = hourly ? `op-retro hour=${retroHourKey(now)}` : `op-retro window=${window}`;
+  const marker = hourly ? `op-retro hour=${retroHourKey(retroSlot(node, window, now))}` : `op-retro window=${window}`;
   const before = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const enqueue = (entry: DivertedEntry) => {
     if (deps.enqueueTurn) return deps.enqueueTurn(entry);

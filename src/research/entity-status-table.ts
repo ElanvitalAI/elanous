@@ -1,4 +1,5 @@
 import type { ResearchEvidenceEnvelope } from '../auto-research/question-ladder-contract.js';
+import type { OrgLedgerMethods, OrgRecord } from '../nexus/members/org-ledger.js';
 import { debug } from '../debug/log.js';
 
 export type ResearchEntityMilestone =
@@ -11,9 +12,22 @@ export type ResearchEntityMilestone =
 
 export type ResearchEntityStatusDisposition = 'supported' | 'held' | 'conflicting';
 
+/** Organization access is scoped to the caller's shared member ledger. */
+export type ResearchOrganizationAccess = Pick<OrgLedgerMethods, 'getOrg' | 'updateOrgStatus'>;
+
+export interface ResearchEntityStatusTableInput {
+  title: string;
+  runId?: string;
+  statusClaims: readonly ResearchEntityStatusClaim[];
+  supplyChainClaims: readonly ResearchSupplyChainClaim[];
+  organizations?: Pick<ResearchOrganizationAccess, 'getOrg'>;
+}
+
 export interface ResearchEntityStatusClaim {
   id: string;
   entity: string;
+  /** Explicit ledger key. Source entity names are retained verbatim for evidence attribution. */
+  organizationIdOrSlug?: string;
   component: string;
   milestone: ResearchEntityMilestone;
   /** Date or window stated by the source; this is distinct from when we fetched it. */
@@ -60,6 +74,8 @@ export interface ResearchEntityEvidenceReference {
 export interface ResearchEntityStatusRow {
   claimId: string;
   entity: string;
+  /** Undefined for unlinked rows or absent ledger access; null for a missing ledger key. */
+  organization?: Pick<OrgRecord, 'id' | 'slug' | 'displayName' | 'status'> | null;
   component: string;
   milestone: ResearchEntityMilestone;
   reportedAt: string;
@@ -140,12 +156,7 @@ function excerptSupports(evidence: ResearchEvidenceEnvelope, excerpt: string): b
 }
 
 /** Build a renderer-neutral status matrix; unsupported claims remain visible only as held rows. */
-export function buildResearchEntityStatusTable(input: {
-  title: string;
-  runId?: string;
-  statusClaims: readonly ResearchEntityStatusClaim[];
-  supplyChainClaims: readonly ResearchSupplyChainClaim[];
-}): ResearchEntityStatusTable {
+export function buildResearchEntityStatusTable(input: ResearchEntityStatusTableInput): ResearchEntityStatusTable {
   const ids = input.statusClaims.map(({ id }) => id);
   if (ids.some((id) => !id.trim()) || new Set(ids).size !== ids.length) {
     throw new Error('status claim IDs must be non-empty and unique');
@@ -174,6 +185,9 @@ export function buildResearchEntityStatusTable(input: {
   const statusRows: ResearchEntityStatusRow[] = input.statusClaims.map((claim) => {
     const url = evidenceUrl(claim.evidence);
     const entity = normalized(claim.entity) || '업체 미확인';
+    const orgKey = claim.organizationIdOrSlug?.trim();
+    const org = orgKey ? input.organizations?.getOrg(orgKey) : undefined;
+    const organization = org && { id: org.id, slug: org.slug, displayName: org.displayName, status: org.status };
     const component = normalized(claim.component) || '제품/부품 미확인';
     const date = reportedAt(claim.reportedAt);
     const reference = addReference(claim.evidence);
@@ -185,6 +199,7 @@ export function buildResearchEntityStatusTable(input: {
     return {
       claimId: claim.id,
       entity,
+      ...(organization !== undefined ? { organization } : {}),
       component,
       milestone: claim.milestone,
       reportedAt: date,

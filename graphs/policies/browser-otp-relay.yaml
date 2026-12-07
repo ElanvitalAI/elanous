@@ -1,0 +1,5 @@
+# ELANOUS-BROWSER-OTP-PHONE-RELAY. Ephemeral, authenticated member feed limits.
+ttl_ms: 180000
+event_bytes: 4096
+events_per_member_host: 20
+member_hosts: 4096

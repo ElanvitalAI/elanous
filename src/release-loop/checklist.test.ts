@@ -559,16 +559,17 @@ describe('release checklist ledger', () => {
     setItem('0.2.10', 'K1', { evidence: '#revised' }, 'TC');
     features.move('K1', '0.2.10', '0.2.11', 'OP', '', '', 'needs more work');
     const entries = checklistHistory('K1');
-    expect(entries.map((entry) => [entry.version, entry.field])).toEqual([
+    expect(entries.filter(entry => entry.field !== 'writer').map((entry) => [entry.version, entry.field])).toEqual([
       ['0.2.9', 'add'], ['0.2.9', 'evidence'], ['0.2.10', 'move'], ['0.2.10', 'evidence'], ['0.2.11', 'move'],
     ]);
+    expect(entries.filter(entry => entry.field === 'writer').map(entry => entry.version).sort()).toEqual(['0.2.10', '0.2.11']);
     expect(entries.filter((entry) => entry.field === 'move').map(({ from, to, at, reason }) => ({ from, to, at, reason }))).toEqual([
       { from: '0.2.9', to: '0.2.10', at: expect.any(String), reason: 'next cut' },
       { from: '0.2.10', to: '0.2.11', at: expect.any(String), reason: 'needs more work' },
     ]);
     expect(entries.every((entry) => entry.id === 'K1' && !Number.isNaN(Date.parse(entry.at)))).toBe(true);
     expect(entries.every((entry, index) => index === 0 || entry.at >= entries[index - 1]!.at)).toBe(true);
-    expect(listChecklist('0.2.11').history.at(-1)).toMatchObject({ field: 'move', reason: 'needs more work' });
+    expect(listChecklist('0.2.11').history.filter(entry => entry.field === 'move').at(-1)).toMatchObject({ field: 'move', reason: 'needs more work' });
     expect(checklistHistory('OTHER').map((entry) => entry.field)).toEqual(['add']);
     const db = new Database(join(dir, 'release/features.sqlite'));
     try {
@@ -909,6 +910,7 @@ describe('release checklist ledger', () => {
       expect(listChecklist(version).items.find((item) => item.id === setId)?.owner).toBe(seat);
       expect(ownerMatches(seat, seat)).toBe(true);
 
+      setItem(version, setId, { status: 'done' }, 'OP');
       const claimId = `CLAIM-${seat}`;
       addItem(version, { id: claimId, title: 'declared seat claim', owner: `${seat}/rel` });
       claimItem(version, claimId, seat, { actor: seat });

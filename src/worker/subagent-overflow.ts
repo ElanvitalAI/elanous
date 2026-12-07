@@ -6,7 +6,6 @@
 // 세 얼굴: 관측 = debug lines agent.spawn/overflow-* ⊕ the session ledger (remote live · dispatched) ·
 //          판단 근거 = subagent-scale-out.yaml ⊕ the census byHost ·
 //          수복과 인계 = re-dispatch on an offline host · local fallback when no host is left · one failure line on a crash.
-import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
@@ -14,11 +13,14 @@ import {
   type SubagentScaleOutPolicy,
 } from './subagent-scale-out.js';
 import {
-  appendRemoteUniverseLedger, captureLiveUniverse, liveMeshHosts, loadRemoteUniversePolicy, REMOTE_UNIVERSE_COMMAND, remoteUniverseLedgerPath,
+  appendRemoteUniverseLedger, captureLiveUniverse, homePath, liveMeshHosts, loadRemoteUniversePolicy, REMOTE_UNIVERSE_COMMAND, remoteUniverseLedgerPath,
   remoteUniverseScript, universeLines,
   type RemoteUniversePolicy, type UniverseCapture,
 } from './remote-universe.js';
 import type { HostProbe } from './fleet-pool-live.js';
+import { liveSsh, type SshRun } from './subagent-overflow-ssh.js';
+
+export { collectChild, type SshRun } from './subagent-overflow-ssh.js';
 
 export interface SubagentOverflowPort {
   /** Hosts a remote launch may go to now (free slots already net of this process's live remote children). */
@@ -98,39 +100,6 @@ export function remoteChildHarnessCommand(argv: readonly string[], env: Subagent
   // the remote child is a subagent: ELANOUS_SUBAGENT_DEPTH=1 makes its own Agent tool refuse (no nested fan-out across hosts)
   return `bash -lc ${shq(`ELANOUS_SUBAGENT_DEPTH=1 ${childArgv(argv, env).map(shq).join(' ')}`)}`;
 }
-
-/** One ssh invocation: `command` runs on the host · `stdin` (a launcher script) is written to it when given. */
-export type SshRun = (host: string, command: string, stdin: string | null, opts: { readonly timeoutMs: number; readonly signal?: AbortSignal }) =>
-  Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>;
-
-/** Collect one child's output. Past `capBytes` on either stream the child is stopped and the run REJECTS — a truncated
- *  output is never returned as the child's answer (the old execFile maxBuffer failed the same way). */
-export function collectChild(child: ChildProcess, stdin: string | null, opts: { readonly timeoutMs: number; readonly capBytes: number }):
-  Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
-  return new Promise((resolve, reject) => {
-    let out = '', err = '', overflow: string | null = null;
-    const take = (which: 'stdout' | 'stderr', b: Buffer): void => {
-      if (overflow) return;
-      if (which === 'stdout') out += b.toString('utf8'); else err += b.toString('utf8');
-      if ((which === 'stdout' ? out : err).length > opts.capBytes) { overflow = which; child.kill('SIGTERM'); }
-    };
-    child.stdout?.on('data', (b: Buffer) => take('stdout', b));
-    child.stderr?.on('data', (b: Buffer) => take('stderr', b));
-    const timer = setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs);
-    child.on('error', (e) => { clearTimeout(timer); reject(e); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (overflow) reject(new Error(`child ${overflow} exceeded ${opts.capBytes} bytes — output truncated, run failed`));
-      else resolve({ code, stdout: out, stderr: err });
-    });
-    child.stdin?.on('error', () => { /* the host closed early — its exit code says why */ });
-    child.stdin?.end(stdin ?? '');
-  });
-}
-
-const liveSsh: SshRun = (host, command, stdin, opts) => collectChild(
-  spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, command], { stdio: ['pipe', 'pipe', 'pipe'], ...(opts.signal ? { signal: opts.signal } : {}) }),
-  stdin, { timeoutMs: opts.timeoutMs, capBytes: 16 * 1024 * 1024 });
 
 export interface LiveOverflowOptions {
   readonly timeoutMs: number;
@@ -248,18 +217,23 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
       if ('error' in cap) throw new Error(cap.error);
       const stamp = env.universe ?? cap.stamp;
       let command = remoteChildHarnessCommand(argv, env);
+      if (env.fleetCapsule && stamp.kind === 'prod') {
+        command = `bash -lc ${shq(`cd ${homePath(policy.repoDir)} && exec ${childArgv(argv, env).map(shq).join(' ')}`)}`;
+      }
       let stdin: string | null = null;
       if (stamp.kind !== 'prod') {
         const patch = stamp.patchHash && stamp.patchHash === cap.stamp.patchHash ? cap.patch : null;
         if (stamp.patchHash && !patch) throw new Error(`remote-universe: the envelope names patch ${stamp.patchHash.slice(0, 12)} but this process holds no such patch`);
-        command = REMOTE_UNIVERSE_COMMAND;
-        stdin = remoteUniverseScript({ stamp, patch, argv: childArgv(argv, env), child: env.argv ? 'command' : 'agent',
+        command = env.fleetCapsule
+          ? `bash -lc ${shq('IFS= read -r -d "" launcher && exec bash -c "$launcher"')}`
+          : REMOTE_UNIVERSE_COMMAND;
+        stdin = remoteUniverseScript({ stamp, patch, argv: childArgv(argv, env), child: env.argv && !env.fleetCapsule ? 'command' : 'agent',
           runTag: `${env.taskId}-${randomBytes(4).toString('hex')}`, policy });
       }
       const { parseChildHarnessTurn } = await import('./child-harness-continue.js');
       liveOn[host] = (liveOn[host] ?? 0) + 1;
       try {
-        const r = await ssh(host, command, stdin, { timeoutMs: opts.timeoutMs, ...(signal ? { signal } : {}) });
+        const r = await ssh(host, command, stdin, { timeoutMs: opts.timeoutMs, ...(signal ? { signal } : {}), ...(env.fleetCapsule ? { controlStdin: true } : {}) });
         if (r.code === 255) throw new HostOfflineError(host);
         if (stamp.kind !== 'prod') {
           log('overflow-universe', { host, taskId: env.taskId, kind: stamp.kind, headSha: stamp.headSha, baseSha: stamp.baseSha,

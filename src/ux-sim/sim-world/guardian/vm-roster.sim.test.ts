@@ -18,7 +18,7 @@ afterEach(() => {
 
 describe('CLOUD-VM-ROSTER policy & sim scenes', () => {
   test('the scene list is literal', () => {
-    expect(vmRosterScenarios.map((s) => s.id)).toEqual(['VM-ROSTER-OWNERLESS', 'VM-ROSTER-LEASE-EXPIRED', 'VM-ROSTER-IDLE', 'VM-ROSTER-OWNERLESS-BUSY']);
+    expect(vmRosterScenarios.map((s) => s.id)).toEqual(['VM-ROSTER-GCP-MISSING', 'VM-ROSTER-OWNERLESS', 'VM-ROSTER-LEASE-EXPIRED', 'VM-ROSTER-IDLE', 'VM-ROSTER-OWNERLESS-BUSY']);
   });
 
   test('graphs/policies/vm-roster.yaml carries the 12-01 numbers and rejects malformed fields', () => {
@@ -63,7 +63,7 @@ describe('CLOUD-VM-ROSTER policy & sim scenes', () => {
       }
     }
     expect(out).toEqual(
-      ['VM-ROSTER-OWNERLESS', 'VM-ROSTER-LEASE-EXPIRED', 'VM-ROSTER-IDLE', 'VM-ROSTER-OWNERLESS-BUSY']
+      ['VM-ROSTER-GCP-MISSING', 'VM-ROSTER-OWNERLESS', 'VM-ROSTER-LEASE-EXPIRED', 'VM-ROSTER-IDLE', 'VM-ROSTER-OWNERLESS-BUSY']
         .flatMap((id) => ['legacy', 'graph'].flatMap((e) => [1, 2, 3, 4, 5].map((s) => `${id} ${e}/${s} green`))),
     );
   }, 60_000);

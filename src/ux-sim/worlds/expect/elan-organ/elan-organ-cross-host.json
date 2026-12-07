@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-CROSS-HOST": {
+      "expect": "green",
+      "reason": "A host outage re-elects the captain and the assignment door replaces the failed writer lease while preserving healthy leases.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

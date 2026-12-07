@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/HETERO-M2-BODY-ADAPTER-4": {
+      "expect": "green",
+      "reason": "Configured bodies dispatch through their doors, review judges the published bytes, and child-harness publication refusal and timeout leave failure evidence.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

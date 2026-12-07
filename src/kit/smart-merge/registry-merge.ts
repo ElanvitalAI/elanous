@@ -199,7 +199,7 @@ function unionHunks(merged: string): string | null {
 
 const isJson = (p: string) => /\.json$/i.test(p);
 const isYaml = (p: string) => /\.ya?ml$/i.test(p);
-function parseAny(path: string, text: string): { ok: true; v: unknown } | { ok: false } {
+export function parseStructured(path: string, text: string): { ok: true; v: unknown } | { ok: false } {
   try {
     if (isJson(path)) return { ok: true, v: JSON.parse(text) };
     const doc = parseDocument(text, { uniqueKeys: true });
@@ -228,7 +228,7 @@ function clashLines(keys: readonly string[], ...texts: string[]): string[] {
  */
 export function mergeRegistry(path: string, base: string, ours: string, theirs: string): RegistryMergeResult {
   if (!isJson(path) && !isYaml(path)) return { ok: false, semantic: false, why: 'not a JSON / YAML registry' };
-  const [b, o, t] = [base, ours, theirs].map(x => parseAny(path, x));
+  const [b, o, t] = [base, ours, theirs].map(x => parseStructured(path, x));
   if (!b!.ok || !o!.ok || !t!.ok) return { ok: false, semantic: false, why: 'a side does not parse' };
   const clash: string[] = [];
   const value = mergeValue(b!.v, o!.v, t!.v, '', clash);
@@ -239,7 +239,7 @@ export function mergeRegistry(path: string, base: string, ours: string, theirs: 
   const unioned = unionHunks(merged);
   if (unioned === null) return { ok: false, semantic: false, why: 'a text hunk is not an append (no line-preserving form)' };
   const text = isJson(path) ? denormalizeJsonCommas(unioned) : unioned;
-  const back = parseAny(path, text);
+  const back = parseStructured(path, text);
   if (!back.ok || !isDeepStrictEqual(canonical(back.v), canonical(value))) return { ok: false, semantic: false, why: 'the line merge does not parse to the structural value' };
   return { ok: true, text };
 }

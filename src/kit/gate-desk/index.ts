@@ -38,6 +38,12 @@ export interface JobKind {
   readonly hostRegistry: boolean;
   /** false = a declared seat whose executor has not landed — submit is refused with the reason (never queued to fail). */
   readonly wired: boolean;
+  /** DESK-SCENE-INSTALL-PWA: the remote checkout also installs apps/pwa deps (`install_pwa: true`) — a scene that imports a
+   *  PWA module (desktop world) otherwise reads «Cannot find package 'react'» and is measured as infra-error, never run. */
+  /** GATE-DESK-INFRA-REQUEUE: a measuring kind (`infra_requeue: true`) whose infra outcome the desk re-queues itself and that
+   *  never burns an attempt · absent = the requester's case (land-run · land-finisher re-decide from the PR state). */
+  readonly infraRequeue?: boolean; // optional: a required exported field promotes changed-tsc to the full repo + PWA check
+  readonly installPwa?: boolean; // optional: a required exported field promotes changed-tsc to the full repo + PWA check
   /** `lane` (default) = the guardian's room for `lane` bounds the launches · `requester` = the requester already holds the
    *  capacity (the land tick counts open land-run jobs against the guardian's land slot cap) — the desk launches at once on the
    *  runner host (the job's own heavy steps go remote by themselves) and never asks the guardian to scale for it. */
@@ -53,6 +59,11 @@ export interface DeskPolicy {
   /** GATE-DESK-LAUNCH-ZERO: a lane with room > 0 and launchable jobs queued that launches 0 for this many desk passes in a
    *  row is one incident (run doctor card) · null (absent in the yaml) = no incident. */
   readonly launchZeroTicksMax: number | null;
+  /** GATE-DESK-INFRA-REQUEUE: an infra outcome (failed «infra …» · lost «runner pid … gone» — nothing was measured) goes back to
+   *  the queue by the desk itself, on another host first, up to this many times per job · 0 (absent in the yaml) = off. */
+  readonly infraRequeueMax?: number;
+  /** Only infra outcomes that ended this recently are re-queued by the desk (an old head's dead job stays as it is). */
+  readonly infraRequeueWindowMin?: number;
 }
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
@@ -73,6 +84,19 @@ export interface Job {
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly result?: JobResult;
+  /** The kind's timeout_min when it was submitted — a desk that does not know the kind (version skew · a retired kind) reaps
+   *  by this instead of guessing. Absent on jobs written before 12-07. */
+  readonly timeoutMin?: number;
+  /** GATE-DESK-INFRA-REQUEUE: attempts that ended in an infra outcome (they never count against max_attempts). */
+  readonly infraAttempts?: number;
+}
+
+/** GATE-DESK-INFRA-REQUEUE: did this terminal job end without a measurement? failed «infra …» (push · checkout · invalid
+ *  commit on the host) or lost «runner pid … gone» (the runner process died — not a timeout). A timeout, a red rc and a
+ *  launch failure are not infra outcomes. Pure. */
+export function isInfraOutcome(j: Pick<Job, 'status' | 'result'>): boolean {
+  const why = j.result?.why ?? '';
+  return (j.status === 'failed' && /^infra /u.test(why)) || (j.status === 'lost' && /^runner pid \S+ gone$/u.test(why));
 }
 
 // ── kinds (YAML) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -80,6 +104,18 @@ const posInt = (v: unknown, at: string): number => {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`job-kinds.yaml: ${at} must be a non-negative number`);
   return v;
 };
+const intOf = (v: unknown, at: string): number => {
+  const n = posInt(v, at);
+  if (!Number.isInteger(n)) throw new Error(`job-kinds.yaml: ${at} must be a whole number`);
+  return n;
+};
+const boolFlag = (v: unknown, at: string): boolean => {
+  if (v === undefined) return false;
+  if (typeof v !== 'boolean') throw new Error(`job-kinds.yaml: ${at} must be true or false`);
+  return v;
+};
+/** DESK-SCENE-INSTALL-PWA: does a remote run of this job kind install apps/pwa deps? Read from the kinds pack only. Pure. */
+export const remoteInstallPwa = (kinds: JobKinds, kind: string): boolean => kinds.kinds.get(kind)?.installPwa === true;
 /** Parse graphs/policies/job-kinds.yaml — a malformed pack throws (no silent default). */
 export function parseJobKinds(text: string): JobKinds {
   const doc = parseYaml(text) as Record<string, unknown> | null;
@@ -92,14 +128,16 @@ export function parseJobKinds(text: string): JobKinds {
     if (typeof raw.lane !== 'string' || !raw.lane) throw new Error(`job-kinds.yaml: ${id}.lane required`);
     kinds.set(id, { id, dedupe, lane: raw.lane, slots: Math.max(1, posInt(raw.slots, `${id}.slots`)), timeoutMin: posInt(raw.timeout_min, `${id}.timeout_min`),
       priority: posInt(raw.priority, `${id}.priority`), minShare: posInt(raw.min_share, `${id}.min_share`), retryAfterMin: posInt(raw.retry_after_min, `${id}.retry_after_min`),
-      maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false,
+      maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false, installPwa: boolFlag(raw.install_pwa, `${id}.install_pwa`), infraRequeue: boolFlag(raw.infra_requeue, `${id}.infra_requeue`),
       staggerSec: raw.stagger_sec === undefined ? 0 : posInt(raw.stagger_sec, `${id}.stagger_sec`),
       room: raw.room === undefined || raw.room === 'lane' ? 'lane' : raw.room === 'requester' ? 'requester' : (() => { throw new Error(`job-kinds.yaml: ${id}.room must be lane | requester`); })(),
       workspace: raw.workspace === undefined || raw.workspace === 'none' ? 'none' : raw.workspace === 'scratch' ? 'scratch' : (() => { throw new Error(`job-kinds.yaml: ${id}.workspace must be none | scratch`); })() });
   }
   const d = (doc.desk ?? {}) as Record<string, unknown>;
   return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
-    launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')) } };
+    launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
+    infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
+    infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min') } };
 }
 
 const stable = (v: unknown): string => {
@@ -192,7 +230,11 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
     if (cur) {
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
       const again = cur.status === 'cancelled'
-        || ((cur.status === 'lost' || cur.status === 'failed') && cur.attempt < kind.maxAttempts)
+        // GATE-DESK-INFRA-REQUEUE: an infra outcome of a measuring kind never burns an attempt (12-07 #43640: two dead runners left it
+        // lost at max) — the requester bounds its own re-submits (the desk's own re-queue is bounded by infra_requeue_max)
+        || ((cur.status === 'lost' || cur.status === 'failed') && (kind.infraRequeue === true
+          ? (isInfraOutcome(cur) || cur.attempt - (cur.infraAttempts ?? 0) < kind.maxAttempts)
+          : cur.attempt < kind.maxAttempts))
         || (cur.status === 'done' && cur.result?.rc !== 0 && nowMs - ended >= minutes(kind.retryAfterMin))
         // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a requester's NEW infra retry (params.infra_retry moved) of a failed run goes now — the
         // runner failed (no measurement), so the retry window meant for a real red does not apply; the requester bounds the count
@@ -205,18 +247,22 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
       const infraRetry = cur.status === 'done' && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
       const regate = cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate;
       const attempt = cur.status === 'done' && !infraRetry && !regate ? cur.attempt : cur.attempt + 1;
-      const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now };
+      const infra = kind.infraRequeue === true && isInfraOutcome(cur);
+      const infraAttempts = (cur.infraAttempts ?? 0) + (infra ? 1 : 0);
+      // the hosts an infra outcome already failed on stay avoided (a re-submit must not go back to the host without a mirror)
+      const params = cur.params.avoid_hosts && !input.params.avoid_hosts ? { ...input.params, avoid_hosts: cur.params.avoid_hosts } : { ...input.params };
+      const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now, ...(infraAttempts ? { infraAttempts } : {}), timeoutMin: kind.timeoutMin };
       store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status });
       return { job: next, reused: false, requeued: true };
     }
-    const job: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt: 1, submittedAt: now, queuedAt: now, updatedAt: now };
+    const job: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt: 1, submittedAt: now, queuedAt: now, updatedAt: now, timeoutMin: kind.timeoutMin };
     store.write(job); store.event({ ev: 'submitted', key, kind: kind.id, by: input.by });
     return { job, reused: false, requeued: false };
   });
 }
 
 /** Terminal jobs of `by` not yet collected at their attempt → marked collected (per requester · a second collector gets none). */
-export function collect(store: DeskStore, by: string): Job[] {
+export function collect(store: DeskStore, by: string, beforeAck?: (jobs: readonly Job[]) => void): Job[] {
   return store.withLock(`collect-${by}`, () => {
     const marks = { ...store.collected(by) };
     const out: Job[] = [];
@@ -224,7 +270,10 @@ export function collect(store: DeskStore, by: string): Job[] {
       if (j.by !== by || !TERMINAL.has(j.status) || marks[j.key] === j.attempt) continue;
       marks[j.key] = j.attempt; out.push(j);
     }
-    if (out.length) store.setCollected(by, marks);
+    if (out.length) {
+      beforeAck?.(out);
+      store.setCollected(by, marks);
+    }
     return out;
   });
 }
@@ -241,10 +290,14 @@ export function cancel(store: DeskStore, key: string, nowMs: number, kill?: (pid
 }
 
 /** Runner side: the run ended — done with its rc, or failed with why (timeout · infra · busy). Only the attempt it ran. */
-export function finish(store: DeskStore, key: string, attempt: number, result: JobResult & { failed?: boolean }, nowMs: number): Job | null {
+export function finish(store: DeskStore, key: string, attempt: number, result: JobResult & { failed?: boolean }, nowMs: number, publish?: () => string): Job | null {
   return store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || cur.attempt !== attempt || cur.status !== 'running') return cur; // reaped (lost) or cancelled meanwhile — the late result is dropped
+    if (publish) {
+      try { result = { ...result, receiptPath: publish() }; }
+      catch { result = { rc: null, why: 'infra could not publish job receipt', failed: true }; }
+    }
     const { failed, ...res } = result;
     const next: Job = { ...cur, status: failed ? 'failed' : 'done', result: res, updatedAt: iso(nowMs), endedAt: iso(nowMs) };
     store.write(next); store.event({ ev: next.status, key, rc: res.rc, ...(res.why ? { why: res.why } : {}), host: cur.host });
@@ -285,6 +338,8 @@ export interface DeskDeps {
 export interface DispatchReport {
   readonly at: string;
   readonly reaped: Array<{ key: string; why: string }>;
+  /** GATE-DESK-INFRA-REQUEUE: infra outcomes the desk put back in the queue this pass (avoid = hosts tried) · absent = none. */
+  readonly infraRequeued?: Array<{ key: string; avoid: string }>;
   readonly launched: Array<{ key: string; kind: string; host: string }>;
   readonly queued: Record<string, { count: number; oldestMin: number }>;
   readonly running: number;
@@ -307,10 +362,17 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     if (j.status !== 'running') continue;
     const kind = kinds.kinds.get(j.kind);
     const started = Date.parse(j.startedAt ?? j.updatedAt);
-    const over = kind ? now - started > minutes(kind.timeoutMin + kinds.desk.lostGraceMin) : true;
+    // HEAVY-OFFLOAD 12-07 (version skew): a kind this desk does not know belongs to a newer requester sharing the ledger (or a
+    // retired kind). Never «at once» (09:5x an older desk reaped and SIGTERMed a live offload) and never «never» (a job on
+    // another runner host or with no pid would stay running forever): the timeout the job carries from its submit · a job
+    // written before that field = the desk's keep window (desk.keep_done_min · a day) — no guessed per-kind number.
+    const ceilingMin = kind ? kind.timeoutMin : j.timeoutMin ?? kinds.desk.keepDoneMin;
     const gone = j.runner?.host === deps.runnerHost && j.runner.pid !== null && !deps.alive(j.runner.pid);
+    // an unknown kind whose runner this desk can see alive (same host · pid answers) is never reaped by time — only its death
+    const seenAlive = !kind && j.runner?.host === deps.runnerHost && j.runner.pid !== null && deps.alive(j.runner.pid);
+    const over = !seenAlive && now - started > minutes(ceilingMin + kinds.desk.lostGraceMin);
     if (!over && !gone) continue;
-    const why = gone ? `runner pid ${j.runner?.pid} gone` : `past timeout ${kind?.timeoutMin ?? '?'}m + grace`;
+    const why = gone ? `runner pid ${j.runner?.pid} gone` : `past timeout ${ceilingMin}m${kind ? '' : j.timeoutMin !== undefined ? ' (kind unknown here · its own)' : ' (kind unknown here · desk keep window)'} + grace`;
     store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
@@ -319,6 +381,31 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       store.event({ ev: 'lost', key: j.key, why, host: cur.host });
     });
     reaped.push({ key: j.key, why });
+  }
+  // ①b GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST: 15 PRs waited a median 135 min for a same-head receipt — their jobs had
+  //    failed «infra push-failed» on a spot host without a mirror at try 1 and sat failed until a hand re-submitted them).
+  //    An infra outcome goes back to the queue now · the host it failed on joins params.avoid_hosts (another host first) ·
+  //    attempt + 1 so the requester collects the new run · bounded by desk.infra_requeue_max per job.
+  const infraRequeued: Array<{ key: string; avoid: string }> = [];
+  const infraMax = kinds.desk.infraRequeueMax ?? 0;
+  const infraWindow = minutes(kinds.desk.infraRequeueWindowMin ?? 0);
+  const infraDue = (j: Job): boolean => isInfraOutcome(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < infraMax
+    && now - Date.parse(j.endedAt ?? j.updatedAt) <= infraWindow;
+  if (infraMax > 0) {
+    for (const j of store.list()) {
+      if (!infraDue(j)) continue;
+      store.withLock(j.key, () => {
+        const cur = store.read(j.key);
+        if (!cur || cur.attempt !== j.attempt || !infraDue(cur)) return;
+        const avoid = [...new Set([...(cur.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean), ...(cur.host ? [cur.host] : [])])].join(',');
+        const { host: _h, runner: _r, startedAt: _s, endedAt: _e, result: _res, ...rest } = cur;
+        const attempt = cur.attempt + 1;
+        const infraAttempts = (cur.infraAttempts ?? 0) + 1;
+        store.write({ ...rest, params: { ...cur.params, ...(avoid ? { avoid_hosts: avoid } : {}) }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
+        store.event({ ev: 'requeued', key: j.key, kind: j.kind, by: GATE_DESK_ACTOR, attempt, was: cur.status, why: `infra-requeue ${infraAttempts}/${infraMax}: ${(cur.result?.why ?? '').slice(0, 160)}`, avoid });
+        infraRequeued.push({ key: j.key, avoid });
+      });
+    }
   }
   // ② plan
   const all = store.list();
@@ -434,14 +521,14 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
     q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
   }
-  return { at: iso(now), reaped, launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
+  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
 }
 
 /** Why a lane with room launched nothing — stable words (no counts) so the same cause is the same incident. Pure. */
 export function laneStallWhy(lane: string, waiting: readonly JobKind[], roomHosts: readonly string[], registry: ReadonlySet<string> | null, budget: number | undefined): string {
   const needsRegistry = waiting.some((k) => k.hostRegistry);
-  if (needsRegistry && registry !== null && registry.size === 0) return `registry-empty: lane ${lane} — the nexus host registry lists no host, host_registry kinds can launch nowhere (eln hosts list · heartbeat)`;
-  if (needsRegistry && registry !== null && !roomHosts.some((h) => registry.has(h))) return `registry-miss: lane ${lane} — room hosts ${[...roomHosts].sort().join(',')} are not in the nexus host registry`;
+  if (needsRegistry && registry !== null && registry.size === 0) return `registry-empty: lane ${lane} — the world host registry lists no eligible host (eln world host ls --all)`;
+  if (needsRegistry && registry !== null && !roomHosts.some((h) => registry.has(h))) return `registry-miss: lane ${lane} — room hosts ${[...roomHosts].sort().join(',')} have no eligible entry in the world host registry`;
   if (budget !== undefined && budget < Math.min(...waiting.map((k) => k.slots))) return `lane-cap: lane ${lane} — the stage slot cap leaves no budget`;
   return `slots: lane ${lane} — no room host has the slots the queued kinds need`;
 }

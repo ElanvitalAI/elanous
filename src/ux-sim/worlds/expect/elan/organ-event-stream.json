@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-ORGAN-EVENT-STREAM": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A synthetic event-prep organ feeds the production JSONL recording and Watch endpoint. The demonstration animates the lifecycle and Watch exposes the human turn, approved artifact, and completed organ."
+    }
+  }
+}

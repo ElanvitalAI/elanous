@@ -7,6 +7,7 @@
 // The packages we depend on wrap the underlying CLI / SDK and expose
 // ACP over stdio so we can stay on the client side.
 
+import { createProviderCatalogStore } from './provider-catalog-store.js';
 import { isGrokAvailable } from './grok-auth-probe.js';
 
 export interface AcpBackendSpec {
@@ -162,14 +163,17 @@ export const ACP_BACKEND_ALIASES: Readonly<Record<string, string>> = {
  *  into two agents / two sessions. */
 export function canonicalizeBackendId(id: string): string {
   const normalized = id.trim().toLowerCase();
-  return ACP_BACKEND_ALIASES[normalized] ?? normalized;
+  return Object.hasOwn(ACP_BACKEND_ALIASES, normalized) ? ACP_BACKEND_ALIASES[normalized] : normalized;
 }
 
 export function getAcpBackend(
   id: string,
   opts: { skipEnvGate?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): AcpBackendSpec {
-  const spec = ACP_BACKENDS[canonicalizeBackendId(id)];
+  const canonical = canonicalizeBackendId(id);
+  const spec = Object.hasOwn(ACP_BACKENDS, canonical)
+    ? ACP_BACKENDS[canonical]
+    : createProviderCatalogStore().readAdded().find((backend) => backend.id === canonical);
   if (!spec) {
     const known = listAcpBackends().map((b) => b.id).join(', ');
     throw new Error(`Unknown ACP backend "${id}". Known: ${known}`);
@@ -198,7 +202,8 @@ export function listAcpBackends(
   opts: { includeGated?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): AcpBackendSpec[] {
   const env = opts.env ?? process.env;
-  const all = Object.values(ACP_BACKENDS);
+  const all = [...Object.values(ACP_BACKENDS), ...createProviderCatalogStore().readAdded()
+    .filter((spec) => !Object.hasOwn(ACP_BACKENDS, spec.id) && !Object.hasOwn(ACP_BACKEND_ALIASES, spec.id))];
   if (opts.includeGated) return all;
   return all.filter((spec) => {
     if (spec.requiresEnv && !isTruthyEnv(env[spec.requiresEnv])) return false;

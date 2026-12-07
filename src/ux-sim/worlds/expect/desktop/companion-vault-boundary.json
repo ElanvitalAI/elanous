@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-EXT-ACCOUNT-1": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELANOUS-BROWSER-EXT-ACCOUNT-1",
+      "reason": "The companion fill tool requires site-scoped consent and synthetic credentials stay out of results, hub logs, and accessibility snapshots."
+    }
+  }
+}

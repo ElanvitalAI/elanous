@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { failureReasonFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
 import type { ReviewDecision } from '../review-mix/index.js';
 
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 }; // 출처: #43764 synthetic review-loop policies
 const H = 'a'.repeat(40);
 // A decision shaped as decideReviewer builds it for a two-reviewer mix with grok as the one when_blocked fallback.
 const dec = (pr: number, primary: 'terra' | 'claude-acp', blocked: ReviewDecision['blocked'] = {}): ReviewDecision => {
@@ -59,7 +59,7 @@ describe('review-loop kit', () => {
 
   test('plan: cap 2 of 4 waits → 2 reviews · the rest wait · unknown cap → 0 reviews', () => {
     const waits = [11, 12, 13, 14].map(pr => ({ pr, head: H, since: '2027-01-01T00:00:00Z' }));
-    const base = { waits, state: emptyReviewLoopState(), runStates: new Map(), hasResult: () => false, decide: (pr: number) => pickReviewer(dec(pr, pr % 2 ? 'claude-acp' : 'terra'), new Set()), policy };
+    const base = { now: new Date('2026-12-07T08:40:00Z'), waits, state: emptyReviewLoopState(), runStates: new Map(), hasResult: () => false, decide: (pr: number) => pickReviewer(dec(pr, pr % 2 ? 'claude-acp' : 'terra'), new Set()), policy };
     const p = planReviewTick({ ...base, free: 2 });
     expect(p.steps.map(s => `${s.action}:${s.target}:${'reviewer' in s ? s.reviewer : ''}`)).toEqual([`review:11@${H.slice(0, 12)}:claude-acp`, `review:12@${H.slice(0, 12)}:terra`]);
     expect(p.waiting).toBe(2);
@@ -76,7 +76,7 @@ describe('review-loop kit', () => {
     const waits = [{ pr: 21, head: H, since: '2027-01-01T00:00:00Z' }, { pr: 22, head: H, since: '2027-01-01T00:01:00Z' }, { pr: 23, head: NEW, since: '2027-01-01T00:02:00Z' }];
     const state = { ...emptyReviewLoopState(), settled: { [`22@${H.slice(0, 12)}`]: { at: '2027-01-01T00:05:00Z', pr: 22, head: H, reviewer: 'terra', verdict: 'FAIL', disposition: 'clear' as const, must: [], edge: [], rejected: [] } } };
     const saved = new Set([`21@${H}`, `22@${H}`, `23@${OLD}`]); // #23 has a result only for its OLD head
-    const p = planReviewTick({ waits, state, runStates: new Map(), hasResult: (pr, head) => saved.has(`${pr}@${head}`), free: 2,
+    const p = planReviewTick({ now: new Date(0), waits, state, runStates: new Map(), hasResult: (pr, head) => saved.has(`${pr}@${head}`), free: 2,
       decide: (pr: number) => pickReviewer(dec(pr, 'terra'), new Set()), policy });
     expect(p.steps.map(s => `${s.action}:${s.target}:${'adopted' in s ? 'adopted' : ''}`)).toEqual([`settle:21@${H.slice(0, 12)}:adopted`, `review:23@${NEW.slice(0, 12)}:`]);
     expect(p.waiting).toBe(0);

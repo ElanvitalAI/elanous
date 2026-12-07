@@ -1,0 +1,27 @@
+dir: ~/.cache/elanous-tsc-slots    # per host ledger.json ⊕ ledger.lock — land graph · op-direct-land · pregate · fleet all use it
+mem_reserve_gb: 16                 # OS ⊕ the host's own seats/hands — never handed to typecheck
+mem_reserve_frac: 0.25             # fractional reserve cap for smaller hosts
+lock_stale_sec: 30                 # ledger lock acquisition deadline; stale locks require fenced operator recovery
+poll_sec: 5
+wait_sec: 600                      # over capacity → wait this long in the host queue, then «no-free-slot» (caller tries another host)
+optional_wait_sec: 30             # wait budget for optional typechecks
+# Peak RSS per kind (GB). Measured on aws1 12-04 (PR body table) · rounded up.
+gb:
+  gate-full: 27                    # bun tsc -p tsconfig.gate.json (src ⊕ scripts ⊕ test)
+  land-full: 9                     # tsc --noEmit (tsconfig.json · src ⊕ scripts)
+  pwa-env: 14                      # tsc -p tsconfig.pwa-env.json
+  affected: 6                      # an affected-roots program (changed ⊕ direct importers)
+  isolation: 3                     # ci-isolation-hardcode-gate on a merge result
+# Peak RSS per kind under tsgo (aws1 12-04, load 18–20 · gate 15.5 · land 13.2 · pwa-env 7.4 · affected kit 4.3 · hub 8.5 GB).
+gb_tsgo:
+  gate-full: 16
+  land-full: 14
+  pwa-env: 8
+  affected: 5
+  isolation: 3
+lease_sec:                         # legacy configuration; live holder PIDs retain slots regardless of age
+  gate-full: 1800
+  land-full: 1800
+  pwa-env: 1800
+  affected: 1200
+  isolation: 1200

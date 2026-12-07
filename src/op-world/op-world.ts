@@ -10,6 +10,7 @@
 //    regenerates WORLD-NOW.md from the same facts.
 // Faces: observe = `op-world` debug rows (facts missing · chars) · judge = the block itself · heal = every reader fails
 //    open to «unknown»; the block never throws into a turn.
+import { isOpPoolOwner } from './op-pool.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,7 +21,7 @@ export const WORLD_TARGET = { landedPerH: 10, greenPerH: 10 } as const;
 
 export interface WorldFacts {
   release: { version: string; source: string; cutAt: string | null; publishAt: string | null; published: boolean } | null;
-  board: { total: number; green: number; yellow: number; owners: Array<[string, number]>; opHeld: number } | null;
+  board: { total: number; green: number; yellow: number; owners: Array<[string, number]>; opPool: number } | null;
   graph: { mode: string | null; hardStop: string | null; done: boolean } | null;
   org: { source: string; lines: string[] } | null;
   rate: { landed1h: number | null; green1h: number | null } | null;
@@ -88,7 +89,7 @@ export function renderWorldBlock(f: WorldFacts, now: Date, tzOffsetMin: number =
     const b = f.board;
     const owners = b.owners.slice(0, 6).map(([o, n]) => `${o} ${n}`).join(' · ') || 'none';
     lines.push(`- Board: ${b.green} green / ${b.yellow} yellow / ${b.total} total · open owners: ${owners}`);
-    if (b.opHeld > 0) lines.push(`  ⚠ OP holds ${b.opHeld} open cell(s) — hands cannot pull them; OP should hold 0 (release or hand them out)`);
+    if (b.opPool > 0) lines.push(`  OP pool: ${b.opPool} open cell(s) · pull eligibility depends on work-next rules`);
   } else lines.push(`- Board: ${UNKNOWN}`);
   // Graph
   if (f.graph) lines.push(`- Release graph: mode ${f.graph.mode ?? UNKNOWN} · ${f.graph.hardStop ? `HARD STOP: ${one(f.graph.hardStop, 100)}` : f.graph.done ? 'finished' : 'running/open'}`);
@@ -148,7 +149,7 @@ function readRelease(hqRoot: string, ledgerRoot: string | undefined): WorldFacts
 
 export function boardOf(items: ReadonlyArray<{ status: string; owner?: string; updatedAt?: string }>, now: Date): { board: NonNullable<WorldFacts['board']>; green1h: number } {
   const owners = new Map<string, number>();
-  let green = 0; let yellow = 0; let opHeld = 0; let green1h = 0;
+  let green = 0; let yellow = 0; let opPool = 0; let green1h = 0;
   for (const i of items) {
     if (i.status === 'green' || i.status === 'done') {
       green++;
@@ -158,9 +159,9 @@ export function boardOf(items: ReadonlyArray<{ status: string; owner?: string; u
     if (i.status === 'yellow') yellow++;
     const s = seatOf(i.owner) || '(none)';
     owners.set(s, (owners.get(s) ?? 0) + 1);
-    if (s === 'OP') opHeld++;
+    if (isOpPoolOwner(i.owner)) opPool++;
   }
-  return { board: { total: items.length, green, yellow, owners: [...owners].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), opHeld }, green1h };
+  return { board: { total: items.length, green, yellow, owners: [...owners].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), opPool }, green1h };
 }
 
 function readBoard(version: string, ledgerRoot: string | undefined, now: Date): { board: WorldFacts['board']; green1h: number | null } {

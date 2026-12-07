@@ -1,13 +1,13 @@
 # Elan pack — HQ mover (the cloud HQ runbook §5 handback R0~R10 and §3 promote C0~C7 in step form). Places come from the world:
-# from · to (the two HQ hosts) · guardian (who signs the receipt bundle) — nothing here names a host. Each step line =
-# «unit: what · check · undo»; the organ of one unit does only that unit and answers «receipt: <check line> · undo: <undo line>».
+# from · to (the two HQ hosts) · guardian (the signer) · guardian_public_key (trusted Ed25519 SPKI PEM).
 version: 1
 domain: hq-move
 workflow: workflow.yaml
-needs: [from, to, guardian]
+needs: [from, to, guardian, guardian_public_key]
 knowledge:
   - "승인 카드 없이 --apply 하지 않는다 — 카드는 단계마다 하나(workflow handler:elan-approval)"
-  - "단계 결과 줄 = «receipt: <확인 줄> · undo: <되돌리기 줄>» — 영수 판정(step-receipt)이 이 줄을 본다"
+  - "Return one line per step in the format receipt: <check line> · undo: <undo line>."
+  - "For guardian-sign, ask the guardian to sign the exact UTF-8 guardian signing payload provided by the parent, then return signature: <standard base64 Ed25519 signature> on one line."
   - "임대 반납 뒤 취득 실패 = 주인 없음 → 반납한 쪽에서 즉시 재취득(원위치)"
   - "레일·착지가 도는 동안은 이사하지 않는다(같은 sha 원칙)"
 recipes:
@@ -40,7 +40,6 @@ capabilities: []
 tools: [ssh, eln, git]
 judges:
   step-receipt:
-    describe: "the step's organ answered «receipt: <check line> · undo: <undo line>» and its check passed"
-    result_contains: "receipt:"
+    describe: "A successful step supplies check and undo evidence. The final step supplies the guardian signature for this run’s receipt bundle."
 examples:
   - { goal: "handback: cloud HQ → office HQ (사무실 복귀)", done_when: ["probe:step-receipt"] }

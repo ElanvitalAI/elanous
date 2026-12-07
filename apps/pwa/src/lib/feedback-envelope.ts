@@ -26,6 +26,7 @@ export const FEEDBACK_KINDS = [
   'media.image',
   'media.video',
   'media.job',
+  'organ.run',
 ] as const;
 
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];

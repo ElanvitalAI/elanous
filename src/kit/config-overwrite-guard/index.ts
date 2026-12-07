@@ -19,6 +19,7 @@
 //          config-overwrite-guard.yaml + guardConfigWrite / 수복과 인계 = the guard backup file (a person restores it).
 import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { prodInstanceRoot } from '../../instance/resolve.js';
@@ -35,7 +36,7 @@ export interface ConfigGuardPolicy {
   keepBackups?: number;
 }
 
-export const CONFIG_GUARD_POLICY_FILE = join(import.meta.dir, '../../../graphs/policies/config-overwrite-guard.yaml');
+export const CONFIG_GUARD_POLICY_FILE = join(dirname(fileURLToPath(import.meta.url)), '../../../graphs/policies/config-overwrite-guard.yaml');
 
 /** Load the policy. Unreadable or malformed → the fail-safe: protect llm + onboarding, back up on any shrink, keep all. */
 export function loadConfigGuardPolicy(file: string = CONFIG_GUARD_POLICY_FILE): ConfigGuardPolicy {

@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { XtermViewLazy as XtermView } from './XtermView.lazy';
+import { MissionWorkbench } from './MissionWorkbench';
 import { PopupTerminals } from './PopupTerminals';
 import { PtyLiveViewLazy as PtyLiveView } from './PtyLiveView.lazy';
 import { PtyWall } from './PtyWall';
@@ -220,6 +221,7 @@ export const PTY_LIST_DEFER_MS = 1_200;
 
 export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalPanelProps = {}) {
   const { client, config, sessionId } = useDaemon();
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   // WT-X-1 — auto-reveal mobile modifier bar on touch devices
   // (`@media (pointer: coarse)`). Desktop users with a mouse never
   // see it; iPad / iPhone get it for free. Hybrid devices (Surface,
@@ -774,8 +776,13 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
     variant={compact ? 'sheet' : 'default'}
   />;
 
+  if (workbenchOpen && client) return <MissionWorkbench client={client} onClose={() => setWorkbenchOpen(false)} />;
+
   return (
     <div className="flex h-full flex-col">
+      <button type="button" className="shrink-0 self-start px-3 py-1.5 text-sm" onClick={() => setWorkbenchOpen(true)}>
+        Mission workbench
+      </button>
       <PopupTerminals client={client} />
       <TerminalTabs
         variant={compact ? 'sheet' : 'default'}

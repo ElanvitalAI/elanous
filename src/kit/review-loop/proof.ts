@@ -1,0 +1,107 @@
+// One proof contract for the review door, ledger and both landing readers.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { assessSimEvidence, loadSimEvidencePolicy, readSimSummaries, scenesNamed, simSceneIndex } from '../requirement-judge/sim-evidence.js';
+
+export interface ReviewFinding {
+  readonly text: string;
+  readonly class: 'core' | 'edge';
+  readonly scene?: string;
+  readonly fixed?: true;
+}
+
+export interface EdgeRecipe {
+  readonly finding: string;
+  readonly scene: string;
+  readonly owner: string;
+}
+export interface ReviewProof {
+  readonly findings?: readonly ReviewFinding[];
+  readonly coreClear?: true;
+  readonly securityClear?: true;
+  readonly edgeRecipes?: readonly EdgeRecipe[];
+}
+
+export function readReviewProof(row: Record<string, unknown>): ReviewProof {
+  const classified = Array.isArray(row.findings) && (row.findings.length === 0 ||
+    row.findings.some(f => f && typeof f === 'object' && 'class' in f));
+  if (!classified && !('coreClear' in row || 'securityClear' in row)) return {};
+  const valid = Array.isArray(row.findings) && row.findings.every(f => f && typeof f.text === 'string'
+    && (f.class === 'core' || f.class === 'edge'));
+  return {
+    findings: valid ? row.findings as ReviewFinding[] : [],
+    ...(valid && row.coreClear === true ? { coreClear: true } : {}),
+    ...(valid && row.securityClear === true ? { securityClear: true } : {}),
+    ...(Array.isArray(row.edgeRecipes) ? {
+      edgeRecipes: row.edgeRecipes.filter((r): r is EdgeRecipe => r && typeof r.finding === 'string'
+        && typeof r.scene === 'string' && typeof r.owner === 'string'),
+    } : {}),
+  };
+}
+
+export const openCore = (proof: ReviewProof): readonly ReviewFinding[] =>
+  (proof.findings ?? []).filter(f => f.class === 'core' && f.fixed !== true);
+
+export type ScenePass = (scene: string) => boolean;
+
+export function reviewScenePass(pr: number, head: string, summaries?: ReturnType<typeof readSimSummaries>, index?: ReadonlyMap<string, string>): ScenePass {
+  return scene => {
+    summaries ??= readSimSummaries();
+    // The review supervisor can be on main while the reviewed head introduces the scene.
+    // The sim runner writes its registered scene and source checkout into the summary.
+    const observed = summaries.find(s => s.summary.sourceHead === head
+      && s.summary.scenarios.some(r => r.scenario === scene));
+    const registered = index ??= simSceneIndex();
+    const world = registered.get(scene) ?? observed?.summary.scenarios.find(r => r.scenario === scene)?.world;
+    if (!world) return false;
+    const result = assessSimEvidence({ cellId: '', criterion: '', e4Line: null, prs: [{ pr, head, scenes: [scene] }] },
+      { summaries: summaries.filter(s => !s.summary.sourceHead || s.summary.sourceHead === head), index: new Map([[scene, world]]) });
+    return result.need === 'met' && result.rows.some(r => r.id === `SIM-${scene}`);
+  };
+}
+
+export function coreProofSettled(proof: ReviewProof, security: readonly unknown[], passes?: ScenePass): boolean {
+  return proof.coreClear === true && proof.securityClear === true && security.length === 0
+    && (proof.findings ?? []).every(f => f.class !== 'core' || (f.fixed === true && !!f.scene && passes?.(f.scene) === true));
+}
+
+/** Keep an edge-only scene addition in the original core round. */
+export function addsRecipeScene(proof: ReviewProof, paths: readonly string[], delta: string): boolean {
+  if (!proof.edgeRecipes?.length || !paths.length) return false;
+  const policy = loadSimEvidencePolicy();
+  if (paths.some(path => !policy.scenePaths.some(prefix => path.startsWith(prefix)))) return false;
+  const scenes = new Map(proof.edgeRecipes.map(recipe => [recipe.scene, '']));
+  const added = delta.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).join('\n');
+  return scenesNamed(added, scenes).length > 0;
+}
+
+export function edgeRecipes(findings: readonly ReviewFinding[], owner: string): EdgeRecipe[] {
+  const policy = parse(readFileSync(new URL('../../../graphs/policies/review-core-edge.yaml', import.meta.url), 'utf8')) as {
+    edge_recipe: { fallback_scene: string };
+  };
+  return findings.filter(f => f.class === 'edge').map(f => ({
+    finding: f.text,
+    scene: f.scene ?? policy.edge_recipe.fallback_scene.replace('{finding}', createHash('sha256').update(f.text).digest('hex')),
+    owner,
+  }));
+}
+
+export const SECURITY4 = ['secret', 'auth', 'injection', 'sandbox'];
+
+/** TRAIN-REVIEW-HOLD-LEGACY-SECURITY (12-06 P0): the security-4 findings of one legacy review projection file
+ *  (`review-results/pr-N-<head12>.json`) — the ONE reader of that file's security axis (the land graph's Terra port and the review
+ *  admission's index both read it here). The writer (pr-reviewer) omits an empty `securityFindings`, so an absent key on a
+ *  completed review = 0 findings — the land graph read it so; the admission index read «unknown» and a non-security FAIL held. */
+export function legacyReviewSecurity(j: Record<string, unknown>): string[] {
+  const sec: string[] = [];
+  if (typeof j.securityClass === 'string' && j.securityClass) sec.push(`class:${j.securityClass}`);
+  for (const x of Array.isArray(j.securityFindings) ? j.securityFindings : []) {
+    const o = x && typeof x === 'object' ? x as Record<string, unknown> : {};
+    sec.push(`${String(o.securityClass ?? o.kind ?? 'security')}:${String(o.text ?? x).slice(0, 60)}`);
+  }
+  for (const x of Array.isArray(j.findings) ? j.findings as Array<Record<string, unknown>> : []) {
+    if (x && SECURITY4.includes(String(x.category ?? '').toLowerCase()) && !x.disposition) sec.push(`${String(x.category)}:${String(x.title ?? '').slice(0, 60)}`);
+  }
+  return sec;
+}

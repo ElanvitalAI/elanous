@@ -3,10 +3,12 @@
 // OP's pulse digest and the board read; the timestamped files keep the last SNAPSHOT_KEEP for «what was it at 23:10».
 import { readWaitingPolicy, syncWaitingCases, WAITING_CASE_DOMAIN, type WaitingFinding } from '../fed-state/waiting-missing.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { fedCandidates, ledgerRowOf, parseTopBlockerPolicy, rankTopBlocker, topBlockerKpi, topBlockerKpiLine, topBlockerLine, type ThroughputVerdictRow, type TopLedgerRow } from '../kit/top-blocker/index.js';
+import { fedCandidates, judgeButlerResult, ledgerRowOf, parseTopBlockerPolicy, rankTopBlocker, topBlockerKpi, topBlockerKpiLine, topBlockerLine, type ThroughputVerdictRow, type TopLedgerRow } from '../kit/top-blocker/index.js';
 import { openBlocksLine } from '../fed-state/block-clock.js';
 import { lensPolicyPath } from '../op-world/world-lens.js';
 import { dirname, join } from 'node:path';
+import { loadLiaisonMap } from '../kit/liaison/index.js';
+import { MINUTE_MS } from '../kit/kpi/index.js';
 import { debug } from '../debug/log.js';
 import { fedStatePath } from '../fed-state/ledger.js';
 import { parseWindow } from '../fed-state/kpi.js';
@@ -68,6 +70,8 @@ export interface SnapshotCliDeps {
   readonly syncBlockClock?: (now: Date) => unknown;
   /** WORK-STIMULUS-PULL — sweep supply holes with cross-version predecessor resolution (default: live on a saved run · none under test). */
   readonly syncSupplyHoles?: (now: Date) => unknown;
+  /** JUDGE-QUEUE-HANDLER-RESULT — the judge butler's last tick (last-tick.json) · default: live on a saved run · none under test. */
+  readonly judgeButlerTick?: () => unknown;
   /** OP-TURN-STATE-FIRST — rank the one top blocker of this run (default: live on a saved run · none under test). */
   readonly topBlocker?: ((snap: FedSnapshot, results: Readonly<Record<string, string | null>>, now: Date) => Pick<FedSnapshot, 'top' | 'topKpi'>) | null;
 }
@@ -104,6 +108,25 @@ function readPolicyText(): string {
   try { return readFileSync(lensPolicyPath(), 'utf8'); } catch { return ''; }
 }
 
+interface IdleWakeReceipt {
+  readonly at: string;
+  readonly posted?: readonly string[];
+  readonly claimed?: readonly string[];
+}
+
+function idleWakeResult(stateRoot: string, now: Date, recheckMin: number): string | null {
+  const rows = readJsonlRows<IdleWakeReceipt>(join(stateRoot, 'loops', 'idle-wake.jsonl'), 512 * 1024);
+  for (const row of rows.reverse()) {
+    if (!row || typeof row.at !== 'string') continue;
+    const age = now.getTime() - Date.parse(row.at);
+    if (!(age >= 0 && age <= recheckMin * MINUTE_MS)) continue;
+    const posted = Array.isArray(row.posted) ? row.posted.length : 0;
+    const claimed = Array.isArray(row.claimed) ? row.claimed.length : 0;
+    if (posted + claimed > 0) return `posted ${posted} · claimed ${claimed} (${row.at.slice(11, 16)}Z)`;
+  }
+  return null;
+}
+
 /** Live: rank from this run's snapshot ⊕ the pulse's last throughput verdict ⊕ the handler results; append the episode
  *  ledger (pruned to ledger_keep) and compute the KPI. Fail-soft: null fields on any fault. */
 export function liveTopBlocker(snap: FedSnapshot, results: Readonly<Record<string, string | null>>, now: Date, roots: { fedRoot?: string; instanceRoot?: string; policyText?: string } = {}): Pick<FedSnapshot, 'top' | 'topKpi'> {
@@ -117,7 +140,9 @@ export function liveTopBlocker(snap: FedSnapshot, results: Readonly<Record<strin
     const ledger = topBlockerLedgerPath(roots.fedRoot);
     const rows = readJsonlRows<TopLedgerRow>(ledger);
     const ob = snap.openBlocks ?? null;
-    const top = rankTopBlocker(fedCandidates({ anomalies: snap.anomalies, openBlocks: ob && ob.total > 0 ? { total: ob.total, byOn: ob.byOn, line: openBlocksLine(ob) } : null, throughput: tp, results }, policy, now), policy, rows, now);
+    const stateRoot = roots.instanceRoot ?? process.env.ELANOUS_STATE_DIR ?? instanceRoot;
+    const handlerResults = { 'idle-wake': stateRoot ? idleWakeResult(stateRoot, now, policy.recheckMin) : null, ...results };
+    const top = rankTopBlocker(fedCandidates({ anomalies: snap.anomalies, openBlocks: ob && ob.total > 0 ? { total: ob.total, byOn: ob.byOn, line: openBlocksLine(ob) } : null, throughput: tp, results: handlerResults }, policy, now), policy, rows, now, loadLiaisonMap());
     const next = [...rows, ledgerRowOf(top)];
     mkdirSync(dirname(ledger), { recursive: true });
     if (Number.isFinite(policy.ledgerKeep) && next.length > policy.ledgerKeep) {
@@ -125,7 +150,7 @@ export function liveTopBlocker(snap: FedSnapshot, results: Readonly<Record<strin
       writeFileSync(tmp, next.slice(-policy.ledgerKeep).map(r => JSON.stringify(r)).join('\n') + '\n'); renameSync(tmp, ledger);
     } else appendFileSync(ledger, `${JSON.stringify(ledgerRowOf(top))}\n`);
     const kpi = Number.isFinite(policy.kpiWindowH) ? topBlockerKpi(next, now, policy.kpiWindowH) : null;
-    debug.log('fed.observe', 'top-blocker', { kind: top.kind, route: top.route, handler: top.handler, count: top.count, candidates: top.candidates, kpiClosed: kpi?.closed ?? null, kpiAuto: kpi?.closedAuto ?? null });
+    debug.log('fed.observe', 'top-blocker', { kind: top.kind, owner: top.owner, why: top.why, route: top.route, handler: top.handler, count: top.count, candidates: top.candidates, kpiClosed: kpi?.closed ?? null, kpiAuto: kpi?.closedAuto ?? null });
     return { top, topKpi: kpi };
   } catch (e) {
     debug.log('fed.observe', 'top-blocker-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' });
@@ -254,6 +279,16 @@ async function runFedSnapshotOnce(opts: { json?: boolean; anomalies?: boolean; s
       results['block-clock'] = r && typeof r === 'object' ? `sweep opened ${len(r.opened)} · escalated ${len(r.escalated)} · released ${len(r.released)} · resolved ${len(r.resolved)} (work-pull.yaml block.clock)` : null;
     }
     catch (e) { debug.log('fed.observe', 'block-clock-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
+    // JUDGE-QUEUE-HANDLER-RESULT — the judge-queue prescription = the judge butler's own tick (op-world.yaml top_blocker handler).
+    try {
+      const read = deps.judgeButlerTick ?? (!underTest ? () => {
+        const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+        return JSON.parse(readFileSync(join(effectiveInstanceRoot(), 'loop-agents', 'judge-butler', 'last-tick.json'), 'utf8')) as unknown;
+      } : null);
+      const r = read ? judgeButlerResult(read(), now, 30) : null;
+      if (r) results['judge-butler'] = r;
+    }
+    catch (e) { debug.log('fed.observe', 'judge-butler-result-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
     // WORK-STIMULUS-PULL — sweep cross-version-aware supply holes once per saved fed snapshot (fail-soft).
     try {
       const sweep = deps.syncSupplyHoles ?? (!underTest ? (await import('../kit/work-pull/board-walk-live.js')).liveSyncSupplyHoles : null);

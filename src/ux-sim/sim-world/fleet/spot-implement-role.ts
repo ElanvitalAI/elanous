@@ -43,7 +43,8 @@ export async function runSpotImplementScene(universe: string): Promise<SpotImple
   let batchReply: string | null = null;
   const w = spotWorld(universe, {
     quotaAvailable: () => 8, // one cloud slot per tick so the second host starts after the first earns proof
-    lease: async (host, ids) => { leases.push(`${host}:${ids.join(',')}`); return { ok: true, detail: 'sim lease' }; },
+    // the relay token lease is refused here on purpose: it is best effort, so the hand role must still be given (HQ-ACP-RELAY)
+    lease: async (host, ids) => { leases.push(`${host}:${ids.join(',')}`); return ids.includes('brain-relay') ? { ok: false, detail: 'sim: relay lease refused' } : { ok: true, detail: 'sim lease' }; },
     readBatch: (_host, batch) => (batch === 'fc-drill-1' ? batchOut([{ id: 'DRILL-CELL', state: 'done', summary: 'CHILD_RESULT DRILL-CELL pr=777 head=aaaaaaaaaaaa expect=green evidence=eln sim run fleet/DRILL-CELL --cell DRILL-CELL ok' }]) : batchReply),
   });
   try {
@@ -128,11 +129,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: eq([r.first.roles, r.first.preemptible, r.first.leases], [['gate', 'test'], true, []]), reason: 'a spot worker got hand (or a key) before its capsule proof, or lacks the preemptible fact' },
       { ok: r.first.handHeld === 'no fleet capsule PASS yet on image golden-aws (spot-workers hand-proof)', reason: 'the held hand role did not say why' },
       { ok: eq(r.beforeProof, { outcome: 'none', why: 'no free host for ta-launch' }), reason: 'the conductor placed on a spot worker without the hand role' },
-      { ok: eq(r.proof, { outcome: 'ok', roles: ['gate', 'test', 'hand'], family: 'golden-aws', prs: [777], leases: ['spot-aws-sim-1:openrouter'] }), reason: 'the capsule PASS did not write the proof, lease the key and add hand' },
+      { ok: eq(r.proof, { outcome: 'ok', roles: ['gate', 'test', 'hand'], family: 'golden-aws', prs: [777], leases: ['spot-aws-sim-1:openrouter', 'spot-aws-sim-1:brain-relay'] }), reason: 'the capsule PASS did not write the proof, lease the key (⊕ the HQ relay token) and add hand' },
       { ok: r.place.launches.length === 1 && r.place.launches[0]!.host === 'spot-aws-sim-1' && eq(r.place.launches[0]!.env, { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model' }), reason: 'the spot capsule was not launched with the OpenRouter brain env (or carried a codex pin)' },
       { ok: eq(r.place.permanentPin, { account: 'sim-codex-acct' }), reason: 'a permanent hand host lost its codex pin' },
       { ok: eq(r.harvest, { goal: 'done', pregate: 'queued' }), reason: 'the spot capsule result was not harvested into a pregate' },
-      { ok: r.second.host === 'spot-aws-sim-2' && eq(r.second.roles, ['gate', 'test', 'hand']) && eq(r.second.leases, ['spot-aws-sim-2:openrouter']), reason: 'the next worker of a proven image did not get hand (with its own key lease) at onboarding' },
+      { ok: r.second.host === 'spot-aws-sim-2' && eq(r.second.roles, ['gate', 'test', 'hand']) && eq(r.second.leases, ['spot-aws-sim-2:openrouter', 'spot-aws-sim-2:brain-relay']), reason: 'the next worker of a proven image did not get hand (with its own key lease) at onboarding' },
     ];
     for (const check of checks) ctx.recorder.event('spot-implement.check', check);
     const failed = checks.find(c => !c.ok);

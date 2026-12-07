@@ -1,5 +1,3 @@
-import { debug } from '../debug/log.js';
-
 /** One measured execution at a GitHub boundary. Never put an URL, arguments, token, or body here. */
 export interface GithubRemoteCall {
   kind: 'rest' | 'graphql' | 'gh-command' | 'git-clone' | 'git-fetch' | 'git-push';
@@ -22,6 +20,7 @@ export interface GithubRemoteCallOptions<T> {
   /** Return an observed HTTP status only; CLI success alone is not HTTP 200. */
   status?: (outcome: GithubRemoteOutcome<T>) => number | undefined;
   now?: () => number;
+  /** Provide a sink without loading the default debug logger. */
   emit?: (category: string, event: string, data: Record<string, unknown>) => void;
 }
 
@@ -61,7 +60,15 @@ export async function runGithubRemoteCall<T>(
       ok: !outcome.failed,
       durationMs: started === undefined || ended === undefined ? 'unmeasured' : Math.max(0, ended - started),
     };
-    try { (options.emit ?? debug.log.bind(debug))('github.transport', 'complete', data); } catch { /* same rule */ }
+    try {
+      const emit = options.emit;
+      if (emit) {
+        emit('github.transport', 'complete', data);
+      } else {
+        const { debug } = await import('../debug/log.js');
+        debug.log('github.transport', 'complete', data);
+      }
+    } catch { /* telemetry must not alter the call */ }
   }
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-LOAD-ESSENTIAL-VS-ANYWHERE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic samples cover shared placement, the 24-hour boundary, missing census, workload leaks, overload, gaps, and HQ moves."
+    }
+  }
+}

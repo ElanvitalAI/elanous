@@ -2,7 +2,8 @@
 // 순수 함수들은 원장 없이 합성 jsonl 행으로 검증한다. CLI 껍데기만 logs-cli 의 타깃 해석을 쓴다.
 import { existsSync } from 'node:fs';
 import { LogStore, type LogQuery, type LogStoreRow } from '../mss/logging/log-store.js';
-import { resolveLogTargets, type LogsCliOpts } from './logs-cli.js';
+import { resolveLogTargets } from './logs-cli.js';
+import type { LogTargetOpts } from './logs-contract.js';
 
 /** ① id 칸 표준: turnId·capsuleId(+eventId). 레거시 별칭까지 잡아 r1 보강 이전 관측 행도 재구성한다. */
 export const TURN_LIFE_TRACE_ID_KEYS = ['turnId', 'capsuleId', 'eventId', 'turnSessionId', 'itemId', 'msgId', 'wakeupId', 'callId'] as const;
@@ -62,7 +63,7 @@ export function parseSinceMs(spec: string): number | null {
   return Number(m[1]) * unit;
 }
 
-export interface TurnLifeTraceCliOpts {
+export interface TurnLifeTraceCliOpts extends LogTargetOpts {
   /** 재구성할 id — turnId 또는 capsuleId(eventId 포함). */
   readonly trace: string;
   readonly since?: string;
@@ -88,7 +89,7 @@ export function runTurnLifeTraceOnStores(
 }
 
 export async function runTurnLifeTraceCli(opts: TurnLifeTraceCliOpts, out: { log: (line: string) => void } = console): Promise<number> {
-  const scope = resolveLogTargets(opts as unknown as LogsCliOpts);
+  const scope = resolveLogTargets(opts);
   if (scope.error !== undefined) { console.error(scope.error); return 1; }
   const query: LogQuery = { exactCategories: ['turn-life'] };
   if (opts.since !== undefined) {

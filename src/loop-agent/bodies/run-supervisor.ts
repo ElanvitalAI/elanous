@@ -11,6 +11,7 @@
 //          reads it); a zombie pregate launcher is ended by EXACT PID only after re-reading its command line (pregate.py ⊕
 //          head12) and age — never by pattern; its argv is kept so `relaunch-pregate` restores it once (undo = relaunch).
 //          What the body cannot close stays a KPI breach → one card to TC.
+import { classifyRunFailure, RUN_NO_PROGRESS_SITE } from '../../kit/failure-class/run.js';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
@@ -90,7 +91,7 @@ export function liveDeps(stateRoot: string): RunSupervisorDeps {
       try {
         const { recordRunStop, appendRunStopEntryOnce } = require('../../self-implement/run-stop.js') as typeof import('../../self-implement/run-stop.js');
         const dir = join(stateRoot, 'run-ledger');
-        const e = recordRunStop({ runId, class: 'unclassified', site: 'run-supervisor:no-progress', cause, evidenceRef,
+        const e = recordRunStop({ runId, class: classifyRunFailure({ site: RUN_NO_PROGRESS_SITE }).code, site: RUN_NO_PROGRESS_SITE, cause, evidenceRef,
           nextMove: 'Read the ledger tail; relaunch the card (eln tasks doctor) or harvest what it left' }, entry => appendRunStopEntryOnce(entry, dir));
         return { ok: true, line: `${runId} stop 줄 (${String(e.data.cause ?? cause)})` };
       } catch (err) { return { ok: false, line: `${runId} stop 쓰기 실패 — ${err instanceof Error ? err.message : String(err)}` }; }
@@ -205,7 +206,7 @@ export function createBody(env: BodyEnv, deps: RunSupervisorDeps = liveDeps(env.
 
   const actions: AgentBody['actions'] = {
     'close-zombie-run': {
-      describe: `종결 줄 없이 ‹run_zombie_min›분 넘게 멈춘 런 원장에 stop 한 줄(class unclassified · site run-supervisor:no-progress)을 더한다 — 되돌림: 카드 재발사`,
+      describe: `종결 줄 없이 ‹run_zombie_min›분 넘게 멈춘 런 원장에 stop 한 줄(class no-progress · site run-supervisor:no-progress)을 더한다 — 되돌림: 카드 재발사`,
       run(target, ctx): ActionResult {
         const runId = target.replace(/^run:/u, '');
         const runs = deps.openRuns(ctx.now);

@@ -4,12 +4,14 @@
 // rendering are loop-dump.ts (pure); this file gathers the facts (each source fail-open into «모름») and runs remote hosts in parallel.
 import type { Command } from 'commander';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cardsRoot } from '../card.js';
 import { agentHome } from '../memory.js';
-import { collectLoopView, loadLoopViewPolicy, storeMailPort } from './loop-view.js';
+import { collectResolvedLoopView, loadLoopViewPolicy, storeMailPort, type LoopViewPolicy } from './loop-view.js';
 import { lintAgentDir } from './agent-yaml.js';
+import { scaleLine } from './scale-status-line.js';
 import { loadCursor, readJsonlSince, saveCursor, type CursorFile, type ReadStats } from './jsonl-cursor.js';
 import {
   buildAgentDump, buildSeatDump, childRunFactFromJob, dumpFileStem, indexRows, journalFilesFor, lastTickOf, loadLoopDumpPolicy, maskText, parseSinceMin, readJsonFile,
@@ -18,7 +20,8 @@ import {
   type SeatDump, type SpeakRow, type TriggerFact, REGISTRY_SOURCE,
 } from './loop-dump.js';
 import type { MsgStore } from '../../msg/msg-store.js';
-import type { AgentDecl } from '../../kit/supervisor-index/owners.js';
+import { findAgent, readAgents, loopMembership, type AgentDecl } from '../../kit/supervisor-index/owners.js';
+import { deskRoot } from '../../kit/gate-desk/paths.js';
 import type { Job } from '../../kit/gate-desk/index.js';
 
 export interface DumpRun {
@@ -84,7 +87,7 @@ export function readDeskJobsReadOnly(stateRoot: string, deskRootFn: (s: string) 
 
 interface TrigRow { graphId: string; stage: string; lastStatus: string | null; lastAt: string | null; lastWindow: string | null; cron?: string; condition?: { cooldownMin?: number }; supervisor?: string; ops?: { owner: string } }
 interface Shared {
-  readonly stateRoot: string; readonly cards: string; readonly repoRoot: string; readonly now: Date; readonly fromMs: number; readonly policy: LoopDumpPolicy;
+  readonly stateRoot: string; readonly cards: string; readonly definitions: DumpDefinitions; readonly now: Date; readonly fromMs: number; readonly policy: LoopDumpPolicy;
   readonly triggers: { rows: TrigRow[]; fires: (g: string) => FireFact[] } | null;
   readonly exec: ExecRow[] | null; readonly incidents: IncidentFact[] | null; readonly store: MsgStore | null; readonly logs: Map<string, LogRow[]> | null;
   readonly deskJobs: readonly Job[] | null;
@@ -100,13 +103,15 @@ const CURSOR_ROWS = Number.POSITIVE_INFINITY;
 
 function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
   const unreadable: string[] = [];
-  const view = collectLoopView({ cardsRoot: sh.cards, stateRoot: sh.stateRoot, target: decl.id, now: sh.now, policy: loadLoopViewPolicy(), mail: null, org: sh.org, light: true });
   const cursorPath = join(sh.cursorDir, `${decl.id}.json`); const cur: CursorFile = loadCursor(cursorPath);
   const home = agentHome(sh.stateRoot, decl.id);
-  const lint = lintAgentDir(join(sh.cards, decl.id), { triggersDir: join(sh.cards, '..', 'triggers') });
+  const lint = sh.definitions.lint(decl.id);
+  const [member] = loopMembership([decl], sh.org);
+  const view = collectResolvedLoopView({
+    cardsRoot: sh.cards, stateRoot: sh.stateRoot, now: sh.now, policy: sh.definitions.viewPolicy(), light: true,
+  }, decl, member!, lint);
   const compiled = lint.ok ? lint.compiled : null;
-  let rightsProfile: string | null = null;
-  try { const { agentRightsFor } = require('../../kit/agent-rights/profile.js') as typeof import('../../kit/agent-rights/profile.js'); rightsProfile = agentRightsFor(decl.id, sh.repoRoot)?.profile.id ?? null; } catch (e) { unreadable.push(`행동권: ${errMsg(e)}`); }
+  const rightsProfile = lint.rightsProfile ?? null;
   const tail = <T>(name: string, p: string): T[] | null => { try { return readJsonlSince<T>(p, cur, sh.fromMs, sh.policy.tailBytes, sh.stats, CURSOR_ROWS); } catch (e) { unreadable.push(`${name}: ${errMsg(e)}`); return null; } };
   let journal: JournalRow[] | null = [];
   try { for (const f of journalFilesFor(join(home, 'journal'), sh.fromMs, sh.now.getTime())) journal.push(...readJsonlSince<JournalRow>(f, cur, sh.fromMs, sh.policy.tailBytes, sh.stats, CURSOR_ROWS)); } catch (e) { unreadable.push(`journal: ${errMsg(e)}`); journal = null; }
@@ -140,7 +145,7 @@ function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
     exec: sh.exec ? sh.exec.filter(e => addresses.includes(String(e.agent).toUpperCase()) || String(e.agent).toLowerCase() === decl.id) : null,
     lastTick: lastTickOf(readJsonFile(join(home, 'last-tick.json'))),
     childRuns,
-    scale: (() => { const j = readJsonFile(join(home, 'last-scale.json')); return j ? (require('./scale-dispatch.js') as typeof import('./scale-dispatch.js')).scaleLine(j as never) : null; })(),
+    scale: (() => { const j = readJsonFile(join(home, 'last-scale.json')); return j ? scaleLine(j as unknown as Parameters<typeof scaleLine>[0]) : null; })(),
     voiceTurnsMs: voiceTurns, speak,
     mail, incidents: sh.incidents ? sh.incidents.filter(i => addresses.includes(i.owner.toUpperCase()) || addresses.includes(i.holder.toUpperCase())) : null,
     logs: sh.logs ? sh.logs.get(decl.id) ?? [] : null,
@@ -200,20 +205,58 @@ export interface DumpOptions {
   msgPath?: string; only?: readonly string[];
 }
 
-export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
-  const policy = loadLoopDumpPolicy();
+interface DumpDefinitions {
+  cards: string;
+  agents(): readonly AgentDecl[];
+  lint(id: string): ReturnType<typeof lintAgentDir>;
+  policy(): LoopDumpPolicy;
+  viewPolicy(): LoopViewPolicy;
+}
+
+/** The overview and drills in one probe cycle share a snapshot of the definitions. */
+export function createLoopDumpCollector(): (options: DumpOptions) => Promise<DumpRun> {
+  const cards = cardsRoot();
+  const parsedYaml = new Map<string, unknown>();
+  const parseYaml = (text: string): unknown => {
+    if (!parsedYaml.has(text)) parsedYaml.set(text, parse(text));
+    return parsedYaml.get(text);
+  };
+  const lints = new Map<string, ReturnType<typeof lintAgentDir>>();
+  let agents: AgentDecl[] | undefined;
+  let policy: LoopDumpPolicy | undefined;
+  let viewPolicy: LoopViewPolicy | undefined;
+  const definitions: DumpDefinitions = {
+    cards,
+    agents: () => agents ??= readAgents(resolve(cards, '..', '..'), parseYaml),
+    lint(id) {
+      const cached = lints.get(id);
+      if (cached) return cached;
+      const lint = lintAgentDir(join(cards, id), { triggersDir: join(cards, '..', 'triggers'), parseYaml });
+      lints.set(id, lint);
+      return lint;
+    },
+    policy: () => policy ??= loadLoopDumpPolicy(),
+    viewPolicy: () => viewPolicy ??= loadLoopViewPolicy(),
+  };
+  return options => collectLoopDump(options, definitions);
+}
+
+export function runLoopDump(options: DumpOptions): Promise<DumpRun> {
+  return createLoopDumpCollector()(options);
+}
+
+async function collectLoopDump(o: DumpOptions, definitions: DumpDefinitions): Promise<DumpRun> {
+  const policy = definitions.policy();
   const now = new Date();
   const sinceMin = parseSinceMin(o.since, now) ?? policy.sinceDefaultMin;
   const started = performance.now();
   const stateRoot = o.stateRoot ?? instanceRoot();
-  const cards = cardsRoot(); const repoRoot = resolve(cards, '..', '..');
-  const { readAgents } = await import('../../kit/supervisor-index/owners.js');
+  const { cards } = definitions;
   const { loadOrgMap } = await import('../../org/org-map.js');
   const org = loadOrgMap().org;
   const host = localHost();
-  let agents = readAgents(repoRoot);
+  let agents = definitions.agents();
   if (o.agent) {
-    const { findAgent } = await import('../../kit/supervisor-index/owners.js');
     const one = findAgent(agents, o.agent);
     agents = one ? [one] : [];
   }
@@ -222,7 +265,7 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
   let triggers: Shared['triggers'] = null;
   let close: Array<() => void> = [];
   try {
-    const { triggerRegistryPath, listTriggers, listFires } = await import('../../loops/trigger-registry.js');
+    const { triggerRegistryPath, listTriggers, listFires } = await import('../../loops/trigger-ledger-read.js');
     const { Database } = await import('bun:sqlite');
     const db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
     close.push(() => db.close());
@@ -250,8 +293,13 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
   let store: MsgStore | null = null;
   try {
     const { defaultMsgStorePath } = await import('../../msg/msg-path.js');
-    const { openMsgStoreReadOnly } = await import('../../msg/msg-store.js');
-    store = openMsgStoreReadOnly(o.msgPath ?? defaultMsgStorePath()); const s = store; close.push(() => { try { s.close(); } catch { /* closed */ } });
+    const path = o.msgPath ?? defaultMsgStorePath();
+    if (existsSync(path)) {
+      const { openMsgStoreReadOnly } = await import('../../msg/msg-store.js');
+      const opened = openMsgStoreReadOnly(path);
+      store = opened;
+      close.push(() => { try { opened.close(); } catch { /* closed */ } });
+    }
   } catch { store = null; }
   const hostList = (o.hosts ?? '').split(',').map(h => h.trim()).filter(h => h && h !== host);
   const [logs, remote] = await Promise.all([
@@ -263,12 +311,8 @@ export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
     const { pendingOwnMail } = await import('../own-inbox.js');
     owed = (s, a) => pendingOwnMail(s, a, now.getTime(), Number.MAX_SAFE_INTEGER).map(m => ({ id: m.id, createdAt: m.createdAt, from: m.from, kind: m.kind ?? null, body: m.body }));
   } catch { owed = null; }
-  let deskJobs: readonly Job[] | null = null;
-  try {
-    const { deskRoot } = await import('../../kit/gate-desk/live.js');
-    deskJobs = readDeskJobsReadOnly(stateRoot, deskRoot);
-  } catch { deskJobs = null; }
-  const sh: Shared = { stateRoot, cards, repoRoot, now, fromMs, policy, triggers, exec, incidents, store, logs, deskJobs, org, host, owed, cursorDir, saveCursors: o.write !== false, stats };
+  const deskJobs = readDeskJobsReadOnly(stateRoot, deskRoot);
+  const sh: Shared = { stateRoot, cards, definitions, now, fromMs, policy, triggers, exec, incidents, store, logs, deskJobs, org, host, owed, cursorDir, saveCursors: o.write !== false, stats };
   const loops: AgentDump[] = [];
   const hostErrors = [...remote.errors];
   for (const a of agents) {

@@ -16,6 +16,7 @@ import {
 } from './browser-worker.js';
 import { migrateWorkerRegistry, WORKER_REGISTRY_SCHEMA_VERSION } from './schema.js';
 import { WorkerRegistryStore } from './store.js';
+import { parseWorldPolicy } from '../../browser-world/policy.js';
 
 const FIXED = new Date('2026-12-02T05:00:00.000Z');
 
@@ -249,5 +250,24 @@ describe('BROWSER-WORKER-KIND: kind=browser capability + Aside task worker adapt
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('records existing browser coverage for Korean-document and certificate-handoff scene', () => {
+    const verbs = parseWorldPolicy().verbs;
+    const koreanDocument = verbs.some((verb) =>
+      verb.id === 'hwp' && verb.via === 'mcp' && verb.tool === 'skill_exec' &&
+      verb.args.skill === 'hangul-docs' && verb.args.task.includes('output={doc_path}.hwpx'),
+    );
+    const certificateHandoff = verbs.some((verb) => {
+      const description = `${verb.id} ${verb.label} ${verb.help} ${verb.via === 'mcp' ? JSON.stringify(verb.args) : ''}`;
+      return /cert(ificate)?/i.test(description);
+    });
+
+    // Snapshot of the existing flow: document creation exists, certificate handoff does not.
+    expect({ koreanDocument, certificateHandoff, satisfiesScene: koreanDocument && certificateHandoff }).toEqual({
+      koreanDocument: true,
+      certificateHandoff: false,
+      satisfiesScene: false,
+    });
   });
 });

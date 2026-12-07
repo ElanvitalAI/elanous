@@ -1,0 +1,4 @@
+schema: 1
+world: terminal
+scenarios:
+  - { id: CLASSIC-DEL-LEAF-2-1, module: src/ux-sim/sim-world/terminal/tty-required.ts }

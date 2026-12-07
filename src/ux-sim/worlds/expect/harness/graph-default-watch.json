@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HARNESS-GRAPH-DEFAULT-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic 06:00 KST release and first-day TA and self-dev receipts reconcile, with negative cases for missing coverage, legacy selection, shadow verification and mismatched independent evidence."
+    }
+  }
+}

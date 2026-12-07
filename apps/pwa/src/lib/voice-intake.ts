@@ -19,6 +19,7 @@
 
 interface BrowserSpeechRecognition {
   lang: string;
+  processLocally?: boolean;
   continuous: boolean;
   interimResults: boolean;
   onresult: ((ev: SpeechRecognitionEvent) => void) | null;
@@ -57,6 +58,7 @@ interface SpeechRecognitionErrorEvent {
 
 interface SpeechRecognitionConstructor {
   new(): BrowserSpeechRecognition;
+  install?(options: { langs: string[]; processLocally: true }): Promise<boolean>;
 }
 
 /** Resolve the browser's SpeechRecognition constructor. Returns null
@@ -87,6 +89,9 @@ export interface VoiceRecognitionSession {
 export interface StartRecognitionOpts {
   /** BCP-47 language tag. Default 'ko-KR'. */
   lang?: string;
+  /** Require on-device recognition and deliver only finalized segments. */
+  localDictation?: boolean;
+  onEnd?: (transcript: string) => void;
   /** Optional listener for incremental updates (interim + final).
    *  Use this to drive a live "녹음 중" UI showing current text. */
   onUpdate?: (transcript: string) => void;
@@ -114,8 +119,12 @@ export function startVoiceRecognition(opts: StartRecognitionOpts = {}): VoiceRec
 
   const recog = new Ctor();
   recog.lang = opts.lang ?? 'ko-KR';
-  recog.interimResults = true;
-  recog.continuous = true;
+  if (opts.localDictation) {
+    if (!('processLocally' in recog)) return null;
+    recog.processLocally = true;
+  }
+  recog.interimResults = !opts.localDictation;
+  recog.continuous = !opts.localDictation;
 
   let transcript = '';
   let active = true;
@@ -126,7 +135,7 @@ export function startVoiceRecognition(opts: StartRecognitionOpts = {}): VoiceRec
     let combined = '';
     for (let i = 0; i < ev.results.length; i += 1) {
       const r = ev.results[i];
-      if (!r) continue;
+      if (!r || (opts.localDictation && !r.isFinal)) continue;
       const alt = r[0];
       if (alt) combined += alt.transcript;
     }
@@ -141,6 +150,7 @@ export function startVoiceRecognition(opts: StartRecognitionOpts = {}): VoiceRec
     if (endResolve) {
       endResolve(transcript);
       endResolve = null;
+      opts.onEnd?.(transcript);
     }
   };
 

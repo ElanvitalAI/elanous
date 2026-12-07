@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/VERB-PLAIN-DIR": {
+      "expect": "green",
+      "reason": "The work graph publishes a brief and verifies its handoff before completing.",
+      "greenSince": "2026-12-07"
+    },
+    "elan-organ/BODY-FALLBACK": {
+      "expect": "green",
+      "reason": "An unavailable or rate-limited body falls back to an eligible body.",
+      "greenSince": "2026-12-07"
+    },
+    "elan-organ/VERB-PLAIN-DIR-REVIEW-REWORK": {
+      "expect": "green",
+      "reason": "A rejected review feeds its must-fix into the repair loop and verifies the revised handoff.",
+      "greenSince": "2026-12-07"
+    },
+    "elan-organ/CHILD-WORK-GRAPH-TIMEOUT-PARTIAL": {
+      "expect": "green",
+      "reason": "A timed-out child preserves a partial handoff that the receiver routes to rework.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

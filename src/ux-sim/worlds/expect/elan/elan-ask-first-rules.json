@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-ASK-FIRST-RULES": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Elanous records browser consent without submitting on behalf of the person, prefers local browsers, and uses the configured cloud provider for overflow."
+    }
+  }
+}

@@ -1,5 +1,7 @@
 // HAND-SPAWN-CLI sim — the live code path (spawnHand / stopHand) over fake ssh · els · registry · federation · ledger.
 // Expectations are independent literals (seat names, paths, refusal words) — never rebuilt from the product's own helpers.
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { describe, expect, test } from 'bun:test';
 import {
   codexAccountCandidates, federationWithHand, federationWithoutHand, handsModelsFrom, hostCap, launchScript, loadHandSpawnPolicy, loadHandsModels, nextHandName,
@@ -70,7 +72,7 @@ function world(w: World) {
       if (argv[0] === 'ssh' && argv.includes('cat')) return w.gate === undefined ? { status: 0, stdout: 'ok 1796194305\n', stderr: '' } : w.gate === '' ? { status: 1, stdout: '', stderr: 'No such file' } : { status: 0, stdout: `${w.gate}\n`, stderr: '' };
       if (argv[1] === 'new') { started = clock; return elsQueue.shift() ?? { status: 0, stdout: '{"address":"mbp:w1/t2/p3","pane":"p3"}\n', stderr: '' }; }
       if (argv[1] === 'pane' && argv[2] === 'close') { closed.push(argv[3]!); return { status: 0, stdout: '', stderr: '' }; }
-      if (argv[0] === '/x/eln' && argv[1] === 'secret') { supplied.push(argv.slice(3, 7).join(' ')); return w.supplyFails ? { status: 2, stdout: '', stderr: 'secret supply: host:mbp is not on the allow-list' } : { status: 0, stdout: '{"leaseId":"L1"}', stderr: '' }; }
+      if (argv[0] === '/x/eln' && argv[1] === 'secret') { supplied.push(argv.slice(3, 7).join(' ')); return w.supplyFails ? { status: 2, stdout: '', stderr: 'synthetic-sensitive-supply-diagnostic' } : { status: 0, stdout: '{"leaseId":"L1"}', stderr: '' }; }
       if (argv[1] === 'do') { typed.push(`${argv[2]} ${argv[3]!.slice(0, 20)}`); return { status: 0, stdout: '', stderr: '' }; }
       return { status: 127, stdout: '', stderr: `unexpected ${argv.join(' ')}` };
     },
@@ -137,7 +139,7 @@ describe('HAND-SPAWN-CLI pure parts', () => {
       runtimes: {
         codex: { strip_env: ['OPENAI_API_KEY'], pin: { version: '0.173.0', bin: 'p/{version}/codex' }, homes: { mirror: 'm', default: 'd', named: 'n/{account}' }, args: [], seat_home: { dir: '.ch', links: ['auth.json'] } },
         claude: { strip_env: ['ANTHROPIC_API_KEY'], auth_methods: ['claude.ai'], api_providers: ['firstParty'], subscriptions: ['max'], homes: { default: '.claude', named: '.claude-{account}' } },
-        agy: { bin: '/x/agy', model: 'm', args: [], gui_session: true, trust_file: 't.json' },
+        agy: { bin_from: 'body-login', model: 'm', args: [], gui_session: true, trust_file: 't.json' },
         eln: { strip_env: [] },
       },
       first_turn: { gate_wait_sec: 10, gate_poll_sec: 5, screen_after_sec: 0, refuse_screen: ['credits-mode'], claim_wait_min: 0, claim_poll_sec: 5 },
@@ -200,8 +202,8 @@ spaces:
     const s = launchScript({ seat: 'HAND-L2', host: 'mbp', dir: '/Users/u/elanous-hq/seats/HAND-L2', home: '/Users/u', platform: 'darwin', plan, account: 'third' }, policy);
     expect(s.startsWith('#!/bin/zsh -l\n')).toBe(true);
     expect(s).toContain("printf 'ok %s\\n'");
-    expect(s).toContain('exec env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY CODEX_HOME=/Users/u/elanous-hq/seats/HAND-L2/.codex-home /Users/u/.local/share/codex-pin/0.173.0/bin/codex -m gpt-6-luna -s danger-full-access -a never \'');
-    expect(s.indexOf('spawn-gate')).toBeLessThan(s.indexOf('exec env'));
+    expect(s).toContain('exec "${clean_env[@]}" CODEX_HOME=/Users/u/elanous-hq/seats/HAND-L2/.codex-home /Users/u/.local/share/codex-pin/0.173.0/bin/codex -m gpt-6-luna -s danger-full-access -a never \'');
+    expect(s.indexOf('spawn-gate')).toBeLessThan(s.indexOf('exec "${clean_env[@]}"'));
   });
   test('launch line: claude checks the keychain subscription inside the tab before exec', () => {
     const plan = resolveModel('claude', policy, hands);
@@ -209,7 +211,18 @@ spaces:
     expect(s).toContain('auth status --json');
     expect(s).toContain('"subscriptionType" *: *"(max|pro|team|enterprise)"');
     expect(s).toContain('exit 78');
-    expect(s).toContain('exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN claude --dangerously-skip-permissions --model opus \'');
+    expect(s).toContain('exec "${clean_env[@]}" claude --dangerously-skip-permissions --model opus \'');
+  });
+  test('HEAVY-OFFLOAD: a hand on the HQ gets the offload shim dir after .hq-bin and ELANOUS_HOST_ROLE=hq · other hosts none', () => {
+    const plan = resolveModel('luna', policy, hands, 'codex');
+    const base = { seat: 'HAND-L3', dir: '/Users/u/elanous-hq/seats/HAND-L3', home: '/Users/u', platform: 'darwin' as const, plan, account: 'third' };
+    const hq = launchScript({ ...base, host: 'mshq', offloadShimDir: '/Users/u/elanous-hq/bin/offload-shim' }, policy);
+    expect(hq).toContain('PATH=/Users/u/elanous-hq/seats/HAND-L3/.hq-bin:/Users/u/elanous-hq/bin/offload-shim:/Users/u/.local/share/elanous/bin:');
+    expect(hq).toContain(' ELANOUS_HOST_ROLE=hq ');
+    const away = launchScript({ ...base, host: 'mbp' }, policy);
+    expect(away).not.toContain('offload-shim');
+    expect(away).not.toContain('ELANOUS_HOST_ROLE');
+    expect(() => launchScript({ ...base, host: 'mshq', offloadShimDir: '/a b' }, policy)).toThrow('unsafe offload shim path');
   });
 });
 
@@ -406,7 +419,7 @@ describe('HAND-SPAWN-CLI — terra · luna on eln by default (CEO 12-02 17:1x)',
     const r = await spawnHand({ host: 'mbp', model: 'terra', claimWaitMin: 1 }, policy, hands, w.deps, () => '', () => 'true');
     expect(r.outcome).toBe('spawned');
     expect(r.runtime).toBe('eln');
-    expect(r.launch).toContain('exec env eln --provider openai-codex --model gpt-6.1-terra\n');
+    expect(r.launch).toContain('exec "${clean_env[@]}" eln --provider openai-codex --model gpt-6.1-terra\n');
     expect(r.launch).not.toContain('CODEX_HOME');
     expect(w.reg().find((x) => x.address === 'HAND-T1')).toEqual({ address: 'HAND-T1', host: 'mbp', target: 'els:w1/t2/p3', runtime: 'eln', optIn: true });
     const d = parse(w.fed()) as { seats: Record<string, unknown> };
@@ -416,7 +429,7 @@ describe('HAND-SPAWN-CLI — terra · luna on eln by default (CEO 12-02 17:1x)',
     const w = world({ probe: { codex: codexOk } });
     const r = await spawnHand({ host: 'mbp', model: 'terra', account: 'team', dryRun: true }, policy, hands, w.deps, () => '', () => 'true');
     expect(r.outcome).toBe('dry-run');
-    expect(r.launch).toContain('exec env ELANOUS_CODEX_ACCOUNT=team ELANOUS_CODEX_ACCOUNT_HOME=/Users/u/.elanous/remote-parent-credentials/cli-mirror/codex-accounts/team eln --provider openai-codex --model gpt-6.1-terra');
+    expect(r.launch).toContain('exec "${clean_env[@]}" ELANOUS_CODEX_ACCOUNT=team ELANOUS_CODEX_ACCOUNT_HOME=/Users/u/.elanous/remote-parent-credentials/cli-mirror/codex-accounts/team eln --provider openai-codex --model gpt-6.1-terra');
     const bad = world({ probe: { codex: { bin: false, version: null, accounts: { team: { home: true, tokens: false, apiKey: false } } } } });
     const r2 = await spawnHand({ host: 'mbp', model: 'terra', account: 'team' }, policy, hands, bad.deps, () => '', () => 'true');
     expect(r2.outcome).toBe('refused');
@@ -455,6 +468,30 @@ describe('HAND-SPAWN-CLI follow-ups (12-02 live)', () => {
 
 describe('HAND-ENV-VIA-ELN-SECRET first slice', () => {
   const withItems = { ...policy, secrets: { ttl: '6h', items: { ...policy.secrets.items, eln: ['zai-api-key'] } } };
+  test('the installed runtime starts with seat metadata and no inherited credentials or executable search path', () => {
+    const home = mkdtempSync(`${tmpdir()}/hand-env-`);
+    try {
+      const dir = `${home}/seat`;
+      mkdirSync(`${dir}/.hq-bin`, { recursive: true });
+      writeFileSync(`${dir}/.hq-bin/eln`, '#!/bin/sh\n/usr/bin/printenv\n', { mode: 0o700 });
+      const script = launchScript({
+        home, dir, host: 'fixture-host', seat: 'HAND-FIXTURE', platform: 'linux',
+        plan: resolveModel('glm', policy, hands),
+      }, policy);
+      const child = Bun.spawnSync(['/bin/bash', '-s'], {
+        stdin: Buffer.from(script),
+        env: { HOME: home, PATH: '/usr/bin:/bin:/inherited-bin', TERM: 'xterm', EXTERNAL_SERVICE_TOKEN: 'synthetic-value' },
+      });
+      expect(child.exitCode).toBe(0);
+      const env = child.stdout.toString().split('\n');
+      expect(env).toContain(`HOME=${home}`);
+      expect(env).toContain('TERM=xterm');
+      expect(env).toContain('ELANOUS_TRACK=HAND-FIXTURE');
+      expect(env.some((line) => line.includes('synthetic-value') || line.includes('/inherited-bin'))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   test('a body with vault items gets them leased to its host before the seat folder is written', async () => {
     const w = world({ probe: {} });
     const r = await spawnHand({ host: 'mbp', model: 'glm', claimWaitMin: 0 }, withItems, hands, w.deps, () => '', () => 'true');
@@ -466,7 +503,8 @@ describe('HAND-ENV-VIA-ELN-SECRET first slice', () => {
     const w = world({ probe: {}, supplyFails: true });
     const r = await spawnHand({ host: 'mbp', model: 'glm' }, withItems, hands, w.deps, () => '', () => 'true');
     expect(r.outcome).toBe('refused');
-    expect(r.refusals[0]).toBe('eln secret supply zai-api-key → host:mbp: secret supply: host:mbp is not on the allow-list');
+    expect(r.refusals[0]).toBe('eln secret supply zai-api-key → host:mbp failed (exit 2)');
+    expect(JSON.stringify({ result: r, logs: w.logs })).not.toContain('synthetic-sensitive-supply-diagnostic');
     expect(w.preps).toEqual([]);
     expect(w.calls.some((c) => c[1] === 'new')).toBe(false);
   });

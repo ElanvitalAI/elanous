@@ -1,0 +1,5 @@
+schema: 1
+world: loop-agent
+scenarios:
+  - id: SUPERVISE-VIA-WORKER-REGISTRY-2
+    module: src/ux-sim/sim-world/loop-agent/worker-watch.ts

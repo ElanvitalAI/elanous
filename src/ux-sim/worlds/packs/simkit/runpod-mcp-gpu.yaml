@@ -1,0 +1,13 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: RUNPOD-MCP-GPU-COMPLETE
+    module: src/ux-sim/sim-world/simkit/runpod-mcp-gpu.ts
+  - id: RUNPOD-MCP-GPU-SECRET
+    module: src/ux-sim/sim-world/simkit/runpod-mcp-gpu.ts
+  - id: RUNPOD-MCP-GPU-STOP
+    module: src/ux-sim/sim-world/simkit/runpod-mcp-gpu.ts
+  - id: RUNPOD-MCP-GPU-BUDGET
+    module: src/ux-sim/sim-world/simkit/runpod-mcp-gpu.ts
+  - id: RUNPOD-MCP-GPU-UNCONFIRMED
+    module: src/ux-sim/sim-world/simkit/runpod-mcp-gpu.ts

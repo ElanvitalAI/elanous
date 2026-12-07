@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { Database } from 'bun:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { ENTERPRISE_CONSENT_COPY, type EnterpriseTermsMethods } from './enterprise-terms.js';
 import { nexusRootDir } from '../paths.js';
 import { HANDLE_PATTERN, isReservedHandle, suggestAlternatives } from './member-handle-suggest.js';
 import { checkAppSlugName, type AppSlugNameVerdict } from './app-slug-name.js';
@@ -155,7 +156,7 @@ export interface MemberFileSpaceRecord {
 
 export type OwnerUnlockOutcome = 'claimed' | 'not-unlockable' | 'not-owner' | 'bad-code' | 'unavailable' | 'claim-failed';
 
-export interface MemberStore extends OrgLedgerMethods {
+export interface MemberStore extends OrgLedgerMethods, EnterpriseTermsMethods {
   /** Persisted deletion state is authoritative for every new app credential or owner mutation. */
   activeForAuth(memberId: string): boolean;
   /** Serialize a synchronous issuer with DELETE's member-store transaction. */
@@ -1661,6 +1662,10 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     close() { if (!closed) { closed = true; clearInterval(appAuthCodeCleanupTimer); db.close(); } },
     createOrg: orgLedger.createOrg,
     getOrg: orgLedger.getOrg,
+    getOrgEnterpriseTerms(idOrSlug, locale) {
+      const organization = orgLedger.getOrg(idOrSlug);
+      return organization ? { organization, consent: ENTERPRISE_CONSENT_COPY[locale] } : null;
+    },
     listOrgs: orgLedger.listOrgs,
     updateOrgPlan: orgLedger.updateOrgPlan,
     updateOrgStatus: orgLedger.updateOrgStatus,

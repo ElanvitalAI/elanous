@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-CAPSULE-BASE-PR-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The stopped PR repair starts at the original PR head and its bundle restores the exact merge commit and both parents."
+    }
+  }
+}

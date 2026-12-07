@@ -1,11 +1,26 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { isInsideOpsRoot } from '../instance/test-write-guard.js';
+import * as ledgerWriteGuard from './ledger-write-guard.js';
 import { refuseProductionLedgerWriteInTest } from './ledger-write-guard.js';
 import { recordRunExit } from './harness-incidents.js';
 import { appendRunLedgerEntry, loadRunLedger } from '../self-implement/run-ledger.js';
+
+test('non-headquarters ledger writes are rejected with a send-to-headquarters message', () => {
+  const { assertHeadquartersLedgerWrite } = ledgerWriteGuard;
+  expect(typeof assertHeadquartersLedgerWrite).toBe('function');
+  expect(() => assertHeadquartersLedgerWrite('worker-1', 'hq-1')).toThrow('Ledger writes require headquarters; send the request to headquarters.');
+  expect(() => assertHeadquartersLedgerWrite('worker-1', null)).toThrow('Ledger writes require headquarters; send the request to headquarters.');
+  expect(() => assertHeadquartersLedgerWrite('', '')).toThrow('Ledger writes require headquarters; send the request to headquarters.');
+});
+
+test('headquarters ledger writes are accepted', () => {
+  const { assertHeadquartersLedgerWrite } = ledgerWriteGuard;
+  expect(typeof assertHeadquartersLedgerWrite).toBe('function');
+  expect(() => assertHeadquartersLedgerWrite('hq-1', 'hq-1')).not.toThrow();
+});
 
 const roots: string[] = [];
 // The refusal observation is enriched with the MSS identity (`~/.elanous/identity.json`, HOME-derived) —
@@ -13,7 +28,9 @@ const roots: string[] = [];
 const LEDGER_ONLY = { MSS_ENABLED: 'false' } as const;
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function temporaryRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'ledger-write-guard-'));
+  const base = '/tmp';
+  if (isInsideOpsRoot(base)) throw new Error('Ledger tests require a temporary directory outside the operational root');
+  const root = mkdtempSync(join(base, 'ledger-write-guard-'));
   roots.push(root);
   return root;
 }
@@ -38,9 +55,9 @@ test('both writers refuse the effective production root in a test child before c
   const home = temporaryRoot();
   const production = join(home, '.elanous');
   for (const marker of ['NODE_ENV', 'ELANOUS_TEST_HOME']) {
-    const env: Record<string, string | undefined> = { ...process.env, ...LEDGER_ONLY, HOME: home, ELANOUS_STATE_DIR: production, NODE_ENV: '', ELANOUS_TEST_HOME: '' };
+    const env: Record<string, string | undefined> = { ...process.env, ...LEDGER_ONLY, HOME: home, ELANOUS_STATE_DIR: production, ELANOUS_CONFIG_DIR: undefined, NODE_ENV: '', ELANOUS_TEST_HOME: '' };
     env[marker] = marker === 'NODE_ENV' ? 'test' : home;
-    const child = Bun.spawnSync(['bun', 'src/harness/ledger-write-guard-child.fixture.ts'], { env, stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawnSync(['bun', join(import.meta.dir, 'ledger-write-guard-child.fixture.ts')], { env, stdout: 'pipe', stderr: 'pipe' });
     expect(new TextDecoder().decode(child.stderr)).toBe('');
     expect(child.exitCode).toBe(0);
     const result = JSON.parse(new TextDecoder().decode(child.stdout));
@@ -62,7 +79,7 @@ test('actual writers refuse nested paths, symlink aliases and missing descendant
   symlinkSync(production, alias, 'dir');
   const sibling = join(home, '.elanous-other');
   mkdirSync(sibling);
-  const env = { ...process.env, ...LEDGER_ONLY, HOME: home, ELANOUS_STATE_DIR: production, NODE_ENV: 'test', ELANOUS_TEST_HOME: '' };
+  const env = { ...process.env, ...LEDGER_ONLY, HOME: home, ELANOUS_STATE_DIR: production, ELANOUS_CONFIG_DIR: undefined, NODE_ENV: 'test', ELANOUS_TEST_HOME: '' };
   const cases = [
     [production, production],
     [join(production, 'nested'), join(production, 'nested', 'run-ledger')],
@@ -70,7 +87,7 @@ test('actual writers refuse nested paths, symlink aliases and missing descendant
     [join(alias, 'missing', 'incident-root'), join(alias, 'missing', 'run-ledger')],
   ];
   for (const [incidentRoot, ledgerDir] of cases) {
-    const child = Bun.spawnSync(['bun', 'src/harness/ledger-write-guard-child.fixture.ts', incidentRoot!, ledgerDir!], { env, stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawnSync(['bun', join(import.meta.dir, 'ledger-write-guard-child.fixture.ts'), incidentRoot!, ledgerDir!], { env, stdout: 'pipe', stderr: 'pipe' });
     expect(new TextDecoder().decode(child.stderr)).toBe('');
     expect(child.exitCode).toBe(0);
     const result = JSON.parse(new TextDecoder().decode(child.stdout));
@@ -80,8 +97,11 @@ test('actual writers refuse nested paths, symlink aliases and missing descendant
   expect(readdirSync(production)).not.toContain('run-ledger');
   expect(readdirSync(production)).not.toContain('nested');
   expect(readdirSync(production)).not.toContain('missing');
-  const isolatedChild = Bun.spawnSync(['bun', 'src/harness/ledger-write-guard-child.fixture.ts', sibling, join(sibling, 'run-ledger')], { env, stdout: 'pipe', stderr: 'pipe' });
+  const isolatedChild = Bun.spawnSync(['bun', join(import.meta.dir, 'ledger-write-guard-child.fixture.ts'), sibling, join(sibling, 'run-ledger')], { env, stdout: 'pipe', stderr: 'pipe' });
+  expect(new TextDecoder().decode(isolatedChild.stderr)).toBe('');
   expect(isolatedChild.exitCode).toBe(0);
+  const isolatedResult = JSON.parse(new TextDecoder().decode(isolatedChild.stdout));
+  expect(isolatedResult.env).toMatchObject({ HOME: home, ELANOUS_STATE_DIR: production, NODE_ENV: 'test' });
   expect(existsSync(join(sibling, 'run-ledger', 'run-test.jsonl'))).toBe(true);
   expect(existsSync(join(sibling, 'incidents'))).toBe(true);
 }, 60_000);

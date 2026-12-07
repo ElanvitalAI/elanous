@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-BATCH-REMOTE-SPAWN-5": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A synthetic gate GREEN precedes dispatch and successful harvest of a batch identified by its source host, destination host and run ID."
+    }
+  }
+}

@@ -25,6 +25,11 @@
       "expect": "green",
       "greenSince": "2026-12-04 GUARDIAN-BRAIN-ROUTER",
       "reason": "Subscriptions out and the credit budget spent: an all-out refusal, one card, the fleet hook names the reason."
+    },
+    "guardian/BRAIN-DOOR-PERMANENT-CAPSULE-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 BRAIN-DOOR-FU",
+      "reason": "Permanent remote capsules use the serving HQ relay. HQ and a dead relay preserve the existing draw with a placement reason."
     }
   }
 }

@@ -1,15 +1,15 @@
 # PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `loop status --all --notify` cron (LOOP-CHECK1 5분 점검기 · 승인 대기·MK).
-# Condition `absent`: no fresh loop-status check artifact written within 5 min -> wakes OP once per absence episode.
+# Condition `absent`: no fresh loop-status check artifact written within 10 min -> wakes OP once per absence episode.
 graph_id: loop-status-notify-absent
 version: 1
 supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  title: loop status notify — no fresh loop-check artifact in 5 min (absent · replaces loop status --notify cron)
+  title: loop status notify — no fresh loop-check artifact in 10 min (absent · replaces loop status --notify cron)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Condition `absent`: `{stateRoot}/logs/loop-check.json` has not updated within 5 min. Replaces the legacy
+    Condition `absent`: `{stateRoot}/logs/loop-check.json` has not updated within 10 min. Replaces the legacy
     `eln loop status --all --notify --json` 5-minute cron (LOOP-CHECK1 · 승인 대기·MK) with a declarative trigger.
     Live from the first tick; the cutover marker disables the legacy cron and writes a durable receipt.
   owner: OP
@@ -19,7 +19,8 @@ loop:
         kind: absent
         name: loop-status-notify
         source: { file: '{stateRoot}/logs/loop-check.json' }
-        within_min: 5
+        # LOOP-CHECK1 ran every 5 minutes. Allow two periods for a delayed write.
+        within_min: 10
       cooldown_min: 10
   goal:
     kind: ledger-line
@@ -44,7 +45,7 @@ nodes:
       to: OP
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
-      body: '[부재 · loop status 점검 5분 미갱신] 승인 대기·MK 점검 산출(loop-check.json)이 갱신되지 않았다 — eln loop trigger list 와 승인 대기열 확인.'
+      body: '[Loop status stale] loop-check.json has not updated in 10 minutes. Check eln loop trigger list and the approval queue.'
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:

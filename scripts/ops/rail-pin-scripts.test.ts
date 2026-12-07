@@ -25,7 +25,8 @@ describe('RAIL-PIN-DESIRED-SHA · graphs/ops/rail.yaml & isolated script switche
     expect(validated.errors).toEqual([]);
     expect(validated.template?.graphId).toBe('rail');
     const install = parsed.nodes?.find((n) => n.node_id === 'install');
-    expect(install?.input?.run).toContain('eln rail run');
+    expect(install?.input?.run).toContain('eln rail run --world-hosts');
+    expect(install?.input?.run).not.toContain('rail-now.sh');
     expect(install?.input?.run).toContain('--rail-dir "$OPS_SEAT_STATE/OP/rail"');
     expect(install?.input?.run).toContain('--pin-repo "$OPS_SEAT_STATE/../repo.git"');
     expect(install?.input?.run).toContain('--rollback-on-fail');
@@ -36,7 +37,7 @@ describe('RAIL-PIN-DESIRED-SHA · graphs/ops/rail.yaml & isolated script switche
     expect(spawnSync('python3', ['-m', 'py_compile', join(REPO, 'scripts/ops/rail-catchup.py')], { encoding: 'utf8' }).status).toBe(0);
   });
 
-  test('isolated scripts/ops/rail-now.sh pins exact origin/main SHA on local, verifies installed SHA, and rolls back on mismatch', () => {
+  test('isolated scripts/ops/rail-now.sh installs the exact requested SHA and keeps the global pin on an ineligible partial rail', () => {
     const root = makeTempDir('rail-now-iso-');
     try {
       const home = join(root, 'home');
@@ -107,7 +108,10 @@ fi
 `,
       );
 
-      // Run 1: pin sha1 explicitly while origin/main is already at sha2 -> local MUST check out sha1 (no drift to origin/main!)
+      writeFileSync(join(railDir, 'DESIRED.json'), JSON.stringify({
+        sha: sha2, gen: 1, prevSha: null, startedAt: '2026-12-02T00:00:00Z', by: 'OP', hosts: 'all',
+      }));
+      // Run 1: request sha1 explicitly while origin/main is already at sha2 -> local MUST check out sha1 (no drift to origin/main!)
       const envBase = {
         ...process.env,
         HOME: home,
@@ -121,6 +125,7 @@ fi
         RAIL_DIR: railDir,
         RAIL_GIT_BIN: '/usr/bin/git',
         RAIL_HOSTS: 'local',
+        RESOURCE_FACTS_LEDGER: join(root, 'empty-world.jsonl'),
         RAIL_SKIP_PROBE: '1',
         RAIL_SKIP_DEPS: '1',
         RAIL_SKIP_SERVICES: '1',
@@ -135,9 +140,9 @@ fi
       expect(r1.status).toBe(0);
       expect(r1.stdout).toContain(`local: installed=${sha1}`);
       expect(readFileSync(installedShaFile, 'utf8').trim()).toBe(sha1);
-      expect(JSON.parse(readFileSync(join(railDir, 'DESIRED.json'), 'utf8')).sha).toBe(sha1);
+      expect(JSON.parse(readFileSync(join(railDir, 'DESIRED.json'), 'utf8')).sha).toBe(sha2);
 
-      // Run 2: pin sha2 via direct rail-now.sh, but fake-install sha1 (mismatch) -> fails and rolls back DESIRED.json -> sha1
+      // Run 2: pin sha2 via direct rail-now.sh, but fake-install sha1 (mismatch) -> fails and preserves the global pin
       const r2 = spawnSync(
         'zsh',
         [join(REPO, 'scripts/ops/rail-now.sh')],
@@ -145,8 +150,8 @@ fi
       );
       expect(r2.status).not.toBe(0);
       const desiredAfterRb = JSON.parse(readFileSync(join(railDir, 'DESIRED.json'), 'utf8'));
-      expect(desiredAfterRb.sha).toBe(sha1);
-      expect(desiredAfterRb.rolledBackFrom).toBe(sha2);
+      expect(desiredAfterRb.sha).toBe(sha2);
+      expect(desiredAfterRb.gen).toBe(1);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

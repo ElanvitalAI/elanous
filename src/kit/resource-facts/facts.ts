@@ -156,6 +156,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(typeof m.hq === 'boolean' ? { hq: m.hq } : {}),
       ...(num(m.priority) !== null ? { priority: num(m.priority)! } : {}),
       ...(num(m.ncpu) !== null ? { ncpu: num(m.ncpu) } : {}),
+      ...(num(m.diskFreeMb) !== null ? { diskFreeMb: num(m.diskFreeMb) } : {}),
       // LAND-SLOTS-NO-FIXED-BOUNDS: the guardian's measured load (hosts.ts writeHostFacts) — the land lane's room per host.
       ...(num(m.load1) !== null ? { load1: num(m.load1), loadAt: typeof m.factsAt === 'string' ? m.factsAt : null } : {}),
       ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
@@ -272,7 +273,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
 
 // ── live reads (never throw) ──
 
-export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date }
+export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean }
 
 export function readPolicyFile(path = policyPath()): { policy: PolicyFile | null; warning: string | null } {
   try {
@@ -305,7 +306,7 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   const now = opts.now ?? new Date();
   const pfile = opts.policyFile ?? policyPath();
   const key = `${pfile}|${opts.ledgerPath ?? process.env.RESOURCE_FACTS_LEDGER ?? ''}`;
-  if (cache && cache.key === key && now.getTime() - cache.at < FACTS_TTL_MS && now.getTime() >= cache.at) return cache.facts;
+  if (!opts.fresh && cache && cache.key === key && now.getTime() - cache.at < FACTS_TTL_MS && now.getTime() >= cache.at) return cache.facts;
   let facts: ResourceFacts;
   try {
     const p = readPolicyFile(pfile);

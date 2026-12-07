@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-SIDEBAR-GHOST-RUNS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Five running, twenty stalled, thirty-five hidden in the ELS sidebar."
+    }
+  }
+}

@@ -1,11 +1,11 @@
-// Done when: the desktop window opens on Overview (menu tree default route).
+// Done when: Overview remains reachable from the desktop application menu.
 // Done when: two plain-folder projects (no git) with 5 panes and chats → 5 tiles, grouped by project, the needs-you tile first.
 // Done when: the Elans section comes after every project group; operational sessions are not shown.
 // Done when: New pane opens the chooser and a pick starts the launcher in that project's folder (the real route handler).
 // Requires the PWA's dependencies: cd apps/pwa && bun install --frozen-lockfile.
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { desktopDefaultRoute } from '../../../../apps/desktop/src/menu-routes.js';
+import { desktopMenuRoutes } from '../../../../apps/desktop/src/menu-routes.js';
 import { handleDesktopOverview, handleDesktopOverviewPane, loadDesktopOverviewPolicy, type DesktopPaneSource } from '../../../nexus/api/desktop-overview-route.js';
 import type { SimWorldScenario } from '../types.js';
 import { renderPwa, textOf } from './overview-render.js';
@@ -43,12 +43,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (path === '/v1/desktop/overview') return overview;
       if (path === '/v1/projects') return { projects };
       if (path === '/v1/sessions/store') return { sessions };
+      if (path === '/v1/desktop/terminal-launchers') return { launchers: [{ id: 'eln', key: '1', installed: true }] };
       if (path === '/v1/usage') return { ok: true, rows: [] };
       if (path === '/v1/desktop/overview/pane' && method === 'POST') return { posted: body };
       return new Error(`unexpected fake request ${method} ${path}`);
     });
     try {
       const doc = page.doc;
+      await page.act(() => { (doc.querySelector('[data-elanous-show-all]') as HTMLButtonElement).click(); });
       const tiles = [...doc.querySelectorAll('[data-elanous-overview-tile]')];
       const groups = [...doc.querySelectorAll('[data-elanous-overview-group]')].map((g) => g.getAttribute('data-elanous-overview-group'));
       const shopTiles = [...doc.querySelectorAll('[data-elanous-overview-group="p-shop"] [data-elanous-overview-tile]')].map((t) => t.getAttribute('data-pane-state'));
@@ -68,7 +70,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         spawnPane: async (opts) => { spawned.push(opts); return 'split-new'; },
       });
       const checks: Array<{ name: string; ok: boolean; observed: unknown }> = [
-        { name: 'the window opens on Overview', ok: desktopDefaultRoute() === '/app/overview', observed: desktopDefaultRoute() },
+        { name: 'Overview remains available from the desktop menu', ok: desktopMenuRoutes({ showBeta: false }).some((entry) => entry.path === '/app/overview'), observed: desktopMenuRoutes({ showBeta: false }) },
         { name: 'five panes in two plain-folder projects make five tiles, the needs-you project first', ok: tiles.length === 5 && groups[0] === 'p-shop' && groups.includes('p-notes') && !existsSync(join(shop, '.git')) && !existsSync(join(notes, '.git')), observed: { tiles: tiles.length, groups } },
         { name: 'inside a project the needs-you tile leads, then running, then done', ok: JSON.stringify(shopTiles) === JSON.stringify(['needs-approval', 'running', 'done']), observed: shopTiles },
         { name: 'the strip holds the one pane that needs you', ok: doc.querySelector('[data-elanous-needs-you-strip]')?.getAttribute('data-elanous-needs-you-strip') === '1' && textOf(doc, '[data-elanous-overview-summary]') === '5 panes · 2 running · 1 needs you', observed: textOf(doc, '[data-elanous-overview-summary]') },

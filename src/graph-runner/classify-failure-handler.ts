@@ -50,7 +50,7 @@ export function createClassifyFailureHandler(deps: ClassifyFailureHandlerDeps = 
       const d = death;
       const str = (v: unknown): string => (typeof v === 'string' ? v : '');
       const c = classifyDeath({ id: str(d.id) || context.runId, kind: d.kind as Parameters<typeof classifyDeath>[0]['kind'],
-        ref: str(d.ref), at: str(d.at), cls: typeof d.cls === 'string' && d.cls ? d.cls : null, text: str(d.text) });
+        ref: str(d.ref), at: str(d.at), cls: typeof d.cls === 'string' && d.cls ? d.cls : null, text: str(d.text), site: str(d.site) });
       const route = routeForDeathClass(policy, c.cls);
       return { ok: true, outcome: route, result: { route, cls: c.cls, basis: c.basis }, evidence: evidence({ source: 'death', policy: policy.path }) };
     }

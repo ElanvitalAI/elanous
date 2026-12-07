@@ -378,9 +378,7 @@ import { registerTermSlash, type TermSlashHost } from '../../tui/slash/term.js';
 import { SlashCommandRegistry } from './registry.js';
 export { readDashboardAskClarification } from './ask-clarification.js';
 import { createLoopScheduler, type LoopScheduler } from '../loop-scheduler.js';
-import { registerShellSlash } from './shell-slash.js';
 import { registerClassicSideSlash } from '../side-basic-runtime.js';
-export { registerShellSlash } from './shell-slash.js';
 import { cronSecondDueAt, filterLoopRows, formatLoopsTable, localLoopRows, type LoopsTableRow } from './loops-table.js';
 import { loopCronVerdict } from '../../loops/verdict.js';
 import { executeImmediateDashboardSlash } from '../input/slash-executor.js';
@@ -761,23 +759,6 @@ export interface DashboardSlashContext {
     requestRender(): void;
   };
 
-  // B-2.q additions — /sim · /simulator simulation cockpit.
-  sim: {
-    slashRuntime: {
-      usageLines(): readonly string[];
-      openedLine(id: string | number): string;
-      openedWebLine(path: string): string;
-      listLines(scenarios: readonly unknown[]): readonly string[];
-      unknownScenarioLine(input: string): string;
-      runHeading(scenarioId: string): string;
-    };
-    openWebCockpit(): Promise<{ path: string }>;
-    listScenarios(): readonly unknown[];
-    runById(scenarioId: string): Promise<{ status: string; lines: readonly string[] }>;
-    /** Normalize a raw user-provided alias to a registered scenario id, or null. */
-    resolveScenarioId(raw: string): string | null;
-  };
-
   // B-2.o additions — /intake review picker / modal / refresh.
   // Whole IIFE wrapped behind one ctx method.
   intake: {
@@ -1054,42 +1035,6 @@ export interface DashboardSlashContext {
   /** `/ad` — 광고 파이프라인. ⛔ 운반(그리기·승인 카드)은 index.ts 가 쥐고, 여기는 «부르기»만 한다. */
   ad: {
     run(args: readonly string[]): Promise<void>;
-  };
-
-  // B-3.c.1 additions — /shell list/kill/attach. /local has no
-  // bundle (all deps are static-imported helpers + existing ctx
-  // chatLines / chatScrollOffset / color funcs / config helpers).
-  shellSlash: {
-    /** Host-local slash-runtime line formatters (showDashboard-built). */
-    slashRuntime: {
-      helpLines(): readonly string[];
-      emptyListLine(showSettled: boolean): string;
-      listHeaderLine(count: number, showSettled: boolean): string;
-      listEntryLine(opts: {
-        idTail: string;
-        chip: string;
-        mode: string;
-        label: string | null;
-      }): string;
-      killUsageLine(): string;
-      attachUsageLine(): string;
-      noHandleMatchesLine(needle: string): string;
-      ambiguousHeaderLine(needle: string): string;
-      ambiguousEntryLine(opts: { id: string }): string;
-      killedLine(id: string): string;
-      killFailedLine(message: string): string;
-      attachedLine(windowId: number, label: string, mode: string): string;
-      bgAttachWarningLine(status: string): string;
-      bgAttachHintLine(): string;
-      noWindowAttachWarningLine(reason: string): string;
-      noWindowAttachHintLine(): string;
-      genericAttachWarningLine(reason: string): string;
-      unknownSubcommandLine(sub: string): string;
-    };
-    /** Switch the foreground virtual window to the given id. */
-    virtualWindowsSwitchTo(windowId: number): void;
-    /** Resolve a virtual-window id by spawn-title (used by /shell attach). */
-    resolveVwIdByLabel(label: string): number | null;
   };
 
   // TUI-LOOP-COMMAND — /loop <간격> <프롬프트> idle-gated 루프 스케줄러
@@ -2451,7 +2396,6 @@ export function buildDashboardSlashRegistry(nowDeps?: ContextNowDeps, decideLedg
   });
 
 
-  registerShellSlash(registry);
   registerClassicSideSlash(registry);
 
   // ── B-3.b ─────────────────────────────────────────────────────────

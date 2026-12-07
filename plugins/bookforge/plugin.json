@@ -1,8 +1,8 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "bookforge",
-  "version": "0.1.0",
-  "description": "Reflow an app architecture manuscript into a Korean PDF with the bundled Gongnyang Bookforge engine.",
+  "version": "0.2.0",
+  "description": "Render manuscripts and app architecture documents as quality-checked PDFs with the bundled Gongnyang Bookforge engine.",
   "whenToUse": "앱 설계 문서나 원고를 PDF로 조판해 달라고 할 때 사용한다. 원문 내용을 보존하고 Bookforge 품질 게이트 결과를 보고한다.",
   "inputs": {
     "designPath": "Existing absolute path to the application architecture Markdown manuscript",
@@ -33,12 +33,41 @@
         "examples": ["ARCHITECTURE.md를 Bookforge PDF로 만들어줘"],
         "sideEffects": "mutating", "risk": "low", "cost": "spawns-run", "requiresConfirm": false
       }
+    }, {
+      "name": "bookforge_pdf",
+      "description": "Render a Markdown manuscript or existing Bookforge book directory as a quality-checked PDF.",
+      "handler": "graph:bookforge-pdf",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "manuscript": { "type": "string", "description": "Absolute path to a Markdown file or book directory with outline.json" },
+          "outDir": { "type": "string", "description": "Absolute output directory for a Markdown manuscript" },
+          "style": { "type": "string", "enum": ["business", "practical", "insight"] },
+          "title": { "type": "string" },
+          "subtitle": { "type": "string" },
+          "author": { "type": "string" },
+          "series": { "type": "string" },
+          "date": { "type": "string" }
+        },
+        "required": ["manuscript", "outDir", "style"],
+        "additionalProperties": false
+      },
+      "route": {
+        "triggers": ["제안서 PDF", "보고서 PDF", "manuscript to PDF"],
+        "examples": ["Render this manuscript as a proposal PDF"],
+        "sideEffects": "mutating", "risk": "low", "cost": "spawns-run", "requiresConfirm": false
+      }
     }]
   },
   "extensions": {
     "ai.elanous": {
-      "graphs": ["./graphs/app-docs-pdf.yaml"],
+      "graphs": ["./graphs/app-docs-pdf.yaml", "./graphs/pdf.yaml"],
       "graphManifests": {
+        "bookforge-pdf": {
+          "purpose": "Render a manuscript to a PDF and enforce Bookforge quality gates",
+          "allow": { "recipes": [], "maxSideEffects": "spawn" },
+          "hitl": []
+        },
         "bookforge-app-docs-pdf": {
           "purpose": "Reflow an existing app architecture Markdown into a QC-checked Bookforge PDF",
           "allow": { "recipes": [], "maxSideEffects": "spawn" },
@@ -46,6 +75,11 @@
         }
       },
       "graphProviders": {
+        "./graphs/pdf.yaml": {
+          "module": "src/graph-runner/capability-providers/bookforge-app-docs.ts",
+          "factory": "createBookforgePdfRegistry",
+          "withPluginRoot": true
+        },
         "./graphs/app-docs-pdf.yaml": {
           "module": "src/graph-runner/capability-providers/bookforge-app-docs.ts",
           "factory": "createBookforgeAppDocsRegistry",

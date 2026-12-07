@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ACP-LLM-PR2-ATTACH": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ACP-LLM-PR2-ATTACH",
+      "reason": "Both synthetic ACP adapters receive earlier and current images plus embedded audio and video bytes through the native LLM route."
+    }
+  }
+}

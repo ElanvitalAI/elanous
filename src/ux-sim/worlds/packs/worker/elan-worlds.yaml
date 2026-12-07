@@ -3,3 +3,5 @@ world: worker
 scenarios:
   - id: ELAN-WORLDS-CATALOG
     module: src/ux-sim/sim-world/worker/elan-worlds.ts
+  - id: ELAN-WORLD-ASK-ONCE
+    module: src/ux-sim/sim-world/worker/elan-worlds.ts

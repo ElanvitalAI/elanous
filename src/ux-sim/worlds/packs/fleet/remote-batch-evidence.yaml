@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CHILD-HARNESS-BATCH-REMOTE-SPAWN-5
+    module: src/ux-sim/sim-world/fleet/remote-batch-evidence.ts

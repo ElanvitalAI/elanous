@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TSC-SLOT-POLICY": {
+      "expect": "green",
+      "reason": "Strict slots policy loads the configured fractional reserve and optional wait.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

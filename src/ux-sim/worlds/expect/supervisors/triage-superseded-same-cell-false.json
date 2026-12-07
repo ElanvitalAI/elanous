@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIAGE-SUPERSEDED-SAME-CELL-FALSE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 TRIAGE-SUPERSEDED-SAME-CELL-FALSE",
+      "reason": "Distinct same-cell deliverables retain pregate eligibility. File overlap and an explicit declaration each authorize a duplicate draft close after notice."
+    }
+  }
+}

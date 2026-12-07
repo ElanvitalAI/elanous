@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-WORKTREE-AGE-HYGIENE": {
+      "expect": "green",
+      "greenSince": "2026-12-06 HAND-WORKTREE-AGE-HYGIENE",
+      "reason": "runHandWtAge removes 2d-inactive hand worktrees while saving tracked+untracked patches to _salvage, switches to 12h age + policy build-cache pruning under disk pressure, sweepHandDisk + writeHostFacts reserve held hosts out of batch (ta-launch/hand-placement) and pregate scheduling until free space recovers, and runResidentPulse macrophage heartbeat reports pressure, cleanup/hold, and recovery."
+    }
+  }
+}

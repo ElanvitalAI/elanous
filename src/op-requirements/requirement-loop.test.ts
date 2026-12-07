@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { closeRequirement, decideTurnEnd, emptyStore, readStore, requirementStorePath, seedRequirements, setNext, writeStore, type Requirement, type WaitState } from './requirement-loop.js';
+import { closeRequirement, decideTurnEnd, emptyStore, readStore, requirementStorePath, seedRequirements, setNext, writeStore, type Requirement, type SeedInput, type WaitState } from './requirement-loop.js';
 import { runRequirementTurnEnd } from './turn-end.js';
 import { registerMsgRequirementCommands } from '../cli/msg-requirement-cli.js';
 
@@ -264,4 +264,38 @@ describe('OP-REQUIREMENT-LOOP stale ledger (11-24: 392 open, CEO line drowned)',
       expect(JSON.parse(json).counts).toEqual({ open: 0, blocked: 0, closed: 1, expired: 1, superseded: 2, stale: 0 });
     } finally { h.done(); }
   });
+});
+
+test('one requirement tick closes P0 rows on their own merge or checklist fact', async () => {
+  const h = harness();
+  try {
+    const version = '0.4.7';
+    const cells = [101, 102, 103, 104, 105].map(pr => ({
+      version, id: `LAND-REPAIR-${pr}`, title: `Repair PR ${pr}`, pr, status: 'yellow',
+    }));
+    const store = emptyStore();
+    seedRequirements(store, { p0Cells: cells }, T0.toISOString());
+    writeStore(h.path, store);
+    const seed: SeedInput = { p0ClosureFacts: {
+      cells: cells.map(cell => ({
+        ...cell,
+        version: cell.pr === 105 ? '0.4.8' : cell.version,
+        status: cell.pr === 102 || cell.pr === 103 || cell.pr === 105 ? 'done' : cell.status,
+      })),
+      mergedPrs: new Set([101, 999]),
+    } };
+    await runRequirementTurnEnd({
+      seat: 'OP', humanTurn: null, stateRoot: () => h.root, now: () => plus(1),
+      gather: async () => ({ seed, waitState: () => 'none' }),
+      startTurnIfIdle: () => ({ opened: false, reason: 'NotIdle' }),
+      log: () => {},
+    });
+    expect(readStore(h.path).requirements.map(row => [row.status, row.evidence])).toEqual([
+      ['closed', { kind: 'pr', number: 101 }],
+      ['closed', { kind: 'checklist', cellId: 'LAND-REPAIR-102', status: 'done' }],
+      ['closed', { kind: 'checklist', cellId: 'LAND-REPAIR-103', status: 'done' }],
+      ['open', undefined],
+      ['open', undefined],
+    ]);
+  } finally { h.done(); }
 });

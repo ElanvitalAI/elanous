@@ -269,7 +269,7 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
     .option('--world <id>', 'SimKit: registered world to resolve the pack ref in')
     .option('--engine <engine>', 'SimKit: legacy|graph|both (default both)')
     .option('--pr <n>', 'SimKit: bind every run to this PR head ({pr}-{head12}-s{seed}-{scene}) and publish for the judge')
-    .option('--cell <id>', 'SimKit: print the E4 line for this cell on a green receipt')
+    .option('--cell <id>', 'SimKit: print the E4 line for this cell on a green or expected-red receipt')
     .option('--parallel <n>', 'SimKit: scene runs in flight at once')
     .option('--json', 'SimKit: receipt JSON')
     .option('--touched', 'SimKit: run every registered scene this change touches (diff vs --base)')

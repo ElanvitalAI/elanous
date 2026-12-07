@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-CONDUCTOR-WRITE-RECOVERY
+    module: src/ux-sim/sim-world/fleet/fleet-conductor-write-recovery.ts

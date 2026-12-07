@@ -115,7 +115,9 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
 }
 
 export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {}): LLMProvider {
-  const d = { fetch: deps.fetch ?? fetch, ...deps };
+  // the fetch is looked up per turn (not when the provider is built): `hq:<backend>` providers are cached per process by the model
+  // router (acp-llm/route.ts), so a fetch bound at build time would outlive whatever transport the process uses later
+  const d = { ...deps, fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => (deps.fetch ?? globalThis.fetch)(input, init)) as typeof fetch };
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((event, data, level) => debug.log('brain.relay', event, data, { level }));
   const url = () => (deps.url ?? (() => process.env.ELANOUS_BRAIN_RELAY_URL?.trim()))();

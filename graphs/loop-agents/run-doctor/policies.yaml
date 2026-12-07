@@ -1,0 +1,47 @@
+# Run Doctor thresholds and budgets, referenced by agent.yaml.
+re_success_ratio_min: 0.5
+hand_stall_p50_min_max: 10
+stalled_hands_over_10m_max: 0
+max_per_tick: 4
+cooldown_min: 30
+escalate_after_min: 120
+heartbeat_every_min: 10
+subject_lost_ticks: 3   # unreadable subject this many ticks → reattach proposal to the L0
+window_h: 24   # RED·실패 런을 보는 창
+settle_min: 60   # 첫 RED 뒤 재성공을 셀 때까지 기다림
+retry_max_age_h: 6   # 이보다 오래된 기반 RED 는 재시도하지 않음
+# LOOP-EXCEPTION-WATCH (순찰대 · reconcile: 본다 → 정상화 → 다시 본다 · kit/case-ledger 도메인 loop-exception)
+loop_exception_min: 5   # 이보다 어린 트리거 exception 은 레지스트리 자체 재시도 몫
+rail_window_min: 20   # 레일(설치 ⊕ els kickstart) 뒤 이 안에 난 예외 = 재기동 사고 → 한 번 정상화
+loop_normalize_attempts: 2   # 정상화 사다리: ① 다시 돌림 ② 이유를 잡으며 다시 돌림 → 그다음은 주인(L0) 카드
+loop_case_sla_min: 60   # 이 안에 정상(마지막 실행 done)으로 안 돌아오면 사다리와 상관없이 올린다 — «본 채로» 남지 않음
+dead_loop_retry_min: 60   # DEAD-LOOP-DEPUTY (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE 12-04): 카드 뒤에도 이만큼 계속 예외인 루프는 런 닥터(대리)가 레지스트리 문으로 다시 돌린다 — 그래프당 이 간격에 1회
+# v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
+act_grace_min: 0   # an action's outcome is known when it returns (acted | failed) — no waiting
+lesson_repeat_min: 3   # the same action failing 3× in a row on one kind of subject → ONE lesson with the cause
+reflect_window_min: 60
+lesson_cap: 12   # active lessons kept (oldest evicted)
+knowhow_promote_min: 1   # the lesson becomes one knowhow line at once (marker-deduped · plan reads it next tick)
+knowhow_cap: 5   # learned knowhow lines per agent, total
+plan_ambiguity_margin: 0   # the shell plan is deterministic (body plan ⊕ knowhow ⊕ fallback)
+unacted_penalty: 0.25
+plan_llm_per_hour: 0
+retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
+cost_act: 0
+desk_why_repeat_min: 3   # WORKSPACE-BY-NEED ④: GATE-DESK jobs failing for the same folded reason this many times in window_h = one diagnosis card
+# ── RUN-DOCTOR-FULL-ELAN — the hand-stall Elan (src/kit/stall-elan) ⊕ the resident organs (src/kit/elan-resident · `elan:` below) ──
+hands_stalled_min_max: 15   # KPI: the longest current hand stall (minutes · any host · stale build / provider error / host down included)
+stall_to_resolve_p50_max: 15   # KPI: median stall → resolve minutes in stall_resolve_window_h (none resolved yet = the oldest open stall)
+hands_idle_with_work_max: 0   # KPI: hands idle while the board holds work for them
+stall_resolve_window_h: 24
+stall_demand_min: 10   # a hand waiting this long counts in the Elan's demand (= stalled_hands_over_10m's threshold)
+stall_release_after_min: 30   # an errored / unreachable / silent hand holding WIP this long → release-lease (the cell goes back to DSP)
+provider_error_repeat: 2   # the provider error seen on this many looks in a row → the repair becomes a brain-switch proposal to GUARDIAN
+self_check_after_min: 15   # «rules have no rung left but hands still stalled» / «breach, nothing acted» this long = a breach (> the ladder's 10-min rungs)
+brain_per_hour_max: 4   # judge turns per hour — only on a self-check breach
+brain_timeout_sec: 90
+brain_picks_max: 3   # actions one judge turn may add (each still passes the action's own checks · max_per_tick caps the tick)
+brain_choice_hands_max: 6   # the brain's table: stalled hands considered (oldest first) × their fenced rungs
+# FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
+block_resolve_p50_max_min: 60   # Source: graphs/policies/block-heal.yaml escalate.after_min 60 — 한 단계 오르기 전에 풀린다
+deputy_takeover_max_min: 15   # Source: incident P0 사다리 한 단 15분(throughput-targets drop · severity P0)

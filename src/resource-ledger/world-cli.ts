@@ -12,9 +12,15 @@
 import type { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import type { WorldActorFields } from './world-ledger-events.js';
-import type { SweepReport, SweepSources, PaneLike } from './world-discover.js';
+import type { SweepSources, PaneLike } from './world-discover.js';
 import type { WorldView } from './world-registry.js';
 import type { WorldActor } from './world-types.js';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { worldSweepProofAt, type WorldSweepProof } from './world-sweep-proof.js';
+
 
 async function ledger(): Promise<{ path: string; events: import('./resource-ledger.js').ResourceLedgerEvent[] }> {
   const r = await import('./resource-ledger.js');
@@ -63,7 +69,7 @@ export async function liveSweepSources(onlyHost?: string): Promise<SweepSources>
 }
 
 /** Sweep with the census seed applied first (once per ledger). */
-export async function sweepNow(onlyHost?: string, now = new Date(), by = 'loop:guardian'): Promise<SweepReport & { seeded: number }> {
+export async function sweepNow(onlyHost?: string, now = new Date(), by = 'loop:guardian'): Promise<WorldSweepProof> {
   const r = await import('./resource-ledger.js');
   const { runSweep } = await import('./world-discover.js');
   const { seedApplied, seedEvents } = await import('./world-seed.js');
@@ -72,26 +78,30 @@ export async function sweepNow(onlyHost?: string, now = new Date(), by = 'loop:g
   let seeded = 0;
   if (!seedApplied(r.readResourceLedger(path))) { const lines = seedEvents(src.localHost, now); r.recordWorldEvents(lines, path); seeded = lines.length; }
   const report = { ...runSweep(src, now, { by, path }), seeded };
-  markSwept(report, now);
+  markSwept(report, now, { requiredHost: onlyHost ?? src.localHost });
   return report;
 }
 
-/** The sweep's own proof of life: the trigger goal file ⊕ one `eln watch beat world-sweep` (fail-open — never fails a sweep). */
-export function markSwept(report: SweepReport & { seeded: number }, now: Date): void {
+/** Publish a complete observation before emitting the optional watcher beat. */
+export function markSwept(report: WorldSweepProof, now: Date, opts: { requiredHost: string; root?: string }): void {
+  const host = report.scopes.find(scope => scope.scope === opts.requiredHost);
+  if (!host?.ok || host.error !== null || worldSweepProofAt(report) === null) {
+    throw new Error(`world sweep: host scope ${opts.requiredHost} failed: ${host?.error ?? 'no valid observation'}`);
+  }
+  const dir = join(opts.root ?? effectiveInstanceRoot(), 'loop-agents', 'guardian');
+  const path = join(dir, 'world-sweep.json');
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  mkdirSync(dir, { recursive: true });
   try {
-    const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
-    const { mkdirSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
-    const { join } = require('node:path') as typeof import('node:path');
-    const dir = join(effectiveInstanceRoot(), 'loop-agents', 'guardian');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'world-sweep.json'), JSON.stringify({ at: report.at, lines: report.lines, seeded: report.seeded, scopes: report.scopes }));
-  } catch { /* the trigger goal misses and the registry cards the owner */ }
+    writeFileSync(temporary, JSON.stringify(report), { flag: 'wx' });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
   try {
-    const { appendBeat, makeBeat } = require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js');
-    // A stopped paid VM is a normal «unreachable» row, not a broken sweeper: err only when no scope answered at all.
-    const anyOk = report.scopes.some(s => s.ok);
-    appendBeat(makeBeat({ name: 'world-sweep', saw: report.scopes.reduce((n, s) => n + s.seen, 0), last: report.at, everyMin: 15,
-      ...(anyOk ? {} : { err: 'no scope answered' }) }, now));
+    const { appendBeat, beatLedgerPath, makeBeat } = require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js');
+    appendBeat(makeBeat({ name: 'world-sweep', saw: report.scopes.reduce((n, s) => n + s.seen, 0), last: report.at, everyMin: 15 }, now),
+      beatLedgerPath(opts.root));
   } catch { /* watchers-check reports the missing beat */ }
 }
 

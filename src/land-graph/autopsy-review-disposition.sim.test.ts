@@ -23,12 +23,8 @@ import {
 } from './land-graph.js';
 import { readTerraReview } from '../cli/land-graph-cli.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
-import {
-  classifyWaiverExit,
-  extractLandRefusalDeaths,
-  legacyWaiverMisclassification,
-  waiverCause,
-} from './red-receipt.js';
+import { extractLandRefusalDeaths } from './refusal-deaths.js';
+import { classifyWaiverExit, legacyWaiverMisclassification, waiverCause } from './red-receipt.js';
 
 const ORG = join(mkdtempSync(join(tmpdir(), 'autopsy-rd-org-')), 'federation.yaml');
 writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');

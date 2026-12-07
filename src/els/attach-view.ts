@@ -217,7 +217,7 @@ export interface PaneRow {
   /** REMOTE-HAND-HND-POOL: a remote row's space NAME on its own host (HND) — the agents list draws it under the local space of
    *  that name. A hand whose origin names no space gets the hands' home (seat-roles.yaml hands.home_workspace). */
   readonly remoteSpace?: string;
-  /** REMOTE-HAND-HND-POOL: the display name from seat-roles.yaml `display` («🖐️ HAND-07» · «🛰️ HAND-21 · minim5») — display only. */
+  /** REMOTE-HAND-HND-POOL: the display name from seat-roles.yaml `display` («HAND-07» · «🛰️ HAND-21 · minim5») — display only. */
   readonly display?: string;
   /** CAPSULE-VISIBLE-IN-ELS-TAB: headless or spectated worker-registry capsule metadata. */
   readonly capsuleWorkerId?: string;

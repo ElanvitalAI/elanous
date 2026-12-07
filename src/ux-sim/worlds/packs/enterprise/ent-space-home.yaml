@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENT-SPACE-HOME
+    module: src/ux-sim/sim-world/enterprise/ent-space-home.ts

@@ -212,7 +212,8 @@ export async function simTui400Autoheal(
     let answer = '';
     let status = 'unknown';
     let historyRoles: string[] = [];
-    const userText = `tui-400-autoheal ${injectionId}: 다시 해줘`;
+    // Keep the probe outside the post-turn lesson detector’s correction phrases.
+    const userText = `tui-400-autoheal ${injectionId}: Read the file.`;
     const userMsg = { role: 'user', content: userText };
     const liveSession = session;
     const deps = {

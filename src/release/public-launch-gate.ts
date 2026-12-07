@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { coerce, gte } from 'semver';
 import { debug } from '../debug/log.js';
 
 export const PUBLIC_LAUNCH_PREREQUISITE_IDS = [
@@ -65,7 +66,33 @@ export interface DesktopWinBuildReceipt extends ReceiptBase {
 
 export interface DesktopMacReleaseReceipt extends ReceiptBase {
   readonly id: 'DESKTOP-MAC-RELEASE';
-  readonly artifact: DesktopReleaseArtifact & { readonly platform: 'mac' };
+  readonly artifact: DesktopReleaseArtifact & { readonly platform: 'mac'; readonly sha256?: string };
+  readonly runtime?: CleanMacRuntimeReceipt;
+}
+
+export interface CleanMacRuntimeReceipt {
+  readonly kind: 'clean-mac-launch';
+  readonly platform: 'darwin';
+  readonly cleanMachine: boolean;
+  readonly head: string;
+  readonly artifactSha256: string;
+  readonly launchedAt: string;
+  readonly launched: boolean;
+  readonly windowCount: number;
+  readonly recordingRef: string;
+  /** Per-check results from the launch's Doctor run, with green statuses normalized to "ok". */
+  readonly doctor: {
+    readonly exitCode: number;
+    readonly checks: readonly { readonly id: string; readonly status: string }[];
+  };
+}
+
+/** Release cut and artifact metadata supplied independently of the runtime receipt. */
+export interface CleanMacReleaseCandidate {
+  readonly head: string;
+  readonly artifactSha256: string;
+  readonly builtAt: string;
+  readonly requiredDoctorChecks: readonly string[];
 }
 
 export interface GeneralSignupReceipt extends ReceiptBase {
@@ -127,6 +154,8 @@ export interface PublicLaunchGateInput {
 }
 
 export interface PublicLaunchGateDeps {
+  readonly cleanMacCandidate?: CleanMacReleaseCandidate;
+  readonly now?: () => Date;
   readonly checkArtifactUrlLive?: (url: string, platform: 'windows' | 'mac') => boolean;
   readonly checkInfographicExists?: (relPath: string) => boolean;
 }
@@ -186,7 +215,7 @@ function validateReceiptCommon(receipt: PublicLaunchReceipt, targetReleaseId: st
       `cross-release receipt for ${receipt.id}: expected ${targetReleaseId}, got ${receipt.releaseId || '<empty>'}`,
     );
   }
-  if (!receipt.receiptId.trim()) {
+  if (typeof receipt.receiptId !== 'string' || !receipt.receiptId.trim()) {
     problems.push(`${receipt.id} receipt is missing receiptId`);
   }
   if (!isValidIsoTimestamp(receipt.verifiedAt)) {
@@ -250,10 +279,10 @@ function validateDesktopArtifact(
   if (artifact.platform !== expectedPlatform) {
     problems.push(`${id} artifact platform is ${artifact.platform} (expected ${expectedPlatform})`);
   }
-  if (artifact.version.trim() !== releaseId) {
+  if (typeof artifact.version !== 'string' || artifact.version.trim() !== releaseId) {
     problems.push(`${id} version ${artifact.version || '<empty>'} does not match release ${releaseId}`);
   }
-  if (!artifact.sha.trim()) {
+  if (typeof artifact.sha !== 'string' || !artifact.sha.trim()) {
     problems.push(`${id} artifact is missing SHA`);
   }
   if (!isValidHttpUrl(artifact.artifactUrl)) {
@@ -265,6 +294,53 @@ function validateDesktopArtifact(
     if (deps.checkArtifactUrlLive && !deps.checkArtifactUrlLive(artifact.artifactUrl, expectedPlatform)) {
       problems.push(`${id} live artifact probe failed for ${artifact.artifactUrl}`);
     }
+  }
+  return problems;
+}
+
+function validateCleanMacRuntime(
+  receipt: DesktopMacReleaseReceipt,
+  candidate: CleanMacReleaseCandidate | undefined,
+  cutoff: number,
+): string[] {
+  const id = 'DESKTOP-SELF-DOCTOR-ON-LAUNCH-7';
+  const runtime = receipt.runtime;
+  if (runtime?.kind !== 'clean-mac-launch') return [`${id}: clean-Mac runtime receipt required`];
+  if (!candidate || typeof candidate.head !== 'string' || !/^[a-f0-9]{40}$/.test(candidate.head) ||
+      typeof candidate.artifactSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(candidate.artifactSha256)) {
+    return [`${id}: release candidate HEAD and artifact SHA-256 required`];
+  }
+
+  const problems: string[] = [];
+  if (runtime.head !== candidate.head || receipt.artifact?.sha !== candidate.head) {
+    problems.push(`${id}: runtime and Mac artifact must match release HEAD`);
+  }
+  if (runtime.artifactSha256 !== candidate.artifactSha256 ||
+      receipt.artifact?.sha256 !== candidate.artifactSha256) {
+    problems.push(`${id}: runtime and Mac artifact must match the candidate SHA-256`);
+  }
+
+  const builtAt = isValidIsoTimestamp(candidate.builtAt) ? Date.parse(candidate.builtAt) : NaN;
+  const launchedAt = isValidIsoTimestamp(runtime.launchedAt) ? Date.parse(runtime.launchedAt) : NaN;
+  const verifiedAt = isValidIsoTimestamp(receipt.verifiedAt) ? Date.parse(receipt.verifiedAt) : NaN;
+  if (!(builtAt <= launchedAt && launchedAt <= verifiedAt && verifiedAt <= cutoff)) {
+    problems.push(`${id}: runtime evidence must fall between artifact build and approval`);
+  }
+  if (runtime.platform !== 'darwin' || runtime.cleanMachine !== true || runtime.launched !== true ||
+      typeof runtime.recordingRef !== 'string' || !runtime.recordingRef.trim()) {
+    problems.push(`${id}: successful launch on a clean Mac and a recording reference required`);
+  }
+  if (runtime.windowCount !== 1) problems.push(`${id}: launch must open exactly one window`);
+
+  const checks = runtime.doctor?.checks;
+  const required = candidate.requiredDoctorChecks;
+  if (runtime.doctor?.exitCode !== 0 || !Array.isArray(checks) ||
+      !Array.isArray(required) || required.length === 0 ||
+      !required.every(check => typeof check === 'string' && check.trim() &&
+        checks.some(result => result?.id === check)) ||
+      !checks.every(result => typeof result?.id === 'string' && result.id.trim() && result.status === 'ok') ||
+      new Set(checks.map(result => result.id)).size !== checks.length) {
+    problems.push(`${id}: complete, all-green Doctor results required`);
   }
   return problems;
 }
@@ -353,11 +429,11 @@ function pickReceiptForPrerequisite(
   receipts: readonly PublicLaunchReceipt[],
   releaseId: string,
 ): { receipt: PublicLaunchReceipt | null; selectionProblems: string[] } {
-  const forId = receipts.filter((r) => r.id === id);
+  const forId = receipts.filter((r) => r?.id === id);
   if (forId.length === 0) {
     return { receipt: null, selectionProblems: [`missing verification receipt for ${id}`] };
   }
-  const sameRelease = forId.filter((r) => r.releaseId.trim() === releaseId);
+  const sameRelease = forId.filter((r) => typeof r.releaseId === 'string' && r.releaseId.trim() === releaseId);
   if (sameRelease.length === 0) {
     const foundReleases = [...new Set(forId.map((r) => r.releaseId || '<empty>'))].join(', ');
     return {
@@ -400,6 +476,8 @@ export function evaluatePublicLaunchGate(
   deps: PublicLaunchGateDeps = {},
 ): PublicLaunchGateVerdict {
   const releaseId = input.releaseId.trim();
+  const releaseVersion = coerce(releaseId);
+  const requiresCleanMac = releaseVersion !== null && gte(releaseVersion, '0.4.7');
   const approved = input.approved === true;
   const blockers: string[] = [];
 
@@ -428,6 +506,11 @@ export function evaluatePublicLaunchGate(
         case 'DESKTOP-MAC-RELEASE':
           macReceipt = receipt;
           problems.push(...validateDesktopArtifact('DESKTOP-MAC-RELEASE', 'mac', receipt.artifact, releaseId, deps));
+          if (requiresCleanMac) {
+            const now = (deps.now?.() ?? new Date()).getTime();
+            const cutoff = input.approvedAt === undefined ? now : Math.min(now, Date.parse(input.approvedAt));
+            problems.push(...validateCleanMacRuntime(receipt, deps.cleanMacCandidate, cutoff));
+          }
           break;
         case 'GENERAL-SIGNUP':
           if (!receipt.open) problems.push('GENERAL-SIGNUP must be open');
@@ -474,12 +557,14 @@ export function evaluatePublicLaunchGate(
   if (!winArtifact || !macArtifact) {
     coherenceProblems.push('Windows and macOS desktop releases must both be present to launch together');
   } else {
-    if (winArtifact.version.trim() !== macArtifact.version.trim()) {
+    if (winArtifact.version?.trim?.() !== macArtifact.version?.trim?.()) {
       coherenceProblems.push(
         `desktop version mismatch: windows=${winArtifact.version} vs mac=${macArtifact.version}`,
       );
     }
-    if (!winArtifact.sha.trim() || !macArtifact.sha.trim() || winArtifact.sha.trim() !== macArtifact.sha.trim()) {
+    const winSha = winArtifact.sha?.trim?.();
+    const macSha = macArtifact.sha?.trim?.();
+    if (!winSha || !macSha || winSha !== macSha) {
       coherenceProblems.push(
         `desktop SHA mismatch: windows=${winArtifact.sha || '<empty>'} vs mac=${macArtifact.sha || '<empty>'}`,
       );
@@ -560,7 +645,7 @@ export function approvePublicLaunchGate(
   approvedAt: string,
   deps: PublicLaunchGateDeps = {},
 ): { ok: true; state: PublicLaunchGateInput; verdict: PublicLaunchGateVerdict } | { ok: false; reason: string; verdict: PublicLaunchGateVerdict } {
-  const preVerdict = evaluatePublicLaunchGate({ ...input, approved: false }, deps);
+  const preVerdict = evaluatePublicLaunchGate({ ...input, approved: false, approvedAt }, deps);
   if (!isValidIsoTimestamp(approvedAt)) {
     const verdict = { ...preVerdict, blockers: [...preVerdict.blockers, 'approvedAt must be a valid ISO timestamp'] };
     debug.log('release.public-launch-gate', 'approve-rejected', { releaseId: input.releaseId, reason: 'invalid-approvedAt' });

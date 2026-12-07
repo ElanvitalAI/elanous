@@ -298,7 +298,7 @@ import { matchTempToken } from '../auth/temp-tokens.js';
 import { loadEnvelope, type TokenStoreEnvelope, type TokenStorePaths } from '../auth/token-store.js';
 import {
   createVoiceRestHandler,
-  getDaemonSttProvider,
+  initDaemonSttProvider,
 } from '../voice/voice-rest-handler.js';
 import {
   createStubPwaVoiceAdapter,
@@ -922,6 +922,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   }
 
   const leasePortFromLauncher = checkLauncherLeaseBoot(opts, process.env, () => resolveCurrentInstance().kind);
+  const { assertSecretStoreReady } = await import('../secret/sync/startup.js');
+  assertSecretStoreReady();
   const noAuth = opts.noAuth === true || process.env.ELANOUS_NEXUS_NO_AUTH === '1';
   // Resolve before acquiring the daemon lock or binding HTTP. A broken token
   // store must fail closed without leaving a half-booted Nexus behind.
@@ -2227,12 +2229,12 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     let metaApiOpts: import('./api/meta-api-opts.js').MetaApiOpts | undefined;
 
     if (!skipRuntime && runtimeHistory) {
-      // Voice REST + adapter. createVoiceRestHandler is stateless;
-      // the STT provider singleton (getDaemonSttProvider) returns
-      // null until `initDaemonSttProvider()` is called — fine, the
-      // handler returns 503 stt-unavailable in that case.
+      // Resolve the batch provider only when the authenticated REST route is used.
       const voiceRest = createVoiceRestHandler({
-        getSttProvider: () => getDaemonSttProvider(),
+        getSttProvider: () => initDaemonSttProvider({
+          id: 'openai-whisper',
+          apiKey: getUserConfig().voice?.stt?.apiKey?.trim() || undefined,
+        }),
       });
 
       // Phase 5b (PWA voice 일원화 server-side TTS · 2026-05-07) —
@@ -3885,7 +3887,11 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     if (!opts.skipEnvMigration) {
       try {
         migrateLegacyEnvToConfig({ state, tabs: registry.list() });
-      } catch { /* swallow — migration is best-effort */ }
+      } catch (error) {
+        debug.log('nexus.config.env-migrate', 'startup-migration-failed', {
+          errorType: error instanceof Error ? error.name : typeof error,
+        }, { level: 'warn' });
+      }
     }
 
     // PR χ — restore-pending: if the previous nexus exited gracefully
@@ -4268,6 +4274,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     console.warn('  ⚠ NEXUS AUTH DISABLED (--no-auth / ELANOUS_NEXUS_NO_AUTH=1) — HTTP API and ACP websocket are unprotected.');
   }
 
+  const managedTailnetAccess = Boolean(process.env.ELANOUS_NEXUS_TAILNET_POLICY);
   // P.3 — first-boot PWA share wizard. Only runs in interactive TUI mode
   // when the switch is still 'ask'. Headless / non-TTY boots skip it (the
   // user can still flip via `elanous nexus pwa share enable|disable` once
@@ -4285,7 +4292,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       await runFirstBootWizard({
         io,
         setupStatus,
-        shouldRunTailscale: httpPort !== undefined && shouldAskPwaShareSwitch(),
+        shouldRunTailscale: !managedTailnetAccess && httpPort !== undefined && shouldAskPwaShareSwitch(),
         ...(httpPort !== undefined ? { httpPort } : {}),
         pwaBuilt,
         ...(tailscale ? { tailscale } : {}),
@@ -4316,7 +4323,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   // `releaseWithShareUnmount` can walk it. Caller can pass
   // `autoMountShare:false` to skip (bg-launch child re-execs do).
   let shareMounted = false;
-  if (opts.autoMountShare !== false && runtime.httpPort) {
+  if (!managedTailnetAccess && opts.autoMountShare !== false && runtime.httpPort) {
     const httpPort = runtime.httpPort;
     try {
       const mountShareIfEnabled = opts.mountShareIfEnabledFn

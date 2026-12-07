@@ -32,54 +32,13 @@ base_cache:
   lock_wait_sec: 1200                # a second PR at the same main waits for the first base run instead of starting its own
   keep_hours: 24                     # older entries are removed on the next write
 
-slots:
-  dir: ~/.cache/elanous-tsc-slots    # per host ledger.json ⊕ ledger.lock — land graph · op-direct-land · pregate · fleet all use it
-  mem_reserve_gb: 16                 # OS ⊕ the host's own seats/hands — never handed to typecheck
-  lock_stale_sec: 30                 # ledger lock acquisition deadline; stale locks require fenced operator recovery
-  poll_sec: 5
-  wait_sec: 600                      # over capacity → wait this long in the host queue, then «no-free-slot» (caller tries another host)
-  # Peak RSS per kind (GB). Measured on aws1 12-04 (PR body table) · rounded up.
-  gb:
-    gate-full: 27                    # bun tsc -p tsconfig.gate.json (src ⊕ scripts ⊕ test)
-    land-full: 9                     # tsc --noEmit (tsconfig.json · src ⊕ scripts)
-    pwa-env: 14                      # tsc -p tsconfig.pwa-env.json
-    affected: 6                      # an affected-roots program (changed ⊕ direct importers)
-    isolation: 3                     # ci-isolation-hardcode-gate on a merge result
-  # Peak RSS per kind under tsgo (aws1 12-04, load 18–20 · gate 15.5 · land 13.2 · pwa-env 7.4 · affected kit 4.3 · hub 8.5 GB).
-  gb_tsgo:
-    gate-full: 16
-    land-full: 14
-    pwa-env: 8
-    affected: 5
-    isolation: 3
-  lease_sec:                         # legacy configuration; live holder PIDs retain slots regardless of age
-    gate-full: 1800
-    land-full: 1800
-    pwa-env: 1800
-    affected: 1200
-    isolation: 1200
-
-# The judge (Claude OP 12-04 02:2x under 대표 «시간 줄이기 · 라디우스 줄이기»): tsgo — the native TypeScript compiler — is the default
-# judge of the land preflight and pregate changed-tsc when this exact version is installed in the tree (package.json devDependency);
-# otherwise tsc, recorded on the result line (`compiler=tsc fallback=…`). A tsgo run without a verdict (crash · signal) reruns with tsc.
-# Measured aws1 12-04: land program 180 s · 24 GB (tsc) → 37 s · 13 GB (tsgo) · affected kit 50 s · 8 GB → 15 s · 4.3 GB.
-# Known divergence on main 3f411ccc5e (file·line·code): 13 tsc-only TS2345 positions (test files) · 40 tsgo-only — tsc-only regressions
-# are caught by the daily main full-tsc safety net (scripts/tsc-main-safety-net.ts). A version bump = edit this line ⊕ package.json.
-compiler:
-  tsgo_package: '@typescript/native-preview'
-  tsgo_version: 7.0.0-dev.20260707.2
+# Section files resolve relative to this policy. Inline mappings also work in policy overrides.
+slots: tsc-radius-slots.yaml
+compiler: tsc-radius-compiler.yaml
+dts: tsc-radius-dts.yaml
 
 # Import-tangle measurement (`bun scripts/land/tsc-radius.ts graph` → TSC_GRAPH largestScc · closure p50 · p75 · mean): a report, not a
 # gate — no ceiling here (대표 12-04 05:33 «단순 상한 래칫은 하지 말아 주세요»). Chain-cut PRs quote the before/after line in their body.
 # 12-04 aws1 main 3f411ccc5e: largest SCC 2,034 · median closure 4,022 → after CHAIN-CUT-2 (#42386) main eb3ff58fcb: 1,945 · 100.
-
-# .d.ts overlay (src/kit/tsc-radius/dts.ts · scripts/land/tsc-radius.ts): an affected program reads its roots as source and every other
-# module as a .d.ts emitted once per main sha with the judging compiler (aws1 12-04: kit program 4,050 → 847 files · tsgo 15 s → 0.25 s).
-# A newer main reuses an ancestor's cache when it is close enough; the land .ts files changed since become extra source roots.
-dts:
-  dir: ~/.cache/elanous-tsc-dts      # per host · <main sha>/ ⊕ <main sha>.ok (compiler label · file count)
-  lock_wait_sec: 600                 # a second caller waits for the one emit at this main
-  keep: 6                            # LRU: newest caches kept per host
-  keep_hours: 24
-  max_reuse_commits: 40              # ≈ 2 hours of landings at 20/h
-  max_reuse_changed: 300             # more changed land files than this → emit fresh (the overlay would be mostly source anyway)
+# CHAIN-CUT-SEAT-BOOT (0.4.7, baseline 1e7b28078f5): largest SCC 1,487 → 1,450; mean closure 1,671 → 1,642.
+# src/seat/seat-boot-preamble.ts: closure 3,969 → 124; inLargestScc=true → false.

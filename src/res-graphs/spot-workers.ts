@@ -35,13 +35,15 @@ import { readSpotAsk } from './kpi-capacity.js';
 import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
-import type { ResourceFacts } from '../kit/resource-facts/types.js';
-import { onboardHostAsync, type OnboardOutcome } from './onboard-door.js';
+import { meshPeersFromWorld, parseWorkerMeshPolicy, WORKER_MESH_POLICY_PATH } from './worker-mesh.js';
+import { onboardHostAsync, type OnboardDeps, type OnboardOutcome } from './onboard-door.js';
 import { kitJevAsk, monthSpendUsd, type JevAsk } from './vm-autoscale.js';
 import { kstDay, loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
 
+export { meshPeersFromWorld } from './worker-mesh.js';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const spotPolicyPath = (repo = resolve(HERE, '..', '..')): string => join(repo, 'graphs', 'policies', 'guardian-spot-workers.yaml');
+export const spotPolicyPath = (repo = resolve(HERE, '..', '..')): string => join(repo, WORKER_MESH_POLICY_PATH);
 const DEFAULT_SPOT_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
 const DEFAULT_RES_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'res-actuator.sh');
 
@@ -55,6 +57,7 @@ export interface DecisionCard { key: string; title: string; category: string; s:
 export interface StepdownStep { step: number; onDemandWorkersMax: number; spotFloor: number; spotMax: number }
 export interface StepdownPlan { approvedBy: string; steps: StepdownStep[]; kpi: { landedRatioMin: number; waitRiseMax: number; stages: string[]; flatH: number; localLoadPerCpuMax: number }; drain: { quietChecks: number; maxWaitMin: number } }
 export interface SpotPolicy {
+  watch: { concurrency: number; deadlineS: number; writeReserveS: number };
   launchWhen: { autoscaleDir: string; requireOnDemandPoolExhausted: boolean; maxFactAgeMin: number };
   /** demand → how many spot workers (the guardian's stage-slots · stages in priority order · only stages that are on count) */
   demand: { waitPerSlotTarget: number; slotsPerWorker: number; drainTargetMin: number; gateTime: { windowH: number; fallbackMin: number }; stages: Array<{ stage: string; on: boolean; blocked: string[] }> };
@@ -80,7 +83,7 @@ export interface SpotPolicy {
   meshPeerRoles: string[];
   /** SPOT-IMPLEMENT-ROLE: `hand` in registerRoles is written only after one real fleet capsule PASSed on a worker of the same image
    *  family (proof file) and the brain key is leased to the host (`eln secret lease` ids) — resource-onboard-verify-first */
-  onboard: { smokeTests: string[]; registerRoles: string[]; hand: { role: string; proofDir: string; secretLeases: string[] } | null; catchupSourceDir: string | null };
+  onboard: { smokeTests: string[]; registerRoles: string[]; hand: { role: string; proofDir: string; secretLeases: string[]; relayLeases: string[] } | null; catchupSourceDir: string | null };
   drillTasks: string[][];
   goingAway: { dir: string; keepAfterGoneMin: number; goneGraceS: number };
   decide: { jevSite: string; ruleFallback: boolean };
@@ -129,8 +132,15 @@ export function parseSpotPolicy(text: string): SpotPolicy {
   if (!Array.isArray(d.offers) || d.offers.length === 0) fail('offers must be a non-empty list');
   const offers = (d.offers as unknown[]).map((o, i) => offerOf(o, `offers[${i}]`));
   if (new Set(offers.map(o => o.id)).size !== offers.length) fail('offers ids must be unique');
-  const mesh = rec(d.mesh_peers, 'mesh_peers');
+  const mesh = parseWorkerMeshPolicy(d.mesh_peers);
+  const watch = rec(d.watch, 'watch');
+  const concurrency = num(watch, 'concurrency', 'watch', true);
+  const deadlineS = num(watch, 'deadline_s', 'watch', true);
+  const writeReserveS = num(watch, 'write_reserve_s', 'watch', true);
+  if (!Number.isSafeInteger(concurrency)) fail('watch.concurrency must be a positive integer');
+  if (writeReserveS >= deadlineS) fail('watch.write_reserve_s must be less than watch.deadline_s');
   return {
+    watch: { concurrency, deadlineS, writeReserveS },
     launchWhen: { autoscaleDir: str(lw, 'autoscale_dir', 'launch_when'), requireOnDemandPoolExhausted: bool(lw, 'require_on_demand_pool_exhausted', 'launch_when'), maxFactAgeMin: num(lw, 'max_fact_age_min', 'launch_when', true) },
     fleet: { minWorkers: num(fl, 'min_workers', 'fleet'), floorDailyCapUsd: num(fl, 'floor_daily_cap_usd', 'fleet'), maxWorkers, idleLoadPerCpuMax: num(idle, 'load_per_cpu_max', 'fleet.idle'),
       idleMin: num(idle, 'idle_min', 'fleet.idle', true), maxLifeH: num(fl, 'max_life_h', 'fleet', true), joinTimeoutMin: num(fl, 'join_timeout_min', 'fleet', true) },
@@ -156,10 +166,11 @@ export function parseSpotPolicy(text: string): SpotPolicy {
     replaceOffers: (Array.isArray(d.replace_offers) ? d.replace_offers as unknown[] : []).map((o, i) => offerOf(o, `replace_offers[${i}]`)),
     providers: { sshKey: str(pv, 'ssh_key', 'providers'), aptPackages: pv.apt_packages === undefined ? [] : strList(pv.apt_packages, 'providers.apt_packages'), repoSubdir: str(pv, 'repo_subdir', 'providers'), joinBucket: str(pv, 'join_bucket', 'providers'), joinRegion: str(pv, 'join_region', 'providers'), aws: { keyName: str(aws, 'key_name', 'providers.aws'), securityGroup: str(aws, 'security_group', 'providers.aws'), user: str(aws, 'user', 'providers.aws') },
       gcp: { project: str(gcp, 'project', 'providers.gcp'), impersonate: str(gcp, 'impersonate', 'providers.gcp'), user: str(gcp, 'user', 'providers.gcp'), diskGb: num(gcp, 'disk_gb', 'providers.gcp', true) } },
-    meshPeerRoles: strList(mesh.world_roles, 'mesh_peers.world_roles'),
+    meshPeerRoles: [...mesh.world_roles],
     onboard: { smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
       catchupSourceDir: ob.catchup_source_dir === undefined ? null : str(ob, 'catchup_source_dir', 'onboard'),
-      hand: ob.hand === undefined ? null : ((h) => ({ role: str(h, 'role', 'onboard.hand'), proofDir: str(h, 'proof_dir', 'onboard.hand'), secretLeases: strList(h.secret_leases, 'onboard.hand.secret_leases') }))(rec(ob.hand, 'onboard.hand')) },
+      hand: ob.hand === undefined ? null : ((h) => ({ role: str(h, 'role', 'onboard.hand'), proofDir: str(h, 'proof_dir', 'onboard.hand'), secretLeases: strList(h.secret_leases, 'onboard.hand.secret_leases'),
+        relayLeases: h.relay_leases === undefined ? [] : strList(h.relay_leases, 'onboard.hand.relay_leases') }))(rec(ob.hand, 'onboard.hand')) },
     drillTasks: Array.isArray(d.drill_tasks) && d.drill_tasks.length ? (d.drill_tasks as unknown[]).map((t, i) => strList(t, `drill_tasks[${i}]`)) : fail('drill_tasks must be a non-empty list of test lists'),
     goingAway: { dir: str(ga, 'dir', 'going_away'), keepAfterGoneMin: num(ga, 'keep_after_gone_min', 'going_away'), goneGraceS: num(ga, 'gone_grace_s', 'going_away') },
     decide: { jevSite: str(de, 'jev_site', 'decide'), ruleFallback: bool(de, 'rule_fallback', 'decide') },
@@ -168,11 +179,6 @@ export function parseSpotPolicy(text: string): SpotPolicy {
 }
 /** The worker checkout a golden image carries: `~/<HQ root segment (registry default)>/<providers.repo_subdir>`. */
 export function workerRepoDir(pol: SpotPolicy): string { return `~/${DEFAULT_SEAT_STATE_SEGMENTS[0]}/${pol.providers.repoSubdir}`; }
-/** The world registry's healthy, non-HQ, non-spot hosts with any of the roles — read per launch, so a host joining or leaving the fleet is picked up. */
-export function meshPeersFromWorld(roles: readonly string[], facts: ResourceFacts = resourceFacts()): string[] {
-  const want = new Set(roles);
-  return facts.hosts.filter(h => h.health === 'healthy' && !h.hq && !h.host.startsWith('spot-') && h.roles.some(r => want.has(r))).map(h => h.host);
-}
 export function loadSpotPolicy(path = spotPolicyPath()): SpotPolicy { return parseSpotPolicy(readFileSync(path, 'utf8')); }
 
 /** The actuator's offer JSON (camelCase · provider plumbing folded in). */
@@ -541,7 +547,7 @@ type ActResult = { status: number | null; stdout: string; stderr: string };
 export interface SpotDeps {
   now: Date; root: string; seatState: string; policy: SpotPolicy;
   /** scripts/res/spot-actuator.sh <step> <host> <offer-json> */
-  spotAsync?(step: string, host: string, offer: Record<string, unknown> | null): Promise<ActResult>;
+  spotAsync?(step: string, host: string, offer: Record<string, unknown> | null, signal?: AbortSignal): Promise<ActResult>;
   resAsync?(step: string, host: string, tag: string): Promise<ActResult>;
   spot(step: string, host: string, offer: Record<string, unknown> | null): ActResult;
   /** scripts/res/res-actuator.sh <step> <host> <tag> (signal · the onboarding door) */
@@ -555,6 +561,7 @@ export interface SpotDeps {
   rosterSampleMin(): number;
   /** the onboarding door (default: onboardHost over `res`) */
   onboard?(host: string): OnboardOutcome;
+  onboardSafety?: Pick<OnboardDeps, 'sourceTree' | 'registryHealth'>;
   /** SPOT-CATCHUP-TO-HQ: the HQ's installed eln commit (install.json) · null = unknown (catch-up only checks that eln runs) */
   hqSha?(): string | null;
   /** the world registry row of a spot host (resource-facts policy.json hosts.<host>) — pregate facts and the fleet pool read it */
@@ -752,8 +759,8 @@ export async function nodeDecide(d: SpotDeps): Promise<Out> {
   return { outcome: decision.choice, host: decision.host, decidedBy: decision.decidedBy };
 }
 
-const actuateSpot = async (d: SpotDeps, step: string, host: string, args: Rec | null): Promise<ActResult> =>
-  d.spotAsync ? d.spotAsync(step, host, args) : d.spot(step, host, args);
+const actuateSpot = async (d: SpotDeps, step: string, host: string, args: Rec | null, signal?: AbortSignal): Promise<ActResult> =>
+  d.spotAsync ? d.spotAsync(step, host, args, signal) : d.spot(step, host, args);
 
 /** Reserve a budgeted wave before sending parallel requests. Retry stock misses on unused offers only. */
 export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
@@ -966,7 +973,15 @@ async function handGate(d: SpotDeps, w: SpotWorker, offer: SpotOffer | undefined
   if (!family || !readHandProof(d, family)) return { roles: without, held: `no fleet capsule PASS yet on image ${family ?? '?'} (spot-workers hand-proof)` };
   if (!d.lease) return { roles: without, held: 'no lease port' };
   const l = await d.lease(w.host, h.secretLeases);
+  if (l.ok) await relayLease(d, w.host, h.relayLeases);
   return l.ok ? { roles: [...all], held: null } : { roles: without, held: `secret lease: ${l.detail.slice(0, 160)}` };
+}
+/** HQ-ACP-RELAY (WORKER-UNIFY §20): the relay token onto a hand host — best effort. A failure never holds the hand role: the capsule
+ *  then names «no brain-relay token» and thinks with its fallback brain (the keys above). The event says which. */
+async function relayLease(d: SpotDeps, host: string, ids: readonly string[]): Promise<void> {
+  if (!ids.length || !d.lease) return;
+  const r = await d.lease(host, [...ids]).catch((e: unknown) => ({ ok: false, detail: String((e as Error)?.message ?? e) }));
+  event(d, { kind: 'relay-lease', host, ok: r.ok, detail: r.detail.slice(0, 200) });
 }
 function registerSpotRow(d: SpotDeps, w: SpotWorker, roles: string[], ncpu: number | null): void {
   d.facts.register(w.host, { roles, paid: true, paidApproved: true, preemptible: true, ...(ncpu !== null ? { ncpu } : {}), priority: 40,
@@ -994,6 +1009,7 @@ export async function nodeHand(d: SpotDeps, step: 'hand-lease' | 'hand-proof', h
   if (step === 'hand-lease') {
     const l = await d.lease(host, h.secretLeases);
     event(d, { kind: 'hand-lease', host, ok: l.ok, detail: l.detail.slice(0, 200) });
+    if (l.ok) await relayLease(d, host, h.relayLeases);
     return { outcome: l.ok ? 'ok' : 'fail', detail: l.detail };
   }
   if (!batchId || !/^[A-Za-z0-9._-]+$/.test(batchId)) return { outcome: 'error', error: 'batch id required' };
@@ -1035,7 +1051,7 @@ async function onboardSpotWorker(d: SpotDeps, fleet: SpotFleet, w: SpotWorker): 
       : step === 'smoke' ? actuateSpot(d, 'smoke', host, { ...(offer ? offerArg(offer, d.policy) : {}), repoDir: workerRepoDir(d.policy), tests: d.policy.onboard.smokeTests })
       : d.resAsync ? d.resAsync(step, host, tag) : d.res(step, host, tag);
   let o = d.onboard ? d.onboard(w.host) : await onboardHostAsync(d.root, w.host,
-    { requester: 'guardian-spot', reason: `spot worker ${w.offerId}` }, { actuate, now: d.now, smokePr: 'spot-task' });
+    { requester: 'guardian-spot', reason: `spot worker ${w.offerId}` }, { actuate, now: d.now, smokePr: 'spot-task', ...d.onboardSafety });
   let held: string | null = null;
   if (o.outcome === 'registered') {
     // the world registry: the guardian's own spot host row (roles ⊕ paid ⊕ preemptible) — pregate world facts, the fleet pool and the
@@ -1197,26 +1213,60 @@ function stepdownTick(d: SpotDeps): Out {
 
 // ── guardian-spot-watch ─────────────────────────────────────────────────────────────────────────────────────────────
 /** Every live spot worker: watcher notice (ssh) ⊕ cloud state → going-away fact ⊕ draining ⊕ out of the ready pool. */
-export function nodeWatch(d: SpotDeps): Out {
+export async function nodeWatch(d: SpotDeps): Promise<Out> {
+  const { concurrency, deadlineS, writeReserveS } = d.policy.watch;
+  const cutoff = performance.now() + (deadlineS - writeReserveS) * 1000;
+  const expired = new AbortController();
+  const eligible = (w: SpotWorker) => live(w) && w.state !== 'launching';
+  const workers = loadFleet(d.root).workers.filter(eligible);
+  const observations = new Map<string, { fact: GoingAwayFact | null; cloudGone: boolean }>();
+  let cursor = 0;
+  const probe = async () => {
+    while (!expired.signal.aborted && performance.now() < cutoff) {
+      const w = workers[cursor++];
+      if (!w) return;
+      try {
+        const offer = offerById(d.policy, w.offerId);
+        const args = offer ? offerArg(offer, d.policy) : null;
+        const n = await actuateSpot(d, 'notice', w.host, args, expired.signal);
+        let fact = n.status === 0 ? noticeToFact(n.stdout, w) : null;
+        let cloudGone = false;
+        if (!fact && args && performance.now() < cutoff && !expired.signal.aborted) {
+          const c = lastJson(await actuateSpot(d, 'cloud', w.host, args, expired.signal));
+          const st = String(c.state ?? '');
+          if (['gone', 'terminated', 'shutting-down', 'stopping', 'stopped', 'suspended'].includes(st)) {
+            cloudGone = true;
+            fact = { schema: 1, host: w.host, reason: 'spot-preempt', source: `cloud-api:${st}${c.reason ? `:${String(c.reason)}` : ''}`,
+              noticeAt: d.now.toISOString(), goneBy: new Date(d.now.getTime() + d.policy.goingAway.goneGraceS * 1000).toISOString(),
+              provider: w.provider, writer: 'guardian.spot-watch' };
+          }
+        }
+        if (!expired.signal.aborted && performance.now() < cutoff) observations.set(w.host, { fact, cloudGone });
+      } catch {
+        // A failed probe leaves this worker in skipped and can be retried next tick.
+      }
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, Math.max(0, cutoff - performance.now()));
+  });
+  try {
+    await Promise.race([deadline, Promise.all(Array.from({ length: Math.min(concurrency, workers.length) }, probe))]);
+  } finally {
+    clearTimeout(timer);
+    expired.abort();
+  }
+
+  const skipped = workers.filter(w => !observations.has(w.host)).map(w => w.host);
+  // Other nodes can update the fleet while probes are in flight.
   const fleet = loadFleet(d.root);
   const dir = goingAwayDir(d);
   const wrote: string[] = []; const gone: string[] = [];
-  for (const w of fleet.workers.filter(x => live(x) && x.state !== 'launching')) {
-    const offer = offerById(d.policy, w.offerId);
-    let fact: GoingAwayFact | null = null;
-    const n = d.spot('notice', w.host, offer ? offerArg(offer, d.policy) : null);
-    if (n.status === 0) fact = noticeToFact(n.stdout, w);
-    let cloudGone = false;
-    if (!fact && offer) {
-      const c = lastJson(d.spot('cloud', w.host, offerArg(offer, d.policy)));
-      const st = String(c.state ?? '');
-      if (['gone', 'terminated', 'shutting-down', 'stopping', 'stopped', 'suspended'].includes(st)) {
-        cloudGone = true;
-        const at = d.now.toISOString();
-        fact = { schema: 1, host: w.host, reason: 'spot-preempt', source: `cloud-api:${st}${c.reason ? `:${String(c.reason)}` : ''}`, noticeAt: at,
-          goneBy: new Date(d.now.getTime() + d.policy.goingAway.goneGraceS * 1000).toISOString(), provider: w.provider, writer: 'guardian.spot-watch' };
-      }
-    }
+  for (const w of fleet.workers.filter(eligible)) {
+    const observation = observations.get(w.host);
+    if (!observation) continue;
+    const { fact, cloudGone } = observation;
     if (!fact) continue;
     if (w.state !== 'draining' || !w.notice) {
       writeGoingAway(dir, fact); wrote.push(w.host);
@@ -1233,10 +1283,10 @@ export function nodeWatch(d: SpotDeps): Out {
     }
   }
   fleet.preemptions = fleet.preemptions.filter(p => minutesBetween(d.now, parseTs(p.at) ?? d.now) <= 24 * 60);
-  saveFleet(d, fleet);
   const pruned = pruneGoingAway(dir, d.policy.goingAway.keepAfterGoneMin, d.now);
-  writeJson(join(dirOf(d), 'watch-last.json'), { ts: d.now.toISOString(), wrote, gone, pruned });   // the watch graph goal
-  return { outcome: wrote.length || gone.length ? 'notice' : 'quiet', wrote, gone, pruned };
+  writeJson(join(dirOf(d), 'watch-last.json'), { ts: d.now.toISOString(), wrote, gone, pruned, skipped });   // Record the probe result before waiting for the fleet lock.
+  saveFleet(d, fleet);
+  return { outcome: wrote.length || gone.length ? 'notice' : 'quiet', wrote, gone, pruned, skipped };
 }
 
 export function nodeWatchVerify(d: SpotDeps): Out {
@@ -1268,8 +1318,8 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
     const r = spawnSync(bin, args, { encoding: 'utf8', timeout });
     return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
   };
-  const runAsync = (bin: string, args: string[], timeout: number): Promise<ActResult> => new Promise(resolve => {
-    execFile(bin, args, { encoding: 'utf8', timeout }, (error, stdout, stderr) => {
+  const runAsync = (bin: string, args: string[], timeout: number, signal?: AbortSignal): Promise<ActResult> => new Promise(resolve => {
+    execFile(bin, args, { encoding: 'utf8', timeout, signal }, (error, stdout, stderr) => {
       resolve({ status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr: stderr || error?.message || '' });
     });
   });
@@ -1282,7 +1332,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       try { const c = (JSON.parse(readFileSync(join(homedir(), '.local', 'share', 'elanous', 'install.json'), 'utf8')) as { commit?: unknown }).commit; return typeof c === 'string' ? c : null; } catch { return null; }
     },
     spot: (step, host, offer) => run(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t[step] ?? 120_000),
-    spotAsync: (step, host, offer) => runAsync(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t[step] ?? 120_000),
+    spotAsync: (step, host, offer, signal) => runAsync(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t[step] ?? 120_000, signal),
     resAsync: (step, host, tag) => runAsync(process.env.ELANOUS_RES_ACTUATOR || DEFAULT_RES_ACTUATOR, [step, host, tag], step === 'signal' ? 30_000 : 900_000),
     res: (step, host, tag) => run(process.env.ELANOUS_RES_ACTUATOR || DEFAULT_RES_ACTUATOR, [step, host, tag], step === 'signal' ? 30_000 : 900_000),
     leases: () => loadLeases(root),
@@ -1435,7 +1485,7 @@ export async function runDrill(step: string, d: SpotDeps, host?: string): Promis
     case 'drill-notice': {
       if (!host) return { outcome: 'error', error: 'host required' };
       const s = d.spot('simulate', host, null);
-      return { outcome: s.status === 0 ? 'ok' : 'fail', notice: s.stdout.trim().split('\n').at(-1), watch: nodeWatch(d) };
+      return { outcome: s.status === 0 ? 'ok' : 'fail', notice: s.stdout.trim().split('\n').at(-1), watch: await nodeWatch(d) };
     }
     case 'drill-retire': return host ? nodeRetire(d, host) : { outcome: 'error', error: 'host required' };
     default: return { outcome: 'error', error: `unknown drill step ${step}` };

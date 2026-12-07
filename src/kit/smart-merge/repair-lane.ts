@@ -28,6 +28,8 @@
  * 판단 근거 = each row's result · why · resolved rules · receipt verdict / 수복과 인계 = the repair push (the land graph lands the new
  * head on its kept or focused receipt) · the rework case ladder (writer → coordinator → eln OP) · unrepairable = off the land line.
  */
+import { createHash } from 'node:crypto';
+import { checkConcurrentDefinitions, concurrentDefinitionCard } from './semantic-guard.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -57,14 +59,51 @@ export interface RepairPolicy {
   readonly focusedRoute: string;
   /** «repaired → waiting for a land slot» over land slot cap × this → one case to the guardian (land_slot_wait_p50). */
   readonly landWaitAlarmPerCap: number;
+  /** Registry files merged by key (policy.yaml `registry_files.paths`) — settled in pre-sort when `registryListKeys` is active. */
+  readonly registryPaths?: readonly string[];
+  /** Key fields for keyed-list registry merges (policy.yaml `registry_files.list_keys`, e.g. `['id']` from #41497). */
+  readonly registryListKeys?: readonly string[];
+  /** Content hash of smart-merge policy + registry-merge engine — invalidates stale `semanticOnHead` / `rework` cache on upgrade. */
+  readonly engineHash?: string;
 }
 export const POLICY_PATH = join(import.meta.dir, 'policy.yaml');
+const REGISTRY_MERGE_SOURCE = join(import.meta.dir, 'registry-merge.ts');
+const REGISTRY_MERGE_BUILT = join(import.meta.dir, 'registry-merge.js');
+let cachedEngineHash: string | null = null;
+/** Deterministic fingerprint of smart-merge policy + registry-merge engine (REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE).
+ *  Changes whenever policy.yaml (`registry_files.paths` / `list_keys` / `repair_lane`) or `registry-merge` changes so
+ *  stale `semantic-conflict` / `rework` cache entries from an older build are re-evaluated once on the same PR head. */
+export function smartMergeEngineHash(opts?: { policyPath?: string; policyText?: string; registryMergePath?: string; registryMergeText?: string }): string {
+  const isDefault = !opts || (opts.policyPath === undefined && opts.policyText === undefined && opts.registryMergePath === undefined && opts.registryMergeText === undefined);
+  if (isDefault && cachedEngineHash) return cachedEngineHash;
+  const h = createHash('sha256');
+  let policyText = opts?.policyText;
+  if (policyText === undefined) {
+    try { policyText = readFileSync(opts?.policyPath ?? POLICY_PATH, 'utf8'); } catch { policyText = ''; }
+  }
+  let mergeText = opts?.registryMergeText;
+  if (mergeText === undefined) {
+    const candidates = opts?.registryMergePath ? [opts.registryMergePath] : [REGISTRY_MERGE_SOURCE, REGISTRY_MERGE_BUILT];
+    mergeText = '';
+    for (const p of candidates) {
+      try { if (existsSync(p)) { mergeText = readFileSync(p, 'utf8'); break; } } catch { /* next */ }
+    }
+  }
+  h.update('smart-merge-engine/1\0');
+  h.update(policyText);
+  h.update('\0');
+  h.update(mergeText);
+  const digest = h.digest('hex').slice(0, 16);
+  if (isDefault) cachedEngineHash = digest;
+  return digest;
+}
 const posInt = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
 const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every(x => typeof x === 'string' && x.length > 0) ? v as string[] : null);
 /** The `repair_lane:` section · null = missing / malformed (the lane then does nothing — fail-closed). */
 export function parseRepairPolicy(text: string): RepairPolicy | null {
   try {
-    const r = (parseYaml(text) as Record<string, any> | null)?.repair_lane;
+    const doc = parseYaml(text) as Record<string, any> | null;
+    const r = doc?.repair_lane;
     if (!r || typeof r !== 'object') return null;
     const [refusalsMin, windowH, staleBehind, perTickMax, maxFailures, parallel, landWaitAlarmPerCap] = [r.refusals_min, r.window_h, r.stale_behind, r.per_tick_max, r.max_failures, r.parallel, r.land_wait_alarm_per_cap].map(posInt);
     if (!refusalsMin || !windowH || !staleBehind || !perTickMax || !maxFailures || !parallel || !landWaitAlarmPerCap) return null;
@@ -83,13 +122,22 @@ export function parseRepairPolicy(text: string): RepairPolicy | null {
     for (const f of r.fix ?? []) { const a = strs(f); if (!a) return null; fix.push(a); }
     const refusalsMinByClass: Record<string, number> = {};
     for (const [cls, n] of Object.entries(r.refusals_min_by_class ?? {})) { const v = posInt(n); if (!v) return null; refusalsMinByClass[cls] = v; }
+    const rf = doc?.registry_files;
+    const registryPaths = Array.isArray(rf?.paths) ? rf.paths.map(String).filter(Boolean) : undefined;
+    const registryListKeys = Array.isArray(rf?.list_keys) ? rf.list_keys.map(String).filter(Boolean) : undefined;
     return { refusalsMin, refusalsMinByClass, windowH, staleBehind, perTickMax, maxFailures, takeMain, mainDeletionWins, mainWinsKeys, generators, fix,
       parallel, landWaitAlarmPerCap, focusedRoute: r.focused_route.trim(),
-      reworkOwnerFallback: typeof r.rework_owner_fallback === 'string' && r.rework_owner_fallback.trim() ? r.rework_owner_fallback.trim() : 'DSP' };
+      reworkOwnerFallback: typeof r.rework_owner_fallback === 'string' && r.rework_owner_fallback.trim() ? r.rework_owner_fallback.trim() : 'DSP',
+      ...(registryPaths ? { registryPaths } : {}),
+      ...(registryListKeys ? { registryListKeys } : {}) };
   } catch { return null; }
 }
 export function loadRepairPolicy(path = POLICY_PATH): RepairPolicy | null {
-  try { return parseRepairPolicy(readFileSync(path, 'utf8')); } catch { return null; }
+  try {
+    const text = readFileSync(path, 'utf8');
+    const parsed = parseRepairPolicy(text);
+    return parsed ? { ...parsed, engineHash: smartMergeEngineHash(path === POLICY_PATH ? undefined : { policyPath: path, policyText: text }) } : null;
+  } catch { return null; }
 }
 
 /** Glob → RegExp: `**` any depth · `*` one segment · everything else literal. */
@@ -251,7 +299,7 @@ export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | '
 
 // ── ① targets · ⑥ unrepairable · the ledger ───────────────────────────────────────────────────────────────────────
 
-export interface RepairRow { at: string; pr: number; head: string; result: RepairResultKind; why: string; newHead?: string; synthetic?: boolean }
+export interface RepairRow { at: string; pr: number; head: string; result: RepairResultKind; why: string; cause?: 'train-pretsc'; newHead?: string; synthetic?: boolean; engineHash?: string }
 export const repairLedgerPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-lane.jsonl');
 export function readRepairRows(stateRoot: string): RepairRow[] {
   const p = repairLedgerPath(stateRoot);
@@ -266,13 +314,16 @@ export function appendRepairRow(stateRoot: string, row: RepairRow): void {
 const FAILURES: readonly RepairResultKind[] = ['red', 'failed'];
 /** PR·head → why it is off the land line: a rework case (an author must decide) · max_failures failed repairs (unrepairable). */
 export type ExcludedState = 'rework' | 'unrepairable' | 'vanished';
+export interface RepairExclusion { state: ExcludedState; why: string; detail: string; cause?: RepairRow['cause'] }
 /** `detail` = the deciding repair row's full why (LAND-AUTOFIX-ON-MERGE-CONFLICT reads its conflict file list). */
-export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures'>): Map<string, { state: ExcludedState; why: string; detail: string }> {
-  const fails = new Map<string, number>(); const out = new Map<string, { state: ExcludedState; why: string; detail: string }>();
+export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures' | 'engineHash'>): Map<string, RepairExclusion> {
+  const fails = new Map<string, number>(); const out = new Map<string, RepairExclusion>();
   for (const r of rows) {
     const k = `${r.pr}@${r.head}`;
     if (r.result === 'vanished') out.set(k, { state: 'vanished', why: `repair lane: content vanished — the PR's own diff is empty after a main merge (close recommended · ${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
-    if (r.result === 'rework') out.set(k, { state: 'rework', why: `repair lane: semantic conflict — the author reworks (${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
+    if (r.result === 'rework' && r.cause === 'train-pretsc') {
+      out.set(k, { state: 'rework', cause: r.cause, why: 'repair lane: the car failed its standalone typecheck', detail: r.why });
+    } else if (r.result === 'rework' && (!policy.engineHash || r.engineHash === policy.engineHash)) out.set(k, { state: 'rework', why: `repair lane: semantic conflict — the author reworks (${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
     if (FAILURES.includes(r.result)) {
       const n = (fails.get(k) ?? 0) + 1; fails.set(k, n);
       if (n >= policy.maxFailures && !out.has(k)) out.set(k, { state: 'unrepairable', why: `repair lane: unrepairable after ${n} failed repairs (${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
@@ -285,8 +336,8 @@ export function landExcluded(stateRoot: string, prs: readonly { number: number; 
   return new Map([...landExcludedDetail(stateRoot, prs, policy)].map(([n, e]) => [n, e.why] as const));
 }
 /** landExcluded with the state and the deciding row's full why (LAND-AUTOFIX-ON-MERGE-CONFLICT routes rework heads by it). */
-export function landExcludedDetail(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, { state: ExcludedState; why: string; detail: string }> {
-  const out = new Map<number, { state: ExcludedState; why: string; detail: string }>();
+export function landExcludedDetail(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, RepairExclusion> {
+  const out = new Map<number, RepairExclusion>();
   if (!policy) return out;
   const ex = excludedHeads(readRepairRows(stateRoot).filter(r => !r.synthetic), policy);
   for (const p of prs) { const e = ex.get(`${p.number}@${p.head}`); if (e) out.set(p.number, e); }
@@ -294,7 +345,7 @@ export function landExcludedDetail(stateRoot: string, prs: readonly { number: nu
 }
 
 export interface TargetPr { number: number; head: string; branch: string | null; draft?: boolean; crossRepo?: boolean; base?: string; createdAt?: string }
-export interface LandRow { at: string; pr: number; head: string; event: string; cls?: string; why?: string; result?: string; synthetic?: boolean }
+export interface LandRow { at: string; pr: number; head: string; event: string; cls?: string; why?: string; result?: string; synthetic?: boolean; engineHash?: string }
 export interface TriageRow { pr: number; head: string; cls: string; why: string }
 /** ③ pre-sort class (cheap · `git merge-tree` without a worktree): a vanished · b mechanical (fast lane, no focused run) ·
  *  c semantic (straight to the writer's rework case — no repair slot) · d normal repair. */
@@ -318,6 +369,7 @@ export function selectTargets(o: {
   p0?: ReadonlySet<number>; classify?: (t: Target) => { cls: TargetClass; why: string };
   /** ④ PR·heads the event entrance woke the lane for (`pr@head`) — right after roster P0. */
   woken?: ReadonlySet<string>;
+  freshness?: ReadonlySet<string>;
 }): { targets: Target[]; waiting: number; vanished: Target[]; semantic: Target[]; byClass: Record<TargetClass, number> } {
   const since = o.nowMs - o.policy.windowH * 3_600_000;
   const ex = excludedHeads(o.repairRows, o.policy);
@@ -329,6 +381,10 @@ export function selectTargets(o: {
   for (const p of o.prs) {
     // only PRs onto main: a stacked / release-branch PR must never get a main merge pushed into it
     if (!p.branch || p.crossRepo || (p.base !== undefined && p.base !== 'main')) continue;
+    // REPAIR-LANE-SKIP-DRAFTS (12-07 18:5x KST · Claude OP P0): a draft never lands (the land graph skips it), yet the oldest-wait order
+    // put old ≥ stale_behind drafts first — 12-07 00–09Z the lane repaired 77 heads, 3 landed; of 75 traced, 39 were drafts the land
+    // graph then skipped. A draft takes no repair slot; marked ready, it is refused for churn and comes back here on that head.
+    if (p.draft) continue;
     const k = `${p.number}@${p.head}`;
     if (ex.has(k) || done.has(k) || ratchetRefused.has(k)) continue; // ratchetRefused: a main merge cannot fix a ratchet refusal on this exact head (supersedes-side fix, #41423)
     const churnRows = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && Date.parse(r.at) >= since &&
@@ -341,8 +397,9 @@ export function selectTargets(o: {
     const triage = o.triage.some(t => t.pr === p.number && t.head === p.head && t.cls === 'incident' && /merge-conflict|stale-base|conflict/i.test(t.why));
     const behind = refusedEnough || triage ? null : o.behind(p.head);
     const stale = behind !== null && behind >= o.policy.staleBehind;
-    if (!refusedEnough && !triage && !stale) continue;
-    const why = [refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
+    const freshness = o.freshness?.has(k);
+    if (!refusedEnough && !triage && !stale && !freshness) continue;
+    const why = [freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
     const first = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
       .map(r => r.at).sort()[0];
     const waitedSince = first ?? p.createdAt;
@@ -364,9 +421,23 @@ export function selectTargets(o: {
 
 /** ③ The cheap pre-sort of one target: `git merge-tree --write-tree` (no worktree · no checkout) of main and the head.
  *  clean ⊕ the result equals main ignoring whitespace → vanished (a · e.g. #40922) · clean → mechanical (b) · every conflicted
- *  path is policy-settled (take_main · main_deletion_wins · main_wins_keys) → mechanical (b) · the land graph's smart-merge
- *  already said semantic on this head and a conflicted path is outside the policy → semantic (c) · else normal (d). */
-export function classifyTarget(git: GitRun, o: { head: string; main: string; policy: RepairPolicy; semanticOnHead: boolean }): { cls: TargetClass; why: string } {
+ *  path is policy-settled (take_main · main_deletion_wins · main_wins_keys · keyed-list registry_files when not already semantic
+ *  under the current engineHash) → mechanical (b) · the land graph's smart-merge already said semantic on this head under the
+ *  current engineHash and a conflicted path is outside the policy → semantic (c) · else normal (d). */
+export function classifyTarget(git: GitRun, o: { head: string; main: string; policy: RepairPolicy; semanticOnHead: boolean; semanticEngineHash?: string | null }): { cls: TargetClass; why: string } {
+  // Axis 2: invalidate stale semanticOnHead cache when policy/registry-merge engineHash moved forward.
+  const effectiveSemantic = o.semanticOnHead && (
+    o.semanticEngineHash === undefined || !o.policy.engineHash || o.semanticEngineHash === o.policy.engineHash
+  );
+  if (effectiveSemantic) {
+    const base = git(['merge-base', o.head, o.main]);
+    if (base.status === 0 && base.stdout.trim()) {
+      const check = checkConcurrentDefinitions(git, base.stdout.trim(), o.head, o.main);
+      if (check.ok && check.conflicts.length) {
+        return { cls: 'semantic', why: concurrentDefinitionCard(check.conflicts) };
+      }
+    }
+  }
   const mt = git(['merge-tree', '--write-tree', '--name-only', '--no-messages', o.main, o.head]);
   if (mt.status !== 0 && mt.status !== 1) return { cls: 'normal', why: `merge-tree rc ${mt.status}: ${mt.stderr.trim().slice(0, 120)}` };
   const [tree = '', ...rest] = mt.stdout.split('\n');
@@ -377,10 +448,15 @@ export function classifyTarget(git: GitRun, o: { head: string; main: string; pol
     return { cls: 'mechanical', why: 'clean main merge' };
   }
   const files = [...new Set(rest.map(l => l.trim()).filter(Boolean))];
-  const settled = (f: string) => matchesAny(f, o.policy.takeMain) || matchesAny(f, o.policy.mainDeletionWins) || f in o.policy.mainWinsKeys;
+  // Axis 1: keyed-list registry files (`registry_files.paths` + `list_keys`) are settled by registry-merge unless the current
+  // engineHash already proved a same-key semantic clash on this exact head.
+  const regPaths = o.policy.registryPaths ?? [];
+  const hasListKeys = (o.policy.registryListKeys?.length ?? 0) > 0;
+  const registrySettled = (f: string) => !effectiveSemantic && hasListKeys && regPaths.includes(f);
+  const settled = (f: string) => matchesAny(f, o.policy.takeMain) || matchesAny(f, o.policy.mainDeletionWins) || f in o.policy.mainWinsKeys || registrySettled(f);
   const open = files.filter(f => !settled(f));
   if (!open.length) return { cls: 'mechanical', why: `policy-settled conflicts only: ${files.slice(0, 4).join(', ')}` };
-  if (o.semanticOnHead) return { cls: 'semantic', why: `smart-merge said semantic on this head · open: ${open.slice(0, 4).join(', ')}` };
+  if (effectiveSemantic) return { cls: 'semantic', why: `smart-merge said semantic on this head · open: ${open.slice(0, 4).join(', ')}` };
   return { cls: 'normal', why: `conflicts the ladder decides: ${open.slice(0, 4).join(', ')}` };
 }
 
@@ -422,14 +498,15 @@ export const repairLaneLine = (b: RepairBoard | null | undefined): string =>
 /** ④ The event entrance: the land graph writes the newest churn refusal here (one rewrite per new PR·head — a re-recorded row of
  *  the same head never rewrites it) · the landing-repair trigger (condition state-changed) fires on it · the run puts it first. */
 export const repairWakePath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-wake.json');
-export interface RepairWake { at: string; prs: Array<{ pr: number; head: string; at: string }> }
+interface RepairWakeEntry { pr: number; head: string; at: string; freshness?: true }
+export interface RepairWake { at: string; prs: RepairWakeEntry[] }
 export function readRepairWake(stateRoot: string): RepairWake | null {
   try { const w = JSON.parse(readFileSync(repairWakePath(stateRoot), 'utf8')) as RepairWake; return Array.isArray(w?.prs) ? w : null; } catch { return null; }
 }
 /** Record one churn event · true = written (a new PR·head) · false = already there (dedupe) · keeps the newest `keep` entries. */
-export function noteRepairWake(stateRoot: string, ev: { pr: number; head: string; at: string }, keep = 50): boolean {
+export function noteRepairWake(stateRoot: string, ev: RepairWakeEntry, keep = 50): boolean {
   const cur = readRepairWake(stateRoot)?.prs ?? [];
-  if (cur.some(x => x.pr === ev.pr && x.head === ev.head)) return false;
+  if (cur.some(x => x.pr === ev.pr && x.head === ev.head && (!ev.freshness || x.freshness))) return false;
   const next: RepairWake = { at: ev.at, prs: [...cur.filter(x => x.pr !== ev.pr), ev].slice(-keep) };
   mkdirSync(dirname(repairWakePath(stateRoot)), { recursive: true });
   const tmp = `${repairWakePath(stateRoot)}.${process.pid}.tmp`;

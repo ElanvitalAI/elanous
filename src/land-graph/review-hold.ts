@@ -1,3 +1,4 @@
+import { coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
 // LAND-TRAIN-HOLD-REVIEW-REQUIRED (0.4.6 P0 · 12-05 incident) — the one review admission gate of the land graph and the land
 // train. Policy = graphs/policies/land-review-hold.yaml (this file holds no numbers or names of its own).
 //
@@ -124,7 +125,7 @@ export interface ReviewRecord { readonly head: string; readonly verdict: string;
   /** REVIEW-FAIL-SECURITY-ONLY: the review's security-4 finding count · absent = unknown (a FAIL then still blocks). */
   readonly security?: number;
   /** The review's must-fix count (the FU the non-security FAIL leaves behind · shown in the admission line). */
-  readonly must?: number }
+  readonly must?: number; readonly proof?: ReviewProof; readonly settled?: boolean }
 /** One waiver row (CROWN / OP) for one head. */
 export interface ReviewWaiver {
   readonly pr: number; readonly head: string; readonly by: string; readonly reason: string; readonly at: string;
@@ -171,7 +172,7 @@ export interface ReviewHoldFacts {
 export interface CarriedReceipt { readonly kind: ReceiptKind; readonly fromHead: string; readonly patchId: string; readonly via: string }
 
 export type ReviewAdmission =
-  | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt }
+  | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true }
   | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt };
 
 /** The explicit hold mark of a PR (label · title marker) — null = none. */
@@ -220,9 +221,9 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   // A FAIL on this head (or an equal-identity head) blocks it whether or not the receipt asked for a review.
   const verdict = (r: ReviewRecord) => r.verdict.toLowerCase();
   // REVIEW-FAIL-SECURITY-ONLY: a FAIL with a counted 0 security-4 findings is a non-blocking FAIL — it clears like a WARN.
-  const nonSecurityFail = (r: ReviewRecord) => policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r)) && r.security === 0;
-  const isFail = (r: ReviewRecord) => policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
-  const mine = f.reviews.filter(r => r.head === f.head || ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same);
+  const nonSecurityFail = (r: ReviewRecord) => r.proof === undefined && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r)) && r.security === 0;
+  const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
+  const mine = f.reviews.filter(r => r.head === f.head || (!r.proof && ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same));
   const fails = mine.filter(isFail);
   const newestFailMs = fails.length ? Math.max(...fails.map(r => Date.parse(r.at)).filter(Number.isFinite)) : -Infinity;
   // A delegated waiver answers only the FAILs strictly before it: a FAIL reviewed after it — or at the very same millisecond, where
@@ -243,14 +244,16 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   if (!need) return { admit: true, via: 'not-required', why: 'review not required' };
   // An unreadable receipt security block is not cleared by a review either: re-run pregate (or a CROWN/OP waiver above).
   if (f.pregateSecurity === 'unreadable') return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
-  const clears = mine.filter(r => policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
+  const clears = mine.filter(r => r.proof ? r.settled === true : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
   const clear = [...clears].reverse().find(r => r.head === f.head) ?? clears.at(-1);
   if (clear) {
     const c = carriedOf('review-clear', clear.head);
-    const fu = nonSecurityFail(clear) ? ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)` : '';
+    const nonBlockingFailure = nonSecurityFail(clear);
+    const fu = nonBlockingFailure ? ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)` : '';
+    const evidence = nonBlockingFailure ? { nonBlockingFailure: true as const } : {};
     return c
-      ? { admit: true, via: 'carried', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on ${clear.head.slice(0, 12)} carried (PR-own diff unchanged · ${c.via})`.slice(0, 240), carried: c }
-      : { admit: true, via: 'clear', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on this head`.slice(0, 240) };
+      ? { admit: true, via: 'carried', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on ${clear.head.slice(0, 12)} carried (PR-own diff unchanged · ${c.via})`.slice(0, 240), carried: c, ...evidence }
+      : { admit: true, via: 'clear', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on this head`.slice(0, 240), ...evidence };
   }
   return { admit: false, cls: 'review-required', why: `${need} · no clearing review on this PR-own diff — \`elanous self review ${f.pr}\`` };
 }
@@ -294,9 +297,14 @@ export function createReviewIndex(configRoot: string, accept: Accept): (pr: numb
         const must = Array.isArray(m.must) ? m.must.length : 0;
         const sec = Array.isArray(m.securityFindings) ? m.securityFindings.length : 0;
         const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict;
+        const proof = readReviewProof(m);
         const list = byPr.get(m.pr) ?? [];
+        if (proof.findings) {
+          const previous = list.findIndex(r => r.head === m.head && r.proof);
+          if (previous >= 0) list.splice(previous, 1);
+        }
         list.push({ head: m.head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at: String(row.at ?? ''),
-          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), must });
+          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), must, ...(proof.findings ? { proof } : {}) });
         byPr.set(m.pr, list);
       }
     }
@@ -335,13 +343,17 @@ export function createReviewIndex(configRoot: string, accept: Accept): (pr: numb
             // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews.
             // TRAIN-REVIEW-HOLD-LEGACY-SECURITY: the file's security axis through the land graph's one reader (absent key = 0 —
             // the writer omits an empty list), never «unknown»: 12-06 #43076 · #43080 · #43090 Terra FAIL · security 0 parked.
-            rows.unshift({ head: j.headCommit, verdict: j.verdict, reviewer: String(j.model ?? '?'), at: legacyReviewAt(j, fd),
+            const proof = readReviewProof(j);
+            if (rows.some(r => r.head === j.headCommit && r.proof)) continue;
+            rows.unshift({ ...(proof.findings ? { proof } : {}), head: j.headCommit, verdict: j.verdict, reviewer: String(j.model ?? '?'), at: legacyReviewAt(j, fd),
               security: legacyReviewSecurity(j).length, ...(Array.isArray(j.mustFix) ? { must: j.mustFix.length } : {}) });
           } finally { closeSync(fd); }
         } catch { continue; }
       }
     } catch { /* no legacy dir */ }
-    return rows;
+    return rows.map(r => r.proof ? { ...r,
+      settled: coreProofSettled(r.proof, r.security === 0 ? [] : [r.security], reviewScenePass(pr, r.head)),
+    } : r);
   };
 }
 
@@ -449,7 +461,7 @@ export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchRece
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
 export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers'>, policy: ReviewHoldPolicy): string {
   return `rh:${JSON.stringify([heldMark(f, policy),
-    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null]),
+    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
 }
 

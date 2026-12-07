@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MSB1-AMBIGUOUS-ORIGIN-MAIN": {
+      "expect": "green",
+      "reason": "The pregate script records the remote tracking commit and checks only the PR path in a synthetic Git repository with colliding refs.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

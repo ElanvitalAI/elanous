@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/ELN-GIT-COMMIT-STDIN": {
+      "expect": "green",
+      "reason": "The CLI refuses stdin commit messages, reports a commit-message write failure, and leaves HEAD unchanged.",
+      "greenSince": "ELN-GIT-COMMIT-STDIN"
+    }
+  }
+}

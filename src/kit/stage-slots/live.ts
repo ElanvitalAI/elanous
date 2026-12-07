@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
-import { carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
+import { authorSlotsFrom, carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
@@ -200,7 +200,7 @@ export const OVERLOAD_RE = /overload|rate.?limit|too many requests|\b429\b|capac
 
 /** The review stage's measure since `sinceMs`: reads the ONE review stage ledger (`stage-ledger/review.jsonl` ·
  *  REVIEW-STAGE-ONE-LEDGER) when present; falls back to legacy review-acp-slots + review-results scan otherwise. */
-export function measureReviewActivity(sinceMs: number, opts: { slotRoot?: string; resultsDir?: string; stateRoot?: string; nowMs?: number; pidAlive?: (pid: number) => boolean } = {}): { inflight: number; done: number; overload: number; waiting?: number } {
+export function measureReviewActivity(sinceMs: number, opts: { slotRoot?: string; resultsDir?: string; stateRoot?: string; nowMs?: number; pidAlive?: (pid: number) => boolean } = {}): { inflight: number; done: number; overload: number; waiting?: number; waitMinutes?: readonly number[] } {
   if (!opts.slotRoot && !opts.resultsDir) {
     try {
       const { readGuardianReviewActivityLive } = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');
@@ -256,7 +256,7 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
     const waiting = typeof a.waiting === 'number' ? a.waiting : (typeof landRow?.reviewWaiting === 'number' ? landRow.reviewWaiting : 0);
     const prevCap = (readJson(stageSlotsSnapshotPath(opts.stateRoot)) as { stages?: { review?: { cap?: unknown } } } | null)?.stages?.review?.cap;
     const cap = typeof prevCap === 'number' ? prevCap : policy.stages.review.start;
-    if (recordStageSignal(reviewSignalOf({ waiting, inflight: a.inflight, cap, done: a.done, overload: a.overload }, now), { path, keepRows: policy.signalsKeepRows }))
+    if (recordStageSignal(reviewSignalOf({ waiting, inflight: a.inflight, cap, done: a.done, overload: a.overload, waitMinutes: a.waitMinutes }, now), { path, keepRows: policy.signalsKeepRows }))
       out.push(`리뷰 신호(대기 ${waiting} · 진행 ${a.inflight} · 끝 ${a.done} · 과부하 ${a.overload})`);
   }
   return out;
@@ -369,12 +369,20 @@ export function raiseSilenceIncidents(snapshot: StageSlotsSnapshot, opts: { now?
   return lines;
 }
 
-/** A review consumer's read (the review slot ledger): the guardian's review cap when fresh · null = keep the cap file. */
-export function liveReviewSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof reviewSlotsFrom> {
+/** Review capacity comes from the fresh guardian snapshot or the bounded policy start. */
+export function liveReviewSlots(opts: { now?: number; stateRoot?: string; capOverride?: () => number | null } = {}): ReturnType<typeof reviewSlotsFrom> {
   try {
     const policy = liveStageSlotsPolicy();
-    if (!policy.stages.review) return null;
-    return reviewSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+    const review = policy.stages.review;
+    if (!review) return null;
+    if (opts.capOverride) {
+      const cap = opts.capOverride();
+      if (cap !== null && Number.isSafeInteger(cap) && cap > 0) return { cap, why: 'injected review cap' };
+    } else {
+      const measured = reviewSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+      if (measured) return measured;
+    }
+    return { cap: Math.min(review.ceiling, Math.max(review.floor, review.start)), why: 'stage-slots policy start' };
   } catch { return null; }
 }
 
@@ -423,5 +431,16 @@ export function liveReleaseSlots(opts: { now?: number; stateRoot?: string } = {}
     const policy = liveStageSlotsPolicy();
     if (!policy.stages.release) return null;
     return releaseSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+  } catch { return null; }
+}
+
+/** The fleet conductor uses the fresh author cap, or the start in policy if stale. */
+export function liveAuthorSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof authorSlotsFrom> {
+  try {
+    const policy = liveStageSlotsPolicy();
+    if (!policy.stages.author) return null;
+    const now = opts.now ?? Date.now();
+    const slots = authorSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), now, policy.snapshotMaxAgeMin);
+    return slots ?? { cap: policy.stages.author.start, hostOrder: [], why: 'Author slot policy start' };
   } catch { return null; }
 }

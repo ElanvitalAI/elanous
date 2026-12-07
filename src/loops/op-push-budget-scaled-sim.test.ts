@@ -5,6 +5,10 @@
  * Expected values below are literals (not computed from the product constants).
  */
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { getUserConfig, resetUserConfig } from '../user-config/reader.js';
 import { executeNextActions, opHandMailBudgetPerHour, planAssignCap, planNextActions, poolHandCount, type NaCell, type NaHand, type NextActionState } from './op-next-action.js';
 import { readPushPolicy } from './op-next-action-live.js';
 
@@ -70,6 +74,28 @@ describe('THROTTLE-AUDIT — OP→hand push budget scales with the pool', () => 
     const plan = planNextActions(world(25, 39, { pushPolicy: { assignPerPlan: 4, handMailsPerHour: 12 } }));
     expect(plan.actions.filter(a => a.do === 'pull').length).toBe(4);
     expect(plan.handMailsPerHour).toBe(12);
+  });
+
+  test('persisted config raw.op.next limits the live planner', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-push-policy-'));
+    try {
+      const path = join(dir, 'config.json');
+      writeFileSync(path, JSON.stringify({ op: { next: { assignPerPlan: 4, handMailsPerHour: 12 } } }));
+      const pushPolicy = readPushPolicy(() => getUserConfig(path));
+      const plan = planNextActions(world(25, 39, { pushPolicy }));
+      expect(plan.actions.filter(a => a.do === 'pull')).toHaveLength(4);
+      expect(plan.handMailsPerHour).toBe(12);
+    } finally {
+      resetUserConfig();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('readPushPolicy prefers raw.op.next over conflicting cfg.op.next', () => {
+    expect(readPushPolicy(() => ({
+      op: { next: { handMailsPerHour: 40, assignPerPlan: 8 } },
+      raw: { op: { next: { handMailsPerHour: 12, assignPerPlan: 4 } } },
+    }))).toEqual({ handMailsPerHour: 12, assignPerPlan: 4 });
   });
 
   test('readPushPolicy reads config op.next and fails open to {}', () => {

@@ -1,0 +1,52 @@
+# HETERO-M2-BODY-ADAPTER-5
+# Input: ask, context.workdir (absolute), context.focused_test (relative test file).
+# Review and verify read the maker's immutable handoff. A FAIL review spends
+# one retry and records the transition. After two retries, failure needs a human.
+graph_id: make-review-verify
+version: 1
+entry_node: make
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: make
+    kind: agent
+    recipe: 'handler:body'
+    max_visits: 1
+    input: { body: codex, kind: code, allow_fallback: false }
+  - node_id: review
+    kind: decision
+    recipe: 'handler:body'
+    max_visits: 3
+    input: { body: claude-acp, kind: code, allow_fallback: false, verdict: true, handoff_from: '$make.result.handoff' }
+  - node_id: verify
+    kind: gate
+    recipe: 'handler:body'
+    max_visits: 1
+    input: { body: child-harness, kind: code, allow_fallback: false, focused_test: true, handoff_from: '$make.result.handoff' }
+  - node_id: aggregate
+    kind: subgraph
+    call: aggregate@1
+    recipe: none
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input:
+      context:
+        body_receipt: '$make.result'
+        units: []
+        aggregate:
+          merge: [files, evidence]
+          checks:
+            - { check: all-parts-done, onFail: needs-human }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: make, on: outcome, map: { done: review, failed: failed, fail: failed } }
+  - { from: review, on: outcome, map: { PASS: verify, FAIL: failed, failed: failed, fail: failed } }
+  - { from: verify, on: outcome, map: { PASS: aggregate, FAIL: failed, failed: failed, fail: failed } }
+  - { from: aggregate, on: outcome, map: { done: done, conflict: failed, needs-human: failed } }
+heal_edges:
+  - kind: retry
+    from: review
+    on: [FAIL]
+    attempts: 2
+    escalate: failed

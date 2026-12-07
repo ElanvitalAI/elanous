@@ -55,14 +55,13 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
       { pr: 41301, title: 'feat: b (STACK-CELL)', files: ['src/b.ts'] },
     ];
     const groups = findDuplicateWorkPrs(prs, { minFileOverlap: 0.8 });
-    expect(groups).toHaveLength(4);
-    expect(groups.find(g => g.id === 'mail-route-digest')).toMatchObject({ winner: 40551, superseded: [40537], stacked: [], kept: [] });
-    expect(groups.find(g => g.id === 'mail-route-digest')!.evidence[40537]).toEqual({ by: 40551, why: 'same branch as #40551' });
+    expect(groups).toHaveLength(3);
+    expect(groups.find(g => g.id === 'mail-route-digest')).toBeUndefined();
     expect(groups.find(g => g.id === 'CELL-WRITER-LEASE')).toMatchObject({ winner: 41152, superseded: [40954], kept: [] });
     expect(groups.find(g => g.id === 'CELL-WRITER-LEASE')!.evidence[40954]).toEqual({ by: 41152, why: 'changed files overlap #41152 1.00 ≥ 0.8' });
     expect(groups.find(g => g.id === 'MEM-BUS-DECISION')).toMatchObject({ winner: 41194, superseded: [], kept: [40862] });
     expect(groups.find(g => g.id === 'STACK-CELL')).toMatchObject({ winner: 41301, superseded: [], stacked: [41300] });
-    expect(countDuplicateWorkPairs(prs, { minFileOverlap: 0.8 }).pairs).toBe(2);
+    expect(countDuplicateWorkPairs(prs, { minFileOverlap: 0.8 }).pairs).toBe(1);
   });
 
   test('triageRows + applyTriage closes an older duplicate draft with evidence while leaving the winner alive -> 0 duplicate pairs', () => {
@@ -90,25 +89,25 @@ describe('DUP-PR-SAME-CELL-SUPERSEDE · work fingerprint and duplicate detection
     ];
     const opts = { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap };
 
-    expect(countDuplicateWorkPairs(openPrs, opts).pairs).toBe(2);
+    expect(countDuplicateWorkPairs(openPrs, opts).pairs).toBe(1);
     const rows = triageRows(openPrs, pol, NOW);
     expect(rows.find(r => r.pr === 40954)).toMatchObject({ cls: 'close' });
     expect(rows.find(r => r.pr === 40954)?.why).toBe('superseded by #41152 (same cell CELL-WRITER-LEASE · changed files overlap #41152 1.00 ≥ 0.8)');
     expect(rows.find(r => r.pr === 41152)).toMatchObject({ cls: 'land' });
-    expect(rows.find(r => r.pr === 40537)).toMatchObject({ cls: 'close' });
-    expect(rows.find(r => r.pr === 40537)?.why).toContain('same branch as #40551');
+    expect(rows.find(r => r.pr === 40537)).toMatchObject({ cls: 'pregate' });
     expect(rows.find(r => r.pr === 40551)).toMatchObject({ cls: 'land' });
 
     const closed: Array<{ pr: number; comment: string }> = [];
     const fx: TriageEffects = {
       ready: () => ({ ok: true }),
       close: (pr, comment) => { closed.push({ pr, comment }); return { ok: true }; },
+      notifySuperseded: () => ({ ok: true }),
       launchPregate: () => ({ ok: true, pid: 1 }),
       alive: () => false,
       incidents: () => ({ opened: [], open: 0 }),
     };
     applyTriage(rows, pol, fx, {}, new Date(NOW));
-    expect(closed.map(c => c.pr).sort((a, b) => a - b)).toEqual([40537, 40954]);
+    expect(closed.map(c => c.pr).sort((a, b) => a - b)).toEqual([40954]);
 
     const closedSet = new Set(closed.map(c => c.pr));
     const remaining = openPrs.filter(p => !closedSet.has(p.pr));

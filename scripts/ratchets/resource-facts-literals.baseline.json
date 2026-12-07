@@ -613,7 +613,9 @@
     "scripts/release-loop/unattended-release.ts": 2,
     "scripts/release-loop/tui-sim-node.ts": 1,
     "scripts/ops/rail-catchup.py": 6,
-    "scripts/ops/rail-now.sh": 10
+    "scripts/ops/rail-now.sh": 10,
+    "src/ux-sim/sim-world/ops/relay-body-live-proof.ts": 12,
+    "src/ux-sim/worlds/expect/ops/relay-body-live-proof.json": 1
   },
   "account": {
     "graphs/policies/llm/accounts.yaml": 4,
@@ -1462,7 +1464,7 @@
     "src/cli/res-cli.ts": 1,
     "src/cli/resource-cli.ts": 1,
     "src/cli/seat-cli.test.ts": 11,
-    "src/cli/seat-cli.ts": 8,
+    "src/cli/seat-cli.ts": 2,
     "src/cli/seat-close.test.ts": 6,
     "src/cli/seat-close.ts": 2,
     "src/cli/self-prompt.test.ts": 1,
@@ -1555,7 +1557,6 @@
     "src/loops/trigger-nodes.ts": 1,
     "src/memory-isolation.test.ts": 2,
     "src/memory-triage/recall-jev.test.ts": 1,
-    "src/memory.ts": 1,
     "src/msg/hand-raise-ladder.test.ts": 2,
     "src/msg/msg-hook.test.ts": 17,
     "src/msg/seat-mail-trust.ts": 1,
@@ -1591,6 +1592,7 @@
     "src/seat-loop/seat-loop-signal.test.ts": 1,
     "src/seat-loop/seat-loop.test.ts": 1,
     "src/seat-loop/traffic-signal.ts": 1,
+    "src/seat-memory/memory-files.ts": 1,
     "src/seat-memory/memory-store-split.test.ts": 2,
     "src/seat-memory/op-memory-seed.test.ts": 3,
     "src/seat-memory/op-memory-seed.ts": 3,
@@ -1600,7 +1602,9 @@
     "src/seat-memory/seat-memory.test.ts": 2,
     "src/seat-scope/stop-expiry.test.ts": 1,
     "src/seat/seat-assign-live.ts": 2,
+    "src/seat/seat-boot-card.ts": 6,
     "src/seat/seat-boot-preamble.ts": 5,
+    "src/seat/seat-handoff-boot.ts": 1,
     "src/seat/seat-identity.ts": 1,
     "src/seat/seat-local-instructions.ts": 4,
     "src/seat/seat-retro.test.ts": 1,
@@ -1646,7 +1650,6 @@
     "src/tui/seat-mail-bell.test.ts": 1,
     "src/tui/seat-mail-boot-plan.test.ts": 3,
     "src/tui/seat-mail-boot.test.ts": 10,
-    "src/tui/seat-mail-boot.ts": 1,
     "src/tui/seat-mail-bundle-pending.test.ts": 1,
     "src/tui/seat-mail-hand-raise.test.ts": 2,
     "src/tui/seat-mail-replay.test.ts": 2,
@@ -1748,7 +1751,8 @@
     "scripts/release-loop/gate-traffic-mode.ts": 1,
     "scripts/ops/rail-now.sh": 4,
     "scripts/land/tsc-remote.sh": 1,
-    "src/ux-sim/sim-world/supervisors/desktop-first-5min.ts": 4
+    "src/ux-sim/sim-world/supervisors/desktop-first-5min.ts": 4,
+    "src/ux-sim/sim-world/ops/relay-body-live-proof.ts": 1
   },
   "usage": {
     "src/self-dev/shard-run.ts": 1,

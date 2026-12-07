@@ -137,6 +137,10 @@ export interface UserConfig {
 
 export interface SecretsFile {
   version: typeof SECRETS_VERSION;
+  /** Last atomically applied secret sync generation. */
+  syncGeneration?: number;
+  /** Per-name generations for stores assembled from more than one source. */
+  secretGenerations?: Record<string, number>;
   /** id (e.g., 'tg_token') → secret value (plain text). */
   secrets: Record<string, string>;
   /** One-way receipts for crash-safe credential registration commits. */

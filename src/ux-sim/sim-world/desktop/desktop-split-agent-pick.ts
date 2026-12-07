@@ -6,15 +6,22 @@
 // Done when: the picker answers the daemon's facts — agy not installed (greyed, its install line, its key does nothing),
 //            claude signed out («Not signed in — opens on Claude Code's sign-in», still pickable) — and the Overview «New pane»
 //            chooser shows the same facts with the same keys (one list everywhere); Enter picks the recommended Elanous.
+// Done when: selecting an agent (split pane or Overview chooser) brings it to the foreground.
 // Scope: rules + the daemon route with fake PATH / sign-in; the real PTYs and the rendered page are out of scope.
 import {
   chooseLauncher, clampPaneRatio, closePane, initialPaneLayout, launcherForKey, loadPaneLayout, paneLeaves, projectTerminalRows,
-  savePaneLayout, splitPane, terminalLaunchers, type IdMint, type PaneLayout,
+  savePaneLayout, setFocus, splitPane, terminalLaunchers, type IdMint, type PaneLayout,
 } from '../../../../apps/pwa/src/lib/terminal-pane-tree.js';
+import {
+  adoptOpenedTerminal, cellLayoutPolicy, CHAT_CELL_ID, requestOpenTerminal, takeOpenRequest,
+} from '../../../../apps/pwa/src/lib/cell-layout.js';
+import { cellLayout, defaultCellState, type CellKind } from '../../../maturity/desktop-cell-layout.js';
 import { pickerChoiceForKey, pickerChoices, pickerSupply } from '../../../maturity/desktop-picker-supply.js';
-import { parseDesktopOverviewPolicy } from '../../../maturity/desktop-overview.js';
+import { DESKTOP_OVERVIEW_PANE_PATH, parseDesktopOverviewPolicy } from '../../../maturity/desktop-overview.js';
+import { handleDesktopOverviewPane } from '../../../nexus/api/desktop-overview-route.js';
 import { handleDesktopTerminalLaunchers, loadDesktopTerminalLaunchers } from '../../../nexus/api/desktop-terminal-launchers-route.js';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parse } from 'yaml';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH, type DesktopTerminalLauncherStatus } from '../../../maturity/desktop-terminal-launchers.js';
 import type { SimWorldScenario } from '../types.js';
@@ -28,6 +35,7 @@ class MemoryStorage {
   readonly map = new Map<string, string>();
   getItem(key: string): string | null { return this.map.get(key) ?? null; }
   setItem(key: string, value: string): void { this.map.set(key, value); }
+  removeItem(key: string): void { this.map.delete(key); }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -73,6 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       authorize: () => true,
       policy: () => loadDesktopTerminalLaunchers(),
       which: (command) => (command === 'agy' ? null : command),
+      agyOptions: { env: { PATH: '' }, checkExecutable: () => 'missing' },
       signIn: async () => ({ claude: false, codex: true, agy: null }),
     });
     const statuses = ((await res.json()) as { launchers: DesktopTerminalLauncherStatus[] }).launchers;
@@ -88,6 +97,49 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       enter: pickerChoiceForKey(choices, 'Enter'), sameKeys,
     });
 
+    // (d) selecting an agent brings it to the foreground (split focus + Overview chooser -> focus cell).
+    const splitFocusedOnPick = chooseLauncher(setFocus(layout, first), second, 'codex').focus === second;
+    const projectDir = join(ctx.universeRoot, 'shop-app');
+    mkdirSync(projectDir, { recursive: true });
+    const spawnedList: Array<{ cwd: string; command: string }> = [];
+    const openRes = await handleDesktopOverviewPane(
+      new Request(new URL(DESKTOP_OVERVIEW_PANE_PATH, 'http://sim.invalid'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ launcher: 'claude', projectId: 'shop-app' }),
+      }),
+      {
+        authorize: () => true,
+        policy: () => overviewPolicy,
+        projectFolder: async (id) => (id === 'shop-app' ? projectDir : null),
+        defaultFolder: () => ctx.universeRoot,
+        spawnPane: async (opts) => {
+          spawnedList.push(opts);
+          return 'split-picked-claude';
+        },
+      },
+    );
+    const spawned = spawnedList[0] ?? null;
+    const opened = (await openRes.json()) as { terminalId?: string; launcher?: string; cwd?: string };
+    const cellPolicy = cellLayoutPolicy();
+    if (opened.terminalId) requestOpenTerminal(storage, cellPolicy, 'shop-app', opened.terminalId);
+    const requestedId = takeOpenRequest(storage, cellPolicy, 'shop-app');
+    const secondReadNull = takeOpenRequest(storage, cellPolicy, 'shop-app') === null;
+    let cellSeq = 0;
+    const mintCell = (kind: CellKind): string => (kind === 'chat' ? CHAT_CELL_ID : `${kind}-${++cellSeq}`);
+    const baseCells = defaultCellState(cellPolicy, mintCell);
+    const adopted = requestedId ? adoptOpenedTerminal(baseCells, requestedId, cellPolicy, mintCell) : baseCells;
+    const foreground = cellLayout(cellPolicy, adopted, 1440, 900);
+    ctx.recorder.event('desktop.split-pick.foreground', {
+      splitFocusedOnPick,
+      opened,
+      spawned,
+      requestedId,
+      focus: adopted.focus,
+      slots: foreground.slots.map((s) => `${s.role}:${s.id}`),
+      strip: foreground.strip?.items.map((i) => i.id) ?? [],
+    });
+
     const checks = [
       { ok: JSON.stringify(grid) === JSON.stringify(['claude', 'agy', 'codex', 'eln']), reason: `the 2×2 grid does not hold four different bodies: ${JSON.stringify(grid)}` },
       { ok: refusedFifth, reason: `a fifth pane was added past max_panes ${max}` },
@@ -98,6 +150,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: by('agy').installed === false && (by('agy').fix ?? '').startsWith('Not installed — ') && splitAgyPick === null && pickerChoiceForKey(choices, agyKey) === null, reason: 'a not-installed agy is pickable or shows no install line' },
       { ok: by('claude').fix === "Not signed in — opens on Claude Code's sign-in" && pickerChoiceForKey(choices, by('claude').key!) === 'claude', reason: 'a signed-out claude is not marked or cannot be picked' },
       { ok: sameKeys && pickerChoiceForKey(choices, 'Enter') === 'eln', reason: 'the Overview chooser does not use the split picker keys, or Enter is not Elanous' },
+      {
+        ok: splitFocusedOnPick
+          && openRes.status === 200
+          && opened.terminalId === 'split-picked-claude'
+          && spawned?.command === 'claude'
+          && spawned?.cwd === projectDir
+          && requestedId === 'split-picked-claude'
+          && secondReadNull
+          && adopted.focus === 'terminal-1'
+          && JSON.stringify(foreground.slots.map((s) => `${s.role}:${s.id}`)) === JSON.stringify(['focus:terminal-1'])
+          && JSON.stringify(foreground.strip?.items.map((i) => i.id)) === JSON.stringify([CHAT_CELL_ID]),
+        reason: 'selecting an agent did not bring it to the foreground',
+      },
     ];
     for (const check of checks) ctx.recorder.event('desktop.split-pick.check', check);
     const failure = checks.find((check) => !check.ok);

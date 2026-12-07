@@ -124,6 +124,25 @@ export function fileLeaseStore(path: string): LeaseStore {
   };
 }
 
+/** The writer-lease ledger path inside an instance universe (prod `~/.elanous`, a `--test` root, or any explicit root). */
+export function cellWriterLeasePath(instanceRoot: string): string {
+  return join(instanceRoot, 'nexus', 'cell-writer-leases.jsonl');
+}
+
+/**
+ * SEAT-POOL-IDLE-IGNORES-WIP — the seats holding an ACTIVE work (WIP) lease right now: the latest row per cell
+ * (`foldLeases`), kept while `activeLease` still counts it. A hand in this set is never idle — the hand pool and the
+ * steward matching table read this before any idle classification, so a lease holder is neither an assignment
+ * candidate nor an idle-hand KPI until its lease ends.
+ */
+export function activeWipSeats(rows: readonly CellWriterLease[], nowMs: number, silenceMin?: number): ReadonlySet<string> {
+  const busy = new Set<string>();
+  for (const row of foldLeases(rows).values()) {
+    if (activeLease([row], row.version, row.cell, nowMs, silenceMin)) busy.add(seatOf(row.seat));
+  }
+  return busy;
+}
+
 export function activeLease(rows: readonly CellWriterLease[], version: string, cell: string, nowMs: number, silenceMin?: number): CellWriterLease | undefined {
   const windowMin = silenceMin ?? writerLeaseSilenceMin();
   const row = foldLeases(rows).get(keyOf(version, cell));

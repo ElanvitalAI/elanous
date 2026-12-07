@@ -4,7 +4,9 @@
 // offboarding preservation, BYOK privacy, and pending owner sign-off), and fails closed on price leaks or omissions.
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   ENTERPRISE_CONSENT_COPY,
@@ -13,6 +15,8 @@ import {
   ORG_ADMIN_VISIBLE_FIELDS,
   validateEnterpriseTermsDraft,
 } from './enterprise-terms.js';
+
+import { createMemberStore } from './member-store.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 const DRAFT_PATH = join(REPO_ROOT, 'docs/conductor/ENT-TERMS-PRIVACY-DRAFT.md');
@@ -65,4 +69,37 @@ describe('ENT-TERMS-PRIVACY (0.4.10 P0): enterprise affiliation consent, privacy
     expect(missingClauses.missingClauses).toContain('r2-admin-visible-3-fields');
     expect(missingClauses.missingClauses).toContain('r3-org-bucket-ownership');
   });
+});
+
+test('ENT-LEDGER-UNIFY-3 resolves ledger organizations on the shared member database without changing its schema', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'enterprise-terms-'));
+  const path = join(dir, 'members.sqlite');
+  try {
+    const store = createMemberStore({ path });
+    try {
+      using db = new Database(path, { readonly: true });
+      const schema = db.query('SELECT type, name, sql FROM sqlite_schema ORDER BY type, name');
+      const before = schema.all();
+      const organization = store.createOrg({
+        slug: 'example-enterprise',
+        displayName: 'Example Enterprise',
+        createdBy: 'operator',
+      });
+
+      expect(store.getOrgEnterpriseTerms(' EXAMPLE-ENTERPRISE ', 'en')).toEqual({
+        organization,
+        consent: ENTERPRISE_CONSENT_COPY.en,
+      });
+      expect(store.getOrgEnterpriseTerms(organization.id, 'ko')).toEqual({
+        organization,
+        consent: ENTERPRISE_CONSENT_COPY.ko,
+      });
+      expect(store.getOrgEnterpriseTerms('missing', 'en')).toBeNull();
+      expect(schema.all()).toEqual(before);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

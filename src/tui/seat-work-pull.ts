@@ -178,7 +178,7 @@ export function createSeatWorkPull(deps: SeatWorkPullDeps): () => { claimed: str
   // WORK-NEXT-CURRENT-BOARD-FIRST — live = the same board walk as `eln work next` (an injected deps = that one board).
   // REMOTE-HAND-KNOCK-HQ — a remote hand (its HQ wrapper named) pulls from HQ; every other seat walks this host's boards.
   const hqEln = deps.hqEln ?? (process.env.ELANOUS_HQ_ELN?.trim() || undefined);
-  const pull = deps.pull ?? ((seat: string) => knockResultOf(deps.workNextDeps ? workNext(seat, deps.workNextDeps(seat)) : hqEln ? hqWorkNext(seat, hqEln, deps.runHq) : liveWorkNext(seat), seat,
+  const pull = deps.pull ?? ((seat: string) => knockResultOf(deps.workNextDeps ? workNext(seat, deps.workNextDeps(seat), { handPull: true }) : hqEln ? hqWorkNext(seat, hqEln, deps.runHq) : liveWorkNext(seat), seat,
     { store: deps.wipStore ?? fileWipKnockStore(), now: (deps.now ?? Date.now)() }));
   const waitingOn = deps.waitingOn ?? ((seat: string) => liveSeatWaitingOn(seat, (deps.now ?? Date.now)()));
   return () => {

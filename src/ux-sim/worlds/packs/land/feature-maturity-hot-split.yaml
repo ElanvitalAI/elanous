@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HOT-FILE-SPLIT-FEATURE-MATURITY-54023C
+    module: src/ux-sim/sim-world/land/feature-maturity-hot-split.ts

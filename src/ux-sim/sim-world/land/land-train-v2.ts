@@ -12,6 +12,9 @@
 // Done when: a 30-PR queue (2 bad · 2 flaky) lands as many, sooner, than the v1 path of the same graph (no brain · no speculation).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { failureReasonFromLog } from '../../../kit/review-loop/index.js';
+import { loadReviewStagePolicy, memoryReviewLedgerStore, recordReviewResult } from '../../../kit/stage-ledger/review.js';
+import { dispatchTrainReview, trainReviewVerdict } from '../../../land-graph/train/review-dispatch.js';
 import { parseTrainSituations } from '../../../land-graph/train/adapt.js';
 import { runLandTrain, type CheckResult, type PoolHost, type ReviewResult, type ShardResult, type TrainPorts, type TrainRunResult } from '../../../land-graph/train/body.js';
 import { parseLandTrainPolicy, type Car, type ShardKind } from '../../../land-graph/train/plan.js';
@@ -165,6 +168,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const parked1202 = res.sentBack.find((s) => s.pr === 1202)?.park;
       if (res.status !== 'done' || prs(res.landed) !== '1201,1204' || fixes.join(',') !== '1203' || prs(res.sentBack) !== '1202,1203' || !parked1202 || parked1202.head !== queue[1]!.head || res.human.length)
         return fail('review routing wrong', 'lands 1201,1204 · 1202 FAIL parked on its head · 1203 stacked-fix HOLD · nobody for a person', { ...brief(res), fixes });
+      return { ok: true };
+    },
+  },
+  {
+    id: 'LAND-TRAIN-REVIEW-CWD',
+    title: 'A review refusal appears on the train review row and parks the exact head',
+    async run(ctx) {
+      const pending = car(1205, ['src/auth/e.ts']);
+      const refusal = 'PR head could not be pinned before review';
+      const childOutput = JSON.stringify({ pr: pending.pr, reviewed: false, error: refusal });
+      const { policy: reviewPolicy } = loadReviewStagePolicy();
+      if (!reviewPolicy) return fail('Review policy unavailable', 'a loaded review policy', null);
+      const io = { policy: reviewPolicy, store: memoryReviewLedgerStore() };
+      const dispatch = () => dispatchTrainReview(io, pending.pr, pending.head, new Date(SIM_T0));
+      dispatch();
+      const failureReason = failureReasonFromLog(childOutput);
+      const result = recordReviewResult(io, {
+        pr: pending.pr, head: pending.head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'terra',
+        reviewed: false, verdict: null, failed: true, failureReason: failureReason ?? 'failed',
+      }, new Date(SIM_T0));
+      if (!result.ok) return fail('Could not record the child result', 'a failed review result', result.reason);
+      const review = trainReviewVerdict({
+        admission: { admit: false, cls: 'review-required', why: 'Review required' },
+        terra: null, supplyEmpty: 'no reviewers available', dispatch, record: () => {},
+      });
+      const { res, ledger } = await run(ctx, [pending], { security: { [pending.pr]: review } });
+      const row = ledger.find(e => e.event === 'train.review' && e.pr === pending.pr);
+      const park = res.sentBack.find(e => e.pr === pending.pr)?.park;
+      ctx.recorder.event('train.review', { row, park });
+      if (row?.verdict !== 'none' || row.head !== pending.head || typeof row.why !== 'string'
+        || !row.why.includes(refusal) || park?.head !== pending.head || park.backoff !== true || res.landed.length)
+        return fail('Review refusal was not recorded with the parked head', refusal, { row, park, landed: res.landed });
       return { ok: true };
     },
   },

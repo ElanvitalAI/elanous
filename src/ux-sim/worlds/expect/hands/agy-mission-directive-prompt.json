@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/AGY-MISSION-DIRECTIVE-PROMPT": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The repeated synthetic mission publishes one result and ends within the 70-second virtual budget with zero post-completion checks."
+    }
+  }
+}

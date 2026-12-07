@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/HAND-REGISTRY-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 HETERO-M1-VERB-ON-HAND-TAB-4-1",
+      "reason": "The production registry has no hand-turn registration and rejects a synthetic hand graph."
+    }
+  }
+}

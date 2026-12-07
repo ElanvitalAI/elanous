@@ -25,12 +25,14 @@ uses:
   #   credits-by-balance     a model whose provider may spend credits now (accounts.yaml credits · budget · floor)
   # LLM-POLICY-PHASE-HAND-ORDER: walk order follows the live codex subscription phase (roles.yaml):
   #   subscription     [subscription-headroom, credits-by-balance] (FALLBACK-SUBSCRIPTION-FIRST · subscriptions before paid credits)
-  #   no-subscription  [credits-by-balance, subscription-headroom] (OR-HANDS-FIRST-CLASS · 대표 12-01 17:0x · OpenRouter before grok)
+  #   no-subscription  [subscription-headroom, credits-by-balance] — LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:0x~13:2x «agy 가 먼저 ·
+  #                    glm 구독이 남아 있으면 glm 구독 먼저 그다음 openrouter»): subscriptions (zai GLM · grok · claude · agy) before
+  #                    OpenRouter credits in BOTH phases (was credits first — OR-HANDS-FIRST-CLASS 12-01 17:0x, superseded).
   implement:
     primary: hands
     fallback_by_phase:
       subscription: [subscription-headroom, credits-by-balance]
-      no-subscription: [credits-by-balance, subscription-headroom]
+      no-subscription: [subscription-headroom, credits-by-balance]
     pays: credits_first
     on_exhausted: no-directive   # the hand keeps its seat default model · one fuel case (fuel-no-model) · never a paid bypass
 
@@ -144,9 +146,12 @@ uses:
     grades:
       # 대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash · 루프도 luna» → 23:1x «glm 구독과 grok 구독 그리고 luna
       # openrouter 로 분산» · «상을 grok 구독, 중을 glm 구독, 하를 luna 로» — each grade starts on a different payer (load spread).
-      super:  [route:grok, route:glm-plan, route:luna-openrouter]
-      high:   [route:glm-plan, route:grok, route:luna-openrouter]
-      base:   [route:luna-openrouter, route:glm-plan]
+      # LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:1x «agy 구독 상태를 보고 agy 가 먼저» · «openrouter 로 luna, hydrogen, glm, glm flash»): the
+      # agy subscription (gemini-acp · Gemini Models week 1 % used) joins every grade · base starts on the codex luna subscription ·
+      # the OpenRouter routes come last (GLM first) — mix.yaml pacing.prepaid_last keeps them at 0 while a subscription step is open.
+      super:  [route:grok, route:glm-plan, route:gemini-acp, route:glm-openrouter, route:luna-openrouter]
+      high:   [route:glm-plan, route:grok, route:gemini-acp, route:glm-openrouter, route:luna-openrouter]
+      base:   [{ route: luna-default, pay: subscription_only }, route:glm-plan, route:gemini-acp, route:glm-openrouter, route:luna-openrouter]
       # BRAIN-GRADES (GUARDIAN-TO-ELAN · 대표 12-03 04:4x «두뇌 등급» ⊕ 05:2x «sol 이 더 높은 지능» ⊕ «핵심 플레이어 = COS·수호자·OP 3 · 나머지
       # terra 급 · 반복형은 luna 급»): the judge organ of an Elan (agent.yaml `fire.brain.grade`) — runs only on a fire (budget =
       # fires/day in the agent's policies, not turns/hour). Subscription window full → the next step (LLM mix pacing) · every step

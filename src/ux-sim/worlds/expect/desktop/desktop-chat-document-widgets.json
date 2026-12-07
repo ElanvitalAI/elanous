@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-DECISION-WIDGET": {
+      "expect": "green",
+      "reason": "The real chat renderer shows a decision fence and a tool decisions artifact, and preserves malformed code and overdue status.",
+      "greenSince": "2026-12-07"
+    },
+    "desktop/DESKTOP-CHAT-PDF-CARD": {
+      "expect": "green",
+      "reason": "The real chat renderer shows a PDF answer line and a tool PDF artifact as viewer cards with Open and Download.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

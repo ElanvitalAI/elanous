@@ -14,6 +14,7 @@ import { nexusRootDir } from '../nexus/paths.js';
 import { createRoomLedger, type RoomSpace } from './room-ledger.js';
 import { cliRoomResponder, createRoomRouter, mailRoomResponder } from './room-mention-route.js';
 import { roomsDecisions } from './room-decisions.js';
+import { readRoomTelegramBindings, startRoomTelegramBridge } from './room-telegram-runtime.js';
 import { readRoomsPolicy } from './room-policy.js';
 import { createRoomsApi, type RoomsApi, type RoomsCaller } from './rooms-api.js';
 
@@ -41,9 +42,14 @@ function sessionCookie(request: Request): string | null {
   return null;
 }
 
-export function createNexusRoomsApi(deps: NexusRoomsDeps): RoomsApi {
+export interface NexusRoomsApi extends RoomsApi {
+  readonly startTelegram: (token: string) => () => void;
+}
+
+export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
   const policy = readRoomsPolicy();
-  const ledger = createRoomLedger({ dir: deps.dir ?? join(nexusRootDir(), 'rooms'), policy });
+  const dir = deps.dir ?? join(nexusRootDir(), 'rooms');
+  const ledger = createRoomLedger({ dir, policy });
   const mail = deps.postMail ?? ((e: Parameters<NonNullable<NexusRoomsDeps['postMail']>>[0]) => {
     const store = openMsgStore();
     try { store.post({ from: e.from, to: e.to, body: e.body, kind: e.kind, refs: [...e.refs] }); } finally { store.close(); }
@@ -71,16 +77,21 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): RoomsApi {
     debug.log('rooms.auth', 'denied', { path: new URL(request.url).pathname });
     return null;
   };
-  const push = createRoomPush({
-    dir: deps.dir ?? join(nexusRootDir(), 'rooms'), ledger,
-    principalForOwner: (owner) => {
-      if (owner === 'human:owner') return { kind: 'human', address: owner, spaces: ['personal:owner'] };
-      if (!owner.startsWith('human:')) return null;
-      const id = owner.slice('human:'.length);
-      if (!deps.memberActive?.(id)) return null;
-      const spaces: RoomSpace[] = [`personal:${id}`, ...(deps.orgsForMember?.(id) ?? []).filter((o) => o.status !== 'suspended').map((o) => `org:${o.id}` as RoomSpace)];
-      return { kind: 'human', address: `human:${id}`, spaces };
-    },
-  });
-  return createRoomsApi({ ledger, router, policy, authenticate, push, decisions: roomsDecisions(deps.decisions ?? new DecisionLedger()) });
+  const principalFor = (address: string): RoomsCaller['principal'] | null => {
+    if (address === 'human:owner') return { kind: 'human', address, spaces: ['personal:owner'] };
+    if (!address.startsWith('human:')) return null;
+    const id = address.slice('human:'.length);
+    if (!deps.memberActive?.(id)) return null;
+    const spaces: RoomSpace[] = [`personal:${id}`, ...(deps.orgsForMember?.(id) ?? []).filter((o) => o.status !== 'suspended').map((o) => `org:${o.id}` as RoomSpace)];
+    return { kind: 'human', address: `human:${id}`, spaces };
+  };
+  const push = createRoomPush({ dir, ledger, principalForOwner: principalFor });
+  const decisionLedger = deps.decisions ?? new DecisionLedger();
+  const decisions = roomsDecisions(decisionLedger);
+  const api = createRoomsApi({ ledger, router, policy, authenticate, push, decisions });
+  return {
+    ...api,
+    startTelegram: (token) =>
+      startRoomTelegramBridge(token, { bindings: readRoomTelegramBindings(join(dir, 'telegram.yaml')), ledger, principalFor, decisions: roomsDecisions(decisionLedger, 'telegram') }),
+  };
 }

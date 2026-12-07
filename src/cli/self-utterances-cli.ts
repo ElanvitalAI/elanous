@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { redactSecretText } from '../debug/log.js';
 import { classifySurfaceUtteranceOrigin, countSurfaceUtterancesByOrigin, openSurfaceEventsDb, querySurfaceUtterances, surfaceEventsDbPath, type SurfaceEventRow } from '../domains/surface-events.js';
 import { injectUtterance, type UtteranceInput } from '../domains/self-awareness.js';
+import { readPipedStdin } from './piped-stdin.js';
 import { writeStdoutJson } from './stdout-json.js';
 
 const PAGE_SIZE = 50;
@@ -136,3 +137,41 @@ export function registerSelfUtterancesCommand(selfCmd: Command): void {
 }
 
 export { PAGE_SIZE };
+
+export function registerSelfUtteranceCommand(selfCmd: Command): void {
+  // 발화 ingress(2026-07-19) — 외부 도구(Claude Code/Codex/Gemini)의 사용자 발화를 elanous 기억에
+  // provenance 태그(origin·git·branch·cwd·시간)와 함께 편입. hook 이 이걸 호출. text 는 --text 또는 stdin.
+  selfCmd
+    .command('utterance')
+    .description('외부 도구 발화를 elanous 기억에 주입 — origin/git/branch/cwd/시간 태그(회상이 "누가 언제 어디서" 구분). text=--text 또는 stdin')
+    .option('-s, --text <text>', '발화 원문(생략 시 stdin)')
+    .option('--source <origin>', 'claude-code|codex|gemini|…', 'claude-code')
+    .option('--origin <origin>', '발화 주체: human|agent (기본 agent)')
+    .option('--session <id>', '세션 id')
+    .option('--git-hash <hash>', '발화 시점 git HEAD(short)')
+    .option('--branch <name>', 'git 브랜치')
+    .option('--cwd <dir>', '작업 디렉토리')
+    .option('--ts <iso>', 'ISO 시간(기본 now)')
+    .option('-i, --importance <n>', '0-10 현저성', '5')
+    .action(async (opts: { text?: string; source: string; origin?: string; session?: string; gitHash?: string; branch?: string; cwd?: string; ts?: string; importance: string }) => {
+      const ui = await import('../ui.js');
+      if (opts.origin !== undefined && opts.origin !== 'human' && opts.origin !== 'agent') { ui.error('utterance: --origin must be human or agent'); process.exitCode = 1; return; }
+      let text = opts.text;
+      if (!text) text = await readPipedStdin();   // ★ OBS-T3
+      if (!text || !text.trim()) { ui.error('utterance: --text 또는 stdin 필요'); process.exit(1); }
+      // 독립 CLI 프로세스 — 데몬 StoreSink 를 상속 안 하므로 logs.db 싱크를 붙여야
+      // injectUtterance 의 `debug.log('memory.utterance','ingress')` 가 logs.db 에 닿음(제1원칙 관측).
+      const r = recordSelfUtterance({
+        text: text.trim(),
+        origin: opts.source,
+        utteranceOrigin: opts.origin === 'human' ? 'human' : 'agent',
+        ...(opts.session ? { sessionId: opts.session } : {}),
+        ...(opts.gitHash ? { gitHash: opts.gitHash } : {}),
+        ...(opts.branch ? { branch: opts.branch } : {}),
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.ts ? { ts: opts.ts } : {}),
+        importance: parseInt(opts.importance, 10) || 5, // 출처: existing --importance default and decimal input
+      });
+      ui.info(`utterance ${r.eventId.slice(0, 8)} 기록(origin=${opts.source}${opts.branch ? `·${opts.branch}` : ''}${opts.gitHash ? `·${opts.gitHash}` : ''})`);
+    });
+}

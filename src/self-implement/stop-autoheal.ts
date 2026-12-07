@@ -69,6 +69,7 @@ export const AUTOHEAL_ACTION_BY_CLASS: Readonly<Record<RunStopClass, AutohealAct
   fabric: 'needs-owner',
   'launch-failed': 'needs-owner',
   'gate-failed': 'needs-owner',
+  'no-progress': 'needs-owner',
   unclassified: 'needs-owner',
   'implement-aborted': 'reauthor-from-materialized',
   'out-of-scope-held': 'reauthor-from-materialized',

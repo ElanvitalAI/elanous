@@ -118,16 +118,16 @@ export function registerWorkCommands(program: Command): void {
   // WORKER-UNIFY-ONE-DOOR — «who is doing what»: the one assignment ledger (nexus cell-writer lease rows · worker ⊕ brain ⊕ host ⊕
   // door), and the door's stale-lease release (holder gone / idle past worker-fleet.yaml assign.stale_lease.holder_idle_min).
   workCmd.command('leases').description('Who is doing what — every live lease of the one assignment door (worker · brain · host · door · cell) · --release-stale closes leases whose holder is gone or idle (the same rule the door applies before it offers cells)')
-    .option('--release-stale', 'close stale leases (census-checked · never on a failed census read)')
+    .option('--release-stale', 'close stale leases using the worker census or local fleet-batch holder liveness')
     .option('--json', 'JSON output')
     .action(async (opts: { releaseStale?: boolean; json?: boolean }) => {
-      const { assignmentsNow, liveAssignParts, releaseStale, staleLeases } = await import('../worker/assign.js');
+      const { assignmentsNow, liveAssignParts, localFleetBatchLiveness, releaseStale, staleLeases } = await import('../worker/assign.js');
       const parts = liveAssignParts();
       if (!parts.policy) { console.error('eln work leases: graphs/policies/worker-fleet.yaml assign/profile block unreadable'); process.exitCode = 1; return; }
       const now = Date.now();
       const { liveWorkerCensus } = await import('../worker/census.js');
       const census = await liveWorkerCensus({ now });
-      const stale = opts.releaseStale ? releaseStale(parts.store, census, now, parts.policy) : staleLeases(parts.store.read(), census, now, parts.policy);
+      const stale = opts.releaseStale ? releaseStale(parts.store, census, now, parts.policy) : staleLeases(parts.store.read(), census, now, parts.policy, localFleetBatchLiveness());
       const live = assignmentsNow(parts.store.read(), now, parts.silenceMin);
       if (opts.json) { console.log(JSON.stringify({ live, stale, released: !!opts.releaseStale, sourceErrors: census.sourceErrors })); return; }
       console.log(`leases ${live.length} · door-written ${live.filter((l) => l.assignment).length} · stale ${stale.length}${opts.releaseStale ? ' (released)' : ''}`);

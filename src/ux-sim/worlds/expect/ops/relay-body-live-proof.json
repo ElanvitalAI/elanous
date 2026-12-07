@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RELAY-BODY-LIVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RELAY-BODY-LIVE-PROOF",
+      "reason": "The HQ relay is resident under launchd and both TA legs (remote minim5 · HQ bodies.self-implement=all) complete once per backend on claude·codex·agy with audit rows, usage output, a refused ask classified, and the same goal completing through the existing brain once the relay is stopped."
+    }
+  }
+}

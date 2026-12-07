@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-LOAD-ESSENTIAL-VS-ANYWHERE
+    module: src/ux-sim/sim-world/ops/hq-load-essential-vs-anywhere.ts

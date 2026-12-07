@@ -7,7 +7,7 @@ loop:
   root: 조율자
   managed_by: trigger-registry
   owner: OP
-  trigger: { cron: '0 * * * *' }
+  trigger: { cron: '11 * * * *' }
   goal:
     kind: ledger-line
     path: '{stateRoot}/loops/op-hourly-retro.jsonl'
@@ -31,7 +31,8 @@ nodes:
       # retro-turn ledger · not a wake — the wake cap/fold swallowed the 18:xx·19:xx retros on 11-25).
       receipt: '{stateRoot}/loops/op-hourly-retro.jsonl'
       seat: OP
-      every: hour # once per clock hour, not once per pulse window
+      every: hour
+      hour_from_window: true
       file: '{seatState}/OP/retro/{yyyymmdd}-{hh}.md'
       retro_signal_brief: true
       # OP-NEXT-BEST-ACTION 3/3: «턴 결과» — the last hour's OP turns from fed-state; request-only turns (mail out, no

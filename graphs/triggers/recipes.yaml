@@ -145,7 +145,7 @@ res-spot-report:
   timeout_ms: 30000 # one JSON write.
 res-spot-watch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" watch'
-  timeout_ms: 55000 # one ssh notice read (≤ 20 s) ⊕ ≤ 1 cloud probe per live spot worker — inside the 1-min window.
+  timeout_ms: 55000 # guardian spot watch policy budgets 40 s for probes and writes, with room for startup.
 resource-ledger-compact:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/resource-ledger/compact.ts"'
   timeout_ms: 600000 # one read of the live ledger (132 MB measured 12-06) ⊕ two file writes · the lock only for the tail copy ⊕ rename.
@@ -207,9 +207,11 @@ dev-review-post-impl-tick:
 gate-desk-dispatch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" job dispatch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # one pass: the ledger read · the guardian room read · N detached spawns (no run is awaited)
+  main_thread: { budget_ms: 30000, sub_timeout_ms: 120000 } # keep the trigger slot free when a ledger or host read stalls
 gate-desk-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent gate-desk tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # GATE-DESK 2b v4 main tick: ledger ⊕ room reads → request rows (tick_budget_sec 30 · no run, no lease)
+  main_thread: { budget_ms: 30000, sub_timeout_ms: 120000 } # enforce tick_budget_sec at the runner; adopt or time out slow work next tick
 land-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 2700000 # Live: up to 2 lands × op-direct-land-v2 preflight (~20 min each on minim5).
@@ -263,6 +265,12 @@ dsp-agent-tick:
 tc-super-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent tc-super-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v3 tick: observe + ≤max_per_tick (5) shadow records · shadow level = 실행 0.
+mk-super-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent mk-super-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000
+ux-super-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent ux-super-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000
 # LOOP-AGENT-DEMOTE: run-supervisor is a supervised graph body (graphs/triggers/run-supervisor-agent.yaml body: · no identity) — the shared door
 run-supervisor-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body run-supervisor-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -291,6 +299,9 @@ org-change-notify-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body org-change-notify tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one tick: git log/show over ≤commits_per_tick landings + canon ls-tree + ≤cards_per_tick posts.
 # LOOP-AGENT-DEMOTE: fed-analyst is a supervised graph body (graphs/triggers/fed-analyst-agent.yaml body: · no identity) — the shared door
+fed-analyst-collect:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" fed snapshot --quiet && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 300000 # Outer limit for the snapshot command, which enforces its own sampling deadline.
 fed-analyst-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body fed-analyst-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (msg store window · fed kpi · registry · board) + publish (one cheap LLM call ≤60 s) + ≤6 case rows.
@@ -465,7 +476,7 @@ homeostasis-drill:
 # selector (graphs/policies/host-registry.yaml topics.codex-mirror) · LLM 0 · each prints its own outcome line.
 codex-mirror-targets:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" targets'
-  timeout_ms: 30000 # one registry read (resource facts) and one small file write.
+  timeout_ms: 90000 # resource-facts reads took 30–35 s on loaded HQ on 12-06 17:30–19:30Z.
 codex-mirror-push:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/codex-mirror.ts" push'
   timeout_ms: 960000 # ≤ 5 targets × one `eln codex mirror push` (ssh ⊕ install · ≤ 180 s each) + one ledger append.
@@ -503,3 +514,7 @@ land-repair-organ-verify:
 land-repair-organ-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" autopsy land-repair'
   timeout_ms: 30000 # one file read ⊕ one row append.
+
+plugin-scout-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/plugins/scout/plugin-scout.ts"'
+  timeout_ms: 30000 # Read and inspect the local candidate feed, then atomically publish the report.

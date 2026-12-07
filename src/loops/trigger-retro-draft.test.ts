@@ -162,19 +162,15 @@ describe('retro-draft node', () => {
     expect(String(out.error)).toContain('disk full');
   });
 
-  test('op-pulse carries the retro node (op-retro absorbed 11-26): after the pulse step, hourly, with the four measures', () => {
-    const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-pulse.yaml'), 'utf8')) as { entry_node: string; nodes: { node_id: string; recipe?: string; input?: { every?: string; measures?: { label: string }[] } }[];
-      edges: { from: string; map: Record<string, string> }[] };
-    expect(graph.entry_node).toBe('measure');
-    const node = graph.nodes.find((n) => n.node_id === 'retro')!;
-    expect(node.recipe).toBe('cmd:trigger-retro-draft');
-    expect(node.input!.every).toBe('hour');
-    expect(node.input!.measures!.map((m) => m.label)).toEqual(['6능력·바탕(op-eval)', '착지 1h(main first-parent)', '초록(현재 판 칸)', '우편 1h(OP 받음·보냄)']);
-    const edge = (from: string) => graph.edges.find((e) => e.from === from)!.map;
-    expect(edge('measure')).toEqual({ turn: 'turn', green: 'retro', fail: 'failed', error: 'failed' });
-    expect(edge('turn')).toEqual({ ok: 'retro', fail: 'failed', error: 'failed' });
-    // a retro failure never fails the pulse (the pulse goal is its own ledger line)
-    expect(edge('retro')).toEqual({ ok: 'done', fail: 'done', error: 'done' });
+  test('pulse edges bypass retro and the independent hourly graph owns the four measurements', () => {
+    const pulse = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-pulse.yaml'), 'utf8'));
+    const hourly = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+    expect(pulse.nodes.some((node: { recipe?: string }) => node.recipe === 'cmd:trigger-retro-draft')).toBe(false);
+    expect(pulse.edges.map((edge: { map: Record<string, string> }) => edge.map)).toEqual([
+      { turn: 'turn', green: 'done', fail: 'failed', error: 'failed' },
+      { ok: 'done', fail: 'failed', error: 'failed' },
+    ]);
+    expect(hourly.nodes[0].input.measures).toHaveLength(4);
     const recipes = parseYaml(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
     expect(recipes['trigger-retro-draft']!.command).toContain('trigger-nodes.ts" retro-draft');
   });
@@ -305,7 +301,7 @@ test('hourly graph expands the seat path inside both shell measures', () => {
 
 test('hourly graph is independent and writes a per-window receipt even when pulse already drafted', () => {
   const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
-  expect(graph.loop.trigger.cron).toBe('0 * * * *');
+  expect(graph.loop.trigger.cron).toBe('11 * * * *');
   expect(graph.nodes[0].input.skip_night).toBeUndefined();
   const c = ctx('live');
   const queued: DivertedEntry[] = [];
@@ -317,4 +313,24 @@ test('hourly graph is independent and writes a per-window receipt even when puls
   expect(retroDraft(next, deps)).toMatchObject({ outcome: 'ok', drafted: false });
   expect(queued).toHaveLength(1);
   expect(JSON.parse(readFileSync(join(dir, 'state/loops/op-hourly-retro.jsonl'), 'utf8').trim())).toMatchObject({ window: '2026-11-25T10:17:00.000Z', outcome: 'ok' });
+});
+
+test('an hourly retry crossing the hour recovers the scheduled draft', () => {
+  const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+  const c = {
+    ...ctx('live'),
+    graphId: 'op-hourly-retro',
+    nodeInput: graph.nodes[0].input,
+  };
+  const deps = { run: () => ({ status: 0, stdout: '1', stderr: '' }), proxyReport: () => [] };
+  const first = retroDraft(c, {
+    ...deps, now: fixed, enqueueTurn: () => { throw new Error('queue unavailable'); },
+  });
+  expect(first).toMatchObject({ outcome: 'fail', drafted: true });
+  const queued: DivertedEntry[] = [];
+  const retry = retroDraft(c, {
+    ...deps, now: () => new Date('2026-11-25T11:01:00.000Z'), enqueueTurn: (entry) => queued.push(entry),
+  });
+  expect(retry).toMatchObject({ outcome: 'ok', drafted: false, file: first.file, turn: 'retro-turn requeued' });
+  expect(queued).toHaveLength(1);
 });

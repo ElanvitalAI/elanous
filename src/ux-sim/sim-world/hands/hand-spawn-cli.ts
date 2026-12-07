@@ -290,19 +290,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const launchB = b.launchText('HAND-CC-1');
     check('environment sanitization: the launch line removes the API keys and the OAuth token before it execs',
       rb.outcome === 'spawned' && rb.seat === 'HAND-CC-1' && launchB !== null
-      && launchB.includes('exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR=')
+      && launchB.includes('clean_env=(/usr/bin/env -i ')
+      && launchB.includes('exec "${clean_env[@]}" CLAUDE_CONFIG_DIR=')
       && launchB.includes('/.claude-crew claude --dangerously-skip-permissions --model opus')
       && launchB.includes('auth status --json'),
       { outcome: rb.outcome, seat: rb.seat, launch: launchB });
 
-    // ③ the three refusals that make ① and ② mean something — each of them opens nothing
-    ctx.recorder.step('refuse-residual-key-env');
+    // An inherited API key is removed even on a subscription-backed eln hand.
+    ctx.recorder.step('strip-inherited-key-env');
     const d = fakeWorld(ctx, { name: 'terra-keyenv', host: 'hosta', paneKind: 'eln', shellKeyEnv: ['OPENAI_API_KEY'], screen: HEALTHY_SCREEN, claimsOn: 'never' });
     const rd = await d.openHand({ host: 'hosta', model: 'terra', account: 'crew', claimWaitMin: 0 });
-    check('a key env the strip list cannot remove refuses the hand and opens nothing',
-      rd.outcome === 'refused' && rd.refusals.length === 1 && rd.refusals[0]!.startsWith('key env would reach the hand: OPENAI_API_KEY')
-      && d.elsNew().length === 0 && d.readRegistry().length === 0,
-      { outcome: rd.outcome, refusals: rd.refusals, elsNew: d.elsNew().length, registry: d.readRegistry() });
+    check('an inherited API key is removed without refusing the hand',
+      rd.outcome === 'spawned' && rd.notes.some((note) => note.includes('OPENAI_API_KEY — removed at launch'))
+      && d.elsNew().length === 1 && d.readRegistry().length === 1,
+      { outcome: rd.outcome, notes: rd.notes, elsNew: d.elsNew().length, registry: d.readRegistry() });
 
     ctx.recorder.step('refuse-undeclared-host');
     const e = fakeWorld(ctx, { name: 'terra-undeclared', host: 'elsewhere', paneKind: 'eln', shellKeyEnv: [], screen: HEALTHY_SCREEN, claimsOn: 'never' });

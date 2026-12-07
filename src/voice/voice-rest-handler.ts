@@ -40,7 +40,7 @@ export interface VoiceRestHandlerDeps {
    *  set in one place. When the provider is null the handler returns
    *  503 (service unavailable) — typically because OPENAI_API_KEY isn't
    *  set. */
-  getSttProvider: () => STTProvider | null;
+  getSttProvider: () => STTProvider | null | Promise<STTProvider | null>;
   /** Test seam — substitute the global cost tracker. */
   costTracker?: VoiceCostTracker;
 }
@@ -54,7 +54,7 @@ export function createVoiceRestHandler(deps: VoiceRestHandlerDeps): VoiceRestHan
   const tracker = deps.costTracker ?? globalVoiceCostTracker();
 
   async function handleTranscribe(req: Request): Promise<Response> {
-    const stt = deps.getSttProvider();
+    const stt = await deps.getSttProvider();
     if (!stt) {
       return jsonError(503, 'stt-unavailable', 'STT provider not configured (set OPENAI_API_KEY and restart daemon)');
     }
@@ -174,10 +174,7 @@ function jsonError(status: number, code: string, message: string): Response {
 
 // ── STTProvider singleton helper ───────────────────────────────────
 //
-// Daemon boot calls `initDaemonSttProvider()` once at startup so the
-// REST handler doesn't have to instantiate a provider per request.
-// Boot decides whether the OPENAI_API_KEY is set — when it isn't, the
-// helper stays null and the REST endpoint returns 503.
+// Cache the batch provider and share initialization across concurrent requests.
 
 let _provider: STTProvider | null = null;
 let _initPromise: Promise<STTProvider | null> | null = null;
@@ -187,12 +184,12 @@ export async function initDaemonSttProvider(
 ): Promise<STTProvider | null> {
   if (_provider) return _provider;
   if (_initPromise) return _initPromise;
+  if ((!cfg || cfg.id === 'openai-whisper') && !(cfg?.apiKey || process.env.OPENAI_API_KEY)) {
+    if (debug.enabled)
+      debug.log('voice.rest', 'stt.skip-init', { reason: 'no-openai-key' });
+    return null;
+  }
   _initPromise = (async () => {
-    if (!process.env.OPENAI_API_KEY && (!cfg || cfg.id === 'openai-whisper')) {
-      if (debug.enabled)
-        debug.log('voice.rest', 'stt.skip-init', { reason: 'no-openai-key' });
-      return null;
-    }
     try {
       _provider = await createSTTProvider(cfg ?? { id: 'openai-whisper' });
       if (debug.enabled)
@@ -202,6 +199,8 @@ export async function initDaemonSttProvider(
       if (debug.enabled)
         debug.log('voice.rest', 'stt.init-error', { err: String(err) }, { level: 'error' });
       return null;
+    } finally {
+      _initPromise = null;
     }
   })();
   return _initPromise;

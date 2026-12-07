@@ -51,9 +51,13 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     lands_per_h_min: 10
     greens_per_h_min: 10
     recheck_min: 30
-entry_node: tick
+entry_node: collect
 terminal_nodes: [done, failed]
 nodes:
+  - node_id: collect
+    kind: agent
+    recipe: 'cmd:fed-analyst-collect'
+    max_visits: 1
   - node_id: tick
     kind: agent
     recipe: 'cmd:fed-analyst-graph-tick'
@@ -61,4 +65,5 @@ nodes:
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
+  - { from: collect, on: outcome, map: { ok: tick, fail: failed, error: failed } }
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

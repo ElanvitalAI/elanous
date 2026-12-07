@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-CHAT-TERMINAL-WIDGET
+    module: src/ux-sim/sim-world/desktop/desktop-chat-terminal-widget.ts

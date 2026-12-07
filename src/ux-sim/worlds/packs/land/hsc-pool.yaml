@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: HSC-POOL-PLAN
+    module: src/ux-sim/sim-world/land/hsc-pool.ts
+  - id: HSC-POOL-POLICY-BROKEN
+    module: src/ux-sim/sim-world/land/hsc-pool.ts
+  - id: HSC-POOL-IDLE-SHRINK
+    module: src/ux-sim/sim-world/land/hsc-pool.ts
+  - id: HSC-POOL-RUNAWAY
+    module: src/ux-sim/sim-world/land/hsc-pool.ts

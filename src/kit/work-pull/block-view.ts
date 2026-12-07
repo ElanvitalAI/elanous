@@ -8,7 +8,7 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { defaultMsgStorePath, openMsgStoreReadOnly } from '../../msg/msg-store.js';
 import { blockState, cellBlocksPath, openBlocks, readCellBlockRows, type CellBlockRow } from '../../steward/space/cell-block.js';
 import { blockClockStage, livePullPolicy, type BlockClock, type BlockClockStage, type BlockResolve } from './index.js';
-import { answerOf, answersByBlock, blockAnswerKey, appendBlockAnswer, blockAnswersPath, readBlockAnswers, type BlockAnswerRow } from './block-answers.js';
+import { answerOf, answersByBlock, blockAnswerKey, appendBlockAnswer, blockAnswersPath, readBlockAnswerState, type BlockAnswerRow } from './block-answers.js';
 
 /** ASSIGN-SINGLE-WRITER-AT-DOOR — the open `work block` rows of one board with the awaited seats' answers (mail ⊕ the
  *  board's cell-touch), read once on first use: the ONE block view `eln work next`, the space steward snapshot and
@@ -53,7 +53,10 @@ export function liveBlockView(version: string, ladder: { parentOf(seat: string):
   // BLOCK-AUTO-ANSWER ③ — answer rows bound to the block (steward auto answer · `eln work answer` · a persisted cell-touch):
   // an answer stays an answer whatever later changes the cell.
   let answers: Map<string, BlockAnswerRow> = new Map();
-  try { answers = answersByBlock(readBlockAnswers(blockAnswersPath(root))); } catch { answers = new Map(); }
+  try {
+    const state = readBlockAnswerState(blockAnswersPath(root));
+    answers = answersByBlock([...state.pendingReleases, ...state.answers]);
+  } catch { answers = new Map(); }
   // Replies of ALL open blocks, read once on the first blocked cell (LAND10-SUPPLY · blockRepliesAtMs).
   let replied: Map<string, number | undefined> | null = null;
   const readReplies = (): Map<string, number | undefined> => {
@@ -71,6 +74,8 @@ export function liveBlockView(version: string, ladder: { parentOf(seat: string):
     const block = open.get(cell.id);
     if (!block) return undefined;
     const row = answerOf(answers, block);
+    // A durable release intent stays blocked until its pool disposition finishes.
+    if (row?.action === 'release' && row.releaseNotice) return undefined;
     if (row) { const t = Date.parse(row.at); if (Number.isFinite(t)) return t; }
     replied ??= readReplies();
     // cell-touch: the awaited seat changed the cell after the block (the board's updatedBy · no mail needed).

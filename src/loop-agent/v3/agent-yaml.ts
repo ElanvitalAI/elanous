@@ -17,13 +17,14 @@
 // 세 얼굴: 관측 = lint result (errors · warnings · compiled) · `eln loop agent lint <id>` · 판단 근거 = node-kinds.ts (what
 // this install runs) ⊕ org duties ⊕ trigger parser · 수복과 인계 = refusalReport() → L0 mail (deduped by error digest).
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { parse } from 'yaml';
+import { isOrgAuthority, type OrgAuthority } from '../../org/org-contract.js';
 import { DUTY_ROLES, orgDuty, type OrgDeps } from '../../org/org-map.js';
 import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-conditions.js';
 import { parseFireSpec, type FireSpec } from '../../kit/fire/index.js';
-import { parseElanResident, type ElanResidentSpec } from '../../kit/elan-resident/index.js';
+import { parseElanResident, type ElanResidentSpec } from '../../kit/elan-resident/spec.js';
 import { EXECUTOR, EXECUTOR_TAG, INSTALLED_KITS, SUB_KINDS, nodeKind } from './node-kinds.js';
 import type { SmartAction } from './smart.js';
 import { parseKpiRollup, type RollupSpec } from '../../kit/kpi/rollup.js';
@@ -31,7 +32,6 @@ import { parseResourceCheck, type ResourceCheckSpec } from './resource-check.js'
 import { resolveAgentRights } from '../../kit/agent-rights/profile.js';
 import { parseStateConverge, type ConvergeSpec } from './state-converge.js';
 import { fleetDriverIds, parseAgentMode, parseTaskBlock, type AgentMode, type TaskSpec } from '../v5/task-spec.js';
-import { parseElanPack, parseElanWorkflow } from '../v5/elan-pack.js';
 import { parseWorkersTarget, type WorkersTarget } from './worker-watch-kind.js';
 
 export const AGENT_API_VERSION = 'elanous/loop-agent@3';
@@ -42,6 +42,8 @@ const SEMVER_RE = /^\d+\.\d+\.\d+$/u;
 const REF_RE = /^\$policies\.([a-z][a-z0-9_]*)$/u;
 
 export type PolicyValue = number | { readonly fact: string; readonly default?: number };
+/** Inline values or the filename of a sibling YAML file containing the policy mapping. */
+export type AgentPolicySource = Readonly<Record<string, PolicyValue>> | string;
 /** `from` (JUDGE-BUTLER-V3-LISTED): where the KPI value is in the agent's tick file (dotted path · an array counts its length) —
  *  how `eln loop agent list|status` reads a v3 agent's KPI without its own door · absent = not read from the tick file.
  *  GUARDIAN-KPI-FROM: `from: { file, path, where }` — the same path in another JSON file of the agent home (a body whose snapshot
@@ -75,6 +77,7 @@ export interface AgentCardBlock {
   readonly subject: string; readonly actions: readonly string[]; readonly wakeEvents: readonly string[]; readonly voiceRole: string;
   /** L0 seat when the org map cannot resolve supervisor.duty (the generated goal.yaml · a refused agent.yaml's fallback). */
   readonly fallbackSeat: string;
+  readonly controlKpi?: string;
 }
 /** LOOP-AGENT-V3-SMART-2 «영혼»: the agent's soul as data (soul.md stays the long human card) — plan and voice load it. */
 export interface AgentSoul {
@@ -159,7 +162,8 @@ export interface CompiledAgent {
   readonly card: AgentCardBlock | null;
   /** CONTEXT-BUS-FEDERATION ③ `bus:` — the mail kinds the `bus-post` node posts to the L0's bus space · null = none declared. */
   readonly bus?: { readonly notices: readonly string[] } | null;
-  /** SUPERVISORS-EXECUTE-NOT-PROPOSE `authority:` — the bounded, reversible acts this agent runs itself · null = none declared. */
+  readonly authorityProfile?: OrgAuthority;
+  /** SUPERVISORS-EXECUTE-NOT-PROPOSE `execution_authority:` — the bounded, reversible acts this agent runs itself · null = none declared. */
   readonly authority?: AgentAuthority | null;
   /** LOOP-AGENT-DEMOTE (D18): the graphs this supervisor owns and the KPI it keeps for each — each graph's `supervisors:` names
    *  `loop:<id>@<major>` back (lint checks the pair). Empty = it supervises no declared graph. */
@@ -227,9 +231,10 @@ export interface AgentSupervises { readonly graph: string; readonly file: string
  *  `executes` = declared actions the agent runs itself (no proposal waiting on a coordinator) · `undo` = each one's reverse
  *  action · `limits` = the policies that bound it (caps · TTL · grace) · `respectHold` = an active HOLD over the target stops it. */
 export interface AgentAuthority { readonly executes: readonly string[]; readonly undo: Readonly<Record<string, string>>; readonly limits: readonly string[]; readonly respectHold: boolean }
-export interface LintResult { readonly ok: boolean; readonly id: string | null; readonly errors: string[]; readonly warnings: string[]; readonly compiled: CompiledAgent | null }
+export interface LintResult { readonly ok: boolean; readonly id: string | null; readonly errors: string[]; readonly warnings: string[]; readonly compiled: CompiledAgent | null; readonly rightsProfile?: string }
 
 export interface LintEnv {
+  readonly parseYaml?: (text: string) => unknown;
   /** Named facts for `{fact: …}` policy values (resource facts / trigger facts). Absent → default (warning) or error. */
   readonly facts?: (name: string) => number | undefined;
   /** Where graphs/triggers/<registered_as>.yaml lives (wake drift check). Absent dir / file → warning only. */
@@ -239,6 +244,18 @@ export interface LintEnv {
   readonly nodeKindOk?: (kind: string) => boolean;
   /** LOOP-AGENT-V5-TASK-MODE: the fleet driver ids a task template's capsule ladder may name · absent = graphs/policies/worker-fleet.yaml. */
   readonly fleetDrivers?: readonly string[];
+}
+
+/** LAND-TARGET-50 (policy integrity · one source): a policy written `$targets.<key>` is the standing hourly target in
+ *  graphs/policies/throughput-targets.yaml (`targets:` · lands_per_hour · greens_per_hour) — an agent KPI floor that mirrors the
+ *  target follows it instead of carrying a stale literal (12-07: agent.yaml said 20 while 대표 asked 50/h). Unreadable → null. */
+export const TARGET_REF_RE = /^\$targets\.([a-z][a-z0-9_]*)$/u;
+export function standingThroughputTarget(key: string, path = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'throughput-targets.yaml')): number | null {
+  try {
+    const doc = parse(readFileSync(path, 'utf8')) as { targets?: Record<string, unknown> } | null;
+    const v = doc?.targets?.[key];
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+  } catch { return null; }
 }
 
 /** The repo's worker-fleet policy drivers (task templates name ladder rungs from it). */
@@ -280,7 +297,7 @@ function readRef(dir: string, ref: string, at: string, errors: string[]): string
  *  in the same PR as its reader. */
 const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'apiVersion', 'manifest', 'identity', 'soul', 'mode', 'task', 'brain', 'supervisor', 'space', 'goal', 'policies', 'kpis', 'done_when', 'never_auto',
-  'wake', 'body', 'voice', 'subs', 'budget', 'levels', 'actions', 'card', 'bus', 'authority', 'supervises', 'scale', 'shadow_agreement',
+  'wake', 'body', 'voice', 'subs', 'budget', 'levels', 'actions', 'card', 'bus', 'authority', 'execution_authority', 'supervises', 'scale', 'shadow_agreement',
   'memory', 'rights', 'absorbs', 'canary', 'doors', 'mail_queue', 'memory_steward', 'obligations', 'phase', 'rights_turn', 'threads',
   // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
   'contract', 'receptors',
@@ -296,8 +313,9 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
   const errors: string[] = []; const warnings: string[] = [];
+  const parseYaml = env.parseYaml ?? parse;
   let j: Record<string, unknown>;
-  try { const v = parse(text) as unknown; j = isObj(v) ? v : {}; } catch (e) { return { ok: false, id: null, errors: [`bad yaml — ${e instanceof Error ? e.message : String(e)}`], warnings, compiled: null }; }
+  try { const v = parseYaml(text); j = isObj(v) ? v : {}; } catch (e) { return { ok: false, id: null, errors: [`bad yaml — ${e instanceof Error ? e.message : String(e)}`], warnings, compiled: null }; }
   if (j.apiVersion !== AGENT_API_VERSION) errors.push(`apiVersion must be ${AGENT_API_VERSION} (got ${String(j.apiVersion ?? '—')})`);
   // ELAN-V5 S8.e: a top-level key nobody reads (a typo · a field not built yet) used to pass silently — now one warning each.
   for (const k of Object.keys(j)) if (!AGENT_TOP_KEYS.has(k)) warnings.push(`${k}: unknown top-level key — nothing reads it (typo, or a field that is not built)`);
@@ -351,16 +369,37 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   if (space !== null && !SEAT_RE.test(space)) errors.push(`space ${JSON.stringify(j.space)} is not an els space name (${SEAT_RE})`);
 
   // ── rights (COORDINATOR-RIGHTS-PROFILE · optional) — the shared rights profile ⊕ this agent's own rows (kit/agent-rights/profile) ──
-  if (j.rights !== undefined && j.rights !== null) {
-    for (const e of resolveAgentRights(j.rights, dir).errors) errors.push(e);
-  }
+  const rights = resolveAgentRights(j.rights, dir, undefined, parseYaml);
+  errors.push(...rights.errors);
+  const rightsProfile = rights.rights?.profile.id;
 
   // ── policies (the only numbers) ──
   const policies: Record<string, number> = {};
-  const rawPol = isObj(j.policies) ? j.policies : {};
+  let policySource = j.policies;
+  if (typeof policySource === 'string') {
+    try {
+      if (!/^[a-zA-Z0-9_-]+\.ya?ml$/u.test(policySource)) throw new Error('expected a sibling YAML filename');
+      const agentDir = realpathSync(dir);
+      const file = join(agentDir, policySource);
+      if (realpathSync(file) !== file) throw new Error('policy file must not be a symlink');
+      policySource = parse(readFileSync(file, 'utf8')) as unknown;
+      if (!isObj(policySource)) throw new Error('expected a mapping of policy names to values');
+    } catch (e) {
+      errors.push(`policies: ${e instanceof Error ? e.message : String(e)}`);
+      policySource = undefined;
+    }
+  }
+  const rawPol = isObj(policySource) ? policySource : {};
   for (const [k, v] of Object.entries(rawPol)) {
     if (!/^[a-z][a-z0-9_]*$/u.test(k)) { errors.push(`policies.${k}: bad name`); continue; }
     if (typeof v === 'number' && Number.isFinite(v)) { policies[k] = v; continue; }
+    const tm = TARGET_REF_RE.exec(str(v));
+    if (tm) {
+      const got = standingThroughputTarget(tm[1]!);
+      if (got === null) errors.push(`policies.${k}: ${str(v)} is not a positive number in graphs/policies/throughput-targets.yaml targets`);
+      else policies[k] = got;
+      continue;
+    }
     if (isObj(v) && str(v.fact)) {
       const fact = str(v.fact);
       if (!reqFacts.has(fact)) errors.push(`policies.${k}: fact ${fact} is not declared in manifest.requires.facts`);
@@ -371,7 +410,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
       else errors.push(`policies.${k}: fact ${fact} not available and no default`);
       continue;
     }
-    errors.push(`policies.${k}: must be a number or {fact, default}`);
+    errors.push(`policies.${k}: must be a number, $targets.<key> or {fact, default}`);
   }
   const used = new Set<string>();
   const resolve = (v: unknown, at: string): { n: number; ref: string | null } | null => {
@@ -441,7 +480,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (!tf || !existsSync(tf)) warnings.push(`wake.registered_as ${wake.registeredAs}: no trigger file here — the registry does not run this agent on this install yet`);
     else {
       try {
-        const doc = parse(readFileSync(tf, 'utf8')) as { graph_id?: string; loop?: { from_agent?: string; trigger?: { condition?: Record<string, unknown>; cron?: string } } };
+        const doc = parseYaml(readFileSync(tf, 'utf8')) as { graph_id?: string; loop?: { from_agent?: string; trigger?: { condition?: Record<string, unknown>; cron?: string } } };
         if (doc.loop?.from_agent !== undefined) {
           // YAML-SUPERVISORS-RUNTIME: the shim runs this agent and has no trigger of its own — the wake above is the one definition
           if (doc.loop.from_agent !== id) errors.push(`${wake.registeredAs}.yaml: loop.from_agent ${String(doc.loop.from_agent)} ≠ ${id}`);
@@ -461,6 +500,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   // ── task (LOOP-AGENT-V5-TASK-MODE): the Elan knobs — every number a $policies ref ──
   let task: TaskSpec | null = null; let domainPackText = ''; let workflowText = '';
   if (mode === 'task') {
+    const { parseElanPack, parseElanWorkflow } = require('../v5/elan-pack.js') as typeof import('../v5/elan-pack.js');
     task = parseTaskBlock(j.task, (v, a) => resolve(v, a)?.n ?? null, env.fleetDrivers ?? installedFleetDrivers(), errors);
     if (task?.domainPack) domainPackText = readRef(dir, task.domainPack, 'task.domain_pack', errors);
     const pk = parseElanPack(domainPackText, id);
@@ -488,7 +528,11 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (!actions.length) errors.push('card.actions needs at least one reversible action (the v2 card rights)');
     const fallbackSeat = str(c.fallback_seat).toUpperCase();
     if (!SEAT_RE.test(fallbackSeat)) errors.push('card.fallback_seat must be a seat id (the L0 when the org map cannot resolve supervisor.duty)');
-    card = { name: str(c.name) || id, role: str(c.role), temperament: str(c.temperament), values: strs(c.values), subject: str(c.subject), actions,
+    const controlKpi = str(c.control_kpi);
+    if (c.control_kpi !== undefined && !kpis.some(kpi => kpi.name === controlKpi)) {
+      errors.push('card.control_kpi must name a declared KPI');
+    }
+    card = { ...(controlKpi ? { controlKpi } : {}), name: str(c.name) || id, role: str(c.role), temperament: str(c.temperament), values: strs(c.values), subject: str(c.subject), actions,
       wakeEvents: strs(c.wake_events), voiceRole: str(c.voice_role) || 'coordinator', fallbackSeat };
   }
 
@@ -669,24 +713,30 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     bus = { notices };
   }
 
-  // ── authority (SUPERVISORS-EXECUTE-NOT-PROPOSE): every executed act is a declared action with a declared undo and limits ──
+  // Legacy agent.yaml used authority for the execution safeguards. Keep that shape readable.
+  const authorityProfile = isOrgAuthority(j.authority) ? j.authority : undefined;
+  const legacyAuthority = isObj(j.authority) ? j.authority : undefined;
+  if (j.authority !== undefined && !authorityProfile && !legacyAuthority) errors.push('authority must be coordinator, super, supervisor or hand');
+  if (legacyAuthority && j.execution_authority !== undefined) errors.push('execution_authority conflicts with the legacy authority mapping');
   let authority: AgentAuthority | null = null;
-  if (j.authority !== undefined) {
-    const au = isObj(j.authority) ? j.authority : {};
+  const execution = j.execution_authority !== undefined ? j.execution_authority : legacyAuthority;
+  if (execution !== undefined) {
+    const field = legacyAuthority ? 'authority' : 'execution_authority';
+    const au = isObj(execution) ? execution : {};
     const executes = strs(au.executes); const limits = strs(au.limits);
     const undoRaw = isObj(au.undo) ? au.undo : {};
     const undo: Record<string, string> = Object.fromEntries(Object.entries(undoRaw).map(([k, x]) => [k, str(x)]));
     const declared = (a: string) => actions.some(x => x.id === a) || !!card?.actions.includes(a) || nodes.some(n => nodeKind(n.kind)?.acts?.includes(a));
-    if (!executes.length) errors.push('authority.executes needs at least one action it runs itself');
+    if (!executes.length) errors.push(`${field}.executes needs at least one action it runs itself`);
     // `observe-only` = the act writes only receipts in the test universe / evidence (nothing to reverse)
     for (const a of executes) {
-      if (!declared(a)) errors.push(`authority.executes: ${a} is not a declared action (actions: / card.actions)`);
-      if (!undo[a]) errors.push(`authority.undo: ${a} needs its reverse action (every executed act is reversible)`);
-      else if (undo[a] !== 'observe-only' && !declared(undo[a]!)) errors.push(`authority.undo: ${a} → ${undo[a]} is not a declared action (or observe-only)`);
+      if (!declared(a)) errors.push(`${field}.executes: ${a} is not a declared action (actions: / card.actions)`);
+      if (!undo[a]) errors.push(`${field}.undo: ${a} needs its reverse action (every executed act is reversible)`);
+      else if (undo[a] !== 'observe-only' && !declared(undo[a]!)) errors.push(`${field}.undo: ${a} → ${undo[a]} is not a declared action (or observe-only)`);
     }
-    if (!limits.length) errors.push('authority.limits needs at least one policy that bounds the acts (cap · TTL · grace)');
-    for (const l of limits) { used.add(l); if (!Object.hasOwn(policies, l)) errors.push(`authority.limits: ${l} is not under policies:`); }
-    if (au.respect_hold !== undefined && typeof au.respect_hold !== 'boolean') errors.push('authority.respect_hold must be true or false');
+    if (!limits.length) errors.push(`${field}.limits needs at least one policy that bounds the acts (cap · TTL · grace)`);
+    for (const l of limits) { used.add(l); if (!Object.hasOwn(policies, l)) errors.push(`${field}.limits: ${l} is not under policies:`); }
+    if (au.respect_hold !== undefined && typeof au.respect_hold !== 'boolean') errors.push(`${field}.respect_hold must be true or false`);
     authority = { executes, undo, limits, respectHold: au.respect_hold !== false };
   }
 
@@ -914,7 +964,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
         const gf = file ? join(env.triggersDir, '..', file) : join(env.triggersDir, `${graph}.yaml`);
         if (!existsSync(gf)) { warnings.push(`supervises ${graph}: no ${file ?? `triggers/${graph}.yaml`} on this install`); continue; }
         try {
-          const g = parse(readFileSync(gf, 'utf8')) as { graph_id?: unknown; supervisors?: unknown } | null;
+          const g = parseYaml(readFileSync(gf, 'utf8')) as { graph_id?: unknown; supervisors?: unknown } | null;
           const major = Number((version.split('.')[0] ?? '0')) || 1;
           const want = `loop:${id}@${major}`;
           const refs = Array.isArray(g?.supervisors) ? g!.supervisors.filter(isObj) : [];
@@ -936,12 +986,12 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), brain: typeof brain === 'string' ? brain : null, supervisor, space, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },
-    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises, scale, shadowAgreement,
+    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, ...(authorityProfile ? { authorityProfile } : {}), authority, supervises, scale, shadowAgreement,
     ...(mode === 'task' ? { mode, task, domainPackText, workflowText } : {}),
     ...(memoryConfig ? { memory: memoryConfig } : {}),
     ...(elan ? { elan } : {}),
   } : null;
-  return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled };
+  return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled, ...(rightsProfile ? { rightsProfile } : {}) };
 }
 
 /** Lint `<dir>/agent.yaml`. A missing file is not an error here (the agent has no YAML definition yet) — `ok: false, errors: []`. */

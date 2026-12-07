@@ -1,7 +1,7 @@
 // `eln brain status|for|report|probe` — the brain door's CLI (GUARDIAN-BRAIN-ROUTER ⑤). Observe first: every refusal and every skip
 // prints its reason; `--json` for graphs and other hosts (the guardian's remote probe reads `eln brain probe --json` over host-exec).
 import type { Command } from 'commander';
-import { liveBrainDoor, thisHost, type StatusRow } from './live.js';
+import { liveBrainDoor, statusCanThink, thisHost, type StatusRow } from './live.js';
 import { liveProbePorts, probeHere } from './probe.js';
 
 const pct = (n: number | null) => (n === null ? '?' : `${Math.round(n)}%`);
@@ -15,7 +15,7 @@ export function statusLines(rows: readonly StatusRow[]): string[] {
       r.host.padEnd(10), r.provider.padEnd(11), r.account.slice(0, 23).padEnd(23),
       (r.signedIn === null ? '?' : r.signedIn ? 'yes' : 'NO').padEnd(8), win.padEnd(17), t(r.resetsAt).padEnd(13), (r.pace ?? '-').padEnd(8),
       t(r.lastOkAt).padEnd(12), (r.lastFail ? `${r.lastFail.class} ${t(r.lastFail.at)}` : '-').padEnd(20),
-      r.hold ? `HELD · ${r.hold.slice(0, 140)}` : r.capPercent !== null && r.usedPercent !== null && r.usedPercent >= r.capPercent ? `WINDOW FULL${r.resetsAt ? ` until ${t(r.resetsAt)}` : ''}` : 'can think',
+      r.hold ? `HELD · ${r.hold.slice(0, 140)}` : !statusCanThink(r) ? `WINDOW FULL${r.resetsAt ? ` until ${t(r.resetsAt)}` : ''}` : 'can think',
     ].join(' '));
   }
   return out;

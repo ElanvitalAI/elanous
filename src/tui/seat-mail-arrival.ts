@@ -192,6 +192,7 @@ export type SeatMailWatchQueue = ChildNoticeQueue & {
 export interface SeatMailArrivalWatcher {
   /** Live health: running requires a successful seat read, not merely an armed timer. */
   getStatus(): SeatMailWatchStatus;
+  recheckQueue(): void;
   poll(): SeatMailPollOutcome;
   /**
    * The turn that took this watcher's notices ended. `responded` → those messages are «seen» now. Otherwise (failed ·
@@ -299,7 +300,7 @@ export function createSeatMailArrivalWatcher(
     };
     /** LEADER-HAND-CONTRACT ② — the leader card for a ✋ arriving at `seat` (null/throw = no card · fail-open). */
     leaderHandCard?: (seat: string) => string | null;
-    heartbeat?: { getSessionId: () => string | null; seatStateRoot?: string; host?: string;
+    heartbeat?: { write?: (payload: import('../kit/remote-hand/hq-mail-rest-contract.js').InboxBeat) => void; getSessionId: () => string | null; seatStateRoot?: string; host?: string;
       schedule?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
       cancel?: (timer: ReturnType<typeof setInterval>) => void };
     /**
@@ -445,11 +446,11 @@ export function createSeatMailArrivalWatcher(
   const logicalItems = () => queue.logicalItems ?? queue.items;
   const queueNoticeRoom = (): number =>
     Math.max(0, NEXT_TUI_NOTICE_CAP - logicalItems().filter((item) => item.kind === 'notice').length);
-  const noteTurnFinished = (responded: boolean, outcome?: TurnEventOutcome): void => {
+  const recheckQueue = (): void => {
     // Another running turn may have acknowledged a message after the watcher
     // queued it. Recheck the authoritative cursor at the idle boundary so that
     // an already-acknowledged notice does not start a second turn.
-    if (source && queue.cancel && logicalItems().some(item => item.source === 'seat-mail' && typeof item.msgId === 'number')) {
+    if (source && queue.cancel && (source.queueReset || logicalItems().some(item => item.source === 'seat-mail' && typeof item.msgId === 'number'))) {
       try {
         const read = source.read(cwd, lastMsgId ?? 0);
         const cursor = read?.cursor;
@@ -489,6 +490,9 @@ export function createSeatMailArrivalWatcher(
         (deps.onReadError ?? ((err: unknown) => debug.log('tui.next', 'seat-mail-read-error', { error: String(err) })))(error);
       }
     }
+  };
+  const noteTurnFinished = (responded: boolean, outcome?: TurnEventOutcome): void => {
+    recheckQueue();
     if (inTurn.size === 0 || !source) { bellRecheck(); return; }
     const finished = [...inTurn];
     inTurn.clear();
@@ -844,6 +848,7 @@ export function createSeatMailArrivalWatcher(
     getStatus: () => status,
     poll,
     noteTurnFinished,
+    recheckQueue,
     start(): void {
       if (handle !== null) return;
       attachTransition();
@@ -865,7 +870,10 @@ export function createSeatMailArrivalWatcher(
             heartbeat = startInboxHeartbeat(seatInboxAlivePath(hb.seatStateRoot ?? resolveSeatStateRoot(), seat),
               { pid: process.pid, host: hb.host ?? hostname(), sessionId: '' }, {
                 getSessionId: () => { try { return status === 'running' ? hb.getSessionId() : null; } catch { return null; } },
-                write: (path, payload) => { try { writeInboxBeatAtomic(path, payload); } catch { /* fail-soft */ } },
+                write: (path, payload) => { try {
+                  if (hb.write) hb.write(payload as Parameters<NonNullable<typeof hb.write>>[0]);
+                  else writeInboxBeatAtomic(path, payload);
+                } catch { /* fail-soft */ } },
                 ...(hb.schedule ? { schedule: hb.schedule } : {}), ...(hb.cancel ? { cancel: hb.cancel } : {}),
               });
           }

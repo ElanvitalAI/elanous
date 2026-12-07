@@ -125,7 +125,7 @@
     "smart-merge/SM-GH-SECONDARY-COOLDOWN": {
       "expect": "green",
       "greenSince": "2026-11-28 GH-BUDGET-GOVERNOR",
-      "reason": "rate limit already exceeded: global cooldown, five seats skip without a call, land graph tick skipped once then normal"
+      "reason": "a secondary limit records the first observer and the possible raw-gh bypass gap, five seats skip without a call, and the land graph recovers after cooldown"
     },
     "smart-merge/SM-GH-HEAD-MOVED-MID-REFRESH": {
       "expect": "green",
@@ -207,8 +207,18 @@
       "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
       "reason": "global GraphQL sum cap across seats and reserved lanes refuses reads once reached while writes and REST still pass"
     },
+    "smart-merge/AUTOPSY-LAND-GH-ERROR": {
+      "expect": "green",
+      "greenSince": "0.4.7 AUTOPSY-LAND-GH-ERROR",
+      "reason": "PR-ref contention bounds the refresh to three fetches, blocks stale landing, and lands the same head on the next healthy cadence"
+    },
     "smart-merge/LBT-FOUR-READY": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "four disjoint ready PRs ride one batch, one gate on the merged result, landed in input order" },
     "smart-merge/LBT-BISECT": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "a failing merged gate bisects to the culprit; the other three land in order, the culprit does not" },
-    "smart-merge/LBT-EXCLUDE": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "review-pending and HOLD PRs ride neither lane, a serial pin lands alone first, an overlapping PR is deferred" }
+    "smart-merge/LBT-EXCLUDE": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "review-pending and HOLD PRs ride neither lane, a serial pin lands alone first, an overlapping PR is deferred" },
+    "smart-merge/PR-GUARD-HUNK-OVERLAP-STALE-BASE": {
+      "expect": "green",
+      "greenSince": "PR-GUARD-HUNK-OVERLAP-STALE-BASE",
+      "reason": "Candidate files and hunks exclude the landed TypeScript radius file, and a peer editing the same two graph lines triggers hunk-overlap."
+    }
   }
 }

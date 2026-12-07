@@ -39,6 +39,10 @@ lane_order:
 ratchet_unmeasured:
   retries: 2
   backoff_min: 15
+  # AUTOPSY-LAND-RATCHET-PREFLIGHT: a ratchet failure at/over bun's default test timeout (ms) is unmeasured, not a defect;
+  # after timeout_tries such refusals of one head the next one binds (a genuinely slow failing test cannot spin forever).
+  timeout_ms: 5000
+  timeout_tries: 4
 incident:
   supervisor: train-manager
   clock_min: 120

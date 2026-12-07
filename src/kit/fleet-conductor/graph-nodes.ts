@@ -15,7 +15,7 @@
 //                        → retry | organ evidence row | human card | next goal
 //   cards    (human)     decompose / design / rejected / unclassified → one deduped card to the owner (a person decides)
 //   pregate  (code)      finished light pregates → pass | red | timeout/transient → the next gate host (≤ requeue_max) ·
-//                        queued ones start on a gate host by route purpose (per_host at once)                              [pgq.sh]
+//                        queued ones start on a gate host by route purpose (pool room at once)                              [pgq.sh]
 //   pass     (code)      LIGHT_PASS → PR still open ⊕ head unchanged → ready (if draft) ⊕ board evidence command · head moved
 //                        → pregate again at the new head, never ready                                                   [onpass.sh · setproof.sh]
 //   notify   (code)      one deduped mail per readied PR to the landing lane (mail door · not a seat turn)
@@ -24,15 +24,22 @@
 // 세 얼굴: 관측 = ledger.json (goals · batches · pregates) ⊕ events.jsonl ⊕ last.json / 판단 근거 = the policy ⊕ the board ⊕
 //          the envelopes ⊕ the pregate receipts / 수복과 인계 = a held lock → busy (no second conductor) · host down → next host ·
 //          an unknown failure → a card · a moved head → pregate again.
+import { queueAgeMinutes } from '../stage-slots/index.js';
+import { liveAuthorSlots, recordStageSignal, stageSignalsPath } from '../stage-slots/live.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../../self-implement/run-ledger.js';
+import { captureCurrentUniverse, loadRemoteUniversePolicy } from '../../worker/remote-universe.js';
+import { fleetBatchScript, readFleetBatchExit } from './remote-fleet-batch.js';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
+import { missionDoorFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
 import { fleetBoards } from './release-line.js';
+import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
-  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, parseBatchOut, parseFleetConductorPolicyText, pickCandidates,
+  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
   pregateVerdict, routeCandidate, shipBranchOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
 } from './index.js';
 
@@ -47,9 +54,11 @@ export const DEAD_BATCH_OUT = '{"plan":{"slots":{"slots":0}},"envelopes":[],"dea
 export const loadFleetConductorPolicy = (path = fleetConductorPolicyPath()): FleetConductorPolicy => parseFleetConductorPolicyText(readFileSync(path, 'utf8'));
 
 // ── ports (live = ssh · gh door · board CLI · authoring door · resource facts · msg store; sim = fakes) ─────────────
-export interface BatchGoalRow { readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId: string;
+export interface BatchGoalRow { readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId?: string;
   /** FLEET-DECOMPOSE-FLEET-FAILURES: the goal's spent attempts across the fleet → the host's goal-decompose size node */
   readonly pastFailures?: number;
+  /** HARNESS-ASK-FLEET: an individually submitted `harness ask` goal keeps its caller's base · seat · correlation · run id */
+  readonly base?: string; readonly seat?: string; readonly correlation?: string; readonly askRunId?: string;
   /** the open PR this goal repairs on its own branch (`eln fleet batch` goals file `pr`) */
   readonly pr?: number }
 /** One board read: the cells, or why they could not be read. */
@@ -61,8 +70,11 @@ type MissionRead =
   | { unreachable: string };
 
 export interface ConductorPorts {
-  missionAvailable?(host: string, hostClass: HostClass): boolean;
-  launchMission?(host: string, batchId: string, goal: string, hostClass: HostClass, repairPr: number | null): { ok: true; id?: string } | { ok: false; detail: string };
+  authorCap?(now: number): number | null;
+  authorSignal?(row: Record<string, unknown>): boolean;
+  missionAvailable?(host: string): MissionDoorDecision;
+  prepareRelayMission?(host: string): RelayPreparation;
+  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null): { ok: true; id?: string } | { ok: false; detail: string };
   readMission?(host: string, batchId: string, missionId?: string): MissionRead;
   cancelMission?(host: string, batchId: string, missionId?: string): boolean;
   /** the boards to read: the working board, then the next `board.lookahead` scheduled boards (release line order) */
@@ -81,8 +93,11 @@ export interface ConductorPorts {
   brain(prompt: string): Promise<string | null>;
   /** eligible hosts for a resource-facts route purpose, in route order */
   hosts(purpose: string): string[];
+  /** CONDUCTOR-ROOM-FROM-SLOTS: the host facts `batchSlots` reads (cpus · load · RAM) · null = unmeasured (placement.batch_goals_unmeasured) */
+  batchHost?(host: string): BatchHost | null;
   /** FLEET-GATE-ROOM: a host's fresh 1-min load per core (resource facts) · null = unknown (never refused on a guess) */
   loadPerCpu?(host: string): number | null;
+  pregateFacts?(host: string): import('./index.js').PregateHostFacts | null;
   /** the account the llm-accounts route picks for a placement on this host · null = no pin (with why) · `env` = the brain env to
    *  launch with instead of the account pin (SPOT-IMPLEMENT-ROLE: a preemptible host runs the `placement.account.preemptible`
    *  provider — never a copied codex login) */
@@ -134,6 +149,7 @@ export interface GoalRow {
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string;
   route: Route; why: string; status: GoalStatus; attempts: number; at: string;
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
+  askRunId?: string; askHost?: string; base?: string; seat?: string; correlation?: string;
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: re-places after a host fault (never counted in `attempts`) · the revive's undo note */
   /** FLEET-DECOMPOSE-FLEET-FAILURES: the one extra placement a spent goal got to be split by the host's goal-decompose graph */
@@ -141,12 +157,18 @@ export interface GoalRow {
   infraRequeues?: number; revived?: { at: string; attempts: number; cls: string | null; host: string | null };
   failureHistory?: string[] | null; failureHistoryComplete?: boolean;
 }
+export function batchGoalFromRow(g: GoalRow, text: string, pr: number | null): BatchGoalRow {
+  return { id: g.id, goal: text, files: [], ...(g.askRunId ? {} : { cellId: g.id }),
+    ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}),
+    ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId ? { askRunId: g.askRunId } : {}), ...(pr ? { pr } : {}) };
+}
 export type BatchState = 'placed' | 'refused' | 'harvested' | 'unreadable' | 'lost';
 /** FLEET-CAPSULE-MIX: the brain a batch ran on (catalog route ⊕ usage payer) — harvest reports each capsule's result to the host's brain door. */
 export interface CapsuleBrain { route: string; payer: string }
 export interface BatchRow extends ExecutionBatch { id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean; brain?: CapsuleBrain;
   /** FLEET-BATCH-LIVENESS: consecutive harvest ticks the host did not answer (reset by any answer) */
   silentTicks?: number;
+  missionDoor?: Exclude<MissionDoor, 'none'>;
   missionId?: string; lastReplyAt?: string; repairHeads?: Record<string, string>;
 }
 export type PregateState = 'queued' | 'running' | 'pass' | 'merged' | 'red' | 'error' | 'handled' | 'closed';
@@ -156,7 +178,7 @@ export interface PregateRow {
 }
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
 export interface HostHold { until: string; why: string; at: string }
-export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number> }
+export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> } }
 type Out = Record<string, unknown> & { outcome: string };
 
 function readJson<T>(p: string, fb: T): T { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } }
@@ -164,7 +186,7 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 export const ledgerPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'ledger.json');
 export function readLedger(d: Pick<ConductorDeps, 'dir'>): Ledger {
   const l = readJson<Partial<Ledger>>(ledgerPath(d), {});
-  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {} };
+  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors };
 }
 const saveLedger = (d: ConductorDeps, l: Ledger): void => writeJson(ledgerPath(d), l);
 function event(d: ConductorDeps, row: Record<string, unknown>): void {
@@ -242,7 +264,7 @@ export function reviveInfraCarded(d: ConductorDeps): Out {
 }
 
 // ── read ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-const lockPath = (d: ConductorDeps): string => join(d.dir, 'conductor.lock');
+const lockPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'conductor.lock');
 /** Drop the lock only when this run holds it. */
 function releaseLock(d: ConductorDeps): void {
   const held = readJson<{ run?: string } | null>(lockPath(d), null);
@@ -263,29 +285,60 @@ export function takeLock(d: ConductorDeps): { ok: true } | { ok: false; holder: 
   return { ok: true };
 }
 
+/** Guardian capacity may include total RAM; retain the uncertainty when only available RAM is known. */
+export function batchHostFromFact(f: { host: string; ncpu?: number | null; load1?: number | null; memAvailGb?: number | null; guardian?: Readonly<Record<string, unknown>> } | undefined): BatchHost | null {
+  if (!f || typeof f.ncpu !== 'number' || !Number.isFinite(f.ncpu) || f.ncpu <= 0 || typeof f.load1 !== 'number' || !Number.isFinite(f.load1) || f.load1 < 0 || typeof f.memAvailGb !== 'number' || !Number.isFinite(f.memAvailGb) || f.memAvailGb < 0) return null;
+  const capacity = f.guardian?.capacity;
+  const total = capacity && typeof capacity === 'object' ? (capacity as Record<string, unknown>).memGb : null;
+  const totalRamMb = typeof total === 'number' && Number.isFinite(total) && total > 0 ? total * 1024 : null;
+  return { hostname: f.host, cpus: f.ncpu, load1: f.load1, freeRamMb: f.memAvailGb * 1024, totalRamMb };
+}
+
+export function hostBatchCapacity(d: ConductorDeps, host: string): { host: string; slots: number; limitedBy: string; reason?: string } {
+  let facts: BatchHost | null | undefined;
+  try { facts = d.ports.batchHost?.(host); }
+  catch (e) { return { host, slots: d.policy.placement.batchGoalsUnmeasured, limitedBy: 'unmeasured', reason: e instanceof Error ? e.message : String(e) }; }
+  if (!facts) return { host, slots: d.policy.placement.batchGoalsUnmeasured, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable' };
+  // the same call the host's `eln fleet batch` makes for a conductor launch (no --llm-slots → LLM not limiting there either)
+  const result = batchSlots(facts, loadFleetBatchPolicy());
+  return { host, slots: result.slots, limitedBy: result.limitedBy, ...(facts.totalRamMb === null ? { reason: 'total RAM unavailable; using available RAM' } : {}) };
+}
+
+/** The legacy load guard remains for hosts whose full slot facts are unavailable. */
+function hostIsHot(d: ConductorDeps, host: string): boolean {
+  const load = d.ports.loadPerCpu?.(host);
+  return typeof load === 'number' && load >= d.policy.placement.hostLoadPerCpuMax;
+}
+
 export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const lock = takeLock(d);
   if (!lock.ok) return { outcome: 'busy', holder: lock.holder, ageMin: lock.ageMin };
   const l = readLedger(d);
   const taken = new Set(Object.keys(l.goals));
-  // capacity follows the target: free hand hosts × batch size, cut to the hourly land deficit (throughput-targets.yaml)
+  // Capacity follows the free hosts’ batch slots, cut to the hourly land deficit.
   const placedBatches = Object.values(l.batches).filter(b => b.state === 'placed');
   const busy = new Set(placedBatches.map(b => b.host));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host held after a host fault has no room
   const hosts = d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h));
-  const freeHosts = hosts.filter(h => !busy.has(h)).length;
+  const allCapacity = hosts.map(h => hostBatchCapacity(d, h));
+  const hostCapacity = allCapacity.filter(row => !busy.has(row.host) && (row.limitedBy !== 'unmeasured' || !hostIsHot(d, row.host)));
+  // observation: every target host's slot reading, and why a host takes no batch this tick (busy · held · hot while unmeasured)
+  const excludedWhy = (row: { host: string; limitedBy: string }): string | null => busy.has(row.host) ? 'busy' : row.limitedBy === 'unmeasured' && hostIsHot(d, row.host) ? 'hot (unmeasured)' : null;
+  const hostRows = [...allCapacity.map(row => { const why = excludedWhy(row); return why ? { ...row, excluded: why } : row; }),
+    ...d.ports.hosts(d.policy.placement.purpose).filter(h => held.has(h)).map(host => ({ ...hostBatchCapacity(d, host), excluded: 'held' }))];
+  const freeHosts = hostCapacity.filter(row => row.slots > 0).length;
   const waiting = Object.values(l.goals).filter(g => ['routed', 'written', 'verified'].includes(g.status));
   const queued = waiting.length;
   let tp: { lands: number | null; target: number | null };
   try { tp = d.ports.throughput(); } catch { tp = { lands: null, target: null }; }
-  const cap = goalsWanted({ freeHosts, queued, landsLastHour: tp.lands, landTarget: tp.target }, d.policy);
+  const cap = goalsWanted({ hostSlots: hostCapacity.map(h => h.slots), queued, landsLastHour: tp.lands, landTarget: tp.target }, d.policy);
   // FLEET-YIELD-MIX: new board cells on top of the room while repairs fill the queue · FLEET-YIELD-CAPACITY: why the room is what it
   // is ⊕ one capacity ask on the spot path when no hand host is free under the land target
   const queuedFeatures = waiting.filter(g => !isRepairKind(g.kind, d.policy)).length;
-  const fWant = featureWant({ deficit: cap.deficit, hostsTotal: hosts.length, queuedFeatures }, d.policy);
+  const fWant = featureWant({ deficit: cap.deficit, hostSlots: allCapacity.map(h => h.slots), queuedFeatures }, d.policy);
   const why = roomWhy({ hosts, busy: placedBatches.map(b => ({ host: b.host, batch: b.id, at: b.at })), queued, room: cap.room }, d.policy, d.now);
   let ask: { extra: number; why: string; until: string; written: boolean } | null = null;
-  const mine = capacityAskOf({ deficit: cap.deficit, freeHosts, waiting: queued }, d.policy, d.now);
+  const mine = capacityAskOf({ deficit: cap.deficit, freeHosts, waiting: queued, hostSlots: allCapacity.map(h => h.slots) }, d.policy, d.now);
   if (mine && d.ports.capacityAskWrite) {
     let existing: { extra: number } | null = null;
     try { existing = d.ports.capacityAskRead?.() ?? null; } catch { existing = null; }
@@ -321,7 +374,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const candidates = [...general, ...extraFeat].slice(0, d.policy.board.goalsPerTickMax);
   const from: Record<string, number> = {};
   for (const c of candidates) from[c.version] = (from[c.version] ?? 0) + 1;
-  writeJson(join(d.dir, 'candidates.json'), { at: d.now.toISOString(), boards: versions, capacity: { ...cap, freeHosts, queued, queuedFeatures, featureWant: fWant, ...tp, why, ask }, eligible: counts, from, candidates, unreadable, errors });
+  writeJson(join(d.dir, 'candidates.json'), { at: d.now.toISOString(), boards: versions, capacity: { ...cap, hosts: hostRows, freeHosts, queued, queuedFeatures, featureWant: fWant, ...tp, why, ask }, eligible: counts, from, candidates, unreadable, errors });
   event(d, { kind: 'read', boards: versions, want: cap.want, room: cap.room, deficit: cap.deficit, lands: tp.lands, featureWant: fWant, why, from });
   if (unreadable.length || errors.boards) event(d, { kind: 'board-unreadable', versions: unreadable, errors });
   if (candidates.length) return { outcome: 'candidates', candidates: candidates.map(c => `${c.id}@${c.version}`) };
@@ -350,7 +403,7 @@ export function nodeRoute(d: ConductorDeps): Out {
  *  own «incomplete blocked» status prefix, so the real causes (capsule gh refusal · Codex mirror missing on the host · PR-only
  *  files ungrounded against main) never reached a retry, and the fixes that landed later never reached those goals). A carded goal
  *  whose failure the CURRENT policy classifies differently, with a retry action and attempts left, is routed again — its goal is
- *  rewritten from the current template (never the text that was refused). At most placement.batch_goals_max per tick, P0 first. */
+ *  rewritten from the current template (never the text that was refused). At most autopsy.recard_per_tick per tick, P0 first. */
 /** FLEET-DECOMPOSE-FLEET-FAILURES (12-06 23:5x: 163 goals carded · 47 goal-timeout ⊕ 20 graph-error ⊕ 9 no-commit ⊕ 8 aborted «retries
  *  spent» — a person's card nobody took). A class in autopsy.split_when_spent whose retries are spent gets ONE more placement: its
  *  attempts (≥ the host's big_at.past_failures) reach the host's goal-decompose graph, which splits it into sub-cells before launch.
@@ -420,8 +473,12 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
 export async function nodeWrite(d: ConductorDeps): Promise<Out> {
   const rank = (p: string): number => { const i = d.policy.board.priorities.indexOf(p); return i < 0 ? d.policy.board.priorities.length : i; };
   const all = Object.values(readLedger(d).goals).filter(g => g.status === 'routed').sort((a, b) => rank(a.priority) - rank(b.priority) || a.at.localeCompare(b.at));
-  const pick = all.slice(0, d.policy.write.perTick);
-  const width = Math.max(1, d.policy.write.concurrency);
+  const { concurrency, perTick } = d.policy.write;
+  const cap = d.ports.authorCap?.(d.now.getTime()) ?? concurrency;
+  const width = Math.max(1, Math.min(concurrency, cap));
+  // Preserve the existing upper bound on waves inside the write recipe timeout.
+  const pick = all.slice(0, Math.min(perTick, width * Math.ceil(perTick / concurrency)));
+  let timeouts = 0;
   const timeoutMs = d.policy.write.brainTimeoutSec * 1000;
   const inflight = new Set<Promise<unknown>>();
   const sleep = (ms: number) => new Promise<void>(res => { const t = setTimeout(res, ms); (t as { unref?: () => void }).unref?.(); });
@@ -449,10 +506,19 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     catch { turn = Promise.resolve(null); }
     const held: Promise<unknown> = turn.finally(() => { inflight.delete(held); });
     inflight.add(held);
-    results.push(Promise.race([turn, sleep(timeoutMs).then(() => null)]).then(brain => save(g0.id, brain)));
+    results.push(Promise.race([turn, sleep(timeoutMs).then(() => undefined)]).then(brain => {
+      if (brain === undefined) timeouts++;
+      save(g0.id, brain ?? null);
+    }));
   }
   await Promise.all(results);
   const left = all.length - written.length;
+  d.ports.authorSignal?.({
+    at: d.now.toISOString(), stage: 'author', cap: width,
+    waiting: Math.max(left, all.length - width),
+    done: written.length - timeouts, refused: timeouts ? { 'author-timeout': timeouts } : {},
+    waitMinutes: all.flatMap(g => queueAgeMinutes(d.now.getTime(), g.at)),
+  });
   return written.length ? { outcome: 'ok', written, ...(left > 0 ? { left } : {}), ...(stopped ? { slotsHeld: inflight.size } : {}) } : { outcome: 'none', ...(stopped ? { slotsHeld: inflight.size } : {}) };
 }
 
@@ -476,25 +542,41 @@ type PinPick = { verdict: string; provider: string | null; account: string | nul
 export interface CapsuleDraw { readonly order: readonly string[]; readonly hostRefusal: (payer: string, pick: PinPick) => string | null }
 
 /** SPOT-IMPLEMENT-ROLE ⊕ FLEET-CAPSULE-MIX (pure): the placement pin of one host — a preemptible host (resource fact) asks the
- *  llm-accounts route for the `preemptible.provider` and launches with its brain env, never the codex account pin. A permanent host
- *  walks the drawn payers (`draw.order` ∩ `mix.payers`): codex = the account pin · another payer = its brain env when the route picks
+ *  llm-accounts route for the `preemptible.provider` and launches with its brain env. For a permanent host, the serving HQ relay
+ *  gets first choice when the body policy allows it. Otherwise placement walks the drawn payers (`draw.order` ∩ `mix.payers`): codex = the account pin · another payer = its brain env when the route picks
  *  it (window open) and the host's brain door lets it think there · every one refused = the codex pin (the reasons say why). */
 export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['placement']['account'],
   pick: (provider: string) => PinPick, draw?: CapsuleDraw, relay?: RelayPinFacts): { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain } {
   if (preemptible && acc.preemptible.provider === ACP_HQ_RELAY) return relayPin(acc.preemptible, pick, relay);
   if (preemptible) return preemptiblePin(pick(acc.preemptible.provider), acc.preemptible);
+  let relaySkipped: string | undefined;
+  const withRelaySkip = (why: string): string => relaySkipped ? `${why} | skipped: hq-relay: ${relaySkipped}` : why;
+  if (relay) {
+    if (relay.url && relay.backend) {
+      const pin = relayPin(acc.preemptible, pick, relay);
+      if (pin.env?.ELANOUS_BRAIN_RELAY_URL) {
+        return { ...pin, why: `relay fleet-capsule → ${relay.backend} · ${relay.why}` };
+      }
+      relaySkipped = 'invalid relay facts';
+    } else {
+      relaySkipped = relay.why;
+    }
+  }
   const codexPin = (): { account: string | null; why: string } => {
     const p = pick(acc.provider);
     return p.verdict !== 'refused' && p.account && SAFE.test(p.account) ? { account: p.account, why: p.why } : { account: null, why: p.why };
   };
   const mix = acc.mix;
-  if (!mix || !draw) return codexPin();
+  if (!mix || !draw) {
+    const pin = codexPin();
+    return { ...pin, why: withRelaySkip(pin.why) };
+  }
   const skipped: string[] = [];
   for (const payer of draw.order) {
     if (!mix.payers.includes(payer)) continue;
     if (payer === acc.provider) {
       const pin = codexPin();
-      if (pin.account) return { account: pin.account, why: `mix ${mix.use} → ${payer} · ${pin.why}` };
+      if (pin.account) return { account: pin.account, why: withRelaySkip(`mix ${mix.use} → ${payer} · ${pin.why}`) };
       skipped.push(`${payer}: ${pin.why}`); continue;
     }
     const p = pick(payer);
@@ -502,10 +584,10 @@ export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['p
     if (p.verdict === 'refused' || !p.model || !runtime || !/^[A-Za-z0-9._:/-]+$/.test(p.model) || !SAFE.test(runtime)) { skipped.push(`${payer}: ${p.why}`); continue; }
     const held = draw.hostRefusal(payer, p);
     if (held) { skipped.push(`${payer}: ${held}`); continue; }
-    return { account: null, why: `mix ${mix.use} → ${payer} ${p.model} · ${p.why}`, env: { [mix.providerEnv]: runtime, [mix.modelEnv]: p.model }, brain: { route: p.alias ?? runtime, payer } };
+    return { account: null, why: withRelaySkip(`mix ${mix.use} → ${payer} ${p.model} · ${p.why}`), env: { [mix.providerEnv]: runtime, [mix.modelEnv]: p.model }, brain: { route: p.alias ?? runtime, payer } };
   }
   const pin = codexPin();
-  return { ...pin, why: skipped.length ? `${skipped.join(' · ')} → ${pin.why}` : pin.why };
+  return { ...pin, why: withRelaySkip(skipped.length ? `${skipped.join(' · ')} → ${pin.why}` : pin.why) };
 }
 
 /** FLEET-CAPSULE-MIX (live): the mix.yaml row drawn for this host now (seeded by host ⊕ minute — two hosts in one tick may differ) →
@@ -588,8 +670,16 @@ type ExecutionPlan = {
 };
 
 const executionPlanPath = (d: ConductorDeps): string => join(d.dir, 'execution.json');
-const hostClassOf = (d: ConductorDeps, host: string): HostClass => d.ports.preemptible?.(host) ? 'spot' : 'local';
-const yieldSince = (d: ConductorDeps): string => new Date(d.now.getTime() - d.policy.yield.windowMin * 60_000).toISOString();
+const usesRelay = (b: BatchRow): boolean =>
+  b.executionPath === 'mission' && (b.missionDoor === 'relay' || (!b.missionDoor && b.ship === true));
+
+function missionResult(summary: string, batch: BatchRow, goalId: string): ChildResult | null {
+  if (!usesRelay(batch)) return childResultOf(summary.trim().split('\n').at(-1)?.match(/^CHILD_RESULT .*/)?.[0] ?? '');
+  // The worker writes the first line from HQ's verified receipt. SimKit evidence may follow in the model's answer.
+  const receipt = /^https?:\/\/[^\s]+\/pull\/(\d+) · ([a-f0-9]{40})(?:\r?\n|$)/.exec(summary);
+  return receipt ? childResultOf(`CHILD_RESULT ${goalId} pr=${receipt[1]} head=${receipt[2]}\n${summary}`) : null;
+}
+const yieldSince = (d: Pick<ConductorDeps, 'now' | 'policy'>): string => new Date(d.now.getTime() - d.policy.yield.windowMin * 60_000).toISOString();
 
 export function nodeExecution(d: ConductorDeps): Out {
   const l = readLedger(d);
@@ -621,16 +711,30 @@ export function nodePlace(d: ConductorDeps): Out {
   const l = readLedger(d);
   // priority first (P0 from any board before P1), then oldest, then the order the read node merged them in (ledger order)
   const prio = (g: GoalRow): number => { const i = d.policy.board.priorities.indexOf(g.priority); return i < 0 ? d.policy.board.priorities.length : i; };
-  const queue = Object.values(l.goals).filter(g => g.status === 'verified').sort((a, b) => prio(a) - prio(b) || a.at.localeCompare(b.at));
+  let queue = Object.values(l.goals).filter(g => g.status === 'verified').sort((a, b) => prio(a) - prio(b) || a.at.localeCompare(b.at));
   if (!queue.length) return { outcome: 'none', why: 'no verified goal' };
+  const hosts = d.ports.hosts(d.policy.placement.purpose);
+  const normalized = (h: string) => h.toLowerCase().split('.')[0];
+  const unroutable = queue.filter(g => g.askRunId && (!g.askHost || !hosts.some(h => normalized(h) === normalized(g.askHost!) && d.ports.preemptible?.(h) !== true)));
+  for (const g of unroutable) {
+    const reason = `host ${g.askHost ?? '?'} is not available for fleet placement`;
+    g.status = 'failed';
+    g.why = `${reason} · check fleet host and retry`;
+    appendRunLedgerEntry({ runId: g.askRunId!, event: 'fleet-refused', data: { substrate: 'fleet', host: g.askHost ?? null, reason, next: 'check fleet host and retry' } }, runLedgerDir(dirname(dirname(d.dir))));
+  }
+  if (unroutable.length) {
+    saveLedger(d, l);
+    queue = queue.filter(g => g.status === 'verified');
+    if (!queue.length) return { outcome: 'refused', why: unroutable.map(g => g.why).join(' · ') };
+  }
   const busy = new Set(Object.values(l.batches).filter(b => b.state === 'placed').map(b => b.host));
   const tried = new Set(queue.flatMap(g => g.triedHosts));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
-  // FLEET-GATE-ROOM (12-06 msb1 load 37–42/32 cores · fleet batches starved pregate's ratchet → RED twice on #42935): a host whose
-  // load per core is at/above placement.host_load_per_cpu_max takes no new batch — its room is the gates' (overflow goes to spot).
-  const hot = (h: string): boolean => { const l = d.ports.loadPerCpu?.(h); return typeof l === 'number' && l >= d.policy.placement.hostLoadPerCpuMax; };
-  const eligible = d.ports.hosts(d.policy.placement.purpose).filter(h => !busy.has(h) && !held.has(h));
-  const free = eligible.filter(h => !hot(h));
+  // Measured slots already reserve gate cores. Keep the legacy load guard (FLEET-GATE-ROOM) only when those facts are unavailable.
+  const eligible = hosts.filter(h => !busy.has(h) && !held.has(h));
+  const capacities = new Map(eligible.map(host => [host, hostBatchCapacity(d, host)]));
+  const free = eligible.filter(h => capacities.get(h)!.slots > 0 && (capacities.get(h)!.limitedBy !== 'unmeasured' || !hostIsHot(d, h)));
+  if (!free.length && eligible.some(h => capacities.get(h)!.slots <= 0)) return { outcome: 'none', why: 'no host has available batch slots' };
   if (!free.length) return { outcome: 'none', why: eligible.length ? `every free host is hot (load/cpu ≥ ${d.policy.placement.hostLoadPerCpuMax}) — gate room kept` : `no free host for ${d.policy.placement.purpose}` };
   // hosts these goals were not refused on come first (a refused batch moves on). Every free host takes one batch while verified
   // goals are left (capacity follows the target — the read node already sized the queue); a launch that fails on one host moves
@@ -647,31 +751,90 @@ export function nodePlace(d: ConductorDeps): Out {
     if (!b.hostClass) continue;
     for (const kind of b.explored ?? []) bump(b.hostClass, kind);
   }
+  if (l.missionDoors?.run !== d.runId) l.missionDoors = { run: d.runId, hosts: {} };
+  const cache = l.missionDoors;
+  const doors = new Map(Object.entries(cache.hosts));
+  const rememberDoor = (host: string, decision: MissionDoorDecision) => {
+    const previous = doors.get(host);
+    if (previous?.door !== decision.door || previous.why !== decision.why) {
+      event(d, { kind: 'mission-door', host, ...decision });
+      doors.set(host, decision);
+      cache.hosts = Object.fromEntries(doors);
+    }
+  };
+  let relayPlaced = Object.values(l.batches).filter(b => b.state === 'placed' && usesRelay(b)).length;
+  let quotaReported = false;
   const started = Date.now();
   for (const host of order) {
     if (!remaining.length) break;
-    if (Date.now() - started > d.policy.placement.placeBudgetSec * 1000) break;
-    const hostClass = hostClassOf(d, host);
-    const ship = hostClass === 'spot';
-    const pool = ship ? remaining.filter(g => !isRepairKind(g.kind, d.policy)) : remaining;
-    if (!pool.length) continue;
-    const canChoose = plan?.run === d.runId && !plan.limited[hostClass] &&
-      (!ship || d.policy.yield.spotMissionRelay) && d.ports.launchMission && d.ports.missionAvailable?.(host, hostClass);
-    const mixed = mixBatch(pool, d.policy.placement.batchGoalsMax, g => !isRepairKind(g.kind, d.policy), d.policy);
+    if (Date.now() - started > d.policy.placement.placeBudgetSec * 1000) break;   // the next tick places the rest
+    const capsuleShips = d.ports.preemptible?.(host) === true;
+    const hostClass: HostClass = capsuleShips ? 'spot' : 'local';
+    // FLEET-SALVAGE-TO-REPAIR (12-06: 5/5 repair goals on spot capsules «the PR could not be read»): a repair works ON an open PR
+    // (reads it · pushes to its branch) — a preemptible capsule has no GitHub door, so it takes only cell goals.
+    // HARNESS-ASK-FLEET: an ask goal runs alone, as a capsule, only on its planned (non-preemptible) host.
+    const pool = remaining.filter(g => !g.askRunId || (!capsuleShips && !!g.askHost && normalized(g.askHost) === normalized(host)));
+    const first = pool[0];
+    if (!first) continue;
+    const ask = !!first.askRunId;
+    // The door probe decides native vs relay itself (missionDoorFor reads yield.mission_relay) — gating the probe on mission_relay
+    // here would also hide an authenticated native hand on a preemptible worker (#43622 r9 review).
+    const canInspect = !ask && plan?.run === d.runId && !plan.limited[hostClass] &&
+      d.ports.launchMission && d.ports.missionAvailable;
+    let decision = canInspect ? doors.get(host) : undefined;
+    if (canInspect && !decision) {
+      try { decision = d.ports.missionAvailable!(host); }
+      catch { decision = { door: 'none', why: 'worker capability probe failed' }; }
+    }
+    const preferredPath = (kind: string, extra = 0): ExecutionPath =>
+      dispatchPath(plan?.paths[hostClass][kind] ?? 'capsule', count(hostClass, kind) + extra, d.policy.yield.explorationShare);
+    const eligibleGoals = pool.filter(g => !g.askRunId && (!capsuleShips || !isRepairKind(g.kind, d.policy) ||
+      (decision?.door === 'native' && preferredPath(g.kind) === 'mission')));
+    const mixed = ask ? [first] : mixBatch(eligibleGoals, capacities.get(host)!.slots, g => !isRepairKind(g.kind, d.policy), d.policy);
+    if (!mixed.length) {
+      if (decision) rememberDoor(host, decision);
+      continue;
+    }
     const goals: GoalRow[] = [];
     const explored: string[] = [];
     let executionPath: ExecutionPath = 'capsule';
     for (const g of mixed) {
-      const preferred = plan?.paths[hostClass][g.kind] ?? 'capsule';
-      const path = canChoose
-        ? dispatchPath(preferred, count(hostClass, g.kind) + explored.filter(kind => kind === g.kind).length, d.policy.yield.explorationShare)
+      const canChoose = decision?.door === 'native' || (decision?.door === 'relay' && !isRepairKind(g.kind, d.policy));
+      let path = canChoose
+        ? preferredPath(g.kind, explored.filter(kind => kind === g.kind).length)
         : 'capsule';
+      if (path === 'mission' && decision?.door === 'relay' && relayPlaced >= d.policy.yield.relayMissionsMax) {
+        if (!quotaReported) {
+          event(d, { kind: 'execution-inspector', door: 'relay', limited: true, why: 'relay quota', placed: relayPlaced });
+          quotaReported = true;
+        }
+        path = 'capsule';
+      } else if (canChoose && !(path === 'mission' && goals.length)) {
+        explored.push(g.kind);
+      }
       if (path === 'mission' && goals.length) break;
       goals.push(g);
-      if (canChoose) explored.push(g.kind);
       executionPath = path;
       if (path === 'mission') break;
     }
+    let mission: MissionLaunch | undefined;
+    if (executionPath === 'mission' && decision?.door === 'relay') {
+      let prepared: RelayPreparation;
+      try { prepared = d.ports.prepareRelayMission?.(host) ?? { ok: false, why: 'HQ relay lease port unavailable' }; }
+      catch { prepared = { ok: false, why: 'HQ relay preparation failed' }; }
+      if (prepared.ok) mission = { agent: ACP_HQ_RELAY, relayUrl: prepared.url };
+      else {
+        decision = { door: 'none', why: prepared.why };
+        executionPath = 'capsule';
+        goals.splice(0, goals.length, ...mixed);
+        explored.length = 0;
+      }
+    } else if (executionPath === 'mission') {
+      mission = { agent: 'codex' };
+    }
+    if (decision) rememberDoor(host, decision);
+    const missionDoor = mission?.agent === ACP_HQ_RELAY ? 'relay' : mission ? 'native' : undefined;
+    const ship = mission ? missionDoor === 'relay' : capsuleShips;
     const batchId = `fc-${d.now.toISOString().replace(/[-:T]/g, '').slice(0, 12)}-${goals.length}${Object.keys(l.batches).length + failed.length}`;
     const repairHeads: Record<string, string> = {};
     for (const g of goals) {
@@ -684,7 +847,7 @@ export function nodePlace(d: ConductorDeps): Out {
     const batch: BatchRow = {
       id: batchId, host, goals: goals.map(g => g.id), at: d.now.toISOString(), state: 'placed',
       account: pin.account, executionPath, hostClass, explored, goalKinds: Object.fromEntries(goals.map(g => [g.id, g.kind])),
-      repairHeads, ...(ship ? { ship: true } : {}), ...(pin.brain && !ship ? { brain: pin.brain } : {}),
+      repairHeads, ...(missionDoor ? { missionDoor } : {}), ...(ship ? { ship: true } : {}), ...(pin.brain && !ship ? { brain: pin.brain } : {}),
     };
     const reserve = () => {
       l.batches[batchId] = batch;
@@ -692,7 +855,7 @@ export function nodePlace(d: ConductorDeps): Out {
     };
     let r: { ok: boolean; detail: string };
     try {
-      if (executionPath === 'mission') {
+      if (mission) {
         reserve();
         saveLedger(d, l); // A process loss after dispatch leaves a recoverable host and receipt locator.
         const g = goals[0]!;
@@ -703,17 +866,17 @@ export function nodePlace(d: ConductorDeps): Out {
 
 `
           : '';
-        const launched = d.ports.launchMission!(host, batchId, `${hand}${text}
-
-Submit the result line as your final mission reply.
-`, hostClass, pr);
+        const prompt = mission.agent === ACP_HQ_RELAY
+          ? `${text}\n\nKeep all changes local. Do not push or run gh. HQ opens the PR and the mission worker records its receipt. Include test evidence in your reply and leave the PR number and head to the worker.\n`
+          : `${hand}${text}\n\nSubmit the result line as your final mission reply.\n`;
+        const launched = d.ports.launchMission!(host, batchId, prompt, mission, pr);
         if (launched.ok) { batch.missionId = launched.id; r = { ok: true, detail: 'mission launched' }; }
         else r = launched;
       } else {
         r = d.ports.launch(host, batchId, goals.map(g => {
           const pr = repairPrOf(g.id, d.policy);
           const text = g.goal ?? '';
-          return { id: g.id, goal: ship ? shipGoalText(text, d.policy) : text, files: [], cellId: g.id, ...(pr ? { pr } : {}),
+          return { ...batchGoalFromRow(g, ship ? shipGoalText(text, d.policy) : text, pr),
             ...(!pr && (g.attempts > 0 || g.splitTried) ? { pastFailures: g.splitTried ? Math.max(g.attempts, d.policy.placement.retryMax) : g.attempts } : {}) };
         }), env);
       }
@@ -725,7 +888,15 @@ Submit the result line as your final mission reply.
         for (const kind of explored) bump(hostClass, kind);
         for (const g of goals) { g.status = 'verified'; delete g.batch; delete g.host; }
       }
-      for (const g of goals) g.triedHosts = [...new Set([...g.triedHosts, host])];
+      for (const g of goals) {
+        g.triedHosts = [...new Set([...g.triedHosts, host])];
+        if (g.askRunId) {
+          g.status = 'failed';
+          g.why = `remote launch refused: ${r.detail} · check fleet host and retry`;
+          appendRunLedgerEntry({ runId: g.askRunId, event: 'fleet-refused', data: { substrate: 'fleet', host, reason: r.detail, next: 'check fleet host and retry' } }, runLedgerDir(dirname(dirname(d.dir))));
+        }
+      }
+      remaining = remaining.filter(g => g.status !== 'failed');
       const infra = infraFailureOf(r.detail, d.policy);
       if (infra) holdHost(d, l, host, `launch: ${infra}`);
       failed.push({ host, detail: r.detail.slice(0, 300) });
@@ -733,11 +904,12 @@ Submit the result line as your final mission reply.
       continue;
     }
     reserve();
+    if (missionDoor === 'relay') relayPlaced++;
     for (const kind of explored) bump(hostClass, kind);
     remaining = remaining.filter(g => !goals.includes(g));
     placed.push({ host, batch: batchId, goals: goals.length });
     saveLedger(d, l);
-    event(d, { kind: 'placed', host, batch: batchId, executionPath, hostClass, missionId: batch.missionId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: pin.account, pinWhy: pin.why, ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
+    event(d, { kind: 'placed', host, batch: batchId, executionPath, hostClass, missionDoor, missionId: batch.missionId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: pin.account, pinWhy: pin.why, ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
       ...(failed.length ? { after: failed.map(f => f.host) } : {}) });
   }
   saveLedger(d, l);
@@ -819,6 +991,17 @@ export function shippedOf(l: Ledger, host: string, batchId: string): Array<{ id:
 }
 
 // ── harvest ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+export function recordAskEnvelope(dir: string, goal: GoalRow, batch: string, host: string, envelope: Record<string, unknown>,
+  ledger = { load: loadRunLedger, append: appendRunLedgerEntry }): void {
+  if (!goal.askRunId) return;
+  if (ledger.load(goal.askRunId, dir)?.some(e => e.event === 'fleet-result' && e.data.batch === batch)) return;
+  const summary = typeof envelope.summary === 'string' ? envelope.summary : '';
+  const result = childResultOf(summary) ?? graphOpenedPrOf(summary, goal, false);
+  const childRunId = /(?:^| · )run ([^ ·]+(?:[^ ·]*))/.exec(summary)?.[1];
+  ledger.append({ runId: goal.askRunId, event: 'fleet-result',
+    data: { substrate: 'fleet', host, batch, envelope, childRunId: childRunId && childRunId !== 'none' ? childRunId : null, pr: result?.pr ?? null, head: result?.head ?? null } }, dir);
+}
+
 export function nodeHarvest(d: ConductorDeps): Out {
   const l = readLedger(d);
   const harvested: string[] = []; const failures: string[] = []; const refused: string[] = []; const queued: number[] = [];
@@ -880,7 +1063,6 @@ export function nodeHarvest(d: ConductorDeps): Out {
     if (text === null) continue;   // still running
     const died = typeof text === 'object' ? (text as { died: string }).died : null;
     if (died === null && !(text as string).trim()) continue;
-    // a batch that died before it ran holds its host forever unless it is released: nothing ran → the next host
     const out = died !== null ? { slots: 0, envelopes: [] } : parseBatchOut(text as string);
     if (died !== null) event(d, { kind: 'batch-died', batch: b.id, host: b.host, detail: died.slice(0, 300) });
     if (!out) {
@@ -895,22 +1077,32 @@ export function nodeHarvest(d: ConductorDeps): Out {
       // attempt is spent (12-06 mbp refused 4 batches in 2 h at load 0.8/core, each one burning an attempt of 6 goals) and the host
       // leaves placement for infra_failure.host_cooldown_min, so the next tick places on a host with room
       const infra = (died !== null ? infraFailureOf(died, d.policy) : null) ?? 'no slots';
+      const prelaunch = died !== null && d.policy.infraFailure.noHoldPatterns.some(pattern => pattern.test(died));
       for (const id of b.goals) {
         const g = l.goals[id]; if (!g) continue;
-        infraRequeue(d, l, g, b.host, infra);
+        if (prelaunch) {
+          g.status = 'verified';
+          g.why = `batch ${b.id} died before launch on ${b.host}; ready to place again`;
+        } else infraRequeue(d, l, g, b.host, infra);
       }
+      if (prelaunch) event(d, { kind: 'batch-died-prelaunch', batch: b.id, host: b.host });
       event(d, { kind: 'batch-refused', batch: b.id, host: b.host });
       continue;
     }
     b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
+    const rawEnvelopes: unknown[] = died === null ? JSON.parse((text as string).slice((text as string).indexOf('{'))).envelopes : [];
     const seen = new Set<string>();
     for (const e of out.envelopes) {
       const g = l.goals[e.id];
       if (!g || g.batch !== b.id || !b.goals.includes(e.id) || seen.has(e.id)) continue;
       seen.add(e.id);
+      if (g.askRunId) {
+        const raw = rawEnvelopes.find(x => x && typeof x === 'object' && (x as { id?: unknown }).id === e.id);
+        recordAskEnvelope(runLedgerDir(dirname(dirname(d.dir))), g, b.id, b.host, (raw ?? e) as Record<string, unknown>);
+      }
       g.summary = e.summary.slice(-600);
       const cr = b.executionPath === 'mission'
-        ? childResultOf(e.summary.trim().split('\n').at(-1)?.match(/^CHILD_RESULT .*/)?.[0] ?? '')
+        ? missionResult(e.summary, b, g.id)
         : childResultOf(e.summary) ?? graphOpenedPrOf(e.summary, g, isCellGoal(d, g));
       const repairPr = repairPrOf(g.id, d.policy);
       if (e.state === 'done' && cr?.pr && (b.executionPath !== 'mission' || cr.id === g.id)) {
@@ -933,7 +1125,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
         g.summary = `mission PR/head could not be verified: ${g.summary}`;
       }
       // SPOT-SHIP-VIA-HQ: no PR from a preemptible host is the contract there — its branch is shipped by HQ below
-      if (markShip(d, g, b.host)) { event(d, { kind: 'ship-found', cell: g.id, host: b.host, branch: g.ship!.branch, state: e.state }); continue; }
+      if (b.executionPath !== 'mission' && markShip(d, g, b.host)) { event(d, { kind: 'ship-found', cell: g.id, host: b.host, branch: g.ship!.branch, state: e.state }); continue; }
       if (!g.failureHistory) { g.failureHistory = []; g.failureHistoryComplete = g.attempts === 0; }
       g.failureHistory.push(g.summary);
       g.status = 'autopsy'; failures.push(g.id);
@@ -1017,14 +1209,19 @@ export function nodePregate(d: ConductorDeps): Out {
     finished[String(r.pr)] = `${v.verdict}→${r.state}`;
     event(d, { kind: 'pregate-done', pr: r.pr, host: r.host, rc: res.rc, verdict: v.verdict, state: r.state });
   }
+  const eligible = d.ports.hosts(d.policy.pregate.purpose);
+  const facts = Object.fromEntries(eligible.map(h => [h, d.ports.pregateFacts?.(h) ?? null]));
+  // Every running gate stays reserved until it finishes. Host facts cannot tell a gate's own load/RSS from other work on the
+  // host, so a fact never releases a reservation (conservative: a gate already in load1 is counted twice, never zero times).
   const running: Record<string, number> = {};
   for (const r of rows.filter(x => x.state === 'running' && x.host)) running[r.host!] = (running[r.host!] ?? 0) + 1;
-  const eligible = d.ports.hosts(d.policy.pregate.purpose);
   const started: Record<string, string> = {};
   for (const r of rows.filter(x => x.state === 'queued').sort((a, b) => a.pr - b.pr)) {
-    if (eligible.length && eligible.every(h => r.tried.includes(h))) r.tried = [];   // every gate host tried once → start the round again
-    const host = nextPregateHost(eligible, r.tried, running, d.policy);
-    if (!host) continue;
+    if (eligible.length && eligible.every(h => r.tried.includes(h))) r.tried = [];   // all eligible hosts tried: begin the next retry round
+    const host = nextPregateHost(eligible, r.tried, running, facts);
+    if (!host) { r.why = `waiting: ${eligible.filter(h => !r.tried.includes(h)).map(h => `${h} ${pregateRoom(h, running[h] ?? 0, facts[h]).why}`).join(' · ') || 'no eligible untried gate host'}`; continue; }
+    r.why = pregateRoom(host, running[host] ?? 0, facts[host]).why;
+    event(d, { kind: 'pregate-placement', pr: r.pr, host, why: r.why });
     const s = d.ports.pregateStart(r.pr, host);
     r.tried = [...r.tried, host];
     if (!s.ok) { event(d, { kind: 'pregate-start-failed', pr: r.pr, host, detail: s.detail.slice(0, 200) }); continue; }
@@ -1098,7 +1295,7 @@ export function nodeNotify(d: ConductorDeps): Out {
 }
 
 // ── report ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function nodeReport(d: ConductorDeps): Out {
+export function nodeReport(d: Omit<ConductorDeps, 'ports'>): Out {
   const l = readLedger(d);
   const count = (xs: ReadonlyArray<{ readonly state?: string; readonly status?: string }>): Record<string, number> => {
     const c: Record<string, number> = {};
@@ -1111,8 +1308,12 @@ export function nodeReport(d: ConductorDeps): Out {
   try {
     const evText = existsSync(join(d.dir, 'events.jsonl')) ? readFileSync(join(d.dir, 'events.jsonl'), 'utf8') : '';
     const events = evText.split('\n').flatMap(x => { try { return x.trim() ? [JSON.parse(x) as { ts?: string; kind?: string; batch?: string; envelopes?: number }] : []; } catch { return []; } });
+    const funnel = fleetYield({ events, batches: l.batches, goals: l.goals, pregates: Object.values(l.pregates) }, d.policy, d.now);
+    writeJson(join(d.dir, 'last-tick.json'), {
+      ...line, ...funnel, kpiLine: `fleet_goals_to_pr_ratio ${funnel.kpi.goals_to_pr_ratio ?? 'unknown'}`,
+    });
     writeJson(join(dirname(d.dir), d.policy.yield.home, d.policy.yield.file), {
-      ...fleetYield({ events, batches: l.batches, goals: l.goals, pregates: Object.values(l.pregates) }, d.policy, d.now),
+      ...funnel,
       by_execution: executionYield(Object.values(l.batches), yieldSince(d)),
     });
   } catch { /* the KPI stays at its last value — unmeasured past its age */ }
@@ -1168,16 +1369,43 @@ export async function walkConductorGraph(d: ConductorDeps, graphPath = fleetCond
 // ── live wiring (graph runner `cmd:` recipe) ───────────────────────────────────────────────────────────────────────
 interface NodeContext { runId?: string; input?: { vars?: { stateRoot?: string; seatState?: string } } }
 const SAFE = /^[A-Za-z0-9._-]+$/;
-/** an env value on the remote command line — SAFE ⊕ `/` `:` (a model id such as `google/gemini-4-hydrogen`) · never a quote or space */
-const ENV_VALUE = /^[A-Za-z0-9._:/-]+$/;
 const DIED = 'FLEET_BATCH_DIED';
+
+/** The harvest read of one batch on its host (FLEET-BATCH-LIVENESS · FLEET-DIED-PRELAUNCH-NO-HOLD). Always exits 0 — a non-zero status
+ *  means only that the read itself failed. No batch.pid ⊕ no batch output ⊕ no matching process = the launch never ran → «prelaunch»
+ *  (matched by infra_failure.no_hold_patterns: re-placed without holding the host); a dead batch.pid = a run that died (held). */
+/** What one read of readBatchScript means (the live port and the sim share it — only the ssh hop differs). */
+export function readBatchOutcome(r: { status: number | null; stdout?: string | null; stderr?: string | null; error?: unknown }):
+  string | null | { readonly died: string } | { readonly unreachable: string } {
+  const out = String(r.stdout ?? '');
+  // ssh's own failure (exit 255 · a timeout) = the host did not answer — never «still running»
+  if (r.status === 255 || r.error) return { unreachable: String(r.stderr || r.error || 'ssh 255').trim() };
+  if (r.status !== 0 || !out.trim()) return null;
+  if (out.startsWith(DIED)) return { died: out.slice(DIED.length).trim() || 'batch process gone' };
+  return readFleetBatchExit(out);
+}
+
+export function readBatchScript(work: string, batchId: string): string {
+  return `cd ${remoteHomePath(work)} 2>/dev/null || exit 0
+if [ -f batch.rc ]; then
+  printf 'FLEET_BATCH_EXIT %s\n' "$(cat batch.rc)"
+  cat batch.out
+elif [ -f batch.pid ]; then
+  kill -0 "$(cat batch.pid)" 2>/dev/null || { echo '${DIED}'; tail -c 400 batch.err 2>/dev/null || true; }
+elif [ -s batch.out ]; then cat batch.out
+elif ! pgrep -f '[f]leet batch --goals-file .*/${batchId}/goals.json' >/dev/null 2>&1; then
+  echo '${DIED} prelaunch'
+  tail -c 400 batch.err 2>/dev/null || true
+fi
+exit 0`;
+}
 const lastLineOf = (t: string): string => t.trim().split('\n').filter(Boolean).at(-1) ?? '';
 
 /** SPOT-SHIP-VIA-HQ live port: `git fetch <host>:<fleet checkout> +refs/heads/<branch>:<fetch_ref_prefix><goal>` over ssh (HQ's own ssh
  *  alias · BatchMode) → `git push <remote> <head>:refs/heads/<branch>` (never forced · a non-fast-forward is a failure, not an
  *  overwrite) → the open PR of that branch, else `gh pr create --draft` — all with HQ's own git remote and gh (the gh door). */
-export function liveShipToHq(input: { host: string; branch: string; goalId: string; title: string; body: string }, policy: FleetConductorPolicy, cwd: string):
-  { ok: true; pr: number; head: string } | { ok: false; detail: string } {
+export function liveShipToHq(input: { host: string; branch: string; goalId: string; title: string; body: string; expectedHead?: string }, policy: FleetConductorPolicy, cwd: string):
+  { ok: true; pr: number; head: string; url?: string } | { ok: false; detail: string } {
   const sh = policy.ship;
   if (!SAFE.test(input.host) || !SAFE.test(input.goalId) || !/^[A-Za-z0-9._/-]+$/.test(input.branch) || input.branch.includes('..')) return { ok: false, detail: 'unsafe host, goal or branch' };
   const git = (args: string[], env: Record<string, string> = {}) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000, env: { ...process.env, ...env } });
@@ -1188,41 +1416,47 @@ export function liveShipToHq(input: { host: string; branch: string; goalId: stri
   if (f.status !== 0) return { ok: false, detail: why('fetch', f) };
   const head = String(git(['rev-parse', '--verify', `${ref}^{commit}`]).stdout ?? '').trim();
   if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, detail: `fetch: ${ref} is not a commit` };
+  if (input.expectedHead && head !== input.expectedHead) return { ok: false, detail: 'fetch: branch head changed before HQ shipping' };
   const p = git(['push', '-q', sh.remote, `${head}:refs/heads/${input.branch}`]);
   if (p.status !== 0) return { ok: false, detail: why('push', p) };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
-  const open = runGhCliWithResult(['pr', 'list', '--head', input.branch, '--state', 'open', '--json', 'number', '--limit', '1'], { cwd });
+  const open = runGhCliWithResult(['pr', 'list', '--head', input.branch, '--state', 'open', '--json', 'number,url', '--limit', '1'], { cwd });
   if (open.ok) {
-    try { const rows = JSON.parse(open.stdout.toString('utf8')) as Array<{ number: number }>; if (rows[0]?.number) return { ok: true, pr: rows[0].number, head }; } catch { /* create below */ }
+    try { const rows = JSON.parse(open.stdout.toString('utf8')) as Array<{ number: number; url?: string }>; if (rows[0]?.number) return { ok: true, pr: rows[0].number, head, url: rows[0].url }; } catch { /* create below */ }
   }
   const made = runGhCliWithResult(['pr', 'create', '--draft', '--base', sh.base, '--head', input.branch, '--title', input.title, '--body', input.body,
     ...sh.labels.flatMap(x => ['--label', x])], { cwd });
   // «a pull request for branch … already exists: <url>» (a snapshot that had not seen it yet) is that PR, not a failure
   const text = `${made.stdout.toString('utf8')}\n${made.stderr?.toString('utf8') ?? ''}`;
-  const url = /\/pull\/(\d+)/.exec(text);
+  const url = /(https?:\/\/[^\s]+\/pull\/(\d+))/.exec(text);
   if (!url || !(made.ok || /already exists/.test(text))) return { ok: false, detail: `pr create: ${text.trim().slice(0, 240)}` };
-  return { ok: true, pr: Number(url[1]), head };
+  return { ok: true, pr: Number(url[2]), head, url: url[1] };
 }
 
-export function liveDeps(ctx: NodeContext): ConductorDeps {
+/** `override.policy` = the same live ports on another policy (a test swaps placement.ssh_argv for a local fake hop · never a host). */
+export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetConductorPolicy } = {}): ConductorDeps {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { seatStateRoot } = require('../../seat/seat-identity.js') as typeof import('../../seat/seat-identity.js');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
   const seatState = ctx.input?.vars?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
   const stateRoot = ctx.input?.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot();
-  const policy = loadFleetConductorPolicy();
+  const policy = override.policy ?? loadFleetConductorPolicy();
   const dir = join(stateRoot, 'loop-agents', 'fleet-conductor');
   const at = (t: string): string => t.replace('{seatState}', seatState);
   const pl = policy.placement;
-  const remote = (host: string, cmd: string, timeoutSec: number) => spawnSync(pl.sshArgv[0]!, [...pl.sshArgv.slice(1), host, cmd], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: timeoutSec * 1000 });
+  const remote = (host: string, cmd: string, timeoutSec: number, input?: string) => {
+    const [ssh, ...args] = sshArgvFor(pl.sshArgv, input !== undefined);
+    return spawnSync(ssh!, [...args, host, cmd], { input, encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: timeoutSec * 1000 });
+  };
+  let captured: ReturnType<typeof captureCurrentUniverse> | undefined;
   const missionPath = (batchId: string) => remoteHomePath(`${pl.remoteWork}/${batchId}`);
   const missionPathEnv = 'export PATH="$HOME/.local/share/elanous/bin:$HOME/.bun/bin:$PATH"';
   const missionIdValid = (id: string | undefined): id is string => !!id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
-  const spotRelayFacts = () => {
+  const capsuleRelayFacts = (body?: { kind: string; onHq: boolean; host: string }) => {
     const relay = require('../../llm/brain-relay/serve-facts.js') as typeof import('../../llm/brain-relay/serve-facts.js');
-    return relay.liveRelayPinFacts();
+    return relay.liveRelayPinFacts(body);
   };
   const pgDir = join(dir, 'pregate');
   const ports: ConductorPorts = {
@@ -1274,6 +1508,8 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
         return Array.isArray(snap.items) ? snap.items as BoardItem[] : { error: `board ${version}: no items` };
       } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
     },
+    authorCap: now => liveAuthorSlots({ now, stateRoot })?.cap ?? null,
+    authorSignal: row => recordStageSignal(row, { path: stageSignalsPath(stateRoot) }),
     boardSet: (cell, version, done) => {
       const [bin, ...args] = policy.board.setArgv;
       const r = spawnSync(bin!, [...args, cell, '--version', version, '--done', done], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: policy.board.timeoutSec * 1000, env: { ...process.env, ...policy.board.env } });
@@ -1289,11 +1525,24 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
       return rf.isRoutePurpose(purpose) ? rf.hostsFor(purpose) : [];
     },
+    batchHost: (host) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      return batchHostFromFact(rf.resourceFacts().hosts.find(h => h.host === host));
+    },
     loadPerCpu: (host) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
       const f = rf.resourceFacts().hosts.find(h => h.host === host);
       return f && typeof f.load1 === 'number' && f.ncpu ? f.load1 / f.ncpu : null;
+    },
+    pregateFacts: (host) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      const f = rf.resourceFacts().hosts.find(h => h.host === host);
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { loadCapacityPolicy } = require('../resource-facts/capacity.js') as typeof import('../resource-facts/capacity.js');
+      try { return pregateFactsFromResource(f, Date.now(), loadCapacityPolicy().maxFactAgeMin); } catch { return null; }
     },
     accountPin: (host) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1301,13 +1550,15 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
       const use = pl.account.use as Parameters<typeof livePick>[0]['use'];
-      // SPOT-IMPLEMENT-ROLE: the resource fact says whether the host is disposable (the guardian's spot row) — never its name
-      const preemptible = rf.resourceFacts().hosts.some(h => h.host === host && h.preemptible === true);
-      // HQ-ACP-RELAY: the relay's URL and first backend are read only when a preemptible host asks for the relay brain
-      const relay = preemptible && pl.account.preemptible.provider === ACP_HQ_RELAY
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        ? (require('../../llm/brain-relay/serve-facts.js') as typeof import('../../llm/brain-relay/serve-facts.js')).liveRelayPinFacts()
-        : undefined;
+      const facts = rf.resourceFacts();
+      const hostFact = facts.hosts.find(h => h.host === host);
+      const preemptible = hostFact?.preemptible === true;
+      const hq = rf.hqHosts(facts);
+      const relay = preemptible
+        ? (pl.account.preemptible.provider === ACP_HQ_RELAY ? capsuleRelayFacts() : undefined)
+        : hostFact && hq.length
+          ? capsuleRelayFacts({ kind: 'fleet-capsule', onHq: hq.includes(host), host })
+          : { url: null, backend: null, why: 'HQ placement unknown in world facts' };
       return accountPinFor(preemptible, pl.account, (provider) => livePick({ use, provider, host }), preemptible ? undefined : liveCapsuleDraw(pl.account, host), relay);
     },
     brainReport: (host, brain, result) => {
@@ -1315,19 +1566,36 @@ export function liveDeps(ctx: NodeContext): ConductorDeps {
       const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
       live.liveBrainDoor().report({ host, candidate: { id: brain.route, provider: brain.payer }, result, consumer: 'fleet-capsule' });
     },
-    missionAvailable: (host, hostClass) => {
-      if (!SAFE.test(host)) return false;
-      if (hostClass === 'spot' && (!policy.yield.spotMissionRelay || !spotRelayFacts().url)) return false;
-      const probe = hostClass === 'spot'
-        ? 'eln mission run --help | grep -q acp-hq-relay'
-        : 'command -v eln >/dev/null && command -v codex >/dev/null';
-      return remote(host, `${missionPathEnv}
-${probe}`, pl.readTimeoutSec).status === 0;
+    missionAvailable: (host) => {
+      if (!SAFE.test(host)) return { door: 'none', why: 'unsafe worker host' };
+      const probe = [
+        missionPathEnv,
+        'native=0',
+        'relay=0',
+        'if command -v eln >/dev/null 2>&1 && codex login status >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then native=1; fi',
+        `if eln mission run --help 2>/dev/null | grep -Fq '${ACP_HQ_RELAY}'; then relay=1; fi`,
+        'printf "native=%s relay=%s\\n" "$native" "$relay"',
+      ].join('\n');
+      const result = remote(host, probe, policy.missionDoor.probeTimeoutSec);
+      const caps = /^native=([01]) relay=([01])$/m.exec(String(result.stdout));
+      if (result.status !== 0 || !caps) return { door: 'none', why: 'worker capability probe failed' };
+      const relayEnabled = policy.yield.missionRelay;
+      const relayUrl = caps[1] === '0' && caps[2] === '1' && relayEnabled ? capsuleRelayFacts().url : null;
+      return missionDoorFor({ nativeLogin: caps[1] === '1', relayCli: caps[2] === '1', relayUrl, relayEnabled });
     },
-    launchMission: (host, batchId, goal, hostClass, repairPr) => {
+    prepareRelayMission: (host) => {
+      if (!SAFE.test(host)) return { ok: false, why: 'unsafe worker host' };
+      const url = capsuleRelayFacts().url;
+      if (!url) return { ok: false, why: 'HQ relay is not serving' };
+      const [bin, ...args] = policy.missionDoor.leaseArgv;
+      const lease = spawnSync(bin!, args.map(arg => arg === '{host}' ? host : arg), {
+        stdio: 'ignore', timeout: pl.readTimeoutSec * 1000,
+      });
+      return lease.status === 0 ? { ok: true, url } : { ok: false, why: 'HQ relay lease renewal failed' };
+    },
+    launchMission: (host, batchId, goal, mission, repairPr) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, detail: 'unsafe host or batch id' };
-      const relayUrl = hostClass === 'spot' ? spotRelayFacts().url : null;
-      if (hostClass === 'spot' && (!policy.yield.spotMissionRelay || !relayUrl)) return { ok: false, detail: 'spot mission relay unavailable' };
+      const relayUrl = mission.agent === ACP_HQ_RELAY ? mission.relayUrl : null;
       const work = missionPath(batchId);
       const local = join(dir, 'batches', `${batchId}.prompt.txt`);
       mkdirSync(dirname(local), { recursive: true });
@@ -1339,7 +1607,6 @@ ${probe}`, pl.readTimeoutSec).status === 0;
       if (cp.status !== 0) return { ok: false, detail: 'mission prompt upload failed' };
       const base = repairPr ? 'FETCH_HEAD' : 'origin/main';
       const fetchRepair = repairPr ? `git fetch -q origin pull/${repairPr}/head || exit 1` : ':';
-      const agent = relayUrl ? ACP_HQ_RELAY : 'codex';
       const launch = [
         missionPathEnv,
         `w=${work}`,
@@ -1348,7 +1615,7 @@ ${probe}`, pl.readTimeoutSec).status === 0;
         `git worktree add -q --detach "$w/tree" ${base} || exit 1`,
         'cd "$w/tree" || exit 1',
         '[ ! -e "$w/cancel" ] || exit 1',
-        `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ` : ''}eln mission run --agent ${agent} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`,
+        `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ELANOUS_MISSION_RELAY_HOST=${shellQuote(host)} ` : ''}eln mission run --agent ${mission.agent} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`,
         'mv "$w/receipt.tmp" "$w/receipt.json"',
       ].join('\n');
       const body = `(sh -c ${shellQuote(launch)} || touch ${work}/failed) > ${work}/launch.log 2>&1`;
@@ -1400,32 +1667,24 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
     },
     launch: (host, batchId, goals, env) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, detail: 'unsafe host or batch id' };
+      const universe = captured ??= captureCurrentUniverse(stateRoot);
+      if ('error' in universe) return { ok: false, detail: universe.error };
       const work = `${pl.remoteWork}/${batchId}`;
       const local = join(dir, 'batches', `${batchId}.goals.json`);
+      writeJson(join(dir, 'batches', `${batchId}.dispatch.json`), { host, universe: universe.stamp, goals: goals.map((goal) => goal.id) });
       writeJson(local, goals);
-      const mk = remote(host, `mkdir -p ${work}`, pl.readTimeoutSec);
+      const mk = remote(host, `mkdir -p ${remoteHomePath(work)}`, pl.readTimeoutSec);
       if (mk.status !== 0) return { ok: false, detail: `mkdir: ${String(mk.stderr || mk.error || mk.status).trim()}` };
       const cp = spawnSync(pl.scpArgv[0]!, [...pl.scpArgv.slice(1), local, `${host}:${work.replace(/^~\//, '')}/goals.json`], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: pl.readTimeoutSec * 1000 });
       if (cp.status !== 0) return { ok: false, detail: `scp: ${String(cp.stderr || cp.error || cp.status).trim()}` };
-      const envs = Object.entries(env).filter(([k, v]) => SAFE.test(k) && ENV_VALUE.test(v)).map(([k, v]) => `${k}=${v}`).join(' ');
-      // the checkout is made here when the host has none (a worktree of its HQ repo · else a clone) — never assumed.
-      // setsid where the host has it (Linux) · macOS has none — nohup ⊕ the backgrounded subshell detach the batch there.
-      const script = `export PATH=$HOME/.bun/bin:$PATH\n${fleetCheckoutScript(policy)}\n(bun install --frozen-lockfile >/dev/null 2>&1; true)`
-        + `\n(${envs} $(command -v setsid) nohup eln fleet batch --goals-file ${work}/goals.json --json > ${work}/batch.out 2> ${work}/batch.err < /dev/null &)`;
-      const r = remote(host, `sh -c ${shellQuote(script)}`, pl.launchTimeoutSec);
+      const script = fleetBatchScript({ universe, workDir: work, runId: batchId }, loadRemoteUniversePolicy(), fleetCheckoutScript(policy), env);
+      const r = remote(host, `bash -l -s && test -s ${remoteHomePath(`${work}/batch.pid`)}`, pl.launchTimeoutSec, script);
       return r.status === 0 ? { ok: true, detail: 'launched' } : { ok: false, detail: String(r.stderr || r.error || `exit ${r.status}`).trim() };
     },
     readBatch: (host, batchId) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return null;
       const work = `${pl.remoteWork}/${batchId}`;
-      // «[f]leet» keeps pgrep from matching this very shell's command line
-      // FLEET-BATCH-LIVENESS: no output ⊕ no batch process = died, whether or not it wrote to batch.err (12-07 msb1 6122)
-      const r = remote(host, `if [ -s ${work}/batch.out ]; then cat ${work}/batch.out; elif ! pgrep -f '[f]leet batch --goals-file .*/${batchId}/goals.json' >/dev/null 2>&1; then echo '${DIED}'; tail -c 400 ${work}/batch.err 2>/dev/null; fi`, pl.readTimeoutSec);
-      const out = String(r.stdout ?? '');
-      // ssh's own failure (exit 255 · a timeout) = the host did not answer — never «still running»
-      if (r.status === 255 || r.error) return { unreachable: String(r.stderr || r.error || 'ssh 255').trim() };
-      if (r.status !== 0 || !out.trim()) return null;
-      return out.startsWith(DIED) ? { died: out.slice(DIED.length).trim() || 'batch process gone' } : out;
+      return readBatchOutcome(remote(host, readBatchScript(work, batchId), pl.readTimeoutSec));
     },
     pregateStart: (pr, host) => {
       if (!Number.isSafeInteger(pr) || !SAFE.test(host)) return { ok: false, detail: 'unsafe pr or host' };
@@ -1449,14 +1708,16 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
     prView: (pr) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
-      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid']);
+      // FLEET-GH-CWD (12-07): the trigger runs in the installed package dir (no .git) — gh there cannot resolve the repo, every view
+      // was null and every mission PR was carded «PR/head could not be verified». gh runs in the HQ checkout (ship.cwd) instead.
+      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid'], { cwd: at(policy.ship.cwd) });
       if (!r.ok) return null;
       try { const j = JSON.parse(r.stdout.toString('utf8')) as { state: string; isDraft: boolean; headRefOid: string }; return { state: j.state, isDraft: j.isDraft, head: j.headRefOid }; } catch { return null; }
     },
     prReady: (pr) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
-      return runGhCliWithResult(['pr', 'ready', String(pr)]).ok;
+      return runGhCliWithResult(['pr', 'ready', String(pr)], { cwd: at(policy.ship.cwd) }).ok;
     },
     mail: (key, from, to, body) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports

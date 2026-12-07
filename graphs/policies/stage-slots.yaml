@@ -114,7 +114,7 @@ stages:
     step_up: 2
     conflict_rate_down: 0.3
     conflict_window_min: 30
-    conflict_min_attempts: 3
+    conflict_min_attempts: 5
     step_down: 2
     cooldown_min: 10
     signal_max_age_min: 15
@@ -131,10 +131,10 @@ stages:
   # Signal = one row per allocator tick, measured by the allocator itself (no consumer writes it): waiting = open PRs the land
   # graph holds on `review-required` · inflight = occupied review slots (OP/review-acp-slots) · done = reviews saved since the
   # last row · refused.overload = reviews that died on a provider overload since the last row. Consumer = the review slot
-  # ledger (src/agent-substrate/review-runner-guard.ts) — it reads this cap when the snapshot is fresh, else the K-EAST cap file.
+  # ledger (src/agent-substrate/review-runner-guard.ts) — it reads this cap when the snapshot is fresh, else bounded start below.
   review:
     wired: true
-    # Source: start 2 = the K-EAST heavy-slot-review-cap.txt value in force on 11-30 · floor 1 · ceiling 8 = 2 halves × 4.
+    # Source: 11-30 operational baseline · ceiling 8 = 2 halves × 4.
     start: 2
     floor: 1
     ceiling: 8
@@ -151,7 +151,7 @@ stages:
     conflict_classes: [overload]
     gh_min_share_left: 0
     # Account bound: each review-mix half not blocked now (terra: codex level · claude-acp: the Claude pool's fuel) gives this many
-    # concurrent reviews; both blocked → 0 (grok fallback runs one at a time through the cap file).
+    # concurrent reviews; both blocked → 0 (grok fallback runs one at a time under the review slot ledger).
     per_reviewer_slots: 4
     # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «ceiling 은 누가 올리나»): the ceiling in force = the review loop's scale_max_parallel
     # (graphs/contracts/pipeline.yaml review knob · COS decides it inside the guardian-signed cap · phase table · policies) — the
@@ -179,6 +179,26 @@ stages:
     gh_min_share_left: 0.1
     silence: { incident_after_min: 30, owner: RELEASE-ROCKET, severity: P2 }
     behind_target: { target: greens_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
+
+  # Fleet conductor authoring. The ceiling matches fleet-conductor.yaml write.concurrency.
+  # Start at one third of the ceiling, then step up under sustained queue pressure.
+  author:
+    wired: true
+    start: 2
+    floor: 1
+    ceiling: 6
+    wait_per_slot_up: 2
+    signal_period_min: 10
+    step_up: 1
+    conflict_rate_down: 0.3
+    conflict_window_min: 30
+    conflict_min_attempts: 3
+    step_down: 1
+    signal_max_age_min: 15
+    conflict_classes: [author-timeout]
+    gh_min_share_left: 0
+    silence: { incident_after_min: 30, owner: DSP, severity: P3 }
+    behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
 
 # The guardian's snapshot: a consumer reads it only when fresh (else its own fixed fallback, said in its line).
 snapshot_max_age_min: 15

@@ -64,6 +64,15 @@ test('v1 registry file normalizes through the v2 reader', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('each registry version preserves an explicit authority profile', () => {
+  for (const [version, fields] of [[1, { wake: 'none' }], [2, { runtime: 'eln', delivery: 'queue' }]] as const) {
+    const row = { address: 'RES', host: 'local', optIn: false, replyBody: 'agent', ...fields };
+    const read = (authority: string) => readSeatRegistryV2('unused', JSON.stringify({ version, seats: [{ ...row, authority }] }));
+    expect(read('coordinator')).toMatchObject({ status: 'ready', registry: { seats: [{ authority: 'coordinator' }] } });
+    expect(read('owner')).toMatchObject({ status: 'invalid', reason: expect.stringContaining('authority') });
+  }
+});
+
 test('a non-string session is invalid instead of being dropped', () => {
   const root = mkdtempSync(join(tmpdir(), 'seat-reg-session-'));
   const path = join(root, 'seat-registry.json');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/HETERO-M2-BODY-ADAPTER-1": {
+      "expect": "green",
+      "reason": "The loader accepts all six shipped copilot body rows and the parser follows a synthetic policy addition and removal.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

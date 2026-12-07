@@ -21,12 +21,11 @@ const rows: Lease[] = [
 const world = (): string => { const d = mkdtempSync(join(tmpdir(), 'lease-stuck-')); writeFileSync(join(d, 'leases.json'), JSON.stringify(rows)); return d; };
 
 describe('LEASE-ACTIVATION-STUCK', () => {
-  test('the newest request is first in route order · a request given back is not activated · the ghost drain waits behind', () => {
+  test('fresh requests activate newest first, given-back and expired requests are skipped, and the ghost drains last', () => {
     const due = dueLeases(world(), NOW).map(d => `${d.action}:${d.lease.id}`);
     expect(due).toEqual([
       'activate:L-hostc-20261201T0536',
       'activate:L-hostb-20261201T0536',
-      'activate:L-hostm-20261126T2226',
       'drain:R-hostg-20261126T1032',
     ]);
   });

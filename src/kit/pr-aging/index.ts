@@ -297,7 +297,7 @@ export const TRIAGE_DOMAIN = 'pr-triage';
 export type TriageClass = 'keep' | 'close' | 'dup-candidate' | 'land' | 'incident' | 'ready' | 'pregate' | 'candidate' | 'wait';
 export interface TriageRow {
   readonly pr: number; readonly head: string; readonly cls: TriageClass; readonly why: string;
-  /** dup-candidate: the newer open PR this one may duplicate */
+  /** Duplicate candidate or superseded close: the newer open PR providing the evidence. */
   readonly dupOf?: number;
   /** incident: the refusal class the case carries (merge-conflict · stale-base-revert · stale-head · base-not-main …) */
   readonly incident?: string;
@@ -317,7 +317,7 @@ function triageSignal(p: Pick<TriagePr, 'redSteps' | 'landRefusals'>, pol: PrTri
 export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number): TriageRow[] {
   const byHead = new Map<string, number>();
   for (const p of prs) byHead.set(p.head, (byHead.get(p.head) ?? 0) + 1);
-  // DUP-PR-SAME-CELL-SUPERSEDE ⊕ TRIAGE-DUP-EVIDENCE (12-03): an older open PR of the same cell/goal is a duplicate only with
+  // DUP-PR-SAME-CELL-SUPERSEDE ⊕ TRIAGE-DUP-EVIDENCE (12-03): an older open PR of the same cell is a duplicate only with
   // duplicate evidence against a newer one (findDuplicateWorkPrs · policy triage.duplicate) — distinct PRs under one umbrella
   // cell are a stack and both stay. A duplicate is closed only as a draft with no same-head GREEN; otherwise dup-candidate.
   const supersededBy = new Map<number, { by: number; kind: WorkFingerprintKind; id: string; why: string }>();
@@ -339,7 +339,7 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
     if (dup) {
       const evidence = `same ${dup.kind} ${dup.id} · ${dup.why}`;
       if (green || !p.draft) { row('dup-candidate', `possible duplicate of #${dup.by} (${evidence}) · ${green ? `same-head GREEN ${p.green}` : 'not draft'} — never auto-closed`, undefined, dup.by); continue; }
-      row('close', `superseded by #${dup.by} (${evidence})`);
+      row('close', `superseded by #${dup.by} (${evidence})`, undefined, dup.by);
       continue;
     }
     if (age !== null && age >= pol.inactiveDays * 24 && !green) {
@@ -411,6 +411,8 @@ export interface TriageEffects {
   close(pr: number, comment: string): { ok: boolean; why?: string };
   /** TRIAGE-DUP-EVIDENCE: one PR comment (dup-candidate «possible duplicate of #N — keep or close?») · absent = not posted */
   comment?(pr: number, body: string): { ok: boolean; why?: string };
+  /** Deliver a one-line supersession incident to the author and OP before closing. */
+  notifySuperseded?(row: TriageRow): { ok: boolean; why?: string };
   launchPregate(pr: number): { ok: boolean; pid?: number; log?: string; why?: string };
   alive(pid: number): boolean;
   /** Open / keep / resolve the cases of this run's incident rows (kit/incident · domain pr-triage) · null = no incident policy. */
@@ -441,6 +443,24 @@ function noteDupCandidate(r: TriageRow, fx: TriageEffects, book: Record<string, 
   book[k] = { pr: r.pr, head: r.head, at: now.toISOString() };
   act('commented', r.why);
 }
+const SUPERSEDE_NOTICE = 'supersede:';
+
+function triageJobHead(key: string): string {
+  if (key.startsWith(SUPERSEDE_NOTICE)) return key.slice(key.lastIndexOf(':') + 1);
+  return key.startsWith(DUP_NOTE) ? key.slice(DUP_NOTE.length) : key;
+}
+
+function closeTriagePr(r: TriageRow, fx: TriageEffects, book: Record<string, TriageJob>, now: Date): { ok: boolean; why?: string } {
+  if (r.dupOf !== undefined) {
+    const key = `${SUPERSEDE_NOTICE}${r.dupOf}:${r.pr}@${r.head}`;
+    if (!book[key]) {
+      const notice = fx.notifySuperseded?.(r);
+      if (!notice?.ok) return { ok: false, why: notice?.why ?? 'supersession notice unavailable' };
+      book[key] = { pr: r.pr, head: r.head, at: now.toISOString() };
+    }
+  }
+  return fx.close(r.pr, triageCloseComment(r));
+}
 export interface TriageAct { readonly pr: number; readonly head: string; readonly cls: TriageClass; readonly state: TriageActState; readonly why: string }
 
 /** Class-c incident signals handled first by the kit/smart-merge refresh ladder before author escalation. */
@@ -464,7 +484,7 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
   const key = (pr: number, head: string) => `${pr}@${head}`;
   const book: Record<string, TriageJob> = {};
   const openHeads = new Set(rows.map(r => key(r.pr, r.head)));
-  for (const [k, j] of Object.entries(jobs)) if (openHeads.has(k.startsWith(DUP_NOTE) ? k.slice(DUP_NOTE.length) : k)) book[k] = j;
+  for (const [k, j] of Object.entries(jobs)) if (openHeads.has(triageJobHead(k))) book[k] = j;
   const tryFx = <T extends { ok: boolean; why?: string }>(f: () => T): T | { ok: false; why: string } => { try { return f(); } catch (e) { return { ok: false, why: String(e).slice(0, 160) }; } };
   const done = { ready: 0, close: 0, pregate: 0 };
   const running = () => Object.values(book).filter(j => j.pid !== undefined && fx.alive(j.pid) && now.getTime() - Date.parse(j.at) < pol.pregateJobMaxMin * 60_000).length;
@@ -472,7 +492,7 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
     const act = (state: TriageActState, why: string) => acts.push({ pr: r.pr, head: r.head, cls: r.cls, state, why });
     if (r.cls === 'ready' || r.cls === 'close') {
       if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
-      const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => fx.close(r.pr, triageCloseComment(r)));
+      const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => closeTriagePr(r, fx, book, now));
       if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'gh failed'}`); continue; }
       done[r.cls] += 1;
       act(r.cls === 'ready' ? 'readied' : 'closed', r.why);
@@ -525,7 +545,7 @@ export async function applyTriageWithSmartMerge(
   const key = (pr: number, head: string) => `${pr}@${head}`;
   const book: Record<string, TriageJob> = {};
   const openHeads = new Set(rows.map(r => key(r.pr, r.head)));
-  for (const [k, j] of Object.entries(jobs)) if (openHeads.has(k.startsWith(DUP_NOTE) ? k.slice(DUP_NOTE.length) : k)) book[k] = j;
+  for (const [k, j] of Object.entries(jobs)) if (openHeads.has(triageJobHead(k))) book[k] = j;
   const tryFx = <T extends { ok: boolean; why?: string }>(f: () => T): T | { ok: false; why: string } => {
     try { return f(); } catch (e) { return { ok: false, why: String(e).slice(0, 160) }; }
   };
@@ -557,7 +577,7 @@ export async function applyTriageWithSmartMerge(
     const act = (state: TriageActState, why: string) => acts.push({ pr: r.pr, head: r.head, cls: r.cls, state, why });
     if (r.cls === 'ready' || r.cls === 'close') {
       if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
-      const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => fx.close(r.pr, triageCloseComment(r)));
+      const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => closeTriagePr(r, fx, book, now));
       if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'gh failed'}`); continue; }
       done[r.cls] += 1;
       act(r.cls === 'ready' ? 'readied' : 'closed', r.why);

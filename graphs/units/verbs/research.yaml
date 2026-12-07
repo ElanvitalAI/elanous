@@ -6,6 +6,7 @@ version: 1
 entry_node: research
 terminal_nodes: [done, failed]
 unit:
+  shape_points: { recipe: [research] }
   inputs: [ask]
   outputs: [result, evidence]
   exits: [done, failed]

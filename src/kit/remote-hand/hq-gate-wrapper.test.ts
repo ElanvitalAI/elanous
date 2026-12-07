@@ -16,7 +16,7 @@ const asked: string[] = [];
 beforeAll(() => {
   mkdirSync(BIN, { recursive: true });
   // ssh stand-in: the CLI path — logs its call and answers like the CLI would.
-  writeFileSync(join(BIN, 'ssh'), `#!/bin/sh\necho "ssh $*" >> '${SSH_LOG}'\necho 'via ssh'\nexit 0\n`);
+  writeFileSync(join(BIN, 'ssh'), `#!/bin/sh\necho "ssh $*" >> '${SSH_LOG}'\ncase "$*" in *"msg post"*) cat ;; esac\necho 'via ssh'\nexit "\${FIXTURE_SSH_EXIT:-0}"\n`);
   chmodSync(join(BIN, 'ssh'), 0o755);
   const gate = createHqGate({
     policy: () => FALLBACK_HQ_GATE_POLICY,
@@ -31,13 +31,13 @@ beforeAll(() => {
 });
 afterAll(() => { server.stop(true); });
 
-async function runWrapper(seat: string, args: string[], gateUrl: string, gateDomain: string | undefined = 'tail00000.ts.net'): Promise<{ rc: number; out: string; err: string; ssh: string }> {
+async function runWrapper(seat: string, args: string[], gateUrl: string, gateDomain: string | undefined = 'tail00000.ts.net', sshExit = 0): Promise<{ rc: number; out: string; err: string; ssh: string }> {
   const file = join(T, `w-${seat}-${Math.random().toString(36).slice(2)}`);
   writeFileSync(file, remoteHandWrapper('mshq', seat, '/Users/x/elanous-hq/seats', gateDomain ? { gateDomain } : {}));
   chmodSync(file, 0o755);
   writeFileSync(SSH_LOG, '');
   const p = Bun.spawn(['bash', file, ...args], {
-    env: { PATH: `${BIN}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, HOME: T, ELANOUS_HQ_HOLDER: 'mshq', ELANOUS_HQ_GATE_URL: gateUrl, ELANOUS_HQ_WAIT_SECONDS: '0' },
+    env: { PATH: `${BIN}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, HOME: T, ELANOUS_HQ_HOLDER: 'mshq', ELANOUS_HQ_GATE_URL: gateUrl, ELANOUS_HQ_WAIT_SECONDS: '0', FIXTURE_SSH_EXIT: String(sshExit) },
     stdout: 'pipe', stderr: 'pipe',
   });
   const [out, err, rc] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
@@ -82,4 +82,26 @@ describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
     expect(g).toContain('local base="${ELANOUS_HQ_GATE_URL:-https://$hq.$GATE_DOMAIN:31415}" d st e a');
     expect(() => remoteHandWrapper('mshq', 'HAND-07', '/x', { gateDomain: 'a;b' })).toThrow('remote hand: invalid gate domain a;b');
   });
+});
+
+test('PR-40171: wrapper forwards federation CLI calls, streams body files, and audits terminal failures once', async () => {
+  const auditPath = join(T, '.elanous', 'hq-binding', 'forward.jsonl');
+  const body = join(T, 'body with spaces.txt');
+  writeFileSync(body, 'Synthetic message\n');
+  const gate = `http://127.0.0.1:${server.port}`;
+  const seat = 'HAND-COVERAGE';
+  const fed = await runWrapper(seat, ['fed', 'status'], gate);
+  expect(fed.ssh).toContain('fed status');
+  expect(fed.ssh).toContain('ELANOUS_REMOTE_HOST=');
+  const steward = await runWrapper(seat, ['steward', 'status'], gate, undefined, 255);
+  expect(steward.rc).toBe(255);
+  expect(steward.out).toBe('via ssh\n');
+  const post = await runWrapper(seat, ['msg', 'post', '--body-file', body], gate, undefined, 7);
+  expect(post.ssh).toContain('msg post --body-file -');
+  expect([post.rc, post.out]).toEqual([7, 'Synthetic message\nvia ssh\n']);
+  const audits = readFileSync(auditPath, 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line)).filter(row => row.seat === seat);
+  expect(audits.map(({ command, exit, transport }) => [command, exit, transport])).toEqual([
+    ['fed', 0, 'ssh'], ['steward', 255, 'ssh'], ['msg', 7, 'ssh'],
+  ]);
 });

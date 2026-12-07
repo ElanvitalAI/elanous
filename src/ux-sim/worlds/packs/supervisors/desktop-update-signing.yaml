@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UPDATE-SIGN-KEY-ED25519, module: src/ux-sim/sim-world/supervisors/desktop-update-signing.ts }

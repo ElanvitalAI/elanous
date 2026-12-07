@@ -1,0 +1,87 @@
+# ELAN-HSC-POOL-1 — declarative policy; execution belongs to the pool implementation.
+schema: hematopoiesis/1
+owner: GUARDIAN
+pool:
+  hosts: [fleet, spot]
+  refuse_hosts: [hq]
+  max_jobs_per_cell: 1
+  reset_on_release: [clean_worktree, revoke_temporary_credentials, record_state]
+  reset_failure: terminate
+  # ELAN-HSC-POOL 조각 2 (kit/elan-stem · the built-in supervisor): the same recipe ⊕ the same input differentiated this many times
+  # inside the window is refused (elan.stem.runaway) — a pool that cannot catch its own loop is not allowed (대표 12-06 21:5x).
+  runaway_max: 3
+  runaway_window_min: 30
+stem:
+  min: 1
+  max: 20
+  needs: [shallow_main_checkout, core_bun_dependencies, subscription_brain, gh_auth, actor_registration]
+  excludes: [pwa, desktop, chrome, sim_world]
+progenitors:
+  pwa-build:
+    parent: stem
+    min: 0
+    max: 2
+    needs: [pwa_dependencies, nexus_build_cache]
+  browser:
+    parent: stem
+    min: 0
+    max: 2
+    needs: [chrome, browser_profile, browser_extension]
+  sim:
+    parent: stem
+    min: 0
+    max: 2
+    needs: [userns, sim_world]
+cytokines:
+  writer: GUARDIAN
+  formula: clamp_weighted_sum
+  upper_bounds: [lineage_max, monthly_budget, host_room]
+  idle_zero_minutes: 30
+  signals:
+    stem: {needs_merge: 1, stale_touch_over_threshold: 0.5, review_must_fix: 0.5, cell_decomposition: 0.2}
+    pwa-build: {pwa_build_requests: 1}
+    browser: {browser_requests: 1}
+    sim: {sim_requests: 1}
+recipes:
+  - id: smart-merge
+    lineage: stem
+    needs: [git, gh_auth]
+    tools: [smart-merge, remote_changed_file_tsc, focused_tests]
+    brain: subscription
+    rights: [read_pr, write_resolution_receipt]
+    supervisor: TRAIN-MANAGER
+    input_schema: {required: [pr, ownDiffId, main]}
+    output: resolution-patch-receipt
+    max_wall_min: 30
+    push_to_pr: false
+  - id: stale-keeper
+    lineage: stem
+    needs: [git, gh_auth]
+    tools: [smart-merge]
+    brain: subscription
+    rights: [read_pr, write_resolution_receipt]
+    supervisor: TRAIN-MANAGER
+    input_schema: {required: [pr, ownDiffId, main]}
+    output: refreshed-resolution-patch-receipt
+    max_wall_min: 30
+    push_to_pr: false
+  - id: review-fix
+    lineage: stem
+    needs: [git, gh_auth]
+    tools: [git, remote_changed_file_tsc, focused_tests]
+    brain: subscription
+    rights: [read_review, write_own_diff, write_delta_receipt]
+    supervisor: TRAIN-MANAGER
+    input_schema: {required: [pr, must_fix]}
+    output: own-diff-delta-receipt
+    max_wall_min: 30
+  - id: reroll
+    lineage: stem
+    needs: [git, gh_auth]
+    tools: [git]
+    brain: subscription
+    rights: [read_pr, propose_new_goal, propose_close_old_pr]
+    supervisor: TRAIN-MANAGER
+    input_schema: {required: [pr]}
+    output: reroll-proposal-receipt
+    max_wall_min: 30

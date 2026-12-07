@@ -215,6 +215,23 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
   // Commander shares output configuration across parent/child commands. Override
   // error handling on this command tree instead so sibling commands keep theirs.
   redactParserErrors(secret);
+  const desktopUpdateKey = secret.command('desktop-update-key')
+    .description('Issue or check a desktop update signing key and print a public verification receipt.')
+    .option('--existing <id>', 'Verify a previously issued key from the configured vault')
+    .allowExcessArguments(false)
+    .action(async (options: { existing?: string }) => {
+      try {
+        const { proveDesktopUpdateSigning } = await import('../secret/desktop-update-signing.js');
+        cli.initializeBackend();
+        const receipt = await proveDesktopUpdateSigning({ get: cli.getSecret, set: cli.saveSecret }, options.existing);
+        cli.output.log(JSON.stringify(receipt));
+        cli.setExitCode(0);
+      } catch {
+        cli.output.error('Desktop update signing key issuance or verification failed. Check the vault configuration and key ID.');
+        cli.setExitCode(1);
+      }
+    });
+  redactParserErrors(desktopUpdateKey);
   registerSealedMoveCommand(secret);
   registerSecretBackupCommands(secret);
   registerSecretInventoryCommand(secret);

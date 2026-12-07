@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/EXT-CLI-HAND-NO-WAKE": {
+      "expect": "green",
+      "greenSince": "0.4.7 EXT-CLI-HAND-NO-WAKE",
+      "reason": "The ELS watcher starts one verified synthetic turn per pending external CLI hand within five minutes of turn end, leaving zero idle hands with pending work."
+    }
+  }
+}

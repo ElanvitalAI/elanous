@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NO-FREEZE-GUARD-6": {
+      "expect": "green",
+      "reason": "Development and main land while each publication is running, with the release ref unchanged and no obsolete release controls.",
+      "greenSince": "2026-12-07 RELEASE-NO-FREEZE-GUARD-6"
+    }
+  }
+}

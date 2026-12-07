@@ -10,10 +10,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import { readPulseInbox } from '../loops/op-pulse.js';
+import { takeDiverted } from '../msg/diverted-mail.js';
 
 export const PULSE_INBOX_POLL_MS = 15_000;
 
 export interface PulseInboxDeps {
+  /** OP hourly retro queue. A pending hourly retro can ride an accepted pulse turn. */
+  hourlyRetro?: { seat: string; staleAfterMs: number; root?: string; now?: () => number };
   inboxPath: string;
   consumedPath: string;
   startTurnIfIdle: (text: string, opts: StartTurnIfIdleOptions) => StartTurnIfIdleResult;
@@ -35,13 +38,28 @@ export function createPulseInboxWatcher(deps: PulseInboxDeps): PulseInboxWatcher
   const poll = (): boolean => {
     const req = readPulseInbox(deps.inboxPath);
     if (!req || readConsumed(deps.consumedPath) === req.id) return false;
-    const result = deps.startTurnIfIdle(req.body, { origin: 'pulse', reason: `pulse ${req.window}`, ownLimit: true });
-    if (!result.opened) { log('refused', { id: req.id, reason: result.reason }); return false; }
-    mkdirSync(dirname(deps.consumedPath), { recursive: true });
-    writeFileSync(deps.consumedPath, `${req.id}\n`);
-    log('opened', { id: req.id, turnId: result.turnId });
-    deps.notify?.(`⏰ OP pulse ${req.window}`);
-    return true;
+    const open = (retro?: string): boolean => {
+      const result = deps.startTurnIfIdle(retro ? `${req.body}\n\n${retro}` : req.body,
+        { origin: 'pulse', reason: `pulse ${req.window}`, ownLimit: true });
+      if (!result.opened) { log('refused', { id: req.id, reason: result.reason }); return false; }
+      mkdirSync(dirname(deps.consumedPath), { recursive: true });
+      writeFileSync(deps.consumedPath, `${req.id}\n`);
+      log('opened', { id: req.id, turnId: result.turnId, hourlyRetro: retro !== undefined });
+      deps.notify?.(`⏰ OP pulse ${req.window}`);
+      return true;
+    };
+    const queue = deps.hourlyRetro;
+    if (!queue) return open();
+    const now = (queue.now ?? Date.now)();
+    let offered = false;
+    const taken = takeDiverted('retro-turn', queue.seat, (entry) => {
+      // Only the head can be acknowledged. Other kinds and expired entries stay with the retro feed.
+      if (offered || entry.from !== 'graph:op-hourly-retro' || entry.kind !== 'retro'
+        || !(now - Date.parse(entry.at) < queue.staleAfterMs)) return false;
+      offered = true;
+      return open(entry.body);
+    }, queue.root);
+    return offered ? taken.length > 0 : open();
   };
   const tick = () => { if (disposed) return; try { poll(); } catch (e) { log('error', { error: String(e) }); } timer = deps.setTimer(tick, deps.intervalMs ?? PULSE_INBOX_POLL_MS); };
   return {

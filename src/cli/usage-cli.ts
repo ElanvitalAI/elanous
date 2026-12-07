@@ -850,5 +850,9 @@ function livePacingLines(report: Awaited<ReturnType<typeof collectUnifiedUsage>>
   const caps: Record<string, number | null> = {};
   for (const [p, pp] of Object.entries(loadLlmAccountPack().pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[`${p}:${a}`] = ap.capPercent;
   const rows = mix.paceRows(llmUsageSnapshotFromReport(report, nowMs).accounts, caps, policy, nowMs);
-  return mix.paceUsageLines(rows, mix.burnOrder(rows, Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id)));
+  const pace = mix.paceUsageLines(rows, mix.burnOrder(rows, Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id)));
+  // HQ-ACP-RELAY: how much of these windows went to spot capsules through the HQ relay (lines only on a host that serves it)
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const relay = (require('../llm/brain-relay/usage.js') as typeof import('../llm/brain-relay/usage.js')).liveRelayUsageLines(nowMs);
+  return relay.length ? [...pace, '', ...relay] : pace;
 }

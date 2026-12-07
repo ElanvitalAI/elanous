@@ -25,6 +25,7 @@
 //          a hint the hand has not taken in claim_after_hint_min → claim-for: the steward claims that cell FOR the hand through
 //          the same `eln work next` door (writer/owner lease · work-pull writer.lease_min) and wakes it once — never a second
 //          hint. Undo = unclaim (compare-and-set back) · the lease also lapses by itself. A HOLD over the cell → no claim.
+import { queueAgeMinutes } from '../../kit/stage-slots/index.js';
 import { RECIPE_DOOR_LINE } from '../../kit/recipe-book/index.js';
 import { filterByActivePool, type ActivePoolPolicy } from '../../kit/resource-facts/llm-pack.js';
 import { areaCellOf, pickByArea } from '../../kit/seat-area/index.js';
@@ -114,7 +115,7 @@ export interface DspDeps {
   seatFit?(seat: string, cell: Cell): { ok: true; rule: string; area?: boolean } | { ok: false; reason: string };
   /** HAND-POOL-LEDGER-SCALE — the demand signal (signal only): ready cells · idle hands · live hands, one fed-state row per
    *  observe. The guardian's hand-pool graph reads it and decides the scale. Absent = no signal. Fail-open. */
-  recordDemand?(s: { ready: number; idle: number; hands: number }): void;
+  recordDemand?(s: { ready: number; idle: number; hands: number; waitMinutes?: readonly number[] }): void;
   /** STUCK-HAND-DETECTION ⓐ — hands stuck on someone (open ✋ ⊕ work blocks ⊕ pane codes ⊕ screens, remote hosts included) and
    *  the fuel-exhausted providers seen on hand screens. Absent / throws = not measured (KPI blocked_hands «?»). */
   readStuck?(now: Date): Promise<StuckRead | null> | StuckRead | null;
@@ -252,7 +253,18 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const idleMin = Math.round(idle.reduce((s, h) => s + (h.since ? Math.max(0, nowMs - h.since) / 60_000 : 0), 0));
       const held = ready.filter(c => c.coordinatorHeld).length;
       const judgeLane = board.cells.filter(c => c.status === 'yellow' && c.lane === 'judge').length;
-      try { deps.recordDemand?.({ ready: ready.length, idle: idle.length, hands: hands.filter(h => h.state !== 'no-pane' && !h.judge).length }); } catch { /* a signal never blocks the tick */ }
+      if (deps.recordDemand) {
+        const marks = ctx.state ? (ctx.state.marks ??= {}) : {};
+        const prefix = 'impl-ready:';
+        const stillReady = new Set(readyFree.map(c => `${prefix}${board.version}/${c.id}`));
+        for (const key of Object.keys(marks)) {
+          if (key.startsWith(prefix) && !stillReady.has(key)) delete marks[key];
+        }
+        // The board provides readiness, but no transition timestamp. Measure from first observation.
+        const waitMinutes = [...stillReady].flatMap(key => queueAgeMinutes(nowMs, marks[key] ??= ctx.now.toISOString()));
+        try { deps.recordDemand({ ready: ready.length, idle: idle.length, hands: hands.filter(h => h.state !== 'no-pane' && !h.judge).length, waitMinutes }); }
+        catch { /* a signal never blocks the tick */ }
+      }
       facts.push(`판 ${board.version} · 놀고 있는 손 ${idle.length}(힌트 대기 ${idle.length - idleFree.length}) · 준비 칸 ${ready.length}(조율자 보유 ${held} · 힌트 ${ready.length - readyFree.length}) · 유휴 손-분 ${idleMin}${judgeLane ? ` · 판정 줄(a) ${judgeLane} 제외(JUD)` : ''}`);
       // «일하는 손 비율» (대표 CROWN-20261203-1700 · A = DSP · C = RUN-DOCTOR · GUARDIAN) — the census over every worker that can
       // take a cell, ready = the cells this tick may assign (a recovery hold's cells are not ready work)
@@ -540,7 +552,10 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
           } catch { /* fail-soft */ }
           return out;
         })();
-        return censusHandViews(c, seat => isJudgeHand(seat), seat => runtimeOf.get(seat));
+        const { liveQuarantinedHands } = await import('../../kit/stall-elan/zombie-live.js');
+        const quarantined = liveQuarantinedHands(now.getTime());
+        return censusHandViews(c, seat => isJudgeHand(seat), seat => runtimeOf.get(seat))
+          .filter(h => !quarantined.has(h.seat.toUpperCase()));
       } catch { return null; }
     },
     writeWorkingHands(row) {

@@ -7,6 +7,8 @@
 //   failed tick beats with err (watchers-check · the registry's goal deadline → exception card to the trigger owner).
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { AgentKpi } from './agent-yaml.js';
+import { ownTickKpiLine } from './tick-kpi.js';
 import type { LandTickReport } from './land-graph-kind.js';
 import { liveRiskReportRespond } from '../../kit/risk-phase/live.js';
 
@@ -44,6 +46,7 @@ async function butlerSmart(ctx: { store: import('../../msg/msg-store.js').MsgSto
 
 /** judge-butler.tick — observe → judge vs done-when → act → verify → report, then voice turns for waiting mail (one tick at a time). */
 const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
+  const processStartMs = Date.now() - Math.round(process.uptime() * 1000); // JUDGE-TICK-COMPLETE: the wall clock the trigger's cap counts
   const { liveContext, configuredVoiceLlm } = await import('../../judge-butler/live.js');
   const { wakeButler } = await import('../../judge-butler/agent.js');
   const { loadCards } = await import('../../judge-butler/cards.js');
@@ -71,13 +74,19 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
     const { cardsDir } = await import('../../judge-butler/cards.js');
     const { lintAgentDir } = await import('./agent-yaml.js');
     const dir = cardsDir();
-    const basePolicies = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled?.policies ?? {};
+    const compiled = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled;
+    const basePolicies = compiled?.policies ?? {};
     // OP-PHASE (구독 확장): the butler ticks with its phase knobs (desk_submit_per_tick · sign_every_min) and leaves one observed ⊕
     // capacity row · RECOVERY → the cause's cells / PRs are not signed this tick (view.recovery) · fail-open (base · no hold)
     const opPhase = await import('../../kit/op-phase/live.js');
     const phase = process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.phaseTickBegin('JUDGE-BUTLER', basePolicies as Record<string, number>, { stateRoot });
     const policies = phase?.sub ? phase.policies : basePolicies;
-    const view = { ...ctx.view, recovery: process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.liveRecoveryHold(stateRoot) };
+    // JUDGE-TICK-COMPLETE (12-07): the tick's wall clock starts with this process (collect included) — signs stop at the wall budget
+    // minus the tail reserve, so report · state · beat · inbox always run inside the trigger's sub-thread cap (1800 s)
+    const wallSec = typeof early.tick_wall_budget_sec === 'number' ? early.tick_wall_budget_sec : null;
+    const tailSec = typeof early.tick_tail_reserve_sec === 'number' ? early.tick_tail_reserve_sec : 0;
+    const tickDeadlineMs = wallSec !== null ? processStartMs + wallSec * 1000 : null;
+    const view = { ...ctx.view, recovery: process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.liveRecoveryHold(stateRoot), signDeadlineMs: tickDeadlineMs !== null ? tickDeadlineMs - tailSec * 1000 : null };
     const smartIn = await butlerSmart(ctx, llm);
     // LOOP-TAB-PARITY step 2: the butler's own mail goes through the SAME pass as every loop agent (own-inbox-pass.ts — bus read ·
     // delivered → seen · questions first, newest first · one line ⊕ 근거 msg · bus decision/commitment · ✋ outcome · backlog fold),
@@ -88,7 +97,10 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
     const { liveOwnInboxPass } = await import('../own-inbox-pass.js');
     const { BUTLER_SEAT } = await import('../../judge-butler/memory.js');
     const l0 = (await import('../../kit/judge-standards/index.js')).standardsL0(); // JUD-LOOP-STANDARDS: the ladder's L0, not a judge tab
-    const inbox = await withPolicies(policies, () => liveOwnInboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: 10, fallback: { address: BUTLER_SEAT, l0 }, l0,
+    // JUDGE-TICK-COMPLETE: voice turns only for the room left (one turn ≈ brain_timeout_sec) — the rest of the mail waits a tick
+    const turnSec = typeof early.brain_timeout_sec === 'number' && early.brain_timeout_sec > 0 ? early.brain_timeout_sec : 90;
+    const inboxMax = tickDeadlineMs === null ? 10 : Math.max(1, Math.min(10, Math.floor((tickDeadlineMs - Date.now()) / 1000 / turnSec)));
+    const inbox = await withPolicies(policies, () => liveOwnInboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, fallback: { address: BUTLER_SEAT, l0 }, l0,
       acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
       voice: (m) => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, res.tick.frozenHands) }));
     // heartbeat (watchers-check judges DEAD after 2× cadence): saw = yellow cells judged this tick
@@ -104,7 +116,7 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
     } catch { liveWaitCells = null; /* observation */ }
     const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, Date.now(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}) };
-    const summary = { ...res.tick, kpi, ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
+    const summary = { ...res.tick, kpi, kpiLine: ownTickKpiLine(compiled?.kpis[0], butlerHome(ctx.stateRoot), { kpi }), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
     mkdirSync(butlerHome(ctx.stateRoot), { recursive: true });
     writeFileSync(join(butlerHome(ctx.stateRoot), 'last-tick.json'), JSON.stringify(summary));
     await (await import('../live.js')).liveJournalRollup('judge-butler'); // SUPERVISOR-CORRECTION-JOURNAL
@@ -356,7 +368,7 @@ export async function runAgentBody(o: {
  * `eln loop dump` / `loop view` see the tick (liveness reads its `at`). A node that wrote the file during this tick (judge-butler ·
  * land-graph) or one a body owns (no `walked: true`) is left alone. Returns whether it wrote.
  */
-export function writeWalkTickFile(o: { readonly home: string; readonly agentId: string; readonly level: string; readonly startedMs: number; readonly now: Date; readonly runs: readonly BodyNodeRun[]; readonly failed: Error | null }): boolean {
+export function writeWalkTickFile(o: { readonly home: string; readonly agentId: string; readonly level: string; readonly kpi?: AgentKpi; readonly startedMs: number; readonly now: Date; readonly runs: readonly BodyNodeRun[]; readonly failed: Error | null }): boolean {
   const file = join(o.home, 'last-tick.json');
   try {
     if (statSync(file).mtimeMs >= o.startedMs) return false;
@@ -366,6 +378,7 @@ export function writeWalkTickFile(o: { readonly home: string; readonly agentId: 
   mkdirSync(o.home, { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify({ at: o.now.toISOString(), agent: o.agentId, level: o.level, walked: true,
+    kpiLine: ownTickKpiLine(o.kpi, o.home),
     nodes: o.runs.map(r => ({ node: r.node, kind: r.kind, outcome: r.outcome, ...(r.error ? { error: r.error } : {}) })),
     ...(o.failed ? { error: o.failed.message } : {}) }));
   renameSync(tmp, file);

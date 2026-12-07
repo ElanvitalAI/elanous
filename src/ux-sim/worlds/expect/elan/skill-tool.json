@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/TOOL-SKILL-WRAP": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Repo and installed plugin declarations execute with a privacy fence, child-only credentials, receipts, and a timeout that stops the run."
+    },
+    "elan/TOOL-SKILL-WRAP-PHONE-LIKE-COMPANY": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The privacy refusal names the company field and phone-like number rule before probing or looking up credentials."
+    },
+    "elan/TOOL-SKILL-WRAP-E5": {
+      "expect": "red",
+      "reason": "The worker assignment door has no capability fact filter to extend.",
+      "redReason": "Assignment has no tool readiness filter"
+    },
+    "elan/TOOL-BOOKFORGE-WRAP": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The CLI maps the output folder into the Bookforge plugin graph and returns its PDF result and failing gate IDs."
+    }
+  }
+}

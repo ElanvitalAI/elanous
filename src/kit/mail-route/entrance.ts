@@ -106,6 +106,8 @@ export async function routeAtEntrance(envelope: EntranceEnvelope, opts: Entrance
         Object.assign(envelope, { to: p.batch.to, refs, body });
         // the batch seat is the doorkeeper loop's box — no further ✋ / upward / dormant reroute of a row already placed there
         return [...moves, { kind: 'policy-batch', to, into: p.batch.to, note, rule: v.rule.id, door: v.rule.enforceDoor, owner: receipt.executor, ...(receipted ? { receipt: receipt.id } : {}) }];
+      } else if (v.action === 'pass' && v.blockedAutoRule && qDir) {
+        appendQuestionKpi(qDir, p.kpi.ledger, { at, action: 'auto-rule-kind-blocked', rule: v.blockedAutoRule, from, to, kind: envelope.kind ?? null });
       } else if (v.action === 'gap') {
         const gapRef = `${p.gap.refPrefix}unmatched`;
         Object.assign(envelope, { refs: [...(envelope.refs ?? []), gapRef] });

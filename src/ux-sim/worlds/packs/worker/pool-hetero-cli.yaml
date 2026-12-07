@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: POOL-HETERO-CLI
+    module: src/ux-sim/sim-world/worker/pool-hetero-cli.ts

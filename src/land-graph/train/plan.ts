@@ -5,13 +5,38 @@
 import { parse } from 'yaml';
 import { planTrain, type TrainCandidate } from '../../self-implement/merge-train.js';
 
+export interface FreshnessPolicy {
+  maxBehind: number;
+  maxBaseAgeH: number;
+  pretscBehind: number;
+  pretscHosts: string;
+  pretscTimeoutSec: number;
+  /** SMART-RECEIPT §4.6 (대표 11-28 · 12-07 18:38): what a car merely `behind` / `age`-stale (no conflict) does — `refresh` = it rides:
+   *  the train composes main ⊕ car itself, pre-tsc checks that merge, and the same receipt (same head · same own diff) stands ·
+   *  `divert` = the old repair-lane diversion. A conflict always diverts (the smart-merge repair lane). */
+  staleAction: 'refresh' | 'divert';
+}
+
 export interface LandTrainPolicy {
+  freshness: FreshnessPolicy;
   train: { maxCars: number; targetGreen: number; receiptMaxAgeMin: number };
   risk: { baseGreen: number; floor: number; ceil: number; per100ChangedLines: number; hubTouch: number; perPriorRefusal: number; perPathRefusal: number; hubPaths: string[]; hubSuffixes: string[] };
-  isolate: { maxEjects: number };
-  check: { tscHosts: string; timeoutSec: number; shards: ShardKind[]; spotHosts: string[]; /** runtime only — hosts the train manager moved placement off (train-situations.yaml) */ avoidHosts: string[] };
+  /** TRAIN-BUNDLE-FIRST: `prefix` = a red train of ≥ prefixMinCars checks its prefixes N/2, N/4 … 1 at once on pool hosts and lands
+   *  the longest GREEN prefix · `split` = the v1 eject / halves search only. */
+  isolate: { maxEjects: number; mode?: 'prefix' | 'split'; prefixMinCars?: number };
+  check: { tscHosts: string; timeoutSec: number; shards: ShardKind[]; spotHosts: string[]; /** runtime only — hosts the train manager moved placement off (train-situations.yaml) */ avoidHosts: string[];
+    /** TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted), never red */
+    infraRed?: RegExp[];
+    /** a red shard on a host whose last N shards of that kind were all red is confirmed on another host before it counts (0 = off) */
+    hostRedStreak?: number;
+    /** an unmeasured train keeps its cars together and is checked again this many times (other hosts) before they go back */
+    unmeasuredKeepBundle?: number;
+    /** a solo car re-checked after a red (classify-red retry · «cannot tell» hold) runs on the next pool hosts, not the ones that failed it */
+    recheckNextHosts?: boolean };
+  /** TRAIN-BUNDLE-FIRST KPI (fed kpi line): cars per landing train ≥ this is the target. */
+  kpi?: { carsPerLandingMin: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { workers: number; window: number; idleSec: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number };
+  intake: { workers: number; window: number; idleSec: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold' };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
   classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number }; hub: { maxCars: number; pattern: RegExp } };
 }
@@ -35,23 +60,71 @@ const regex = (v: unknown, at: string): RegExp => {
   try { return new RegExp(v); } catch { throw new Error(`land-train policy: ${at} is not a valid regular expression`); }
 };
 
+export interface FreshnessFacts { base: string; behind: number; ageH: number; conflict: boolean }
+export type FreshnessReason = 'behind' | 'age' | 'conflict' | 'pretsc-red';
+export interface StaleDivert { pr: number; head: string; behind: number; ageH: number; why: FreshnessReason; detail: string }
+
+export function staleReason(facts: FreshnessFacts, policy: FreshnessPolicy): FreshnessReason | null {
+  // Conflicts always go to the repair lane and never count as car refusals.
+  if (facts.conflict) return 'conflict';
+  if (facts.behind > policy.maxBehind) return 'behind';
+  if (facts.behind > 0 && facts.ageH > policy.maxBaseAgeH) return 'age';
+  return null;
+}
+
+function repairBody(v: unknown): 'stem' | 'cold' {
+  // omitted = stem on purpose: the plan only records (elan.stem.*) and a plan failure falls back to the cold child (elan.stem.plan-error)
+  if (v === undefined || v === 'stem') return 'stem';
+  if (v === 'cold') return 'cold';
+  throw new Error('land-train policy: intake.repair_body must be stem or cold');
+}
+
+function staleAction(v: unknown): 'refresh' | 'divert' {
+  if (v === undefined) return 'refresh'; // omitted = the 대표 11-28 rule (same own diff = receipt stands) · only an explicit divert opts out
+  if (v === 'refresh' || v === 'divert') return v;
+  throw new Error('land-train policy: freshness.stale_action must be refresh or divert');
+}
+
 export function parseLandTrainPolicy(source: string): LandTrainPolicy {
   const d = parse(source) as Record<string, any> | null;
   if (!d || d.schema !== 1) throw new Error('land-train policy: schema 1 required');
+  const f = d.freshness;
+  if (!f || typeof f !== 'object' || Array.isArray(f)) throw new Error('land-train policy: freshness block required');
+  if (typeof f.pretsc_hosts !== 'string') throw new Error('land-train policy: freshness.pretsc_hosts must be a string');
+  const bounded = (value: unknown, key: string, min = 0, max = Number.MAX_SAFE_INTEGER): number =>
+    Math.min(max, Math.max(min, need(value, 'freshness.' + key, -Infinity)));
+  const maxBehind = Math.floor(bounded(f.max_behind, 'max_behind'));
   const p: LandTrainPolicy = {
+    freshness: {
+      maxBehind,
+      maxBaseAgeH: bounded(f.max_base_age_h, 'max_base_age_h'),
+      pretscBehind: Math.floor(bounded(f.pretsc_behind, 'pretsc_behind', 0, maxBehind)),
+      pretscHosts: f.pretsc_hosts.trim(),
+      pretscTimeoutSec: Math.floor(bounded(f.pretsc_timeout_sec, 'pretsc_timeout_sec', 1)),
+      staleAction: staleAction(f.stale_action),
+    },
     train: { maxCars: need(d.train?.max_cars, 'train.max_cars', 1), targetGreen: need(d.train?.target_green, 'train.target_green'), receiptMaxAgeMin: need(d.train?.receipt_max_age_min, 'train.receipt_max_age_min', 1) },
     risk: {
       baseGreen: need(d.risk?.base_green, 'risk.base_green'), floor: need(d.risk?.floor, 'risk.floor'), ceil: need(d.risk?.ceil, 'risk.ceil'),
       per100ChangedLines: need(d.risk?.per_100_changed_lines, 'risk.per_100_changed_lines'), hubTouch: need(d.risk?.hub_touch, 'risk.hub_touch'),
       perPriorRefusal: need(d.risk?.per_prior_refusal, 'risk.per_prior_refusal'), perPathRefusal: need(d.risk?.per_path_refusal, 'risk.per_path_refusal'), hubPaths: list(d.risk?.hub_paths, 'risk.hub_paths'), hubSuffixes: list(d.risk?.hub_suffixes, 'risk.hub_suffixes'),
     },
-    isolate: { maxEjects: need(d.isolate?.max_ejects, 'isolate.max_ejects') },
+    isolate: { maxEjects: need(d.isolate?.max_ejects, 'isolate.max_ejects'),
+      mode: d.isolate?.mode === undefined || d.isolate?.mode === 'split' ? 'split' : d.isolate?.mode === 'prefix' ? 'prefix' : (() => { throw new Error('land-train policy: isolate.mode must be prefix or split'); })(),
+      prefixMinCars: d.isolate?.prefix_min_cars === undefined ? 3 : need(d.isolate?.prefix_min_cars, 'isolate.prefix_min_cars', 2) },
     intake: { workers: need(d.intake?.workers, 'intake.workers', 1), window: need(d.intake?.window, 'intake.window', 1), idleSec: need(d.intake?.idle_sec, 'intake.idle_sec', 1),
       holdBackoffSec: need(d.intake?.hold_backoff_sec, 'intake.hold_backoff_sec', 1), cardAfterHolds: need(d.intake?.card_after_holds, 'intake.card_after_holds', 1),
-      repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0) },
+      repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0),
+      repairBody: repairBody(d.intake?.repair_body) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
       shards: list(d.check?.shards, 'check.shards').map((k) => { if (!SHARD_KINDS.includes(k as ShardKind)) throw new Error(`land-train policy: check.shards: unknown shard ${k}`); return k as ShardKind; }),
-      spotHosts: (typeof d.check?.spot_hosts === 'string' ? d.check.spot_hosts : '').split(/\s+/).filter(Boolean), avoidHosts: [] },
+      spotHosts: (typeof d.check?.spot_hosts === 'string' ? d.check.spot_hosts : '').split(/\s+/).filter(Boolean), avoidHosts: [],
+      infraRed: (d.check?.infra_red === undefined ? [] : list(d.check?.infra_red, 'check.infra_red')).map((x, i) => regex(x, `check.infra_red[${i}]`)),
+      hostRedStreak: d.check?.host_red_streak === undefined ? 0 : need(d.check?.host_red_streak, 'check.host_red_streak'),
+      unmeasuredKeepBundle: d.check?.unmeasured_keep_bundle === undefined ? 0 : need(d.check?.unmeasured_keep_bundle, 'check.unmeasured_keep_bundle'),
+      recheckNextHosts: d.check?.recheck_next_hosts === true },
+    // no target in the policy = no target named (the fed kpi line prints «?»), never an invented 1
+    ...(d.kpi?.cars_per_landing_min === undefined ? {} : { kpi: { carsPerLandingMin: need(d.kpi?.cars_per_landing_min, 'kpi.cars_per_landing_min', 1) } }),
     classes: {
       scene: { maxCars: need(d.classes?.scene?.max_cars, 'classes.scene.max_cars', 1), pattern: regex(d.classes?.scene?.pattern, 'classes.scene.pattern'), skipIsolation: d.classes?.scene?.skip_isolation === true,
         baseGreen: need(d.classes?.scene?.base_green, 'classes.scene.base_green') },
@@ -59,7 +132,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     },
   };
   if (p.train.targetGreen > 1 || p.risk.floor > p.risk.ceil || p.risk.ceil > 1) throw new Error('land-train policy: probabilities must be within [0,1] and floor ≤ ceil');
-  if (![p.train.maxCars, p.isolate.maxEjects, p.classes.scene.maxCars, p.classes.hub.maxCars].every(Number.isInteger)) throw new Error('land-train policy: max_cars and max_ejects are integers');
+  if (![p.train.maxCars, p.isolate.maxEjects, p.isolate.prefixMinCars ?? 3, p.check.hostRedStreak ?? 0, p.check.unmeasuredKeepBundle ?? 0, p.classes.scene.maxCars, p.classes.hub.maxCars].every(Number.isInteger)) throw new Error('land-train policy: max_cars and max_ejects are integers');
   return p;
 }
 
@@ -76,18 +149,20 @@ export interface Car {
   pathRefusals?: number;
   /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: intake found no clearing review of this head (land-review-hold.yaml) — the review node runs one. */
   reviewRequired?: boolean;
+  /** Intake admission cleared a car that needed a review. Keep it eligible for reviewed-first boarding. */
+  reviewCleared?: boolean;
   /** LAND-TRAIN-BATCH-RESTORE: a stacked child released with its parent (queue note stack-parent:#N) — rides right behind it. */
   stackParent?: number;
 }
 
-export const touchesHub = (car: Car, policy: LandTrainPolicy): boolean =>
+export const touchesHub = (car: Pick<Car, 'files'>, policy: LandTrainPolicy): boolean =>
   (car.files ?? []).some((f) => policy.risk.hubPaths.includes(f) || policy.risk.hubSuffixes.some((s) => f.endsWith(s)) || policy.classes.hub.pattern.test(f));
 
 /**
  * hub = touches a hub (whole-repo tsc trigger · runner · lockfile) → rides alone · scene = every changed file is a test, scene,
  * sim or doc → long train, no isolation stage · normal otherwise. Unmeasured files = normal (planTrain already lets it ride only first).
  */
-export function carClass(car: Car, policy: LandTrainPolicy): CarClass {
+export function carClass(car: Pick<Car, 'files'>, policy: LandTrainPolicy): CarClass {
   if (touchesHub(car, policy)) return 'hub';
   if (car.files && car.files.length && car.files.every((f) => policy.classes.scene.pattern.test(f))) return 'scene';
   return 'normal';
@@ -161,8 +236,9 @@ export interface Probe {
   ejects: number;
   /** The red signature of the probe this one was split from (isolation) — the same signature again hints a shared failure. */
   parentSig?: string;
-  /** How isolation made this probe: the rest after an eject · the ejected car · one of two halves. */
-  from?: 'rest' | 'ejected' | 'half';
+  /** How isolation made this probe: the rest after an eject · the ejected car · one of two halves · a GREEN prefix / a solo red head
+   *  from the parallel prefix search (TRAIN-BUNDLE-FIRST) · the same cars again after an unmeasured check. */
+  from?: 'rest' | 'ejected' | 'half' | 'prefix' | 'again';
   /** Isolation step id shared by the probes one red split produced. */
   group?: number;
 }
@@ -191,6 +267,64 @@ export function isolateRed(probe: Probe, policy: LandTrainPolicy, failingFiles: 
   }
   const half = Math.ceil(probe.cars.length / 2);
   return { culprit: null, next: [{ cars: probe.cars.slice(0, half), ejects: probe.ejects, from: 'half' }, { cars: probe.cars.slice(half), ejects: probe.ejects, from: 'half' }], how: 'halve' };
+}
+
+/**
+ * TRAIN-BUNDLE-FIRST (대표 12-07 11:0x «한 번에 착지가 이뤄져야 하는데 그래서 속도가 안 난다»): the prefix lengths a red train of
+ * `n` cars checks at once — n/2, n/4 … 1 (ceil · distinct · descending). 12 → [6, 3, 2, 1] · 8 → [4, 2, 1] · 3 → [2, 1].
+ */
+export function prefixLengths(n: number): number[] {
+  const out: number[] = [];
+  for (let k = Math.ceil(n / 2); n > 1; k = Math.ceil(k / 2)) { if (k < n && !out.includes(k)) out.push(k); if (k <= 1) break; }
+  return out;
+}
+
+/**
+ * The parallel prefix search's verdict: the longest GREEN prefix lands now · the cars between it and the shortest RED prefix above it
+ * are the suspects (one probe, isolated further) · the cars past that red prefix were never measured on their own → next train.
+ * `green` 0 = no prefix green: a RED prefix of one car = that car is red alone (classified like any solo red) · otherwise unknown.
+ */
+export function prefixOutcome(n: number, rows: readonly { len: number; verdict: 'green' | 'red' | 'unmeasured' }[]): { green: number; redAbove: number | null; soloRed: boolean } {
+  const green = Math.max(0, ...rows.filter((r) => r.verdict === 'green').map((r) => r.len));
+  const reds = rows.filter((r) => r.verdict === 'red' && r.len > green).map((r) => r.len);
+  const redAbove = reds.length ? Math.min(...reds) : null;
+  return { green, redAbove: redAbove ?? (green > 0 ? n : null), soloRed: green === 0 && rows.some((r) => r.len === 1 && r.verdict === 'red') };
+}
+
+/** TRAIN-BUNDLE-FIRST: a red shard output that is a host / infra fact (policy check.infra_red) — not a verdict on any car. */
+export const infraRedOf = (detail: string, policy: LandTrainPolicy): string | null => (policy.check.infraRed ?? []).find((re) => re.test(detail))?.source ?? null;
+
+/**
+ * TRAIN-BUNDLE-FIRST KPI over the run ledger rows (oldest first) since `sinceMs`: a landing train = a GREEN combined check at least one
+ * of whose cars has a later `train.landed` row of the same train id (#43689 review: a green check whose land was refused or re-checked
+ * is not a landing) · its size = the cars of that check that landed · one-car share · all checks in the window.
+ */
+export function trainBundleKpi(rows: readonly Record<string, unknown>[], sinceMs: number): { landingTrains: number; carsPerLanding: number | null; soloShare: number | null; checks: number } {
+  const at = (r: Record<string, unknown>) => Date.parse(String(r.at ?? r.ts ?? ''));
+  const inWindow = (r: Record<string, unknown>) => { const t = at(r); return !Number.isNaN(t) && t >= sinceMs; };
+  const checks = rows.filter((r) => r.event === 'train.check' && Array.isArray(r.cars) && inWindow(r));
+  const sizes: number[] = [];
+  rows.forEach((r, i) => {
+    if (r.event !== 'train.check' || r.verdict !== 'green' || !Array.isArray(r.cars) || !inWindow(r)) return;
+    const cars = new Set((r.cars as unknown[]).map(Number));
+    // train ids restart per run (#43689 review): a car's land counts only before its next check — a later check of the same car means
+    // this one did not land it (another run's `train.landed` with the same train id is never joined to it)
+    const landed = new Set<number>(); const closed = new Set<number>();
+    for (let k = i + 1; k < rows.length && landed.size + closed.size < cars.size; k++) {
+      const x = rows[k]!;
+      const pr = Number(x.pr);
+      // same run when both lines carry one (TRAIN-BUNDLE-FIRST ledgers) · older lines without it join on train id only
+      const sameRun = r.run === undefined || x.run === undefined || x.run === r.run;
+      if (x.event === 'train.landed' && x.train === r.train && sameRun && cars.has(pr) && !closed.has(pr)) landed.add(pr);
+      // a later check of the car closes it — another run's check only when either line has no run id (older ledgers)
+      const otherRun = r.run !== undefined && x.run !== undefined && x.run !== r.run;
+      if (x.event === 'train.check' && Array.isArray(x.cars) && !otherRun) for (const c of x.cars as unknown[]) { const n = Number(c); if (cars.has(n) && !landed.has(n)) closed.add(n); }
+    }
+    if (landed.size) sizes.push(landed.size);
+  });
+  const sum = sizes.reduce((a, b) => a + b, 0);
+  return { landingTrains: sizes.length, carsPerLanding: sizes.length ? Math.round((sum / sizes.length) * 100) / 100 : null,
+    soloShare: sizes.length ? Math.round((sizes.filter((x) => x === 1).length / sizes.length) * 100) / 100 : null, checks: checks.length };
 }
 
 /** Run KPIs (run ledger): checks per landing, wasted checks (checks that landed nothing), train green rate. */

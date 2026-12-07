@@ -34,6 +34,8 @@ rights:
     - retarget-hand
     - deadline-card
     - escalate-stall
+    - probe-zombie
+    - quarantine-zombie
     - restart-hand
     - provider-repair
     - release-lease
@@ -45,7 +47,7 @@ rights:
     - 파괴·비밀·노출 명령 승인(hand-stall.yaml safe_approval 밖)
     - 승인 창에 키 입력
     - 우편 답으로 승인 창이 풀렸다고 보기(승인은 OP 영수 문 하나)
-    - 오류·호스트 다운·무출력이 아닌 손의 임대 반납
+    - 오류·호스트 다운·무출력·진행 없는 WORKING 이 아닌 손의 임대 반납
     - 유료 두뇌 전환 실행(제안까지 · 결정은 대표)
   max_per_tick: 4
   cooldown_min: 30

@@ -39,7 +39,7 @@ for base in "${ROOTS[@]}"; do
     SCANNED=$((SCANNED+1))
     st=$(git -C "$d" status --porcelain 2>/dev/null) || { UNREADABLE=$((UNREADABLE+1)); continue; }
     # ⭐ 축 ⓑ — 이미 «커밋된» 것까지 본다. 이것이 없으면 자식이 커밋한 순간 충돌이 «사라져 보인다».
-    mb=$(git -C "$d" merge-base HEAD origin/main 2>/dev/null)
+    mb=$(git -C "$d" merge-base HEAD refs/remotes/origin/main 2>/dev/null)
     committed=""
     [ -n "$mb" ] && committed=$(git -C "$d" diff --name-only "$mb" 2>/dev/null)
     files=$(printf '%s\n%s\n' "$(printf '%s\n' "$st" | awk 'NF{print $NF}')" "$committed" | awk 'NF' | sort -u)

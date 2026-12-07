@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ux-sim/CHAIN-CUT-WORLD-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-04 CHAIN-CUT-UX-SIM-WORLD-R2-1",
+      "reason": "The real graph CLI identifies world and sandbox as members of the largest SCC with direct edges in both directions."
+    }
+  }
+}

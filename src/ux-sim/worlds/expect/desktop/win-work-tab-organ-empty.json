@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WORK-TAB-ORGAN-EMPTY": {
+      "expect": "green",
+      "reason": "A synthetic organ run reaches the Work tab data source. Its card moves from Doing to Done, and its finished artifact opens from the same organ's shelf.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-RES-PATROL-REGISTER-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-07 GUARDIAN-RES-PATROL-REGISTER-GOAL",
+      "reason": "Guardian registers RES patrol live. The registry rejects missing, stale, and dry-run evidence and accepts state persisted by a fresh patrol."
+    }
+  }
+}

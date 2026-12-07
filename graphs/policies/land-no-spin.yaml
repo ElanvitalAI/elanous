@@ -1,0 +1,92 @@
+# LAND-NO-SPIN (0.4.6 P0 · owner TC · 대표 12-05 16:39 «영수증, 스마트 영수증을 잘 만들어 랜딩이 헛돌지 않게»)
+# Reader: src/land-graph/no-spin/ (one reader · the land train serve loop ⊕ train check shards ⊕ stack release ⊕ the land graph tick).
+#
+# S: 12-05 13:00–16:40 KST the train logged 190× `train.stack-retarget-failed 42560→42555` (every ~30 s, the child was already
+#    merged) against 5 landings; one car (#42739) was rebuilt and re-checked 30× on the same main in minutes because one shard was
+#    unmeasured (each retry re-ran the green tsc / isolation shards too); `review-required` waited on a review nobody requested;
+#    refusals carried no next actor. Evidence table: seat-state/TC/evidence/LAND-NO-SPIN-1205.md.
+# C: a verdict was recomputed whenever anything around it moved (head sha · main tip · a retry), and nothing counted repeats.
+# A: (1) never recompute a verdict whose input identity is unchanged — shard verdicts key on the cars' PR-own diff identity
+#    (kit/receipt-identity) ⊕ the main they ran on; a moved main voids the verdict only when the main change touches a file the
+#    verdict depends on (`deps` below); (2) the same failure of the same subject N times → exponential backoff ⊕ ONE card with
+#    the next action ⊕ the subject leaves the hot loop (a stacked child whose base landed and is merged / closed → unstack);
+#    (3) a focused failure that also fails on main at the same base is baseline debt — the PR lands and a debt row names the
+#    owner; (4) `review-required` requests the review once per PR-own diff through the review lane; (5) every refusal names
+#    `next: {owner, action}` — a refusal without one is a defect row.
+# 세 얼굴: 관측 = land ledger `nospin.*` rows ⊕ train events `train.shard-carried` / `train.loop-backoff` / `train.stack-unstack` ·
+#          판단 근거 = this file ⊕ git (identity · base diff) · 수복과 인계 = the loop card to the owner ⊕ the debt row owner ⊕
+#          the review lane.
+version: 1
+
+loop_breaker:
+  # The same subject failing for the same cause this many times in a row → backoff starts and ONE card goes to the owner.
+  repeat_n: 3
+  # Backoff after the k-th strike past repeat_n = min(base × 2^(k − repeat_n), max) seconds.
+  backoff_base_sec: 60
+  backoff_max_sec: 3600
+  # A subject quiet (no strike) this long starts over at 0.
+  reset_after_sec: 21600
+  # Who gets the loop card when the subject names no owner of its own (org address · kit/mail-door addresses.yaml).
+  card_owner: TRAIN-MANAGER
+
+stack:
+  # A stacked child in one of these states has nothing left to release: the pair is dropped (`train.stack-unstack`).
+  drop_when_child: [MERGED, CLOSED]
+  # A child already based on main counts as retargeted (no `gh pr edit`).
+  already_main_is_retargeted: true
+  # Retarget failures in a row before the stack link is dropped (the child goes to the queue owner with ONE card).
+  unstack_after_failures: 3
+  # A child read as OPEN / CLOSED through `gh pr view` is asked again after this long (a squash on main is re-read from git each
+  # pass and confirmed by GitHub at once). The state is asked only for pairs whose base landed (an unlanded base needs no child
+  # state) — one governed call per child per window instead of one per pass (GraphQL budget · 11-28 sink).
+  child_state_ttl_sec: 600
+
+verdict_carry:
+  # Which verdict kinds carry to a head of equal PR-own diff identity (kit/receipt-identity) ⊕ a main the verdict still holds on.
+  kinds:
+    tsc: true
+    ratchet: true
+    isolation: true
+  # Verdicts that carry (an unmeasured / preempted shard never does — it is no verdict).
+  verdicts: [green]
+  # A verdict measured on main M stays valid on main M' iff no file changed in M..M' matches its deps:
+  #   own = the cars' changed files · globs = repo-wide inputs of that check. Exact same main = always valid.
+  deps:
+    # tsc: any TS change on main can break the cars' types through an import chain (not tracked here) → conservative: every
+    # .ts/.tsx change invalidates; a tsc verdict carries across main moves that change only docs / YAML / other non-TS files.
+    tsc:
+      own: true
+      globs: ['**/*.ts', '**/*.tsx', '**/*.mts', '**/*.cts', '**/tsconfig*.json', '**/package.json', '**/bun.lock', '**/bunfig.toml']
+    ratchet:
+      own: true
+      globs: ['scripts/ratchets/**', 'graphs/policies/**', '.rules/**', '**/package.json']
+    isolation:
+      own: true
+      globs: ['scripts/isolation/**', 'test/**', '**/*.test.ts', '**/bunfig.toml', '**/package.json']
+  # The base diff is read from git; more changed files than this between the two mains = treat as touched (re-run).
+  max_base_diff_files: 400
+  # How long a carried verdict may be reused at most (hours) — an old verdict is measured again.
+  max_age_h: 12
+  # Book size (newest kept).
+  book_max: 400
+
+pregate_carry:
+  # A pregate GREEN carried by identity (kit/receipt-identity) is dropped when main between the receipt's base and the current
+  # main tip (what the land merges) touched the receipt's focused test files or the PR's own files. Policy unreadable = dropped.
+  invalidate_on_base_touch: true
+
+baseline_debt:
+  # A focused failure that also fails on main at the same base (pregate focusedBaseline new 0 · or the name-diff receipt) lands;
+  # the land graph writes one `nospin.baseline-debt` row per (PR head) naming the owner of the debt.
+  owner: RUN-DOCTOR
+  cc: TC
+
+review_request:
+  # `review-required` asks the review lane (kit/stage-ledger review · graphs/policies/review-mix.yaml picks the reviewer) ONCE per
+  # PR-own diff identity; the decision waits on the lane (next = review-lane) instead of carding the author.
+  once_per_identity: true
+  actor: LAND-GRAPH
+
+refusal_next:
+  # A refusal row without `next` writes one `nospin.refusal-no-next` defect row (per PR head ⊕ class).
+  defect_on_missing: true

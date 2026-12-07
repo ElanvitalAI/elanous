@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-TICK-TIMEOUT-STALL": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Both desk recipes have a 30-second main budget; a timed-out sub-thread releases the scheduler and a due assignment launches."
+    }
+  }
+}

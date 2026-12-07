@@ -1,7 +1,7 @@
 // REMOTE-HAND-HND-POOL ③ (대표 11-30 09:4x «원격 탭도 이모지 + 소속을 표현») — the operator-screen name of a seat, from ONE place
 // (graphs/policies/seat-roles.yaml `display`). Display only: the seat id (HAND-21) stays the identity — mail address, ledger
 // key, registry row, pane seat — and the stored tab label is not touched.
-//   general hand here           → display.hand.local   «🖐️ HAND-07»
+//   general hand here           → display.hand.local   «HAND-07»
 //   general hand on another host → display.hand.remote  «🛰️ HAND-21 · minim5»
 //   any other seat on another host → display.seat.remote «TC-H-REMOTE-1 · msb1» (absent = unchanged)
 //   any other seat here (OP · COS · BRD · loop tabs) → unchanged: their titles are already their names.

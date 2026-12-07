@@ -1,0 +1,4 @@
+when_to_use: Use the stage only for a real organ mission. Answer counts, owners, deadlines, and simple lists of delayed tasks directly from project sources, showing a sheet and citations where applicable. Convene an organ for a weekly report, a list of decisions the CEO needs to make, or a proposal.
+organs:
+  weekly-rnd-rollup: Use for a weekly R&D rollup or to synthesize decisions the CEO needs to make.
+  inquiry-proposal: Use to investigate an inquiry and prepare a proposal.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REHOME-RECEIPT-SECURITY": {
+      "expect": "green",
+      "reason": "Rehomed same-head receipts retain REVIEW_REQUIRED security block and security-4 cars board train after terra WARN.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

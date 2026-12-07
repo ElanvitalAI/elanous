@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXT-CLI-PANE-STATE-HEURISTIC": {
+      "expect": "green",
+      "reason": "Overview shows the external CLI's question as the Needs you reason, suppresses command echoes, and clears the strip after the answer.",
+      "greenSince": "EXT-CLI-PANE-STATE-HEURISTIC"
+    }
+  }
+}

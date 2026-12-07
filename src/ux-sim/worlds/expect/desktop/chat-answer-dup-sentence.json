@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ANSWER-DUP-SENTENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 CHAT-ANSWER-DUP-SENTENCE",
+      "reason": "The desktop ACP chat displays both streamed fragments and the identical final synthesis as one complete paragraph."
+    }
+  }
+}

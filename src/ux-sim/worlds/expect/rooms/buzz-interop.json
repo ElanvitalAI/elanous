@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/ROOMS-INTEROP-SPIKE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ROOMS-INTEROP-SPIKE",
+      "reason": "A synthetic Buzz invitation and owner mention exercise the real Elanous stdio ACP server."
+    }
+  }
+}

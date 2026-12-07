@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEBCHAT-RELAY-TO-USER-OPS": {
+      "expect": "green",
+      "greenSince": "2026-12-07 WEBCHAT-RELAY-TO-USER-OPS",
+      "reason": "The gate accepts both migrated pins and a drained source, and blocks incomplete, conflicting, failed, and stale observations."
+    }
+  }
+}

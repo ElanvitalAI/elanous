@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-world/ELANOUS-BROWSER-FLEET-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELANOUS-BROWSER-FLEET-RUN",
+      "reason": "Ten synthetic visits use two remote browser hosts, publish live frames and collected screenshots to the desktop, and stay within local memory and cloud policy."
+    }
+  }
+}

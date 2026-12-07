@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { planAutofix, redRaw } from './autofix.js';
 import { readBook, runFinisher, type FinishBook, type FinishDeps } from './finisher.js';
 import { classifyLandExit, decide, tickLand, type Facts, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
-import { extractLandRefusalDeaths, isTransientPregateInfraFailure, redVerdict } from './red-receipt.js';
+import { extractLandRefusalDeaths } from './refusal-deaths.js';
+import { isTransientPregateInfraFailure, redVerdict } from './red-receipt.js';
 
 const ORG_DIR = mkdtempSync(join(tmpdir(), 'autopsy-prered-org-'));
 const ORG = join(ORG_DIR, 'federation.yaml');

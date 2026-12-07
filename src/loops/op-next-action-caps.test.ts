@@ -43,3 +43,39 @@ describe('throughput recipient card budget', () => {
     expect(cards).toEqual([]);
   });
 });
+
+test('pregate bundles share a recipient card and retry only failed recipients', async () => {
+  const safety = { key: 'tsc-rerun:100:head', do: 'tsc-rerun' as const, to: ['HAND-A', 'HAND-B'], body: 'Rerun #100' };
+  const route = { key: 'pregate-route:101:head', do: 'pregate-route' as const, to: ['HAND-A'], body: 'Route #101' };
+  const verdict: ThroughputVerdict = {
+    at: '2026-12-07T00:00:00Z', throughputCards: 2,
+    measured: { lands: null, greens: null, targets: { landsPerH: 10, greensPerH: 10 }, ceilingLandsPerH: null, pipeline: null },
+    chain: 'land', active: [], binding: { kind: 'pregate-wait', signal: '' }, hotFiles: [], unmeasured: [],
+    safety: [safety],
+    lever: { id: 'test', actor: 'machine', owner: 'OP', what: '', commands: [], doneWhen: '', actions: [route] },
+  };
+  const cards: [string, string][] = [];
+  const sent = new Set<string>();
+  let fail = true;
+  const act: ThroughputActuators = {
+    sentKeys: () => new Set(sent),
+    record: row => { if (Array.isArray(row.mail)) sent.add(String(row.key)); },
+    card: (to, body) => {
+      cards.push([to, body]);
+      if (to === 'HAND-B' && fail) throw new Error('store unavailable');
+      return String(cards.length);
+    },
+  };
+  const first = await executeThroughput(verdict, act, 'live');
+  expect(first).toEqual([
+    { key: safety.key, status: 'failed', evidence: 'HAND-B: store unavailable' },
+    { key: route.key, status: 'did', evidence: 'pregate-route → HAND-A (mail 1)' },
+  ]);
+  expect(cards).toEqual([['HAND-A', 'Rerun #100\n\nRoute #101'], ['HAND-B', 'Rerun #100']]);
+
+  fail = false;
+  await executeThroughput(verdict, act, 'live');
+  await executeThroughput(verdict, act, 'live');
+  expect(cards.slice(2)).toEqual([['HAND-B', 'Rerun #100']]);
+  expect(sent.has(safety.key)).toBe(true);
+});

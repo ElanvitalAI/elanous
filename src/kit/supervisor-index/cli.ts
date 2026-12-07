@@ -52,7 +52,10 @@ export function registerOwnersCommand(loop: Command): void {
       const members = loopMembership(readAgents(o.repo), loadOrgMap().org);
       const r = detectActRatio(o.stateRoot ?? elanousStateRoot(), new Date(), Number(o.windowH) || 24);
       let blockerOwners: Record<string, string> = {};
-      try { blockerOwners = Object.fromEntries(Object.entries(parseTopBlockerPolicy(readFileSync(join(o.repo, 'graphs', 'policies', 'op-world.yaml'), 'utf8')).kinds).map(([k, v]) => [k, v.owner])); } catch { /* unreadable → «-» */ }
+      try {
+        const policy = parseTopBlockerPolicy(readFileSync(join(o.repo, 'graphs', 'policies', 'op-world.yaml'), 'utf8'));
+        blockerOwners = Object.fromEntries(Object.entries(policy.kinds).flatMap(([kind, { owner }]) => owner ? [[kind, owner] as const] : []));
+      } catch { /* unreadable → «-» */ }
       if (o.json) { console.log(JSON.stringify({ ...a, members, detectAct: r, levers: Object.fromEntries(Object.entries(LEVERS).map(([k, l]) => [k, { id: l.id, owner: l.owner, topBlockerOwner: blockerOwners[k] ?? null }])) }, null, 2)); return; }
       const label = ownerLabels(readAgents(o.repo));
       console.log(ownersLine(a, r));

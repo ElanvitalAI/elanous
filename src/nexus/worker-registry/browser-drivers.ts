@@ -30,6 +30,7 @@ export interface BrowserVisitRequest {
   readonly goal: string;
   /** Absolute path the screenshot is written to. */
   readonly screenshotPath: string;
+  readonly preview?: { readonly path: string; readonly ready: () => void };
   readonly timeoutMs: number;
   readonly textMaxChars: number;
   readonly signal?: AbortSignal;
@@ -76,9 +77,13 @@ export interface ExecResult {
   readonly exitCode: number | null;
   readonly timedOut: boolean;
 }
-export type ExecFn = (command: string, args: readonly string[], opts: { timeoutMs: number; signal?: AbortSignal }) => Promise<ExecResult>;
+export type ExecFn = (command: string, args: readonly string[], opts: { timeoutMs: number; signal?: AbortSignal; onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void }) => Promise<ExecResult>;
 
 export const defaultExec: ExecFn = (command, args, opts) => new Promise((resolve) => {
+  if (opts.signal?.aborted) {
+    resolve({ stdout: '', stderr: 'Browser visit stopped.', exitCode: null, timedOut: false });
+    return;
+  }
   let stdout = '';
   let stderr = '';
   let timedOut = false;
@@ -87,6 +92,7 @@ export const defaultExec: ExecFn = (command, args, opts) => new Promise((resolve
     if (settled) return;
     settled = true;
     clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', abort);
     resolve({ stdout, stderr, exitCode, timedOut });
   };
   let child: ReturnType<typeof spawn>;
@@ -97,9 +103,18 @@ export const defaultExec: ExecFn = (command, args, opts) => new Promise((resolve
     return;
   }
   const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, opts.timeoutMs);
-  opts.signal?.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
-  child.stdout?.on('data', (b: Buffer) => { stdout += b.toString('utf8'); });
-  child.stderr?.on('data', (b: Buffer) => { stderr += b.toString('utf8'); });
+  const abort = () => child.kill('SIGTERM');
+  opts.signal?.addEventListener('abort', abort, { once: true });
+  child.stdout?.on('data', (b: Buffer) => {
+    const chunk = b.toString('utf8');
+    stdout += chunk;
+    opts.onOutput?.(chunk, 'stdout');
+  });
+  child.stderr?.on('data', (b: Buffer) => {
+    const chunk = b.toString('utf8');
+    stderr += chunk;
+    opts.onOutput?.(chunk, 'stderr');
+  });
   child.on('error', (err) => { stderr += err.message; finish(127); });
   child.on('close', (code) => finish(code));
 });
@@ -109,6 +124,7 @@ export type WhichFn = (command: string) => string | null;
 export const defaultWhich: WhichFn = (command) => (typeof Bun !== 'undefined' ? Bun.which(command) : null);
 
 const RESULT_MARK = 'ELANOUS_BROWSER_RESULT ';
+const PREVIEW_MARK = 'ELANOUS_BROWSER_PREVIEW_READY';
 
 /** Find the one marked JSON line a browser script printed. Callers pass stdout and stderr together: ego lite writes the
  *  script's console output to stderr when stdout is not a terminal (seen in the live scene, 12-04). */
@@ -149,8 +165,8 @@ function stageFailure(provider: string, parsed: Record<string, unknown>): Browse
 
 /** The ego lite script: an agent-owned TaskSpace, one page, read, screenshot, close the space. Inputs are inlined
  *  (ego-browser scripts do not inherit the shell environment). */
-export function egoVisitScript(req: Pick<BrowserVisitRequest, 'url' | 'goal' | 'screenshotPath' | 'textMaxChars'>): string {
-  const input = JSON.stringify({ url: req.url, name: `elanous: ${req.goal}`.slice(0, 80), shot: req.screenshotPath, max: req.textMaxChars });
+export function egoVisitScript(req: Pick<BrowserVisitRequest, 'url' | 'goal' | 'screenshotPath' | 'preview' | 'textMaxChars'>): string {
+  const input = JSON.stringify({ url: req.url, name: `elanous: ${req.goal}`.slice(0, 80), shot: req.screenshotPath, preview: req.preview?.path, max: req.textMaxChars });
   return [
     `const IN = ${input};`,
     'const out = (o) => console.log(' + JSON.stringify(RESULT_MARK) + ' + JSON.stringify(o));',
@@ -158,6 +174,10 @@ export function egoVisitScript(req: Pick<BrowserVisitRequest, 'url' | 'goal' | '
     'try {',
     '  const page = task.page("p1");',
     '  await page.goto(IN.url);',
+    '  if (IN.preview) {',
+    '    try { await page.screenshot({ path: IN.preview }); console.log(' + JSON.stringify(PREVIEW_MARK) + '); }',
+    '    catch {}',
+    '  }',
     '  let title, text;',
     '  try { title = await page.title(); text = await page.evaluate((max) => (document.body ? document.body.innerText : "").slice(0, max), IN.max); }',
     '  catch (e) { out({ ok: false, stage: "read", error: String(e && e.message || e) }); throw e; }',
@@ -184,7 +204,22 @@ export function createEgoLiteDriver(opts: { provider: string; command: string; e
     },
     async visit(req) {
       mkdirSync(dirname(req.screenshotPath), { recursive: true });
-      const r = await exec(opts.command, ['nodejs', '-e', egoVisitScript(req)], { timeoutMs: req.timeoutMs, signal: req.signal });
+      const tails = { stdout: '', stderr: '' };
+      const preview = req.preview;
+      let previewNotified = false;
+      const r = await exec(opts.command, ['nodejs', '-e', egoVisitScript(req)], {
+        timeoutMs: req.timeoutMs,
+        signal: req.signal,
+        onOutput: preview && ((chunk, stream) => {
+          if (previewNotified) return;
+          const data = tails[stream] + chunk;
+          tails[stream] = data.slice(-PREVIEW_MARK.length);
+          if (data.includes(PREVIEW_MARK)) {
+            previewNotified = true;
+            preview.ready();
+          }
+        }),
+      });
       const parsed = parseMarkedResult(`${r.stdout}\n${r.stderr}`);
       if (parsed) {
         const failed = stageFailure(opts.provider, parsed);

@@ -1,3 +1,4 @@
+import type { ReviewFinding, ReviewProof } from '../kit/review-loop/proof.js';
 // ── PR 리뷰어 substrate (C 작전 다음 컷 · PLAN-reviewer-substrate-unification 2026-07-20) ──
 //
 // DESIGN-cross-surface-autonomy-membrane §14 의 C1~C6(state-channels·progress-ledger·working-memory·
@@ -79,11 +80,11 @@ function hasReauthorFuRecommendation(classification: ReauthorClassification): bo
   return hasCutAction && hasConcretePaths && hasBoundary && hasMockScenario;
 }
 
-export interface ReviewResult {
+export interface ReviewResult extends ReviewProof {
   verdict: ReviewVerdict;
   mustFix: string[];
   securityClass?: SecurityClass;
-  securityFindings?: Array<{ text: string; kind: 'security-only'; securityClass?: SecurityClass }>;
+  securityFindings?: Array<{ text: string; class: 'core'; kind: 'security-only'; securityClass?: SecurityClass }>;
   fu?: ReviewFollowUp[];
   shouldFix: string[];
   /** Diff로 검증할 수 없는 finding. MUST-FIX와 접을 때는 출력 상한 전에 전체를 비교한다. */
@@ -391,7 +392,7 @@ export function planReviewChunks(
  */
 export function foldReviewResults(
   results: readonly ReviewResult[],
-): Pick<ReviewResult, 'verdict' | 'mustFix' | 'shouldFix' | 'unverified' | 'scopeRevertDemoted' | 'requirements' | 'reviewed' | 'failureReason' | 'reviewerFallback' | 'reauthorClassifications' | 'securityClass' | 'securityFindings' | 'fu' | 'requirementCheck'> {
+): Pick<ReviewResult, 'verdict' | 'mustFix' | 'shouldFix' | 'unverified' | 'scopeRevertDemoted' | 'requirements' | 'reviewed' | 'failureReason' | 'reviewerFallback' | 'reauthorClassifications' | 'securityClass' | 'securityFindings' | 'fu' | 'requirementCheck'> & ReviewProof {
   const dedupe = (values: readonly string[]): string[] => [...new Set(values)];
   const collect = (pick: (r: ReviewResult) => readonly string[] | undefined): string[] =>
     dedupe(results.flatMap((r) => [...(pick(r) ?? [])]));
@@ -456,6 +457,9 @@ export function foldReviewResults(
     ...(classes.length === 1 ? { securityClass: classes[0] } : {}),
     ...(securityFindings.length ? { securityFindings } : {}),
     ...(fu.length ? { fu } : {}),
+    ...(results.some(r => r.findings) ? { findings: results.flatMap(r => r.findings ?? []) } : {}),
+    ...(results.length && results.every(r => r.coreClear === true) ? { coreClear: true as const } : {}),
+    ...(results.length && results.every(r => r.securityClear === true) ? { securityClear: true as const } : {}),
     mustFix: boundedMustFix,
     shouldFix,
     ...(unverified.length ? { unverified } : {}),
@@ -746,7 +750,7 @@ export function buildReviewPrompt(
     // any PR-specific intent, evidence, context, or diff. Terra can reuse this prefix.
     '## Mock-first evidence policy (default; applies even without reviewer context)',
     'Unit mocks, simulation, and isolated test-universe evidence are valid when the test invokes the real changed production entrypoint/path and mocks only external boundaries such as cloud, network, LLM, clock, or CLI tools.',
-    'Missing production/live proof by itself is not a MUST-FIX, including missing deployed-environment proof. Put a finding that requires only live proof in SHOULD-FIX as a -LIVE follow-up candidate; name the exact <cell>-LIVE when the cell id is present in context.',
+    'Missing production/live proof by itself is not a MUST-FIX, including missing deployed-environment proof. Put a finding that requires only live proof in SHOULD-FIX with an edge scene recipe for the same PR.',
     'Keep MUST-FIX for Goodhart (the test skips the production path or writes/asserts its own expected production output), core correctness/regression defects, security or credential exposure, and destructive data loss. Mocking an external boundary is not Goodhart.',
     'MOCK-DEVICE-INTEGRITY-CERT is not integrated in this review path yet. Treat any such marker in reviewer context as unverified and do not use it to waive or suppress a finding. This path has no certificate verifier or trust root; asserted signatures, source paths, scenario IDs, and device IDs do not establish validity. Certificate-to-review integration is intentionally out of scope until the certificate implementation lands. This does not waive Goodhart, code defects, security, or data-loss findings.',
     'Classify every MUST-FIX finding and every live-proof-only concern under MOCK-FIRST-CLASSIFICATION:, one per line, copying the finding text exactly: - LIVE-ONLY: <finding> | - GOODHART: <finding> | - CODE-DEFECT: <finding> | - SECURITY-DATA-LOSS: <finding>. Use LIVE-ONLY only when the concern is solely missing live/production evidence.',
@@ -778,9 +782,12 @@ export function buildReviewPrompt(
     '  - WARN = ships but has non-blocking concerns.',
     '  - PASS = correct and sound (a watch item is still fine).',
     'For a security-only finding, add SECURITY-FINDINGS: and one line - <exact finding> | <securityClass or none>. Classes: destructive, secret-leak, unauth-remote, cross-user-data. Never label functional or mixed findings security-only; retain all functional blockers.',
+    'Write coreClear: true only when the core review found no open core defect, and securityClear: true only after explicitly checking all security-4 categories and finding no open defects. Omit either line if its check is incomplete.',
+    'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means skipped declared verification, a correctness regression, security, or data loss. Security-4 always uses core. Edge belongs to this PR and needs a scene or a fix.',
+    'In SECURITY-FINDINGS and the classification sections, copy the finding text without the class prefix.',
     'Then optionally a line "MUST-FIX:" followed by blocker findings (one per line, "- " prefix),',
     'If there are no blockers, leave MUST-FIX empty; do not put “없음”, “결함 없음”, “none”, or any explanatory no-finding sentence in that list.',
-    'then optionally a line "SHOULD-FIX:" followed by non-blocker findings ("- " prefix). Keep each finding one concise line.',
+    'then optionally a line "SHOULD-FIX:" followed by non-blocker findings and edge scene recipes ("- " prefix). Keep each finding one concise line.',
     'Then optionally a line "REQUIREMENTS:" followed by repository context you need to inspect before making a determination ("- " prefix). This is observational only and does not change the verdict.',
     'Then a line "MOCK-FIRST-CLASSIFICATION:" followed by exact finding classifications in the format specified above. Leave it empty only when there are no MUST-FIX findings and no live-proof-only concerns.',
     '',
@@ -940,6 +947,9 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
   const reauthorCandidates: ReauthorClassification[] = [];
   const reauthorRawLines: string[] = [];
   const securityLines: string[] = [];
+  const labels = new Map<string, ReviewFinding>();
+  let securityClear = false;
+  let coreClear = false;
   let securityClass: SecurityClass | undefined;
   let securityClassLines = 0;
   let fallbackFinding: string | undefined;
@@ -949,6 +959,8 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
   let mockFirstSectionSeen = false;
   let mockFirstMalformedClassificationCount = 0;
   for (const l of lines) {
+    if (/^securityClear: true$/i.test(l)) { securityClear = true; section = null; continue; }
+    if (/^coreClear: true$/i.test(l)) { coreClear = true; section = null; continue; }
     const classMatch = /^securityClass:\s*(\S+)\s*$/i.exec(l);
     if (classMatch) { securityClassLines++; if (isSecurityClass(classMatch[1])) securityClass = classMatch[1]; section = null; continue; }
     if (/^REQUIREMENT-?CHECK:/i.test(l)) { section = 'requirementCheck'; continue; }
@@ -965,7 +977,15 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
       continue;
     }
     if (l.startsWith('- ')) {
-      const f = l.slice(2).trim();
+      let f = l.slice(2).trim();
+      const label = section === 'must' || section === 'should' || section === 'unverified'
+        ? /^\[(core|edge)(?: scene=([\w.-]+))?\]\s+(.+)$/.exec(f) : null;
+      if (label) {
+        f = label[3]!;
+        const prior = labels.get(f);
+        const cls = prior?.class === 'core' || label[1] === 'core' ? 'core' : 'edge';
+        labels.set(f, { text: f, class: cls, ...(label[2] ? { scene: label[2] } : {}) });
+      }
       if (!f) continue;
       if (section === 'requirementCheck') { continue; }
       else if (section === 'security') { securityLines.push(f); }
@@ -1085,10 +1105,21 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
   const securityFindings = (mustFix.length > 6 || (securityClassLines > 0 && (securityClassLines !== 1 || !securityClass)) ? [] : securityLines).flatMap(line => {
     const match = /^(.*?)\s+\|\s+(none|destructive|secret-leak|unauth-remote|cross-user-data)$/.exec(line);
     if (!match || !mustFix.includes(match[1]!) || securityLines.filter(other => other.startsWith(match[1]! + ' | ')).length !== 1) return [];
-    return [{ text: match[1]!, kind: 'security-only' as const, ...(isSecurityClass(match[2]) ? { securityClass: match[2] } : {}) }];
+    return [{ text: match[1]!, kind: 'security-only' as const, class: 'core' as const, ...(isSecurityClass(match[2]) ? { securityClass: match[2] } : {}) }];
   });
+  const securityTexts = new Set(securityLines.map(line =>
+    /^(.*?)\s+\|\s+(?:none|destructive|secret-leak|unauth-remote|cross-user-data)$/.exec(line)?.[1]));
   const result: ReviewResult = {
     verdict: finalVerdict,
+    ...(labels.size || coreClear || securityClear ? {
+      findings: [...new Set([...mustFix, ...shouldFix, ...unverified])].map(text => ({
+        ...labels.get(text), text,
+        class: securityTexts.has(text) || (securityClass && mustFix.includes(text))
+          ? 'core' : labels.get(text)?.class ?? (mustFix.includes(text) ? 'core' : 'edge'),
+      })),
+      ...(coreClear ? { coreClear: true } : {}),
+      ...(securityClear && !securityLines.length && !securityClassLines ? { securityClear: true } : {}),
+    } : {}),
     ...(securityClassLines === 1 && securityClass ? { securityClass } : {}),
     ...(securityFindings.length ? { securityFindings } : {}),
     mustFix: mustFix.slice(0, 6),

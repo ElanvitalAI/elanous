@@ -1,3 +1,4 @@
+import { coreProofSettled, openCore, readReviewProof, reviewScenePass, type ReviewProof } from '../review-loop/proof.js';
 // kit/stage-ledger/review — REVIEW-STAGE-ONE-LEDGER (0.4.1 P1 · 대표 11-30 20:3x · 우산 STAGE-LEDGER-1TO1).
 //
 // S: review state was scattered across five stores: land graph review-required rows, land-graph-cli readTerraReview
@@ -14,6 +15,7 @@
 //          수복과 인계 = read failure returns { ok: false, error } (never silent empty) · write failure returns { ok: false }
 //          (never records success or projects legacy files) · concurrent same PR×head serialized via lock (deduped) ·
 //          mid-review crash/restart reclaims stale holder and converges all readers to one state.
+import { queueAgeMinutes } from '../stage-slots/index.js';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { acceptReviewRecord } from '../resource-facts/index.js';
@@ -227,7 +229,7 @@ export function memoryReviewLedgerStore(faults: { failRead?: () => string | null
 
 export interface RejectedFinding { readonly text: string; readonly why: string }
 
-export interface ReviewStageEntry {
+export interface ReviewStageEntry extends ReviewProof {
   readonly subject: string;
   readonly pr: number;
   readonly head: string;
@@ -265,6 +267,8 @@ export interface ReviewStageEntry {
   /** TRAIN-REVIEW-ASK-ORDER: when the land train last asked for this head (its latest `requested` row via land-train) · null = never.
    *  Kept apart from updatedAt — a later result of an OLDER head must not hide the train's newer ask (#43148 review). */
   readonly trainAskedAt?: string | null;
+  /** Checkout selected by the train, preserved through assignment and results. */
+  readonly trainRepo?: string | null;
 }
 
 export interface ReviewLedgerProjection {
@@ -330,6 +334,7 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       must: state === 'result' && meta.must !== undefined ? strsOf(meta.must) : prev?.must ?? [],
       edge: state === 'result' && meta.edge !== undefined ? strsOf(meta.edge) : prev?.edge ?? [],
       rejected: state === 'result' && meta.rejected !== undefined ? rejectedOf(meta.rejected) : prev?.rejected ?? [],
+      ...readReviewProof(state === 'result' ? meta : { ...prev }),
       securityFindings: state === 'result' && meta.securityFindings !== undefined ? strsOf(meta.securityFindings) : prev?.securityFindings ?? [],
       overload: state === 'result' ? meta.overload === true : prev?.overload ?? false,
       failed: state === 'result' ? meta.failed === true : prev?.failed ?? false,
@@ -339,6 +344,8 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       scope: strOrNull(meta.scope) ?? prev?.scope ?? null,
       requestedBy: state === 'requested' && strOrNull(meta.scope) ? strOrNull(row.actor) : prev?.requestedBy ?? (state === 'requested' ? strOrNull(row.actor) : null),
       cell: strOrNull(meta.cell) ?? prev?.cell ?? null,
+      ...(state === 'requested' && strOrNull(meta.via) === 'land-train' && strOrNull(meta.trainRepo)
+        ? { trainRepo: strOrNull(meta.trainRepo) } : prev?.trainRepo ? { trainRepo: prev.trainRepo } : {}),
       trainAskedAt: state === 'requested' && strOrNull(meta.via) === 'land-train' ? row.at : prev?.trainAskedAt ?? null,
     };
     entries.set(subject, next);
@@ -416,6 +423,8 @@ function appendTransition(
         && !(input.via === 'land-train' && cur.via !== 'land-train' && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
         // TRAIN-REVIEW-ASK-ORDER: a head the train still holds keeps a fresh ask (one row per refresh window) — the loop's age gate
         // drops only heads nobody holds any more, never a held head whose first ask was long ago.
+        && !(input.via === 'land-train' && input.meta.trainRepo && input.meta.trainRepo !== cur.trainRepo
+          && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
         && !(input.via === 'land-train' && cur.state === 'requested' && input.refreshAfterMs !== undefined
           && now.getTime() - Date.parse(cur.trainAskedAt ?? cur.requestedAt) >= input.refreshAfterMs)) {
         // JUD-KINGDOM-LOOP-TAKEOVER: a scoped (security-4) request on a head that is still only requested, or whose last result reviewed
@@ -456,7 +465,7 @@ export function requestReview(
   io: ReviewIo,
   input: { pr: number; head: string; actor: string; via: ReviewVia; reason?: string; refreshAfterMs?: number;
     /** JUD-KINGDOM-LOOP-TAKEOVER: `security-4` = a security-only judgment (the judge butler · a landed head) · `cell` = the cell it judges. */
-    scope?: string; cell?: string },
+    scope?: string; cell?: string; trainRepo?: string },
   now: Date = new Date(),
 ): ReviewTransitionResult {
   return appendTransition(io, {
@@ -468,7 +477,7 @@ export function requestReview(
     reason: input.reason ?? 'review-required',
     phase: 'request',
     ...(input.refreshAfterMs !== undefined ? { refreshAfterMs: input.refreshAfterMs } : {}),
-    meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}) },
+    meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}), ...(input.trainRepo ? { trainRepo: input.trainRepo } : {}) },
   }, now);
 }
 
@@ -542,12 +551,15 @@ export function recordReviewResult(
     /** REVIEW-REFUSAL-NOT-REVIEWER: `self review` refused the PR before any model call (its `refusal` class) — not the reviewer's failure. */
     refused?: string | null;
     reason?: string;
-  },
+  } & ReviewProof,
   now: Date = new Date(),
 ): ReviewTransitionResult {
   const securityFindings = input.securityFindings ?? [];
-  const must = input.must ?? securityFindings;
-  const disposition: ReviewDisposition = input.disposition ?? (securityFindings.length > 0 || must.length > 0 ? 'author-card' : 'clear');
+  const proof = readReviewProof({ ...input });
+  const must = proof.findings ? [...new Set([...securityFindings, ...openCore(proof).map(f => f.text)])] : input.must ?? securityFindings;
+  const disposition: ReviewDisposition = proof.findings
+    ? coreProofSettled(proof, securityFindings, reviewScenePass(input.pr, input.head)) ? 'clear' : 'author-card'
+    : input.disposition ?? (securityFindings.length > 0 || must.length > 0 ? 'author-card' : 'clear');
   const outcome: StageOutcome = input.reviewed ? 'done' : 'lost';
   return appendTransition(io, {
     pr: input.pr,
@@ -565,9 +577,10 @@ export function recordReviewResult(
       verdict: input.verdict,
       disposition,
       must,
-      edge: input.edge ?? [],
+      edge: proof.findings ? proof.findings.filter(f => f.class === 'edge').map(f => f.text) : input.edge ?? [],
       rejected: input.rejected ?? [],
       securityFindings,
+      ...proof,
       overload: input.overload === true,
       failed: input.failed === true || !input.reviewed,
       ...(input.failureReason ? { failureReason: input.failureReason } : {}),
@@ -623,7 +636,7 @@ export interface SelfReviewDoorInput {
   readonly existingSlotToken?: string | null;
 }
 
-export interface SelfReviewWorkOutput {
+export interface SelfReviewWorkOutput extends ReviewProof {
   readonly reviewed: boolean;
   readonly verdict: string | null;
   readonly securityFindings?: readonly string[];
@@ -699,6 +712,7 @@ export async function runSelfReviewThroughDoor(
       ...(out.must ? { must: out.must } : {}),
       ...(out.edge ? { edge: out.edge } : {}),
       ...(out.rejected ? { rejected: out.rejected } : {}),
+      ...readReviewProof({ ...out }),
       ...(out.securityFindings ? { securityFindings: out.securityFindings } : {}),
       ...(out.overload ? { overload: true } : {}),
       ...(out.failureReason ? { failureReason: out.failureReason } : {}),
@@ -724,6 +738,13 @@ export function readLandReview(
   if (!entry || !entry.reviewed || !entry.verdict) return null;
   if (entry.state !== 'result' && entry.state !== 'consumed') return null;
   if (!acceptReviewRecord({ respondedModel: entry.model, model: entry.reviewer }).ok) return null;
+  if (entry.findings) {
+    return {
+      verdict: coreProofSettled(entry, entry.securityFindings, reviewScenePass(pr, head)) ? 'warn' : 'fail',
+      securityFindings: entry.securityFindings,
+      mustFix: entry.findings.filter(f => f.class === 'core' && f.fixed !== true).map(f => f.text),
+    };
+  }
   // Waive ordinary FAILs at the land projection; security judgments and findings remain blocking.
   if (entry.securityFindings.length === 0 && entry.scope !== 'security-4' && entry.verdict.toLowerCase() === 'fail') {
     return { verdict: 'warn', securityFindings: [] };
@@ -775,6 +796,7 @@ export function readJudgeReview(proj: ReviewLedgerProjection, pr: number, head: 
 
 /** 3. Guardian stage-slots reader (waiting · inflight · done · overload since `sinceMs`). */
 export interface GuardianReviewActivity {
+  readonly waitMinutes: readonly number[];
   readonly waiting: number;
   readonly inflight: number;
   readonly done: number;
@@ -792,12 +814,14 @@ export function readGuardianReviewActivity(
   let inflight = 0;
   let done = 0;
   let overload = 0;
+  const waitMinutes: number[] = [];
   for (const e of proj.list) {
-    if (e.state === 'requested') {
+    const active = e.state === 'assigned' || e.state === 'running';
+    if (e.state === 'requested' || (active && !isEntryActive(e, nowMs, staleMin, opts.pidAlive))) {
       waiting++;
-    } else if (e.state === 'assigned' || e.state === 'running') {
-      if (isEntryActive(e, nowMs, staleMin, opts.pidAlive)) inflight++;
-      else waiting++;
+      waitMinutes.push(...queueAgeMinutes(nowMs, e.requestedAt));
+    } else if (active) {
+      inflight++;
     } else if (e.state === 'result' || e.state === 'consumed') {
       const finMs = Date.parse(e.finishedAt ?? e.updatedAt);
       if (Number.isFinite(finMs) && finMs > sinceMs) {
@@ -806,7 +830,7 @@ export function readGuardianReviewActivity(
       }
     }
   }
-  return { waiting, inflight, done, overload };
+  return { waiting, inflight, done, overload, waitMinutes };
 }
 
 /** 4. Situation board reader (`SITUATION-REVIEW-QUEUE` — fed into kit/liaison Situation). */
@@ -867,6 +891,7 @@ export function legacyTriagePath(resultsDir: string, pr: number, head: string, p
 /** Pure projection of a completed ReviewStageEntry into the legacy `review-results/pr-<PR>-<head12>.json` shape. */
 export function projectLegacyReviewResult(entry: ReviewStageEntry): Record<string, unknown> {
   return {
+    ...readReviewProof({ ...entry }),
     projectedFrom: 'stage-ledger/review',
     ledgerId: entry.ledgerId,
     pr: entry.pr,
@@ -889,6 +914,7 @@ export function projectLegacyTriage(entry: ReviewStageEntry): Record<string, unk
   if (!entry.reviewed || entry.disposition !== 'clear' || !entry.verdict) return null;
   if (['pass', 'warn'].includes(entry.verdict.toLowerCase())) return null;
   return {
+    ...readReviewProof({ ...entry }),
     projectedFrom: 'stage-ledger/review',
     ledgerId: entry.ledgerId,
     verdict: 'clear',

@@ -19,6 +19,7 @@ import { resolveCliBin } from '../storage/cli-bin.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { readLedger } from '../land-graph/land-graph.js';
 import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
 import { ageMin, HOUR_MS, inWindow } from '../kit/kpi/index.js';
@@ -220,10 +221,16 @@ export function longestPhaseOf(p: { longest?: string; decideMs?: number; landMs?
 }
 
 /** Land-graph readings from its ledger: graph lands/h · churn refusals (2 h) · PRs waiting for a receipt · tick spacing. */
-export function readLandLedger(stateRoot: string, nowMs: number, openHeads: ReadonlyMap<number, string> | null): {
+export function readLandLedger(
+  stateRoot: string, nowMs: number, openHeads: ReadonlyMap<number, string> | null, allOpenHeads = openHeads,
+): {
   graphLands: number; churn: Array<{ pr: number; cls: string; at: string }>; awaiting: Array<{ pr: number; sinceMin: number }> | null; avgTickMin: number | null;
+  conflictBacklog: number | null; readFailed: boolean;
 } {
-  const rows = readJsonl<LandRow>(join(stateRoot, 'land-graph', 'ledger.jsonl')).filter(r => !r.synthetic && typeof r.pr === 'number' && typeof r.at === 'string');
+  let data: LandRow[];
+  let readFailed = false;
+  try { data = readLedger(stateRoot); } catch { data = []; readFailed = true; }
+  const rows = data.filter(r => r && !r.synthetic && typeof r.pr === 'number' && typeof r.at === 'string');
   const t = (r: LandRow) => Date.parse(r.at!);
   const graphLands = rows.filter(r => r.event === 'landed' && inWindow(r.at, nowMs, HOUR)).length;
   // ④ LAND-SMART-MERGE-NOT-REFUSE: a refusal handed to smart-merge is not churn · a smart-merge semantic conflict is (as merge-conflict).
@@ -244,7 +251,20 @@ export function readLandLedger(stateRoot: string, nowMs: number, openHeads: Read
   const ticks = [...new Set(rows.filter(r => inWindow(r.at, nowMs, 2 * HOUR)).map(t))].sort((a, b) => a - b);
   const gaps = ticks.slice(1).map((x, i) => (x - ticks[i]!) / 60_000).sort((a, b) => a - b);
   const avgTickMin = gaps.length ? Math.round(gaps[Math.floor(gaps.length / 2)]! * 10) / 10 : null;
-  return { graphLands, churn, awaiting, avgTickMin };
+  // Take the latest status decision per PR, including terminal rows that supersede a skip.
+  const latest = new Map<number, LandRow>();
+  for (const row of rows) {
+    if (row.event === 'decision' || row.event === 'refused' || row.event === 'landed') latest.set(row.pr!, row);
+  }
+  let conflictBacklog: number | null = null;
+  if (allOpenHeads && !readFailed) {
+    conflictBacklog = 0;
+    for (const [pr, row] of latest) {
+      if (row.head && allOpenHeads.get(pr) === row.head
+          && row.event === 'decision' && row.action === 'skip' && row.cls === 'merge-conflict') conflictBacklog++;
+    }
+  }
+  return { graphLands, churn, awaiting, avgTickMin, conflictBacklog, readFailed };
 }
 
 function gitStdout(cwd: string, args: string[]): string | null {
@@ -575,10 +595,11 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
     const gh = resolveCliBin('gh');
     if (!gh) throw new Error('gh not found');
     // Source: one list per controller run · the cap is clamped to the step budget left (a slow gh never eats the hard kill).
-    const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: budget.timeout(60_000), maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,headRefName,body,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: budget.timeout(60_000), maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) throw new Error(`gh exit ${r.status}: ${String(r.stderr).trim().slice(0, 80)}`);
-    openPrs = (JSON.parse(r.stdout) as Array<{ number: number; headRefOid: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft: boolean; updatedAt?: string }>)
+    openPrs = (JSON.parse(r.stdout) as Array<{ number: number; headRefOid: string; headRefName?: string; body?: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft: boolean; updatedAt?: string }>)
       .map(p => ({ pr: p.number, head: p.headRefOid, author: cfg.authors[p.author?.login ?? ''] ?? p.author?.login ?? '', files: (p.files ?? []).map(f => f.path), draft: p.isDraft,
+        ...(typeof p.body === 'string' ? { body: p.body } : {}), ...(typeof p.headRefName === 'string' ? { headRefName: p.headRefName } : {}),
         ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}) }));
   } catch (e) { if (!(e instanceof SkippedProbe)) unmeasured.push(`open-prs(${short(e)})`); }
   // PR-ZOMBIE-AGING: supply = fresh PRs only (11-28 «141 waiting» was mostly week-old #36xxx–#38xxx heads).
@@ -586,7 +607,9 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   if (!aging) unmeasured.push('pr-aging policy(graphs/policies/pr-aging.yaml)');
   const supply = openPrs ? splitSupply(openPrs, repo ? headCommitTimes(cwd, openPrs.map(p => p.head), budget.timeout(30_000)) : new Map(), aging, nowMs) : null;
   const openHeads = supply ? supply.heads : null;
-  const ledger = readLandLedger(roots.stateRoot, nowMs, openHeads);
+  const allOpenHeads = openPrs && new Map(openPrs.map(p => [p.pr, p.head]));
+  const ledger = readLandLedger(roots.stateRoot, nowMs, openHeads, allOpenHeads);
+  if (ledger.readFailed) unmeasured.push('land ledger(read failed)');
   type LastTick = { at?: string; mode?: string; readyNotLanded?: number; phases?: { longest?: string; decideMs?: number; landMs?: number; finisherMs?: number; postMs?: number } };
   const tick: LastTick | null = (() => { try { return JSON.parse(readFileSync(join(roots.stateRoot, 'land-graph', 'last-tick.json'), 'utf8')) as LastTick; } catch { unmeasured.push('land last-tick'); return null; } })();
   const filesOf = new Map<number, readonly string[]>((openPrs ?? []).map(p => [p.pr, p.files] as const));
@@ -670,10 +693,10 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   return {
     throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
     now: now.toISOString(), version, targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
-    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell, cellLinkScope,
-    land: { readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
+    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.readFailed ? null : ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell, cellLinkScope,
+    land: { conflictBacklog: ledger.conflictBacklog, readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
       lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin, longestPhase: longestPhaseOf(tick?.phases) },
-    churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, blockedHands, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
+    churn: ledger.readFailed ? null : churn, openPrs, awaitingPregate: ledger.readFailed ? null : ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, blockedHands, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
   };
 }
 
@@ -681,6 +704,24 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
 export function liveThroughputActuators(roots: TpRoots, nowMs = Date.now()): ThroughputActuators {
   const ledger = throughputLedgerPath(roots.stateRoot);
   return {
+    async routeUnseated(action) {
+      const { resolveWriterSeat } = await import('../kit/writer-seat/index.js');
+      const { liveWriterRules } = await import('../kit/writer-seat/live.js');
+      const pick = resolveWriterSeat({ pr: { body: action.writerBody, headRef: action.writerBranch } }, liveWriterRules());
+      if (pick.basis !== 'fallback') return { seat: pick.seat };
+      if (!action.pr || !action.head || !/^[0-9a-f]{40}$/iu.test(action.head)) throw new Error('pregate route requires PR and full HEAD');
+      const desk = await import('../kit/gate-desk/index.js');
+      const live = await import('../kit/gate-desk/live.js');
+      const r = desk.submit(live.liveDeskStore(roots.stateRoot), live.loadJobKinds(), { kind: 'pregate-light', by: 'GUARDIAN', params: { pr: String(action.pr), head: action.head } }, nowMs);
+      if (r.job.status === 'failed' || r.job.status === 'lost' || r.job.status === 'cancelled' || (r.job.status === 'done' && r.job.result?.rc !== 0)) {
+        throw new Error(`GUARDIAN gate-desk ${r.job.key} ${r.job.status}: ${r.job.result?.why ?? `rc ${r.job.result?.rc ?? 'unknown'}`}`);
+      }
+      const report = live.liveDispatch(roots.stateRoot, nowMs);
+      const launch = report.launched.find(item => item.key === r.job.key);
+      return launch
+        ? { launched: true, evidence: `GUARDIAN gate-desk launched ${launch.key} on ${launch.host} (attempt ${r.job.attempt}; receipt pending)` }
+        : { launched: false, evidence: `GUARDIAN gate-desk ${r.job.key} ${r.job.status} (attempt ${r.job.attempt}; no launch in this dispatch)` };
+    },
     async card(to, body, kind) {
       const { openMsgStore } = await import('../msg/msg-store.js');
       const store = openMsgStore();

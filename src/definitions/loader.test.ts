@@ -3,6 +3,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadDefinition } from './loader.js';
+import { loadAgentCards } from '../loop-agent/v3/land-graph-kind.js';
+import { lintAgentDir } from '../loop-agent/v3/agent-yaml.js';
 
 function fixture(text: string, name = 'definition.yaml'): string {
   const path = join(mkdtempSync(join(tmpdir(), 'def-loader-')), name);
@@ -15,6 +17,22 @@ describe('definition loader', () => {
     const result = loadDefinition(join(root, 'graphs/loop-agents/train-manager/land-graph/agent.yaml'), { triggersDir: join(root, 'graphs/triggers') });
     expect(result.errors).toEqual([]);
     expect(result.value).toBeDefined();
+  });
+  test('LAND-CARD-AUTHORITY-KEY: real land-graph card loads (authority key) and lint ⊕ loadAgentCards agree', () => {
+    const root = resolve(import.meta.dir, '../..');
+    const dir = join(root, 'graphs/loop-agents/train-manager/land-graph');
+    const cards = loadAgentCards(dir, 'fallback soul');
+    expect(cards.refused).toBeUndefined();
+    expect(cards.source).toBe('agent.yaml');
+    const lint = lintAgentDir(dir, { triggersDir: join(root, 'graphs/triggers') });
+    expect(lint.errors).toEqual([]);
+    expect(lint.compiled !== null).toBe(cards.source === 'agent.yaml');
+  });
+  test('authority key: org profile accepted, bad value still refused', () => {
+    const ok = loadDefinition(fixture('apiVersion: elanous/loop-agent@3\nauthority: supervisor\n'));
+    expect(ok.errors.map(e => e.message)).not.toContain('unknown agent key authority');
+    const bad = loadDefinition(fixture('apiVersion: elanous/loop-agent@3\nauthority: emperor\n'));
+    expect(bad.errors.map(e => e.message)).toContain('authority must be coordinator, super, supervisor or hand');
   });
   test('unknown agent key and literal host have source lines', () => {
     const result = loadDefinition(fixture('apiVersion: elanous/loop-agent@3\nunknown_key: 1\nhost: msb1\n'));

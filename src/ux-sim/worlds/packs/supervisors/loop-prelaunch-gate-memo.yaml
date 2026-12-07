@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LOOP-PRELAUNCH-GATE-MEMO, module: src/ux-sim/sim-world/supervisors/loop-prelaunch-gate-memo.ts }

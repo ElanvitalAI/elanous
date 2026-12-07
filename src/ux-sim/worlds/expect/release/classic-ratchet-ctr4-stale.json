@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/CLASSIC-RATCHET-CTR4-STALE": {
+      "expect": "green",
+      "reason": "The real classic retirement ratchet passes after the ledger moves and R-CTR4 rejects deletion of the canonical ledger.",
+      "greenSince": "2026-12-07 CLASSIC-RATCHET-CTR4-STALE"
+    }
+  }
+}

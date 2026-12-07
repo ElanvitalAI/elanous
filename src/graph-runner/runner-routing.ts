@@ -217,6 +217,9 @@ export function fanOutGraphSource(source: string, graph: GraphTemplateSpec, bran
     document.entry = branchNode;
   } else {
     document.entry_node = branchNode;
+    if (document.unit && typeof document.unit === 'object' && !Array.isArray(document.unit)) {
+      document.unit = { ...document.unit, entries: [branchNode] };
+    }
     if (Array.isArray(document.nodes)) {
       document.nodes = document.nodes.map((entry) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
@@ -239,6 +242,8 @@ export function fanOutGraphSource(source: string, graph: GraphTemplateSpec, bran
     return typeof from === 'string' && unitNodeIds.has(from);
   }) : [];
   // Keep unrelated unit exit contracts intact while the fan-out child executes just its selected branch.
-  document.edges = [...unitEdges, { from: branchNode, on: 'outcome', map: { ok: done, fail: failed, error: failed } }];
+  document.edges = unitNodeIds.has(branchNode)
+    ? unitEdges
+    : [...unitEdges, { from: branchNode, on: 'outcome', map: { ok: done, fail: failed, error: failed } }];
   return stringifyYaml(document);
 }

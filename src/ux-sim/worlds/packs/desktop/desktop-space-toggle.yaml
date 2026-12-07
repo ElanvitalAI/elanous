@@ -1,0 +1,6 @@
+# DESKTOP-UX-FLOW F1, F3, F5, F6.
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-SPACE-TOGGLE
+    module: src/ux-sim/sim-world/desktop/desktop-space-toggle.ts

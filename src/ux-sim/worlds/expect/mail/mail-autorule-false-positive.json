@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/MAIL-AUTORULE-FALSE-POSITIVE": {
+      "expect": "green",
+      "reason": "Informational mail reaches its recipient, eligible questions and requests batch, and the KPI counts false positives.",
+      "greenSince": "2026-12-07 MAIL-AUTORULE-FALSE-POSITIVE"
+    }
+  }
+}

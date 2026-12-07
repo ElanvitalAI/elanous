@@ -63,6 +63,10 @@ export type CellBlockRow = {
   readonly decisionOwner?: string;
   /** QA-BLOCK-QUESTION-STRUCTURED — on `op: 'resume'`, whether closed with an answer or without one. */
   readonly closeStatus?: BlockCloseStatus;
+  /** The block targeted by a resume, so a retry can recognize its own committed close. */
+  readonly blockAt?: string;
+  /** Checklist revision committed when the block relinquished ownership or the writer. */
+  readonly parkedRevision?: number;
   /** The exception mail sent at block time (the reply anchor). */
   readonly mailId?: number;
   /** IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (idle-wake escalation): the hand keeps the cell (no owner/writer swap · no
@@ -114,16 +118,20 @@ export function blockState(block: CellBlockRow, seat: string, repliedAtMs: numbe
   return nowMs - repliedAtMs < REOFFER_GRACE_MS ? 'reserved' : 'ready';
 }
 
+export type BlockTargetPane = 'live' | 'no-pane' | 'unknown';
+
 export interface WorkBlockDeps {
+  /** Pane observation for the explicitly named seat. Incomplete observation is unknown. */
+  readonly targetPane?: BlockTargetPane;
   readonly now: () => number;
   readonly version: string;
   readonly cells: () => readonly { readonly id: string; readonly status: string; readonly owner?: string; readonly writer?: { readonly seat: string }; readonly dispatchKind?: string }[];
   /** seat → its coordinator scope (federation ladder). */
   readonly scopeOf: (seat: string) => string;
   readonly blocks: () => readonly CellBlockRow[];
-  readonly swap: (id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string }) => { outcome: 'swapped' | 'lost' | 'missing' };
+  readonly swap: (id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string }) => { outcome: 'swapped' | 'lost' | 'missing'; parkedRevision?: number };
   /** WORK-PULL-REACHES-ROSTER — release the caller's writer claim on a coordinator-held cell (owner stays). */
-  readonly setWriter?: (id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string }) => { outcome: 'swapped' | 'lost' | 'missing' };
+  readonly setWriter?: (id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string }) => { outcome: 'swapped' | 'lost' | 'missing'; parkedRevision?: number };
   /** HQ coordinator: block notices to it go to the fed-state ledger + the 30-min steward digest, not one mail each
    *  (top OP inbound stream 11-25). Resume is unchanged: any later mail from the awaited seat to the hand/board. */
   readonly hq?: string;
@@ -177,6 +185,9 @@ export function workBlock(
   if (refused) return { code: 2, line: refused };
   if (!on || !reason) return { code: 2, line: 'work block: --on <seat> and --reason <text> are required' };
   if (on === seat) return { code: 2, line: 'work block: --on names the awaited seat, not yourself' };
+  if (deps.targetPane === 'no-pane') {
+    return { code: 2, line: `work block: ${on} has no live pane. Retry with --on <coordinator> so the coordinator can answer via eln work answer.` };
+  }
   let wip: string | undefined;
   try { wip = deps.refuseWip?.(seat, cellId); } catch { wip = undefined; }
   if (wip) return { code: 2, line: wip };
@@ -233,6 +244,7 @@ export function workBlock(
     ...(dependsOn !== undefined ? { dependsOn } : {}),
     ...(decisionOwner !== undefined ? { decisionOwner } : {}),
     ...(mailId !== undefined ? { mailId } : {}),
+    ...(swapped.parkedRevision !== undefined ? { parkedRevision: swapped.parkedRevision } : {}),
   });
   return { code: 0, board, mailed, line: `blocked ${cellId} on ${on} — back on the ${board} board · now run \`eln work next\`` };
 }

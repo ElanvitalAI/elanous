@@ -15,8 +15,8 @@
  *          판단 근거 = the YAML ⊕ git · 수복과 인계 = an own-diff change invalidates → pregate / review the new head.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
 import { ownChangeLines, patchIdFromOutput, SHA40 } from '../smart-merge/delta.js';
@@ -39,6 +39,8 @@ export interface ReceiptIdentityPolicy {
   readonly shallowDeepenDays: number;
   /** Which receipt kinds carry to a head of equal identity. */
   readonly carry: Readonly<Record<ReceiptKind, boolean>>;
+  /** LAND-DECIDE-IDENTITY-DISK-CACHE: rows kept by the cross-process identity cache (absent = no disk cache). */
+  readonly diskCacheMax?: number;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -61,7 +63,10 @@ export function parseReceiptIdentityPolicy(text: string): ReceiptIdentityPolicy 
     if (typeof v !== 'boolean') throw new Error(`receipt identity policy: identity.carry.${k.replace('-', '_')} must be true/false`);
     carry[k] = v;
   }
-  return { key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, shallowDeepenDays: p.shallow_deepen_days, carry };
+  const dc = p.disk_cache_max;
+  if (dc !== undefined && (typeof dc !== 'number' || !Number.isInteger(dc) || dc < 1)) throw new Error('receipt identity policy: identity.disk_cache_max must be a positive integer');
+  return { key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, shallowDeepenDays: p.shallow_deepen_days, carry,
+    ...(typeof dc === 'number' ? { diskCacheMax: dc } : {}) };
 }
 
 let cache: { path: string; mtimeMs: number; policy: ReceiptIdentityPolicy } | null = null;
@@ -155,6 +160,47 @@ export function deepenShallowMain(git: GitRun, head: string, policy: ReceiptIden
   }
 }
 
+/**
+ * LAND-DECIDE-IDENTITY-DISK-CACHE (12-07 08:3x 실측: land tick decide 1,548 s of 2,562 s · 600 s budget · 67 lands deferred «tick budget
+ * spent» per tick · ps sampling of the tick: ~20 % of wall in `git diff --binary` ⊕ `patch-id` re-measuring the same heads every tick —
+ * the memo above died with each tick process). A measured identity is a pure function of (head · merge-base · whitespace mode), so it
+ * is kept in a JSON-lines file and read back by the next tick. Only `ok` identities are stored (a failure is retried, see `failed`).
+ */
+export interface IdentityStore { get(key: string): OwnIdentity | undefined; set(key: string, id: OwnIdentity): void }
+/** File-backed identity store: loaded once per process · appended on set · compacted to the newest `max()` rows when it doubles. */
+export function fileIdentityStore(file: string, max: () => number | undefined): IdentityStore {
+  let map: Map<string, OwnIdentity> | null = null;
+  let lines = 0;
+  const load = (): Map<string, OwnIdentity> => {
+    if (map) return map;
+    map = new Map();
+    try {
+      for (const l of readFileSync(file, 'utf8').split('\n')) {
+        if (!l) continue;
+        lines++;
+        try { const r = JSON.parse(l) as { k?: unknown; id?: OwnIdentity }; if (typeof r.k === 'string' && r.id?.ok) { map.delete(r.k); map.set(r.k, r.id); } } catch { /* a torn row is skipped */ }
+      }
+    } catch { /* no file yet */ }
+    return map;
+  };
+  return {
+    get(key) { const n = max(); return n ? load().get(key) : undefined; },
+    set(key, id) {
+      const n = max();
+      if (!n || !id.ok) return;
+      const m = load();
+      m.delete(key); m.set(key, id);
+      mkdirSync(dirname(file), { recursive: true });
+      if (lines + 1 > 2 * n) {
+        const keep = [...m.entries()].slice(-n);
+        writeFileSync(`${file}.tmp`, keep.map(([k, v]) => JSON.stringify({ k, id: v })).join('\n') + '\n');
+        renameSync(`${file}.tmp`, file);
+        lines = keep.length;
+      } else { appendFileSync(file, `${JSON.stringify({ k: key, id })}\n`); lines++; }
+    },
+  };
+}
+
 export type IdentityMatch =
   | { readonly same: true; readonly via: 'same-head' | 'patch-id' | 'own-change-lines' | 'recorded-patch-id'; readonly patchId: string }
   | { readonly same: false; readonly unmeasured: boolean; readonly reason: string };
@@ -194,6 +240,8 @@ export function createReceiptIdentity(o: {
   readonly onUnmeasured?: (head: string, reason: string) => void;
   /** How long an unreadable head stays unreadable before it is read again (default 10 min). */
   readonly retryMs?: number;
+  /** LAND-DECIDE-IDENTITY-DISK-CACHE: a measured identity outlives the process (key = head ⊕ merge-base ⊕ whitespace — all immutable). */
+  readonly store?: IdentityStore;
 }): ReceiptIdentity {
   const ids = new Map<string, OwnIdentity>();
   const failed = new Map<string, { at: number; id: OwnIdentity }>();
@@ -219,10 +267,10 @@ export function createReceiptIdentity(o: {
       if (d.deepened) b = ownBase(o.git, h, policy);
     }
     const k = b.ok ? `${b.head}\0${b.mergeBase}\0${policy.whitespaceCounts}` : fk;
-    const hit = ids.get(k);
-    if (hit) return hit;
+    const hit = ids.get(k) ?? (b.ok ? (() => { try { return o.store?.get(k); } catch { return undefined; } })() : undefined);
+    if (hit) { ids.set(k, hit); return hit; }
     const id = b.ok ? identityAt(o.git, b.head, b.mergeBase, policy) : b;
-    if (id.ok) ids.set(k, id);
+    if (id.ok) { ids.set(k, id); try { o.store?.set(k, id); } catch { /* the in-process memo still holds it */ } }
     else failed.set(fk, { at: Date.now(), id });
     if (!id.ok && !reported.has(fk)) { reported.add(fk); try { o.onUnmeasured?.(h, id.reason); } catch { /* observation only */ } }
     return id;

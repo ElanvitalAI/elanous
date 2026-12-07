@@ -330,3 +330,51 @@ describe('finisher wiring', () => {
     expect(runFinisher({ jobs: {} }, [{ pr, kind: 'refresh' }], mk('guard'), true)[0]!.state).toBe('conflict');
   });
 });
+
+test('independent YAML definitions of homeostasis require author rework before merge', () => {
+  const path = 'graphs/loop-agents/example/agent.yaml';
+  const base = 'mode: resident\n';
+  const w = world({ [path]: base });
+  const head = w.onBranch('pr', { [path]: base + '# Diagnostic routing\nhomeostasis:\n  table: pulse\n' }, 'diagnosis', 'main');
+  w.onMain({ [path]: base + '# Shared duty contract\nhomeostasis:\n  duties: [probe]\n' });
+  const r = smartRefreshSync({ repo: w.land, pr: 47, head, branch: 'pr', lockDir: w.lockDir });
+  expect(r).toMatchObject({ result: 'conflict', remaining: [{ path, hunks: [], clash: { keys: ['.homeostasis'] } }] });
+  expect(w.remoteHead('pr')).toBe(head);
+});
+
+test('add/add schema and scoped TypeScript enum and schema definitions require rework', async () => {
+  const code = 'schema.ts';
+  const schema = 'schema.json';
+  const w = world({ [code]: 'export enum Mode { Idle }\nexport interface Shape { idle: boolean }\n' });
+  const head = w.onBranch('pr', {
+    [code]: 'export enum Mode { Idle, Active = "diagnostic" }\nexport interface Shape { idle: boolean; active: string }\n',
+    [schema]: '{"properties":{"homeostasis":{"type":"string"}}}\n',
+  }, 'PR schema', 'main');
+  w.onMain({
+    [code]: 'export enum Mode { Idle, Active = "recovery" }\nexport interface Shape { idle: boolean; active: number }\n',
+    [schema]: '{"properties":{"homeostasis":{"type":"number"}}}\n',
+  });
+  let llmCalls = 0;
+  const r = await smartRefresh({
+    repo: w.land, pr: 48, head, branch: 'pr', lockDir: w.lockDir,
+    llm: async () => { llmCalls++; return ''; },
+  });
+  expect(r).toMatchObject({ result: 'conflict', remaining: [
+    { path: schema, clash: { keys: ['.properties'] } },
+    { path: code, clash: { keys: ['.Mode.Active', '.Shape.active'] } },
+  ] });
+  expect(llmCalls).toBe(0);
+  expect(w.remoteHead('pr')).toBe(head);
+});
+
+test('identical YAML additions permit a clean merge of independent keys', () => {
+  const path = 'graph.yaml';
+  const base = 'mode: resident\ntrigger: pulse\n';
+  const shared = '\nhomeostasis: { duties: [probe] }\n';
+  const w = world({ [path]: base });
+  const head = w.onBranch('pr', { [path]: 'diagnosis: pulse\n' + base + shared }, 'diagnosis and shared key', 'main');
+  w.onMain({ [path]: base + shared + 'observe: facts\n' });
+  const r = smartRefreshSync({ repo: w.land, pr: 49, head, branch: 'pr', lockDir: w.lockDir });
+  expect(r.result).toBe('merged');
+  expect(w.show('pr', path)).toBe(('diagnosis: pulse\n' + base + shared + 'observe: facts\n').trim());
+});

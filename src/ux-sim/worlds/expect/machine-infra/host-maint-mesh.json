@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/WORKER-HOST-SSH-MESH-3": {
+      "expect": "green",
+      "greenSince": "2026-12-07 (WORKER-HOST-SSH-MESH-3)",
+      "reason": "Host maintenance dispatch uses host exec for worker SSH checks and journals synthetic failures, recovery, and refusal"
+    }
+  }
+}

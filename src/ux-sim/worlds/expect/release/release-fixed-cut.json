@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NO-FREEZE-GUARD-5": {
+      "expect": "green",
+      "reason": "The live graph adopts the recorded cut, pushes the fixed release ref, and reaches publish after main advances. A divergent push leaves both refs intact.",
+      "greenSince": "2026-12-07 RELEASE-NO-FREEZE-GUARD-5"
+    }
+  }
+}

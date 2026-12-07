@@ -1,0 +1,9 @@
+# .d.ts overlay (src/kit/tsc-radius/dts.ts · scripts/land/tsc-radius.ts): an affected program reads its roots as source and every other
+# module as a .d.ts emitted once per main sha with the judging compiler (aws1 12-04: kit program 4,050 → 847 files · tsgo 15 s → 0.25 s).
+# A newer main reuses an ancestor's cache when it is close enough; the land .ts files changed since become extra source roots.
+dir: ~/.cache/elanous-tsc-dts      # per host · <main sha>/ ⊕ <main sha>.ok (compiler label · file count)
+lock_wait_sec: 600                 # a second caller waits for the one emit at this main
+keep: 6                            # LRU: newest caches kept per host
+keep_hours: 24
+max_reuse_commits: 40              # ≈ 2 hours of landings at 20/h
+max_reuse_changed: 300             # more changed land files than this → emit fresh (the overlay would be mostly source anyway)

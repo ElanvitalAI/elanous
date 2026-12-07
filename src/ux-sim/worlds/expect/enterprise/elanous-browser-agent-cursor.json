@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ELANOUS-BROWSER-AGENT-CURSOR": {
+      "expect": "green",
+      "reason": "Main (#42948) draws per-Elan cursor colours, clears after step receipt, holds stop markers for decision, and yields on takeover.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

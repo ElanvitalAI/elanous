@@ -70,7 +70,20 @@ export function runWatchCheck(deps: WatchCliDeps = {}, opts: { post?: boolean } 
 }
 
 export function registerWatchCommands(program: Command, deps: WatchCliDeps = {}): void {
-  const watch = program.command('watch').description('Watch the watchers: heartbeats, DEAD/BLIND/BROKEN verdicts, deduped OP cards');
+  const watch = program.command('watch').description('Save watch promises and monitor watcher heartbeats');
+  watch.command('add <target>').description('Save a watch for an HTTP(S) URL or JSON command argument array')
+    .requiredOption('--when <condition>', 'changed, contains:<text>, or not-contains:<text>')
+    .option('--every <min>', 'check interval in whole minutes')
+    .option('--until <instant>', 'expiry as an ISO timestamp')
+    .action(async (target: string, options: { when: string; every?: string; until?: string }) => {
+      try {
+        const { addWatch } = await import('../kit/watch-promise/index.js');
+        console.log(JSON.stringify(addWatch(target, options)));
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      }
+    });
   watch.command('beat <name>').description('Record one watcher heartbeat')
     .requiredOption('--saw <n>', 'items seen this window')
     .option('--last <id>', 'last item id or timestamp the watcher reached')

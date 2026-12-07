@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runGraph, type GraphRunOptions, type GraphRunState } from '../../graph-runner/runner.js';
-import { hostsFor, hqHosts, paidHostsFor, type RoutePurpose } from '../resource-facts/index.js';
+import { hostsFor, paidHostsFor, type RoutePurpose } from '../resource-facts/index.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -54,13 +54,7 @@ export interface PlacementCandidate extends PlacementHostFacts {
 // RESOURCE-FACTS-FROM-LEDGER (CEO 11-27): orders come from the world registry by role ⊕ health — no fixed lists. The old
 // fixed lists put the HQ host first for review/test/tsc/train; the registry never routes heavy work there.
 const KIND_PURPOSE: Record<PlacementWorkKind, RoutePurpose> = { review: 'review', test: 'test-run', tsc: 'tsc', tab: 'hand-placement', train: 'full-gate' };
-// Seat tabs live on the HQ host first (the HQ host takes no heavy work, only tabs).
-const localOrder = (kind: PlacementWorkKind): readonly string[] => {
-  const order = hostsFor(KIND_PURPOSE[kind]);
-  if (kind !== 'tab') return order;
-  const hq = hqHosts().filter(h => order.includes(h));
-  return [...hq, ...order.filter(h => !hq.includes(h))];
-};
+const localOrder = (kind: PlacementWorkKind): readonly string[] => hostsFor(KIND_PURPOSE[kind]);
 const cloudOrder = (kind: PlacementWorkKind): readonly string[] => paidHostsFor(KIND_PURPOSE[kind]);
 const requiredTools: Record<PlacementWorkKind, readonly string[]> = {
   review: ['repo', 'bun', 'codex'], test: ['bun', 'node_modules'], tsc: ['bun', 'node_modules'],

@@ -55,7 +55,7 @@ import { resolveRoleProviderChain, type ProviderChainRole } from './role-provide
 import { loadTokens } from '../oauth/store.js';
 import { podCodexLeaseCredential } from '../task-orchestrator/surfaces/pod-codex-lease.js';
 import { NO_REVIEW_PROVIDER, noReviewProviderError } from './no-review-provider.js';
-import { NoUsableReviewProviderError, noUsableReviewProviderError, planReviewProviderAttempts, defaultReviewFallbackModel, runReviewWithFallback, classifyReviewProviderFailure, reviewFallbackModelsFromConfig, runSubscriptionReviewer, type SubscriptionReviewerDeps } from './review-provider-fallback.js';
+import { NoUsableReviewProviderError, noUsableReviewProviderError, planReviewProviderAttempts, defaultReviewFallbackModel, replacementForGlmReviewer, runReviewWithFallback, classifyReviewProviderFailure, reviewFallbackModelsFromConfig, runSubscriptionReviewer, type SubscriptionReviewerDeps } from './review-provider-fallback.js';
 import { loadLlmPolicy, resolveSubscriptionReviewer } from '../policy/llm-policy.js';
 import type { DefaultSeamsOptions } from '../self-implement/seams.js';
 import { harnessTargetOptions, resolveHarnessTarget, revalidateHarnessTarget, type HarnessTargetResolution } from '../self-implement/harness-target-options.js';
@@ -1138,7 +1138,6 @@ export async function buildDefaultSelfImplementSeams(
   const { streamLLM: defaultStreamLLM } = await import('../llm.js');
   const childScope = childInstanceScope();
   const reviewRole = resolveRoleLlm('review');
-  const reviewModel = reviewRole.model;
   const reviewEffort = reviewReasoningEffort(reviewRole);
   const streamLLM = deps.streamLLM ?? defaultStreamLLM;
   // ⛔⭐⭐⭐ **리뷰 프로바이더 폴백**(대표 2026-08-19 · `#10069` 실물).
@@ -1148,6 +1147,12 @@ export async function buildDefaultSelfImplementSeams(
   //   ⛔ 쿼터 폴백(`DEFAULT_FALLBACK_CHAIN`)과 «다른 축»이다 — 그 자는 「계정이 남았나」를 본다.
   //   ⭐ 첫 시도 성공이면 종전과 «완전히 동일»하다(관측 한 줄만 는다).
   const reviewFallbackModels = reviewFallbackModelsFromConfig();
+  // REVIEW-GLM-INHERITED-SKIP: a GLM hand must not leave the run without a reviewer — review on a non-GLM model instead.
+  const glmReviewReplacement = replacementForGlmReviewer(reviewRole.model, reviewFallbackModels);
+  const reviewModel = glmReviewReplacement ?? reviewRole.model;
+  if (glmReviewReplacement) {
+    try { debug.log('self-dev.review-fallback', 'glm-review-replaced', { from: reviewRole.model, to: glmReviewReplacement, source: reviewRole.source }); } catch { /* fail-soft */ }
+  }
   const reviewAttemptForModel = (model: string, label: string, configuredProvider?: string) => {
     // GLM's historical alias and both OpenRouter spellings identify the same model even when
     // a Pod/default role carries no provider source. Resolve the provider from the canonical ID.
@@ -1186,7 +1191,7 @@ export async function buildDefaultSelfImplementSeams(
   };
   const primaryProviderIsPinned = reviewRole.source === 'flag' || reviewRole.source === 'config-role'
     || reviewRole.source === 'environment';
-  const configuredPrimaryProvider = primaryProviderIsPinned || process.env.ELANOUS_SUBSTRATE === 'pod'
+  const configuredPrimaryProvider = !glmReviewReplacement && (primaryProviderIsPinned || process.env.ELANOUS_SUBSTRATE === 'pod')
     ? reviewRole.provider : undefined;
   const primaryReviewAttempt = reviewAttemptForModel(reviewModel, 'primary', configuredPrimaryProvider);
   const reviewPlan = planReviewProviderAttempts(

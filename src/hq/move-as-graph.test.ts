@@ -59,6 +59,7 @@ describe('HQ-MOVE-AS-GRAPH', () => {
       'a3-lease-switch',
       'a3-promote-services',
       'a3-verify',
+      'devices-reconcile',
       'rollback',
       'done',
       'failed',
@@ -80,6 +81,7 @@ describe('HQ-MOVE-AS-GRAPH', () => {
         leaseSwitch: (ctx) => { if (!ctx.dryRun) mutations += 1; return { ok: true, measurement: `dry-run lease switch to=${ctx.to}` }; },
         promoteServices: (ctx) => { if (!ctx.dryRun) mutations += 1; return { ok: true, measurement: `dry-run promote services on=${ctx.to}` }; },
         verify: (ctx) => ({ ok: true, measurement: `dry-run verify on=${ctx.to}` }),
+        reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
         rollback: () => ({ ok: true, measurement: 'not called' }),
       },
     });
@@ -88,13 +90,14 @@ describe('HQ-MOVE-AS-GRAPH', () => {
     expect(result.dryRun).toBe(true);
     expect(result.rolledBack).toBe(false);
     expect(result.graphStatus).toBe('done');
-    expect(result.path).toEqual(['a0-preflight', 'a1-final-sync', 'a3-lease-switch', 'a3-promote-services', 'a3-verify', 'done']);
+    expect(result.path).toEqual(['a0-preflight', 'a1-final-sync', 'a3-lease-switch', 'a3-promote-services', 'a3-verify', 'devices-reconcile', 'done']);
     expect(result.receipts.map((r) => r.nodeId)).toEqual([
       'a0-preflight',
       'a1-final-sync',
       'a3-lease-switch',
       'a3-promote-services',
       'a3-verify',
+      'devices-reconcile',
     ]);
     expect(result.receipts.every((r) => r.status === 'dry-run')).toBe(true);
     expect(mutations).toBe(0);
@@ -163,6 +166,7 @@ describe('HQ-MOVE-AS-GRAPH', () => {
           const ok = cur?.holder === to && hosts[to]!.servicesRunning && !hosts[from]!.servicesRunning;
           return { ok, measurement: `holder=${cur?.holder ?? 'none'} mail=${hosts[to]!.mail.length}` };
         },
+        reconcileDevices: () => ({ ok: true, measurement: 'Synthetic device reconciliation' }),
         rollback: (ctx) => {
           hosts[to]!.servicesRunning = false;
           const raw1 = store.read().raw;

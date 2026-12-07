@@ -1,5 +1,7 @@
 import { lookupLlmTierSpec } from '../model-tier/index.js';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { relayBodyEnv } from '../llm/brain-relay/body-door.js';
+import { RELAY_OFF } from '../llm/brain-relay/policy.js';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -659,6 +661,23 @@ describe('headless goal-loop child LLM selection', () => {
     expect(env.ELANOUS_LLM_PROVIDER).toBe('parent');
     expect(env.ELANOUS_LLM_MODEL).toBe('parent-model');
     expect(env.ELANOUS_ESCALATE_PROVIDER).toBeUndefined();
+  });
+
+  test('BRAIN-DOOR — a remote implement child thinks through the HQ relay (its own model becomes the fallback) · door says no → env unchanged', async () => {
+    process.env.ELANOUS_LLM_PROVIDER = 'openrouter';
+    process.env.ELANOUS_LLM_MODEL = 'vendor/own-model';
+    const policy = { ...RELAY_OFF, enabled: true, order: ['claude'], bodies: { 'self-implement': 'remote' as const },
+      backends: { claude: { id: 'claude', route: 'claude-acp', payer: 'claude', maxSessions: 2, enabled: true } } };
+    const door = (onHq: boolean, url: string | null) => (kind: string, prior: string | null | undefined) =>
+      relayBodyEnv({ policy, kind, onHq, url, hasToken: true, priorModel: prior ?? null }).env;
+    const relayed = await captureChildEnv({ relayBodyEnv: door(false, 'http://100.64.0.1:7841') });
+    expect(relayed).toEqual(expect.objectContaining({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude',
+      ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.1:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'vendor/own-model' }));
+    const onHq = await captureChildEnv({ relayBodyEnv: door(true, 'http://100.64.0.1:7841') });     // `remote` on HQ → own brain
+    expect(onHq.ELANOUS_LLM_MODEL).toBe('vendor/own-model');
+    expect(onHq.ELANOUS_BRAIN_RELAY_URL).toBeUndefined();
+    const noRelay = await captureChildEnv({ relayBodyEnv: door(false, null) });                        // no relay here → own brain
+    expect(noRelay.ELANOUS_LLM_MODEL).toBe('vendor/own-model');
   });
 
   test('명시 childLlm은 자식 spawn에만 적용하고 선택 provider 키를 릴레이한다', async () => {

@@ -2,10 +2,11 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { compilerCrashed, normalizeDiagnostics, parseTscRadiusPolicy, pickCompiler } from './index.js';
-import { TSC_RADIUS_POLICY_PATH } from './live.js';
+import { dirname, join } from 'node:path';
+import { loadTscRadiusPolicy, TSC_RADIUS_POLICY_PATH } from './live.js';
 
 const yaml = readFileSync(TSC_RADIUS_POLICY_PATH, 'utf8');
-const policy = parseTscRadiusPolicy(yaml);
+const policy = loadTscRadiusPolicy(TSC_RADIUS_POLICY_PATH);
 
 test('the shipped pin and package.json agree (a version bump edits both)', () => {
   const pkg = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { devDependencies: Record<string, string> };
@@ -17,7 +18,7 @@ test('judge: pinned tsgo installed → tsgo · bumped install without the YAML l
   expect(pickCompiler('7.0.0-dev.20260707.2', policy.compiler)).toEqual({ name: 'tsgo', version: '7.0.0-dev.20260707.2' });
   expect(pickCompiler('7.0.0-dev.20260801.1', policy.compiler)).toEqual({ name: 'tsc', fallback: 'tsgo-version 7.0.0-dev.20260801.1 ≠ pinned 7.0.0-dev.20260707.2' });
   expect(pickCompiler(null, policy.compiler)).toEqual({ name: 'tsc', fallback: 'tsgo-not-installed' });
-  expect(() => parseTscRadiusPolicy(yaml.replace('tsgo_version: 7.0.0-dev.20260707.2', "tsgo_version: '^7.0.0'"))).toThrow('invalid compiler.tsgo_version (exact version, no range)');
+  expect(() => parseTscRadiusPolicy(yaml, file => readFileSync(join(dirname(TSC_RADIUS_POLICY_PATH), file), 'utf8').replace('tsgo_version: 7.0.0-dev.20260707.2', "tsgo_version: '^7.0.0'"))).toThrow('invalid compiler.tsgo_version (exact version, no range)');
 });
 
 test('a run without a verdict = crash (retry with tsc) · diagnostics or exit 0 = verdict', () => {

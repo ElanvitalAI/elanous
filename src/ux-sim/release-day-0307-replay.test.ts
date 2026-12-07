@@ -264,7 +264,7 @@ test('RELEASE-GRAPH-ABSORB-ALL: release-day replay stays in declared recipes, po
 
   const invalidGraphRoot = mkdtempSync(join(tmpdir(), 'release-graph-invalid-schema-'));
   try {
-    for (const file of ['plugin.json', 'release-loop.yaml', 'release-loop-fanout.yaml', 'recipes.yaml',
+    for (const file of ['plugin.json', 'release-loop.yaml', 'release-loop-fanout.yaml', 'desktop-feed-publish.yaml', 'recipes.yaml',
       'release-gate-domain-pack.yaml', 'release-edge-vocabulary.yaml', 'release-graph.schema.yaml'])
       copyFileSync(join(REPO_ROOT, 'graphs/release', file), join(invalidGraphRoot, file));
     const invalidGraph = readFileSync(join(invalidGraphRoot, 'release-loop.yaml'), 'utf8').replace('map: { ok: traffic-cut-start', 'map: { ok: missing-node');

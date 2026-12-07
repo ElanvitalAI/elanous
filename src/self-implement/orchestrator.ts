@@ -6424,7 +6424,7 @@ async function runSelfImplementInner(
   let finishedChildCommitted = false;
   const revertGuard: RevertGuardResult = { reverted: [], protected: [] };
   const inspectStaleReverts = (targets: readonly string[]): void => {
-    const inspected = dropStaleReverts(wt.path, targets, runId, getUserConfig().harness?.revertGuard?.depth, wt.resolvedBase);
+    const inspected = dropStaleReverts(wt.path, targets, runId, undefined, wt.resolvedBase);
     for (const file of inspected.reverted) if (!revertGuard.reverted.includes(file)) revertGuard.reverted.push(file);
     for (const file of inspected.protected) if (!revertGuard.protected.includes(file)) revertGuard.protected.push(file);
     for (const file of inspected.staleDeleted ?? []) if (!revertGuard.staleDeleted?.includes(file)) (revertGuard.staleDeleted ??= []).push(file);

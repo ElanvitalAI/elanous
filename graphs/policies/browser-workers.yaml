@@ -66,3 +66,15 @@ ledger:
   # overflow · cap) · cloud-minutes.json (today's metered minutes). friction.jsonl is the co-evolution feed: grouped by
   # provider it is what goes back to Aside / ego lite / the cloud provider.
   dir: browser-workers
+
+fleet:
+  host_selector: 'role:browser'
+  remote_only_reasons: [machine-asleep, isolate-risky-site]
+  # Budget is measured in MiB of estimated browser reservations plus system memory in use.
+  local_memory_budget_mb: 8192
+  local_visit_memory_mb: 512
+  remote_slots_per_host: 2
+  local_slots: 1
+  max_screenshot_bytes: 4194304
+  actor_timeout_ms: 55000
+  inbox_poll_ms: 100

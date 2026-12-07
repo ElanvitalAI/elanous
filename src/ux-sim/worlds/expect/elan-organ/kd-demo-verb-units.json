@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/KD-DEMO-VERB-UNITS": {
+      "expect": "green",
+      "reason": "The demo records every verb, resumes from approval, and verifies the repaired proposal.",
+      "greenSince": "2026-12-06 KD-DEMO-VERB-UNITS"
+    }
+  }
+}

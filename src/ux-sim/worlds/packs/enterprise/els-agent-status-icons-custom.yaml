@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ELS-AGENT-STATUS-ICONS-CUSTOM
+    module: src/ux-sim/sim-world/enterprise/els-agent-status-icons-custom.ts

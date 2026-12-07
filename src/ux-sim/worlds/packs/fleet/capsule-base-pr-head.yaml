@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ELAN-CAPSULE-BASE-PR-HEAD
+    module: src/ux-sim/sim-world/fleet/capsule-base-pr-head.ts

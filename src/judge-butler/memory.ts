@@ -67,6 +67,8 @@ export interface ButlerState {
   door?: Record<string, DoorBlock>;
   /** OP-PHASE sign_every_min: when the last sign pass ran (a pass = the first sign action of a tick). */
   lastSignPassAt?: string;
+  /** JUDGE-TICK-COMPLETE: cells whose sign the last tick deferred past its deadline — their actions run first next tick. */
+  signCarry?: string[];
 }
 export const emptyState = (): ButlerState => ({ version: null, signed: {}, reversed: {}, sent: {}, frozenLast: {}, voiceTurns: [], lastDigestAt: null, lastTickAt: null });
 

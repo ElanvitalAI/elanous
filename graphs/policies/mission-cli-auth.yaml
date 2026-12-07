@@ -1,0 +1,18 @@
+# MISSION-LEASE-NATIVE (P0 · 12-07): how a codex / claude mission hand authenticates.
+# 대표 subscriptions as-is — a host's native subscription login (`codex login` · `claude login`) comes first and needs no key.
+# A static API-key lease (`eln secret lease <item> --to <mission config-dir>`) is the fallback only on a host with no native
+# login. No native login and no lease = a clear refusal before spawn. Relay hands (acp-hq-relay · agy) never read this file.
+# A probe matches when the file parses as JSON and one of `require_any` (dotted key paths) is a non-empty value.
+# dir = $<dir_env> when set, else $HOME/<dir_default> ('' = $HOME itself). Only key presence is read — never a value.
+version: 1
+order: [native, lease]
+agents:
+  codex:
+    native:
+      - { dir_env: CODEX_HOME, dir_default: .codex, file: auth.json, require_any: [tokens.refresh_token, tokens.access_token] }
+    lease: { item: OPENAI_API_KEY, env: CODEX_API_KEY }
+  claude:
+    native:
+      - { dir_env: CLAUDE_CONFIG_DIR, dir_default: '', file: .claude.json, require_any: [oauthAccount] }
+      - { dir_env: CLAUDE_CONFIG_DIR, dir_default: .claude, file: .credentials.json, require_any: [claudeAiOauth] }
+    lease: { item: ANTHROPIC_API_KEY, env: ANTHROPIC_API_KEY }

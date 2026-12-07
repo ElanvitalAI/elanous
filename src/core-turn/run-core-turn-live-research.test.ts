@@ -100,3 +100,55 @@ test('research ladder returning ok:false still finishes the run as completed whe
   // must not, by itself, sink the whole run when a real answer reached the user.
   expect(entries.at(-1)?.data.runStatus).toBe('completed');
 });
+
+interface ResearchCancellationCase {
+  cancelAt: 'before-delivery' | 'during-delivery';
+  synthesisOutcome: 'failed' | 'ok';
+  runStatus: 'failed' | 'completed';
+}
+
+const cancellationCases: ResearchCancellationCase[] = [
+  { cancelAt: 'during-delivery', synthesisOutcome: 'ok', runStatus: 'completed' },
+  { cancelAt: 'before-delivery', synthesisOutcome: 'failed', runStatus: 'failed' },
+];
+
+test.each(cancellationCases)('research cancellation $cancelAt records $runStatus', async ({ cancelAt, synthesisOutcome, runStatus }) => {
+  mockedResearchOK = true;
+  const stateRoot = mkdtempSync(join(tmpdir(), 'core-turn-research-delivery-'));
+  roots.push(stateRoot);
+  const runId = 'run-00000000-0000-4000-8000-000000000028';
+  const controller = new AbortController();
+  const delivered: string[] = [];
+  let modelCalls = 0;
+  spyOn(llmModule, 'streamLLMWithTools').mockImplementation(async (_messages, handlers) => {
+    const text = ++modelCalls === 1 ? 'provisional answer' : 'synthesized answer';
+    if (modelCalls === 2 && cancelAt === 'before-delivery') controller.abort();
+    handlers.onTurnComplete?.([{ role: 'assistant', content: text, phase: 'final_answer' }]);
+    return text;
+  });
+
+  await runCoreTurn({
+    sessionId: 'live-research-delivery-session', runId,
+    messages: [{ role: 'user', content: 'deep research: why are bond yields rising?' }],
+    tools: [], dispatchTool: async () => null, signal: controller.signal,
+    userText: 'deep research: why are bond yields rising?',
+    callbacks: {
+      onTurnComplete(messages) {
+        if (modelCalls !== 2) return;
+        delivered.push(String(messages.at(-1)?.content));
+        if (cancelAt === 'during-delivery') controller.abort();
+      },
+    },
+  }, {
+    researchQuestionLadderRunner,
+    researchRunObserverFactory: (id) => registerResearchRun(id, {
+      append: (entry) => appendRunLedgerEntry(entry, join(stateRoot, 'run-ledger')),
+      publish: () => {},
+    }),
+  });
+
+  expect(delivered).toEqual([cancelAt === 'during-delivery' ? 'synthesized answer' : 'provisional answer']);
+  const entries = loadRunLedger(runId, join(stateRoot, 'run-ledger')) ?? [];
+  expect(entries.at(-2)?.data).toMatchObject({ node: 'synthesis', outcome: synthesisOutcome });
+  expect(entries.at(-1)?.data.runStatus).toBe(runStatus);
+});

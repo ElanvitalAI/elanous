@@ -8,5 +8,5 @@ sweep:
   # Wakes one sweep may send (fired ⊕ expired notices); the rest wait one tick. 20 = the OP wake budget per hour
   # (STEWARD-MAIL done criterion).
   max_wakes: 20
-  # Dry-run measurements per sweep (a pr-merged probe is one `gh` call).
+  # Dry-run measurements or stale PR probes per sweep (one `gh` call per PR probe).
   max_probes: 60

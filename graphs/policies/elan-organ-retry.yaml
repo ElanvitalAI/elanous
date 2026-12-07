@@ -1,0 +1,13 @@
+# Live organ member retry, shutdown and shared board lock bounds.
+version: 1
+# Longer than the shipped owner sign-off window.
+generation_stale_s: 7200
+retry:
+  backoff_s: 30
+  max_per_unit: 3
+stop:
+  grace_s: 60
+  kill_wait_ms: 2000
+lock:
+  wait_ms: 10000
+  retry_ms: 100

@@ -15,6 +15,18 @@ train:
   target_green: 0.8             # Π p(car) of a train stays ≥ this (adaptive size · low-risk PRs ride long trains)
   receipt_max_age_min: 90       # op-direct-land-v2 honours a batch receipt this long (TRAIN-LIGHT 11-23)
 
+# 12-07 실측에서 낡은 차량의 타입 오류와 병합 충돌이 탑승 뒤 드러나, 합성 전에 신선도를 확인한다.
+freshness:
+  max_behind: 150
+  max_base_age_h: 6
+  pretsc_behind: 30
+  pretsc_hosts: ''
+  pretsc_timeout_sec: 300
+  # TRAIN-BEHIND-REFRESH (SMART-RECEIPT §4.6 · 12-07 18:38 1h 이탈 26 중 behind 10 · age 4): refresh = a car only behind / old (no
+  # conflict) rides — the train merges main ⊕ car, pre-tsc checks it, the same head's receipt stands (no author main merge · no new
+  # head · no re-pregate / re-review). Pre-tsc red → pretsc-red divert (a real semantic conflict). divert = the old diversion.
+  stale_action: refresh
+
 # p(car green) — a prior from the car's own facts. Numbers only; the land ledger's measured train green rate replaces base_green in v2.
 risk:
   base_green: 0.98              # a same-head GREEN receipt PR with nothing below (12-04 05:59–06:13 lane: 4 of 4 trains of 3–6 cars green)
@@ -34,6 +46,12 @@ isolate:
   # Red train: eject the lowest-p car (only when it is riskier than the safest car), re-check the rest; equal risk or after
   # this many ejects without a green rest → split in halves.
   max_ejects: 2
+  # TRAIN-BUNDLE-FIRST (대표 12-07 11:0x «한 번에 착지가 이뤄져야 하는데 그래서 속도가 안 난다»): train.jsonl 12-07 2h — 226 checks,
+  # 147 of one car · 127 red. A red bundle was halved serially until one car rode alone. Now a red train of ≥ prefix_min_cars checks
+  # its prefixes N/2, N/4 … 1 at once (each on its own pool hosts) and the longest GREEN prefix lands at once; the suspects between it
+  # and the shortest red prefix are isolated further; the cars past it ride the next train. split = the v1 eject / halves only.
+  mode: prefix
+  prefix_min_cars: 3
 
 check:
   # Hosts for the tsc preflight of the combined commit (space list · the guardian's hosts.pregate fact when empty).
@@ -43,6 +61,25 @@ check:
   # the hosts the supervisor moved off). A shard on a spot host that is preempted = unmeasured, never red.
   shards: [ratchet, tsc, isolation]
   spot_hosts: ''                # space list of tsc_hosts that are spot (interruptible) · '' = none
+  # TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted · the bundle
+  # stays), never a red that splits the train (12-07: «host fails most shards» 8 · SIGTERM «Polite quit» kills · ssh drops).
+  infra_red:
+    - 'terminated by signal'
+    - 'host fails most shards'
+    - 'ETIMEDOUT'
+    - 'ssh: |Connection (refused|reset|closed)|kex_exchange_identification|Broken pipe'
+    - 'No space left on device|ENOSPC|Cannot allocate memory'
+    # 12-07 11:3x: the pregate repo is a blob:none partial clone — a lazy blob fetch that fails inside merge-tree / checkout is the
+    # host's, not the car's (#43684)
+    - 'promisor remote|could not fetch [0-9a-f]{7,} from promisor|fatal: unable to read [0-9a-f]{40}|git merge-tree --write-tree'
+  # a red on a host whose last N shards of that kind were all red is confirmed on another host before it counts
+  # (12-07 2h: ratchet@msb1 red 69 / 138 · ratchet@aws2 29 / 89). 0 = off.
+  host_red_streak: 2
+  # an unmeasured train keeps its cars together and is checked once more on the next pool hosts before they go back to the queue
+  unmeasured_keep_bundle: 1
+  # 대표 12-07 11:3x (classify-red hold 42/h · the main reason bundles end as one-car trains): a solo red that names no file, or a «cannot
+  # tell» hold on a car never re-checked, is re-checked once on the NEXT pool hosts before it is blamed or held
+  recheck_next_hosts: true
 
 # Queue intake (`eln land train serve` · the lane queue file LAND_TRAIN_QUEUE under its flock): trains in flight at once with
 # disjoint file sets (12-04 lane dispatcher: one per check host · 4) · PRs read from the queue head per pick · wait when empty.
@@ -58,6 +95,10 @@ intake:
   # plain push · changed-file tsc ⊕ focused on capacity-ranked remote hosts, never HQ); its new head comes back through unpark when
   # the smart-merge receipt (verify green) follows a same-head GREEN receipt of the old head. This many smart-merge runs at once.
   repair_workers: 2
+  # ELAN-HSC-POOL 조각 2 (SMART-RECEIPT §4.7): the needs-merge repair edge asks the hematopoietic pool plan first (kit/elan-stem ·
+  # elan.stem.plan) — stem = decide ⊕ record, then run the cold smart-merge child until ELAN-HSC-EXEC-PATH lands (elan.stem.cold-fallback)
+  # · cold = the plain child, no plan.
+  repair_body: stem
 
 # Car classes (12-04 lane dispatch.sh: ~90 lands/h). The first car of a train sets its class and size cap.
 classes:
@@ -71,3 +112,7 @@ classes:
     # a hub change rides alone (runner · LLM core · user config · the land graph itself · plus risk.hub_paths / hub_suffixes)
     max_cars: 1
     pattern: 'graph-runner/runner\.ts|src/llm(\.ts|/)|user-config|src/land-graph/'
+
+# TRAIN-BUNDLE-FIRST KPI (`eln fed kpi` «land train» line · train.jsonl green checks of the window): cars per landing train target.
+kpi:
+  cars_per_landing_min: 8

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HETERO-M1-WORKGRAPH-RUNTIME": {
+      "expect": "green",
+      "reason": "The child harness runs the work-graph runtime and verifies handoff@1 including tamper refusal.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

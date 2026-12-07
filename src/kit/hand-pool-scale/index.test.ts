@@ -67,7 +67,7 @@ describe('CORE D18 — the guardian supervises the hand-pool graph and the graph
 });
 
 describe('STAGE-SLOTS-BY-PRESSURE (impl stage)', () => {
-  test('implCap bounds pool growth below policy.max_hands and recordImplStageSignal writes impl stage rows', () => {
+  test('implCap bounds openings per tick and recordImplStageSignal writes impl stage rows', () => {
     const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs');
     const { tmpdir } = require('node:os') as typeof import('node:os');
     const { tickFrom } = require('./index.js') as typeof import('./index.js');
@@ -92,23 +92,25 @@ describe('STAGE-SLOTS-BY-PRESSURE (impl stage)', () => {
     ];
     const events = handUsageEvents(facts);
 
-    // Without implCap: grows by policy.step (4). With implCap = 4 and 3 live hands: room = 1. With implCap = 3: blocked max.
+    // The pool maximum and the per-tick opening limit are independent.
     expect(tickFrom({ now, policy, costPerHandHourUsd: 1.5, facts, events, pool }).plan.up).toBe(4);
-    expect(tickFrom({ now, policy, costPerHandHourUsd: 1.5, facts, events, pool, implCap: 4 }).plan.up).toBe(1);
+    expect(tickFrom({ now, policy, costPerHandHourUsd: 1.5, facts, events, pool, implCap: 4 }).plan.up).toBe(4);
     const capped = tickFrom({ now, policy, costPerHandHourUsd: 1.5, facts, events, pool, implCap: 3 });
-    expect(capped.plan.up).toBe(0);
-    expect(capped.plan.blocked).toBe('max');
+    expect(capped.plan.up).toBe(3);
+    expect(capped.plan.blocked).toBeUndefined();
+    expect(tickFrom({ now, policy, costPerHandHourUsd: 1.5, facts, events, pool, implCap: 0 }).plan.blocked).toBe('impl-slots');
+    expect(tickFrom({ now, policy: { ...policy, maxHands: 3 }, costPerHandHourUsd: 1.5, facts, events, pool, implCap: 4 }).plan.blocked).toBe('max');
 
     const stateRoot = mkdtempSync(join(tmpdir(), 'hand-pool-impl-signal-'));
     try {
-      const ok = recordImplStageSignal(capped, ['격리 HAND-05: 첫 턴 없음 20분 — 닫음'], { now, stateRoot });
+      const ok = recordImplStageSignal(capped, ['격리 HAND-05: 첫 턴 없음 20분 — 닫음', '늘림 HAND-06 (pane-6)'], { now, stateRoot });
       expect(ok).toBe(true);
       const sigs = stageSignals(readStageSignals(stageSignalsPath(stateRoot)), 'impl');
       expect(sigs.length).toBe(1);
-      expect(sigs[0]).toMatchObject({ stage: 'impl', waiting: 20, cap: 3, done: 1, refused: { 'first-turn-fail': 1 } });
+      expect(sigs[0]).toMatchObject({ stage: 'impl', waiting: 20, cap: 3, done: 2, refused: { 'first-turn-fail': 1 } });
 
       // Tick 2 with the first-turn-failed fact written at <= tick1 signal `now`, plus no implCap & a persistent working-without-cell gauge anomaly:
-      // must NOT double-count first-turn-fail, must NOT repeat working-without-cell without a new incident, and fallback cap obeys stage ceiling (<= 16).
+      // must NOT double-count first-turn-fail, must NOT repeat working-without-cell without a new incident, and fallback cap reports the per-tick policy step.
       const factsNext: Fact[] = [
         ...facts.filter((f) => !(f.type === 'hand' && f.state === 'demand')),
         { ts: new Date(now + min).toISOString(), type: 'hand', state: 'demand', ready: 0, idle: 2, hands: 4, source: 'dsp' },
@@ -125,7 +127,7 @@ describe('STAGE-SLOTS-BY-PRESSURE (impl stage)', () => {
       expect(ok2).toBe(true);
       const sigs2 = stageSignals(readStageSignals(stageSignalsPath(stateRoot)), 'impl');
       expect(sigs2.length).toBe(2);
-      expect(sigs2[1]?.cap).toBeLessThanOrEqual(16);
+      expect(sigs2[1]?.cap).toBe(policy.step);
       expect(sigs2[1]?.refused).toEqual({});
     } finally {
       rmSync(stateRoot, { recursive: true, force: true });

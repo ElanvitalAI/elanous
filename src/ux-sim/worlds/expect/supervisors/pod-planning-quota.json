@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POD-PLANNING-QUOTA": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-43230",
+      "reason": "The production Pod path selects the planning model below both caps and falls back at either cap."
+    }
+  }
+}

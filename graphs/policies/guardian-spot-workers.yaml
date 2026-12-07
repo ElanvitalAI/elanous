@@ -22,6 +22,12 @@ schema: 1
 # rails, anything holding long state. How many: want = max(floor, demand, autoscale pressure) ≤ max_workers, within budget pace.
 
 # Autoscale pressure (guardian-vm-autoscale) still counts as one more worker; spot no longer waits for the on-demand pool.
+# Stop awaiting probes in time to persist watch-last.json within the run deadline.
+watch:
+  concurrency: 8
+  deadline_s: 40
+  write_reserve_s: 2
+
 launch_when:
   autoscale_dir: vm-autoscale        # {RES graph-state}/vm-autoscale/candidates.json (pressure.sustained · allowed starts)
   require_on_demand_pool_exhausted: false
@@ -120,7 +126,9 @@ fleet:
   min_workers: 2                     # the floor when no phase is known — the phase (above) sets it: hq_on_cloud 2 · hq_local 0
   floor_daily_cap_usd: 12            # 대표 06:38 «≤ $12/day» — the floor launches only offers keeping (live spot ⊕ it) × 24 h under this
   # 대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행» — 6 → 12; budget pace (below) stays the cap, idle 30 min still retires.
-  max_workers: 12                    # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
+  # 대표 12-07 13:0x «개발·착지 둘 다 플릿으로 · 용량 점점 늘리고 · 결국 시간당 착지 50» — 12 → 16: impl alone asks 11 (38 goals/slot),
+  # land/test demand comes on top; budget pace (month 767/2143 USD at 12-07 03:46Z) and the idle 30 min retire still bound it.
+  max_workers: 16                    # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
   idle:
     load_per_cpu_max: 0.10
     idle_min: 30                     # a ready spot worker idle this long (no lease, no load) is retired
@@ -224,7 +232,7 @@ providers:
   aws: { key_name: elanous-burst, security_group: sg-031e78375e5bd2898, user: ubuntu }
   gcp: { project: pearlplaygroud, impersonate: elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com, user: user, disk_gb: 500 }
 
-# Worker mesh (WORKER-HOST-SSH-MESH-20261204): the public keys of the world registry's healthy, non-HQ hosts with these roles are
+# Worker mesh (WORKER-HOST-SSH-MESH-4): the public keys of the world registry's healthy, non-HQ hosts with these roles are
 # added to every spot worker at launch, so worker → spot ssh works. No host is named here — the guardian's registry is the truth.
 mesh_peers:
   world_roles: [gate, test]
@@ -239,6 +247,8 @@ mesh_peers:
 # spot-workers/<proof_dir>/<image_family>.json — and (2) the brain keys below were leased to this host. Otherwise gate ⊕ test only
 # (event «handHeld» says why). The row also carries `preemptible: true` — the resource fact the fleet conductor's brain pin reads.
 onboard:
+  checklist:
+    - source_tree_fresh
   smoke_tests: [src/res-graphs/vm-autoscale.test.ts]
   # SPOT-CATCHUP-TO-HQ (12-06): the newest golden-aws image is golden-aws-1130 (golden-daily stopped with the cloud HQ) — its eln
   # 0.4.1-dev ca0edd9 has no `fleet batch --goals-file`, so the first spot capsules died at once. Catch-up now moves the worker's
@@ -250,6 +260,9 @@ onboard:
     role: hand
     proof_dir: hand-proof
     secret_leases: [openrouter]
+    # HQ-ACP-RELAY (WORKER-UNIFY §20): the relay token too — best effort (a failed lease never holds the hand role; the capsule falls
+    # back to the OpenRouter brain above and its turn rows say «no brain-relay token»). A relay token, never a vendor login.
+    relay_leases: [brain-relay]
 
 # The live drill's three small tasks (one focused test list each) — run on the drill worker after onboarding.
 drill_tasks:

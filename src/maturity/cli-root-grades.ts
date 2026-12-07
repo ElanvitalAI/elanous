@@ -1,0 +1,30 @@
+import type { Maturity } from './feature-maturity.js';
+
+/** Canonical CLI command names only. Aliases inherit their command's grade. */
+export const CLI_ROOT_GRADES = {
+  turn: 'beta', pulse: 'beta', brain: 'beta', grant: 'beta', phase: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
+  cli: 'beta', where: 'stable', bench: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
+  pod: 'beta', browser: 'beta', questions: 'beta', usage: 'stable', runs: 'beta', live: 'beta',
+  research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', pipeline: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
+  control: 'beta', resources: 'beta', train: 'beta', hooks: 'beta', setup: 'stable', start: 'stable',
+  grounding: 'beta', graph: 'beta', def: 'beta', loop: 'stable', land: 'beta', resource: 'beta', card: 'stable', 'launch-head': 'beta',
+  a2a: 'beta', plugin: 'stable', make: 'beta', skills: 'beta', connect: 'beta', import: 'beta',
+  persona: 'beta', team: 'beta', 'team-set': 'beta', market: 'beta', directive: 'stable', connector: 'beta', storyboard: 'beta',
+  python: 'beta', 'self-update': 'stable', rail: 'beta', 'measure-fabric-arc-ab': 'beta', mcp: 'beta',
+  relay: 'beta', 'telegram-test': 'beta', telegram: 'beta', 'discord-test': 'beta', bootstrap: 'stable',
+  sync: 'beta', status: 'beta', git: 'beta', gh: 'beta', repro: 'system',
+  theme: 'beta', history: 'beta', inspect: 'beta', memory: 'beta', 'memory-backfill': 'beta',
+  decide: 'beta', 'ax-screen': 'beta', 'decide-recipe': 'beta', signals: 'beta',
+  loops: 'beta', buzz: 'beta', harness: 'stable', self: 'beta', factcheck: 'beta',
+  provider: 'stable', 'provider:set': 'beta', 'provider:restore': 'beta',
+  'provider:rotate': 'beta', 'provider:use': 'beta', 'status-bar': 'beta', statusline: 'beta',
+  schedule: 'beta', guardian: 'beta', review: 'beta', res: 'beta', intake: 'beta', logs: 'stable', retro: 'beta', ad: 'beta', docs: 'beta', secret: 'beta',
+  decisions: 'beta', directives: 'beta', claims: 'beta', lesson: 'beta', fleet: 'beta', copilot: 'beta', hosts: 'beta', body: 'beta', org: 'beta', rnr: 'beta', federation: 'beta', recipe: 'beta', bus: 'beta', proxy: 'beta', ops: 'stable', outputs: 'beta', publish: 'beta', cred: 'beta', credentials: 'beta',
+  env: 'beta', 'agent-mission': 'beta', mission: 'beta', dev: 'beta', keys: 'beta', finance: 'beta',
+  config: 'stable', tasks: 'stable', brief: 'beta', 'burst-board': 'beta', 'workers-board': 'beta', demo: 'beta', orchestrate: 'beta', notify: 'beta', away: 'beta', labels: 'beta', msg: 'beta', autopilot: 'beta', announce: 'beta', commitment: 'beta', ask: 'stable', do: 'beta', q: 'beta', 'shell-init': 'beta',
+  onboarding: 'beta', login: 'stable', session: 'beta', chat: 'stable', repl: 'stable',
+  agent: 'stable', elan: 'beta', registry: 'beta', tier: 'stable', local: 'beta', scheduler: 'beta',
+  attach: 'beta', wf: 'beta', nexus: 'stable', phone: 'beta', token: 'beta', member: 'beta', members: 'beta',
+  acp: 'beta', voice: 'beta', sim: 'beta', tui: 'system',
+  'run-detached': 'system', dogfood: 'system', run: 'system',
+} as const satisfies Record<string, Maturity>;

@@ -81,10 +81,10 @@ export async function runLookaheadScene(root: string): Promise<LookaheadSceneRes
   await tick(d4);
 
   const wanted = [
-    goalsWanted({ freeHosts: 3, queued: 0, landsLastHour: 5, landTarget: 20 }, policy),
-    goalsWanted({ freeHosts: 3, queued: 0, landsLastHour: 25, landTarget: 20 }, policy),
-    goalsWanted({ freeHosts: 3, queued: 4, landsLastHour: null, landTarget: 20 }, policy),
-    goalsWanted({ freeHosts: 0, queued: 0, landsLastHour: 0, landTarget: 20 }, policy),
+    goalsWanted({ hostSlots: [6, 6, 6], queued: 0, landsLastHour: 5, landTarget: 20 }, policy),
+    goalsWanted({ hostSlots: [6, 6, 6], queued: 0, landsLastHour: 25, landTarget: 20 }, policy),
+    goalsWanted({ hostSlots: [6, 6, 6], queued: 4, landsLastHour: null, landTarget: 20 }, policy),
+    goalsWanted({ hostSlots: [], queued: 0, landsLastHour: 0, landTarget: 20 }, policy),
   ];
   return { lookahead, eligible, under, atTarget: { batches: launches4.map(x => x.ids.length) }, wanted };
 }

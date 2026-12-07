@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ELAN-CARDS": {
+      "expect": "green",
+      "reason": "Agents renders Elan duty, last check, recovery action and wake policy from synthetic resident state in the single-machine 16 GB seminar scene.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -1,8 +1,6 @@
-import { lstatSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { seatHandoffStateRoot } from '../memory.js';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
 import { resolveSeatIdentity } from '../seat/seat-identity.js';
-import { buildOpHandoffRecall } from '../seat-memory/seat-handoff-recall.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
 import type { MsgStore } from '../msg/msg-store.js';
@@ -23,6 +21,8 @@ import {
   type SeatMailPlanWireOptions,
   formatSeatMailPrompt,
 } from './seat-mail-plan.js';
+
+export { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from '../seat/seat-handoff-boot.js';
 // ELN-PLAN-WIRE-SEAT plan wiring lives in seat-mail-plan.ts (size-contract: 600-line module limit); importers keep this path.
 export * from './seat-mail-plan.js';
 // size-contract: src/tui 는 dashboard 모듈을 import 하지 않는다(chat 계약 import 는 허용 —
@@ -31,32 +31,6 @@ export * from './seat-mail-plan.js';
 export interface SeatMailSnapshot {
   seat: string;
   unread: number | null;
-}
-
-/** The OP first-turn handoff shares the seat boot's home and isolated state root. */
-export function readSeatHandoffBootPrompt(seat: string, home: string, now: Date, env: NodeJS.ProcessEnv = process.env): string | null {
-  if (seat !== 'OP') return null;
-  const stateRoot = seatHandoffStateRoot(home, env);
-  const trustedBase = stateRoot === join(home, 'elanous-hq', 'seat-state') ? home : dirname(stateRoot);
-  return buildOpHandoffRecall(stateRoot, now, trustedBase);
-}
-
-const OP_ROLE_PACK_PATH = join(import.meta.dir, '..', '..', 'seats', 'OP-ELN', 'ROLE-PACK.md');
-const OP_ROLE_PACK_MAX_BYTES = 32 * 1024;
-
-/** Packaged OP instructions reach the same first-turn system message as the seat boot card. */
-export function readOpRolePackBootPrompt(seat: string): string | null {
-  if (seat !== 'OP') return null;
-  try {
-    const info = lstatSync(OP_ROLE_PACK_PATH);
-    if (!info.isFile() || info.size > OP_ROLE_PACK_MAX_BYTES) return '⚠ OP-ELN ROLE-PACK 확인 실패: 팩 형식 또는 크기 오류. 권한 효과를 실행하지 말고 OP에 보고하라.';
-    const body = readFileSync(OP_ROLE_PACK_PATH, 'utf8').trim();
-    if (!body.startsWith('# OP-ELN ROLE-PACK')) return '⚠ OP-ELN ROLE-PACK 확인 실패: 팩 머리말 오류. 권한 효과를 실행하지 말고 OP에 보고하라.';
-    return body;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return `⚠ OP-ELN ROLE-PACK 확인 실패: ${code === 'ENOENT' ? '설치본에 팩 없음' : '읽기 오류'}. 권한 효과를 실행하지 말고 OP에 보고하라.`;
-  }
 }
 
 /**

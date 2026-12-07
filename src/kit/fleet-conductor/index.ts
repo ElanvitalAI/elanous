@@ -12,6 +12,7 @@
 //
 // 세 얼굴: 관측 = each verb returns the reason with the value (route.why · verify errors · failure class) / 판단 근거 = the policy
 //          (no constant here) / 수복과 인계 = an unknown failure class or an unparseable batch output is `human`, never a guess.
+import { bodyRoom, loadFleetPoolPolicy, type BodyFact } from '../../worker/fleet-pool.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../resource-facts/defaults.js';
 import { parse as parseYaml } from 'yaml';
 import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
@@ -84,7 +85,7 @@ export interface FleetConductorPolicy {
   readonly verify: { readonly mustContain: readonly string[] };
   readonly placement: {
     readonly purpose: string;
-    readonly batchGoalsMax: number;
+    readonly batchGoalsUnmeasured: number;
     readonly retryMax: number;
     readonly account: {
       readonly env: string; readonly use: string; readonly provider: string;
@@ -138,12 +139,11 @@ export interface FleetConductorPolicy {
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a capsule that died of its host (disk full · git spawn · ssh) is a host failure, not a goal
    *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
    *  (at most `requeueMax` such re-places, then one card). */
-  readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly legacyTrySegment: RegExp; readonly hostCooldownMin: number; readonly requeueMax: number };
+  readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly noHoldPatterns: readonly RegExp[]; readonly legacyTrySegment: RegExp; readonly hostCooldownMin: number; readonly requeueMax: number };
   readonly pregate: {
     readonly purpose: string;
     readonly script: string;
     readonly cwd: string;
-    readonly perHost: number;
     readonly timeoutSec: number;
     readonly timeoutExit: number;
     readonly requeueExits: readonly number[];
@@ -162,7 +162,8 @@ export interface FleetConductorPolicy {
   readonly notify: { readonly from: string; readonly to: string };
   readonly lock: { readonly staleMin: number };
   /** FLEET-YIELD-KPI: the implement funnel the report node writes for the owner's KPI (agent home `home` · file `file`) */
-  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly spotMissionRelay: boolean; readonly home: string; readonly file: string };
+  readonly missionDoor: { readonly probeTimeoutSec: number; readonly leaseArgv: readonly string[] };
+  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly home: string; readonly file: string };
   readonly templates: Readonly<Record<string, string>>;
 }
 
@@ -279,7 +280,7 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     write: { role: str(w, 'role', 'write'), briefLinesMax: num(w, 'brief_lines_max', 'write'), instruction: str(w, 'instruction', 'write'), perTick: num(w, 'per_tick', 'write'), concurrency: num(w, 'concurrency', 'write'), brainTimeoutSec: num(w, 'brain_timeout_sec', 'write') },
     verify: { mustContain: strs(v, 'must_contain', 'verify') },
     placement: {
-      purpose: str(p, 'purpose', 'placement'), batchGoalsMax: num(p, 'batch_goals_max', 'placement'), retryMax: num(p, 'retry_max', 'placement', false),
+      purpose: str(p, 'purpose', 'placement'), batchGoalsUnmeasured: num(p, 'batch_goals_unmeasured', 'placement'), retryMax: num(p, 'retry_max', 'placement', false),
       account: { env: str(acc, 'env', 'placement.account'), use: str(acc, 'use', 'placement.account'), provider: str(acc, 'provider', 'placement.account'),
         preemptible: ((pe) => ({ provider: str(pe, 'provider', 'placement.account.preemptible'), providerEnv: str(pe, 'provider_env', 'placement.account.preemptible'),
           modelEnv: str(pe, 'model_env', 'placement.account.preemptible'),
@@ -296,10 +297,12 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     ship,
     autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true) },
     infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
+      noHoldPatterns: (x.no_hold_patterns === undefined ? [] : strs(x, 'no_hold_patterns', 'infra_failure', true))
+        .map((v, i) => re(v, `infra_failure.no_hold_patterns[${i}]`)),
       legacyTrySegment: re(x.legacy_try_segment, 'infra_failure.legacy_try_segment'),
       hostCooldownMin: num(x, 'host_cooldown_min', 'infra_failure'), requeueMax: num(x, 'requeue_max', 'infra_failure', false) }))(rec(d.infra_failure, 'infra_failure')),
     pregate: {
-      purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'), perHost: num(g, 'per_host', 'pregate'),
+      purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'),
       timeoutSec: num(g, 'timeout_sec', 'pregate'), timeoutExit: num(g, 'timeout_exit', 'pregate'), requeueExits,
       requeueMax: num(g, 'requeue_max', 'pregate', false), passStatus: str(g, 'pass_status', 'pregate'), redStatus: str(g, 'red_status', 'pregate'),
       notOpen: re(g.not_open, 'pregate.not_open'), doneStates: strs(g, 'done_states', 'pregate'),
@@ -312,7 +315,10 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
     yield: ((y) => {
       const file = str(y, 'file', 'yield'); const home = str(y, 'home', 'yield');
       if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/.test(file) || !/^[a-z][a-z0-9-]*$/.test(home)) throw new Error('fleet-conductor policy: yield.home must be an agent id and yield.file a JSON file name');
-      if (typeof y.spot_mission_relay !== 'boolean') throw new Error('fleet-conductor policy: yield.spot_mission_relay must be boolean');
+      const missionRelay = y.mission_relay ?? y.spot_mission_relay; // Legacy key for one release.
+      if (typeof missionRelay !== 'boolean') throw new Error('fleet-conductor policy: yield.mission_relay must be boolean');
+      const relayMissionsMax = num(y, 'relay_missions_max', 'yield');
+      if (!Number.isSafeInteger(relayMissionsMax)) throw new Error('fleet-conductor policy: relay_missions_max must be an integer');
       const explorationShare = num(y, 'exploration_share', 'yield', true);
       const flipMargin = num(y, 'flip_margin', 'yield');
       if (explorationShare >= 0.5 || flipMargin > 1) throw new Error('fleet-conductor policy: invalid exploration share or flip margin');
@@ -322,8 +328,15 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
       const missionDeadlineMin = num(y, 'mission_deadline_min', 'yield', true);
       if (missionDeadlineMin <= noReplyMin) throw new Error('fleet-conductor policy: mission deadline must exceed no-reply threshold');
       return { windowMin: num(y, 'window_min', 'yield', true), shortWindowMin: num(y, 'short_window_min', 'yield'),
-        explorationShare, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, spotMissionRelay: y.spot_mission_relay, home, file };
+        explorationShare, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, home, file };
     })(rec(d.yield, 'yield')),
+    missionDoor: ((door) => {
+      const leaseArgv = strs(door, 'lease_argv', 'mission_door');
+      if (leaseArgv.filter(arg => arg === '{host}').length !== 1 || leaseArgv[0] === '{host}') {
+        throw new Error('fleet-conductor policy: mission_door.lease_argv requires a {host} argument');
+      }
+      return { leaseArgv, probeTimeoutSec: num(door, 'probe_timeout_sec', 'mission_door') };
+    })(rec(d.mission_door, 'mission_door')),
     templates,
   };
 }
@@ -390,13 +403,13 @@ export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: Fl
     .slice(0, Math.max(0, limit)).map(({ c }) => c);
 }
 
-/** How many new goals one tick writes. Room = free hand hosts × batch size − goals already waiting to be placed. Under the
- *  hourly land target → the deficit (up to the room); at or over target, or unmeasured → still one batch's worth (never idle
+/** How many new goals one tick writes. Room = the sum of free host batch slots − goals already waiting to be placed. Under the
+ *  hourly land target → the deficit (up to the room); at or over target → the largest available batch, unmeasured → the room (never idle
  *  while there are cells) · never past goals_per_tick_max. */
-export function goalsWanted(input: { freeHosts: number; queued: number; landsLastHour: number | null; landTarget: number | null }, p: FleetConductorPolicy): { want: number; room: number; deficit: number | null } {
-  const room = Math.max(0, input.freeHosts * p.placement.batchGoalsMax - input.queued);
+export function goalsWanted(input: { hostSlots: readonly number[]; queued: number; landsLastHour: number | null; landTarget: number | null }, p: FleetConductorPolicy): { want: number; room: number; deficit: number | null } {
+  const room = Math.max(0, input.hostSlots.reduce((sum, n) => sum + n, 0) - input.queued);
   const deficit = input.landsLastHour === null || input.landTarget === null ? null : Math.max(0, input.landTarget - input.landsLastHour);
-  const wanted = deficit === null ? room : deficit > 0 ? deficit : p.placement.batchGoalsMax;
+  const wanted = deficit === null ? room : deficit > 0 ? deficit : Math.max(0, ...input.hostSlots);
   return { want: Math.min(room, wanted, p.board.goalsPerTickMax), room, deficit };
 }
 
@@ -406,9 +419,9 @@ export const isRepairKind = (kind: GoalKind, p: FleetConductorPolicy): boolean =
 /** FLEET-YIELD-MIX (12-04 22:0x: 37 of 44 waiting goals were LAND-REPAIR · every batch since 619 was repairs · 1 fleet PR landed
  *  today). Under the land target the queue keeps `mix.feature_share` × one batch per hand host of new board cells: the new cells
  *  this tick reads on top of the room (0 when the queue is already full of repairs) · 0 at or over target or unmeasured. */
-export function featureWant(input: { deficit: number | null; hostsTotal: number; queuedFeatures: number }, p: FleetConductorPolicy): number {
+export function featureWant(input: { deficit: number | null; hostSlots: readonly number[]; queuedFeatures: number }, p: FleetConductorPolicy): number {
   if (input.deficit === null || input.deficit <= 0) return 0;
-  const floor = Math.ceil(p.mix.featureShare * p.placement.batchGoalsMax * Math.max(1, input.hostsTotal));
+  const floor = Math.ceil(p.mix.featureShare * input.hostSlots.reduce((sum, n) => sum + n, 0));
   return Math.min(p.board.goalsPerTickMax, Math.max(0, floor - input.queuedFeatures));
 }
 
@@ -429,15 +442,18 @@ export function roomWhy(input: { hosts: readonly string[]; busy: ReadonlyArray<{
   const head = input.hosts.length === 0 ? `no host for ${p.placement.purpose} in the resource facts`
     : `${p.placement.purpose} hosts ${input.hosts.join(',')} · free ${free.length ? free.join(',') : 'none'}`;
   const busy = busyOn.map(b => `${b.host} batch ${b.batch} ${Math.round((now.getTime() - Date.parse(b.at)) / 60_000)}m`).join(' · ');
-  return `${head}${busy ? ` · busy ${busy}` : ''} · waiting ${input.queued} goals${input.room === 0 && input.queued > 0 && free.length ? ` (≥ free × ${p.placement.batchGoalsMax})` : ''}`;
+  return `${head}${busy ? ` · busy ${busy}` : ''} · waiting ${input.queued} goals`;
 }
 
 /** FLEET-YIELD-CAPACITY: no free hand host, goals waiting and the federation under its land target → ask for hosts on the existing
  *  spot path (kpi-capacity spot-ask · guardian-spot-workers keeps every budget guard) · null = no ask (with nothing silent: the
  *  read node logs the room line either way). */
-export function capacityAskOf(input: { deficit: number | null; freeHosts: number; waiting: number }, p: FleetConductorPolicy, now: Date): { extra: number; why: string; until: string } | null {
+export function capacityAskOf(input: { deficit: number | null; freeHosts: number; waiting: number; hostSlots: readonly number[] }, p: FleetConductorPolicy, now: Date): { extra: number; why: string; until: string } | null {
   if (input.deficit === null || input.deficit <= 0 || input.freeHosts > 0 || input.waiting <= 0) return null;
-  const extra = Math.min(p.capacity.ask.maxExtra, Math.ceil(input.waiting / p.placement.batchGoalsMax));
+  // one asked host ≈ the mean batch of the hosts that have slots · none measured above 0 → the unmeasured batch size (the old basis)
+  const open = input.hostSlots.filter(n => n > 0);
+  const perHost = open.length ? open.reduce((sum, n) => sum + n, 0) / open.length : p.placement.batchGoalsUnmeasured;
+  const extra = Math.min(p.capacity.ask.maxExtra, Math.ceil(input.waiting / Math.max(1, perHost)));
   return { extra, why: `fleet-conductor ${p.placement.purpose} 0 free · ${input.waiting} goals waiting · lands deficit ${input.deficit}/h`, until: new Date(now.getTime() + p.capacity.ask.ttlMin * 60_000).toISOString() };
 }
 /** The spot ask file holds one ask: ours is written only when no fresh ask already wants at least as many (the KPI capacity
@@ -621,9 +637,27 @@ export function pregateVerdict(rc: number, lastLine: string, p: FleetConductorPo
   return { verdict: 'error', head, why: why || `exit ${rc}` };
 }
 
-/** The next gate host for a pregate: eligible (route purpose order) · not tried for this PR · under per_host running. */
-export function nextPregateHost(eligible: readonly string[], tried: readonly string[], running: Readonly<Record<string, number>>, p: FleetConductorPolicy): string | null {
-  return eligible.find(h => !tried.includes(h) && (running[h] ?? 0) < p.pregate.perHost) ?? null;
+export interface PregateHostFacts { readonly cpus: number; readonly load1: number; readonly ramFreeMb: number; readonly observedAt?: string }
+/** Guardian memory is rounded GiB; stale or incomplete readings cannot justify extra gates. */
+export function pregateFactsFromResource(f: { readonly ncpu?: number | null; readonly load1?: number | null; readonly loadAt?: string | null; readonly memAvailGb?: number | null } | undefined, nowMs: number, maxAgeMin: number): PregateHostFacts | null {
+  const at = f?.loadAt ? Date.parse(f.loadAt) : NaN;
+  if (!f || !Number.isFinite(at) || at > nowMs || (nowMs - at) / 60000 > maxAgeMin || typeof f.ncpu !== 'number' || typeof f.load1 !== 'number' || typeof f.memAvailGb !== 'number') return null;
+  return { cpus: f.ncpu, load1: f.load1, ramFreeMb: f.memAvailGb * 1024, observedAt: f.loadAt! };
+}
+/** Conservative fallback for missing facts preserves progress without inventing capacity. */
+export function pregateRoom(host: string, running: number, facts?: PregateHostFacts | null): { room: number; why: string } {
+  if (!facts || !Number.isFinite(facts.cpus) || facts.cpus <= 0 || !Number.isFinite(facts.load1) || facts.load1 < 0 || !Number.isFinite(facts.ramFreeMb) || facts.ramFreeMb < 0)
+    return { room: Math.max(0, 1 - running), why: 'missing resource facts · progress fallback one at a time' };
+  const p = loadFleetPoolPolicy();
+  const cost = p.bodies.gate;
+  const f: BodyFact = { id: host, host, kind: 'gate', universe: 'prod', online: true, cpus: facts.cpus, load1: facts.load1, ramFreeMb: facts.ramFreeMb };
+  const load = { ramMb: running * cost.rssMb, cpu: running * cost.cpu, byBody: {} };
+  const room = bodyRoom(f, load, p);
+  return { room, why: `room ${room} (ram ${facts.ramFreeMb}MB − reserved ${load.ramMb}MB; cpu ${facts.cpus} − load ${facts.load1} − reserved ${load.cpu})` };
+}
+/** Select only an eligible, untried host with gate room. */
+export function nextPregateHost(eligible: readonly string[], tried: readonly string[], running: Readonly<Record<string, number>>, facts: Readonly<Record<string, PregateHostFacts | null>> = {}): string | null {
+  return eligible.find(h => !tried.includes(h) && pregateRoom(h, running[h] ?? 0, facts[h]).room > 0) ?? null;
 }
 
 /** setproof.sh: the board done-criterion with the evidence command appended · null = it already names it. */
@@ -638,6 +672,8 @@ export function evidenceDone(current: string, cell: string, world: string, pr: n
 export const shellQuote = (v: string): string => `'${v.replaceAll("'", "'\\''")}'`;
 /** `~/x` → "$HOME"/'x' (the remote home, never this host's) · anything else quoted as is. */
 export const remoteHomePath = (v: string): string => (v === '~' ? '"$HOME"' : v.startsWith('~/') ? `"$HOME"/${shellQuote(v.slice(2))}` : shellQuote(v));
+export const sshArgvFor = (argv: readonly string[], hasInput: boolean): readonly string[] =>
+  hasInput ? argv.filter((arg) => arg !== '-n') : argv;
 
 /** The remote shell that makes sure the host's fleet checkout exists and sits on origin/main — a worktree of the host's HQ bare
  *  repository when it has one (no second object store), otherwise a fresh clone — then cds into it. Idempotent: an existing

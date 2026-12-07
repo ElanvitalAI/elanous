@@ -8,7 +8,8 @@ import { parseAskTargetPathHintsResult } from '../self-dev/launch-preflight-text
 import { isRunStatus } from './run-status-mapping.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { normalizeRunId } from '../harness/harness-space.js';
-import { resolveLogTargets, type LogTarget } from '../cli/logs-cli.js';
+import { resolveLogTargets } from '../cli/logs-cli.js';
+import type { LogTarget } from '../cli/logs-contract.js';
 import { LogStore, logsDbPath, type LogStoreRow } from '../mss/logging/log-store.js';
 import { loadSelfDevRun, selfDevRunsDir } from '../self-dev/run-store-checkpoint.js';
 import { extractHarnessReviewAcceptance } from './goal-digest.js';

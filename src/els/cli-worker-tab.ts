@@ -26,15 +26,41 @@ export function workerStateToPane(state: WorkerState): PaneState {
   }
 }
 
-export async function openCliWorkerTab(opts: {
+export interface CliWorkerTabBinding {
   core: Pick<ElsCore, 'openVirtual' | 'patchVirtual' | 'closeVirtual'>;
   registry: UnifiedWorkerRegistry;
   session: CliWorkerSession;
   ws: string; cwd: string; title: string; host?: string | null;
-}): Promise<CliWorkerTab> {
-  const opened = opts.core.openVirtual({ ws: opts.ws, cwd: opts.cwd, title: opts.title, text: '' });
+  owner: string;
+}
+
+// Keep the live tab handle for retrying callers, including after the session stops.
+const bindings = new WeakMap<CliWorkerSession, {
+  owner: string;
+  registry: UnifiedWorkerRegistry;
+  tab: Promise<CliWorkerTab>;
+}>();
+
+/** Bind one CLI session to one owner and one registry identity for its lifetime. */
+export async function openCliWorkerTab(opts: CliWorkerTabBinding): Promise<CliWorkerTab> {
+  if (typeof opts.owner !== 'string' || !opts.owner.trim()) throw new Error('CLI worker owner is required');
+  const existing = bindings.get(opts.session);
+  if (existing) {
+    if (existing.owner !== opts.owner || existing.registry !== opts.registry) {
+      throw new Error('CLI session is already bound to a different owner or registry');
+    }
+    return existing.tab;
+  }
+  const binding = { ...opts };
+  const tab = Promise.resolve().then(() => createCliWorkerTab(binding));
+  bindings.set(opts.session, { owner: opts.owner, registry: opts.registry, tab });
+  return tab;
+}
+
+async function createCliWorkerTab(opts: CliWorkerTabBinding): Promise<CliWorkerTab> {
   let pane: string;
   try {
+    const opened = opts.core.openVirtual({ ws: opts.ws, cwd: opts.cwd, title: opts.title, text: '' });
     if (opened.exitCode !== 0) throw new Error(opened.message);
     const parsed: unknown = JSON.parse(opened.message);
     if (!parsed || typeof parsed !== 'object' || typeof (parsed as { pane?: unknown }).pane !== 'string') throw new Error('els-pane-id-missing');
@@ -56,7 +82,7 @@ export async function openCliWorkerTab(opts: {
     } else opts.registry.updateState?.(pane, state);
   });
   const worker: UnifiedWorker = {
-    id: pane, kind: 'cli', title: opts.title, host: opts.host ?? null,
+    id: pane, kind: 'cli', owner: opts.owner, title: opts.title, host: opts.host ?? null,
     place: { runtime: 'process', ...(opts.host ? { host: opts.host } : {}) },
     get state() { return state; },
     stop() {

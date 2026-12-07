@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { archiveRehearsal, registerReleaseGraphCommands } from './release-graph-cli.js';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import { listRuns, type Mode } from '../release-loop/release-graph-exec.js';
 
 let root: string;
@@ -50,6 +51,20 @@ test('shadow run at cut time records would-run cut and starts nothing', async ()
   expect(out!.mode).toBe('shadow');
   const kinds = (out!.events as Array<{ kind: string; step?: string }>).filter(e => e.kind === 'would-run').map(e => e.step);
   expect(kinds).toEqual(['notes', 'roster', 'schedule', 'cut']);
+});
+
+test('RELEASE-GRAPH-PREGATEHOST-FALLBACK passes in the release SimKit world', async () => {
+  const summary = await runSimWorlds({
+    worldId: 'release',
+    only: 'RELEASE-GRAPH-PREGATEHOST-FALLBACK',
+    runId: 'test-release-graph-pregatehost-fallback',
+    seed: 1,
+    engine: 'graph',
+    stateRoot: root,
+    isolate: 'inline',
+    expectBaseFile: null,
+  });
+  expect(summary.scenarios.map(row => row.verdict)).toEqual(['pass']);
 });
 
 test('run with --rehearsal-at also creates the rehearsal run the tick fires', async () => {

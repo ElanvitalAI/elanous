@@ -129,6 +129,17 @@ function makeValidReceipts(releaseId = '0.4.5'): PublicLaunchReceipt[] {
 }
 
 describe('PUBLIC-LAUNCH-GATE', () => {
+  test('DESKTOP-SELF-DOCTOR-ON-LAUNCH-7 rejects build-config-only evidence at approval', () => {
+    const result = approvePublicLaunchGate({
+      releaseId: '0.4.7',
+      receipts: makeValidReceipts('0.4.7'),
+    }, '2026-12-04T13:00:00.000Z');
+    expect(result.ok).toBe(false);
+    expect(result.verdict.prerequisites['DESKTOP-MAC-RELEASE'].problems).toEqual([
+      'DESKTOP-SELF-DOCTOR-ON-LAUNCH-7: clean-Mac runtime receipt required',
+    ]);
+  });
+
   test('blocks when any prerequisite receipt is missing or not green for the same release', () => {
     for (const missingId of PUBLIC_LAUNCH_PREREQUISITE_IDS) {
       const verdict = evaluatePublicLaunchGate({

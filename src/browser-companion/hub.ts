@@ -12,6 +12,8 @@
 // from an isolated world through the CDP relay. Results, log lines and receipts carry the host and field names only.
 
 import { browserCursor, trimDecided, type CursorStatus } from '../browser-shared/browser-agent-cursor.js';
+import { browserRunContext } from '../browser-world/receipts.js';
+import { krDocsAttachmentExpression } from '../browser-shared/kr-docs-page.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -25,6 +27,7 @@ import {
   type Cdp,
 } from '../browser-shared/browser-agent-actions.js';
 import { credentialHostFor, credentialIds, fillSavedSignIn, savedSignInWhat, SiteConsent, type ConsentAnswer, type SiteVault } from '../browser-shared/site-credentials.js';
+import { verifyCompanionMemberAccount } from './member-account.js';
 import { liveSiteVault } from './site-vault.js';
 import {
   checkPairingCode,
@@ -36,7 +39,11 @@ import {
   parseExtMessage,
   refusedNavigation,
   signInQuestion,
+  type AccountPairingDecision,
+  type AccountPairingReceipt,
+  type AccountPairingResult,
   type CompanionPolicy,
+  type ExtMessage,
   type HubMessage,
   type PairingState,
   type SharedTab,
@@ -47,11 +54,13 @@ import { WorldBridge } from '../browser-world/bridge.js';
 import { parseWorldPolicy, verbNeedsPage, PROMOTE_KINDS, type PageContext, type PromoteKind } from '../browser-world/policy.js';
 import { liveWorldPorts } from '../browser-world/live-ports.js';
 import { validateGraphYaml } from '../browser-world/validate-graph.js';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
+import { RelayDriveConsent, type RelayDriveLedger } from './relay-drive.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 
 export { companionDir, readHubDiscovery } from './discovery.js';
 
-export type CompanionErrorCode = 'not-paired' | 'not-shared' | 'refused' | 'timeout' | 'bad-request' | 'extension-error' | 'not-found' | 'no-credential' | 'consent-denied';
+export type CompanionErrorCode = 'not-paired' | 'not-shared' | 'refused' | 'timeout' | 'bad-request' | 'extension-error' | 'not-found' | 'no-credential' | 'consent-denied' | 'consent-required';
 
 export class CompanionError extends Error {
   constructor(readonly code: CompanionErrorCode, message: string) { super(message); this.name = 'CompanionError'; }
@@ -62,11 +71,11 @@ export type CompanionAction = (typeof COMPANION_ACTIONS)[number];
 
 const STATUS: Record<CompanionErrorCode, number> = {
   'not-paired': 409, 'not-shared': 403, refused: 403, timeout: 504, 'bad-request': 400, 'extension-error': 502, 'not-found': 404,
-  'no-credential': 404, 'consent-denied': 403,
+  'no-credential': 404, 'consent-denied': 403, 'consent-required': 409,
 };
 
 
-interface Socket { send(text: string): unknown; close(code?: number, reason?: string): unknown; data: { authed: boolean; browser: string } }
+interface Socket { send(text: string): unknown; close(code?: number, reason?: string): unknown; data: { authed: boolean; browser: string; relayDrive?: true } }
 
 export interface HubOptions {
   policy?: CompanionPolicy;
@@ -80,6 +89,8 @@ export interface HubOptions {
   world?: WorldBridge;
   /** ELANOUS-BROWSER-EXT-ACCOUNT — where saved sign-ins come from (tests inject a fake). Default: the `eln secret` vault. */
   vault?: SiteVault;
+  verifyMemberAccount?: () => Promise<boolean>;
+  relayDecisions?: RelayDriveLedger;
 }
 
 /** A hub→extension request without its id (distributive: Omit on the union would drop the op-specific fields). */
@@ -95,6 +106,8 @@ export class CompanionHub {
   private pairing: PairingState;
   private readonly hubToken = newToken();
   private ext: Socket | null = null;
+  private accountRequest: { id: string; socket: Socket; timer: ReturnType<typeof setTimeout>; deciding: boolean } | null = null;
+  private accountPairingReceipt: AccountPairingReceipt | null = null;
   private shared: SharedTab[] = [];
   /** AGENT-CURSOR: one cursor per shared tab · tokens of stop markers waiting for a decision. */
   private readonly cursors = new Map<number, ReturnType<typeof browserCursor>>();
@@ -102,6 +115,8 @@ export class CompanionHub {
   /** Stop cards decided before their step registered a marker. */
   private readonly decidedCards = new Set<string>();
   private nextId = 1;
+  private driveGeneration = 0;
+  private relayConsent?: RelayDriveConsent;
   private worldBridge: WorldBridge | null = null;
   private readonly vault: SiteVault;
   private readonly siteConsent: SiteConsent;
@@ -164,7 +179,7 @@ export class CompanionHub {
 
   start(): { port: number; code: string } {
     const hub = this;
-    this.server = Bun.serve<{ authed: boolean; browser: string }, never>({
+    this.server = Bun.serve<{ authed: boolean; browser: string; relayDrive?: true }, never>({
       hostname: '127.0.0.1',
       port: this.opts.port ?? this.policy.hub.port,
       async fetch(req, server) {
@@ -173,12 +188,17 @@ export class CompanionHub {
           if (!originAllowed(req.headers.get('origin'), hub.policy)) return new Response('forbidden', { status: 403 });
           return server.upgrade(req, { data: { authed: false, browser: '' } }) ? undefined : new Response('upgrade failed', { status: 400 });
         }
+        const account = /^\/v1\/companion\/account-pairing\/([A-Za-z0-9_-]{43})\/(approve|deny)$/.exec(url.pathname);
         const m = /^\/v1\/companion\/([a-z]+)$/.exec(url.pathname);
-        if (!m || req.method !== 'POST') return Response.json({ ok: false, code: 'not-found', error: 'no such route' }, { status: 404 });
+        if ((!m && !account) || req.method !== 'POST') return Response.json({ ok: false, code: 'not-found', error: 'no such route' }, { status: 404 });
         if (req.headers.get('authorization') !== `Bearer ${hub.hubToken}`) return Response.json({ ok: false, code: 'unauthorized', error: 'bad token' }, { status: 401 });
         // Browser pages cannot call the tools: no Origin header is sent by the daemon's fetch.
         if (req.headers.get('origin')) return Response.json({ ok: false, code: 'forbidden', error: 'not from a page' }, { status: 403 });
-        const action = m[1] as CompanionAction;
+        if (account) {
+          const result = await hub.decideAccountPairing(account[1]!, account[2] as AccountPairingDecision);
+          return Response.json({ result });
+        }
+        const action = m![1] as CompanionAction;
         if (!COMPANION_ACTIONS.includes(action)) return Response.json({ ok: false, code: 'not-found', error: `unknown action ${action}` }, { status: 404 });
         let args: Record<string, unknown> = {};
         try { args = (await req.json()) as Record<string, unknown>; } catch { args = {}; }
@@ -186,6 +206,10 @@ export class CompanionHub {
         let cursor: CursorStatus | undefined;
         try {
           const result = await hub.action(action, args, (status) => { cursor = status; });
+          if (result.code === 'consent-required') {
+            hub.receipt(action, args, { ok: true, result }, hub.now() - started);
+            return Response.json({ ok: false, ...result }, { status: STATUS['consent-required'] });
+          }
           hub.log(`[companion] ${action} ok ${hub.now() - started}ms`);
           hub.receipt(action, args, { ok: true, result }, hub.now() - started);
           return Response.json({ ok: true, ...result });
@@ -207,10 +231,10 @@ export class CompanionHub {
   }
 
   stop(): void {
+    this.clearAccountRequest();
+    this.revokeDrive();
     this.server?.stop(true);
     this.server = null;
-    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new CompanionError('extension-error', 'the hub stopped')); }
-    this.pending.clear();
     try { rmSync(join(companionDir(this.home), this.policy.hub.discoveryFile)); } catch { /* gone */ }
   }
 
@@ -228,7 +252,12 @@ export class CompanionHub {
   private onExtMessage(ws: Socket, text: string): void {
     const msg = parseExtMessage(text);
     if (!msg) return;
+    if (msg.type === 'account-pairing') {
+      this.requestAccountPairing(ws, msg);
+      return;
+    }
     if (msg.type === 'hello') {
+      if (this.accountRequest?.socket === ws) return;
       let token = this.tokenValid(msg.token) ? (msg.token as string) : null;
       if (!token) {
         const verdict = checkPairingCode(this.pairing, msg.code, this.now(), this.policy);
@@ -243,20 +272,13 @@ export class CompanionHub {
         this.pairing = newPairingCode(this.policy.pairing.codeDigits, this.now()); // a code pairs once
         this.log('[companion] paired a new extension');
       }
-      ws.data.authed = true;
-      ws.data.browser = typeof msg.browser === 'string' ? msg.browser.slice(0, 60) : 'browser';
-      if (this.ext && this.ext !== ws) this.ext.close(4002, 'replaced by a newer connection');
-      this.ext = ws;
-      this.send(ws, { type: 'welcome', token, browser: ws.data.browser });
-      this.log(`[companion] extension connected browser=${ws.data.browser}`);
+      this.welcome(ws, token, msg);
       return;
     }
-    if (!ws.data.authed) return;
+    if (!ws.data.authed || this.ext !== ws) return;
     if (msg.type === 'shared') { this.shared = msg.tabs.filter((t) => t && typeof t.id === 'number'); this.log(`[companion] shared tabs=${this.shared.length}`); return; }
     if (msg.type === 'stopped') {
-      this.shared = [];
-      for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new CompanionError('refused', 'the person pressed Stop in the browser')); }
-      this.pending.clear();
+      this.revokeDrive();
       this.log('[companion] the person pressed Stop');
       return;
     }
@@ -277,11 +299,86 @@ export class CompanionHub {
     }
   }
 
+  private welcome(ws: Socket, token: string, connection: { browser?: unknown; relayDrive?: unknown }, receipt: AccountPairingReceipt | null = null): void {
+    ws.data.authed = true;
+    ws.data.relayDrive = connection.relayDrive === true ? true : undefined;
+    ws.data.browser = typeof connection.browser === 'string' ? connection.browser.slice(0, 60) : 'browser';
+    if (this.ext && this.ext !== ws) {
+      this.revokeDrive();
+      this.ext.close(4002, 'replaced by a newer connection');
+    }
+    this.ext = ws;
+    this.accountPairingReceipt = receipt;
+    this.send(ws, { type: 'welcome', token, browser: ws.data.browser });
+    this.log(`[companion] extension connected browser=${ws.data.browser}`);
+  }
+
+  private requestAccountPairing(ws: Socket, connection: Extract<ExtMessage, { type: 'account-pairing' }>): void {
+    if (ws.data.authed) return;
+    if (this.accountRequest?.socket === ws) return;
+    if (this.ext || this.accountRequest) {
+      this.denyAccountPairing(ws, 'unavailable');
+      return;
+    }
+    ws.data.relayDrive = connection.relayDrive === true ? true : undefined;
+    ws.data.browser = typeof connection.browser === 'string' ? connection.browser.slice(0, 60) : 'browser';
+    const id = newToken();
+    const timer = setTimeout(() => {
+      this.clearAccountRequest();
+      this.denyAccountPairing(ws, 'expired');
+    }, this.policy.pairing.codeTtlMs);
+    this.accountRequest = { id, socket: ws, timer, deciding: false };
+    this.send(ws, { type: 'account-pairing-pending', requestId: id });
+  }
+
+  private clearAccountRequest(): void {
+    if (this.accountRequest) clearTimeout(this.accountRequest.timer);
+    this.accountRequest = null;
+  }
+
+  private denyAccountPairing(ws: Socket, reason: Exclude<AccountPairingResult, 'paired'>): void {
+    this.log(`[companion] account pairing ${reason}`);
+    this.send(ws, { type: 'denied', reason: `account-${reason}` });
+    ws.close(4001, reason);
+  }
+
+  async decideAccountPairing(requestId: string, decision: AccountPairingDecision): Promise<AccountPairingResult> {
+    const request = this.accountRequest;
+    if (!request || request.id !== requestId || request.deciding) return 'expired';
+    request.deciding = true;
+    const configDir = this.opts.home ? join(this.home, '.elanous') : getElanousConfigDir();
+    const verify = this.opts.verifyMemberAccount ?? (() => verifyCompanionMemberAccount(configDir));
+    const verified = decision === 'approve' && await Promise.resolve().then(verify).catch(() => false);
+    if (this.accountRequest !== request) return 'expired';
+    this.clearAccountRequest();
+    if (!verified || this.ext) {
+      const reason = decision === 'deny' ? 'denied' : 'unavailable';
+      this.denyAccountPairing(request.socket, reason);
+      return reason;
+    }
+    const receipt: AccountPairingReceipt = { method: 'account-approval', accountVerified: true, codeUsed: false };
+    this.welcome(request.socket, this.issueToken(), request.socket.data, receipt);
+    this.log(`[companion] account pairing ${JSON.stringify(receipt)}`);
+    return 'paired';
+  }
+
   private onExtClose(ws: Socket): void {
+    if (this.accountRequest?.socket === ws) this.clearAccountRequest();
     if (this.ext !== ws) return;
     this.ext = null;
-    this.shared = [];
+    this.revokeDrive();
     this.log('[companion] extension disconnected');
+  }
+
+  private revokeDrive(): void {
+    this.driveGeneration++;
+    this.shared = [];
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new CompanionError('refused', 'The shared browser stopped driving.'));
+    }
+    this.pending.clear();
+    this.relayConsent?.stop();
   }
 
   private request(msg: HubRequestBody): Promise<Record<string, unknown>> {
@@ -299,11 +396,14 @@ export class CompanionHub {
   }
 
   /** CDP for one shared tab. Denied commands never leave the hub. */
-  cdpFor(tabId: number): Cdp {
+  cdpFor(tabId: number, drive?: { generation: number; url: string }): Cdp {
     return async (method, params) => {
+      if (drive && drive.generation !== this.driveGeneration) {
+        throw new CompanionError('refused', 'The shared browser stopped driving.');
+      }
       const denied = deniedCdp(method, this.policy);
       if (denied) throw new CompanionError('refused', denied);
-      return this.request({ type: 'request', op: 'cdp', tabId, method, ...(params ? { params } : {}) });
+      return this.request({ type: 'request', op: 'cdp', tabId, method, ...(drive ? { expectedUrl: drive.url } : {}), ...(params ? { params } : {}) });
     };
   }
 
@@ -324,7 +424,7 @@ export class CompanionHub {
   async action(action: CompanionAction, args: Record<string, unknown>, recordCursor?: (status: CursorStatus) => void): Promise<Record<string, unknown>> {
     if (action === 'state') {
       // The pairing code only while nothing is paired (a code pairs once; after that there is nothing to type).
-      return { paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.shared, port: this.port, ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
+      return { paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.shared, port: this.port, ...(this.accountPairingReceipt && this.paired ? { accountPairingReceipt: this.accountPairingReceipt } : {}), ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
     }
     const limits = { actionTimeoutMs: this.policy.hub.elementWaitMs, snapshotMaxLines: this.policy.hub.snapshotMaxLines, snapshotLineChars: this.policy.hub.snapshotLineChars };
     if (action === 'tabs') {
@@ -332,9 +432,35 @@ export class CompanionHub {
       this.shared = Array.isArray(listed.tabs) ? (listed.tabs as SharedTab[]) : [];
       return { tabs: this.shared, unsharedTabs: typeof listed.unsharedTabs === 'number' ? listed.unsharedTabs : null };
     }
+    const relay = args.relayDrive === true;
+    const generation = this.driveGeneration;
     const tab = await this.targetTab(args);
     const where = { tabId: tab.id, url: tab.url, title: tab.title };
-    const cdp = this.cdpFor(tab.id);
+    if (relay) {
+      if (!this.ext?.data.relayDrive) throw new CompanionError('refused', 'Update the Elanous extension to approve signed-in browser steps on your phone.');
+      if (generation !== this.driveGeneration) throw new CompanionError('refused', 'The shared browser stopped driving.');
+      if (action !== 'navigate' && action !== 'click' && action !== 'snapshot') {
+        throw new CompanionError('refused', 'Signed-in relay supports navigation, snapshots and clicks. Complete this step in the browser tab.');
+      }
+      if (action === 'navigate') {
+        if (typeof args.url !== 'string' || !URL.canParse(args.url)) throw new CompanionError('bad-request', 'Pass a valid URL.');
+        const refused = refusedNavigation(args.url, this.policy);
+        if (refused) throw new CompanionError('refused', refused);
+        const destination = new URL(args.url);
+        if (destination.username || destination.password) throw new CompanionError('refused', 'Use a URL without credentials.');
+      }
+      this.relayConsent ??= new RelayDriveConsent(
+        this.opts.relayDecisions ?? new DecisionLedger(this.opts.home ? { stateDir: join(this.home, '.elanous') } : {}),
+        parseWorldPolicy().consent.cardTtlMs, this.now, this.log,
+      );
+      const gate = this.relayConsent.check(
+        { action, tabId: tab.id, currentUrl: tab.url, target: action === 'navigate' ? args.url : action === 'click' ? args.selector : null },
+        typeof args.consentCardId === 'string' ? args.consentCardId : undefined,
+      );
+      if (gate.refused) throw new CompanionError('consent-denied', gate.refused);
+      if (gate.card) return { code: 'consent-required', tabId: tab.id, confirmation: gate.card, output: gate.card.text };
+    }
+    const cdp = this.cdpFor(tab.id, relay ? { generation, url: tab.url } : undefined);
     switch (action) {
       case 'snapshot': return { ...where, ...(await snapshotAction(cdp, limits)) };
       case 'screenshot': return { ...where, ...(await screenshotAction(cdp)) };
@@ -342,8 +468,11 @@ export class CompanionHub {
       case 'scroll':
       case 'type': {
         // One cursor per shared tab (its token guards), so a step's receipt or a decision only takes down its own marker.
-        let cursor = this.cursors.get(tab.id);
-        if (!cursor) { cursor = browserCursor(cdp); this.cursors.set(tab.id, cursor); }
+        let cursor = relay ? undefined : this.cursors.get(tab.id);
+        if (!cursor) {
+          cursor = browserCursor(cdp);
+          if (!relay) this.cursors.set(tab.id, cursor);
+        }
         const drawn = cursor;
         let token: number | undefined;
         const perform = action === 'click' ? clickAction : action === 'scroll' ? scrollAction : typeAction;
@@ -373,7 +502,7 @@ export class CompanionHub {
         if (typeof args.url !== 'string') throw new CompanionError('bad-request', 'url must be a string');
         const refused = refusedNavigation(args.url, this.policy);
         if (refused) throw new CompanionError('refused', refused);
-        const done = await this.request({ type: 'request', op: 'navigate', tabId: tab.id, url: args.url });
+        const done = await this.request({ type: 'request', op: 'navigate', tabId: tab.id, url: args.url, ...(relay ? { expectedUrl: tab.url } : {}) });
         return { tabId: tab.id, url: typeof done.url === 'string' ? done.url : args.url, title: typeof done.title === 'string' ? done.title : '' };
       }
       case 'fill': return { ...where, ...(await this.fill(tab, args)) };
@@ -448,7 +577,7 @@ export class CompanionHub {
   }
 
   /** The page context of the shared tab the panel acts on (none shared → an empty page; verbs that need no page still run). */
-  private async pageContext(tabId: number | undefined, needsPage: boolean): Promise<PageContext> {
+  private async pageContext(tabId: number | undefined, needsPage: boolean, needsAttachment = false): Promise<PageContext> {
     let tab: SharedTab;
     try { tab = await this.targetTab(typeof tabId === 'number' ? { tabId } : {}); } catch { return { url: '', title: '' }; }
     const cdp = this.cdpFor(tab.id);
@@ -460,6 +589,13 @@ export class CompanionHub {
     } catch { /* no selection */ }
     if (needsPage) {
       try { ctx.page = (await snapshotAction(cdp, { snapshotMaxLines: this.policy.hub.snapshotMaxLines, snapshotLineChars: this.policy.hub.snapshotLineChars })).snapshot; } catch { /* page unreadable */ }
+    }
+    if (needsAttachment) {
+      try {
+        const result = await cdp('Runtime.evaluate', { expression: krDocsAttachmentExpression, returnByValue: true });
+        const url = (result.result as { value?: unknown } | undefined)?.value;
+        if (typeof url === 'string' && url) ctx.attachmentUrl = url;
+      } catch { /* The request field can supply the attachment URL. */ }
     }
     return ctx;
   }
@@ -473,7 +609,7 @@ export class CompanionHub {
       case 'steps': return bridge.ledger.list({ limit: 50 });
       case 'run': {
         const verb = bridge.policy.verbs.find((v) => v.id === msg.verb);
-        const ctx = await this.pageContext(msg.tabId, verb ? verbNeedsPage(verb) : false);
+        const ctx = await this.pageContext(msg.tabId, verb ? verbNeedsPage(verb) : false, verb?.via === 'kr-docs');
         if (typeof msg.input === 'string' && msg.input.trim()) ctx.input = msg.input.trim();
         return bridge.run({ verb: String(msg.verb), ctx, ...(msg.confirmed ? { confirmed: true } : {}), ...(msg.remember ? { remember: true } : {}) });
       }
@@ -502,7 +638,7 @@ export class CompanionHub {
       const r = out.ok ? out.result : {};
       const cursor = out.ok ? r.cursor : out.cursor;
       const confirmation = r.confirmation as { cardId?: unknown } | undefined;
-      const input = action === 'navigate' ? String(args.url ?? '') : action === 'click' || action === 'type' || action === 'scroll' ? String(args.selector ?? '') : '';
+      const input = args.relayDrive === true ? '' : action === 'navigate' ? String(args.url ?? '') : action === 'click' || action === 'type' || action === 'scroll' ? String(args.selector ?? '') : '';
       const summary = confirmation ? 'Waiting for you to confirm in the browser.' : !out.ok ? out.error
         : action === 'snapshot' ? `${String(r.lines ?? '?')} lines read`
           : action === 'screenshot' ? 'screenshot taken'
@@ -510,6 +646,7 @@ export class CompanionHub {
               : action === 'fill' ? `saved sign-in for ${String(r.host)}: ${Array.isArray(r.filled) ? r.filled.join(', ') : ''}${r.submitted ? ' · submitted' : ''}`
               : 'done';
       this.bridge().recordAction({
+        ...(args.relayDrive === true ? {} : browserRunContext(args)),
         action, url: typeof r.url === 'string' ? r.url : '', title: typeof r.title === 'string' ? r.title : '', input, ok: out.ok,
         ...(out.ok ? {} : { code: out.code }), result: summary, ms,
         ...(cursor === 'cursor_shown' || cursor === 'cursor_failed' ? { cursor } : {}),

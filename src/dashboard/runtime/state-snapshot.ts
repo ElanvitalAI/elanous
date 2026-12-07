@@ -24,10 +24,8 @@
 
 import { listPty } from '../../pty-shell/registry.js';
 import { getSessionCwd } from '../../session/working-dir.js';
-import type {
-  TerminalExposureSnapshot,
-  TerminalInteractionPolicy,
-} from '../terminal-exposure.js';
+import type { TerminalExposureSnapshot } from '../../terminal/posture.js';
+import type { TerminalInteractionPolicy } from '../../terminal/tui-policy.js';
 
 // ─── Types ────────────────────────────────────────────────────────
 

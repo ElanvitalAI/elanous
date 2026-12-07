@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/MAIL-QUEUE-LEAF-CONTRACT": {
+      "expect": "green",
+      "reason": "The queue environment is a narrow independent leaf contract.",
+      "greenSince": "2026-12-03 CHAIN-CUT-MAIL-QUEUE-KIND-R2-1 leaf contract simulation"
+    },
+    "loop-agent/CHAIN-CUT-MAIL-QUEUE-KIND-1": {
+      "expect": "green",
+      "reason": "A queue instantiated with the leaf contract closes a receipt once across restart.",
+      "greenSince": "CHAIN-CUT-MAIL-QUEUE-KIND-1"
+    }
+  }
+}

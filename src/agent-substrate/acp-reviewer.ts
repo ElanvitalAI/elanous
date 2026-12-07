@@ -35,7 +35,7 @@ export interface AcpReviewerOpts {
   // REVIEW-NO-SILENT-GLM-FALLBACK (#38337 · respondedModel was null on claude-acp results).
   /** Called once after a completed turn: `acp:<backend>` ⊕ the session's own current model (undefined = not advertised). */
   onResolved?: (provider: string, model: string | undefined) => void;
-  /** 리뷰 1턴 최대 대기(ms). 초과 시 cancel→throw(부분 리뷰로 오판 pass 방지). 기본 300000. */
+  /** Prompt deadline in milliseconds. Defaults to 600 seconds for Claude and agy, 300 for other backends. */
   timeoutMs?: number;
   /** One deadline for spawn → initialize → session/new → model select (ms). A child that never answers ACP must not hang the review. Default min(timeoutMs, 60000). */
   handshakeTimeoutMs?: number;
@@ -48,13 +48,14 @@ export interface AcpReviewerOpts {
     | Promise<import('../self-dev/review-provider-fallback.js').TeamclaudeReviewRoute>;
 }
 
-/** ACP claude reviews read the repo with tools and ran 228–345s in practice (OPC #25934); 300s cut them. */
-const ACP_CLAUDE_REVIEW_TIMEOUT_SEC = 600;
+// Tool-heavy Claude reviews exceeded 300s (OPC #25934), as did an agy review of a 90 KB diff (AGY-REVIEW-BUDGET).
+const TOOL_HEAVY_ACP_REVIEW_TIMEOUT_SEC = 600;
 const ACP_REVIEW_TIMEOUT_SEC = 300;
 
 /** Default per-review deadline (seconds) when the caller gives none. */
 export function defaultAcpReviewTimeoutSec(backend: string): number {
-  return canonicalizeBackendId(backend) === 'claude' ? ACP_CLAUDE_REVIEW_TIMEOUT_SEC : ACP_REVIEW_TIMEOUT_SEC;
+  const canonical = canonicalizeBackendId(backend);
+  return canonical === 'claude' || canonical === 'agy' ? TOOL_HEAVY_ACP_REVIEW_TIMEOUT_SEC : ACP_REVIEW_TIMEOUT_SEC;
 }
 
 /**

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPEND-METER-APPEND-ONLY
+    module: src/ux-sim/sim-world/ops/spend-meter-append-only.ts

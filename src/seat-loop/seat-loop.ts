@@ -1,3 +1,4 @@
+import { hqWriteFrozen } from '../hq/write-freeze.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
@@ -1247,13 +1248,17 @@ export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promis
     return { seat, status: 'skipped-off',
       ...(config.mode === 'live-safe' ? { modeDowngradeReason: '자리 목록에 없음 (loops.seat.seats)' } : {}) };
   }
+  const stateRoot = deps.root ?? effectiveInstanceRoot();
+  if (hqWriteFrozen(stateRoot)) {
+    observe('write-freeze', { seat });
+    return { seat, status: 'skipped-off', modeDowngradeReason: 'HQ write freeze is active' };
+  }
   // Every process this turn starts runs through the installed CLI in the seat's own folder (`seats/<role>`, always fresh).
   const run = deps.run ?? ((args: string[]): Promise<string> => defaultRun(args, seat, deps.launchSeat));
   const now = (deps.now ?? (() => new Date()))();
-  const path = seatLedgerPath(seat, deps.root ?? effectiveInstanceRoot(), now);
+  const path = seatLedgerPath(seat, stateRoot, now);
   const directory = dirname(path);
   return withSeatLock(directory, async () => {
-  const stateRoot = deps.root ?? effectiveInstanceRoot();
   try {
     const db = openSurfaceEventsDb(deps.root ? join(stateRoot, 'surface_events.db') : surfaceEventsDbPath());
     try { recordEvent(db, { surface: 'loop:heartbeat', direction: 'outbound', kind: 'heartbeat',

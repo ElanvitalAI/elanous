@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/TIMEOUT-IS-ALLOCATION-SIGNAL": {
+      "expect": "red",
+      "reason": "A ratchet preflight timeout must be unmeasured, not an author ratchet failure.",
+      "redReason": "timeout event with host, step, elapsed, limit and load is missing from the resource ledger"
+    }
+  }
+}

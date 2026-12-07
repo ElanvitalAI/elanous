@@ -11,7 +11,7 @@ import { join } from 'node:path';
 export const seatStateRoot = (): string => process.env.ELANOUS_SEAT_STATE ?? join(homedir(), 'elanous-hq', 'seat-state');
 
 // ── run ledger ─────────────────────────────────────────────────────────────────────────────────────────────────────
-export interface RunTerminal { readonly kind: 'stop' | 'status' | 'terminal'; readonly cls: string; readonly at: string; readonly failed: boolean }
+export interface RunTerminal { readonly kind: 'stop' | 'status' | 'terminal'; readonly cls: string; readonly site?: string; readonly at: string; readonly failed: boolean }
 export interface RunSummary {
   readonly runId: string;
   readonly graphId: string;
@@ -43,7 +43,7 @@ export function summarizeRunLedger(runId: string, text: string): RunSummary | nu
     switch (r.event) {
       case 'start': if (!startedAt) startedAt = at; break;
       case 'pipeline-node-exit': if (typeof d.outcome === 'string') lastNodeOutcome = `${typeof d.node === 'string' ? d.node : '?'}:${d.outcome}`; break;
-      case 'stop': if (!terminal || terminal.kind !== 'stop') terminal = { kind: 'stop', cls: typeof d.class === 'string' ? d.class : 'unclassified', at, failed: true }; break;
+      case 'stop': if (!terminal || terminal.kind !== 'stop') terminal = { kind: 'stop', cls: typeof d.class === 'string' ? d.class : 'unclassified', ...(typeof d.site === 'string' ? { site: d.site } : {}), at, failed: true }; break;
       case 'run-status': {
         const s = String(d.runStatus ?? '');
         if (TERMINAL_STATUSES.has(s) && (!terminal || terminal.kind !== 'stop')) terminal = { kind: 'status', cls: s, at, failed: s === 'failed' };

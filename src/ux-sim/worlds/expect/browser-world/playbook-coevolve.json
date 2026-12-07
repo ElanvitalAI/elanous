@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-world/BROWSER-PLAYBOOK-COEVOLVE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 BROWSER-PLAYBOOK-COEVOLVE",
+      "reason": "A fresh browser tab completes the task in fewer steps with a replay-verified world fact. A verified person correction becomes a revision, and a failed replay preserves that revision."
+    }
+  }
+}

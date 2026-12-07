@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-LOWSPEC-TEST": {
+      "expect": "green",
+      "reason": "Synthetic installation, WSL, onboarding, first chat reply, two distinct terminal tabs, and Booth Studio readiness produce a timed receipt with the sampled peak physical memory. Missing WSL or memory, duplicate tabs, and a late finish are rejected.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

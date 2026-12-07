@@ -249,6 +249,38 @@ interface PostedRecord {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
+    id: 'LOOP-V4-WAVE2-GUARDIAN-STALL',
+    title: 'GUARDIAN pulse stops → RUN-DOCTOR opens one incident',
+    async run(ctx) {
+      const w = createUniverse(ctx, `guardian-stall-${ctx.seed}`);
+      try {
+        const home = agentHome(w.stateRoot, 'guardian');
+        const start = ctx.seed;
+        const incident = () => readCases(w.stateRoot, 'incident')
+          .filter(c => c.id === 'loop-stalled:guardian')
+          .map(c => c.owner);
+        await w.tickRunDoctor(start);
+        const beforeDeployment = incident();
+        mkdirSync(home, { recursive: true });
+        writeFileSync(join(home, 'last-pulse.json'), JSON.stringify({ at: w.iso(start) }));
+        await w.tickRunDoctor(start + 9);
+        const fresh = incident();
+        await w.tickRunDoctor(start + 10);
+        const stale = incident();
+        await w.tickRunDoctor(start + 11);
+        const repeated = incident();
+        const actual = [beforeDeployment, fresh, stale, repeated];
+        ctx.recorder.event('guardian-stall', { actual });
+        return JSON.stringify(actual) === '[[],[],["RUN-DOCTOR"],["RUN-DOCTOR"]]'
+          ? { ok: true }
+          : { ok: false, reason: 'Unexpected GUARDIAN stall incident owners', diff: JSON.stringify(actual) };
+      } finally {
+        w.close();
+      }
+    },
+  },
+
+  {
     id: 'COS-LOOP-V4',
     title: 'COS loop v4 done-when: 2000+ msgs/day, <=100 OP direct, wakes <=6/h, loss 0, bypass on tick stop, RUN-DOCTOR receipts',
     async run(ctx): Promise<SimWorldScenarioOutcome> {

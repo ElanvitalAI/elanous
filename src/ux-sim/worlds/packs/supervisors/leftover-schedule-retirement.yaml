@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SCHED-LEFTOVER-RETIRE-1129, module: src/ux-sim/sim-world/supervisors/leftover-schedule-retirement.ts }

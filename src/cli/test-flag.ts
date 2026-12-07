@@ -72,7 +72,10 @@ export function commandPath(argv: readonly string[]): string[] {
   // 잃지 않게. **값을 받는 전역 플래그는 그 값까지** 함께 건너뛴다(아래 집합) — 안 그러면
   // 값이 명령으로 오인돼 유효한 소유 명령이 비-소유로 떨어진다(동작 무변경 계약 위반).
   // 이 CLI 의 pre-Commander 전역 플래그는 이 시점에 보통 이미 제거돼 있으나, 방어적으로 둔다.
-  const VALUE_TAKING = new Set(['--config-dir', '--test-state-dir']);
+  const VALUE_TAKING = new Set([
+    '--config-dir', '--test-state-dir',
+    '--name', '--tui', '--provider', '--model', '--remote', '-r',
+  ]);
   let i = 0;
   while (i < rest.length && rest[i]!.startsWith('-')) {
     const tok = rest[i]!;

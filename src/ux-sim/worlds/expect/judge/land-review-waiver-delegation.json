@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LAND-REVIEW-WAIVER-DELEGATION": {
+      "expect": "green",
+      "greenSince": "LAND-REVIEW-WAIVER-DELEGATION",
+      "reason": "Standing CROWN delegation auto-waives non-security review FAILs with DELEGATION:<id>, audit row, and daily summary; security FAILs raise a Telegram YES/NO card (YES=head-bound CROWN signature, NO=owner return, head change=void)."
+    }
+  }
+}

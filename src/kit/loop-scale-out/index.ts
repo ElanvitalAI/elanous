@@ -227,7 +227,7 @@ export class ScaleOutExecutor {
   private budgetEpisodeOpen = false;
   private readonly durationRatios: number[] = [];
   /** SCALE-POISON-PARK: door failures per item id (cell/PR@head) · back-off gate · parked items (12-06 · the same 12 failures re-leased >1100 times) */
-  private readonly attempts = new Map<string, { n: number; lastAtMs: number; reason: string }>();
+  private readonly attempts = new Map<string, { n: number; lastAtMs: number; reason: string; infra?: number }>();
   private readonly notBefore = new Map<string, number>();
   private readonly parked = new Map<string, { untilMs: number; atMs: number; reason: string; attempts: number; shardKey?: string }>();
   /** SCALE-POISON-PARK breaker: open = at most `probe` new capsules this tick (half-open) — null = closed */
@@ -383,8 +383,12 @@ export class ScaleOutExecutor {
     // CAPSULE-OUTCOME-CLASS: an infra failure (slot busy · host refused · requeue exit) is the host's, not the item's — no attempt
     // spent, a flat back-off; a permanent one (PR merged / closed) parks at once.
     const retryMaxPolicy = this.policy.retryMax ?? null;
+    // REVIEW-LOOP-SCALE-ORGANS-BUDGET (Terra #43807 r1): infra never retries forever — after retry_max infra failures in a row the
+    // next one is counted (an attempt spent · the streak restarts), so an item that only ever fails «infra» still parks.
+    const infraRun = cls === 'infra' ? (prev?.infra ?? 0) + 1 : 0;
+    if (cls === 'infra' && retryMaxPolicy !== null && infraRun > retryMaxPolicy) cls = 'failed';
     const n = cls === 'infra' ? (prev?.n ?? 0) : cls === 'permanent' && retryMaxPolicy !== null ? Math.max(retryMaxPolicy, (prev?.n ?? 0) + 1) : (prev?.n ?? 0) + 1;
-    this.attempts.set(item.id, { n, lastAtMs: nowMs, reason: reason.slice(0, 200) });
+    this.attempts.set(item.id, { n, lastAtMs: nowMs, reason: reason.slice(0, 200), ...(cls === 'infra' ? { infra: infraRun } : {}) });
     const retryMax = this.policy.retryMax ?? null;
     if (cls === 'permanent' || (retryMax !== null && n >= retryMax)) { // permanent parks with or without retry_max (terra r1)
       const parkMs = (this.policy.parkMin ?? this.policy.queueAgeTargetMin) * MINUTE_MS;
@@ -937,7 +941,7 @@ export interface ScaleOutState {
   readonly durationRatios: readonly number[];
   readonly cards: readonly ScaleL0Card[];
   /** SCALE-POISON-PARK (absent in older rows = empty) */
-  readonly attempts?: Readonly<Record<string, { n: number; lastAtMs: number; reason: string }>>;
+  readonly attempts?: Readonly<Record<string, { n: number; lastAtMs: number; reason: string; infra?: number }>>;
   readonly notBefore?: Readonly<Record<string, number>>;
   readonly parked?: Readonly<Record<string, { untilMs: number; atMs: number; reason: string; attempts: number; shardKey?: string }>>;
 }

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withObservedPlaces } from '../../loop-agent/v5/elan-cli';
+import { loadFleetConductorPolicy, nodePlace, type ConductorPorts } from './graph-nodes.js';
 import { conductorOverflowFleet, elanGoalId, goalOutcome, withConductorLock } from './external-goal';
 
 const dir = mkdtempSync(join(tmpdir(), 'conductor-overflow-'));
@@ -20,6 +21,11 @@ test('spawn writes one P0 verified goal row the conductor places · collect foll
   const id = elanGoalId('elan-dev-mission-1', 'booth-glb-place');
   expect(id).toBe('ELAN-ELAN-DEV-MISSION-1-BOOTH-GLB-PLACE');
   expect(ledger().goals[id]).toMatchObject({ status: 'verified', priority: 'P0', goal: 'booth-glb-place\nimplement GLB placement' });
+  const launched: string[] = [];
+  const ports = { hosts: () => ['worker'], batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }),
+    accountPin: () => ({ account: null, why: 'test' }), launch: (_host: string, _batch: string, goals: Array<{ id: string }>) => { launched.push(...goals.map(g => g.id)); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
+  expect(nodePlace({ dir, now, runId: 'conductor-test', policy: loadFleetConductorPolicy(), ports }).outcome).toBe('placed');
+  expect(launched).toEqual([id]);
   const wid = (r as { workerId: string }).workerId;
   expect(await fleet.collect(wid)).toMatchObject({ final: false, state: 'working' });
   // the conductor's harvest marks it done with the PR (what nodeHarvest writes)
@@ -49,4 +55,17 @@ test('a code Elan\'s world names the gate the guide declares and the land train 
   expect((withObservedPlaces(root, base) as { locations: Record<string, string> }).locations).toEqual({ repo: '/repo', gate: 'pregate@minim5' });
   writeFileSync(join(root, 'land-graph', 'train', 'hq-lane.queue'), '');
   expect((withObservedPlaces(root, base) as { locations: Record<string, string> }).locations.train).toBe(join(root, 'land-graph', 'train', 'hq-lane.queue'));
+});
+
+test('overflow goals respect measured one-slot capacity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'overflow-slots-'));
+  try {
+    const fleet = conductorOverflowFleet({ dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now, runId: 'overflow' });
+    await fleet.spawn({ target: 'child-harness', goal: 'first', owner: 'e', params: { elan: 'e' } } as never);
+    await fleet.spawn({ target: 'child-harness', goal: 'second', owner: 'e', params: { elan: 'e' } } as never);
+    const launched: number[] = [];
+    const ports = { hosts: () => ['worker'], batchHost: () => ({ hostname: 'worker', totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }), accountPin: () => ({ account: null, why: '' }), launch: (_h: string, _b: string, goals: unknown[]) => { launched.push(goals.length); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
+    expect(nodePlace({ dir: root, now, runId: 'test', policy: loadFleetConductorPolicy(), ports }).outcome).toBe('placed');
+    expect(launched).toEqual([1]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

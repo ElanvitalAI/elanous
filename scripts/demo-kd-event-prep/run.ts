@@ -79,7 +79,7 @@ const hints: string[] = [
   'department Elans = organ slots ⊕ Elan-ledger rows ⊕ their own brain calls through the Elanous brain layer (streamLLM · ACP) — not startElan lives (own lease · body · memory); organTick deps.work runs slots one after another, so the door runs ONE work graph (fan-out) and binds its nodes to the slots by lane (cell ELAN-ORGAN-LIVE-STARTELAN)',
   'captain aggregate · consistency · conflict decisions are graph nodes (judge · LLM closed choice), not organ move kinds (cell ELAN-ORGAN-AGGREGATE-CHECK)',
   'the runner has no executor for `kind: decision` (GRAPH-DECISION-NODE parses only) — the captain decision is an LLM node with a closed choice (cell GRAPH-DECISION-NODE-EXEC)',
-  'nodes carry their TA verb (input.verb) but do not call the verb units in graphs/units/verbs as `kind: subgraph`; failure exits do not call autopsy@1; remember = the organ memory note, not a `kind: memory` node (cells KD-DEMO-VERB-UNITS · KD-DEMO-AUTOPSY · KD-DEMO-MEMORY-NODE)',
+  'failure exits do not call autopsy@1; the remember unit writes package lessons and the organ writes its dissolution note (cells KD-DEMO-AUTOPSY · KD-DEMO-MEMORY-NODE)',
   'desktop Home «Working now» lists the Elans through the Elan ledger of THIS universe only — run with the desktop daemon\'s universe to see them there; an organ card with Watch is cell DESKTOP-ORGAN-WATCH-VIEW',
 ];
 const humanEdit = value('--human-edit');
@@ -193,7 +193,9 @@ function drainCodeEvents(): void {
   }
   codeEventLines = lines.length;
 }
-const raw = { ...H.createKdHandlers(bag), ...propHandlers() };
+const { bindKdVerbHandlers, kdVerbCodeHandlers } = await import('./verb-handlers.js');
+const raw = { ...H.createKdHandlers(bag), ...kdVerbCodeHandlers(bag), ...propHandlers() };
+raw['booth-3d-rework'] = raw['booth-3d-layout']!;
 const wrapped: Record<string, import('../../src/graph-runner/in-process-registry.js').InProcessHandler> = {};
 for (const [name, h] of Object.entries(raw)) {
   wrapped[name] = async (ctx) => {
@@ -202,17 +204,19 @@ for (const [name, h] of Object.entries(raw)) {
     let res: Awaited<ReturnType<typeof h>>;
     try { res = await h(ctx); }
     catch (e) { res = { ok: false, outcome: 'fail', result: { reason: (e as Error).message } }; log.emit({ kind: 'need', lane: laneOf(ctx.nodeId), node: ctx.nodeId, note: `error: ${(e as Error).message.slice(0, 300)}` }); bag.needs.push(`${ctx.nodeId}: ${(e as Error).message.slice(0, 200)}`); }
+    drainCodeEvents();
     await nodeFinished(ctx.nodeId, res.outcome ?? (res.ok ? 'ok' : 'fail'), Math.round((Date.now() - t) / 1000), res.ok);
     return res;
   };
 }
+const inProcessHandlers = bindKdVerbHandlers(wrapped);
 const { onGraphNodeLifecycle, onGraphNodeProgress, onGraphRunIdleWake, decideGraphApproval } = await import('../../src/graph-runner/runner.js');
 const { parentRunSources } = await import('../demo-invest-orch/parent-run-sources.js');
 const lifecycleStarts = new Map<string, number>();
-const sources = parentRunSources('kd-event-prep', 'rfp-analyze', { onLifecycle: onGraphNodeLifecycle, onProgress: onGraphNodeProgress, onRunEnd: onGraphRunIdleWake });
+const sources = parentRunSources('kd-event-prep', 'watch-rfp', { onLifecycle: onGraphNodeLifecycle, onProgress: onGraphNodeProgress, onRunEnd: onGraphRunIdleWake });
 const stopLifecycle = sources.onLifecycle((ev) => {
   const m = nodeMeta.get(ev.nodeId);
-  if (!m || m.recipe.startsWith('handler:') || m.kind === 'hitl') return; // handler nodes report through the wrapper · the human node through the approval loop
+  if (!m || m.recipe.startsWith('handler:') || (m.kind === 'hitl' || m.kind === 'subgraph')) return; // handler nodes report through the wrapper · the human node through the approval loop
   if (ev.phase === 'start') { lifecycleStarts.set(ev.nodeId, Date.now()); nodeStarted(ev.nodeId); }
   if (ev.phase === 'end') {
     drainCodeEvents();
@@ -242,10 +246,10 @@ if (flag('--els')) {
   const { investElsTarget, investElsEnv } = await import('../demo-invest-orch/handlers.js');
   const target = investElsTarget(process.env, value('--els-socket'));
   elsTab = observeGraphInEls({ socketPath: target.socket, env: { ...investElsEnv(process.env, target), ELANOUS_ELS_WS: process.env.ELANOUS_ELS_WS?.trim() || 'kd-demo' },
-    sources: parentRunSources('kd-event-prep', 'rfp-analyze', { onLifecycle: onGraphNodeLifecycle, onProgress: onGraphNodeProgress, onRunEnd: onGraphRunIdleWake }), log: (l) => console.error(l) });
+    sources: parentRunSources('kd-event-prep', 'watch-rfp', { onLifecycle: onGraphNodeLifecycle, onProgress: onGraphNodeProgress, onRunEnd: onGraphRunIdleWake }), log: (l) => console.error(l) });
 }
 const graphInput = { rfp: rfpPath, out: outDir, fixtures: !!bag.input.fixtures, ...(bag.input.replay ? { replay: bag.input.replay } : {}), ...(bag.input.publish ? { publish: bag.input.publish } : {}), ...(bag.input.publishSlug ? { slug: bag.input.publishSlug } : {}) };
-let state = await runGraph(graphPath, { input: graphInput, quiet: true, deps: { inProcessHandlers: wrapped } });
+let state = await runGraph(graphPath, { input: graphInput, quiet: true, deps: { inProcessHandlers } });
 while (state.status === 'awaiting-approval' && state.pending?.nodeId === 'edit-request') {
   nodeStarted('edit-request');
   const t0 = Date.now();
@@ -258,7 +262,7 @@ while (state.status === 'awaiting-approval' && state.pending?.nodeId === 'edit-r
   log.emit({ kind: 'human.replied', lane: 'design', node: 'edit-request', note: answer.text ? `«${answer.text}» — ${answer.by}` : `no request — ${answer.by}`, data: answer });
   decideGraphApproval('kd-event-prep', state.runId, answer.text ? 'approved' : 'rejected', answer.by.slice(0, 60));
   await nodeFinished('edit-request', answer.text ? 'approved' : 'rejected', Math.round((Date.now() - t0) / 1000), true);
-  state = await runGraph(graphPath, { resumeRunId: state.runId, input: graphInput, quiet: true, deps: { inProcessHandlers: wrapped } });
+  state = await runGraph(graphPath, { resumeRunId: state.runId, input: graphInput, quiet: true, deps: { inProcessHandlers } });
 }
 drainCodeEvents();
 stopLifecycle();

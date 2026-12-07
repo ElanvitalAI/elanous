@@ -31,6 +31,7 @@ import { revertGuard } from './revert-guard.js';
 import { SHA40 } from './delta.js';
 import { structuredPath, validStructured } from './structured-merge.js';
 import { codeParseError, codePath } from './syntax-check.js';
+import { checkConcurrentDefinitions, concurrentDefinitionCard } from './semantic-guard.js';
 
 export type RefreshMethod = 'rebuild' | 'merge';
 export type SmartRefreshResult =
@@ -217,13 +218,23 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
   }
   if (!parents.length && isAncestor(repo, main, head)) return { result: 'up-to-date' };
   const method: RefreshMethod = parents.length ? 'rebuild' : 'merge';
+  const base = method === 'merge' ? sha(repo(['merge-base', main, head])) : null;
+  const semanticRefusal = (git: GitRun, ancestor: string, left: string, right: string): SmartRefreshResult | null => {
+    const check = checkConcurrentDefinitions(git, ancestor, left, right);
+    if (!check.ok) return { result: 'error', why: check.why };
+    if (!check.conflicts.length) return null;
+    return { result: 'conflict', method, card: concurrentDefinitionCard(check.conflicts), remaining: check.conflicts };
+  };
+  if (method === 'merge') {
+    if (!base) return { result: 'error', why: 'own merge-base unreadable' };
+    const refusal = semanticRefusal(repo, base, head, main);
+    if (refusal) return refusal;
+  }
   const ownRevs = [head, `^${main}`, ...parents.map(p => `^${p}`)];
   const parentLabel = parents.map(p => p.slice(0, 12)).join(',');
   // The tail every path shares: revert guard · branch still at head · plain push (never forced).
   const finish = (newHead: string, resolved: LadderResult['resolved']): SmartRefreshResult => {
-    const ownBase = method === 'rebuild' ? null : sha(repo(['merge-base', main, head]));
-    if (method === 'merge' && !ownBase) return { result: 'error', why: 'own merge-base unreadable' };
-    const g = revertGuard(repo, { mainRef: main, result: newHead, ...(ownBase ? { ownBase, ownHead: head } : { ownRevs }) });
+    const g = revertGuard(repo, { mainRef: main, result: newHead, ...(base ? { ownBase: base, ownHead: head } : { ownRevs }) });
     if (!g.ok) return { result: 'guard', method, card: g.card ?? 'revert guard refused' };
     const done = { result: method === 'rebuild' ? 'rebuilt' as const : 'merged' as const, newHead, method, ...(parents.length ? { parents } : {}), resolved };
     if (o.push === false) return { ...done, pushed: false };
@@ -294,6 +305,8 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       if (own.status !== 0) return { result: 'error', why: 'own commit list unreadable' };
       if (w(['checkout', '-q', '--detach', main]).status !== 0) return { result: 'error', why: 'checkout main failed' };
       for (const c of own.stdout.split('\n').filter(Boolean)) {
+        const refusal = semanticRefusal(w, `${c}^1`, c, 'HEAD');
+        if (refusal) return refusal;
         const r = w([...SMART_MERGE_IDENTITY, ...RERERE_ARGS, 'cherry-pick', '--allow-empty', '--keep-redundant-commits', c]);
         if (r.status === 0) {
           const bad = invalidStructured(w, false);

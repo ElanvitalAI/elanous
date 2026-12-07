@@ -8,6 +8,10 @@ import { runGraph } from '../runner.js';
 import { createRichSourceBuildWithApprovalRegistry } from './app-build-rich-traversal.js';
 import { createBookforgeAppDocsRegistry, runBoundedBookforgeProcess } from './bookforge-app-docs.js';
 
+/** Real renders need Typst on the gate host (aws2 has none · 12-07 #43847 pregate RED). Without it these two are host-capability skips, not failures. */
+const HAS_TYPST = Bun.which('typst') !== null;
+if (!HAS_TYPST) console.warn('[bookforge-test] typst missing on this host: real-render tests skipped');
+
 /** Same selector the provider uses: first Python 3.10+ on PATH, not the 3.9 `python3`. */
 const BOOKFORGE_PYTHON = [
   'import getpass, os, shutil, subprocess, sys',
@@ -113,7 +117,7 @@ test('cancellation kills a running renderer and its child before either can leav
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the production app-build registry runs architecture-pdf through the graph and renders one PDF', async () => {
+test.skipIf(!HAS_TYPST)('the production app-build registry runs architecture-pdf through the graph and renders one PDF', async () => {
   await withInstalledTestPlugin(join(import.meta.dir, '../../../plugins/elanous-app-build'), async installed => {
   const appGraph = join(installed, 'graph/app-build.yaml');
   const registry = await defaultCapabilityRegistryForGraph(appGraph);
@@ -163,7 +167,7 @@ test('the production app-build registry runs architecture-pdf through the graph 
   });
 });
 
-test('a repair loop visits architecture-pdf twice and the second render replaces the project', async () => {
+test.skipIf(!HAS_TYPST)('a repair loop visits architecture-pdf twice and the second render replaces the project', async () => {
   const yaml = await Bun.file(join(import.meta.dir, '../../../plugins/elanous-app-build/graph/app-build.yaml')).text();
   const node = yaml.split('\n').find(line => line.includes('id: architecture-pdf'));
   expect(node).toContain('max_visits: 2');

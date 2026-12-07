@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { generateKeyPairSync } from 'node:crypto';
 import { serverIdFromPublicKey } from './channel.js';
 import { startRelayServer } from './relay-server.js';
+import { OTP_RELAY_PATH } from '../browser-shared/otp-relay.js';
 import { createMemberStore } from '../nexus/members/member-store.js';
 import { routeRequest } from '../nexus/api/http-server.js';
 import { createDevProxyRuntimeRef } from '../nexus/api/admin-dev-proxy.js';
@@ -49,6 +50,17 @@ test('relay member gate rejects missing, expired, revoked and foreign tokens whi
   const relay = startRelayServer({ trustedHostKeys, memberRequired: true,
     hostOwnerMemberIds: owners, validateMemberToken });
   try {
+    const feed = `http://127.0.0.1:${relay.port}${OTP_RELAY_PATH}?serverId=${serverId}`;
+    const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+    const event = { source: 'mail', site: 'bank.example', text: 'A synthetic message' };
+    const post = (token: string) => fetch(feed, { method: 'POST', headers: bearer(token), body: JSON.stringify(event) });
+    expect((await post(alien)).status).toBe(401);
+    const inserted = await post(valid);
+    expect(inserted.status).toBe(204);
+    expect(await inserted.text()).toBe('');
+    expect((await fetch(feed, { headers: bearer(alien) })).status).toBe(401);
+    expect((await fetch(feed, { headers: bearer(expired) })).status).toBe(401);
+    expect(await (await fetch(feed, { headers: bearer(valid) })).json()).toEqual([expect.objectContaining(event)]);
     const request = (path: 'host' | 'client', token?: string) => fetch(`http://127.0.0.1:${relay.port}/${path}?serverId=${serverId}`,
       token ? { headers: { authorization: `Bearer ${token}` } } : undefined);
     for (const path of ['host', 'client'] as const) {

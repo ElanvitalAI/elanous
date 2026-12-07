@@ -292,7 +292,7 @@ test('HUMAN-SIGNOFF: the checked package goes to the owner · rework-design send
     const deps: LiveOrganDeps = { ...w.deps,
       aggregate: (i) => runAggregate({ ...i, root }),
       human: {
-        ask(q) { const id = `D-${asked.length + 1}`; asked.push({ id, node: q.node, round: q.round, keys: q.choices.map(c => c.key) }); return { id }; },
+        ask(q) { const id = `D-${asked.length + 1}`; asked.push({ id, node: q.node, round: q.round, keys: q.choices.map(c => c.key) }); return { id, options: q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label })) }; },
         // the owner answers on the second look (the organ waits for it, it does not take a missing answer as yes)
         answer(id) { polls += 1; return polls % 2 === 0 ? { choice: answers[id]!, by: 'auto:claude-op (delegated by the owner)' } : null; },
       } };
@@ -310,6 +310,10 @@ test('HUMAN-SIGNOFF: the checked package goes to the owner · rework-design send
     expect(w.starts.find(s => s.role === 'design')!.goal.split('\n')[1]).toEqual(partContract(sp, 'design') ?? 'no contract');
     expect(r.aggregates.map(a => a.outcome)).toEqual(['package-ok', 'package-ok']);
     expect(r.events.filter(e => e.type.startsWith('human.')).map(e => `${e.type}:${e.decision}`)).toEqual(['human.needed:D-1', 'human.answered:D-1', 'human.needed:D-2', 'human.answered:D-2']);
+    expect(r.events.filter(e => e.type === 'human.needed').at(-1)?.options).toEqual([
+      { key: 'a', label: 'Approve the package' },
+      { key: 'b', label: 'Stop here' },
+    ]);
     expect(r.events.filter(e => e.type === 'signal.sent' && e.kind === 'send-back').map(e => e.role)).toEqual(['design']);
     expect([r.dissolved, r.delivered]).toEqual([true, true]);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -323,7 +327,7 @@ test('HUMAN-TIMEOUT: no answer within wait_min → human.timeout · nothing is t
     let clock = T0;
     const deps: LiveOrganDeps = { ...w.deps, now: () => new Date(clock), sleep: async (ms) => { clock += 60_000; await new Promise(res => setTimeout(res, Math.min(ms, 1))); },
       aggregate: (i) => runAggregate({ ...i, root }),
-      human: { ask: () => ({ id: 'D-9' }), answer: () => null } };
+      human: { ask: (q) => ({ id: 'D-9', options: q.choices }), answer: () => null } };
     const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
     expect(r.human).toEqual([{ node: 'sign-off', decision: 'D-9', choice: null, by: null }]);
     expect(r.events.filter(e => e.type.startsWith('human.')).map(e => e.type)).toEqual(['human.needed', 'human.timeout']);
@@ -362,7 +366,7 @@ test('HUMAN-CARD-FITS: long part titles and many facts still give a 1-sentence s
     const w = world(sp, (role) => ok(role, long));
     const seen: OrganHumanAsk[] = [];
     const deps: LiveOrganDeps = { ...w.deps, aggregate: (i) => runAggregate({ ...i, root }),
-      human: { ask: (q) => { seen.push(q); return { id: 'D-1' }; }, answer: () => ({ choice: 'approve', by: 'auto:claude-op (delegated by the owner)' }) } };
+      human: { ask: (q) => { seen.push(q); return { id: 'D-1', options: q.choices }; }, answer: () => ({ choice: 'approve', by: 'auto:claude-op (delegated by the owner)' }) } };
     const r = await driveLiveOrgan({ spec: sp, units: UNITS, ...DRIVE }, deps);
     const q = seen[0]!;
     expect(Array.from(q.situation).length <= 240).toBe(true);

@@ -93,6 +93,33 @@ test('two fake machine universes export and import sealed static values with typ
   }
 });
 
+test('HQ distribution reads and seals only explicitly selected slots', async () => {
+  await sodium.ready;
+  const receiver = sodium.crypto_box_keypair();
+  const machine = 'synthetic-signing-machine';
+  const fingerprint = digest(receiver.publicKey);
+  const reads: string[] = [];
+  let artifact = '';
+  const exported = await run([...exportArgs(machine, fingerprint), '--only', 'exa'], {
+    isInteractive: () => true, initializeBackend: () => {},
+    readPublicKey: () => receiver.publicKey,
+    listSecrets: async () => { throw new Error('discovery must not run'); },
+    getSecret: async (id) => { reads.push(id); return synthetic; },
+    confirm: async () => machine,
+    writeBundle: (_path, envelope) => { artifact = envelope; },
+  });
+  expect(exported.exits).toEqual([0]);
+  expect(reads).toEqual(['exa']);
+  const backend = new FakeAtomicBackend();
+  const imported = await run(importArgs(machine, fingerprint, digest(artifact)), {
+    isInteractive: () => true, readPublicKey: () => receiver.publicKey,
+    readPrivateKey: () => receiver.privateKey, readBundle: () => artifact,
+    backend: () => backend, confirm: async () => digest(artifact),
+  });
+  expect(imported.exits).toEqual([0]);
+  expect([...backend.slots.values()]).toEqual([synthetic]);
+});
+
 test('manual refusal, wrong target and missing atomic backend do not read or write secret values', async () => {
   await sodium.ready;
   const receiver = sodium.crypto_box_keypair();

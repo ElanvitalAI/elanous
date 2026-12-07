@@ -224,10 +224,10 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   let tagsDropped: readonly string[] = [];
   if (deps.dropTags) { try { tagsDropped = deps.dropTags(seat); } catch (e) { errors.push(`tags: ${err(e)}`); } }
 
-  // HAND-RELEASE-BLOCK-RESUME ② — the cell's open block (not a park) closes closed-unanswered: the awaited seat may
-  // answer into a cell whose holder is already gone; one resume row says so (fail-open, named in the report).
+  // HAND-RELEASE-BLOCK-RESUME ② — only an explicit return closes an open block (not a park) as closed-unanswered.
+  // A `blocked` event creates the wait and must not immediately erase it while handing back the WIP claim.
   let blocksResumed: ReadonlyArray<{ readonly cell: string; readonly version: string; readonly on: string }> = [];
-  if (deps.openBlock && deps.resumeBlock) {
+  if (input.event === 'released' && deps.openBlock && deps.resumeBlock) {
     try {
       const block = deps.openBlock(cell);
       if (block && !block.park) {

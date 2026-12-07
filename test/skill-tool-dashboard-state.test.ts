@@ -16,7 +16,7 @@ import {
 import {
   setPtyAdapterForTesting, resetForTesting,
 } from '../src/pty-shell/registry';
-import { resolveTerminalInteractionPolicy } from '../src/dashboard/terminal-exposure';
+import { resolveTerminalInteractionPolicy } from '../src/terminal/tui-policy';
 describe('buildGetDashboardStateTool', () => {
   test('shape', () => {
     const spec = buildGetDashboardStateTool();

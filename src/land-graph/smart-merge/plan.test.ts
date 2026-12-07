@@ -39,7 +39,8 @@ test('ARG: a file over the conflict threshold serializes · a low LLM success ra
   const row = (over: Partial<LedgerRow>): LedgerRow => ({ at: now - 3600_000, pr: 1, outcome: 'merged', conflictFiles: [], resolutions: [], resolver: policy.llm.resolver, ...over });
   const rows = [
     ...Array.from({ length: 3 }, () => row({ conflictFiles: ['src/hot.ts'] })),
-    ...Array.from({ length: 5 }, () => row({ resolutions: [{ type: 'llm', ok: false }] })),
+    // the last LLM try 10 min ago — inside probe_every_min, so the rule holds (no probe this run)
+    ...Array.from({ length: 5 }, () => row({ at: now - 10 * 60_000, resolutions: [{ type: 'llm', ok: false }] })),
     row({ at: now - 48 * 3600_000, conflictFiles: ['src/old.ts'] }),
   ];
   const plan = adaptPlan(rows, policy, ['src/hot.ts', 'src/old.ts', 'src/cold.ts'], now);
@@ -52,6 +53,32 @@ test('ARG: a file over the conflict threshold serializes · a low LLM success ra
   const old = rows.map((r) => ({ ...r, resolver: `${policy.llm.resolver}-old` }));
   expect(adaptPlan(old, policy, ['src/hot.ts'], now).skipLlm).toBe(false);
   expect(adaptPlan(old, policy, ['src/hot.ts'], now).serialize).toEqual(['src/hot.ts']);
+});
+
+test('SMART-MERGE-SKIP-LLM-LATCH: per-run unit (12-07 9/33 files vs 7/17 runs) · half-open probe releases a held rule', () => {
+  const now = Date.parse('2026-12-07T10:00:00Z');
+  const rule = policy.arg.rules.find((r) => r.id === 'llm-low-success')!;
+  expect([rule.unit, rule.probeEveryMin]).toEqual(['run', 30]);
+  const row = (min: number, outcome: string, llm: boolean[]): LedgerRow => ({ at: now - min * 60_000, pr: 1, outcome, conflictFiles: [], resolutions: llm.map((ok) => ({ type: 'llm' as const, ok })), resolver: policy.llm.resolver });
+  // 출처: ~/.elanous/land-graph/smart-merge.jsonl 12-07 (resolver intent-1 · 24 h) — 17 runs with an LLM step · 7 merged ·
+  // 33 resolved files · 9 ok. The 10 failed runs carried 24 failed files (6- and 8-file runs among them).
+  const today = [
+    ...Array.from({ length: 7 }, (_, i) => row(20 + i, 'merged', i < 2 ? [true, true] : [true])),
+    ...[[false, false, false, false, false, false], [false, false, false, false, false, false, false, false], [false, false], [false, false],
+      [false], [false], [false], [false], [false], [false]].map((l, i) => row(15 + i, 'card', l)),
+  ];
+  const files = today.flatMap((r) => r.resolutions);
+  expect([files.filter((x) => x.ok).length, files.length]).toEqual([9, 33]);
+  const p = adaptPlan(today, policy, [], now);
+  expect(p.facts.successRate.llm!.rate! < 0.3).toBe(true); // the file unit would have latched
+  expect([p.skipLlm, p.fired, p.probes]).toEqual([false, [], []]); // 7/17 runs = 0.41 ≥ 0.3
+  // a real low run rate: held while the last try is fresh · a probe once it is probe_every_min old · a green probe releases it
+  const low = Array.from({ length: 6 }, (_, i) => row(10 + i, 'card', [false]));
+  expect(adaptPlan(low, policy, [], now)).toMatchObject({ skipLlm: true, fired: ['llm-low-success'], probes: [] });
+  const stale = low.map((r) => ({ ...r, at: r.at - 30 * 60_000 }));
+  expect(adaptPlan(stale, policy, [], now)).toMatchObject({ skipLlm: false, fired: [], probes: ['llm-low-success'] });
+  const afterProbes = [...stale, ...Array.from({ length: 3 }, (_, i) => row(1 + i, 'merged', [true]))];
+  expect(adaptPlan(afterProbes, policy, [], now)).toMatchObject({ skipLlm: false, fired: [], probes: [] }); // 3/9 = 0.33 ≥ 0.3
 });
 
 test('policy fails closed on a missing number', () => {

@@ -18,6 +18,8 @@ import * as checklist from '../release-loop/checklist.js';
 import * as currentVersion from '../ops-dashboard/current-version.js';
 import * as versionResolver from './op-next-action-live.js';
 import * as greenTriage from '../release-loop/green-triage.js';
+import * as desk from '../kit/gate-desk/index.js';
+import * as deskLive from '../kit/gate-desk/live.js';
 import { landOrder, type LedgerRow, type PrInfo } from '../land-graph/land-graph.js';
 
 const liveRoot = mkdtempSync(join(tmpdir(), 'throughput-hold-'));
@@ -70,6 +72,92 @@ function seedWorld(seed: number): ThroughputSnapshot {
     default: return w;
   }
 }
+
+test('pregate route retains the full PR head for a future launcher', () => {
+  const head = 'a'.repeat(40);
+  const snapshot = { ...base(rng(1)), landsLastHour: 0, awaitingPregate: [{ pr: 123, sinceMin: 90 }, { pr: 124, sinceMin: 90 }, { pr: 125, sinceMin: 90 }],
+    openPrs: [{ pr: 123, head, author: 'shared-account', files: [], draft: false }] };
+  const action = decideThroughput(snapshot).lever.actions.find(a => a.do === 'pregate-route');
+  expect(action?.pr).toBe(123);
+  expect(action?.head).toBe(head);
+});
+
+test('unseated routing persists and deduplicates a queued job across actuator instances', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tp-desk-restart-'));
+  const head = 'e'.repeat(40);
+  const snapshot = { ...base(rng(1)), landsLastHour: 0,
+    awaitingPregate: [123, 124, 125].map(pr => ({ pr, sinceMin: 90 })),
+    openPrs: [{ pr: 123, head, author: 'shared-account', files: [], draft: false, body: '', headRefName: 'topic' }] };
+  const action = decideThroughput(snapshot).lever.actions.find(a => a.do === 'pregate-route')!;
+  const dispatch = spyOn(deskLive, 'liveDispatch').mockReturnValue({ launched: [] } as never);
+  try {
+    const roots = { stateRoot: root, seatState: join(root, 'seats') };
+    expect(await liveThroughputActuators(roots, Date.parse(NOW)).routeUnseated!(action)).toMatchObject({ launched: false });
+    expect(await liveThroughputActuators(roots, Date.parse(NOW) + 1000).routeUnseated!(action)).toMatchObject({ launched: false });
+    const jobs = deskLive.liveDeskStore(root).list();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ kind: 'pregate-light', by: 'GUARDIAN', status: 'queued', params: { pr: '123', head } });
+  } finally { dispatch.mockRestore(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('live unseated routing submits the full head and recognises only its own dispatch', async () => {
+  const head = 'f'.repeat(40);
+  const snapshot = { ...base(rng(1)), landsLastHour: 0,
+    awaitingPregate: [123, 124, 125].map(pr => ({ pr, sinceMin: 90 })),
+    openPrs: [{ pr: 123, head, author: 'shared-account', files: [], draft: false, body: '', headRefName: 'topic' }] };
+  const action = decideThroughput(snapshot).lever.actions.find(a => a.do === 'pregate-route')!;
+  const root = mkdtempSync(join(tmpdir(), 'tp-desk-'));
+  const kinds = spyOn(deskLive, 'loadJobKinds').mockReturnValue({} as never);
+  const store = spyOn(desk, 'fileDeskStore').mockReturnValue({} as never);
+  const submit = spyOn(desk, 'submit').mockReturnValue({ ok: true, job: { key: 'our-job', status: 'queued', attempt: 0 } } as never);
+  const dispatch = spyOn(deskLive, 'liveDispatch').mockReturnValue({ launched: [{ key: 'other-job', host: 'remote' }] } as never);
+  try {
+    const actuator = liveThroughputActuators({ stateRoot: root, seatState: join(root, 'seats') }, Date.parse(NOW));
+    const pending = await actuator.routeUnseated!(action);
+    expect(pending).toMatchObject({ launched: false });
+    expect(submit.mock.calls[0]?.[2]).toMatchObject({ kind: 'pregate-light', by: 'GUARDIAN', params: { pr: '123', head } });
+    dispatch.mockReturnValue({ launched: [{ key: 'our-job', host: 'remote' }] } as never);
+    const launched = await actuator.routeUnseated!(action);
+    expect(launched).toMatchObject({ launched: true, evidence: expect.stringContaining('our-job on remote') });
+    submit.mockReturnValue({ job: { key: 'our-job', status: 'done', attempt: 1, result: { rc: 1 } } } as never);
+    await expect(actuator.routeUnseated!(action)).rejects.toThrow('done: rc 1');
+  } finally {
+    kinds.mockRestore(); store.mockRestore(); submit.mockRestore(); dispatch.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('unseated pregate routing retries despite an earlier card and reports desk errors', async () => {
+  const head = 'b'.repeat(40);
+  const snapshot = { ...base(rng(1)), landsLastHour: 0,
+    awaitingPregate: [123, 124, 125].map(pr => ({ pr, sinceMin: 90 })),
+    openPrs: [{ pr: 123, head, author: 'shared-account', files: [], draft: false, body: 'details', headRefName: 'topic' }] };
+  const verdict = decideThroughput(snapshot);
+  const action = verdict.lever.actions.find(a => a.do === 'pregate-route')!;
+  expect(action.writerBody).toBe('details');
+  expect(action.writerBranch).toBe('topic');
+  const records: Record<string, unknown>[] = [];
+  let calls = 0;
+  const actuators = {
+    sentKeys: () => new Set([action.key]),
+    card: () => { throw new Error('unexpected mail'); },
+    record: (row: Record<string, unknown>) => { records.push(row); },
+    routeUnseated: () => { calls++; return { launched: false, evidence: 'GUARDIAN gate-desk job queued' }; },
+  };
+  const result = await executeThroughput(verdict, actuators, 'live');
+  expect(calls).toBe(1);
+  expect(result.find(r => r.key === action.key)).toMatchObject({ status: 'would', evidence: 'GUARDIAN gate-desk job queued' });
+  expect(records.some(r => String(r.desk).includes('queued'))).toBe(true);
+  const recipients: string[] = [];
+  const seated = await executeThroughput(verdict, { ...actuators, sentKeys: () => new Set<string>(), card: (to: string) => { recipients.push(to); return 'mail-1'; }, routeUnseated: () => ({ seat: 'HAND-T1' }) }, 'live');
+  expect(recipients).toContain('HAND-T1');
+  expect(recipients).not.toContain('shared-account');
+  expect(seated.find(r => r.key === action.key)?.evidence).toContain('HAND-T1');
+  const launched = await executeThroughput(verdict, { ...actuators, routeUnseated: () => ({ launched: true, evidence: 'GUARDIAN gate-desk launched job on host; receipt pending' }) }, 'live');
+  expect(launched.find(r => r.key === action.key)).toMatchObject({ status: 'did', evidence: 'GUARDIAN gate-desk launched job on host; receipt pending' });
+  const failed = await executeThroughput(verdict, { ...actuators, routeUnseated: () => { throw new Error('desk unavailable'); } }, 'live');
+  expect(failed.find(r => r.key === action.key)).toMatchObject({ status: 'failed', evidence: 'desk unavailable' });
+});
 
 describe('throughput controller — HOLD-aware live snapshot', () => {
   const now = new Date('2026-11-27T00:00:00.000Z');
@@ -182,6 +270,15 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.lever.actor).toBe('op');
     expect(v.lever.id).toBe('L-SUPPLY');
     expect(v.lever.owner).toBe('BRD');   // 대표 11-30 — the ready supply is the 판·피처 서브 조율자's lever (was BOARD)
+  });
+
+  test('THROUGHPUT-READY-DROUGHT-COUNTS-CONFLICT-BACKLOG: 20 conflicts and no ready PRs bind on repair', () => {
+    const w = seedWorld(3);
+    const verdict = decideThroughput({
+      ...w, readyCells: 0, awaitingPregate: [],
+      land: { ...w.land!, readyToLand: 0, conflictBacklog: 20 },
+    });
+    expect(renderThroughputBlock(verdict).split('\n')[1]).toContain('conflict-backlog → L-REPAIR (TC)');
   });
 
   test('seed 4 judge backlog → green chain first: one JUD batch card listing the signable cells', () => {

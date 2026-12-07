@@ -51,7 +51,7 @@ test('start in the project: active project told, fresh chat in its slot, its cha
   const slots: Array<[string, string]> = [];
   const went: string[] = [];
   const url = await startInProject(s.client, { id: 'p1', name: 'Shop' }, { storage: { setItem: (k, v) => { slots.push([k, v]); } }, newSessionId: () => 'c-new', go: (u) => went.push(u) });
-  expect([url, went, slots.map(([, v]) => v), s.asked]).toEqual(['/app/chat/?project=p1', ['/app/chat/?project=p1'], ['c-new'], ['POST /v1/desktop/active-project {"projectId":"p1"}']]);
+  expect([url, went, slots.map(([, v]) => v), s.asked]).toEqual(['/app/chat/?project=p1&new-chat=', ['/app/chat/?project=p1&new-chat='], ['c-new'], ['POST /v1/desktop/active-project {"projectId":"p1"}']]);
 });
 
 test('move a chat: PATCH projectId · null = No project · 404 is one line', async () => {

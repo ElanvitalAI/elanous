@@ -1,0 +1,12 @@
+version: 1
+rules: [blocked, heavy, express, standard]
+express: { delta_chars_max: 4000 }
+shares:
+  judge: { express: 0.3, standard: 0.4, heavy: 0.3 }
+blocked: { release_jitter_min: 15, release_per_tick_max: 5 }
+split_signal: { heavy_carries: 3 }
+# Fractions of the caller's review delta cap from LANE-TRIAGE §3.
+heavy: { review_delta_fraction: 0.8, grey_delta_fraction: 0.5 }
+# A repeated review failure goes to the retry border only when its reason may be transient (case-insensitive substring);
+# any other failure is structural → blocked until the author pushes (LANE-TRIAGE §3.2 row 1).
+border: { retry_reasons: [unknown, no-verdict, account, placement, timeout, overload, rate-limit] }

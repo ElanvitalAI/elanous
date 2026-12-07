@@ -1,3 +1,4 @@
+import { conveneTurn } from './daemon-tools/convene-organ.js';
 // MVP M1.3 — Headless daemon runtime helper.
 //
 // Provides a minimal `runTurn` for `bootAcpServer` so the daemon can
@@ -42,6 +43,7 @@ import {
   appendUserAndBuildMessages,
   appendUserPromptBlocksAndBuildMessages,
 } from './daemon-history-helper.js';
+import { withProjectRelations } from '../project/project-relations-tool.js';
 import { toolSurface } from './daemon-tools/index.js';
 import { clearAppBuildDeclineGuard } from './daemon-tools/plugin-routes.js';
 import { appendWebtermContext } from './daemon-tools/webterm-context.js';
@@ -54,7 +56,7 @@ import {
 import type { CoreTurnDispatchTool } from '../core-turn/types.js';
 import { elanousSelfAccessPrompt } from '../agent/self-ambient.js';
 import { createToolCwdResolver, type ToolCwdResolver } from './tool-cwd.js';
-import { bindSessionProject, requestedProjectFromPromptMeta, resolveSessionProjectContext, resolveSessionProjectKnowledge } from '../project/session-context.js';
+import { bindSessionProject, requestedProjectFromPromptMeta, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../project/session-context.js';
 import { buildUniversalPreamble, loadProjectAnchorWithMeta } from '../prompt-library/universal-preamble.js';
 import { debug } from '../debug/log.js';
 import type { PersonaSource } from '../persona/mention-parser.js';
@@ -571,6 +573,7 @@ export function createDaemonRunTurn(
   // hot path. M1.5 A.2 — when 'none', behavior matches pre-A.2
   // (`getTools` returns [], dispatchTool throws); when 'readonly',
   // Read + Grep + WebSearch are wired with cwd guard.
+  const turnSurface = new AsyncLocalStorage<ReturnType<typeof toolSurface>>();
   const surface = toolSurface(opts.tools ?? 'none');
   // PLAN-multi-surface-pty-shell M3 — surface exposes PtyShell ⇒ fold
   // the shared terminal adapters onto the ACP path: budgetGrant, the
@@ -662,7 +665,7 @@ export function createDaemonRunTurn(
       });
       return [...firstTurnPreamble, ...withPersona];
     },
-    getTools: () => surface.specs,
+    getTools: () => (turnSurface.getStore() ?? surface).specs,
     dispatchTool: terminalCapableDispatch(surfaceHasPtyShell, async (name, args, ctx) => {
       // C4 (2026-07-12) — the TURN's abort signal now arrives via the
       // dispatch ctx (bridge polls session/cancel → ctrl.abort →
@@ -726,7 +729,7 @@ export function createDaemonRunTurn(
           dispatchCtx.surfaceQuestionChannels = [createAcpQuestionChannel(sid, pusher)];
         }
       }
-      return surface.dispatch(name, args, dispatchCtx);
+      return (turnSurface.getStore() ?? surface).dispatch(name, args, dispatchCtx);
     }),
     ...(surfaceHasPtyShell ? { budgetGrant: PTY_BUDGET_GRANT } : {}),
     onTurnComplete: ({ sessionId, newMessages }) => {
@@ -786,22 +789,25 @@ export function createDaemonRunTurn(
       // DESKTOP-PROJECT-CHAT-BIND — a member turn never names a project (owner desktop chat only).
       const projectTurnCtx = turnCtx.audience === 'member' ? withoutRequestedProject(turnCtx) : turnCtx;
       const requestedProject = requestedProjectFromPromptMeta(projectTurnCtx.promptMeta);
-      await withChatPersonaPrompt(personaPrompt, async () => {
+      await withChatPersonaPrompt(personaPrompt, () => conveneTurn.run({ project: requestedProject, member: turnCtx.audience === 'member' }, async () => {
         const projectCwd = resolveSessionProjectContext(turnCtx.sessionId, requestedProject)?.cwd;
+        const scopedSurface = withProjectRelations(surface, turnCtx.audience === 'member'
+          ? undefined : sessionProjectId(turnCtx.sessionId, requestedProject));
+        const run = () => turnSurface.run(scopedSurface, () => inner(projectTurnCtx));
         try {
           if (projectCwd || opts.acpSessionCwd) {
             // An ACP session's explicit cwd wins; the project folder is only the default when none was given (IA3 review).
             const explicitCwd = opts.acpSessionCwd && turnCtx.cwd ? turnCtx.cwd : undefined;
             const resolver = createToolCwdResolver({ tools: opts.tools ?? 'none', toolCwd: explicitCwd ?? projectCwd ?? turnCtx.cwd });
-            await turnToolCwd.run(resolver, () => inner(projectTurnCtx));
+            await turnToolCwd.run(resolver, run);
           } else {
-            await inner(projectTurnCtx);
+            await run();
           }
         } finally {
           // The turn wrote the conversation to disk — now it can carry the project (list, filters, later turns).
           bindSessionProject(turnCtx.sessionId, requestedProject);
         }
-      });
+      }));
     } finally {
       debugBridge?.dispose();
     }

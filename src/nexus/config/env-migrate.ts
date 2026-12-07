@@ -16,7 +16,7 @@
 import { patchUserConfig, readSwitchValue, writeSwitchValue } from './user-config.js';
 import { setSecret } from './secrets.js';
 import { listSwitches, expandTabSwitchId } from './switch-registry.js';
-import { makeSecretRef, type UserConfig } from './types.js';
+import { makeSecretRef } from './types.js';
 import { pushEvent, type NexusState } from '../state/state.js';
 import { debug } from '../../debug/log.js';
 import type { TabState } from '../kinds/types.js';
@@ -31,7 +31,7 @@ export interface EnvMigrateOpts {
   /** All currently-registered tabs (used to expand tab-scope switches). */
   tabs: TabState[];
   /** Test seam — defaults to process.env. */
-  envSource?: NodeJS.ProcessEnv;
+  envSource?: Readonly<Record<string, string | undefined>>;
 }
 
 export function migrateLegacyEnvToConfig(opts: EnvMigrateOpts): EnvMigrateResult {
@@ -67,10 +67,13 @@ export function migrateLegacyEnvToConfig(opts: EnvMigrateOpts): EnvMigrateResult
     }
   }
 
+  if (candidates.length === 0) return result;
+
+  const secretWritesQueued: { id: string; value: string }[] = [];
   // Read current config once; we apply patches in a single round-trip.
-  const cfg = patchUserConfig((c) => {
+  patchUserConfig((c) => {
     for (const cand of candidates) {
-      const existing = readSwitchValue(c as UserConfig, cand.switchId);
+      const existing = readSwitchValue(c, cand.switchId);
       if (existing !== undefined && existing !== '') {
         result.skipped.push({ switchId: cand.switchId, reason: 'already-set' });
         continue;
@@ -82,7 +85,7 @@ export function migrateLegacyEnvToConfig(opts: EnvMigrateOpts): EnvMigrateResult
         // Defer secret write to after patchUserConfig so we don't keep a
         // file handle open mid-mutate. We push to a side list.
         secretWritesQueued.push({ id: secretId, value });
-        writeSwitchValue(c as UserConfig, cand.switchId, makeSecretRef(secretId));
+        writeSwitchValue(c, cand.switchId, makeSecretRef(secretId));
         result.migrated.push({
           switchId: cand.switchId,
           legacyEnvName: cand.legacyEnvName,
@@ -90,7 +93,7 @@ export function migrateLegacyEnvToConfig(opts: EnvMigrateOpts): EnvMigrateResult
           storedAsSecretId: secretId,
         });
       } else {
-        writeSwitchValue(c as UserConfig, cand.switchId, value);
+        writeSwitchValue(c, cand.switchId, value);
         result.migrated.push({
           switchId: cand.switchId,
           legacyEnvName: cand.legacyEnvName,
@@ -98,10 +101,11 @@ export function migrateLegacyEnvToConfig(opts: EnvMigrateOpts): EnvMigrateResult
         });
       }
     }
+    if (result.migrated.length === 0) return false;
   });
 
   // Drain the queued secret writes (post-config persistence).
-  for (const sw of secretWritesQueued.splice(0)) {
+  for (const sw of secretWritesQueued) {
     setSecret(sw.id, sw.value);
   }
 
@@ -121,12 +125,8 @@ export function migrateLegacyEnvToConfig(opts: EnvMigrateOpts): EnvMigrateResult
       });
     }
   }
-  // Touch cfg to avoid lint complaints (it's already persisted).
-  void cfg;
   return result;
 }
-
-const secretWritesQueued: { id: string; value: string }[] = [];
 
 function secretIdFromMigration(tabId: string | undefined, switchTail: string): string {
   const safeTab = tabId ? tabId.replace(/[:/\\]/g, '_') : 'global';

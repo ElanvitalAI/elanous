@@ -14,10 +14,39 @@ version: 1
 
 # Body kinds — the same envelope · lease · notification for all four. rss_mb / cpu = what ONE task of that kind holds on its host.
 bodies:
+  gate:
+    # 출처: Apple M3 Ultra (32 logical CPUs), macOS, 2026-12-07 KST, POOL-GATE-RSS-MEASURE.
+    # /usr/bin/time -l RSS bytes / peak 1-second ps tree RSS KiB for each command, three runs each.
+    # bun test scripts/ratchets/always-ratchets.test.ts test/rules-contract.test.ts
+    #   2145288192/2124912, 2057748480/2019792, 2158673920/2122928
+    # node node_modules/typescript/bin/tsc -p <changed-file config> (origin/main~20..origin/main, root TS project)
+    #   5838209024/5692448, 5960007680/5788816, 5902925824/5726768
+    # bun test src/kit/fleet-conductor/pregate-room.test.ts
+    #   115163136/144, 113016832/144, 121520128/144
+    # Nearest-rank p90 of the greater RSS reading per run: 5960007680 bytes, rounded up to 256 MiB.
+    rss_mb: 5888
+    # 출처: Same host, date and commands above. /usr/bin/time -l real/user/sys seconds.
+    # Rules: 31.67/27.59/23.52, 32.33/23.97/26.66, 27.83/24.44/25.73
+    # Typecheck: 64.01/70.24/2.78, 47.44/59.87/1.81, 55.79/67.97/2.65
+    # Focused: 0.32/0.21/0.18, 0.25/0.22/0.14, 0.34/0.25/0.21
+    # Sum of user + sys over total wall time: 1.379 cores, rounded up.
+    cpu: 2
   in-process:    { rss_mb: 160,  cpu: 0.25 }   # an Agent inside the parent eln (no new process · waits on its LLM)
   child-harness: { rss_mb: 900,  cpu: 1 }      # a harness graph capsule in its own worktree (fleet-child-harness)
+  hetero-cli:    { rss_mb: 900,  cpu: 1 }      # 출처: HETERO-CLI-BODY-KIND provisional budget; live measurement is a follow-up.
   pod:           { rss_mb: 2048, cpu: 1 }      # a Pod from the pod pool — its slots are the pool's free count (freeSlots fact)
   hand-tab:      { rss_mb: 350,  cpu: 0.5 }    # an els pane (eln · codex · claude · agy) — interactive work
+
+# Each command runs one selected body. The prompt is passed as the final argument.
+cli_commands:
+  codex: [codex, exec, --skip-git-repo-check, --]
+  claude: [claude, --print, --]
+  agy: [agy, -p]
+  grok: [grok, -p]
+
+cli_supervision:
+  consecutive_start_failures: 3 # 출처: HETERO-CLI-BODY-KIND provisional retry policy
+  cool_off_s: 120              # 출처: HETERO-CLI-BODY-KIND provisional recovery window
 
 host:
   os_reserve_mb: 4096   # OS ⊕ the parent eln — never handed to tasks (a body fact carries the host's total/free RAM)
@@ -25,8 +54,8 @@ host:
 # Work shape → body preference order. The first kind with a fitting body wins; among bodies of that kind the one with the most
 # free RAM goes first (spread by RAM), name breaks ties.
 shapes:
-  light:       [in-process, child-harness, pod]
-  artifact:    [child-harness, pod, in-process]
+  light:       [in-process, hetero-cli, child-harness, pod]
+  artifact:    [child-harness, hetero-cli, pod, in-process]
   heavy:       [pod, child-harness, in-process]
   stateful:    [hand-tab, pod]          # multi-hour / persistent workspace — a seat with its own workspace, or an isolated Pod
   interactive: [hand-tab]

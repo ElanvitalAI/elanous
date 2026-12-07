@@ -1,0 +1,24 @@
+schema: 1
+policy_id: els-linux-peer-cred
+title: "ELS Linux SO_PEERCRED and /proc Ancestry Verification Policy"
+owner: HAND-AGY-1
+platforms:
+  supported:
+    - "darwin"
+    - "linux"
+linux:
+  sol_socket: 1
+  so_peercred: 17
+  so_peerpidfd: 77
+  ucred_bytes: 12
+  default_clk_tck: 100
+  libc_candidates:
+    - "libc.so.6"
+    - "libc.musl-x86_64.so.1"
+    - "libc.musl-aarch64.so.1"
+    - "libc.so"
+  require_controlling_tty_for_read_ancestry: true
+  reject_zombie_or_dead: true
+  require_boot_id: true
+  require_boot_time: true
+  fail_closed_on_unreadable_proc: true

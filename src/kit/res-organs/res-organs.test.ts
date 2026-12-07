@@ -3,12 +3,14 @@
 // The 12-03 shapes are anonymized (host-a = the flapping ready-pool host · host-b = the stale draining lease · host-gone = the
 // deleted VM · cloud-a = the VM hand host).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeClamps, activeHolds, clampCeilings, classifyStartFailure, censusHandRows, closeVerdict, pickBurst, readAbsent, recordChild, redactTail,
   resourceFacet, setAbsent, clearAbsent, supplyRow, swarmRows, vmHostRows, vmLeaseRows, withAbsentOverlay, writeClamp, writeHold, readSwarm, type CatalogHostLike, type LeaseLike } from './index.js';
-import { cloudStatesFrom, parseCloudMap, readVmOrgans } from './live.js';
+import { cloudStatesFrom, liveCloudStates, parseCloudMap, readVmOrgans } from './live.js';
+import type { CloudHostSnapshot } from '../../fleet/cloud-host-inventory.js';
 import { discoverWorkers, type PaneRow, type RegistryWorkerRow } from '../elan-resident/discovery.js';
 import { buildWorkerCensus, type CensusHand } from '../../worker/census.js';
 import { loadWorkerProfilePolicy, type RegistryFacts } from '../../worker/profile.js';
@@ -49,7 +51,7 @@ describe('vm-host rows — flapping · start-failed · absent · held', () => {
     const held = vmHostRows({ catalog: cloudCat([['host-a', 1.1]]), leases, holds: activeHolds(root, T0 + 15 * 60_000), absent: [], cloud: null, nowMs: T0 + 15 * 60_000, policy: POLICY });
     expect(held[0]!.status).toBe('held');
     expect([...guardianBlockedHosts(root, new Date(T0 + 15 * 60_000)).keys()]).toEqual(['host-a']);
-    const r = readyPick({ input: { stage: 'shadow', shadowDir: join(root, 'shadow') }, nodeInput: { root, hosts: ['host-a', 'host-b'] } }, { now: () => new Date(T0 + 15 * 60_000) });
+    const r = readyPick({ input: { stage: 'shadow', shadowDir: join(root, 'shadow') }, nodeInput: { root, hosts: ['host-a', 'host-b'] } }, { now: () => new Date(T0 + 15 * 60_000), burstHosts: () => ['host-a', 'host-b'] });
     expect((r.would as { readyPool: string }).readyPool).toBe('host-b');
     expect(activeHolds(root, T0 + 135 * 60_000).size).toBe(0);   // the hold expires — the undo
   });
@@ -90,6 +92,57 @@ describe('vm-lease rows — a draining lease that never closed (12-03 «stop exi
     expect(closeVerdict(vmLeaseRows([l], null, T0 + 40 * 60_000, POLICY)[0]!).ok).toBe(false);
     expect(vmLeaseRows([l], null, T0 + 20 * 60_000, POLICY)[0]!.status).toBe('draining');
   });
+});
+
+test('unmapped aws3: census-confirmed absence closes a draining lease; unavailable census remains unknown', () => {
+  expect(liveCloudStates(root, ['aws3'], 1000, () => { throw new Error('must not run without a map'); })).toBeNull();
+  mkdirSync(join(root, 'OP', 'tools'), { recursive: true });
+  writeFileSync(join(root, 'OP', 'tools', 'cloud-vm.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const measured: CloudHostSnapshot = { hosts: [], providers: [{ provider: 'aws', status: 'measured' }, { provider: 'gcp', status: 'measured' }] };
+  const unavailable: CloudHostSnapshot = { hosts: [], providers: [{ provider: 'aws', status: 'unavailable' }, { provider: 'gcp', status: 'measured' }] };
+  const l = lease({ id: 'L-aws3', host: 'aws3', state: 'draining' });
+  const absent = vmLeaseRows([l], liveCloudStates(root, ['aws3'], 1000, () => measured), T0 + 40 * 60_000, POLICY)[0]!;
+  expect(absent.facts.cloud).toBe('absent');
+  expect(closeVerdict(absent).ok).toBe(true);
+  const unknown = vmLeaseRows([l], liveCloudStates(root, ['aws3'], 1000, () => unavailable), T0 + 40 * 60_000, POLICY)[0]!;
+  expect(unknown.facts.cloud).toBe(null);
+  expect(closeVerdict(unknown)).toEqual({ ok: false, why: 'cloud state unknown — the lease stays draining (never closed blind)' });
+  const instance = { provider: 'aws' as const, id: 'i-123', name: 'aws3', state: 'running', protected: null };
+  const running = { ...measured, hosts: [instance] };
+  expect(liveCloudStates(root, ['aws3'], 1000, () => running)?.get('aws3')).toBe('running');
+  expect(liveCloudStates(root, ['aws3'], 1000, () => ({ ...running, hosts: [instance, instance] }))?.get('aws3')).toBeUndefined();
+  expect(liveCloudStates(root, ['aws3'], 1000, () => { throw new Error('census failed'); })?.get('aws3')).toBeUndefined();
+});
+
+test('an unmapped registry host matches its «elanous-<host>» cloud instance — never absent while that VM runs (12-07 jzey)', () => {
+  mkdirSync(join(root, 'OP', 'tools'), { recursive: true });
+  writeFileSync(join(root, 'OP', 'tools', 'cloud-vm.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const providers: CloudHostSnapshot['providers'] = [{ provider: 'aws', status: 'measured' }, { provider: 'gcp', status: 'measured' }];
+  const vm = (name: string, state: string) => ({ provider: 'aws' as const, id: `i-${name}`, name, state, protected: null });
+  const snap: CloudHostSnapshot = { providers, hosts: [vm('elanous-spot-aws-12061303-jzey', 'running'), vm('elanous-spot-aws-12062150-5o2n', 'terminated')] };
+  const m = liveCloudStates(root, ['spot-aws-12061303-jzey', 'spot-aws-12062150-5o2n', 'spot-aws-12061225-byc4'], 1000, () => snap)!;
+  expect(m.get('spot-aws-12061303-jzey')).toBe('running');
+  expect(m.get('spot-aws-12062150-5o2n')).toBe('stopped');
+  expect(m.get('spot-aws-12061225-byc4')).toBe('absent');
+});
+
+test('live census subprocess distinguishes provider failure from an empty census', () => {
+  const bin = join(root, 'bin'); mkdirSync(bin);
+  mkdirSync(join(root, 'OP', 'tools'), { recursive: true });
+  writeFileSync(join(root, 'OP', 'tools', 'cloud-vm.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'aws'), '#!/bin/sh\n[ "$FAIL_AWS" = 1 ] && exit 1\nprintf \'{"Reservations":[]}\'\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'gcloud'), '#!/bin/sh\nprintf \'[]\'\n', { mode: 0o755 });
+  const module = join(import.meta.dir, 'live.ts');
+  const code = `import { liveCloudStates } from ${JSON.stringify(module)}; console.log(JSON.stringify([...liveCloudStates(${JSON.stringify(root)}, ['aws3'], 10000)]));`;
+  const env = { ...process.env, HOME: root, XDG_CONFIG_HOME: root, ELANOUS_CONFIG_DIR: root, ELANOUS_STATE_DIR: root,
+    ELANOUS_RES_ACTUATOR_MAP: join(root, 'OP', 'tools', 'cloud-vm.sh'), PATH: `${bin}:${process.env.PATH}`, AWS_ACCESS_KEY_ID: 'test', AWS_SECRET_ACCESS_KEY: 'test' };
+  const run = (fail: string) => spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 20000, env: { ...env, FAIL_AWS: fail } });
+  const success = run('0');
+  expect(success.status).toBe(0);
+  expect(success.stdout.trim()).toBe('[["aws3","absent"]]');
+  const failure = run('1');
+  expect(failure.status).toBe(0);
+  expect(failure.stdout.trim()).toBe('[]');
 });
 
 describe('hands — the ONE worker census (WORKER-UNIFY: idle = the census)', () => {

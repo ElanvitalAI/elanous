@@ -13,7 +13,9 @@ import { parsePromptOutputSpec, type PromptOutputSpec } from '../prompt-output.j
 export type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number; main_thread?: { budget_ms: number; sub_timeout_ms: number } };
 /** GRAPH-LLM-JSON-OUTPUT — `output` declares the reply JSON (prompt-output.ts); without it the reply is stored as text. */
 export type PromptRecipe = { prompt: string; output?: PromptOutputSpec };
-export type Recipe = CommandRecipe | PromptRecipe | ({ approval: string } & Partial<CommandRecipe>);
+/** In-process recipe. Nodes call it as `handler:<name>`; it must not be rejected while parsing sibling command recipes. */
+export type HandlerRecipe = { handler: string; timeout_ms?: number };
+export type Recipe = CommandRecipe | PromptRecipe | HandlerRecipe | ({ approval: string } & Partial<CommandRecipe>);
 
 export function requiredContractForNode(node: GraphNodeSpec): string | undefined {
   if (node.requires !== undefined) {
@@ -143,6 +145,12 @@ export function recipesFor(path: string, recipeSource: string): Record<string, R
       recipes[id] = { approval: item.approval,
         ...(item.command === undefined ? {} : { command: item.command as string }),
         ...(item.dry_run_command === undefined ? {} : { dry_run_command: item.dry_run_command as string }),
+        ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }) };
+    } else if (Object.hasOwn(item, 'handler')) {
+      if (typeof item.handler !== 'string' || !item.handler.trim() ||
+        (item.timeout_ms !== undefined && (!Number.isSafeInteger(item.timeout_ms) || (item.timeout_ms as number) < 0)) ||
+        Object.keys(item).some(key => !['handler', 'timeout_ms'].includes(key))) throw new Error(`invalid recipe: ${id}`);
+      recipes[id] = { handler: item.handler,
         ...(item.timeout_ms === undefined ? {} : { timeout_ms: item.timeout_ms as number }) };
     } else {
       if (typeof item.command !== 'string' || !item.command.trim() ||

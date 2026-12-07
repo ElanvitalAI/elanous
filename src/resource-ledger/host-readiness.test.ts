@@ -2,9 +2,35 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { projectHostReadiness, readHostReadiness } from './host-readiness.js';
+import { evaluateVmStartEligibility, projectHostReadiness, readHostReadiness } from './host-readiness.js';
 import { collectHostReadinessTick } from './host-readiness-collector.js';
 import { readResourceLedger, recordHostReadinessHeartbeat, type HostReadinessHeartbeat } from './resource-ledger.js';
+
+test('VM start blocks keep-off', () => {
+  expect(evaluateVmStartEligibility({ eligible: true, keepOff: true, keepOn: false, state: 'active' }))
+    .toEqual({ eligible: false, reason: 'keep-off' });
+});
+
+test('VM start blocks retired even with keep-on', () => {
+  expect(evaluateVmStartEligibility({ eligible: true, keepOff: false, keepOn: false, state: 'retired' }))
+    .toEqual({ eligible: false, reason: 'retired' });
+  expect(evaluateVmStartEligibility({ eligible: true, keepOff: false, keepOn: true, state: 'retired' }))
+    .toEqual({ eligible: false, reason: 'retired' });
+});
+
+test('VM start gives keep-off precedence over keep-on', () => {
+  expect(evaluateVmStartEligibility({ eligible: true, keepOff: true, keepOn: true, state: 'active' }))
+    .toEqual({ eligible: false, reason: 'keep-off' });
+  expect(evaluateVmStartEligibility({ eligible: false, keepOff: true, keepOn: true, state: 'retired' }))
+    .toEqual({ eligible: false, reason: 'keep-off' });
+});
+
+test('VM start preserves existing eligibility without prohibitions', () => {
+  expect(evaluateVmStartEligibility({ eligible: true, keepOff: false, keepOn: false, state: 'active' }))
+    .toEqual({ eligible: true });
+  expect(evaluateVmStartEligibility({ eligible: false, keepOff: false, keepOn: true, state: 'active' }))
+    .toEqual({ eligible: false, reason: 'ineligible' });
+});
 
 // Source: BRIEF-LOCAL-FIRST-PLACEMENT-1111.md, rubric v1; samples span the four host grades and stale heartbeat boundary.
 const heartbeat = (host: string, at: string, overrides: Partial<HostReadinessHeartbeat> = {}): HostReadinessHeartbeat => ({

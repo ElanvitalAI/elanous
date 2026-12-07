@@ -60,6 +60,7 @@ import { childToolProfile } from '../agent/tool-profile.js';
 import { escalationAllowedForProvider } from './rework-policy.js';
 import { getUserConfig, resolveActiveProvider, resolveRoleLlm } from '../user-config.js';
 import { planWorkRoute, recordLaunchRoute, resolveWorkRouteMode, windowAccountLaunch, type WindowAccountLaunch, type WorkRoutePlan } from './work-route.js';
+import { liveRelayBodyEnv } from '../llm/brain-relay/body-door.js';
 import { readAccountWindowSnapshot, readRouterMixSnapshot } from '../model-tier/account-window-snapshot.js';
 import type { AccountState, CoreMode } from '../model-tier/orchestration-core.js';
 import type { RunLedgerEntry } from './run-ledger.js';
@@ -942,6 +943,8 @@ export interface HeadlessGoalLoopPtyOptions {
   configDir?: string;
   /** Explicit isolated-child environment overrides (e.g. fake provider devices in SIM worlds). */
   childEnv?: Readonly<Record<string, string>>;
+  /** BRAIN-DOOR seam (tests · sims): the brain door's env for this child (default = liveRelayBodyEnv — mix.yaml hq_relay.bodies). */
+  relayBodyEnv?: (kind: string, priorModel: string | null | undefined) => Record<string, string>;
   /** ★ K run-identity — 이 실행이 속한 per-run join anchor. 미지정 시 상속(env) → 없으면 canonical mint
    *  (`perCallRunId`). 호출자(runSelfImplement)가 지정하면 **리워크 라운드가 하나의 runId 를 공유**해
    *  `elanous self run <runId>` 가 그 self-implement 전체를 조인한다. */
@@ -1447,6 +1450,9 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
       ...childLlmSelectionEnv(childLlm ?? (implementRole ? { provider: implementRole.provider, model: implementRole.model, source: 'config' } : undefined)),
       // COST-OPTIMIZER-WINDOW-AWARE — `harness.windowAccounts: on` 이고 창 선택기가 같은 provider 의 다른 계정을 골랐을 때만.
       ...windowAccount.env,
+      // BRAIN-DOOR (WORKER-UNIFY §20-7): when mix.yaml hq_relay.bodies routes this body through the HQ relay here, the child thinks
+      //   with `hq:<backend>` (no local subscription credential) and the model above becomes its fallback brain · else {} (as before).
+      ...(opts.relayBodyEnv ?? liveRelayBodyEnv)('self-implement', childLlm?.model ?? implementRole?.model ?? process.env.ELANOUS_LLM_MODEL),
       // 결정 2026-09-23 — 명시 childLlm 은 «같은 provider» 사다리 안에서만 한 칸 승급한다(없으면 승급 안 함).
       //   미지정 경로는 기존 티어(codex sol 등)를 그대로 쓴다.
       // 대표 2026-09-25 (B9) — 유효 provider 가 codex·anthropic 이면 승급하지 않는다.

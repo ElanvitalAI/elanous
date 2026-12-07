@@ -311,6 +311,11 @@
       "reason": "a big goal listing 4 new files → plan over those new files accepted → 2 sub-cells run",
       "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
     },
+    "worker/GOAL-RUBRIC-ATOMIC-MULTI-MODULE": {
+      "expect": "green",
+      "reason": "One atomic three-module goal reaches the launch batch intact and the independent three-module goal splits",
+      "greenSince": "2026-12-07 GOAL-RUBRIC-ATOMIC-MULTI-MODULE"
+    },
     "worker/DECOMPOSE-BATCH-SIXTEEN": {
       "expect": "green",
       "reason": "16 mixed goals → launched 13 of 16 (2 indivisible as one capsule) · 2 decomposed · 1 needs-design",

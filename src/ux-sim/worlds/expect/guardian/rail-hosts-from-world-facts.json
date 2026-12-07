@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/RAIL-NEW-SPOT": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-3",
+      "reason": "Catch-up installs the pinned SHA on a newly listed spot worker and records READY."
+    },
+    "guardian/RAIL-UNSAFE-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-3",
+      "reason": "Catch-up rejects an unsafe hostname even when the registry advertises it."
+    },
+    "guardian/RAIL-PRE-CRON-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-3",
+      "reason": "Remote installation failure is reported with its exit status and the rail exits nonzero."
+    },
+    "guardian/RAIL-LINUX-HQ-PARTIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-3",
+      "reason": "Linux headquarters updates itself and the listed workers and skips mirror and image pin work."
+    }
+  }
+}

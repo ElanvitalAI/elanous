@@ -63,7 +63,10 @@ arg:
     - { id: hot-file-serialize, fact: file_conflicts, at_least: 3, action: serialize }
     # A resolution type whose success rate falls under this (with at least min_samples runs) is skipped: the LLM step goes
     # straight to the decision card (no spend on a resolver that keeps failing) · a known-pattern type falls back to the LLM.
-    - { id: llm-low-success, fact: success_rate.llm, below: 0.3, min_samples: 5, action: skip-llm }
+    # SMART-MERGE-SKIP-LLM-LATCH (12-07 · Claude OP P0): counted per resolved FILE the rule latched — 12-07 9/33 files = 0.27 while
+    # 7/17 runs = 0.41 merged; skipped, no new sample came, so it held for the whole 24 h window (61 runs → 53 cards). unit: run =
+    # one run one sample · probe_every_min = half-open: one LLM try when the last one is this old → the rate can recover by itself.
+    - { id: llm-low-success, fact: success_rate.llm, below: 0.3, min_samples: 5, unit: run, probe_every_min: 30, action: skip-llm }
     - { id: known-low-success, fact: success_rate.known, below: 0.5, min_samples: 5, action: known-to-llm }
 
 # Failure → the author's decision card (kit/incident) after autopsy@1 · the lesson goes to the landing knowhow ledger

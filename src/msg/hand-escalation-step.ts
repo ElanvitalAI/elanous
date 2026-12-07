@@ -19,7 +19,7 @@
 // block · 판단 근거 = ✋ age at its receiver ⊕ the broadcast's refs ⊕ the msg store counts · 수복과 인계 = the hop's
 // escalation goes to the next rung; an unscoped hold becomes OP's decision.
 import type { MsgStore } from './msg-store.js';
-import { appendOnce, dedupeHands, HAND_AUTO_ESCALATE_AFTER_MS, HAND_CEO, HAND_CEO_COPY_TO, handClosedOn, openHands, readHandMail, readHandMailsSince,
+import { appendOnce, dedupeHands, escalateOwnerHand, isOwnerRoutedHand, HAND_AUTO_ESCALATE_AFTER_MS, HAND_CEO, HAND_CEO_COPY_TO, handClosedOn, openHands, readHandMail, readHandMailsSince,
   type CeoCard, type FederationLadder } from './hand-raise-ladder.js';
 
 // 출처: CEO 11-26 23:xx — ✋ unanswered 13 h; the 2 h sweep window hid them. One day covers any overnight silence.
@@ -38,14 +38,25 @@ export interface EscalationDeps {
   readonly log?: (event: string, data: Record<string, unknown>) => void;
 }
 
-export interface EscalationRow { readonly msgId: number; readonly from: string; readonly to: string; readonly hop: 'coordinator→OP' | 'OP→CEO'; readonly waitedMin: number; readonly members: number; readonly mailId: number | null; readonly fresh: boolean }
+export interface EscalationRow { readonly msgId: number; readonly from: string; readonly to: string; readonly hop: 'owner→OP' | 'coordinator→OP' | 'OP→CEO'; readonly waitedMin: number; readonly members: number; readonly mailId: number | null; readonly fresh: boolean }
 
 /** ① One pass: escalate every open ✋ one rung past a silent coordinator / a silent OP. */
 export function escalationStep(store: MsgStore, deps: EscalationDeps): EscalationRow[] {
   const now = deps.now();
   const hq = canon(deps.ladder.hq);
-  const groups = dedupeHands(openHands(store, { now, ladder: deps.ladder, windowMs: ESCALATION_LOOKBACK_MS }));
+  const opens = openHands(store, { now, ladder: deps.ladder, windowMs: ESCALATION_LOOKBACK_MS });
+  const routed = (hand: typeof opens[number]) => canon(hand.receiver) !== hq && isOwnerRoutedHand(hand);
+  const groups = dedupeHands(opens.filter(hand => !routed(hand)));
   const out: EscalationRow[] = [];
+  for (const hand of opens) {
+    if (!deps.live || !routed(hand)) continue;
+    const mail = escalateOwnerHand(store, hand, deps.ladder);
+    if (!mail) continue;
+    const row = { msgId: hand.id, from: hand.receiver, to: hq, hop: 'owner→OP' as const,
+      waitedMin: mins(hand.waitedMs), members: 1, mailId: mail.id, fresh: true };
+    out.push(row);
+    deps.log?.('fedwatch.escalated', row);
+  }
   for (const g of groups) {
     const hand = g.lead;
     if (hand.waitedMs < HAND_AUTO_ESCALATE_AFTER_MS) continue;

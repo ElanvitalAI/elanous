@@ -57,6 +57,8 @@ export interface BrainRelayDeps {
   /** end every parked turn of one relay session (capsule closed · silent past tool_result_wait_sec) */
   endSession(sessionId: string, reason: string): number;
   record(row: RelayAuditRow): void;
+  shipMission?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
+    { ok: true; head: string; url: string } | { ok: false; code: string; status: number }>;
   now?: () => number;
 }
 
@@ -155,6 +157,17 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     const capsuleKey = `${peer}/${capsule}`;
     const sessionKey = relaySessionId(peer, capsule, conversation);
 
+    if (url.pathname === `${BRAIN_RELAY_PATH}/ship-mission`) {
+      if (!deps.shipMission) return refuse('not-found', 404, capsule);
+      if (!deps.policy().enabled) return refuse('disabled', 503, capsule);
+      let result: Awaited<ReturnType<NonNullable<BrainRelayDeps['shipMission']>>>;
+      try { result = await deps.shipMission(peer, body, request.signal); }
+      catch { result = { ok: false, code: 'shipment-failed', status: 502 }; }
+      deps.record({ ...base, backend: null, ref: null, outcome: result.ok ? 'ok' : 'error',
+        code: result.ok ? 'mission-shipped' : result.code, ms: now() - started });
+      return result.ok ? json({ head: result.head, url: result.url }) : json({ error: { code: result.code } }, result.status);
+    }
+
     if (url.pathname === `${BRAIN_RELAY_PATH}/close`) {
       // one conversation, or every conversation this capsule has parked (from this peer only)
       const prefix = relaySessionId(peer, capsule);
@@ -187,7 +200,19 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     const spilled: string[] = [];
     // the conversation comes back to its parked turn: it continues on the slot it holds, where it is parked (no new admission)
     const parked = parkedLeases.get(sessionKey);
-    if (parked) { parkedLeases.delete(sessionKey); slot = { ok: true, release: parked.release, waitedMs: 0, queuedAt: null }; backendNow = parked.backend; }
+    if (parked) {
+      parkedLeases.delete(sessionKey);
+      // re-checked on resume: the backend went off / cooled / its payer reached the cap (or lost its route) while the turn was parked
+      // → the parked session ends and its slot goes back; this turn is admitted afresh below (spill · fallback as for any turn)
+      const now_ = deps.admission.check(parked.backend);
+      if (now_ || !deps.refOf(parked.backend)) {
+        parked.release();
+        clearIdle(sessionKey);
+        lastBackend.delete(sessionKey);
+        deps.endSession(sessionKey, `The parked turn ended: ${now_?.detail ?? `${parked.backend} has no route now`}.`);
+        spilled.push(`${parked.backend}:${now_?.refusal ?? 'disabled'}(parked)`);
+      } else { slot = { ok: true, release: parked.release, waitedMs: 0, queuedAt: null }; backendNow = parked.backend; }
+    }
     if (!slot) for (const id of order) {
       if (!deps.refOf(id)) continue;
       const r = await deps.admission.admit(id, capsuleKey, upstream.signal, { queue: false });
@@ -210,7 +235,14 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     const previous = lastBackend.get(sessionKey);
     if (previous && previous !== backend) deps.endSession(sessionKey, `The conversation moved from ${previous} to ${backend}.`);
     lastBackend.delete(sessionKey);
-    const route = deps.refOf(backend)!;
+    const route = deps.refOf(backend);
+    if (!route) {
+      // the policy changed while this turn waited for its slot: give the slot back and refuse (the capsule falls back)
+      lease.release();
+      request.signal.removeEventListener('abort', onGone);
+      deps.record({ ...base, backend, ref: null, outcome: 'refused', code: 'disabled', ms: now() - started });
+      return json({ error: { code: 'disabled', status: 503, retryable: false, detail: `${backend} has no route now (policy changed)` } }, 503);
+    }
     const ref = route.ref;
 
     const wire = (body.options && typeof body.options === 'object' && !Array.isArray(body.options) ? body.options : {}) as Record<string, unknown>;

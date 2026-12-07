@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/MISSION-ENV-ALLOWLIST-SECRET-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The mission worker drops unlisted variables. A host with the native subscription login starts the CLI with no key; without it, only an active instance lease starts it. Missing, expired, and revoked leases prevent spawn."
+    }
+  }
+}

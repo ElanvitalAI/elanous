@@ -17,6 +17,7 @@ import {
   type DesktopNewProjectPolicy,
 } from '../../../../src/maturity/desktop-new-project';
 import type { DaemonClient } from './daemon-client';
+import { NEW_CHAT_QUERY } from './desktop-space';
 import { chatSwitchFor } from './project-chat-list';
 
 export function loadDesktopNewProjectPolicy(raw: unknown): DesktopNewProjectPolicy {
@@ -99,7 +100,8 @@ export async function startInProject(
 ): Promise<string> {
   try { await call(client, '/v1/desktop/active-project', { method: 'POST', body: { projectId: project.id } }); } catch { /* the page still opens */ }
   const move = chatSwitchFor(null, project.id, deps.newSessionId());
-  const url = move.kind === 'load' ? move.url : newProjectChatRoute(project.id);
+  const projectUrl = move.kind === 'load' ? move.url : newProjectChatRoute(project.id);
+  const url = `${projectUrl}&${NEW_CHAT_QUERY}=`;
   if (move.kind === 'load') { try { deps.storage?.setItem(move.slotKey, move.sessionId); } catch { /* the page opens its remembered chat */ } }
   deps.go(url);
   return url;

@@ -4,6 +4,31 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { bodyNodeInput, bodySignedOut, createBodyHandler, loadBodyHandlerPolicy, mixBodyFallback, nextBodies, parseBodyFallback, parseBodyHandlerPolicy, tryReason } from './body-handler.js';
 import { fallbackEnvelopes, loadHeteroBodyContract, parseHandoffReference, verifyHandoffManifest } from '../kit/hetero-body/contract.js';
+import { defaultProductionInProcessHandlers } from './in-process-registry.js';
+import { runGraph } from './runner.js';
+
+test('production registry does not dispatch the shared hand-turn unit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hand-registry-baseline-'));
+  try {
+    const registry = defaultProductionInProcessHandlers();
+    expect(Object.hasOwn(registry, 'hand-turn')).toBe(false);
+    writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+    const graph = join(root, 'graph.yaml');
+    writeFileSync(graph, `graph_id: hand-registry-baseline
+version: 1
+entry_node: hand
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: hand, kind: agent, recipe: 'handler:hand-turn', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: hand, on: outcome, map: { completed: done, invalid: failed } }
+`);
+    await expect(runGraph(graph, { input: { task: 'baseline' }, deps: { root } }))
+      .rejects.toThrow('unknown in-process handler for hand: hand-turn');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 const c = loadHeteroBodyContract();
 

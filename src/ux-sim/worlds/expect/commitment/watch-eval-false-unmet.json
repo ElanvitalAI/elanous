@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "commitment/WATCH-EVAL-FALSE-UNMET": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic board and merge events close both commitments through the scheduled sweep."
+    }
+  }
+}

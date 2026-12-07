@@ -6,6 +6,7 @@
  * Private signing keys remain strictly server-side and are never serialized to HTTP responses.
  */
 import { Database } from 'bun:sqlite';
+import { ensureOrgsSchema } from './org-schema';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -121,17 +122,8 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
 
   // Idempotent coexistence with ENT-ORG-LEDGER / ENT-ADMIN-CLI tables in members.sqlite.
+  ensureOrgsSchema(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS orgs (
-      id TEXT PRIMARY KEY,
-      slug TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'active',
-      plan_id TEXT NOT NULL DEFAULT 'enterprise-trial',
-      trial_ends_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS org_memberships (
       id TEXT PRIMARY KEY,
       org_id TEXT NOT NULL,
@@ -213,14 +205,11 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
     return next;
   };
 
-  const nameColumn = db.query('PRAGMA table_info(orgs)').all()
-    .some(column => (column as { name: string }).name === 'display_name') ? 'display_name' : 'name';
-
   return {
     ensureOrg(input) {
       const slug = input.slug.trim().toLowerCase();
       if (!ORG_SLUG_RE.test(slug)) throw new Error(`invalid org slug: ${input.slug}`);
-      const existing = db.query('SELECT id, slug, name, status FROM orgs WHERE slug = ?').get(slug) as OrgMarketOrgRecord | null;
+      const existing = db.query('SELECT id, slug, display_name AS name, status FROM orgs WHERE slug = ?').get(slug) as OrgMarketOrgRecord | null;
       if (existing) return existing;
       const id = input.id?.trim() || `org_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const name = input.name.trim();
@@ -228,8 +217,8 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
       const status = input.status ?? 'active';
       const ts = now().toISOString();
       db.query(
-        'INSERT INTO orgs (id, slug, name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-      ).run(id, slug, name, status, ts, ts);
+        'INSERT INTO orgs (id, slug, display_name, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(id, slug, name, status, '', ts, ts);
       ensureKeyRow(id);
       currentSequence(id);
       return { id, slug, name, status };
@@ -255,7 +244,7 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
       const cleaned = idOrSlug.trim();
       if (!cleaned) return null;
       const row = db
-        .query(`SELECT id, slug, ${nameColumn} AS name, status FROM orgs WHERE id = ? OR slug = ? LIMIT 1`)
+        .query(`SELECT id, slug, display_name AS name, status FROM orgs WHERE id = ? OR slug = ? LIMIT 1`)
         .get(cleaned, cleaned.toLowerCase()) as OrgMarketOrgRecord | null;
       return row ?? null;
     },
@@ -263,7 +252,7 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
     activeOrgsForMember(memberId) {
       return db
         .query(
-          `SELECT DISTINCT o.id, o.slug, o.${nameColumn} AS name, o.status
+          `SELECT DISTINCT o.id, o.slug, o.display_name AS name, o.status
            FROM orgs o
            INNER JOIN org_memberships m ON m.org_id = o.id
            WHERE m.member_id = ? AND m.left_at IS NULL AND o.status NOT IN ('deleted', 'suspended')

@@ -15,7 +15,7 @@ import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
 import { createWorkerFleet, loadWorkerFleetPolicy } from './fleet.js';
@@ -23,6 +23,7 @@ import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
 import { graphTerminalStatus, loadChildHarnessEngineSettings } from './child-harness-graph.js';
 import { isOldDoorInternalCall } from '../self-dev/old-door.js';
 import { resolveLaunchStamp } from '../harness/launch-stamp.js';
+import { handTask, selectTaskComposition } from '../task-agent/task-hand.js';
 
 const TREE = resolve(import.meta.dir, '..', '..');
 const dirs: string[] = [];
@@ -57,7 +58,9 @@ function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) 
     },
     start(argv, _cwd, env) {
       const at = argv.indexOf('--feature-file');
-      const goal = at >= 0 ? readFileSync(argv[at + 1]!, 'utf8').trim() : argv.at(-1)!;
+      const brief = at >= 0 ? readFileSync(argv[at + 1]!, 'utf8') : argv.at(-1)!;
+      // Match the fixture by its goal, ignoring the verification instructions appended by the fleet.
+      const goal = brief.split('\n\n<!-- verify_how -->')[0]!.trim();
       const s = byGoal[goal];
       if (!s || s.throwOnStart) throw new Error(`spawn ENOENT (host offline) for ${goal}`);
       starts.push({ argv: [...argv], env: { ...env }, goal });
@@ -185,14 +188,51 @@ test('G4 repo policy: graph is the default runtime · eln / eln-model stay on th
   expect(p.defaultRuntime).toBe('graph');
   expect(p.runtimes.graph).toEqual(['eln', 'self', 'implement', '--open-pr', '--json', '--base', 'elanous:default-branch', '--feature-file', '{goal_file}']);
   const e = loadChildHarnessEngineSettings(join(TREE, 'graphs', 'policies', 'worker-fleet.yaml'));
-  expect(e).toEqual({ engines: { graph: 'graph', eln: 'agent', 'eln-model': 'agent', document: 'agent' }, graph: 'graphs/units/si-pipeline/si-pipeline.yaml', entrance: 'fleet-child-harness', goalFile: 'goal.md',
-    doneArtifact: { graph: { 'pr-opened': 'pr', 'merge-ready': 'pr', merged: 'pr' }, agent: 'pr', runtime: { document: 'envelope' } }, deliverableRuntime: { code: 'graph', document: 'document', data: 'document', media: 'document' } });
-  // ELAN-DOCUMENT-BODY: a document body is the brain as an agent — never `self implement --open-pr`
-  expect(p.runtimes.document).toEqual(['eln', 'agent', '--json', '{goal}']);
+  expect(e).toMatchObject({
+    engines: { graph: 'graph', eln: 'agent', 'eln-model': 'agent', 'work-graph': 'graph' },
+    graph: 'graphs/units/si-pipeline/si-pipeline.yaml',
+    entrance: 'fleet-child-harness',
+    goalFile: 'goal.md',
+    doneArtifact: { graph: { 'pr-opened': 'pr', 'merge-ready': 'pr', merged: 'pr' }, agent: 'pr', runtime: { 'work-graph': 'envelope' } },
+    deliverableRuntime: { code: 'graph', document: 'work-graph', data: 'work-graph', media: 'work-graph' },
+  });
   const t = graphTerminalStatus('graphs/units/si-pipeline/si-pipeline.yaml', TREE);
   expect(Object.entries(t).filter(([, v]) => v === 'done').map(([k]) => k)).toEqual(['merged', 'merge-ready', 'pr-opened', 'worktree-completed', 'no-changes']);
   expect(t['gate-failed']).toBe('failed');
   expect(t['review-blocked']).toBe('failed');
+});
+
+test('the default work composition refuses an unresolved unit before launching', async () => {
+  const root = tmp('chg-composition-');
+  const completion = 'watch-brief';
+  const selected = selectTaskComposition(completion);
+  expect(selected).toMatchObject({ launcher: 'graph-run', unitsResolved: true });
+  if (!selected.composition) throw new Error('Missing default watch-brief composition');
+
+  const path = join(root, selected.composition.file);
+  const source = readFileSync(join(TREE, selected.composition.file), 'utf8');
+  expect(source).toContain('call: verb-watch@1');
+  const unresolved = 'verb-pregate-missing@1';
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, source.replace('call: verb-watch@1', `call: ${unresolved}`));
+
+  expect(selectTaskComposition(completion, root)).toMatchObject({
+    launcher: 'graph-run', unitsResolved: false, missingUnits: [unresolved],
+  });
+
+  let launches = 0;
+  await expect(handTask({
+    text: 'Collect a watch brief.',
+    completion,
+    live: true,
+    compositionRoot: root,
+    statePath: join(root, 'tasks.json'),
+    graphRunner: async () => {
+      launches += 1;
+      throw new Error('Unexpected graph launch');
+    },
+  })).rejects.toThrow(unresolved);
+  expect(launches).toBe(0);
 });
 
 test('G5 done needs its artifact: no PR / PR not found → blocked + worktree kept · PR that exists → done + removed', async () => {

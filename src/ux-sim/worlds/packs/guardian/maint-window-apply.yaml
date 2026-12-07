@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-MAINT-WINDOW-APPLY
+    module: src/ux-sim/sim-world/guardian/maint-window-apply.ts

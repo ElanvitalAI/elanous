@@ -53,7 +53,7 @@ actors:
   COS:            { kind: loop, area: OP 비서실장 · 알림·상향·요약 한 문(OP 수신) · 단계 불균형 카드(파이프라인 단계 상한) — 항상성 행동은 하지 않는다(행위자 = GUARDIAN), answerable: budget, sla_min: 10, up: OP, down: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK, TRAIN-MANAGER], deputy: OP, primary_kpi: stage_balance_breaches, kpis: { stage_balance_breaches: at_most, kpi_drop_why_card_lag_min: at_most } }
   # RNR-REFRESH-1203 손 셋(한 손에 주인 하나씩): 노는 손(준비 칸 두고 쉼) = DSP · 일하다 멈춘 손 = RUN-DOCTOR · 손 풀 규모·배치·새 손 발견 = GUARDIAN.
   # DSP 의 «쉬는 손» 은 로컬 탭 · 원격 VM 손 · ACP 구독 손(agy·claude · gcp3/aws2) 전부를 센다(원천 하나 = 수호자 hand-pool) — 12-03 실측 DSP 0 vs fed kpi 3 · 수호자 1~2.
-  DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸(사실 필터 · 임대·WIP 손 제외 · 직접 claim) · 노는 손 0(로컬·VM·ACP 손 전부), answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN, RUN-DOCTOR], deputy: BRD, primary_kpi: hand_switch_p50_min }
+  DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸(사실 필터 · 임대·WIP 손 제외 · 직접 claim) · 노는 손 0(로컬·VM·ACP 손 전부), answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN, RUN-DOCTOR], deputy: BRD, primary_kpi: hand_switch_p50_min, kpis: { idle_hands_with_ready_cells: at_most } }
   # GUARDIAN-CAPACITY-DOOR (대표 12-01 «수호자가 자원 관리 책임을 지고 답을»): 머신·슬롯·VM·현황 = GUARDIAN 에 던진다 — 자원 문
   # (graphs/policies/doors/resource.yaml: res:status · res:gate:<n> · res:need · res:release:<host>) 이 같은 틱(1분 맥박)에 집행·영수 답
   GUARDIAN:       { kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min }
@@ -70,13 +70,13 @@ actors:
   MEMORY-STEWARD: { kind: loop, area: 메모리 집사 · 기억 정리·회상 카나리, answerable: budget, sla_min: 60, up: OP }
   # TC-SUPER-AGENT (#41188 · 그림자 · agent.yaml levels.start shadow): TC 기술·착지·수리 판단 그림자 일치율 측정 — 실행 A 없음(배정 = DSP)
   TC-SUPER-AGENT: { kind: loop, area: TC 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [TC] }
-  # MK-SUPER-AGENT · UX-SUPER-AGENT ( graphs/loop-agents/mk-super-agent · ux-super-agent · 그림자 — supervisor.duty escalation-parent → L0 = OP ): MK·UX 판단 그림자 일치율 측정 — 실행 A 없음
-  MK-SUPER-AGENT: { kind: loop, area: MK 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [MK] }
-  UX-SUPER-AGENT: { kind: loop, area: UX 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [UX] }
+  # MK and UX coordinators share the TC graph and measure agreement in their own spaces.
+  MK-SUPER-AGENT: { kind: loop, area: MK scoped coordination and decision agreement, answerable: budget, sla_min: 60, up: OP, side: [MK] }
+  UX-SUPER-AGENT: { kind: loop, area: UX scoped coordination and decision agreement, answerable: budget, sla_min: 60, up: OP, side: [UX] }
   # COORD-PROBE-30M (대표 12-05 08:43·08:50·08:51 · 내부 문서 `FEDERATION-HOMEOSTASIS`): 진단 엘란 = 조율자의 조율자 · 감독의 감독 —
   # 활력 징후 7 ⊕ 인프라 위생 → 등급 · 처방은 수호자 원장 행(행동 A = GUARDIAN) · 다음 주기 검증 · 손은 쓰지 않는다 · 상향 OP · 요약 COS
   FED-AUDITOR:    { kind: loop, area: 연방 항상성 진단 · 조율자 활력 징후 7 · 인프라 위생 · 처방(수호자 원장 행) · 다음 주기 검증, answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, COS, RUN-DOCTOR] }
-  # AUD (SUP 대표 · 감독 감사관 그래프 몸 supervisor-auditor-agent) 는 행위자가 아니다 — addresses.yaml 이 AUD → JUDGE-BUTLER 로 전달(주인 = 판정 집사)
+  # AUD reads audit requests on the existing supervisor-auditor-agent tick.
   # GATE-DESK (게이트 접수처 · 수호자 산하 · 내부 문서 `GATE-INTAKE` · 2b 착지 = 루프 에이전트 v4 graphs/loop-agents/gate-desk): 수요 → 증설·축소 요청 행 · 집행은 GUARDIAN
   # PIPELINE-RNR-ONE-STREAM: pregate 단계 A(옛 GUARDIAN) — 실행 문 주인 = 책임 주인 · 수호자 = 공급(옆) · 둘째 칸 = COS
   GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: COS, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER], deputy: GUARDIAN }
@@ -172,10 +172,13 @@ kpi_tree:
   root: lands_per_hour
   stages:
     - { stage: 공급,     kpi: ready_cells,                  sign: '+', measure: readyCells,     want: { at_least: $targets.lands_per_hour } }
+    - { stage: Ready to claim, owner: BRD, kpi: ready_to_claim_per_hour, sign: '+', measure: readyToClaimPerH, want: { at_least: $targets.lands_per_hour } }
+    - { stage: 막힘 자가 치유, kpi: block_resolve_p50_min, sign: '-', measure: blockResolveP50Min, want: { at_most: 60 } }
+    - { stage: 연방 항상성 복구, kpi: prescription_consume_p50_min, sign: '-', measure: prescriptionConsumeP50Min, want: { at_most: 30 } }
     - { stage: 배정,     kpi: idle_hands_with_ready_cells,  sign: '-', measure: idleHands,      want: { at_most: 0 } }
     - { stage: 배정-전환, owner: DSP, kpi: hand_switch_p50_min, sign: '-', measure: handSwitchP50, want: { at_most: 3 } }   # 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) p50 · 10분 넘는 손 = hand-switch-slow 사건 · kit/work-pull/hand-switch
     - { stage: 배정-가동, owner: DSP, kpi: working_hands_ratio, sign: '+', measure: null, want: null }   # 일하는 손 비율(대표 12-03 17:00) · 워커 센서스 하나 · 원인 나눔 C = RUN-DOCTOR(멈춤)·GUARDIAN(공급) · <agentHome>/working-hands.json · 상황판 숫자 미연결(미측정)
-    - { stage: 구현-공급, owner: DSP, kpi: fleet_goals_to_pr_ratio, sign: '+', measure: null, want: null }   # FLEET-YIELD-KPI · 함대 지휘자 깔때기(캡슐 실행 → PR) · <agentHome dsp>/fleet-yield.json · 처방 = 지휘자 autopsy(salvage→repair · split · infra) · 상황판 숫자 미연결
+    - { stage: 구현-공급, owner: DSP, kpi: fleet_goals_to_pr_ratio, sign: '+', measure: fleetGoalsToPrRatio, want: { at_least: 0.3 } }   # FLEET-YIELD-KPI · 함대 지휘자 깔때기(캡슐 실행 → PR) · <agentHome dsp>/fleet-yield.json · 처방 = 지휘자 autopsy(salvage→repair · split · infra)
     - { stage: 구현,     kpi: re_success_ratio,             sign: '+', measure: null,           want: null }   # A = RUN-DOCTOR · 상황판에 재성공 비율 숫자가 아직 없다(미측정)
     - { stage: 손 정지,  kpi: stalled_hands_over_10m,        sign: '-', measure: null,           want: null }   # A = RUN-DOCTOR · 10분+ 정지 손 0 (graphs/policies/hand-stall.yaml · <agentHome>/hand-stall-kpi.json)
     # PIPELINE-RNR-ONE-STREAM: 파이프라인 단계(graphs/contracts/pipeline.yaml order)의 measure null = eln federation lint error · want = A 의 agent.yaml KPI 목표와 같은 값
@@ -459,7 +462,7 @@ rnr:
       R: [TRAIN-MANAGER, GATE-DESK, JUDGE-BUTLER, GUARDIAN, REVIEW-LOOP, TC]   # 영수·pregate·재게이트 = GATE-DESK · 판정 = JUDGE-BUTLER · 호스트·슬롯(원장 health) = GUARDIAN · 리뷰 = REVIEW-LOOP · 코드 결함 = TC · 착지 줄 = A
       C: [FED-AUDITOR, CLAUDE-OP]   # 진단 교차 = FED-AUDITOR · Claude OP = 감사만(행동 0)
       I: [COS]                      # 1h 안 1위 미해소 = 한 단계 위(올림 1단)
-      kpis: [land_refusal_top1_cleared_1h, land_regate_same_identity, land_ready_but_zero_ticks]
+      kpis: [land_refusal_top1_cleared_1h, land_regate_same_identity, land_ready_but_zero_ticks, review_waiver_decision_age_min]
       note: 감독자 권한(reroute · repair · hitl)으로 v2 그래프를 조정 — 사유 코드만(정규식 0) · 모르는 코드 = 그래프 두뇌 한 번(원장에 기억) · 같은 identity 재게이트 0 · ready 인데 착지 0 연속 = 모순
       action_rights:
         commands: [eln signal ls, eln signal respond, eln msg post]
@@ -518,6 +521,14 @@ rnr:
         commands: [eln release checklist add, eln release checklist list, eln release checklist set, eln release checklist move, eln release checklist retitle, eln release checklist evidence, eln bus post, eln msg post, eln msg receipt]
         ledgers: [release-checklist, msg-ledger, context-bus, brd-cases]
         policies: [graphs/policies/brd.yaml, graphs/policies/throughput-targets.yaml, graphs/policies/work-pull.yaml, graphs/policies/seat-roles.yaml]
+    Ready to claim:
+      kind: stage
+      A: BRD
+      C: [DSP]
+      action_rights:
+        commands: [eln release checklist list]
+        ledgers: [release-checklist]
+        policies: [graphs/policies/throughput-targets.yaml]
     배정:
       kind: stage
       A: DSP
@@ -527,7 +538,7 @@ rnr:
       C: [BRD, GUARDIAN]
       I: [HANDS, OP]
       space: dispatch
-      kpis: [blocked_hands, elan_contract_defects, assign_to_pr_45m_ratio]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정) · FEDERATION-HOMEOSTASIS: + 배정→45분 PR 비율(흐름)
+      kpis: [idle_hands_with_ready_cells, blocked_hands, elan_contract_defects, assign_to_pr_45m_ratio]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정) · FEDERATION-HOMEOSTASIS: + 배정→45분 PR 비율(흐름)
       note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분) · RNR-REFRESH-1203 노는 손 A — 로컬 탭·원격 VM 손·ACP 구독 손(agy·claude) 전부를 센다(원천 = 수호자 hand-pool 하나 · 12-03 DSP 0 vs fed kpi 3 측정 틈 = FU)
       action_rights:
         commands: [eln work next, eln seat assign, eln msg post]
@@ -745,7 +756,7 @@ rnr:
       D: { 편입·방출: OP }
       irreversible: [편입·방출]
       I: [DSP, TRAIN-MANAGER, RELEASE-ROCKET]
-      kpis: [host_load_per_cpu, host_baseline_drift, healthy_hosts_ratio, prescription_consume_p50_min]   # FEDERATION-HOMEOSTASIS: + 건강 호스트 비율 · 처방 소비 지연(흐름 주 KPI) — #42822 «연방 항상성 복구» 착지 뒤 그 도메인 kpis 로 옮긴다
+      kpis: [host_load_per_cpu, host_baseline_drift, healthy_hosts_ratio, host_registry_drift, remnant_cost_usd_per_day]
       rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/loop-agents/guardian/host-baseline.yaml, graphs/loop-agents/guardian/rights.yaml]
       note: 수호자 = 맥박·임대·기준선 수렴(원격 포함) · REL = I(els 재기동 대기 알림)
       action_rights:
@@ -816,7 +827,7 @@ rnr:
         ledgers: [homeostasis-prescriptions]
         policies: [graphs/policies/liaison-map.yaml]
     막힘 자가 치유:
-      kind: ops
+      kind: stage
       A: RUN-DOCTOR
       C: [GUARDIAN, JUDGE-BUTLER]
       I: [COS]
@@ -914,9 +925,10 @@ rnr:
         ledgers: [coord-homeostasis, loop-dumps]
         policies: [graphs/policies/coord-homeostasis.yaml, graphs/policies/loop-dump.yaml]
     연방 항상성 복구:
-      kind: ops
+      kind: stage
       A: GUARDIAN
       R: [RUN-DOCTOR]
+      kpis: [prescription_consume_p50_min]
       C: [FED-AUDITOR, OP]
       I: [COS]
       note: A 수호자(진단 엘란의 처방 행 소비·실행 — 트리거 재등록 · 틱 재기동 · 적체 접기 · 두뇌 교체 · 임무 대리 인계 · 디스크 압박 정리 · 배치 제외) · R RUN-DOCTOR(대리 · 응급 키트) · C FED-AUDITOR(다음 주기 검증) · OP(기한 넘김)
@@ -982,7 +994,7 @@ rnr:
         commands: [eln msg post]
         ledgers: [memory-steward]
         policies: [graphs/policies/memory-steward.yaml, graphs/policies/memory-coherence.yaml]
-    # RNR-REFRESH-1203: 판단 그림자 셋(실행 A 없음 · 일치율 측정만) — KPI 주인을 지도에 올린다(kpi-orphan 해소). MK·UX 그림자는 12-03 트리거 미등록 · 한 번도 안 돎.
+    # RNR-REFRESH-1203: coordinator decision-agreement KPI owners. DSP owns assignment.
     TC 판단 그림자:
       kind: ops
       A: TC-SUPER-AGENT
@@ -991,19 +1003,19 @@ rnr:
       action_rights:
         non_executing: true
         reason: 그림자 단계(levels.start shadow) — 실행 없이 TC 판단 대조만 · 실가동 승격 = OP
-    MK 판단 그림자:
+    MK scoped coordination:
       kind: ops
       A: MK-SUPER-AGENT
       I: [MK, OP]
       kpis: [shadow_agreement_pct, capsule_reassignments, out_of_scope_assignments]
       action_rights:
-        non_executing: true
-        reason: 그림자 단계 — 실행 없이 MK 판단 대조만 · 트리거 등록·실가동 승격 = OP
-    UX 판단 그림자:
+        non_executing: false
+        reason: Live decision agreement and leases for MK-owned cells. DSP owns assignment.
+    UX scoped coordination:
       kind: ops
       A: UX-SUPER-AGENT
       I: [UX, OP]
       kpis: [shadow_agreement_pct, capsule_reassignments, out_of_scope_assignments]
       action_rights:
-        non_executing: true
-        reason: 그림자 단계 — 실행 없이 UX 판단 대조만 · 트리거 등록·실가동 승격 = OP
+        non_executing: false
+        reason: Live decision agreement and leases for UX-owned cells. DSP owns assignment.

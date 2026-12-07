@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HETERO-SCENARIOS-SA-SK
+    module: src/ux-sim/sim-world/ops/hetero-scenarios-sa-sk.ts

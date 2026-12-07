@@ -8,6 +8,7 @@ ops:
   owner: RELEASE-ROCKET
   purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
   replaces:
+    - '{seatState}/OP/tools/rail-now.sh'
     - '{seatState}/OP/tools/rail-now-1127.sh'
     - '{seatState}/OP/tools/rail-regular-2h.sh'
     - '{seatState}/OP/evidence/20261125/rail-next-template.sh'
@@ -28,7 +29,7 @@ loop:
   title: Rail (regular 2h ⊕ on demand)
   root: 발행국
   description: >-
-    One rail = lock → fetch main → install (the multi-host install adapter, one node until it is split per host) → trigger re-register →
+    One rail = lock → fetch main → install (the world-facts host install binding) → trigger re-register →
     rail ledger rc → update-all → els restart → done mark → unlock. Any failure raises one incident (owner RELEASE-ROCKET)
     and releases the lock. Clock = no successful rail for 120 min · event = `rail.now` on the trigger event door.
   owner: OP
@@ -68,12 +69,9 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    # The install adapter: hold .rail-now.lock across the pinned run, fail-closed DESIRED.prev.json backup + DESIRED.json pin
-    # from origin/main (or enforce existing DESIRED when RAIL_USE_DESIRED=1), forward RAIL_SHA/RAIL_EXPECTED_SHA, and auto-rollback
-    # DESIRED.json to DESIRED.prev.json on failure. Splitting per host (map child runs) is the next cell RAIL-HOSTS-MAP.
-    # RAIL-GRAPH-ACTOR (12-06): rail-now.sh forwards RAIL_ACTOR (not ELANOUS_ACTOR) to every self-update — without it each remote
-    # install was refused «rail ledger refused: no actor» and every graph rail ended failed (rail-regular-2h passes RAIL_ACTOR itself).
-    input: { run: 'RAIL_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --hosts "${RAIL_HOSTS:-all}" --rollback-on-fail -- zsh "${ELANOUS_RAIL_NOW_SCRIPT:-$OPS_SEAT_STATE/OP/tools/rail-now.sh}"', timeout_ms: 1800000 }
+    # RAIL-HOSTS-FROM-WORLD-FACTS-1: resolve and validate the current fleet before pinning.
+    # The rail door holds the lock across installation and restores the previous pin on failure.
+    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000 }
   - node_id: ledger-rc
     kind: agent
     recipe: 'cmd:ops-step'

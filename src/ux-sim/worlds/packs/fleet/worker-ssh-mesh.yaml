@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WORKER-HOST-SSH-MESH-2
+    module: src/ux-sim/sim-world/fleet/worker-ssh-mesh.ts

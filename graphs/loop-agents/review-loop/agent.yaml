@@ -10,6 +10,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/review-loop-agent.yaml is
 # only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen review-loop).
 apiVersion: elanous/loop-agent@3
+authority: supervisor
 manifest:
   name: review-loop
   version: 1.0.0
@@ -64,13 +65,17 @@ goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결
 policies:   # tier ① — the loop numbers (the kind reads them through pn())
   overload_streak_max: 2      # 같은 리뷰어 과부하 연속 2회 → 다른 반쪽 (대표 11-11 «Terra 가 같은 head 에서 과부하로 2회 실패하면»)
   overload_cool_min: 30       # 과부하로 뺀 리뷰어를 다시 쓰기까지
-  no_result_min: 15           # 결과 없는 리뷰 15분 → 그 실행 정지 ⊕ 재시도
-  retry_max: 1                # 결과 없는 리뷰 재시도 1회 → 또 없으면 사건(L0)
+  no_result_min: 15           # 결과 없는 리뷰 15분 → 그 실행 정지
+  retry_max: 1                # PR 내용 리뷰 실패 재시도 1회 → 또 실패하면 사건(L0)
+  retry_expire_min: 60        # 소진 뒤 재시도 예산을 회복하기까지 (같은 head를 열차가 다시 요청하면 즉시 회복)
   review_waiting_max: 0       # KPI: 리뷰가 돌지도 결과도 없는 review-required PR
   # TRAIN-REVIEW-SELF-DISPATCH (12-06 · «security-4 review gave no verdict» 14×/h · Claude OP ran `self review` by hand): the land
   # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request
   # first asked longer ago than this is no longer served (the train re-reads its holds every backoff; a forgotten head draws nothing).
   train_request_max_age_min: 720
+  priority_p0_first: 1
+  priority_train_asks_first: 1
+  # Review starts use the stage-slots ledger. This budget applies to other actions.
   max_per_tick: 8
   cooldown_min: 1             # targets carry PR@head — the run ledger is the real once-only guard
   escalate_after_min: 60
@@ -99,7 +104,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   contract_silence_bus_every_min: 60
   activation_grace_min: 30          # a deploy this process does not run after this long = one repair card
   elan_kpi_max_age_min: 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
-# OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): reviews started per tick and the scale-out ceiling follow the phase
+# OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): non-review action budget and the detached scale-out ceiling follow the phase
 # (kit/op-phase overlay · scale.max_parallel through loop-agent/v3/scale-dispatch phaseScale · per_host never above it ·
 # the guardian's review slot cap stays the binding bound under it · observed ⊕ capacity rows · YAML only).
 phase:
@@ -199,7 +204,6 @@ voice:   # «리뷰 뭐 밀렸어?» — one LLM turn when spoken to · facts = 
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 4
-  model: luna-openrouter   # 대표 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — 상 등급 7 중 3 = luna · 4 = grok
 memory:
   knowhow: knowhow.md
 budget:

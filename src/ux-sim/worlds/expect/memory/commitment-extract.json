@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/CLASSIC-DEL-SHIMS-COMMITMENT-1": {
+      "expect": "green",
+      "greenSince": "CLASSIC-DEL-SHIMS-COMMITMENT-1",
+      "reason": "The canonical extractor keeps one commitment with its source sentence and time hint, skipping quoted and fenced examples, completed status, questions, and duplicates."
+    }
+  }
+}

@@ -30,7 +30,8 @@ import type { GateRemoteFlags } from '../src/self-implement/gate-remote.js';
 import { hostsFor } from '../src/kit/resource-facts/route.js';
 import type { SlotKind } from '../src/kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../src/kit/tsc-radius/live.js';
-import { buildOverlay, ensureDts } from './land/tsc-dts-overlay.js';
+import { buildOverlay } from './land/tsc-dts-overlay.js';
+import { ensureDts } from './land/tsc-dts-cache.js';
 
 /** Inherited GIT_DIR / GIT_WORK_TREE would make `--cwd <other tree>` still read the launcher's repo. */
 function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -208,6 +209,7 @@ type RequiredExportFieldCheck = {
   fields: RequiredExportField[];
   removedSymbols: RemovedExportedSymbol[];
   parameterIncreases: AddedFunctionParameter[];
+  typeChanges?: Set<string>;
   failure?: string;
 };
 type ChangedPathResult = {
@@ -804,6 +806,49 @@ export function changedPathPairs(base: string, run: GitRunner = execFileSync): C
   }
 }
 
+const exportTypePrinter = ts.createPrinter({ removeComments: true });
+
+/** Compare complete declarations so a diff inside a multiline type also counts. */
+function exportedTypeDeclarations(source: string, fileName: string): string[] {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+  const localExports = new Map<string, string[]>();
+  for (const statement of file.statements) {
+    if (!ts.isExportDeclaration(statement) || statement.moduleSpecifier || !statement.exportClause || !ts.isNamedExports(statement.exportClause)) continue;
+    for (const specifier of statement.exportClause.elements) {
+      const localName = (specifier.propertyName ?? specifier.name).text;
+      const names = localExports.get(localName) ?? [];
+      names.push(specifier.name.text);
+      localExports.set(localName, names);
+    }
+  }
+  const declarations: string[] = [];
+  const add = (node: ts.Node, localName: string, directName?: string) => {
+    const names = new Set(localExports.get(localName));
+    if (directName !== undefined) names.add(directName);
+    if (names.size === 0) return;
+    const printed = exportTypePrinter.printNode(ts.EmitHint.Unspecified, node, file);
+    declarations.push(JSON.stringify([[...names].sort(), printed]));
+  };
+  for (const statement of file.statements) {
+    const direct = hasExportKeyword(statement);
+    if (ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isEnumDeclaration(statement)) {
+      add(statement, statement.name.text, direct ? (hasDefaultKeyword(statement) ? 'default' : statement.name.text) : undefined);
+    } else if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
+      for (const declaration of statement.declarationList.declarations) {
+        let initializer = declaration.initializer;
+        while (initializer && (ts.isParenthesizedExpression(initializer) || ts.isSatisfiesExpression(initializer))) {
+          initializer = initializer.expression;
+        }
+        if (initializer && ts.isAsExpression(initializer) && ts.isTypeReferenceNode(initializer.type)
+          && initializer.type.typeName.getText(file) === 'const') {
+          for (const name of collectBindingNames(declaration.name)) add(declaration, name, direct ? name : undefined);
+        }
+      }
+    }
+  }
+  return declarations.sort();
+}
+
 /** 현재 changed-file 목록을 기준 revision의 원본과 비교한다. 관측/파싱 실패는 fail-closed 결과로 보존한다. */
 export function requiredExportFieldsInChanges(
   changed: ReadonlySet<string>,
@@ -816,6 +861,7 @@ export function requiredExportFieldsInChanges(
   const fields: RequiredExportField[] = [];
   const removedSymbols: RemovedExportedSymbol[] = [];
   const parameterIncreases: AddedFunctionParameter[] = [];
+  const typeChanges = new Set<string>();
   for (const file of [...changed].sort()) {
     const oldPath = pathsResult.paths?.get(file) ?? file;
     const baseFile = readBase(base, oldPath);
@@ -825,6 +871,9 @@ export function requiredExportFieldsInChanges(
       const headSource = readHead(file);
       fields.push(...requiredExportFieldsAdded(baseSource, headSource, file));
       if (baseFile.ok) {
+        if (JSON.stringify(exportedTypeDeclarations(baseSource, file)) !== JSON.stringify(exportedTypeDeclarations(headSource, file))) {
+          typeChanges.add(file);
+        }
         removedSymbols.push(...removedExportedSymbols(baseSource, headSource, file).map((symbol) => ({ ...symbol, file })));
         parameterIncreases.push(...addedExportedFunctionParameters(baseSource, headSource, file).map((increase) => ({ ...increase, file })));
       }
@@ -832,7 +881,7 @@ export function requiredExportFieldsInChanges(
       return { fields: [], removedSymbols: [], parameterIncreases: [], failure: `${file} export 타입 판정 실패: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
-  return { fields, removedSymbols, parameterIncreases };
+  return { fields, removedSymbols, parameterIncreases, ...(typeChanges.size ? { typeChanges } : {}) };
 }
 
 /** 현재 changed-file 목록의 export 문자열 리터럴 union 멤버 증가를 관측한다.
@@ -874,6 +923,7 @@ type ObservedExportFieldCheck = {
   fields: RequiredExportField[];
   removedSymbols?: RemovedExportedSymbol[];
   parameterIncreases?: AddedFunctionParameter[];
+  typeChanges?: Set<string>;
   failure?: string;
 };
 
@@ -935,7 +985,10 @@ function lookupCachedBaseline(key: string, command: string, cwd: string, cacheIo
 }
 
 export function readMergeBaseDiagnostics(base: string, command: string, cwd = process.cwd(), run = runTsc, cacheIo: BaselineCacheIo = {}): BaselineDiagnostics {
-  const cacheKey = baselineCacheEnabled(cacheIo.env ?? process.env) ? computeBaselineCacheKey(base, command, cwd, cacheIo) : undefined;
+  const pwaCheck = command.includes('apps/pwa/tsconfig.json');
+  // Older PWA baselines were measured without app-local dependencies.
+  const cacheCommand = pwaCheck ? `${command} [with PWA dependencies]` : command;
+  const cacheKey = baselineCacheEnabled(cacheIo.env ?? process.env) ? computeBaselineCacheKey(base, cacheCommand, cwd, cacheIo) : undefined;
   const installKey = cacheKey ? workingTreeInstallKey(cwd, cacheIo) : undefined;
   if (cacheKey) {
     const cached = lookupCachedBaseline(cacheKey, command, cwd, cacheIo, installKey);
@@ -956,13 +1009,18 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
     const modules = join(cwd, 'node_modules');
     if (!existsSync(modules)) return { unavailable: `기준 worktree 의존성을 재사용할 수 없다(${modules} 없음)` };
     symlinkSync(modules, join(worktree, 'node_modules'));
+    if (pwaCheck) {
+      const pwaModules = join(cwd, 'apps/pwa/node_modules');
+      if (!existsSync(pwaModules)) return { unavailable: 'PWA dependencies are missing from the target checkout' };
+      symlinkSync(pwaModules, join(worktree, 'apps/pwa/node_modules'));
+    }
     const baselineExec = ((cmd: string, options?: Parameters<typeof execSync>[1]) =>
       // ⛔ maxBuffer 를 명시한다 — 기본 1MB 는 이 저장소의 전체 진단(1,300건 넘음)을 못 담아
       //    ENOBUFS 로 죽고, 그러면 「기준을 못 얻었다」로 떨어져 면제가 통째로 사라진다(실측 2026-08-28).
       execSync(cmd, { ...options, cwd: worktree, maxBuffer: 64 * 1024 * 1024, env: tscEnv() }) as string) as typeof execSync;
     // A baseline cache miss launches a compiler too; it must share the host ledger
     // with the head check. Injected test runners do not launch a real compiler.
-    const kind: SlotKind = command.includes('apps/pwa/tsconfig.json') || command.includes('tsconfig.pwa-env.json') ? 'pwa-env' : 'gate-full';
+    const kind: SlotKind = pwaCheck || command.includes('tsconfig.pwa-env.json') ? 'pwa-env' : 'gate-full';
     const compiler = /(?:^|[/\\])tsgo(?:['"\s]|$)/.test(command) ? 'tsgo' : 'tsc';
     const measuredRun = run === runTsc
       ? withTscSlot(kind, `pregate-base:${base.slice(0, 12)}`, () => run(command, baselineExec), cacheIo.log, compiler)
@@ -1213,30 +1271,64 @@ export function runGate(io: Partial<GateIo> = {}): void {
     warn(`[tsc-gate] ⚠ export 문자열 리터럴 union 멤버 삭제 뒤 남은 참조 ${literalRemovals.length}건 (검토할 자리 · 관측만 · 비차단):`);
     for (const removal of literalRemovals) warn(`  ${removal.referenceFile}:${removal.line}: ${removal.typeName} -= '${removal.literal}' (${removal.file})`);
   }
-  const wholeRepository = requiredFields.length > 0 || removedSymbols.length > 0 || parameterIncreases.length > 0;
+  const pwaChanged = new Set([...changed].filter((file) => file.startsWith('apps/pwa/')));
+  const desktopChanged = new Set([...changed].filter((file) => file.startsWith('apps/desktop/')));
+  const rootChanged = new Set([...changed].filter((file) => !pwaChanged.has(file) && !desktopChanged.has(file)));
+  let wholeRepository = requiredFields.length > 0 || removedSymbols.length > 0 || parameterIncreases.length > 0;
+  const typeChanges = Array.isArray(fieldCheck) ? undefined : fieldCheck.typeChanges;
+  const typeSeeds = new Set([...(typeChanges ?? [])].filter((file) => GATE_ROOT_SOURCE.test(file)));
+  let typeImporters: string[] = [];
+  let wideningFallback: string | undefined;
+  let rootPlan = planRootCheck({
+    wholeRepository, rootChanged, env: io.env ?? process.env, cwd,
+    affectedRoots: (root, files) => {
+      const result = io.affectedRoots?.(root, files) ?? reverseImportAffectedRoots(root, files, {}, typeSeeds);
+      if (result.roots) {
+        typeImporters = [...(result.typeImporters ?? [])].filter((file) => GATE_ROOT_SOURCE.test(file) && !rootChanged.has(file));
+      }
+      return result;
+    },
+  });
+  if (typeSeeds.size > 0 && !wholeRepository) {
+    try {
+      if (rootPlan.mode === 'full') wideningFallback = rootPlan.fallbackReason;
+      else {
+        const limit = loadTscRadiusPolicy().radius.hubMaxRoots;
+        if (typeImporters.length > limit) wideningFallback = `importer count exceeds policy limit ${limit}`;
+      }
+    } catch (cause) {
+      wideningFallback = `could not read importer limit: ${String(cause)}`;
+    }
+    log(`[tsc-gate] changed-tsc widened=${rootPlan.mode === 'full' ? 'unknown' : typeImporters.length} reason=exported-type-change${wideningFallback ? `; full tsc: ${wideningFallback}` : ''}`);
+    if (wideningFallback) {
+      wholeRepository = true;
+      rootPlan = { mode: 'full', fallbackReason: wideningFallback };
+    }
+  }
   if (io.forbidFullLocal && wholeRepository) {
     error('[tsc-gate] FAIL — mbp 로 전체 tsc 승격을 실행하지 않는다. --remote 로 다시 재라 (원격 불가=미측정).');
     exit(1);
     return;
   }
-  const pwaChanged = new Set([...changed].filter((file) => file.startsWith('apps/pwa/')));
-  const desktopChanged = new Set([...changed].filter((file) => file.startsWith('apps/desktop/')));
-  const rootChanged = new Set([...changed].filter((file) => !pwaChanged.has(file) && !desktopChanged.has(file)));
   // 앱 파일은 각 앱 설정만 소유한다. 전체 승격은 root 설정만 저장소 전체로 올리고,
   // PWA 설정은 언제나 자기 소유 범위만 판정해 진단이 중복 귀속되지 않게 한다.
   // apps/desktop/** 은 별도 Electron 패키지(apps/desktop/package.json)이므로 root·pwa-env 범위에서 제외한다.
   const rootExcludes = ['apps/pwa/**', 'apps/desktop/**'];
   const rootExcludedPrefixes = ['apps/pwa/', 'apps/desktop/'];
-  const rootScope = wholeRepository ? new Set(['**']) : rootChanged;
-  const pwaScope = wholeRepository ? new Set(['apps/pwa/**']) : pwaChanged;
+  const rootScope = wholeRepository ? new Set(['**']) : new Set([...rootChanged, ...typeImporters]);
+  // The root import graph cannot prove that the PWA project has no affected consumers.
+  // Use the PWA config's full diagnostic delta while keeping the root check scoped.
+  const hasChangedRootExports = [...(typeChanges ?? [])].some((file) => rootChanged.has(file));
+  const fullPwaScope = wholeRepository || hasChangedRootExports;
+  const pwaScope = fullPwaScope ? new Set(['apps/pwa/**']) : pwaChanged;
   const nonTestRootChanged = new Set([...rootChanged].filter((file) => !isTestTypeScriptFile(file)));
-  const pwaEnvScope = wholeRepository ? new Set(['**']) : nonTestRootChanged;
+  const pwaEnvScope = wholeRepository ? new Set(['**']) : new Set([...nonTestRootChanged, ...typeImporters.filter((file) => !isTestTypeScriptFile(file) && !file.startsWith('test/'))]);
   const runsPwaEnv = nonTestRootChanged.size > 0;
   if (requiredFields.length > 0) log(`[tsc-gate] 필수 export 필드 추가 감지 — 저장소 전체 검사로 승격: ${requiredFields.map(({ typeName, fieldName }) => `${typeName}.${fieldName}`).join(', ')}.`);
   if (removedSymbols.length > 0) log(`[tsc-gate] exported 심볼 사라짐 감지 — 저장소 전체 검사로 승격: ${removedSymbols.map(({ name }) => name).join(', ')}.`);
   if (parameterIncreases.length > 0) log(`[tsc-gate] exported 함수 필수 매개변수 증가 감지 — 저장소 전체 검사로 승격: ${parameterIncreases.map(({ name, from, to }) => `${name}(${from}→${to})`).join(', ')}.`);
   if (!wholeRepository) log(`[tsc-gate] 변경 .ts ${changed.size}개 검사 (touch-clean 정책).`);
-  const runsPwa = wholeRepository || pwaChanged.size > 0;
+  const runsPwa = fullPwaScope || pwaChanged.size > 0;
   const observedScopes = [
     { config: TYPECHECK_GATE_CONFIG, checkedFiles: [...rootScope], excludes: rootExcludes },
     ...(runsPwa ? [{ config: 'apps/pwa/tsconfig.json', checkedFiles: [...pwaScope], excludes: [] as string[] }] : []),
@@ -1246,6 +1338,8 @@ export function runGate(io: Partial<GateIo> = {}): void {
     ...(requiredFields.length > 0 ? ['required-export-field'] : []),
     ...(removedSymbols.length > 0 ? ['removed-exported-symbol'] : []),
     ...(parameterIncreases.length > 0 ? ['added-function-parameter'] : []),
+    ...(wideningFallback ? ['exported-type-importers'] : []),
+    ...(hasChangedRootExports ? ['pwa-exported-type-consumers'] : []),
   ];
   debug.log('typecheck.gate', 'scope', {
     changedFiles: [...changed],
@@ -1327,6 +1421,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     };
   };
   const checkedTsc = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], promotion?: Promotion, excludeTests = false): JudgedRun => {
+    const fullScope = promotion !== undefined;
     if (tsgoBin && command.includes(tscBin)) {
       const fastCommand = command.replace(tscBin, tsgoBin);
       const fast = io.runTscCmd ? runTscCmd(fastCommand) : (() => {
@@ -1334,26 +1429,25 @@ export function runGate(io: Partial<GateIo> = {}): void {
         return 'refused' in r ? { out: '', ran: false, why: `tsgo slot 없음 — ${r.refused}` } as TscRun : r;
       })();
       const fastBaseline = fast.ran ? promotion?.(tsgoBin) : undefined;
-      if (fast.ran && inspectTscResult(fast, scope, baseline, () => {}, () => {}, wholeRepository, excluded, included, fastBaseline, excludeTests, installedCompilerCanMeasure)) {
+      if (fast.ran && inspectTscResult(fast, scope, baseline, () => {}, () => {}, fullScope, excluded, included, fastBaseline, excludeTests, installedCompilerCanMeasure)) {
         log(`[tsc-gate] 판정 = tsgo PASS (${config})`);
         return { ...fast, promotionBaseline: fastBaseline };
       }
       log(`[tsc-gate] tsgo ${fast.ran ? 'FAIL' : `못 잼(${fast.why ?? '?'})`} (${config}) → tsc 로 확정한다.`);
     }
     const promotionBaseline = promotion?.(tscBin);
-    return { ...checkedTscOnly(command, config, scope, excluded, included, promotionBaseline, excludeTests), promotionBaseline };
+    return { ...checkedTscOnly(command, config, scope, excluded, included, fullScope, promotionBaseline, excludeTests), promotionBaseline };
   };
-  const checkedTscOnly = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
+  const checkedTscOnly = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], fullScope: boolean, promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
     if (!cacheEnabled) return slottedRun(config)(command);
     return runIncrementalCachedTsc({
       cwd, base, head, changed, config, command, cacheDir: cacheDir!, run: slottedRun(config), log,
-      decision: (result) => result.ran && inspectTscResult(result, scope, baseline, () => {}, () => {}, wholeRepository, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure),
+      decision: (result) => result.ran && inspectTscResult(result, scope, baseline, () => {}, () => {}, fullScope, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure),
     });
   };
   const rootPromotion = lazyPromotion(rootCommand, wholeRepository);
-  const pwaPromotion = lazyPromotion(pwaCommand, wholeRepository && runsPwa);
+  const pwaPromotion = lazyPromotion(pwaCommand, fullPwaScope);
   const pwaEnvPromotion = lazyPromotion(pwaEnvCommand, wholeRepository && runsPwaEnv);
-  let rootPlan = planRootCheck({ wholeRepository, rootChanged, env: io.env ?? process.env, cwd, affectedRoots: io.affectedRoots ?? reverseImportAffectedRoots });
   if (io.forbidFullLocal && rootPlan.mode === 'full') {
     error(`[tsc-gate] FAIL — mbp 로 전체 tsc 를 실행하지 않는다 (${rootPlan.fallbackReason}). --remote 로 다시 재라 (원격 불가=미측정).`);
     exit(1);
@@ -1412,10 +1506,11 @@ export function runGate(io: Partial<GateIo> = {}): void {
   let unmeasured = !rootTsc.ran;
   let passed = inspectTscResult(rootTsc, rootScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], rootTsc.promotionBaseline, false, installedCompilerCanMeasure);
   if (runsPwa) {
+    if (hasChangedRootExports) log('[tsc-gate] Checking all PWA diagnostics against base for changed root exports.');
     log(`[tsc-gate] PWA 변경 ${pwaChanged.size}개 관측 — apps/pwa/tsconfig.json 검사.`);
     const pwaTsc = checkedTsc(pwaCommand, 'apps/pwa/tsconfig.json', pwaScope, [], ['apps/pwa/'], pwaPromotion);
     unmeasured = unmeasured || !pwaTsc.ran;
-    passed = inspectTscResult(pwaTsc, pwaScope, baseline, error, warn, wholeRepository, [], ['apps/pwa/'], pwaTsc.promotionBaseline, false, installedCompilerCanMeasure) && passed;
+    passed = inspectTscResult(pwaTsc, pwaScope, baseline, error, warn, fullPwaScope, [], ['apps/pwa/'], pwaTsc.promotionBaseline, false, installedCompilerCanMeasure) && passed;
   }
   if (runsPwaEnv) {
     log(`[tsc-gate] PWA env 패스 — 루트 비시험 ${nonTestRootChanged.size}개 (Next ProcessEnv 선언 포함).`);
@@ -1449,7 +1544,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     exit(1);
     return;
   }
-  if (passed) { log('[tsc-gate] PASS — 변경 파일에 신규 타입 에러 없음.'); return; }
+  if (passed) { log(typeSeeds.size ? '[tsc-gate] PASS — No new type errors in checked files.' : '[tsc-gate] PASS — 변경 파일에 신규 타입 에러 없음.'); return; }
   // ⛔⭐⭐ T67 — ***마지막 줄은 언제나 「판정」이어야 한다.*** 사람도 도구도 마지막 줄을 읽는다.
   //   🩸 2026-09-11 실측(🅕 보고): 타입 에러 3건이 있는데 `tail -1` 이 «경고»를 집어
   //      「PASS」로 읽혔고, 시험 23개가 터진 뒤에야 드러났다. ⇒ 종료 코드는 «옳았고»

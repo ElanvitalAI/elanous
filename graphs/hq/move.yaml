@@ -28,6 +28,10 @@ nodes:
     kind: gate
     recipe: handler:hq-move-a3-verify
     max_visits: 1
+  - node_id: devices-reconcile
+    kind: gate
+    recipe: handler:hq-move-devices-reconcile
+    max_visits: 1
   - node_id: rollback
     kind: gate
     recipe: handler:hq-move-rollback
@@ -54,6 +58,9 @@ edges:
     on: outcome
     map: { ok: a3-verify, fail: rollback }
   - from: a3-verify
+    on: outcome
+    map: { ok: devices-reconcile, fail: rollback }
+  - from: devices-reconcile
     on: outcome
     map: { ok: done, fail: rollback }
   - from: rollback

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESKTOP-CHAT-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Third delivery observation raises one delegated card. Login failure hands off once, expiry stays quiet, and one minute clamps to five."
+    }
+  }
+}

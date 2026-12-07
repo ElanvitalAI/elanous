@@ -15,20 +15,20 @@ export interface ElanMemory {
   recall(goal: string, topK: number, maxLessons: number): Promise<readonly ElanMemoryRow[]>;
   record(key: string, text: string): Promise<void>;
   /** Promote this instance's rows with these keys to the template layer (verified lessons only — the caller passed done-when). */
-  promote(keys: readonly string[], approvedBy: string): Promise<number>;
+  promote(keys: readonly string[], approvedBy: string): Promise<number | void>;
 }
 
 const tokens = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}_-]+/gu)?.filter(t => t.length > 1) ?? [];
 const DAY_MS = 86_400_000; // not-policy: unit conversion
 
-export function createElanMemory(input: { port: GraphMemoryPort; tenant: string; template: string; area: string; instance: string; forgetAfterD: number }): ElanMemory {
+export function createElanMemory(input: { port: GraphMemoryPort; tenant: string; template: string; area: string; instance: string; forgetAfterD: number; strictRecall?: boolean }): ElanMemory {
   const graphId = `elan.${input.template}.${input.area}`;
   const call = { tenant: input.tenant, graphId, runId: input.instance };
   return {
     graphId,
     async recall(goal, topK, maxLessons) {
       let rows: readonly PortMemoryRow[] = [];
-      try { rows = await input.port.read({ ...call, scopes: ['instance', 'template'] }); } catch { return []; }
+      try { rows = await input.port.read({ ...call, scopes: ['instance', 'template'] }); } catch (error) { if (input.strictRecall) throw error; return []; }
       const q = new Set(tokens(goal));
       const score = (r: PortMemoryRow) => tokens(`${r.key} ${r.text}`).filter(t => q.has(t)).length + (r.key.startsWith('lesson.') ? 1 : 0);
       const template = rows.filter(r => r.scope === 'template').sort((a, b) => score(b) - score(a)).slice(0, maxLessons);

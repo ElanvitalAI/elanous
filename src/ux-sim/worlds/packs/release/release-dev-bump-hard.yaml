@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-DEV-BUMP-HARD
+    module: src/ux-sim/sim-world/release/release-dev-bump-hard.ts

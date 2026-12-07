@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
 import { registerTriggerCommands, triggerTickCommand } from './trigger-cli.js';
-import { openTriggerRegistry, registerTrigger, type TriggerDecl } from './trigger-registry.js';
+import { openTriggerRegistry, registerTrigger, requestFire, triggerDeclDefaults, type TriggerDecl } from './trigger-registry.js';
 
 let dir: string;
 let logs: string[];
@@ -22,6 +22,26 @@ function program(schedules: Array<{ id: string; command: string; command_full: s
   } });
   return p;
 }
+
+test('list shows recorded skips per hour in text after a manual re-arm', async () => {
+  const now = new Date('2026-12-07T10:00:00Z');
+  const at = now.toISOString();
+  const graphId = 'memo-status';
+  const db = openTriggerRegistry(dir);
+  try {
+    const { goalDeadlineMin, maxAttempts, backoffSec, cutoverAfter, staleAfterMin } = triggerDeclDefaults();
+    registerTrigger(db, { graphId, file: 'graphs/memo-status.yaml', owner: 'SIM-OWNER', cron: '* * * * *',
+      timeZone: 'UTC', goal: { kind: 'file-mtime', path: 'goal' }, goalDeadlineMin, maxAttempts, backoffSec, cutoverAfter, staleAfterMin });
+    db.query(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, memo_skipped_at)
+      VALUES (?, ?, 'live', 'memo-skipped', 0, ?, ?)`).run(graphId, at, at, at);
+    expect(requestFire(db, graphId, now)).toEqual({ window: at });
+    const p = new Command().exitOverride();
+    registerTriggerCommands(p.command('loop'), { stateRoot: dir, now: () => now });
+    await p.parseAsync(['loop', 'trigger', 'list'], { from: 'user' });
+    expect(logs[0]?.split('\t').at(-1)).toBe('skipped/h');
+    expect(logs[1]?.split('\t').at(-1)).toBe('1');
+  } finally { db.close(); }
+});
 
 test('tick command is one crontab line carrying the universe and the registry marker', () => {
   expect(triggerTickCommand('/repo/root', '/state/u1', '/bin/bun', '/cfg/u1'))

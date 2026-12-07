@@ -28,7 +28,7 @@
  *
  * State: <stateRoot>/land-graph/finisher.json { jobs: { "<pr>@<head>": FinishJob } }.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cancelSpeculativePregateLive, prepareSpeculativePregateLive, settleSpeculativePregateLive } from '../kit/predictive-prefetch/live.js';
 import type { PrInfo, RefusalClass } from './land-graph.js';
@@ -61,7 +61,7 @@ export interface FinishJob {
   relaunches?: number;
   infra?: string;
 }
-export interface FinishBook { jobs: Record<string, FinishJob> }
+export interface FinishBook { jobs: Record<string, FinishJob>; pending?: FinishCand[] }
 
 // SMART-MERGE-REFRESH-ALL (11-27 15:4x): refresh / rebuild jobs get their own key — before, a `pass` pregate job on the
 // same head (`pr@head`) shadowed the refresh, so a PR refused for merge-conflict AFTER its green pregate never got one.
@@ -85,7 +85,10 @@ export function writeBook(stateRoot: string, b: FinishBook, now = Date.now()): v
   // Keep the book small: finished jobs older than 7 days go.
   const cut = now - 7 * 86_400_000;
   for (const [k, j] of Object.entries(b.jobs)) if (j.state !== 'running' && Date.parse(j.at) < cut) delete b.jobs[k];
-  writeFileSync(bookPath(stateRoot), JSON.stringify(b, null, 2));
+  const path = bookPath(stateRoot);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(b, null, 2));
+  renameSync(tmp, path);
 }
 export const bookExists = (stateRoot: string) => existsSync(bookPath(stateRoot));
 

@@ -37,9 +37,9 @@ describe('ratchet preflight unmeasured is not a ratchet refusal', () => {
 
   test('policy: the land-steward pack value · malformed → 2 tries and no backoff', () => {
     // 출처: #42093 RATCHET-UNMEASURED fixture — a pack value is read as-is; a malformed pack falls back to the tsc retry count and no backoff.
-    expect(parseRatchetUnmeasuredPolicy('ratchet_unmeasured:\n  retries: 3\n  backoff_min: 20\n')).toEqual({ retries: 3, backoffMin: 20 });
+    expect(parseRatchetUnmeasuredPolicy('ratchet_unmeasured:\n  retries: 3\n  backoff_min: 20\n')).toEqual({ retries: 3, backoffMin: 20, timeoutMs: null, timeoutTries: 3 });
     // 출처: #42093 RATCHET-UNMEASURED fallback = TSC_LAND_RETRIES (red-receipt.ts) · backoff 0.
-    expect(parseRatchetUnmeasuredPolicy(': not yaml [')).toEqual({ retries: 2, backoffMin: 0 });
+    expect(parseRatchetUnmeasuredPolicy(': not yaml [')).toEqual({ retries: 2, backoffMin: 0, timeoutMs: null, timeoutTries: 2 });
   });
 
   test('two tries retry at once, then the head waits 15 min between tries (wait, not refuse)', () => {

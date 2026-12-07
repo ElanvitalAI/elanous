@@ -443,9 +443,9 @@ async function runEncapsulated(task: AgentTask, runOnce: () => Promise<string>, 
 }
 
 /** SUBAGENT-GRAPH-BODY (대표 12-04 00:23): a structured task (numbered steps · declared outputs — graphs/policies/subagent-graph-body.yaml)
- *  runs its body as a graph through runGraph (work = this tool loop · route = a decision node · verify = declared outputs),
- *  leaving a graph run ledger; a plain question keeps runEncapsulated. A graph that cannot start falls back (nothing ran). */
-async function runBody(task: AgentTask, runOnce: () => Promise<string>, step: SubagentStepBuffer): Promise<string> {
+ *  runs its body as a graph through runGraph (work = model · tools = code handler · route = a decision node · verify = declared outputs),
+ *  leaving a graph run ledger; a plain question keeps runEncapsulated. A missing template falls back before execution. */
+async function runBody(task: AgentTask, runOnce: gb.SubagentGraphBodyDeps['runOnce'], step: SubagentStepBuffer): Promise<string> {
   const { policy, errors } = gb.loadSubagentGraphBodyPolicy();
   const pick = gb.chooseSubagentBody(task.prompt, policy);
   debug.log('agent.body', 'picked', { taskId: task.id, agent: task.definition.name, body: pick.body, reason: pick.reason, ...(errors.length ? { errors: errors.slice(0, 5) } : {}) });
@@ -453,7 +453,8 @@ async function runBody(task: AgentTask, runOnce: () => Promise<string>, step: Su
   try {
     const r = await gb.runSubagentGraphBody(task.prompt, pick, policy, {
       taskId: task.id, agent: task.definition.name, signal: task.controller.signal,
-      runOnce: () => { step.reset(); return runOnce(); },
+      parentTaskId: task.parentTaskId, parentSessionId: task.parentSessionId,
+      runOnce: (toolBatch, signal) => { step.reset(); return runOnce(toolBatch, signal); },
       pushUser: (text) => { task.messages.push({ role: 'user', content: text }); },
       toolCount: () => task.toolCallCount ?? 0,
       classify: (text, toolsDelta) => (toolsDelta === 0 && isPrefaceOnly(text) ? 'preface' : classifySubagentExit(text)),
@@ -559,7 +560,7 @@ export async function* runAgent(
     for (const delta of stepDeltas) queue.push({ type: 'text', delta });
     stepDeltas = [];
   };
-  const runOnce = (): Promise<string> => streamLLMWithTools(
+  const runOnce: gb.SubagentGraphBodyDeps['runOnce'] = (toolBatch, signal) => streamLLMWithTools(
     task.messages,
     {
       // ⛔⭐⭐ 빈 델타는 «에이전트 이벤트»가 아니다 — LLM 층의 «표식»이다.
@@ -589,6 +590,7 @@ export async function* runAgent(
         queue.push({ type: 'status', stage: 'thinking' });
       },
       dispatchTool,
+      toolBatch,
       // 이 걸음의 새 메시지(도구 호출·결과·답)를 이력에 이어 둔다 — 안에서 이어갈 때 앞 걸음을 잊지 않게.
       onTurnComplete: (newMessages) => { task.messages.push(...newMessages); },
     },
@@ -597,7 +599,7 @@ export async function* runAgent(
       // AGENT-STEER — parent corrections join right before the child's next model request.
       drainPendingUserInput: () => drainSteerLogged(task, 'mid-run'),
       tools,
-      signal: task.controller.signal,
+      signal: signal ?? task.controller.signal,
       provider: opts.provider,
       maxTurns: opts.maxTurns,
       // Match the seat turn: spill large tool results and guard serialized Codex requests.

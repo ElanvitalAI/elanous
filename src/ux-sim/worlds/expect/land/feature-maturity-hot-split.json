@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOT-FILE-SPLIT-FEATURE-MATURITY-54023C": {
+      "expect": "green",
+      "reason": "The production overlap recorder measures a seven-day drop from 30.70 to 0.94 for synthetic edits after the CLI catalog split.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

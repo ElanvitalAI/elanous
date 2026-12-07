@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dlopen, FFIType } from 'bun:ffi';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { constants as osConstants, hostname } from 'node:os';
@@ -125,6 +125,7 @@ export { HarnessCliInputError } from '../cli/cli-user-error.js';
 export type HarnessSupervisorSource = 'flag' | 'default';
 
 export interface HarnessAskSayOptions {
+  substrate?: 'local' | 'pod';
   seat?: QueueSeat;
   json?: boolean;
   base?: string;
@@ -291,7 +292,7 @@ function printHarnessLaunchDryRun(preview: {
   }
 }
 
-function registerHarnessAskSayOptions(command: Command): Command {
+function registerHarnessAskSayOptions(command: Command, allowFleet = false): Command {
   return registerHarnessCommonOptions(command)
     .option('--target <path>', 'self: harness가 작업할 레포 또는 디렉터리(self-mission 전용)')
     .option('--yes', 'git 아닌 프로젝트에 git init 및 첫 커밋을 만들도록 동의')
@@ -309,7 +310,7 @@ function registerHarnessAskSayOptions(command: Command): Command {
     .option('--child-llm-provider <id>', 'self: 구현 자식 LLM provider(--child-llm-model과 함께)')
     .option('--child-llm-model <id>', 'self: 구현 자식 LLM model(--child-llm-provider와 함께)')
     .option('--child-llm-effort <level>', 'self: 구현 자식 추론 노력 minimal|low|medium|high|xhigh|max — 모델 상한을 넘으면 «거부»한다(--child-llm-provider와 함께)')
-    .addOption(new Option('--substrate <kind>', '실행 칸 — local(설정 없을 때 기본 · 이 기계) | pod(k8s Pod · 같은 그래프가 원격에서 돈다)').choices(['local', 'pod']))
+    .addOption(new Option('--substrate <kind>', '실행 칸 — local(설정 없을 때 기본 · 이 기계) | pod(k8s Pod · 같은 그래프가 원격에서 돈다) | fleet(ask)').choices(allowFleet ? ['local', 'pod', 'fleet'] : ['local', 'pod']))
     .option('--pod-pool <spec>', 'pod: 풀 — 인자 > ELANOUS_POD_POOL > harness.podPool > 기존 pod.pool > 현재 컨텍스트')
     .addOption(new Option('--pod-memory <tier>', 'pod: 메모리 등급 — lite(2Gi · 문서·조사·네트워크 스킬 골 · OOM 이면 high 로 한 번 재시도) | standard(16Gi) | high(32Gi) · 없으면 골 문면 `Pod 메모리: <등급>` 한 줄 · 그것도 없으면 골이 apps/pwa/ 를 담을 때 high').choices(['lite', 'standard', 'high']))
     .option('--after <goal-or-pr>', 'pod: 선행 — 이 골 ID(16자) 또는 PR(#N) 이 병합될 때까지 Pod 발사가 큐에서 이유와 함께 기다린다(병합 없이 닫히면 blocked) · 골 문면 `선행: #N` 한 줄과 같다 · 대상 파일만 겹치면 선행이 아니다(경고만)')
@@ -1018,6 +1019,7 @@ async function dispatchHarnessAskSay(
   immediateLaunch?: HarnessQueueDeps['launch'],
   immediateExit?: () => Promise<number>,
   benchDeps: HarnessBenchDeps = {},
+  queueSubstrate?: 'fleet',
 ): Promise<void> {
   // HARNESS-FULL-GRAPH — 여정 조인 키는 이 발사 동안만 환경에 싣는다(자식은 그동안 물려받는다).
   const journeyPreset = Boolean(process.env[JOURNEY_KEY_ENV]?.trim());
@@ -1141,7 +1143,7 @@ async function dispatchHarnessAskSay(
         ...(dryRunPreview.goalPath ? { ask: dryRunPreview.goalPath } : { say: dryRunPreview.input }),
         ...(opts.runPriority !== undefined ? { runPriority: opts.runPriority } : {}),
         launchArgs: ['harness', dryRunPreview.goalPath ? 'ask' : 'say', dryRunPreview.goalPath ?? dryRunPreview.input,
-          '--seat', stampedSeat, ...((opts as HarnessSubstrateOpts).substrate ? ['--substrate', (opts as HarnessSubstrateOpts).substrate!] : []), ...flags,
+          '--seat', stampedSeat, ...(queueSubstrate ? ['--substrate', queueSubstrate] : (opts as HarnessSubstrateOpts).substrate ? ['--substrate', (opts as HarnessSubstrateOpts).substrate!] : []), ...flags,
           ...(opts.nestedElanous ? ['--nested-elanous', opts.nestedElanous] : [])],
         }, queueDeps);
         await queueDeps?.afterEnqueue?.(row);
@@ -4050,7 +4052,7 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
 
   const ask = deps.ask;
   if (ask) {
-    registerHarnessAskSayOptions(harnessCmd.command('ask <goal-path>').description('골 문서 경로를 받아 구동한다'))
+    registerHarnessAskSayOptions(harnessCmd.command('ask <goal-path>').description('골 문서 경로를 받아 구동한다'), true)
       .action(async (goalPath: string, opts: HarnessAskSayChildLlmOptions & HarnessDryRunOpts) => {
         if ((opts as HarnessSubstrateOpts).repairCommitOnly !== undefined) {
           console.error('--repair-commit-only is supported only by harness say');
@@ -4073,8 +4075,41 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
           process.exitCode = 1;
           return;
         }
+        const requested = (opts as { substrate?: string }).substrate;
+        const substrate = requested === 'fleet' ? 'fleet' : resolveHarnessSubstrate({ flag: opts as HarnessSubstrateOpts, config: getUserConfig(), env: process.env }).substrate;
+        const { liveAskFleetPlan } = await import('../self-dev/harness-ask-fleet.js');
+        const fleetPlan = await liveAskFleetPlan(substrate);
+        if (fleetPlan.substrate === 'fleet') {
+          if (isHarnessDryRun(opts)) {
+            if (opts.json) console.log(JSON.stringify(fleetPlan));
+            else console.log(`[dry-run] substrate=fleet · host=${fleetPlan.host ?? 'unavailable'} · ${fleetPlan.why}`);
+            if (!fleetPlan.host) process.exitCode = 1;
+            return;
+          }
+          if (!fleetPlan.host) {
+            // the refusal is a run too: one ledger row with the reason and the next action (never a silent local fallback)
+            const refusedRunId = `run-${randomUUID()}`;
+            const { recordAskFleetRefusal } = await import('../self-dev/harness-ask-fleet.js');
+            recordAskFleetRefusal({ runId: refusedRunId, why: fleetPlan.why, correlation: (opts as { correlation?: string }).correlation, append: e => appendRunLedgerEntry(e) });
+            console.error(`[harness] fleet placement refused: ${fleetPlan.why} · run ${refusedRunId}`);
+            process.exitCode = 1;
+            return;
+          }
+          const unsupported = Object.entries(opts).filter(([key, value]) => {
+            if (['substrate', 'base', 'seat', 'correlation', 'json', 'dryRun', 'queue'].includes(key)) return false;
+            if (value === undefined || value === null) return false;
+            if (key === 'autoMerge' || key === 'supervise') return value === false;
+            if (value === false) return false;
+            return true;
+          });
+          if (unsupported.length) {
+            console.error(`[harness] fleet: unsupported options ${unsupported.map(([key]) => `--${key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`).join(', ')} · remove and retry`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         await dispatchHarnessAskSay(
-          opts,
+          fleetPlan.substrate === 'fleet' ? { ...opts, substrate: 'local' as const } : opts,
           {
             input: goalPath,
             entrance: 'cli-harness-ask',
@@ -4089,10 +4124,26 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
               process.exitCode = 2;
               return Promise.resolve();
             }
+            if (fleetPlan.substrate === 'fleet') return (async () => {
+              if (!fleetPlan.host) throw new Error(`fleet placement refused: ${fleetPlan.why}`);
+              const { conductorOverflowFleet } = await import('../kit/fleet-conductor/external-goal.js');
+              const { loadFleetConductorPolicy } = await import('../kit/fleet-conductor/graph-nodes.js');
+              const { loadWorkerFleetPolicy } = await import('../worker/fleet.js');
+              const { submitAskFleet } = await import('../self-dev/harness-ask-fleet.js');
+              const runId = `run-${randomUUID()}`;
+              const fleet = conductorOverflowFleet({ dir: join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor'),
+                staleMin: loadFleetConductorPolicy().lock.staleMin, policy: loadWorkerFleetPolicy(), world: 'ops', version: 'ask', runId });
+              const result = await submitAskFleet({ fleet, runId, goal: readFileSync(goalPath, 'utf8'), host: fleetPlan.host, why: fleetPlan.why,
+                base: stampedOpts.base, seat: stampedOpts.seat, correlation: stampedOpts.correlation, append: appendRunLedgerEntry });
+              if (!result.ok) { console.error(`[harness] fleet refused: ${result.refused} · check fleet conductor and retry`); process.exitCode = 1; return; }
+              const line = { runId, substrate: 'fleet', host: fleetPlan.host, hostStatus: 'planned', why: fleetPlan.why, workerId: result.workerId };
+              console.log(stampedOpts.json ? JSON.stringify(line) : `[harness] fleet queued · run ${runId} · planned host ${fleetPlan.host} · ${fleetPlan.why}`);
+            })();
             return resolved.substrate === 'pod' ? onPod(stampedOpts, 'cli-harness-ask', goalPath, resolved.pool!, deps.podDispatchTask)
               : withGraphGrowthScope('harness', () => { announceLocalChildProvider(stampedOpts); return ask(goalPath, normalizeHarnessAskSayOptions(stampedOpts)); });
           },
           deps.launchGate, queueDeps, immediateLaunch, queueDeps.launch ? undefined : immediateExit, deps.bench,
+          fleetPlan.substrate === 'fleet' ? 'fleet' : undefined,
         );
       });
   }

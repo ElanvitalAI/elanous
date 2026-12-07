@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "member-journey/MEMBER-PUBLISH": {
+      "expect": "green",
+      "greenSince": "0.4.7",
+      "reason": "The real browser world verb and member file publisher return the fake store URL after per-run consent and test-handle validation in the SimKit universe."
+    }
+  }
+}

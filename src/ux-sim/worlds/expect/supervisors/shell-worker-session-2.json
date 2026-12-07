@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHELL-WORKER-SESSION-2": {
+      "expect": "green",
+      "greenSince": "0.4.7 SHELL-WORKER-SESSION-2",
+      "reason": "Synthetic background and completion events retain one shell worker and record exactly one working-to-done transition."
+    }
+  }
+}

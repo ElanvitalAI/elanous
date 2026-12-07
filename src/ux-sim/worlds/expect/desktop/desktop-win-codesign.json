@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-CODESIGN": {
+      "expect": "green",
+      "reason": "Synthetic evidence accepts a verified installer with zero SmartScreen warnings on one fresh PC and rejects an invalid signature, a warning, a different installer hash, or disabled SmartScreen.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

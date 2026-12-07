@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIGNAL-REMOTE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A lost Nexus acknowledgement leaves the signal and memory mutations visibly pending. A restarted sender replays them, and a second client sees one signal and only the promoted area lesson."
+    }
+  }
+}

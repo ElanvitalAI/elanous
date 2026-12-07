@@ -1,0 +1,7 @@
+schema: 1
+world: loop-agent
+scenarios:
+  - id: MAIL-QUEUE-LEAF-CONTRACT
+    module: src/ux-sim/sim-world/loop-agent/mail-queue-leaf-contract.ts
+  - id: CHAIN-CUT-MAIL-QUEUE-KIND-1
+    module: src/ux-sim/sim-world/loop-agent/mail-queue-close-replay.ts

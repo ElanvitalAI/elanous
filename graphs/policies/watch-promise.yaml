@@ -1,0 +1,11 @@
+version: 1
+patrol_cron: '* * * * *'
+min_every_minutes: 5
+max_lifetime_minutes: 10080
+max_active_per_owner: 20
+max_observations_per_watch: 32
+probe_timeout_ms: 10000
+quiet_hours:
+  time_zone: Asia/Seoul
+  start_hour: 22
+  end_hour: 8

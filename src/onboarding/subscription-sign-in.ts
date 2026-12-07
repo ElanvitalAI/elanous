@@ -21,7 +21,7 @@ import { debug } from '../debug/log.js';
 import { CLAUDE_PLAN_AUTH_METHODS } from '../llm/acp-llm/backends.js';
 import { GROK_MODEL } from '../config.js';
 import { ZAI_CODING_MODELS } from '../llm/zai-coding-plan.js';
-import openRouterPicks from '../../catalog/models/openrouter/onboarding-picks.json';
+import { OPENROUTER_MODEL_PICKS } from './openrouter-model-picker.js';
 import { fetchOpenRouterModels, pickLiveModel, type LiveModel } from './openrouter-live-picker.js';
 
 export type { LiveModel } from './openrouter-live-picker.js';
@@ -35,7 +35,7 @@ export interface SubscriptionSignInPolicy {
   order: SubscriptionVendor[];
   timeouts: { status: number; install: number; login: number; verify: number };
   claude: { install: string; loginArgs: string[] };
-  agy: { install: string; platforms: string[] };
+  agy: { install: string; platforms: string[]; ptyOutputSettleMs: number };
   grok: { install: string; loginArgs: string[]; deviceLoginArgs: string[] };
   glm: { keyUrl: string; models: string[] };
   openrouter: { keyUrl: string; modelsUrl: string; recommended: string[]; listMax: number };
@@ -49,12 +49,12 @@ const DEFAULT_POLICY: SubscriptionSignInPolicy = {
   order: ['codex', 'claude', 'agy', 'grok', 'glm', 'openrouter'],
   timeouts: { status: 20_000, install: 900_000, login: 900_000, verify: 120_000 },
   claude: { install: 'curl -fsSL https://claude.ai/install.sh | bash', loginArgs: ['auth', 'login', '--claudeai'] },
-  agy: { install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash', platforms: ['darwin-arm64', 'darwin-x64', 'linux-x64'] },
+  agy: { install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash', platforms: ['darwin-arm64', 'darwin-x64', 'linux-x64'], ptyOutputSettleMs: 100 },
   grok: { install: 'curl -fsSL https://x.ai/cli/unified/install.sh | bash', loginArgs: ['login'], deviceLoginArgs: ['login', '--device-auth'] },
   // The plan's models come from the GLM path itself (zai-coding-plan.ts) — no model names here.
   glm: { keyUrl: 'https://z.ai/manage-apikey/apikey-list', models: [...ZAI_CODING_MODELS] },
-  // Recommended = the curated onboarding picks (catalog/models/openrouter/onboarding-picks.json), checked against the live list.
-  openrouter: { keyUrl: 'https://openrouter.ai/keys', modelsUrl: 'https://openrouter.ai/api/v1/models', recommended: openRouterPicks.models.map((m) => m.id), listMax: 20 },
+  // Use the same curated picks as onboarding, checked against the live list.
+  openrouter: { keyUrl: 'https://openrouter.ai/keys', modelsUrl: 'https://openrouter.ai/api/v1/models', recommended: OPENROUTER_MODEL_PICKS.map((pick) => pick.id), listMax: 20 },
   plans: {
     codex: { hint: 'ChatGPT Plus, Pro, Business or Enterprise', cheapest: 'ChatGPT Plus', url: 'https://chatgpt.com/pricing' },
     claude: { hint: 'Claude Pro or Max', cheapest: 'Claude Pro', url: 'https://claude.com/pricing' },
@@ -85,7 +85,11 @@ export function loadSubscriptionSignInPolicy(path = SUBSCRIPTION_SIGN_IN_POLICY_
         login: posInt(t.login, DEFAULT_POLICY.timeouts.login), verify: posInt(t.verify, DEFAULT_POLICY.timeouts.verify),
       },
       claude: { install: str(raw?.vendors?.claude?.install, DEFAULT_POLICY.claude.install), loginArgs: strList(raw?.vendors?.claude?.login_args, DEFAULT_POLICY.claude.loginArgs) },
-      agy: { install: str(raw?.vendors?.agy?.install, DEFAULT_POLICY.agy.install), platforms: strList(raw?.vendors?.agy?.platforms, DEFAULT_POLICY.agy.platforms) },
+      agy: {
+        install: str(raw?.vendors?.agy?.install, DEFAULT_POLICY.agy.install),
+        platforms: strList(raw?.vendors?.agy?.platforms, DEFAULT_POLICY.agy.platforms),
+        ptyOutputSettleMs: posInt(raw?.vendors?.agy?.pty_output_settle_ms, DEFAULT_POLICY.agy.ptyOutputSettleMs),
+      },
       grok: {
         install: str(raw?.vendors?.grok?.install, DEFAULT_POLICY.grok.install),
         loginArgs: strList(raw?.vendors?.grok?.login_args, DEFAULT_POLICY.grok.loginArgs),
@@ -225,6 +229,8 @@ export interface SignInDeps {
   capture?: (command: string, args: readonly string[], timeoutMs: number) => Promise<{ status: number | null; stdout: string }>;
   /** Run a command attached to this terminal (sign-in, installer); resolves the exit code. */
   attached?: (command: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<number | null>;
+  /** Desktop Antigravity login: own the PTY and return when the login session ends. The status probe still verifies sign-in. */
+  agyBrowserSignIn?: (command: string, env: NodeJS.ProcessEnv, timeoutMs: number, ptyOutputSettleMs: number) => Promise<number | null>;
   codexSignedIn?: () => boolean | Promise<boolean>;
   /** The `codex` CLI's own login state (`codex login status`): ChatGPT · an API key · signed out · no CLI. */
   codexCliStatus?: (bin: string) => Promise<'chatgpt' | 'apikey' | 'out'>;
@@ -237,8 +243,8 @@ export interface SignInDeps {
 
 export interface Brain { vendor: SubscriptionVendor; provider: 'auto' | 'openai-codex' | 'grok' | 'glm' | 'openrouter'; model: string }
 
-function defaultCapture(command: string, args: readonly string[], timeoutMs: number): Promise<{ status: number | null; stdout: string }> {
-  const env = { ...process.env };
+function defaultCapture(command: string, args: readonly string[], timeoutMs: number, sourceEnv = process.env): Promise<{ status: number | null; stdout: string }> {
+  const env = { ...sourceEnv };
   // The subscription view: a billing key in the env would make the CLI report API billing instead.
   for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) delete env[key];
   return new Promise((resolve) => {
@@ -414,7 +420,7 @@ export async function detectVendor(vendor: SubscriptionVendor, deps: SignInDeps 
   const platform = deps.platform ?? process.platform;
   const arch = deps.arch ?? process.arch;
   const bin = (deps.binary ?? ((v) => vendorBinary(v, deps.env)))(vendor);
-  const capture = deps.capture ?? defaultCapture;
+  const capture = deps.capture ?? ((command, args, timeoutMs) => defaultCapture(command, args, timeoutMs, deps.env));
   if (vendor === 'agy') {
     const unsupported = policy.agy.platforms.includes(`${platform}-${arch}`) ? undefined : `Antigravity has no build for ${platform}-${arch}`;
     if (!bin) return { vendor, installed: false, signedIn: null, ...(unsupported ? { unsupported } : {}) };
@@ -640,6 +646,9 @@ export async function runSubscriptionSignIn(
       const headless = !wsl && browserUnavailableReason(env) !== null;
       print('Signing in to Grok with your X account (SuperGrok / X Premium+)' + (headless ? ' — open the printed link on any device and enter the code.' : ' — a browser page opens.'));
       ok = (await attached(binary('grok')!, headless ? policy.grok.deviceLoginArgs : policy.grok.loginArgs, childEnv, policy.timeouts.login)) === 0;
+    } else if (deps.agyBrowserSignIn) {
+      print('Sign in with Google in the browser pane.');
+      ok = (await deps.agyBrowserSignIn(binary('agy')!, childEnv, policy.timeouts.login, policy.agy.ptyOutputSettleMs)) === 0;
     } else {
       print('Antigravity opens now: choose «Google OAuth», sign in with Google (on SSH: open the printed link and paste the code back),');
       print('then type /exit to come back here.');

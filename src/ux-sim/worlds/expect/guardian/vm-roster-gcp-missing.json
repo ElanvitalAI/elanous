@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/VM-ROSTER-GCP-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-07 VM-ROSTER-GCP-MISSING",
+      "reason": "Roster interruption and provider failure raise incidents, the stop path uses only confirmed rows, and recovery closes the provider incident and restores stop eligibility."
+    }
+  }
+}

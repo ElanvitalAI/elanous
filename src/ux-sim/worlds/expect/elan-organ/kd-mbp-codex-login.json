@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/KD-MBP-CODEX-LOGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-07 KD-MBP-CODEX-LOGIN",
+      "reason": "Synthetic sign-in makes the real KD Admin handler record the Codex tier model in brainsUsed."
+    }
+  }
+}

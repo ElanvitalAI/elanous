@@ -22,7 +22,8 @@ import {
   type PrInfo,
   type Receipt,
 } from './land-graph.js';
-import { extractLandRefusalDeaths, nextAction } from './red-receipt.js';
+import { extractLandRefusalDeaths } from './refusal-deaths.js';
+import { nextAction } from './red-receipt.js';
 import { INCIDENT_DOMAIN, parseIncidentPolicy } from './refusal-incident.js';
 
 const dirs: string[] = [];

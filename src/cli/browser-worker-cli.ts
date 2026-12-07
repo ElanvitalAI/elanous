@@ -22,7 +22,7 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
   browser.command('run <url>')
     .description('Open a URL in a browser worker, read it, take a screenshot and print the result envelope (one run record under browser-workers/runs.jsonl)')
     .option('--goal <text>', 'what the worker is asked to do (default: read the page)')
-    .option('--provider <id>', 'use this browser only (desktop · ego-lite · aside · cloud)')
+    .option('--provider <id>', 'use this browser only (desktop · ego-lite · aside · cloud requires --overflow)')
     .option('--profile <id>', 'Aside browser profile to drive (required for Aside — the default profile is never driven)')
     .option('--account <id>', 'Aside account selector (e.g. u1)')
     .option('--overflow <reason>', 'send to the cloud browser for this reason (local-unavailable · machine-asleep · parallel-over-local · isolate-risky-site)')
@@ -65,6 +65,61 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
       process.exitCode = rec.ok ? 0 : 1;
     });
 
+  browser.command('actor', { hidden: true }).action(async () => {
+    const { runActor } = await import('./browser-fleet-actor-cli.js');
+    await runActor();
+  });
+  browser.command('fleet-watch [cursor]', { hidden: true }).action(async (cursor?: string) => {
+    const { watchFleet } = await import('./browser-fleet-actor-cli.js');
+    await watchFleet(cursor);
+  });
+  browser.command('fleet-stop <id>', { hidden: true }).action(async (id: string) => {
+    const { stopFleet } = await import('./browser-fleet-actor-cli.js');
+    stopFleet(id);
+  });
+
+  browser.command('fleet <urls...>')
+    .description('Run browser visits in parallel across registered hosts and collect results and screenshots')
+    .option('--overflow <reason>', 'allow cloud fallback for this policy reason')
+    .option('--json', 'print the fleet result as JSON')
+    .action(async (urls: string[], opts: { overflow?: string; json?: boolean }) => {
+      const { providers, policy, ledger } = await load();
+      const { runBrowserFleet, parseBrowserFleetPolicy } = await import('../nexus/worker-registry/browser-fleet.js');
+      const { createRemoteBrowserRunner } = await import('../nexus/worker-registry/browser-fleet-remote.js');
+      const { createSshBrowserConnect } = await import('../nexus/worker-registry/browser-fleet-ssh.js');
+      const { createBrowserFleetInbox } = await import('../nexus/worker-registry/browser-fleet-inbox.js');
+      const { WorkerRegistryStore } = await import('../nexus/worker-registry/store.js');
+      const { nexusRootDir } = await import('../nexus/paths.js');
+      const { mkdirSync } = await import('node:fs');
+      const fleetPolicy = parseBrowserFleetPolicy();
+      mkdirSync(nexusRootDir(), { recursive: true });
+      const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'));
+      const inbox = createBrowserFleetInbox(fleetPolicy.inboxPollMs);
+      try {
+        const connect = createSshBrowserConnect({
+          screenshotDir: join(ledger.dir, 'fleet-shots'),
+          timeoutMs: fleetPolicy.actorTimeoutMs,
+          maxScreenshotBytes: fleetPolicy.maxScreenshotBytes,
+        });
+        const result = await runBrowserFleet({
+          store, ledger, policy, fleetPolicy, drivers: providers.buildBrowserDrivers(policy),
+          remoteRunner: createRemoteBrowserRunner({ store, connect, inbox }),
+          visits: urls.map(url => ({ url })), overflowReason: opts.overflow,
+        });
+        if (opts.json) console.log(JSON.stringify(result, null, 2));
+        else {
+          for (const visit of result.visits) {
+            console.log([visit.ok ? 'ok' : 'failed', visit.url, visit.host ?? visit.overflow, visit.summary, visit.screenshotPath]
+              .filter(Boolean).join(' · '));
+          }
+        }
+        process.exitCode = result.ok ? 0 : 1;
+      } finally {
+        inbox.close();
+        store.close();
+      }
+    });
+
   browser.command('providers')
     .description('Probe every declared browser in policy order (installed · configured · profile chosen)')
     .option('--profile <id>', 'Aside browser profile to probe with')
@@ -86,7 +141,18 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
   browser.command('friction')
     .description('The co-evolution feed: browser friction (failures · slowness · missing features · overflow · cap) grouped by browser')
     .option('--json', 'JSON output')
-    .action(async (opts: { json?: boolean }) => {
+    .option('--report', 'Write the English partner report and list checklist drafts')
+    .action(async (opts: { json?: boolean; report?: boolean }) => {
+      if (opts.report) {
+        const { absorbBrowserFriction } = await import('../nexus/worker-registry/friction-absorb.js');
+        const report = await absorbBrowserFriction(getElanousConfigDir());
+        if (opts.json) { console.log(JSON.stringify(report)); return; }
+        console.log(report.summary);
+        console.log(`Partner report: ${report.reportPath}`);
+        console.log(`Draft checklist: ${report.draftsPath} (${report.drafts.length} drafts)`);
+        for (const draft of report.drafts) console.log(`${draft.id} · ${draft.title}`);
+        return;
+      }
       const { providers, ledger } = await load();
       const summary = providers.summarizeFriction(ledger.readFriction());
       if (opts.json) { console.log(JSON.stringify(summary)); return; }
@@ -111,6 +177,26 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
       process.on('SIGTERM', quit);
       await new Promise(() => undefined);
     });
+  for (const decision of ['approve', 'deny'] as const) {
+    companion.command(`${decision} <request-id>`)
+      .description(`${decision === 'approve' ? 'Approve' : 'Decline'} an account pairing request shown in the extension`)
+      .action(async (requestId: string) => {
+        try {
+          const { homedir } = await import('node:os');
+          const { decideCompanionAccountPairing } = await import('../browser-companion/discovery.js');
+          const result = await decideCompanionAccountPairing(homedir(), requestId, decision);
+          if (result === 'paired') console.log('Extension paired using your Elanous account.');
+          else if (result === 'denied') console.log('Account pairing declined.');
+          else {
+            console.error(result === 'expired' ? 'Pairing request expired. Request approval again.' : 'Account pairing unavailable. Check your Elanous member connection.');
+            process.exitCode = 1;
+          }
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error));
+          process.exitCode = 1;
+        }
+      });
+  }
   const service = companion.command('service').description('Manage the per-user companion hub service');
   for (const action of ['install', 'stop', 'restart'] as const) {
     service.command(action).description(`${action} the companion hub service`).action(async () => {
@@ -142,6 +228,34 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
   // ELANOUS-BROWSER-WORLD-BRIDGE ⊕ STEP-RECEIPTS — «one window = one world» from the terminal: the same verbs the desktop drawer
   // and the extension side panel run, the step receipts every body writes, the step cards any surface answers, and promotion.
   const world = browser.command('world').description('Call Elanous back from a page (memory · HWP · sheet · command · build · Elan) — verbs, step receipts, step cards, promotion to graph nodes');
+  const playbook = world.command('playbook').description('Read and learn replay-verified browser playbook facts');
+  playbook.command('read <actorId> <url>')
+    .description('Read the promoted site playbook as a world fact')
+    .action(async (actorId: string, url: string) => {
+      const { liveBrowserPlaybooks, playbookSite } = await import('../browser-world/live-playbooks.js');
+      const { validBrowserActorKey } = await import('../browser-world/receipts.js');
+      const site = playbookSite(url);
+      if (!site || !validBrowserActorKey(actorId)) throw new Error('Supply a browser actor ID and an HTTP or HTTPS page URL.');
+      const { service, publish } = liveBrowserPlaybooks(getElanousConfigDir());
+      console.log(JSON.stringify(service.read({ actorId, site }, publish)));
+    });
+  playbook.command('complete <actorId> <runId> <url>')
+    .description('Report the final completion of a browser actor run')
+    .action(async (actorId: string, runId: string, url: string) => {
+      const { playbookSite } = await import('../browser-world/live-playbooks.js');
+      const { parseWorldPolicy } = await import('../browser-world/policy.js');
+      const { browserRunContext, StepLedger } = await import('../browser-world/receipts.js');
+      if (!playbookSite(url) || !browserRunContext({ actorId, runId })) {
+        throw new Error('Supply a browser actor ID, run ID, and an HTTP or HTTPS page URL.');
+      }
+      new StepLedger(getElanousConfigDir(), parseWorldPolicy()).completeRun(runId, actorId, new URL(url).origin);
+    });
+  playbook.command('learn <actorId> <runId> <url>')
+    .description('Hand off a completed browser run for simulated replay and person review')
+    .action(async (actorId: string, runId: string, url: string) => {
+      const { learnBrowserPlaybook } = await import('../browser-world/playbook-learn-cli.js');
+      if (!(await learnBrowserPlaybook(getElanousConfigDir(), actorId, runId, url))) process.exitCode = 1;
+    });
   const worldBridge = async () => {
     const { WorldBridge } = await import('../browser-world/bridge.js');
     const { parseWorldPolicy } = await import('../browser-world/policy.js');
@@ -154,7 +268,8 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
   const printOutcome = (out: { status: string; text: string; receipt?: { id: string }; card?: { id: string }; view?: { text: string } }, json?: boolean) => {
     if (json) { console.log(JSON.stringify(out)); return; }
     console.log(`${out.status}${out.receipt ? ` · step ${out.receipt.id}` : ''}${out.card ? ` · card ${out.card.id}` : ''}`);
-    console.log(out.view ? out.view.text : out.text);
+    console.log(out.text);
+    if (out.view && out.view.text !== out.text) console.log(out.view.text);
     if (out.card) console.log(`\nAnswer it here: elanous work browser world decide ${out.card.id} approve|decline`);
   };
 
@@ -167,19 +282,28 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
       for (const v of verbs) console.log(`${v.available ? 'ready  ' : 'not yet'} ${v.id.padEnd(10)} ${v.consent.padEnd(5)} ${v.label} — ${v.help}`);
     });
 
+  world.command('kr-docs-run <url> <attachmentUrl> <page>', { hidden: true })
+    .action(async (url: string, attachmentUrl: string, page: string) => {
+      const { parseWorldPolicy } = await import('../browser-world/policy.js');
+      const { runKrDocs } = await import('../browser-world/kr-docs.js');
+      const result = await runKrDocs({ url, title: '', attachmentUrl, page }, parseWorldPolicy(), getElanousConfigDir());
+      console.log(JSON.stringify({ krDocs: result }));
+    });
+
   world.command('run <verb>')
     .description('Run one verb on a page context (consent once/each: --yes · card: waits for a decision on any surface)')
     .option('--url <url>', 'the page', '')
     .option('--title <text>', 'the page title', '')
     .option('--selection <text>', 'the selected text')
+    .option('--attachment-url <url>', 'the public HWP or HWPX attachment')
     .option('--page <text>', 'the page text')
     .option('--input <text>', 'the request (defaults to the selection)')
     .option('--yes', 'the person agreed to this run')
     .option('--remember', 'with --yes: «Always for this site»')
     .option('--json', 'JSON output')
-    .action(async (verb: string, o: { url: string; title: string; selection?: string; page?: string; input?: string; yes?: boolean; remember?: boolean; json?: boolean }) => {
+    .action(async (verb: string, o: { url: string; title: string; attachmentUrl?: string; selection?: string; page?: string; input?: string; yes?: boolean; remember?: boolean; json?: boolean }) => {
       const out = await (await worldBridge()).run({
-        verb, ctx: { url: o.url, title: o.title, ...(o.selection ? { selection: o.selection } : {}), ...(o.page ? { page: o.page } : {}), ...(o.input ? { input: o.input } : {}) },
+        verb, ctx: { url: o.url, title: o.title, attachmentUrl: o.attachmentUrl, ...(o.selection ? { selection: o.selection } : {}), ...(o.page ? { page: o.page } : {}), ...(o.input ? { input: o.input } : {}) },
         ...(o.yes ? { confirmed: true } : {}), ...(o.remember ? { remember: true } : {}),
       });
       printOutcome(out, o.json);

@@ -30,6 +30,8 @@ export const CLAUDE_1D_FRAME_MAP: Readonly<Record<string, Hand1dEventKind>> = {
 
 const PLAN_TOOL_NAMES = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate']);
 const SHELL_TOOL_NAMES = new Set(['Bash', 'bash', 'Shell', 'shell']);
+// SDK ApiKeySource values; arbitrary frame strings must never be copied as credentials.
+const API_KEY_SOURCES = new Set(['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key', 'user', 'project', 'org', 'temporary']);
 
 export interface ClaudeHandAdapterOptions {
   /** Logical account label attached to rate_limit_event FuelSample rows (default 'default'). */
@@ -256,6 +258,10 @@ export class ClaudeHandEventAdapter {
   private handleSystem(raw: Record<string, unknown>): void {
     const subtype = typeof raw.subtype === 'string' ? raw.subtype : '';
     if (subtype === 'init') {
+      const source = typeof raw.apiKeySource === 'string' ? raw.apiKeySource : '';
+      const credentialPath = source === 'none' ? 'no-api-key-reported'
+        : source === 'oauth' ? 'oauth-reported'
+          : API_KEY_SOURCES.has(source) ? 'api-key-source-reported' : 'unknown';
       this.emit('session.updated', {
         hand: 'claude-code',
         sessionId: this.sessionId,
@@ -263,7 +269,9 @@ export class ClaudeHandEventAdapter {
         ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
         ...(typeof raw.permissionMode === 'string' ? { permissionMode: raw.permissionMode } : {}),
         ...(typeof raw.claude_code_version === 'string' ? { version: raw.claude_code_version } : {}),
-        ...(typeof raw.apiKeySource === 'string' ? { apiKeySource: raw.apiKeySource } : {}),
+        ...(credentialPath !== 'unknown' ? { apiKeySource: source } : {}),
+        // A source alone does not prove a subscription or login identity.
+        credentialPath,
       });
       return;
     }

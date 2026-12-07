@@ -34,8 +34,13 @@ describe('runDependencyChangeGate', () => {
     const oldPolicy = process.env.ELANOUS_TSC_RADIUS_POLICY;
     const dir = join(cwd, 'slots');
     const policy = join(cwd, 'policy.yaml');
-    const original = readFileSync(new URL('../../graphs/policies/tsc-radius.yaml', import.meta.url), 'utf8');
-    writeFileSync(policy, original.replace('mem_reserve_gb: 16', 'mem_reserve_gb: 0.001').replace('land-full: 9 ', 'land-full: 0.001 '));
+    const policyDir = new URL('../../graphs/policies/', import.meta.url);
+    for (const file of ['tsc-radius-compiler.yaml', 'tsc-radius-dts.yaml']) {
+      writeFileSync(join(cwd, file), readFileSync(new URL(file, policyDir)));
+    }
+    writeFileSync(policy, readFileSync(new URL('tsc-radius.yaml', policyDir)));
+    const slots = readFileSync(new URL('tsc-radius-slots.yaml', policyDir), 'utf8');
+    writeFileSync(join(cwd, 'tsc-radius-slots.yaml'), slots.replace('mem_reserve_gb: 16', 'mem_reserve_gb: 0.001').replace('land-full: 9 ', 'land-full: 0.001 '));
     process.env.ELANOUS_TSC_SLOTS = '1';
     process.env.ELANOUS_TSC_SLOT_DIR = dir;
     process.env.ELANOUS_TSC_RADIUS_POLICY = policy;

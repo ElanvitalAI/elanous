@@ -68,7 +68,8 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const byNo = new Map(open.map(p => [p.number, p] as const));
   const rows = readRepairRows(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic);
   const record = (row: RepairRow) => { appendRepairRow(d.stateRoot, row); rows.push(row); };
-  const tag = d.synthetic ? { synthetic: true } : {};
+  const curEngine = d.policy.engineHash;
+  const tag = { ...(d.synthetic ? { synthetic: true } : {}), ...(curEngine ? { engineHash: curEngine } : {}) };
   const enrichedOpen = open.map(p => {
     if (p.headRef || p.crossRepo || (p.base !== undefined && p.base !== 'main') || !d.resolveMissingBranch) return p;
     let res: PrRefResolveResult;
@@ -79,15 +80,23 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     return p;
   });
   const landRows = readLedger(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic);
-  const semantic = new Set(landRows.filter(r => r.event === 'smart-merge' && r.result === 'semantic-conflict').map(r => `${r.pr}@${r.head}`));
+  // REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE: only `semantic-conflict` rows written under the current smart-merge policy/engine
+  // hash count as cached semantic hits; legacy rows (missing hash) or older hashes are invalidated so the head re-evaluates once.
+  const semantic = new Set(
+    landRows
+      .filter(r => r.event === 'smart-merge' && r.result === 'semantic-conflict' && (!curEngine || r.engineHash === curEngine))
+      .map(r => `${r.pr}@${r.head}`),
+  );
   // ④ the event entrance: a PR·head the land graph just refused for churn goes first (after roster P0) — the trigger woke us for it.
-  const woken = new Set((readRepairWake(d.stateRoot)?.prs ?? []).map(x => `${x.pr}@${x.head}`));
+  const wakes = readRepairWake(d.stateRoot)?.prs ?? [];
+  const woken = new Set(wakes.map(x => `${x.pr}@${x.head}`));
+  const freshness = new Set(wakes.filter(x => x.freshness).map(x => `${x.pr}@${x.head}`));
   let p0: ReadonlySet<number> = new Set();
   try { p0 = d.p0?.() ?? p0; } catch { /* the roster unreadable → no P0 order this tick */ }
   const sel = selectTargets({
     prs: enrichedOpen.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
     landRows, triage: readTriageRows(d.stateRoot), repairRows: rows,
-    behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken,
+    behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken, freshness,
     ...(d.classify ? { classify: (t: Target) => d.classify!(t, semantic.has(`${t.pr}@${t.head}`)) } : {}),
   });
   // ③ a · c never take a repair slot: a vanished head → its row (off the land line · close recommended) · a semantic head → the
@@ -128,9 +137,11 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
       if (e?.state !== 'rework') continue;
       blocked.add(p.number);
       const w = writerOf(p, d.incident, d.policy.reworkOwnerFallback);
-      refusals.push({ pr: p.number, head: p.head, cls: 'merge-conflict', title: p.title, owner: { seat: w.seat, basis: w.basis } as Refusal['owner'],
+      const pretsc = e.cause === 'train-pretsc';
+      refusals.push({ pr: p.number, head: p.head, cls: pretsc ? 'tsc-preflight' : 'merge-conflict', title: p.title, owner: { seat: w.seat, basis: w.basis } as Refusal['owner'],
         coordinator: coordinatorOf(w.seat, d.incident),
-        fix: `수리 레인이 main 병합을 시도했지만 의미 충돌이 남았다 — ${e.why.slice(0, 400)} · origin/main 을 병합해 같은 키·자기 파일 충돌을 직접 정하고 push` });
+        fix: pretsc ? `main ⊕ 차량 사전 tsc 실패 · ${e.detail.slice(0, 400)} · 타입 오류를 수정하고 새 head 를 push`
+          : `수리 레인이 main 병합을 시도했지만 의미 충돌이 남았다 — ${e.why.slice(0, 400)} · origin/main 을 병합해 같은 키·자기 파일 충돌을 직접 정하고 push` });
     }
     const t = reconcileIncidents({ stateRoot: d.stateRoot, policy: d.incident, now: d.now, refusals, domain: REPAIR_DOMAIN,
       openPrs: new Map(open.map(p => [p.number, p.head] as const)), stillBlocked: blocked,
@@ -143,7 +154,8 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   // ⑤ the next bottleneck: repaired heads waiting for a land slot vs the land slot cap (the slot policy itself is the guardian's)
   let landCap: number | null = null;
   try { landCap = d.landCap?.() ?? null; } catch { landCap = null; }
-  board.landWait = { repairedWaiting: repairedWaiting(rows, openHeads), landCap };
+  // a repaired draft is not waiting for a land slot (REPAIR-LANE-SKIP-DRAFTS) — count only heads that can land
+  board.landWait = { repairedWaiting: repairedWaiting(rows, new Map(open.filter(p => !p.draft).map(p => [p.number, p.head] as const))), landCap };
   const landAlarm = landCap !== null && board.landWait.repairedWaiting > landCap * d.policy.landWaitAlarmPerCap;
   if (d.incident && !d.synthetic) {
     const k = landKitPolicy(d.incident);

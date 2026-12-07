@@ -16,7 +16,7 @@ import { resolveRoleProviderChain, type ChainCandidate } from './role-provider-c
 import {
   classifyReviewProviderFailure, buildReviewProviderAttempts, planReviewProviderAttempts, noUsableReviewProviderError, defaultReviewFallbackModel, runReviewWithFallback,
   type ReviewFallbackObservation, subscriptionReviewerSpawn, runSubscriptionReviewer,
-  subscriptionReviewerAvailability, parseTeamclaudeStatusJson, parseTeamclaudeBaseUrl,
+  subscriptionReviewerAvailability, parseTeamclaudeStatusJson, parseTeamclaudeBaseUrl, isGlmReviewModel, replacementForGlmReviewer,
 } from './review-provider-fallback.js';
 
 // #38463(SIM-FAKE-LLM-REGISTRY) 이후 시험 우주(bun test)의 getProvider 는 test-fake-llm 로 매핑되어
@@ -34,6 +34,15 @@ test('GLM cannot be selected as primary or fallback reviewer', () => {
   const glm = { model: 'z-ai/glm-5.3', label: 'glm' };
   expect(() => buildReviewProviderAttempts(glm, [B])).toThrow('GLM review is prohibited');
   expect(buildReviewProviderAttempts(A, [glm, B]).map((attempt) => attempt.model)).toEqual([A.model, B.model]);
+});
+
+test('REVIEW-GLM-INHERITED-SKIP: a GLM review role moves to a non-GLM reviewer instead of failing the run', () => {
+  expect(replacementForGlmReviewer('openrouter/z-ai/glm-5.3', [])).toBe('gpt-6.1-terra');
+  expect(replacementForGlmReviewer('glm', ['z-ai/glm-5.3', 'grok-4'])).toBe('grok-4');
+  expect(replacementForGlmReviewer('gpt-6.1-terra', ['grok-4'])).toBeUndefined();
+  const replaced = replacementForGlmReviewer('z-ai/glm-5.3', [])!;
+  expect(isGlmReviewModel(replaced)).toBe(false);
+  expect(buildReviewProviderAttempts({ model: replaced, label: 'primary' }, [B]).map((a) => a.model)).toEqual([replaced, B.model]);
 });
 
 test('runner rejects a direct GLM attempt before calling a provider', async () => {
@@ -323,6 +332,48 @@ describe('self implement reviewDiff fallback route', () => {
       expect(review.reviewed).toBe(false);
       expect(review.failureReason).toContain('overloaded');
       expect(calls).toEqual(['openrouter/qwen/qwen3.5-plus-02-15']);
+    } finally {
+      if (originalOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = originalOpenRouterKey;
+      setUserConfigOverlay(null);
+      clearLaunchRoleLlmOverrides();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('REVIEW-GLM-INHERITED-SKIP — the real seam with a GLM review role', () => {
+  test('a GLM review role builds the seam and the review call goes to a non-GLM model', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'elanous-review-glm-seam-'));
+    const originalOpenRouterKey = process.env.OPENROUTER_API_KEY;
+    const calls: string[] = [];
+    try {
+      clearLaunchRoleLlmOverrides();
+      process.env.OPENROUTER_API_KEY = 'test-review-openrouter-key';
+      writeFileSync(join(repo, 'changed.ts'), 'export const changed = true;\n');
+      setUserConfigOverlay((config) => ({ ...config,
+        roleLlm: {}, roleModelTiers: {}, roleModels: { review: 'openrouter/z-ai/glm-5.3' },
+        llm: { ...config.llm, provider: 'openrouter', reviewFallbackModels: ['glm', 'grok-4'] },
+      }));
+      const providers: string[] = [];
+      const fakeStream = (async (_messages: unknown, _chunk: unknown, opts: { model?: string; provider?: { name?: string } }) => {
+        calls.push(opts.model ?? 'none');
+        providers.push(opts.provider?.name ?? 'none');
+        throw new Error('Our servers are currently overloaded.');
+      }) as unknown as typeof streamLLM;
+      // Before the fix this threw «GLM review is prohibited» here, before any run started.
+      const seams = await buildDefaultSelfImplementSeams(planDevPipeline({ input: { text: 'glm review role' } }), {
+        toolReviewerRate: 0,
+        streamLLM: fakeStream,
+        reviewScopeDiff: async () => 'diff --git a/changed.ts b/changed.ts\n+export const changed = true;\n',
+      });
+      await seams.reviewDiff!(repo, { goal: 'glm review role' });
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls[0]).toMatch(/^grok/);
+      expect(calls.some((model) => isGlmReviewModel(model))).toBe(false);
+      // The GLM role's pinned openrouter provider must not ride along with the replacement reviewer.
+      expect(providers[0]).toBe('grok');
+      expect(providers).not.toContain('openrouter');
     } finally {
       if (originalOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
       else process.env.OPENROUTER_API_KEY = originalOpenRouterKey;

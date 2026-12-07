@@ -250,23 +250,38 @@ export async function streamAuthoringLlm(
     return text;
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    // A test run never spawns a real ACP agent: without an injected turn runner the primary's error stands.
-    if (process.env.NODE_ENV === 'test' && !deps.runTurn) throw error;
-    let policy: AuthoringPolicy;
-    try { policy = (deps.policy ?? loadAuthoringPolicy)(); } catch { throw error; }
-    const phase = (options as { usagePhase?: string }).usagePhase;
-    debug.log('authoring-llm', 'primary-failed', { role, phase: phase ?? null, message: String((error as Error)?.message ?? error).slice(0, 400), fallbacks: policy.fallback.map((f) => `${f.acpBackend}/${f.model}`) }, { level: 'warn' });
-    let last: unknown = error;
-    const prompt = authoringPrompt(messages, options);
-    for (const fallback of policy.fallback) {
-      if (options.signal?.aborted) break;
-      try {
-        const text = await runAuthoringAcp({ fallback, prompt, timeoutMs: policy.acpTimeoutSec * 1000, ...(phase ? { usagePhase: phase } : {}) }, deps);
-        note('acp', null, `${pay?.why ?? 'primary failed'} → ${fallback.acpBackend}/${fallback.model}`);
-        onChunk(text, text);
-        return text;
-      } catch (e) { last = e; }
-    }
-    throw last;
+    return streamAuthoringAcpFallback(role, messages, onChunk, options, error, deps, (fallback) => {
+      note('acp', null, `${pay?.why ?? 'primary failed'} → ${fallback.acpBackend}/${fallback.model}`);
+    });
   }
+}
+
+/** Use the policy's text-only ACP chain after the caller's primary has failed. */
+export async function streamAuthoringAcpFallback(
+  role: ModelRole,
+  messages: LLMMessage[],
+  onChunk: (delta: string, all: string) => void,
+  options: RoleStreamOptions,
+  primaryError: unknown,
+  deps: Pick<AuthoringDeps, 'policy' | keyof AuthoringAcpDeps> = {},
+  onResolved?: (fallback: AuthoringFallback) => void,
+): Promise<string> {
+  // Tests may inject an ACP transport.
+  if (options.signal?.aborted || (process.env.NODE_ENV === 'test' && !deps.runTurn)) throw primaryError;
+  let policy: AuthoringPolicy;
+  try { policy = (deps.policy ?? loadAuthoringPolicy)(); } catch { throw primaryError; }
+  const phase = options.usagePhase;
+  debug.log('authoring-llm', 'primary-failed', { role, phase: phase ?? null, message: String((primaryError as Error)?.message ?? primaryError).slice(0, 400), fallbacks: policy.fallback.map((f) => `${f.acpBackend}/${f.model}`) }, { level: 'warn' });
+  let last: unknown = primaryError;
+  const prompt = authoringPrompt(messages, options);
+  for (const fallback of policy.fallback) {
+    if (options.signal?.aborted) break;
+    try {
+      const text = await runAuthoringAcp({ fallback, prompt, timeoutMs: policy.acpTimeoutSec * 1000, ...(phase ? { usagePhase: phase } : {}) }, deps);
+      onResolved?.(fallback);
+      onChunk(text, text);
+      return text;
+    } catch (error) { last = error; }
+  }
+  throw last;
 }

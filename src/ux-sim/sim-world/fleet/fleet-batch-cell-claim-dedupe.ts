@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const run = (seat: string) => runFleetBatch({
       goals: [{ goal: seat, cellId: 'GRAPH-KIND-USAGE-KPI' }], kind: 'child-harness', fleet, cellDoor: door, claimSeat: seat,
       params: { version: '0.4.5' }, host: { hostname: 'sim', totalRamMb: 16384, freeRamMb: 16384, cpus: 8, load1: 0 },
-      policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, maxParallel: 8, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true },
+      policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true },
     });
     const first = run('batch-a');
     await spawned;

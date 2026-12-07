@@ -12,6 +12,7 @@ import { createBody as createRunSupervisor, type KilledPregate, type OpenRun, ty
 import { createBody as createRunDoctor, type DiagnosisRow, type RedGate, type RetryRow, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
 import { createBody as createAutopsy, type AutopsyDeps, type AutopsyRow, type CellRow, type Death } from '../../../loop-agent/bodies/autopsy.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { applyTriageWithSmartMerge, livePrTriagePolicy, triageRows, type TriagePr } from '../../../kit/pr-aging/index.js';
 import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
 const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
@@ -221,6 +222,73 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const bad3 = await breachPath(card2, body2, r2, 31, 5, 'OP');
         ctx.recorder.event('sup:autopsy', { seed, path: 'out-of-policy', posts: r2.posts.map(p => p.key.split(':')[0]) });
         if (bad3) return fail('out-of-policy', `seed ${seed}: ${bad3}`);
+      }
+      return { ok: true };
+    },
+  },
+  {
+    id: 'AUTOPSY-PR-SUPERSEDED',
+    title: 'Replay 25 superseded closures and verify that triage only closes evidenced duplicates',
+    async run(ctx) {
+      const policy = livePrTriagePolicy();
+      if (!policy) return fail('PR triage policy unavailable', 'graphs/policies/pr-aging.yaml');
+      const now = new Date(T0);
+      const historical: Death[] = Array.from({ length: 25 }, (_, i) => ({
+        id: `pr:${60000 + i}`, ref: `pr:${60000 + i}`, kind: 'pr-closed',
+        at: now.toISOString(), cls: null, text: `Superseded by #${60100 + i}`,
+      }));
+      const card = graphCard('autopsy-agent');
+      const root = join(ctx.universeRoot, 'autopsy-pr-superseded');
+      const { ports } = rig(root, card.id, card.supervisor);
+      const rows: AutopsyRow[] = [];
+      const cells: CellRow[] = [];
+      const opened: { id: string; title: string }[] = [];
+      const autopsy = createAutopsy({ stateRoot: root, card }, {
+        deaths: () => ({ deaths: historical, unknown: [] }),
+        rows: () => rows,
+        record: batch => { rows.push(...batch); },
+        cells: () => cells,
+        openCell: (id, title) => { opened.push({ id, title }); return { ok: true, line: id }; },
+        recordCell: row => { cells.push(row); },
+      });
+      for (let tick = 0; tick < 4; tick++) {
+        const report = await tickAgent(card, autopsy, ports, new Date(T0 + tick * 11 * 60_000));
+        if (report.failed.length) return fail('Autopsy action failed', JSON.stringify(report.failed));
+      }
+      ctx.recorder.event('sup:autopsy-pr-superseded', { rows, opened });
+      if (rows.length !== 25 || new Set(rows.map(row => row.id)).size !== 25 ||
+          rows.some(row => row.cls !== 'pr:superseded' || row.basis !== 'text') ||
+          opened.length !== 1 || opened[0]?.id !== 'AUTOPSY-PR-SUPERSEDED' ||
+          !opened[0].title.includes('25')) {
+        return fail('Expected 25 classified closures and one structural repair cell', JSON.stringify({ rows, opened }));
+      }
+
+      const prs: TriagePr[] = historical.map((_, i) => ({
+        pr: 61000 + i, head: (61000 + i).toString(16).padStart(40, '0'),
+        title: `Synthetic deliverable ${i}`, files: [`src/synthetic/deliverable-${i}.ts`],
+        base: policy.readyBase, draft: true, labels: [], held: false, green: null,
+        headAt: { at: T0, source: 'commit' }, olderReceipt: false, redSteps: [], landRefusals: [],
+        cell: { id: 'SYNTHETIC-UMBRELLA', status: 'yellow' },
+      }));
+      const original = prs[0]!;
+      const duplicate: TriagePr = {
+        ...original, pr: 61100, head: 'd'.repeat(40), headAt: { at: T0 + 1, source: 'commit' },
+        body: 'Supersedes #61000',
+      };
+      const triage = triageRows([...prs, duplicate], policy, T0 + 1);
+      const effects: string[] = [];
+      await applyTriageWithSmartMerge(triage, policy, {
+        ready: () => ({ ok: true }),
+        close: pr => { effects.push(`close #${pr}`); return { ok: true }; },
+        notifySuperseded: row => { effects.push(`notice #${row.pr} -> #${row.dupOf}`); return { ok: true }; },
+        launchPregate: () => ({ ok: true }),
+        alive: () => false,
+        incidents: () => null,
+      }, {}, new Date(T0 + 1));
+      ctx.recorder.event('sup:autopsy-pr-superseded-triage', { triage, effects });
+      const survivors = triage.filter(row => row.pr !== 61000 && row.cls === 'pregate');
+      if (survivors.length !== 25 || effects.join(',') !== 'notice #61000 -> #61100,close #61000') {
+        return fail('Expected distinct same-cell PRs to survive and only the evidenced duplicate to close', JSON.stringify({ triage, effects }));
       }
       return { ok: true };
     },

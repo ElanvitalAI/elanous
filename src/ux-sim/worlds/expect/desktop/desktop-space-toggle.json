@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SPACE-TOGGLE": {
+      "expect": "green",
+      "reason": "Chat and Terminal retain the same project and conversation as the active entrance, sidebar and chat placement follow the mode. Passive PTYs leave Chat selected.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

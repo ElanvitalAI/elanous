@@ -1558,7 +1558,7 @@ test('a dead installed post office is restarted from post and the restarted SSE 
   await program.parseAsync(['msg', 'post', 'durable while the service is down', '--from', 'OP', '--to', 'TC', '--kind', 'info', '--json'], { from: 'user' });
   expect(exits).toEqual([]);
   expect(launched).toEqual([47821]);
-  expect(stderr.at(-1)).toBe('msg: post office 재시작 (port 47821) — 원장이 정본이라 저장된 글은 다시 밀린다');
+  expect(stderr).not.toContainEqual(expect.stringContaining('post office'));
   expect(JSON.parse(stdout[0]!).body).toBe('durable while the service is down');
 
   // 다시 띄운 서비스가 같은 원장을 «처음부터» 민다 — 죽어 있던 동안 저장된 글도 도착한다.
@@ -1648,6 +1648,30 @@ test('msg serve --sse publishes its port for the restart path and clears it when
   expect(stdout.at(-1)).toBe(`msg SSE listening on 127.0.0.1:${info!.port}`);
   process.emit('SIGINT');
   expect(readPostOffice(dir)).toBeNull();
+});
+
+test('msg serve on an occupied port reports the bind failure and never registers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'msg-cli-office-bind-'));
+  dirs.push(dir);
+  const path = join(dir, 'messages.db');
+  new MsgStore(path).close();
+  const errors: string[] = [];
+  const exits: number[] = [];
+  const program = new Command();
+  registerMsgCommands(program, {
+    openReadStore: () => new MsgStore(path, { readOnly: true }),
+    out: { log: () => {}, error: line => errors.push(line) },
+    setExitCode: code => exits.push(code),
+    authToken: () => 'test-token',
+    postOfficeStateRoot: dir,
+  });
+  const existing = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(null) });
+  try {
+    await program.parseAsync(['msg', 'serve', '--sse', '--port', String(existing.port)], { from: 'user' });
+    expect(exits).toEqual([2]);
+    expect(errors).toEqual([expect.stringContaining(`could not bind 127.0.0.1:${existing.port}`)]);
+    expect(readPostOffice(dir)).toBeNull();
+  } finally { existing.stop(true); }
 });
 
 test('msg mirror CLI sends only production-real ledger events to its GitHub transport', async () => {

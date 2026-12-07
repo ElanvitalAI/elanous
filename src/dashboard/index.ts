@@ -767,23 +767,6 @@ export function getEscAbortRunningCount(
   }
 }
 
-/** The classic dashboard's ACP callbacks use this exact tested mission adapter. */
-export function createDashboardClassicSidetabMissionCallbacks(
-  runMission: (agent: 'codex' | 'claude', mission: string, context?: ClassicSidetabMissionDispatchContext) => Promise<ClassicSidetabMissionResult>,
-  cancelMission?: (interactionId: string) => Promise<boolean>,
-  runMissionPair?: (agent: 'codex' | 'claude', mission: string, parallelMission: string, context?: ClassicSidetabMissionDispatchContext) => Promise<ClassicSidetabMissionPairResult>,
-  handReply?: (input: ClassicSidetabHandReplyInput) => Promise<{ ok: boolean; body: string }>,
-  runMissionTrio?: (mission: string, context?: ClassicSidetabMissionDispatchContext) => Promise<ClassicSidetabMissionTrioResult>,
-): ClassicSidetabMissionIntegration {
-  return createClassicSidetabMissionIntegration(runMission, cancelMission, runMissionPair, handReply, runMissionTrio);
-}
-
-/** Bind the classic sidetab runtime to the ACP tool callbacks used by the dashboard. */
-export function createDashboardClassicSidetabMissionAcpBridge(runtime: {
-  runMission: (agent: 'codex' | 'claude', mission: string) => Promise<ClassicSidetabMissionResult>;
-}): ClassicSidetabMissionIntegration {
-  return createDashboardClassicSidetabMissionCallbacks((agent, mission) => runtime.runMission(agent, mission));
-}
 import { needsOnboarding, resetOnboardingMarker } from '../onboarding.js';
 import {
   getUserConfig, reloadUserConfig, saveUserConfig,
@@ -887,8 +870,7 @@ import { createDashboardContextMenuFeedbackRuntime } from './context-menu-feedba
 import { createDashboardStatusFeedbackRuntime } from './status-feedback-runtime.js';
 import { createDashboardTransferFeedbackRuntime } from './transfer-feedback-runtime.js';
 import { createDashboardFinderFeedbackRuntime } from './finder-feedback-runtime.js';
-import { createDashboardTermSlashRuntime, resolveTuiShellSeat } from './term-slash-runtime.js';
-import { createDashboardShellSlashRuntime } from './shell-slash-runtime.js';
+import { createDashboardTermSlashRuntime, resolveTuiShellSeat } from '../term-slash-runtime.js';
 import { createDashboardRunSkillSlashRuntime } from './run-skill-slash-runtime.js';
 import { createDashboardSkillTriggersSlashRuntime } from './skill-triggers-slash-runtime.js';
 import { createDashboardProviderSlashRuntime } from './provider-slash-runtime.js';
@@ -898,9 +880,7 @@ import { createDashboardAgentsSlashRuntime } from './agents-slash-runtime.js';
 import { createDashboardControlSignalSlashRuntime } from './control-signal-slash-runtime.js';
 import { createDashboardBrowserCdpSlashRuntime } from './browser-cdp-slash-runtime.js';
 import { collectGroundingFactsViaCdp } from '../product-grounding/cdp-collect.js';
-import { createDashboardSimSlashRuntime } from './sim-slash-runtime.js';
 import type { DashboardAdSlashRuntime } from './ad-slash-runtime.js';
-import { openDashboardLocalSimulationWebCockpit } from './sim-web-cockpit-runtime.js';
 import { createDashboardCompanionFeedbackRuntime } from './companion-feedback-runtime.js';
 import { resolveDashboardMediaSlash } from './media-slash-runtime.js';
 import { createDashboardMemoCompanionRuntime } from './memo-companion-runtime.js';
@@ -923,28 +903,9 @@ import { createDashboardPreviewWidgetRuntime } from './preview-widget-runtime.js
 import { createDashboardDebugEventRuntime } from './debug-event-runtime.js';
 import { createDashboardDebugSurfaceRuntime } from './debug-surface-runtime.js';
 import { createDashboardPreviewSurfaceRuntime } from './preview-surface-runtime.js';
-import { createTerminalMouseIntentRuntime } from './terminal-mouse-intent-runtime.js';
-import { createDefaultConsumers } from './terminal-intent-consumers/index.js';
-import type { RangeSelectSpec } from './terminal-intent-consumers/range-select.consumer.js';
 import { createDashboardPfcFeedbackRuntime } from './pfc-feedback-runtime.js';
-import {
-  createCaretContextStore,
-  type CaretContextStore,
-} from './terminal/caret-context-store.js';
-import { createPfcMouseActionRuntime, type PfcMouseActionRuntime } from './terminal/pfc-mouse-action-runtime.js';
 import { createPfcScreenshotAttacher, type PfcScreenshotAttacher } from '../conductor/pfc-screenshot-attachment.js';
-import { createStatusShellPostureRuntime } from './status-shell-posture-runtime.js';
-import { createTerminalHostFacade } from '../shell-runner/terminal-host-facade.js';
-import {
-  interpretTerminalSurfaceIntent,
-} from './terminal-surface-intent.js';
-import {
-  classifyTerminalSessionExposure,
-  describeTerminalPosture,
-  interactiveTerminalExposure,
-  type TerminalExposureSnapshot,
-  type TerminalInteractionPolicy,
-} from './terminal-exposure.js';
+import { classifyTerminalSessionExposure } from '../terminal/posture.js';
 // Surface-unification v2.2 V2.2-5 Part 2 — `createDashboardSchedulerWidgetRuntime`
 // import + 호출 site 폐기. scheduler-widget-runtime.ts file 자체도 삭제.
 import { createDashboardBrowserMirrorRuntime } from './browser-mirror-runtime.js';
@@ -955,21 +916,10 @@ import {
   runDashboardScratchCopyAllAction,
   runDashboardScratchExportAction,
 } from './context-menu-action-runtime.js';
-import { createDashboardTerminalPopupRuntime } from './terminal-popup-runtime.js';
-import { createDashboardSidetabRuntime, mergeLocalAgentSessions, runDashboardAgentMission } from './sidetab-runtime.js';
-import { visibleMissionFailureLogData } from './visible-mission-diagnostics.js';
-import { CLASSIC_SIDETAB_MISSION_TOOL_NAME, createClassicSidetabMissionIntegration, createClassicSidetabMissionPairSessionRegistry, type ClassicSidetabHandReplyInput, type ClassicSidetabMissionAgent, type ClassicSidetabMissionDispatchContext, type ClassicSidetabMissionIntegration, type ClassicSidetabMissionPairResult, type ClassicSidetabMissionResult, type ClassicSidetabMissionTrioResult } from './classic-sidetab-mission.js';
-import { cancelClassicMissionCli, startClassicMissionCli } from './mission-cli-consumer.js';
-import { enqueueClassicSidetabMissionCompletion, runPreparedClassicSidetabVisibleMission } from '../sidetab-core/classic-sidetab-mission-job.js';
-import { startClassicSidetabMissionPair } from './classic-sidetab-mission-pair.js';
-import { captureClassicMissionExitObservation, createClassicSidetabMissionTrioVisibleRunner, startClassicSidetabMissionTrio } from './classic-sidetab-mission-trio.js';
-import { probeGrokLogin } from '../agent-mission/grok-auth-status.js';
-import { loadSidetabRows } from '../sidetab-core/model.js';
 import { toggleDashboardAssistantRenderState } from './assistant-render-state-runtime.js';
 import { bootDashboardAcpBgSweep } from './acp-bg-sweep-boot.js';
 import { bootDashboardConfigTools } from './config-tools-boot.js';
 import { bootDashboardConversationPopupRuntime } from './conversation-popup-boot.js';
-import { bootDashboardTerminalRuntime } from './terminal-runtime-boot.js';
 import { bootDashboardInputCore } from './input-core-boot.js';
 import { bootDashboardApproverRuntimes } from './approver-runtime-boot.js';
 import { bootDashboardCaptureSourceProviders } from './capture-source-provider-boot.js';
@@ -1084,7 +1034,7 @@ import {
   resolveDebugWorkbenchStatus,
   resolveDebugWindowStatus,
 } from './modals/debug-pane-chrome.js';
-import { initDashboardTerminalSessions } from './terminal/session.js';
+import { initDashboardTerminalSessions } from '../terminal/session-access.js';
 import {
   initTerminalMatrix,
   TerminalRegistry,
@@ -1534,10 +1484,6 @@ import {
   withBgApprovalSignals,
 } from '../acp/background-manager.js';
 import { dispatchAcpSessionJoin } from '../skills/tools/acp-session.js';
-import {
-  listDashboardSimulationScenarios,
-  runDashboardSimulationScenario,
-} from './sim-shell-runtime.js';
 import { preservesHostChromeInput } from '../display/host-chrome-profile.js';
 // H3 #6 follow-up #1 — auto-persist on turn-end. Subscribes DRM +
 // BG managers to the H2 #5 persistence primitive so
@@ -2050,15 +1996,12 @@ export async function showDashboard(opts: ShowDashboardOptions = {}): Promise<Da
   let disposeDashboardEventLoopMonitor = (): void => {};
   // TUI-AGENT-IDLE-WAKE — 이 대시보드 «자기» 완료 알림 구독만 푼다(배선 지점에서 채운다).
   let disposeDashboardAgentWake = (): void => {};
-  let closeClassicSidetabRuntime = (): void => {};
   let restoreTuiStderrOwner = (): void => {};
   const closeDashboardTui = (): void => {
     try { disposeFatalErrorHandlers(); } catch { /* never block dashboard cleanup */ }
     disposeFatalErrorHandlers = (): void => {};
     disposeDashboardEventLoopMonitor();
     try { disposeDashboardAgentWake(); } catch { /* never block exit */ }
-    try { closeClassicSidetabRuntime(); } catch { /* never block exit */ }
-    closeClassicSidetabRuntime = (): void => {};
     try { restoreTuiStderrOwner(); } catch { /* never block screen cleanup */ }
     restoreTuiStderrOwner = (): void => {};
     closeTui();
@@ -3651,98 +3594,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
   const promptRowOwner = createPromptRowOwner({ requestFrame: () => draw() });
   const observePromptBand = createPromptBandRenderObserver();
   const displayEvents = createDisplayEventBus();
-  const recentTerminalMouseIntents: Array<{
-    surfaceId: string;
-    paneKind: 'terminal' | 'external-terminal' | 'preview-terminal';
-    mouseType: DisplayMouseEvent['type'];
-    hostInterpretation: 'caret-focus' | 'word-select' | 'context-menu' | 'viewport-scroll' | 'range-select-update' | 'range-select-end' | 'hover';
-    row: number;
-    col: number;
-    transport: 'pty-forward' | 'host-only';
-    exposure: TerminalExposureSnapshot;
-    interactionPolicy: TerminalInteractionPolicy;
-  }> = [];
-  const terminalMouseIntentRuntime = createTerminalMouseIntentRuntime({
-    isDebugEnabled: () => debug.enabled,
-    isKeyTraceEnabled: () => debug.isKeyTraceEnabled(),
-    logDebug: (category, event, data) => { debug.log(category, event, data); },
-  });
-  // PR-2 of multi-platform substrate ROADMAP — register canonical
-  // placeholder consumers (caret-focus / word-select / viewport-scroll /
-  // context-menu / range-select). Per G2 (single subscriber this arc)
-  // the dashboard is the only host that wires the runtime; ACP /
-  // Discord / PWA attach via the facade in PR-3, not here. Per G6 each
-  // consumer guards on its own capability boolean — gate failures log
-  // under terminal.intent.gate-blocked instead of being swallowed.
-  //
-  // T2 + X1 (Phase 1) — production deps (clipboard write · chat
-  // notify · buffer extract · caret context) flow into the consumer
-  // hooks via the lazy `pfcMouseActionRuntime` ref. The runtime
-  // itself is constructed AFTER clipboardActions exists (line ~3700
-  // region); consumers below close over `pfcMouseActionRuntimeRef`
-  // and read the live binding at intent-dispatch time.
-  const pfcCaretContextStore: CaretContextStore = createCaretContextStore();
-  const pfcMouseActionRuntimeRef: { current: PfcMouseActionRuntime | null } = { current: null };
-  for (const consumer of createDefaultConsumers({
-    caretFocus: {
-      logDebug: (category, event, data) => debug.log(category, event, data),
-      onCaretFocus: (intent) => pfcMouseActionRuntimeRef.current?.onCaretFocus(intent),
-    },
-    wordSelect: {
-      logDebug: (category, event, data) => debug.log(category, event, data),
-      onWordSelect: (intent) => pfcMouseActionRuntimeRef.current?.onWordSelect(intent),
-    },
-    viewportScroll: {
-      logDebug: (category, event, data) => debug.log(category, event, data),
-      onViewportScroll: (intent) => pfcMouseActionRuntimeRef.current?.onViewportScroll(intent),
-    },
-    contextMenu: {
-      logDebug: (category, event, data) => debug.log(category, event, data),
-      onContextMenu: (intent) => pfcMouseActionRuntimeRef.current?.onContextMenu(intent),
-    },
-    rangeSelect: {
-      logDebug: (category, event, data) => debug.log(category, event, data),
-      onRangeSelect: (spec: RangeSelectSpec) => pfcMouseActionRuntimeRef.current?.onRangeSelect(spec),
-    },
-  })) {
-    terminalMouseIntentRuntime.registerConsumer(consumer);
-  }
-  // PR-3 of multi-platform substrate ROADMAP — terminal host facade
-  // owns the canonical publish path. Per G2 (single subscriber this
-  // arc) only the dashboard wires through it; ACP / Discord / PWA
-  // gateways will attach via facade.subscribePublish in a future arc.
-  const terminalHostFacade = createTerminalHostFacade({
-    displayEvents,
-    isDebugEnabled: () => debug.enabled,
-    logDebug: (category, event, data) => debug.log(category, event, data),
-  });
-  const emitTerminalMouseIntent = (event: {
-    surfaceId: string;
-    paneKind: 'terminal' | 'external-terminal' | 'preview-terminal';
-    mouseType: DisplayMouseEvent['type'];
-    row: number;
-    col: number;
-    exposure: TerminalExposureSnapshot;
-    interactionPolicy?: TerminalInteractionPolicy;
-  }): void => {
-    terminalHostFacade.publishMouseIntent(event);
-  };
-  displayEvents.subscribe('terminal:mouse-intent', (event) => {
-    if (event.type !== 'terminal:mouse-intent') return;
-    recentTerminalMouseIntents.push({
-      surfaceId: event.surfaceId,
-      paneKind: event.paneKind,
-      mouseType: event.mouseType,
-      hostInterpretation: interpretTerminalSurfaceIntent(event),
-      row: event.row,
-      col: event.col,
-      transport: event.transport,
-      exposure: event.exposure,
-      interactionPolicy: event.interactionPolicy,
-    });
-    if (recentTerminalMouseIntents.length > 8) recentTerminalMouseIntents.shift();
-    terminalMouseIntentRuntime.onDisplayEvent(event);
-  });
   // ── T1 (Phase 1) — PFC reverse-feedback runtime ──
   // Subscribes to ShellRegistry posture transitions; when a shell dies
   // with a non-zero exit + recognizable error pattern, surfaces a
@@ -3790,21 +3641,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
     debug.log('pfc.reverse-feedback.boot', 'ready', {
       enabled: pfcFeedbackRuntime.enabled,
     });
-  }
-  // ── T3 (Phase 2 Bundle 1) — 상태바 라이브 posture 인지 ──
-  // Subscribes to ShellRegistry posture stream; HUD shows
-  // "🐚 3v 1h" style live counts.  No env gate — always-on lightweight
-  // visualization. Disable via runtime.stop() when needed.
-  const statusShellPostureRuntime = createStatusShellPostureRuntime({
-    registry: pfcGetShellRegistry(),
-    setSegment: (key, value, priority) => setSegment(hud, key, value, priority),
-    clearSegment: (key) => clearSegment(hud, key),
-    debounceMs: 250,
-    redraw: () => { try { draw(); } catch { /* noop */ } },
-    logDebug: (category, event, data) => debug.log(category, event, data),
-  });
-  if (debug.enabled) {
-    debug.log('status.shell-posture.boot', 'ready', statusShellPostureRuntime.current());
   }
   // IUL Phase M (Bundle 1) → Phase S·a (Bundle 2) → Bundle 3 wiring.
   // Wraps the existing afterRender hook with composeIdentityHooks so
@@ -3869,22 +3705,14 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
   // be backgrounded, reattached, listed, etc. across the session.
   // Wire the cross-kind event bus → state-store (Phase B). One-time;
   // the helper is idempotent so re-entry during hot-reload is safe.
-  const {
-    sessionRegistry,
-    terminalMatrix,
-    broadcastBus,
-    channelBus,
-  } = bootDashboardTerminalRuntime({
-    display,
-    displayEvents,
-    initElementObservability,
-    initDashboardTerminalSessions,
-    createTerminalRegistry: (deps) => new TerminalRegistry(deps),
-    initTerminalMatrix,
-    createBroadcastBus: (registry) => new BroadcastBus(registry),
-    getChannelBus,
-    wirePersistence,
-    initDashboardApprovers,
+  initElementObservability();
+  const sessionRegistry = initDashboardTerminalSessions(display, displayEvents);
+  const terminalMatrix = initTerminalMatrix(new TerminalRegistry({ sessionRegistry, termSize }));
+  const broadcastBus = new BroadcastBus(terminalMatrix);
+  const channelBus = getChannelBus();
+  wirePersistence(sessionRegistry);
+  initDashboardApprovers({
+    coordinator: display,
     termSize,
     getTheme: () => currentThemeTokens(),
   });
@@ -4111,7 +3939,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
   try {
     const {
       setTerminalInjectApprover, setBashRuntimeDeps,
-      setTerminalMouseIntentsGetter,
       setTerminalSessionsGetter,
     } = await import('../tool-runtime/index.js');
     setTerminalInjectApprover(createInjectApprover());
@@ -4277,7 +4104,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
         }));
       } catch { return []; }
     });
-    setTerminalMouseIntentsGetter(() => [...recentTerminalMouseIntents]);
     // Phase C — wire context.* tools without virtual-window state.
     const { setContextRuntimeDeps } = await import('../tool-runtime/index.js');
     // Surface-unification v2.2 V2.2-5 (2026-05-11) — scheduler store
@@ -6589,29 +6415,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
   try { refreshWorkingDir(workingDir); } catch { /* empty cwd is fine */ }
   previewPaneRegistry = new PreviewPaneRegistry();
   const dockedPreview = previewPaneRegistry.ensure('wd-preview', { mode: 'docked' });
-  // ── T2 + X1 (Phase 1) — wire production deps into the surface-intent
-  // consumer chain now that clipboardActions + previewPaneRegistry are
-  // both live. The placeholder consumers were registered earlier with
-  // closures that read `pfcMouseActionRuntimeRef.current`; this is
-  // where the binding becomes non-null.
-  pfcMouseActionRuntimeRef.current = createPfcMouseActionRuntime({
-    resolveBuffer: (surfaceId) => {
-      const model = previewPaneRegistry.get(surfaceId);
-      return model ? model.previewLines : null;
-    },
-    writeClipboard: async (text) => {
-      try { return await writeClipboard(text); } catch { return false; }
-    },
-    pushChatLine: (line) => { pushChatLine(C.muted(line)); },
-    caretStore: pfcCaretContextStore,
-    logDebug: (category, event, data) => debug.log(category, event, data),
-  });
-  if (debug.enabled) {
-    debug.log('terminal.intent.production-deps', 'wired', {
-      hasClipboard: true,
-      hasPreviewBuffer: true,
-    });
-  }
   const refreshRemotePreviewBridge = async (): Promise<void> => {
     await refreshRemoteWorkingDirPreview(workingDir, {}, dockedPreview);
   };
@@ -9951,13 +9754,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
     error: C.error,
     text: C.text,
   });
-  const shellSlashRuntime = createDashboardShellSlashRuntime({
-    accent: C.accent,
-    muted: C.muted,
-    bold: C.bold,
-    warning: C.warning,
-    error: C.error,
-  });
   const runSkillSlashRuntime = createDashboardRunSkillSlashRuntime({
     accent: C.accent,
     muted: C.muted,
@@ -10001,11 +9797,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
     muted: C.muted,
     warning: C.warning,
     signalBus: dashboardControlSignals,
-  });
-  const simSlashRuntime = createDashboardSimSlashRuntime({
-    accent: C.accent,
-    muted: C.muted,
-    warning: C.warning,
   });
   let adRunSetupBindings: ReturnType<typeof createDashboardAdRunSetupBindings> | undefined;
   let adRunSetupError: string | undefined;
@@ -12264,177 +12055,9 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
       return session;
     };
 
-    // ── Chainable builder ─────────────────────────────────────────
-    // Single creation surface: `TerminalPopup.shell()` /
-    // `TerminalPopup.agent(brand)` returns a builder; chain
-    // `.cwd(...)` / `.args(...)` / `.command(...)` / `.env(...)`
-    // and finally `.open()`. The class encapsulates the popup
-    // request shape so callers don't construct tagged unions
-    // by hand. Keybindings and lifecycle are inherited from the
-    // helper — only popup-specific spawn data goes through the
-    // chain.
-    const terminalPopupRuntime = createDashboardTerminalPopupRuntime({
-      onMissingCwd: () => {
-        chatLines.push(C.warning(`  popup terminal needs cwd — call .cwd(...) before .open()`));
-        chatScrollOffset = -1;
-      },
-      openInteractiveTerminalPopup,
-    });
-    const TerminalPopup = terminalPopupRuntime;
     const spawnGlobalTerminalModal = (command?: string): void => {
       openInteractiveTerminalPopup({ kind: 'shell', cwd: workingDir.cwd, command });
     };
-    const classicSidetabRuntime = createDashboardSidetabRuntime({
-      currentSessionId: () => currentChatPersonaSessionId(),
-      termSize,
-      loadRows: (sessionId) => mergeLocalAgentSessions(loadSidetabRows(false, sessionId), sessionRegistry.list()),
-      pushModal: (surface) => {
-        attachSurfaceToWorkspace(surface, currentWorkspaceOwnerId());
-        const handle = display.pushModal(surface);
-        draw();
-        return { dispose: () => { handle.dispose(); draw(); } };
-      },
-      attach: (row) => {
-        if (row.sessionId && sessionRegistry.get(row.sessionId)) {
-          const { cols, rows } = termSize();
-          const attached = sessionRegistry.attach(row.sessionId, { termCols: cols, termRows: rows });
-          if (attached?.modal) {
-            terminalModalRouter.set(attached.modal, {
-              onClose: () => { sessionRegistry.detach(attached.id); draw(); },
-            });
-            draw();
-          }
-          return;
-        }
-        if (!row.ptyId) return;
-        void requestRemotePtyControl(row.ptyId, 'snapshot', { ansi: false }, { timeoutMs: 450 })
-          .then((result) => {
-            if (result.status === 'success' && result.screen?.trim()) {
-              chatLines.push(C.muted(`  ${row.label} · 읽기 전용 snapshot (입력은 전달되지 않습니다)`));
-              chatLines.push(...stripAnsi(result.screen).split('\n'));
-            } else chatLines.push(C.warning(`  PTY 화면 읽기 실패 · ${result.status}`));
-            chatScrollOffset = -1;
-            draw();
-          })
-          .catch((error) => {
-            chatLines.push(C.warning(`  PTY 화면 읽기 오류 · ${error instanceof Error ? error.message : String(error)}`));
-            chatScrollOffset = -1;
-            draw();
-          });
-      },
-      spawnShell: () => { spawnGlobalTerminalModal(); },
-      spawnAgent: (agent) => {
-        void (async () => {
-          try {
-            const prepared = await prepareClassicSidetabAgentCli(agent);
-            if (!prepared.ready) {
-              chatLines.push(C.warning(`  ${prepared.message}`));
-              chatScrollOffset = -1;
-              draw();
-              return;
-            }
-            TerminalPopup.agent(agent === 'claude' ? 'claude-code' : 'codex').cwd(workingDir.cwd).open();
-          } catch {
-            chatLines.push(C.warning(`  ${agent}: 설치·로그인 상태를 확인하지 못했습니다`));
-            chatScrollOffset = -1;
-            draw();
-          }
-        })();
-      },
-      runMission: async (agent, mission, requestedOutputPath) => {
-        try {
-          const prepared = await prepareClassicSidetabAgentCli(agent);
-          if (!prepared.ready) return {
-            ok: false, path: requestedOutputPath ?? '', promptReady: false,
-            missionVisible: false, promptReturned: false, completionMarker: false,
-            error: prepared.message,
-          };
-        } catch {
-          return {
-            ok: false, path: requestedOutputPath ?? '', promptReady: false,
-            missionVisible: false, promptReturned: false, completionMarker: false,
-            error: `${agent}: 설치·로그인 상태를 확인하지 못했습니다`,
-          };
-        }
-        const result = await runDashboardAgentMission({
-          agent,
-          requestedOutputPath,
-          open: () => TerminalPopup.agent(agent === 'claude' ? 'claude-code' : 'codex').cwd(workingDir.cwd).open() ?? undefined,
-          modal: (session) => session.modal,
-          outputPath: (session, requestedPath) => requestedPath
-            ? (isAbsolute(requestedPath) ? requestedPath : resolve(session.cwd, requestedPath))
-            : join(session.cwd, '.elanous', 'mission-results', `classic-sidetab-${Date.now()}.md`),
-          run: async (session, modal, outputPath) => {
-            const [{ runVisibleAgentMission }, { codexBackend, claudeBackend }] = await Promise.all([
-              import('../sidetab-core/visible-agent-mission.js'),
-              import('../agent-mission/driver.js'),
-            ]);
-            const backend = agent === 'codex' ? codexBackend : claudeBackend;
-            return runVisibleAgentMission({
-              pty: modal,
-              mission,
-              outputPath,
-              handleTrust: (screen, write) => backend.handleTrust?.(screen, write) ?? false,
-            });
-          },
-          close: (session) => {
-            if (terminalModalRouter.current()?.id === session.id) terminalModalRouter.close();
-          },
-        });
-        const failure = visibleMissionFailureLogData(agent, result);
-        if (failure) debug.log('classic-sidetab.mission', 'failed', failure, { level: 'warn' });
-        return result;
-      },
-      detach: (row) => {
-        if (row?.currentProcess) {
-          chatLines.push(C.muted('  현재 classic TUI는 분리할 수 없습니다'));
-        } else {
-          const id = row?.sessionId ?? terminalModalRouter.current()?.id ?? sessionRegistry.foreground()?.id;
-          if (!id) chatLines.push(C.muted('  분리할 셸 세션이 없습니다'));
-          else if (terminalModalRouter.current()?.id === id) terminalModalRouter.close();
-          else sessionRegistry.detach(id);
-        }
-        chatScrollOffset = -1;
-        draw();
-      },
-      kill: (row) => {
-        if (row.sessionId && sessionRegistry.get(row.sessionId)) {
-          if (terminalModalRouter.current()?.id === row.sessionId) terminalModalRouter.close();
-          sessionRegistry.kill(row.sessionId);
-          chatLines.push(C.muted(`  ${row.label} 종료 요청 완료`));
-        } else if (row.ptyId) {
-          void requestRemotePtyControl(row.ptyId, 'terminate', undefined, { timeoutMs: 1_000 })
-            .then((result) => chatLines.push(result.status === 'success'
-              ? C.muted(`  ${row.label} 종료 요청 완료`)
-              : C.warning(`  PTY 종료 거부 · ${result.status}`)))
-            .catch((error) => chatLines.push(C.warning(`  PTY 종료 오류 · ${error instanceof Error ? error.message : String(error)}`)))
-            .finally(() => { chatScrollOffset = -1; draw(); });
-        }
-        chatScrollOffset = -1;
-        draw();
-      },
-      returnToParent: () => {
-        if (terminalModalRouter.current()) terminalModalRouter.close();
-        setWorkingFocus('input', 'classic-sidetab-parent');
-        draw();
-      },
-      status: (message) => {
-        chatLines.push(C.muted(`  ${message}`));
-        chatScrollOffset = -1;
-        draw();
-      },
-    });
-    closeClassicSidetabRuntime = () => classicSidetabRuntime.close();
-    const classicMissionPairSessions = createClassicSidetabMissionPairSessionRegistry();
-    const cancelClassicSidetabMission = async (interactionId: string): Promise<boolean> => {
-      const paired = classicMissionPairSessions.cancel(
-        interactionId,
-        (sessionId) => Boolean(sessionRegistry.get(sessionId)),
-        (sessionId) => sessionRegistry.kill(sessionId),
-      );
-      return paired ?? cancelClassicMissionCli(interactionId);
-    };
-    const handReplyTargets = new Map<string, { missionId: string; attemptId: string; agent: 'codex' | 'claude'; token: string; nexusUrl: string; ptyId: string; runId: string }>();
     const prepareClassicSidetabAgentCli = async (agent: 'codex' | 'claude') => {
       const [{ prepareAgentCli }, { requestConfirmation }] = await Promise.all([
         import('../agent-mission/tool-install.js'), import('../hitl/confirm.js'),
@@ -12453,208 +12076,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
         })).answer,
       });
     };
-    const classicSidetabMission = createDashboardClassicSidetabMissionCallbacks(async (agent, mission, context) => {
-      const started = await startClassicMissionCli({
-        agent,
-        prompt: mission,
-        ...(context?.linearIssueId ? { linearIssueId: context.linearIssueId } : {}),
-        onInteractionId: (interactionId) => debug.log('classic-sidetab.mission', 'started', {
-          interactionId,
-          toolCallId: context?.callId ?? null,
-        }),
-      }, { prepareAgentCli: prepareClassicSidetabAgentCli });
-      if (!('completion' in started)) return started;
-      const job = started;
-      enqueueClassicSidetabMissionCompletion(job, agent, (notification) => globalTaskNotificationQueue.enqueue(notification));
-      return {
-        ok: true,
-        status: 'running',
-        interactionId: job.interactionId,
-        path: job.path,
-        content: 'Independent sidetab job started; this conversation can continue.',
-      };
-    }, cancelClassicSidetabMission, async (agent, mission, parallelMission, context) => {
-      for (const member of ['codex', 'claude'] as const) {
-        const prepared = await prepareClassicSidetabAgentCli(member);
-        if (!prepared.ready) {
-          const failed = (error: string) => ({ ok: false, status: 'failed' as const, error });
-          return {
-            pairId: 'agent-cli-not-ready',
-            codex: member === 'codex' ? failed(prepared.message) : failed('Pair 실행을 시작하지 않았습니다'),
-            claude: member === 'claude' ? failed(prepared.message) : failed('Pair 실행을 시작하지 않았습니다'),
-          };
-        }
-      }
-      const [{ createMissionLineStore }, { missionChildEnv, renderMissionAgentInstructions, createMissionOutStore }, { effectiveInstanceRoot }, { resolveDaemonEndpoint }] = await Promise.all([
-        import('../agent-mission/mission-line.js'), import('../agent-mission/mission-out.js'),
-        import('../instance/resolve.js'), import('../nexus/daemon-endpoint.js'),
-      ]);
-      const stateRoot = effectiveInstanceRoot();
-      const missionStore = createMissionOutStore(stateRoot);
-      const endpoint = (process.env.ELANOUS_NEXUS_URL?.trim() || resolveDaemonEndpoint()?.baseUrl || '').replace(/\/$/, '');
-      const handLines = new Map<string, { attemptId: string; handLine?: ReturnType<ReturnType<typeof createMissionLineStore>['issue']> }>();
-      const spawnVisible = (member: 'codex' | 'claude', missionId: string, attemptId: string) => {
-        const ptyId = crypto.randomUUID();
-        const handLine = endpoint ? createMissionLineStore(stateRoot).issue({
-          missionId, attemptId, agent: member,
-          who: member === 'claude' ? 'Claude' : 'Codex', what: mission.replace(/\s+/g, ' ').trim().slice(0, 180) || 'sidetab mission',
-          runId: ptyId, ptyId,
-        }) : undefined;
-        handLines.set(missionId, { attemptId, handLine });
-        try {
-          const env = handLine && endpoint
-            ? Object.fromEntries(Object.entries(missionChildEnv(stateRoot, missionId, process.env, { ...handLine, agent: member, nexusUrl: endpoint, runId: ptyId, ptyId })).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
-            : undefined;
-          const session = TerminalPopup.agent(member === 'claude' ? 'claude-code' : 'codex').cwd(workingDir.cwd).id(ptyId).env(env ?? {}).open();
-          if (session && terminalModalRouter.current()?.id === session.id) terminalModalRouter.close();
-          if (session) debug.log('classic-sidetab.mission-pair', 'started', { pairMember: member, interactionId: session.id, toolCallId: context?.callId ?? null });
-          return session;
-        } catch {
-          return null;
-        }
-      };
-      const runVisible = async (member: 'codex' | 'claude', prompt: string, session: TerminalSession | null, missionId?: string): Promise<ClassicSidetabMissionResult> => {
-        const outputPath = session
-          ? join(session.cwd, '.elanous', 'mission-results', `classic-pair-${session.id}-${Date.now()}.md.tmp`)
-          : '';
-        if (!session) return { ok: false, status: 'failed', path: outputPath, error: `${member} sidetab PTY could not start` };
-        let missionFinished = false;
-        let askMonitor: Promise<void> | undefined;
-        try {
-          const { codexBackend, claudeBackend } = await import('../agent-mission/driver.js');
-          const targetOutputPath = outputPath.slice(0, -4);
-          missionStore.create({ missionId: missionId!, agent: member, prompt, cwd: session.cwd, outputPath, targetOutputPath });
-          const lineIdentity = handLines.get(missionId!);
-          if (lineIdentity?.handLine && endpoint) handReplyTargets.set(missionId!, {
-            missionId: missionId!, attemptId: lineIdentity.attemptId, agent: member,
-            token: lineIdentity.handLine.token, nexusUrl: endpoint, ptyId: session.id, runId: session.id,
-          });
-          const backend = member === 'codex' ? codexBackend : claudeBackend;
-          askMonitor = (async () => {
-            const seen = new Set<number>();
-            while (!missionFinished) {
-              for (const event of missionStore.replies(missionId!).filter((reply) => reply.kind === 'ask' && !seen.has(reply.sequence))) {
-                seen.add(event.sequence);
-                try {
-                  globalTaskNotificationQueue.enqueue({
-                    taskId: `${missionId}:ask:${event.sequence}`,
-                    ...(context?.parentSessionId ? { parentSessionId: context.parentSessionId } : {}),
-                    agentName: member === 'claude' ? 'Claude Code' : 'Codex',
-                    label: 'sidetab mission ask', state: 'done', truncated: false,
-                    output: JSON.stringify({
-                      missionId, sequence: event.sequence, runId: session.id, ptyId: session.id,
-                      actor: member, question: event.text, options: null,
-                      defaults: event.defaults ?? '', deadline: event.deadline ?? null,
-                      instruction: 'Call HandReply with missionId, replyTo=sequence, actor=agent, runId, kind=answer/correct, and text; correct also needs scope/stop/priority. After the deadline the child uses its default.',
-                    }),
-                    durationMs: 0, finishedAt: Date.now(),
-                  });
-                } catch { /* notification delivery cannot interrupt the PTY mission */ }
-              }
-              await new Promise((resolve) => setTimeout(resolve, 400));
-            }
-          })();
-          const resultPromise = Promise.resolve().then(() => runPreparedClassicSidetabVisibleMission({
-            pty: {
-              snapshot: () => session.preview.renderForLLM(),
-              write: (bytes) => session.preview.write(bytes),
-              isAlive: () => session.preview.isAlive,
-            },
-            mission: `${renderMissionAgentInstructions(missionId!, stateRoot)}\n\nTask:\n${prompt}`,
-            outputPath,
-            handleTrust: (screen, write) => backend.handleTrust?.(screen, write) ?? false,
-          }));
-          const result = await resultPromise.finally(() => { missionFinished = true; });
-          await askMonitor;
-          handReplyTargets.delete(missionId!);
-          const failure = visibleMissionFailureLogData(member, result, missionId);
-          if (failure) debug.log('classic-sidetab.mission-pair', 'member-failed', failure, { level: 'warn' });
-          if (result.ok) await missionStore.complete(missionId!);
-          else await missionStore.finish(missionId!, { status: 'failed', error: result.error ?? 'visible mission failed' });
-          return { ...result, status: result.ok ? 'completed' as const : 'failed' as const, interactionId: missionId };
-        } catch (error) {
-          missionFinished = true;
-          await askMonitor?.catch(() => undefined);
-          if (missionId) handReplyTargets.delete(missionId);
-          if (missionId && missionStore.read(missionId)?.status === 'running') {
-            await missionStore.finish(missionId, { status: 'failed', error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
-          }
-          return { ok: false, status: 'failed' as const, interactionId: missionId, path: outputPath, error: error instanceof Error ? error.message : String(error) };
-        }
-      };
-      const started = startClassicSidetabMissionPair({
-        agent,
-        mission,
-        parallelMission,
-        context,
-        spawnVisible,
-        runVisible,
-        registry: classicMissionPairSessions,
-        hasSession: (sessionId) => Boolean(sessionRegistry.get(sessionId)),
-        killSession: (sessionId) => sessionRegistry.kill(sessionId),
-        enqueue: (notification) => globalTaskNotificationQueue.enqueue(notification),
-      });
-      void started.completion;
-      return started.result;
-    }, async (input) => {
-      const target = handReplyTargets.get(input.missionId);
-      if (!target) {
-        const [{ effectiveInstanceRoot }, { createMissionOutStore }, { recordHeadlessMissionHandReply }] = await Promise.all([
-          import('../instance/resolve.js'), import('../agent-mission/mission-out.js'), import('../agent-mission/mission-hand-reply.js'),
-        ]);
-        const store = createMissionOutStore(effectiveInstanceRoot());
-        const result = await recordHeadlessMissionHandReply(input, store);
-        return { ok: result.ok, body: result.ok ? `Recorded ${input.kind} on headless mission line (record-only; no PTY input).` : result.reason };
-      }
-      const { recordAndDeliverMissionHandReply } = await import('../agent-mission/mission-hand-reply.js');
-      const result = await recordAndDeliverMissionHandReply({ target, ...input });
-        const delivery = result.ok ? result.delivery === 'ask-ledger' ? 'recorded in the mission ledger for a matching ask waiter' : 'delivered through PTY arbiter' : '';
-        return { ok: result.ok, body: result.ok ? `Recorded ${input.kind} and ${delivery} (line ${result.lineId}).` : `${result.reason}; recorded=${result.recorded}, delivered=${result.delivered}${result.lineId ? ` (line ${result.lineId})` : ''}.` };
-    }, async (mission, context) => {
-      const { codexBackend, claudeBackend, grokBackend } = await import('../agent-mission/driver.js');
-      const spawnVisible = (member: ClassicSidetabMissionAgent, missionId: string) => {
-        try {
-          const brand = member === 'claude' ? 'claude-code' : member;
-          const backend = member === 'codex' ? codexBackend : member === 'claude' ? claudeBackend : grokBackend;
-          const session = TerminalPopup.agent(brand).cwd(workingDir.cwd).id(missionId).args(backend.args).open();
-          if (session && terminalModalRouter.current()?.id === session.id) terminalModalRouter.close();
-          if (session) debug.log('classic-sidetab.mission-trio', 'started', { member, interactionId: session.id, toolCallId: context?.callId ?? null });
-          return session;
-        } catch (error) {
-          debug.log('classic-sidetab.mission-trio', 'spawn-failed', { member, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
-          return null;
-        }
-      };
-      const runVisibleBase = createClassicSidetabMissionTrioVisibleRunner<TerminalSession>({
-        ptyForSession: (session) => ({ snapshot: () => session.preview.renderForLLM(), write: (bytes) => session.preview.write(bytes), isAlive: () => session.preview.isAlive, exitCode: () => session.exitCode }),
-        outputPath: (member, session) => join(session.cwd, '.elanous', 'mission-results', `classic-trio-${member}-${session.id}-${Date.now()}.md.tmp`),
-        handleTrust: (member, screen, write) => {
-          const backend = member === 'codex' ? codexBackend : member === 'claude' ? claudeBackend : grokBackend;
-          return backend.handleTrust?.(screen, write) ?? false;
-        },
-        onFailure: (member, result, missionId) => {
-          const failure = visibleMissionFailureLogData(member, result, missionId);
-          if (failure) debug.log('classic-sidetab.mission-trio', 'member-failed', failure, { level: 'warn' });
-        },
-      });
-      const runVisible = async (member: ClassicSidetabMissionAgent, prompt: string, session: TerminalSession | null, missionId?: string) => {
-        const result = await runVisibleBase(member, prompt, session, missionId);
-        if (!session) return result;
-        return { ...result, ...captureClassicMissionExitObservation(session.state === 'exited', session.exitCode), completionMarker: result.completionMarker };
-      };
-      const started = await startClassicSidetabMissionTrio({
-        mission,
-        context,
-        checkGrokAuth: probeGrokLogin,
-        spawnVisible: (member, missionId) => spawnVisible(member, missionId),
-        runVisible,
-        registry: classicMissionPairSessions,
-        enqueue: (notification) => globalTaskNotificationQueue.enqueue(notification),
-      });
-      void started.completion;
-      return started.result;
-    });
-
     // E3 (2026-05-17) — copyLastAssistantTurnToClipboard /
     // copyLastAssistantCodeToClipboard land into the outer-scoped
     // forward-let so earlier callbacks (chat-main slash runtime,
@@ -12702,51 +12123,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
       controlSignalBus: dashboardControlSignals,
       controlSignalScope: { surface: 'dashboard-chat-main', channel: 'dashboard' },
     }));
-    const runDashboardSimulationById = async (scenarioId: Parameters<typeof runDashboardSimulationScenario>[0]) => {
-      return runDashboardSimulationScenario(scenarioId, {
-        seedAssistantSample: (text) => {
-          ({ lastAssistantRaw, lastAssistantRange, lastAssistantMode } = appendDashboardAssistantSampleOutput({
-            chatLines,
-            text,
-            termCols: termSize().cols,
-            wrapEnabled: getUserConfig().chat.rendering.wrap,
-            formatResponse,
-            renderTextLine: C.text,
-          }));
-          chatScrollOffset = -1;
-          draw();
-        },
-        clearAssistantSample: () => {
-          lastAssistantRaw = null;
-          lastAssistantRange = null;
-          lastAssistantMode = 'rendered';
-          chatScrollOffset = -1;
-          draw();
-        },
-        openLastAssistantMediaPreview: async () => {
-          await openLastAssistantMediaPreview();
-        },
-        getBrowserStatusLines: () => browserCdpSlashRuntime.statusLines(),
-        getBrowserSmokeLines: async () => browserCdpSlashRuntime.smokeLines(),
-        getBrowserStopLines: () => browserCdpSlashRuntime.stopLines(),
-        signalBus: dashboardControlSignals,
-        signalScope: { surface: 'dashboard-chat-main', channel: 'dashboard' },
-        source: { kind: 'keyboard', surface: 'dashboard-chat-main' },
-      });
-    };
-    const openDashboardSimulationWebCockpit = async () => {
-      return openDashboardLocalSimulationWebCockpit({
-        listScenarios: listDashboardSimulationScenarios,
-        openTarget: async (urlOrPath) => {
-          spawn('open', [urlOrPath], {
-            detached: true,
-            stdio: 'ignore',
-          }).unref();
-        },
-        getControlSignalObserver: () => defaultControlSignalObserver(),
-      });
-    };
-
     const runChatMainGlobalAction = createDashboardChatMainGlobalActionRuntime({
       nudgeLogHeightBias: (delta) => { logHeightBias += delta; },
       resetLogHeightBias: () => { logHeightBias = 0; },
@@ -14118,8 +13494,7 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
           const withSurfaceDefaults = [...new Map(
             [...researchDefaults, ...tools].map(tool => [tool.name, tool] as const),
           ).values()];
-          const classicTools = runtime ? classicSidetabMission.getTools(withSurfaceDefaults) : withSurfaceDefaults;
-          const tuiTools = classicTools;
+          const tuiTools = withSurfaceDefaults;
           return [
             ...(memorySaveFailed ? [{ role: 'system' as const,
               content: '이번 턴의 명시적 기억 저장은 실패했다. 저장했다고 약속하지 말고 사용자에게 실패를 알려라.' }] : []),
@@ -14167,8 +13542,7 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
           const withSurfaceDefaults = [...new Map(
             [...researchDefaults, ...tools].map(tool => [tool.name, tool] as const),
           ).values()];
-          const classicTools = classicSidetabMission.getTools(withSurfaceDefaults);
-          const tuiTools = classicTools;
+          const tuiTools = withSurfaceDefaults;
           // ⭐ Remember this turn's catalog so a spawned sub-agent can inherit it.
           //
           //  `dispatchAgent` computes `childTools = (hostTools ?? []).filter(...)`,
@@ -14176,7 +13550,7 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
           //  or edit anything, which is the whole point of delegating code work.
           //  Exposing `Agent` without this wiring is worse than not exposing it:
           //  the model picks a delegate that provably cannot act.
-          acpTurnToolSpecs = tuiTools.filter(tool => tool.name !== CLASSIC_SIDETAB_MISSION_TOOL_NAME);
+          acpTurnToolSpecs = tuiTools;
           return tuiTools;
         },
         // R2 essential TUI execution boundary: ACP receives the same
@@ -14193,14 +13567,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
           // Count at the server-side boundary, before any tool effect and
           // before the ACP notification can reach the TUI client.
           acpToolDispatchCount++;
-          const classicMissionResult = classicSidetabMission.dispatchTool(name, args, {
-            callId: ctx?.callId,
-            parentSessionId: ctx?.sessionId,
-          });
-          if (classicMissionResult) return classicMissionResult;
-          // For Agent with no `hand` or `hand: internal`, the sidetab
-          // interceptor deliberately returns undefined; keep the established
-          // session-runtime Agent dispatcher below as the built-in fallback.
           const runtime = acpToolRuntime;
           const persist = acpPersistToolOutputPreview;
           if (!runtime || !persist) {
@@ -14278,7 +13644,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
                   });
                   const specs = [...new Map(
                     [...acpTurnToolSpecs, ...childCatalog]
-                      .filter(tool => tool.name !== CLASSIC_SIDETAB_MISSION_TOOL_NAME)
                       .map(tool => [tool.name, tool] as const),
                   ).values()];
                   return {
@@ -14595,10 +13960,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
         continue;
       }
 
-      // Keep classic sidetab keys on the normal input route, independent of
-      // chat-main voice handling and before modal/input dispatch.
-      const routeClassicSidetabInputKey = (routeKey: Key): boolean =>
-        classicSidetabRuntime.routeKey(routeKey);
       const priorityRoute = await routeDashboardPriorityKey(key, {
         inputOwner: chatMainVisibility.inputOwnership?.owner,
         routeBellKey: async (routeKey) => {
@@ -14647,7 +14008,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
           draw();
           return true;
         },
-        routeSidetabKey: routeClassicSidetabInputKey,
         dispatchPreKey: (routeKey, targetHandlerName) => {
           const questionViewHandler = {
             name: 'question-view',
@@ -14885,14 +14245,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
             && mc >= originCol && mc < originCol + width;
 
           if (overPreview && tterm.wantsMouse) {
-            emitTerminalMouseIntent({
-              surfaceId: 'wd-preview',
-              paneKind: 'preview-terminal',
-              mouseType: key.mouse.type,
-              row: mr,
-              col: mc,
-              ...describeTerminalPosture(interactiveTerminalExposure()),
-            });
             // MD5 — our synthetic `double-click` has no SGR
             // representation; terminal apps expect native press /
             // release pairs. Drop it. IDX-F5d — same for pure
@@ -15386,10 +14738,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
                 const outcome = await inputCoreRouteInputEventAsync(ev, ctx);
                 return outcome === 'consumed' ? 'consumed' : 'passthrough';
               },
-              routeQuitChord: (key) => {
-                if (classicSidetabRuntime.routeKey(key)) return 'consumed';
-                return 'passthrough';
-              },
               shouldRouteInputDispatcherKey: (key) => {
                 const topModalId = display.modalStack().at(-1) ?? null;
                 const topModal = topModalId ? display.surface(topModalId) : null;
@@ -15736,11 +15084,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
             const slashCtx: DashboardSlashContext = {
               ad: { run: (args) => dispatchDashboardAdSlash(adSlashRuntime, [...args], () => { draw(); }) },
               chatLines,
-              classicSidetabAgent: {
-                loadRows: (sessionId) => classicSidetabRuntime.loadRows(sessionId),
-                openAgent: (agent) => classicSidetabRuntime.openAgent(agent),
-                runMission: (agent, mission, outputPath) => classicSidetabRuntime.runMission(agent, mission, outputPath),
-              },
               getStatusLines: getDashboardStatusLines,
               ...(clarificationSurfaceUx ? { surfaceUx: clarificationSurfaceUx } : {}),
               attachmentRowMap,
@@ -15869,11 +15212,9 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
               },
               agentLauncher: {
                 open: (brand, agentArgs) => {
-                  const launch = () => TerminalPopup
-                    .agent(brand)
-                    .cwd(getSessionCwd())
-                    .args([...agentArgs])
-                    .open();
+                  const launch = () => openInteractiveTerminalPopup({
+                    kind: 'coding-agent', brand, cwd: getSessionCwd(), extraArgs: agentArgs,
+                  });
                   if (brand === 'gemini') {
                     launch();
                     return;
@@ -15966,10 +15307,7 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
               },
               setup: {
                 launchPopup: (cmd) => {
-                  const session = TerminalPopup.shell()
-                    .cwd(workingDir.cwd)
-                    .command(cmd)
-                    .open();
+                  const session = openInteractiveTerminalPopup({ kind: 'shell', cwd: workingDir.cwd, command: cmd });
                   return !!session;
                 },
                 openInlineFlow: (target) => {
@@ -15983,10 +15321,7 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
                     draw,
                     launchPopupWizard: (step) => {
                       const cmd = step ? `elanous setup ${step}` : 'elanous setup';
-                      const s = TerminalPopup.shell()
-                        .cwd(workingDir.cwd)
-                        .command(cmd)
-                        .open();
+                      const s = openInteractiveTerminalPopup({ kind: 'shell', cwd: workingDir.cwd, command: cmd });
                       if (!s) {
                         chatLines.push(C.warning(`  ! popup spawn failed — fall back to: ${cmd}`));
                         chatScrollOffset = -1;
@@ -16047,31 +15382,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
                 setLayoutMode: (mode) => { setConversationPopupLayoutMode(mode); },
                 focusPopup: (direction) => focusConversationPopup(direction),
                 openModal: (sessionId) => openConversationModal(sessionId),
-              },
-              sim: {
-                slashRuntime: simSlashRuntime,
-                openWebCockpit: () => openDashboardSimulationWebCockpit(),
-                listScenarios: () => listDashboardSimulationScenarios(),
-                runById: (scenarioId) => runDashboardSimulationById(scenarioId as Parameters<typeof runDashboardSimulationById>[0]),
-                resolveScenarioId: (raw) => {
-                  const target = raw.trim().toLowerCase();
-                  if (!target) return null;
-                  const aliases = new Map<string, Parameters<typeof runDashboardSimulationScenario>[0]>([
-                    ['picture', 'media-picture-smoke'],
-                    ['image', 'media-picture-smoke'],
-                    ['media-picture-smoke', 'media-picture-smoke'],
-                    ['video-stop', 'media-video-stop-gate'],
-                    ['video', 'media-video-stop-gate'],
-                    ['media-video-stop-gate', 'media-video-stop-gate'],
-                    ['cdp-status', 'browser-cdp-status'],
-                    ['browser-cdp-status', 'browser-cdp-status'],
-                    ['cdp-smoke', 'browser-cdp-smoke'],
-                    ['browser-cdp-smoke', 'browser-cdp-smoke'],
-                    ['cdp-stop', 'browser-cdp-stop'],
-                    ['browser-cdp-stop', 'browser-cdp-stop'],
-                  ]);
-                  return aliases.get(target) ?? null;
-                },
               },
               intake: {
                 runSlash: async (intakeArgs) => {
@@ -16357,11 +15667,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
                   acpSessionIdRef.current = renewed;
                   return renewed;
                 },
-              },
-              shellSlash: {
-                slashRuntime: shellSlashRuntime,
-                virtualWindowsSwitchTo: () => { throw new Error('Virtual windows are unavailable in the essential dashboard'); },
-                resolveVwIdByLabel: () => null,
               },
               termSlash: {
                 slashRuntime: termSlashRuntime, modalRouter: terminalModalRouter,
@@ -16714,7 +16019,6 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
               // B-3.c.1 migrated: /local /ll → registry handler.
               // B-3.b migrated: /telegram /tg → registry handler.
               // B-2.x migrated: /skill-triggers /triggers · /run-skill /rs /run → registry handlers.
-              // B-3.c.1 migrated: /shell /sh → registry handler.
               // B-3.c.2 migrated: /term /terminal → registry handler.
               // B-2.m migrated: /claude /codex /gemini → registry handlers.
               // B-3.d migrated: /workspace /ws /window /win → registry handler.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HETERO-M2-BODY-ADAPTER-7": {
+      "expect": "green",
+      "reason": "Synthetic evidence checks that the PR records the completed live plain-folder run after simulation and ends with a map update note.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

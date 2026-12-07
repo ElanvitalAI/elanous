@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-FLEET-CHILD-HARNESS-6310EA": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The synthetic seven-day receipt records fleet child harness overlap falling from 2.48 to 0.88 after worktree changes move to their own module."
+    }
+  }
+}

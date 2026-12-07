@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SHELL-WORKER-SESSION-3
+    module: src/ux-sim/sim-world/supervisors/shell-worker-session-3.ts

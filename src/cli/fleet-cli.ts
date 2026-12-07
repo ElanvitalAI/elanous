@@ -86,6 +86,22 @@ export function registerFleetCommands(program: Command): void {
       }
     });
 
+  fleetCmd.command('run-capsule <envelope>', { hidden: true })
+    .action(async (wire: string) => {
+      const { join } = await import('node:path');
+      const { createWorkerFleet } = await import('../worker/fleet.js');
+      const { createChildHarnessFleetDriver } = await import('../worker/fleet-child-harness.js');
+      const { runRemoteFleetCapsule } = await import('../worker/fleet-batch-remote.js');
+      const { WorkerRegistryStore } = await import('../nexus/worker-registry/store.js');
+      const { nexusRootDir } = await import('../nexus/paths.js');
+      const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'));
+      try {
+        const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver()] });
+        const result = await runRemoteFleetCapsule(JSON.parse(wire), fleet, process.stdin);
+        await writeStdoutJson(JSON.stringify({ reply: JSON.stringify(result) }) + '\n');
+      } finally { store.close(); }
+    });
+
   // CHILD-HARNESS-PARALLEL-BATCH — N goals as N capsules through the one fleet (src/worker/fleet-batch.ts).
   fleetCmd
     .command('batch')
@@ -139,6 +155,8 @@ export function registerFleetCommands(program: Command): void {
         process.once('SIGINT', onSig);
         try {
           const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver()] });
+          const { createRemoteBatchFleet } = await import('../worker/fleet-batch-remote.js');
+          const remoteFleet = (host: string) => createRemoteBatchFleet(host, { timeoutMs: 2 * policy.goalTimeoutMin * 60_000 });
           // FLEET-BATCH-CELL-CLAIM-DEDUPE — goals naming a cell claim it through the one assignment door (nexus lease ledger);
           // the door's stale-lease scan runs first so a batch that died holding a cell does not block it.
           let cellDoor: import('../worker/fleet-batch.js').BatchCellDoor | undefined;
@@ -147,7 +165,7 @@ export function registerFleetCommands(program: Command): void {
             const parts = liveAssignParts();
             if (parts.policy) {
               let census = null;
-              try { census = await (await import('../worker/census.js')).liveWorkerCensus(); } catch { /* a failed read never releases a holder */ }
+              try { census = await (await import('../worker/census.js')).liveWorkerCensus(); } catch { /* census absence cannot establish that a worker is gone */ }
               releaseStale(parts.store, census, Date.now(), parts.policy);
               cellDoor = fleetDoor({ policy: parts.policy, store: parts.store, silenceMin: parts.silenceMin, now: () => Date.now() });
             }
@@ -170,7 +188,7 @@ export function registerFleetCommands(program: Command): void {
             : null;
           const launchGoals = split ? await split.launch : goals;
           const [launched, handled] = await Promise.all([
-            launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, owner: 'cli', signal: abort.signal,
+            launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, remoteFleet, owner: 'cli', signal: abort.signal,
               ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` }) : null,
             split ? split.done : null,
           ]);
@@ -192,7 +210,7 @@ export function registerFleetCommands(program: Command): void {
       if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
       else {
         const s = result.plan.slots;
-        console.log(`slots ${s.slots} (limited by ${s.limitedBy}) · ram ${s.ramSlots} (${Math.round(s.usableRamMb)} MiB ÷ ${s.perCapsuleMb}) · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'} · max ${s.maxParallel}`);
+        console.log(`slots ${s.slots} (limited by ${s.limitedBy}) · ram ${s.ramSlots} (${Math.round(s.usableRamMb)} MiB ÷ ${s.perCapsuleMb}) · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'}`);
         for (const l of result.plan.lanes) console.log(`  ${l.serial ? 'serial' : 'single'} ${l.lane}: ${l.goals.join(' → ')}`);
         for (const e of result.envelopes) console.log(`  [${e.state}] ${e.id} ${e.workerId ?? '-'} · ${e.summary.split('\n')[0]}${e.left.length ? ` · left ${e.left.join(' · ')}` : ''}`);
         console.log(result.summary);
@@ -204,8 +222,8 @@ export function registerFleetCommands(program: Command): void {
   const poolCmd = fleetCmd.command('pool').description('One pool for every body — no count cap · bodies join/leave as world rows · preemptible leases');
   poolCmd
     .command('run')
-    .description('Run step tasks ({id, shape?, steps, stepSec, payer?}) through one pool over this host ⊕ worker hosts until every task is answered')
-    .requiredOption('--tasks <file>', 'JSON array of step tasks')
+    .description('Run step tasks or CLI goals ({id, prompt, workKind, payer?}) through the fleet pool')
+    .requiredOption('--tasks <file>', 'JSON array of step tasks or CLI goals')
     .requiredOption('--hosts <list>', 'Worker hosts (comma-separated) with a child-harness body each')
     .option('--join-file <file>', 'YAML list of body rows re-read every tick (append a row to join a body mid-run)')
     .option('--no-local', 'No in-process body on this host')
@@ -213,7 +231,7 @@ export function registerFleetCommands(program: Command): void {
     .action(async (opts: { tasks: string; hosts: string; joinFile?: string; local?: boolean; json?: boolean }) => {
       const { readFileSync } = await import('node:fs');
       const { runFleetPool } = await import('../worker/fleet-pool-live.js');
-      const tasks = JSON.parse(readFileSync(opts.tasks, 'utf8')) as import('../worker/fleet-pool-live.js').StepTask[];
+      const tasks = JSON.parse(readFileSync(opts.tasks, 'utf8')) as import('../worker/fleet-pool-live.js').LivePoolTask[];
       const hosts = opts.hosts.split(',').map((h) => h.trim()).filter(Boolean);
       const r = await runFleetPool({ tasks, hosts, ...(opts.joinFile ? { joinFile: opts.joinFile } : {}), local: opts.local !== false,
         onEvent: (l) => { if (!opts.json) console.log(l); } });
@@ -228,14 +246,14 @@ export function registerFleetCommands(program: Command): void {
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; deliverable?: string; completion?: string }[] {
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; deliverable?: unknown; completion?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -243,12 +261,17 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         throw new Error(`goals file: ${field} must be a non-empty string (goal: ${o.goal.slice(0, 60)})`);
       };
       const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion');
+      for (const [name, value] of [['base', o.base], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
+        if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
+      }
       const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
       return [{ goal: o.goal, ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
         ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
-        ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}) }];
+        ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}),
+        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
+        ...(typeof o.correlation === 'string' ? { correlation: o.correlation } : {}), ...(typeof o.askRunId === 'string' ? { askRunId: o.askRunId } : {}) }];
     });
   }
   return t.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((goal) => ({ goal }));

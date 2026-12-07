@@ -5,10 +5,10 @@ import { CenterTerminalSplit } from '@/components/chat/CenterTerminalSplit';
 export default function ChatPage() {
   return (
     <ChatErrorBoundary>
-      {/* DESKTOP-PANELS-LAYOUT — in the desktop app the chat can split a terminal below / beside it. */}
-      <CenterTerminalSplit>
-        <ChatPanel showConversationList mobileSimple />
-      </CenterTerminalSplit>
+      <CenterTerminalSplit
+        desktopChat={<ChatPanel />}
+        webChat={<ChatPanel showConversationList mobileSimple />}
+      />
     </ChatErrorBoundary>
   );
 }

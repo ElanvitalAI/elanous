@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-ENTITLEMENTS": {
+      "expect": "green",
+      "reason": "The organization entitlement core resolves overrides and enforces seats and audited usage on a synthetic desktop fixture.",
+      "greenSince": "2026-12-03"
+    }
+  }
+}

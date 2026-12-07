@@ -39,7 +39,7 @@ nodes:
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
-  - { from: targets, on: outcome, map: { ok: push, none: done, error: autopsy } }
+  - { from: targets, on: outcome, map: { ok: push, none: done, fail: autopsy, error: autopsy } }
   - { from: push, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
   - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
   - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

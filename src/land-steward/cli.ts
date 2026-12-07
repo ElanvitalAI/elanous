@@ -127,8 +127,15 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
         const v = { level: lvl, last, recent: mem.cases(10) };
         const pct = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
         const min = (x: number | null) => (x === null ? '—' : `${Math.round(x)}m`);
+        const kpi = last?.kpi;
+        const hourly = kpi?.ledgerLandsLastHour === undefined || kpi.landsLastHour === null
+          ? `? (ledger ${kpi?.ledgerLandsLastHour ?? kpi?.landsLastHour ?? '?'})`
+          : `${kpi.landsLastHour} (git first-parent)`;
+        const today = kpi?.ledgerLandsToday === undefined || kpi.landsToday === null
+          ? `? (ledger ${kpi?.ledgerLandsToday ?? kpi?.landsToday ?? '?'})`
+          : String(kpi.landsToday);
         out(v, !!o.json, [`land-steward · L0 ${STEWARD_SUPERVISOR} · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · snapshot = last tick ${last?.at ?? '—'} (closed PRs since then: eln land graph status)`,
-          ...(last?.kpi ? [`lands/h ${last.kpi.landsLastHour} (today ${last.kpi.landsToday}) · landable ${pct(last.kpi.landableRatio)} · finisher p50 ${min(last.kpi.needsFinisherWaitP50Min)} · no-next ${last.kpi.refusalsWithoutNext.length}`] : []),
+          ...(last?.kpi ? [`lands/h ${hourly} (today ${today}) · landable ${pct(last.kpi.landableRatio)} · finisher p50 ${min(last.kpi.needsFinisherWaitP50Min)} · no-next ${last.kpi.refusalsWithoutNext.length}`] : []),
           ...(last?.breaches ?? []).map(b => `⚠ ${b}`),
           ...(last?.slots ? [`slots: ${last.slots.why}`] : []),
           ...(last?.lanes ?? []).map(l => `lane ${l.file}: ${l.prs.map(n => `#${n}`).join(' ')}`),

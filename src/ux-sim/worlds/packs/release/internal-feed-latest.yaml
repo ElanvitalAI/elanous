@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: INTERNAL-FEED-LATEST-FIX
+    module: src/ux-sim/sim-world/release/internal-feed-latest.ts

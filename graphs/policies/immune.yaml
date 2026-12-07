@@ -1,0 +1,16 @@
+apiVersion: elanous/immune@1
+tolerance:
+  - seat-tui
+  - crown-screen
+  - in-flight-train-car
+  - release-window-stage
+  - hq-resident-service
+  - human-session
+storm:
+  same_target_same_action_max: 3
+  treatments_per_tick_max: 10
+memory:
+  auto_min_success: 0.8
+  false_positive_demote: 2
+  idle_dormant_d: 90
+  auto_needs_sim_replay: true

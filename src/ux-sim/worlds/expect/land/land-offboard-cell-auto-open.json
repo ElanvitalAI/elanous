@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-OFFBOARD-CELL-AUTO-OPEN": {
+      "expect": "green",
+      "reason": "A synthetic landing event whose «칸:» id SIM-UNIVERSE-PROBE is on no board (neither the 0.4.7 board in play nor 0.4.6) opens that cell on the 0.4.7 board — source «PR #43721», evidence line «#43721», sweep row auto-cell with named basis — while the no-door control opens nothing and a cross-board id stays on its own board (fallback «SIM-OLD-RELEASE-CELL-43722»).",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

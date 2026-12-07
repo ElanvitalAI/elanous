@@ -65,6 +65,29 @@ describe('stale backlog — recorded, nobody woken', () => {
     expect(sat[0]!.data.silent).toBe(true);
   });
 
+  test('stale PR lookups retry after failure and share the probe budget', async () => {
+    const measured: number[] = [];
+    let unavailable = true;
+    const w = world({ prMerged: async (pr) => {
+      measured.push(pr);
+      if (pr === 1 && unavailable) throw new Error('GitHub unavailable');
+      return pr === 1;
+    } });
+    const merged = w.arm('OP', 'pr-merged:1', 1 * MIN);
+    const open = w.arm('OP', 'pr-merged:2', 2 * MIN);
+    w.advance(60 * MIN);
+    const sweep = () => sweepConditions({ maxProbes: 1 }, w.deps);
+    expect((await sweep()).counts).toEqual({ unmeasured: 1, deferred: 1 });
+    expect(w.ledger.get('OP', merged.commitmentId)?.status).toBe('open');
+    unavailable = false;
+    expect((await sweep()).counts).toEqual({ 'stale-cancelled': 1, deferred: 1 });
+    expect(w.ledger.get('OP', open.commitmentId)?.status).toBe('open');
+    expect((await sweep()).counts).toEqual({ 'stale-satisfied': 1 });
+    expect(w.ledger.get('OP', merged.commitmentId)?.status).toBe('done');
+    expect(measured).toEqual([1, 2, 1]);
+    expect(w.notices).toHaveLength(0);
+  });
+
   test('a stale reply-wait is cancelled with a reason, the commitment stays open, no wake', async () => {
     const w = world({ mailReplied: async () => { throw new Error('must not be probed'); } });
     const waker = w.arm('OP', 'mail-reply:188001', 10 * MIN, false);

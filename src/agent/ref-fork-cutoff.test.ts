@@ -163,7 +163,23 @@ const FORK_MARKER_LINE_CEILING = 1;
 describe('ratchet — no source marker in tracked product files', () => {
   test('src and apps have no marker outside tests', () => {
     const marker = ['claude', 'code', 'fork'].join('-');
-    const res = spawnSync('git', ['grep', '-il', marker, '--', 'src/', 'apps/', ':!*.test.*', ':!*.spec.*'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    // SimKit pack/expect metadata files carry the cell ID OSS-CLEANROOM-CLAUDE-CODE-FORK as their scenario identifier only.
+    const res = spawnSync(
+      'git',
+      [
+        'grep',
+        '-il',
+        marker,
+        '--',
+        'src/',
+        'apps/',
+        ':!*.test.*',
+        ':!*.spec.*',
+        ':!src/ux-sim/worlds/packs/ops/oss-cleanroom-claude-code-fork.yaml',
+        ':!src/ux-sim/worlds/expect/ops/oss-cleanroom-claude-code-fork.json',
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
     expect(res.error).toBeUndefined();
     expect(res.status === 0 || res.status === 1).toBe(true);
     expect(res.stdout.trim()).toBe('');

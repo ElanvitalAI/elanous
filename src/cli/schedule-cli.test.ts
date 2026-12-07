@@ -7,7 +7,7 @@ import { Command } from 'commander';
 import { registerScheduleCommands, runSchedule, runScheduleRuns, scheduleCreatePlan, type ScheduleDispatch } from './schedule-cli.js';
 import { listScheduleRuns } from '../domains/schedule-runs.js';
 
-const expectedActions = ['list', 'inspect', 'runs', 'create', 'update', 'enable', 'disable', 'delete', 'wrap', 'unwrap', 'migrate', 'adopt', 'release', 'retarget'];
+const expectedActions = ['verify-leftover-retirement', 'list', 'inspect', 'runs', 'create', 'update', 'enable', 'disable', 'delete', 'wrap', 'unwrap', 'migrate', 'adopt', 'release', 'retarget', 'repair'];
 
 function commands() {
   const program = new Command();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-RETURN-POINTERS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Handback updates the four settings in an isolated universe, projects the remote tab into the hand space, and fails readback after an unavailable remote read or interrupted write."
+    }
+  }
+}

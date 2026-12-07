@@ -32,7 +32,7 @@ export type LoopTone = 'ok' | 'idle' | 'error';
 export const LOOP_MARK = '↻';
 export const LOOP_GLYPH: Readonly<Record<LoopTone, string>> = { ok: '●', idle: '○', error: '✕' };
 
-/** Green = running or done · red = exception · grey = never fired, stale-skipped, retry wait, retired. */
+/** Green = running or done · red = exception · grey = never fired, stale-skipped, memo-skipped, retry wait, retired. */
 export function loopTone(agent: Pick<LoopAgent, 'lastStatus' | 'stage' | 'outcome'>): LoopTone {
   // A retired (absorbed) loop is grey even when its last fire was an exception — it will never fire again (LOOP-AUDIT-APPLY).
   if (agent.stage === 'retired') return 'idle';
@@ -264,6 +264,7 @@ export function loopTabLines(agent: LoopAgent, fires: readonly FireRow[], now: n
       const summary = nodeOutputSummary(node.output);
       out.push(paint(node.ok === false ? 'error' : node.running ? 'ok' : 'idle', fit(`    ${branch} ${mark} ${what}${summary ? ` · ${summary}` : ''}`)));
     });
+    if (fire.status === 'memo-skipped' && fire.reason) out.push(paint(t, fit(`    ${fire.reason}`)));
     if (fire.error) out.push(paint('error', fit(`    ✕ ${fire.error}`)));
     if (fire.card) out.push(fit(`    ✉ card ${fire.card}`));
   }

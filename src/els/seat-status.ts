@@ -91,6 +91,17 @@ interface ListedPane { readonly workspace?: unknown; readonly ws?: unknown; read
 /** HND-ONE-SPACE (대표 12-02 12:5x): the hand pool's rule — which seats are pool hands and the one space they belong to (HND). */
 export interface HandsSpace { readonly isHand: (seat: string) => boolean; readonly home: string }
 
+/** HND-ONE-SPACE — the hand pool's space rule from seat-roles.yaml (pool hands · hands.home_workspace) · unreadable = none. */
+export function liveHandsSpace(): HandsSpace | undefined {
+  try {
+    const { liveSeatRoles } = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
+    const { isPoolHand } = require('../kit/seat-area/display.js') as typeof import('../kit/seat-area/display.js');
+    const { policy, source } = liveSeatRoles();
+    const home = policy.hands?.homeWorkspace;
+    return source === 'yaml' && home ? { isHand: (seat: string) => isPoolHand(seat, policy), home } : undefined;
+  } catch { return undefined; }
+}
+
 /** The space a listed pane belongs to: a pool hand → the hands' home (HND) on whichever host its pane runs; any other pane → its
  *  workspace name (else its workspace id). The host is never a space — it is the pane's `host` (boardHostOf). */
 export function boardSpaceOf(pane: ListedPane, hands?: HandsSpace): string {

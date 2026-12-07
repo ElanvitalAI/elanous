@@ -89,3 +89,51 @@ commands:
   - args: [--help]
     cached: true          # second run is served from the help cache
     budget: 40
+  # 출처: CLI-FASTPATH-TOP-N module budgets with headroom; the sim reports measured counts.
+  - { args: [job, status, unknown, --json], budget: 400 }
+  - { args: [bus, post, --help], budget: 400 }
+  - { args: [self, utterance], stdin: 'cli lazy import fixture', budget: 700 }
+  - { args: [world, facts, get, hosts.pregate, --json], budget: 400 }
+  - { args: [mission, status, unknown], budget: 400 }
+  - { args: [brain, status, --json], budget: 400 }
+  - { args: [msg, thread, '1'], budget: 700 }
+  - { args: [cli, kpi, --json], budget: 60 }
+
+# argv matches a command prefix; subs restricts the next position. argv0 keeps leading
+# flags on index; isolated permits --test but defers other globals to the full parser.
+routes:
+  - { id: msg-list, argv: [msg, list], module: src/cli/msg-list-cli.ts, register: registerMsgListCommand, mount: msg, description: Durable seat-addressed messages }
+  - { id: msg, argv: [msg], subs: [post, ack, watch], module: src/cli/msg-cli.ts, register: registerMsgCommands, mount: root }
+  - { id: msg-thread, argv: [msg, thread], module: src/cli/msg-cli.ts, register: registerMsgCommands, mount: root }
+  - { id: decisions, argv: [decisions, list], special: true, module: src/cli/decisions-list-cli.ts, register: registerDecisionsListCommand, mount: root }
+  - { id: config, argv: [config, get], special: true }
+  - { id: release-set, argv: [release, checklist, set], module: src/cli/release-checklist-set-cli.ts, register: registerReleaseChecklistSetCommand, mount: root }
+  - { id: release-landed, argv: [release, checklist, landed-but-yellow], module: src/cli/release-checklist-landed-cli.ts, register: registerReleaseChecklistLandedCommand, mount: root }
+  - { id: release, argv: [release, checklist], subs: [status, list, load], module: src/cli/release-checklist-read-cli.ts, register: registerReleaseChecklistReadCommands, mount: root }
+  - { id: tasks-advance, argv: [tasks, advance], module: src/cli/tasks-advance-cli.ts, register: registerTasksAdvanceCommand, mount: root }
+  - { id: tasks-read, argv: [tasks], subs: [list, show], module: src/cli/tasks-read-cli.ts, register: registerTaskReadCommands, mount: root }
+  - { id: tasks, argv: [tasks], special: true, module: src/cli/tasks-cli.ts, register: registerTasksCommands, mount: root }
+  - { id: pr-land, argv: [pr, land], special: true }
+  - { id: pty, argv: [pty], subs: [list, snapshot, text, state], module: src/cli/pty-takeover-cli.ts, register: registerPtyTakeoverCommands, mount: root }
+  - { id: side, argv: [side], subs: [serve, ls, new, read, send, where, side], module: src/cli/els-cli.ts, register: registerElsCommands, mount: root }
+  - { id: logs, argv: [logs], special: true, module: src/cli/logs-cli.ts, register: registerLogsCommands, mount: root }
+  - { id: work, argv: [work], argv0: true, module: src/cli/work-cli.ts, register: registerWorkCommands, mount: root }
+  - { id: loop-dump, argv: [loop], subs: [dump, probe], argv0: true, special: true }
+  - { id: loop-trigger-tick, argv: [loop, trigger, tick], special: true, module: src/loops/trigger-cli.ts, register: registerTriggerCommands, mount: loop }
+  - { id: loop-agent, argv: [loop], subs: [agent, body], argv0: true, module: src/loop-agent/cli.ts, register: registerAgentCommands, mount: loop, description: 'Inspect and control graph-backed loop agents (light lane: agent · body)' }
+  - { id: hq-fence, argv: [hq, fence], argv0: true, module: src/hq/hq-fence-cli.ts, register: registerHqFenceCommand, mount: hq, description: 본부 임대 — 하트비트·중재·단일 작성자 래퍼 }
+  - { id: fed, argv: [fed], subs: [record, kpi, show, backfill], argv0: true, module: src/fed-state/fed-ledger-commands.ts, register: registerFedLedgerCommands, mount: fed, description: Federation state ledger (fed-state) — state answers without mail }
+  - { id: usage, argv: [usage], argv0: true, special: true }
+  - { id: gateway, argv: [git], aliases: [gh], argv0: true, module: src/cli/git-gh-cli.ts, register: registerGitGhCommands, mount: root }
+  - { id: q, argv: [q], aliases: [shell-init], special: true, module: src/cli/q-cli.ts, register: registerQCommands, mount: root }
+  - { id: job, argv: [job], subs: [status, submit, collect, cancel, dispatch, capacity, run], isolated: true, module: src/kit/gate-desk/cli.ts, register: registerJobCommands, mount: root }
+  - { id: bus, argv: [bus], subs: [post, ack, tail, since, digest, search, spaces, watch], isolated: true, module: src/cli/bus-cli.ts, register: registerBusCommands, mount: root }
+  - { id: world-facts-get, argv: [world, facts, get], isolated: true, module: src/resource-ledger/world-cli.ts, register: registerWorldCommands, mount: root }
+  - { id: mission, argv: [mission], subs: [handoff, run, status, get, reply, correct, cancel, __worker], isolated: true, module: src/agent-mission/mission-out.ts, register: registerLightMissionOutCommand, mount: root }
+  - { id: brain, argv: [brain], subs: [status, for, report, probe], isolated: true, module: src/kit/brain-door/cli.ts, register: registerBrainCommands, mount: root }
+  - { id: self-utterance, argv: [self, utterance], isolated: true, module: src/cli/self-utterances-cli.ts, register: registerSelfUtteranceCommand, mount: self }
+  - { id: cli-kpi, argv: [cli, kpi], isolated: true, module: src/cli/cli-spawn-kpi.ts, register: registerCliSpawnKpiCommand, mount: root }
+
+kpi:
+  candidatePerHour: 24 # 출처: CLI-LIGHT S, lower end of the HQ polling commands prioritized for optimization
+  topFullLimit: 5 # 출처: CLI-LIGHT 세 얼굴 reports the five busiest full-tree commands

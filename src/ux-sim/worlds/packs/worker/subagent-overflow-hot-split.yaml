@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: HOT-FILE-SPLIT-SUBAGENT-OVERFLOW-B6C4CF
+    module: src/ux-sim/sim-world/worker/subagent-overflow-hot-split.ts

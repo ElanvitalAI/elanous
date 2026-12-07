@@ -1,0 +1,21 @@
+{
+  "name": "make-review-verify",
+  "version": "1.0.0",
+  "description": "Heterogeneous implementation, review, and focused verification.",
+  "extensions": {
+    "ai.elanous": {
+      "identity": "elanous-make-review-verify",
+      "inputs": [],
+      "graphs": ["./graph.yaml"],
+      "graphManifests": {
+        "make-review-verify": {
+          "purpose": "Review an immutable implementation handoff, retry a FAIL twice, and aggregate verified results.",
+          "allow": { "recipes": ["handler:body"], "skills": [], "domainPacks": [] },
+          "edgeVocabulary": ["retry"],
+          "hitl": [],
+          "policy": {}
+        }
+      }
+    }
+  }
+}

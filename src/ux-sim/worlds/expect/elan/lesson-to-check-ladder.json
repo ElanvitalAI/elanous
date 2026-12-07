@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-LESSON-TO-CHECK-LADDER": {
+      "expect": "green",
+      "reason": "Synthetic recurrences use the live lesson ledger and learn node to prove check ordering and pack fallback.",
+      "greenSince": "2026-12-06 ELAN-LESSON-TO-CHECK-LADDER"
+    }
+  }
+}

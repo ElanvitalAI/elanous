@@ -1,0 +1,4 @@
+schema: 1
+world: config
+scenarios:
+  - { id: CFG-DEFAULT-AUTOCOMPACT-R2-1, module: src/ux-sim/sim-world/config/auto-compact-policy.ts }

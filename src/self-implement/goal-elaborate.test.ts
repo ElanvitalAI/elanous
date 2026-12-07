@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   bunTestPathArgs,
   checkCardAgainstFixedLayer,
@@ -269,6 +273,133 @@ describe('elaborateGoalOnArrival', () => {
 });
 
 describe('runArrivalElaboration (orchestrator 호출점)', () => {
+  test('grounds a branch-only card path through the default check with an injected git probe', async () => {
+    const calls: string[][] = [];
+    const gitProbe = (args: string[], cwd: string) => {
+      expect(cwd).toBe('/nonexistent-elaboration-test');
+      calls.push(args);
+      const ok = args[0] === 'check-ref-format'
+        || (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/fleet/repair')
+        || (args[0] === 'rev-parse' && args[3] === 'refs/remotes/origin/fleet/repair^{commit}')
+        || (args[0] === 'cat-file' && args[2] === 'abc123:branch-only.ts');
+      return { status: ok ? 0 : 1, stdout: args[0] === 'rev-parse' && ok ? 'abc123\n' : '' };
+    };
+    const run = async (goal: string, path: string, fileExists?: (path: string) => boolean) => {
+      const response = card({ files: [path], newFiles: [], firstTest: { path, name: 'repair', redReason: 'missing' } });
+      const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+      const result = await runArrivalElaboration({ goal, prompt: 'ROUND0', cwd: '/nonexistent-elaboration-test', gitProbe, fileExists,
+        callLLM: scripted([response, response, CONSISTENT]), observe: (event, data) => events.push({ event, data }) });
+      return { result, events };
+    };
+    const goal = 'LAND-REPAIR: repair PR #41928 (`fleet/repair`)';
+    const mixed = await run('LAND-REPAIR: target `main`, repair branch `fleet/repair`', 'branch-only.ts');
+    expect(mixed.result.parked).toBe(false);
+    const targetOnly = await run('LAND-REPAIR: target `fleet/repair`', 'branch-only.ts');
+    expect(targetOnly.result.parked).toBe(true);
+    expect(targetOnly.events.at(-1)?.data).toMatchObject({ outcome: 'needs-human', reason: 'goal-elaboration-ungrounded-path', violations: ['ungrounded path: branch-only.ts does not exist and is not listed in newFiles'] });
+    const wrongTarget = await run('LAND-REPAIR: target `fleet/repair`, repair branch `fleet/missing`', 'branch-only.ts');
+    expect(wrongTarget.result.parked).toBe(true);
+    expect(wrongTarget.events.at(-1)?.data).toMatchObject({ outcome: 'needs-human', reason: 'goal-elaboration-ungrounded-path', violations: ['ungrounded path: branch-only.ts does not exist and is not listed in newFiles'] });
+    const grounded = await run(goal, 'branch-only.ts');
+    expect(grounded.result.parked).toBe(false);
+    expect(grounded.events[0]?.data.outcome).toBe('elaborated');
+    expect(calls).toContainEqual(['cat-file', '-e', 'abc123:branch-only.ts']);
+    const namedBranch = await run('LAND-REPAIR: repair branch `fleet/repair`', 'branch-only.ts');
+    expect(namedBranch.events[0]?.data.outcome).toBe('elaborated');
+    for (const [goalText, path, violation] of [
+      ['LAND-REPAIR: repair PR #41928', 'branch-only.ts', 'ungrounded path: branch-only.ts does not exist and is not listed in newFiles'],
+      ['LAND-REPAIR: target `fleet/repair`, repair PR #41928 (`fleet/missing`)', 'branch-only.ts', 'ungrounded path: branch-only.ts does not exist and is not listed in newFiles'],
+      [goal, 'missing.ts', 'ungrounded path: missing.ts does not exist and is not listed in newFiles'],
+    ]) {
+      const missing = await run(goalText!, path!);
+      expect(missing.result.parked).toBe(true);
+      expect(missing.events.at(-1)?.data).toMatchObject({ outcome: 'needs-human', reason: 'goal-elaboration-ungrounded-path', violations: [violation] });
+    }
+    calls.length = 0;
+    const overridden = await run(goal, 'branch-only.ts', () => false);
+    expect(overridden.result.parked).toBe(true);
+    expect(calls).toEqual([]);
+  });
+  test('grounds a branch-only file when a LAND-REPAIR goal names its PR branch', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'elaboration-branch-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+    try {
+      git('init', '-b', 'main');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.invalid');
+      writeFileSync(join(cwd, 'existing.ts'), 'existing');
+      git('add', '.');
+      git('commit', '-m', 'base');
+      git('checkout', '-b', 'fleet/repair');
+      writeFileSync(join(cwd, 'branch-only.ts'), 'branch');
+      git('add', '.');
+      git('commit', '-m', 'branch');
+      git('checkout', 'main');
+      expect(existsSync(join(cwd, 'branch-only.ts'))).toBe(false);
+      expect(git('cat-file', '-e', 'refs/heads/fleet/repair:branch-only.ts').length).toBe(0);
+      const run = async (goal: string, file: string, newFiles: string[] = []) => {
+        const response = card({ files: [file, 'existing.ts'], newFiles,
+          firstTest: { path: 'existing.ts', name: 'test', redReason: 'missing' } });
+        if (file === 'branch-only.ts') expect(JSON.parse(response).newFiles).toEqual([]);
+        const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+        const result = await runArrivalElaboration({ goal, prompt: 'ROUND0', cwd,
+          callLLM: scripted([response, response, CONSISTENT]),
+          observe: (event, data) => events.push({ event, data }) });
+        return { result, events };
+      };
+      const branchGoal = 'LAND-REPAIR: target `main`, repair PR #41928 (`fleet/repair`)';
+      const existing = await run('LAND-REPAIR: repair PR #41928', 'existing.ts');
+      expect(existing.result.parked).toBe(false);
+      expect(existing.events.find((e) => e.event === 'goal-elaborated')?.data.outcome).toBe('elaborated');
+      const grounded = await run(branchGoal, 'branch-only.ts');
+      expect(grounded.result.parked).toBe(false);
+      expect(grounded.events.find((e) => e.event === 'goal-elaborated')?.data.outcome).toBe('elaborated');
+      for (const [goal, file, violation] of [
+        ['LAND-REPAIR: repair PR #41928', 'branch-only.ts', 'ungrounded path: branch-only.ts does not exist and is not listed in newFiles'],
+        ['LAND-REPAIR: repair PR #41928 (`fleet/absent`)', 'branch-only.ts', 'ungrounded path: branch-only.ts does not exist and is not listed in newFiles'],
+        [branchGoal, 'missing.ts', 'ungrounded path: missing.ts does not exist and is not listed in newFiles'],
+      ]) {
+        const missing = await run(goal!, file!);
+        expect(missing.result.parked).toBe(true);
+        expect(missing.events.find((e) => e.event === 'goal-elaboration-needs-human')?.data).toMatchObject({
+          outcome: 'needs-human', reason: 'goal-elaboration-ungrounded-path', violations: [violation],
+        });
+      }
+      git('update-ref', 'refs/remotes/origin/fleet/repair', 'main');
+      const staleLocal = await run(branchGoal, 'branch-only.ts');
+      expect(staleLocal.result.parked).toBe(true);
+      expect(staleLocal.events.find((e) => e.event === 'goal-elaboration-needs-human')?.data).toMatchObject({
+        outcome: 'needs-human', reason: 'goal-elaboration-ungrounded-path',
+        violations: ['ungrounded path: branch-only.ts does not exist and is not listed in newFiles'],
+      });
+      git('update-ref', 'refs/remotes/origin/fleet/repair', 'refs/heads/fleet/repair');
+      const remotePresent = await run(branchGoal, 'branch-only.ts');
+      expect(remotePresent.result.parked).toBe(false);
+      expect(remotePresent.events.find((e) => e.event === 'goal-elaborated')?.data.outcome).toBe('elaborated');
+      const pinnedEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+      let calls = 0;
+      const pinned = await runArrivalElaboration({ goal: branchGoal, prompt: 'ROUND0', cwd,
+        callLLM: async () => {
+          if (calls++ === 0) {
+            git('update-ref', 'refs/remotes/origin/fleet/repair', 'main');
+            return card({ files: ['branch-only.ts'], newFiles: [],
+              firstTest: { path: 'existing.ts', name: 'test', redReason: 'missing' } });
+          }
+          return CONSISTENT;
+        },
+        observe: (event, data) => pinnedEvents.push({ event, data }) });
+      expect(pinned.parked).toBe(false);
+      expect(pinnedEvents.find((e) => e.event === 'goal-elaborated')?.data.outcome).toBe('elaborated');
+      git('update-ref', '-d', 'refs/remotes/origin/fleet/repair');
+      const localFallback = await run(branchGoal, 'branch-only.ts');
+      expect(localFallback.result.parked).toBe(false);
+      expect(localFallback.events.find((e) => e.event === 'goal-elaborated')?.data.outcome).toBe('elaborated');
+      const newFile = await run('LAND-REPAIR: repair PR #41928', 'new.ts', ['new.ts']);
+      expect(newFile.result.parked).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
   test('KPI 안: 프롬프트에 카드가 붙고 goal-elaborated 사건이 남는다', async () => {
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
     const step = await runArrivalElaboration({

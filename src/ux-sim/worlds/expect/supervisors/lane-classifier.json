@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANE-CLASSIFIER-JEV-FALLBACK": {
+      "expect": "green",
+      "greenSince": "0.4.8 LANE-CLASSIFIER-KIT",
+      "reason": "One batch per tick, with standard fallback on credit failure, open breaker, and timeout."
+    },
+    "supervisors/LANE-CLASSIFIER-JEV-ANSWERS": {
+      "expect": "green",
+      "greenSince": "0.4.8 LANE-CLASSIFIER-KIT",
+      "reason": "Confident answers: cost heavy, retry structural blocked / transient standard, split score raises the split signal; a non-transient failure reason is blocked by rule without asking."
+    }
+  }
+}

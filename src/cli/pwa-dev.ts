@@ -20,6 +20,7 @@
 // (P-2D.1). The body of this file is the foreground dev process — the
 // detached child re-spawns itself foreground.
 
+import { readLocalNexusToken } from '../nexus/local-endpoint.js';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
@@ -118,6 +119,13 @@ function defaultSpawn(
   });
 }
 
+function localDevProxyAuth(baseUrl: string): Record<string, string> {
+  const { hostname } = new URL(baseUrl);
+  if (hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '[::1]') return {};
+  const token = readLocalNexusToken();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
 async function postDevProxy(
   baseUrl: string,
   upstream: string,
@@ -126,7 +134,8 @@ async function postDevProxy(
   try {
     const res = await fetchFn(`${baseUrl}${ADMIN_DEV_PROXY_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', ...localDevProxyAuth(baseUrl) },
       body: JSON.stringify({ upstream }),
     });
     return res.ok;
@@ -142,6 +151,8 @@ async function deleteDevProxy(
   try {
     const res = await fetchFn(`${baseUrl}${ADMIN_DEV_PROXY_PATH}`, {
       method: 'DELETE',
+      redirect: 'error',
+      headers: localDevProxyAuth(baseUrl),
     });
     return res.ok;
   } catch {
