@@ -1555,15 +1555,62 @@ elanous loop stop stale-draft-digest --yes     # remove it again
 
 ## Inspect a YAML agent definition
 
-A source checkout also includes v3 agent definitions, such as `graphs/loop-agents/memory-steward/agent.yaml`. Before changing one, inspect its supported root keys and check the file:
+Save this small definition as `schema-probe/agent.yaml`, with `schema-probe/soul.md` containing one line such as `probe`. It uses only keys the installed linter accepts. It does not install or start an agent.
+
+```yaml
+apiVersion: elanous/loop-agent@3
+authority: supervisor
+manifest:
+  name: schema-probe
+  version: 0.0.1
+  description: "A definition that the installed linter accepts. It does not start an agent."
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [gate]
+    facts: []
+  provides:
+    agent: schema-probe
+    kpis: [probe_ok]
+    nodes: []
+identity:
+  id: schema-probe
+  address: SCHEMA-PROBE
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+goal: "Show a definition that passes lint"
+policies:
+  heartbeat_every_min: 60
+kpis:
+  - { name: probe_ok, at_least: 1, unit: "count" }
+done_when:
+  - "lint exits 0"
+never_auto: []
+wake:
+  trigger:
+    cron: "0 * * * *"
+body:
+  entry_node: done
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: done, kind: gate }
+soul:
+  purpose: "probe"
+  values: ["do not ship"]
+  do_not: ["start"]
+  voice: "one line"
+  serves: ["docs-check"]
+```
 
 ```bash
 elanous def schema agent
-elanous def lint graphs/loop-agents/memory-steward/agent.yaml
-elanous def show graphs/loop-agents/memory-steward/agent.yaml
+elanous def lint schema-probe/agent.yaml
+elanous def show schema-probe/agent.yaml
 ```
 
-`schema agent` describes root keys only, not the complete nested schema. On the installed 0.4.3-dev.0 build checked on 2026-12-03, that command exited 0, while `def lint` and `def show` both exited 1 for the memory-steward file and reported unknown keys `rights`, `space`, `memory_steward`, and `card`. A failed lint is not a usable definition. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent. The checkout no longer contains `graphs/loop-agents/land-steward/agent.yaml`.
+`schema agent` describes root keys only, not the complete nested schema. On the installed 0.4.8-dev.0 build checked on 2026-12-07, `def schema agent` exited 0 and `def lint` on this definition printed `OK` and exited 0. The same build still rejects `graphs/loop-agents/memory-steward/agent.yaml` (unknown keys `rights`, `space`, `memory_steward`, and `card`), so do not use that file as the example. A failed lint is not a usable definition. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent. The checkout no longer contains `graphs/loop-agents/land-steward/agent.yaml`.
 
 ## Package the loop as a plugin
 
@@ -1935,17 +1982,17 @@ Elanous uses YAML definitions to describe supported units such as agents and bun
 
 ## Inspect an agent definition
 
-From an Elanous source checkout, use the included memory-steward example:
+Save the definition shown in [Build a loop agent](/using-elanous/build-a-loop-agent) as `schema-probe/agent.yaml`, next to a `schema-probe/soul.md` that contains one line such as `probe`. Then run:
 
 ```sh
 elanous def schema agent
-elanous def lint graphs/loop-agents/memory-steward/agent.yaml
-elanous def show graphs/loop-agents/memory-steward/agent.yaml
+elanous def lint schema-probe/agent.yaml
+elanous def show schema-probe/agent.yaml
 ```
 
-`schema` shows the API version and supported root keys for the selected kind; `lint` validates the file and `show` displays the parsed definition as JSON. These paths are source-checkout examples; if you have only an installed CLI, use the path to your own YAML file instead. Run `elanous def --help` to see the commands available in your installed version.
+`schema` shows the API version and supported root keys for the selected kind; `lint` validates the file and `show` displays the parsed definition as JSON. If you have only an installed CLI, use the path to your own YAML file. Run `elanous def --help` to see the commands available in your installed version.
 
-On the installed 0.4.3-dev.0 build checked on 2026-12-03, `def schema agent` exited 0. The same build's `def lint` and `def show` both exited 1 for `graphs/loop-agents/memory-steward/agent.yaml`, reporting unknown keys `rights`, `space`, `memory_steward`, and `card`. Read that as a failed validation, not as proof that the file is usable. The checkout no longer contains the older `graphs/loop-agents/land-steward/agent.yaml` path.
+On the installed 0.4.8-dev.0 build checked on 2026-12-07, `def schema agent` exited 0 and `def lint` on this definition printed `OK` and exited 0. The same build's `def lint` still exits 1 for `graphs/loop-agents/memory-steward/agent.yaml`, reporting unknown keys `rights`, `space`, `memory_steward`, and `card`. Read that as a failed validation, not as proof that the file is usable. The checkout no longer contains the older `graphs/loop-agents/land-steward/agent.yaml` path.
 
 ## Check a bundle before simulation
 
