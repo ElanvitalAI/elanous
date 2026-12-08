@@ -1,0 +1,5 @@
+schema: 1
+world: oauth
+scenarios:
+  - id: CODEX-ACCOUNT-SELECTION
+    module: src/ux-sim/sim-world/oauth/codex-account-selection.ts

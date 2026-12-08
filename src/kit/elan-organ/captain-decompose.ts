@@ -139,10 +139,12 @@ export function projectContext(folder: string, policy: CaptainPolicy, mission = 
 
 export function decomposePrompt(mission: string, spec: OrganSpec, context: readonly ContextFile[], policy: CaptainPolicy): { system: string; user: string } {
   const roles = spec.members.filter(m => m.kind === 'task').map(m => `- ${m.role}: ${m.duty ?? ''}${m.template ? ` (template ${m.template})` : ''}`);
+  const staged = spec.members.some(m => m.after?.length);
   const ctx = context.map(c => `=== ${c.file}\n${c.lines.map((l, i) => `${c.lineNumbers?.[i] ?? i + 1}| ${l}`).join('\n')}`).join('\n\n');
   return {
     system: [
-      `You are the captain Elan of the organ «${spec.id}». Split the mission into at most ${policy.maxUnits} independent units, one per part a department Elan can finish alone.`,
+      `You are the captain Elan of the organ «${spec.id}». Split the mission into at most ${policy.maxUnits} ${staged ? 'department units' : 'independent units, one per part a department Elan can finish alone'}.`,
+      ...(staged ? ['Plan exactly one unit for every listed task role. Each downstream role will be given its predecessors’ artifacts, so do not guess their results.'] : []),
       'Read ONLY the project files shown. Cite what you used as "file:line" exactly as numbered. Do not invent facts the files do not state.',
       'Answer with ONE JSON object and nothing else:',
       '{"units":[{"id":"kebab-id","role":"<one of the roles>","title":"short name","goal":"what this Elan must produce, with the facts it needs","doneWhen":["probe:…"]?,"checks":[{"id":"…","kind":"file","path":"relative/path","contains":"…"}]?}],"cites":["file:line", …],"why":"one line"}',

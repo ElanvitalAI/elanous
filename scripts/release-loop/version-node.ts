@@ -146,6 +146,29 @@ function versionAt(repo: string, ref = 'origin/main'): string {
   return pkg.version;
 }
 
+const SERVER_MANIFEST = 'server.json';
+const AGENT_MANIFEST = 'integrations/acp-registry/elanous/agent.json';
+const LOCK_ROOT = /"workspaces"\s*:\s*\{\s*""\s*:\s*\{([\s\S]*?)(?=\s*"(?:dependencies|devDependencies|optionalDependencies)"\s*:)/;
+const LOCK_VERSION = /"version"\s*:\s*"([^"]+)"/;
+
+function verifyDevBumpManifests(repo: string, commit: string, target: string, before = commit): void {
+  const tracked = (ref: string) => git(repo, 'ls-tree', '-r', '--name-only', ref, '--', SERVER_MANIFEST, AGENT_MANIFEST).split('\n');
+  const manifests = new Set([...tracked(before), ...tracked(commit)]);
+  const read = (path: string) => git(repo, 'show', `${commit}:${path}`);
+  const mismatch = (path: string) => new Error(`origin/main ${commit} ${path} does not match ${target}`);
+  if (manifests.has(SERVER_MANIFEST)) {
+    const server = JSON.parse(read(SERVER_MANIFEST)) as { version?: string; packages?: Array<{ version?: string }> };
+    if (server.version !== target || server.packages?.[0]?.version !== target) throw mismatch(SERVER_MANIFEST);
+  }
+  if (manifests.has(AGENT_MANIFEST)) {
+    const agent = JSON.parse(read(AGENT_MANIFEST)) as { version?: string; distribution?: { npx?: { package?: string } } };
+    if (agent.version !== target || agent.distribution?.npx?.package !== `elanous@${target}`) throw mismatch(AGENT_MANIFEST);
+  }
+  const root = LOCK_ROOT.exec(read('bun.lock'));
+  const lockedVersion = root && LOCK_VERSION.exec(root[1]!);
+  if (!root || (lockedVersion && lockedVersion[1] !== target)) throw mismatch('bun.lock');
+}
+
 /** Relative path of the next release's draft notes file (`0.4.2-dev.0` → `release/0.4.2-draft.md`). */
 export function nextDraftRelativePath(targetVersion: string): string | null {
   const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.\d+)?$/.exec(targetVersion);
@@ -242,9 +265,9 @@ function writeVersionBump(worktree: string, current: string, target: string): st
   }
   const lockPath = join(worktree, 'bun.lock');
   const lock = readFileSync(lockPath, 'utf8');
-  const root = /"workspaces"\s*:\s*\{\s*""\s*:\s*\{([\s\S]*?)(?=\s*"(?:dependencies|devDependencies|optionalDependencies)"\s*:)/.exec(lock);
+  const root = LOCK_ROOT.exec(lock);
   if (!root) throw new Error('bun.lock root workspace not found');
-  const lockedVersion = /"version"\s*:\s*"([^"]+)"/.exec(root[1]!);
+  const lockedVersion = LOCK_VERSION.exec(root[1]!);
   if (lockedVersion) {
     if (lockedVersion[1] !== current) throw new Error(`bun.lock root version ${lockedVersion[1]} is not ${current}`);
     writeFileSync(lockPath, lock.replace(root[0], root[0].replace(lockedVersion[0], `"version": "${target}"`)));
@@ -542,9 +565,10 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
     debug.log('release-loop.cut', 'chosen', { version: releaseVersion, source: 'cut-commit', commit: chosen });
     return { outcome: 'ok', kind, version: target, commit: chosen, pr: null };
   }
-  const current = versionAt(repo);
   const before = git(repo, 'rev-parse', 'origin/main');
+  const current = versionAt(repo, before);
   if (current === target) {
+    if (kind === 'dev-bump') verifyDevBumpManifests(repo, before, target);
     if (kind === 'release') debug.log('release-loop.cut', 'chosen', { version: releaseVersion, source: 'main', commit: before });
     return { outcome: 'ok', kind, version: target, commit: before, pr: null };
   }
@@ -694,7 +718,8 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
     const pr = /(?:#|\/pull\/)(\d+)\b/.exec(mergeLine);
     fetchMain(repo);
     const commit = git(repo, 'rev-parse', 'origin/main');
-    if (versionAt(repo) !== target || commit === before) throw new Error(`origin/main did not advance to ${target} after merge`);
+    if (commit === before || versionAt(repo, commit) !== target) throw new Error(`origin/main did not advance to ${target} after merge`);
+    if (kind === 'dev-bump') verifyDevBumpManifests(repo, commit, target, before);
     const output: Output = { outcome: 'ok', kind, version: target, commit, pr: pr ? Number(pr[1]) : null, files };
     if (kind === 'release') debug.log('release-loop.cut', 'chosen', { version: releaseVersion, source: 'main', commit });
     git(repo, 'worktree', 'remove', '--force', worktree);

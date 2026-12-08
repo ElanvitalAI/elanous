@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { isFirstScreenTypingExample } from '../tui-client/first-screen-guidance.js';
-import { lastPromptText, screenRulesFor } from './runtime-adapters/index.js';
+import { lastPromptText, promptContinues, screenRulesFor } from './runtime-adapters/index.js';
 
 // STUCK-HAND-DETECTION ② + STUCK-HAND-REPROMPT: `blocked` = the agent stopped and waits on someone (a ✋ line · «a person is
 // needed» · an approval screen · a turn that ended asking to be re-prompted · a turn that ended on a question). Read only when
@@ -29,6 +29,10 @@ export interface PaneStatus {
   readonly reason: string;
   /** The prompt line is empty (true) · has text (false) · no prompt line recognised (unknown). */
   readonly inputEmpty: boolean | 'unknown';
+  /** Last prompt line, capped at 512 UTF-16 code units; absent when no prompt is recognised. */
+  readonly inputText?: string;
+  /** The prompt line is not the whole input: longer than 512, or a multi-line draft continues under the prompt row. */
+  readonly inputTextTruncated?: boolean;
   /** Seconds since the PTY last produced output; null = not known. */
   readonly lastOutputAgoSec: number | null;
   /** The tool the working row names, and the elapsed time that row shows; null = no tool row. */
@@ -83,16 +87,21 @@ export function paneStatus(input: PaneStatusInput): PaneStatus {
   const lastLine = lastTextLine(lines);
   const shellPrompt = lastLine?.match(SHELL_PROMPT);
   const prompt = shellPrompt ? shellPrompt[1] ?? '' : rules.prompt ? lastPromptText(lines, rules.prompt) : undefined;
+  // A multi-line draft shows only its first row on the prompt line: the rest sits under it, so the text is not the whole input.
+  const continues = !shellPrompt && rules.prompt !== undefined && !!prompt && promptContinues(lines, rules.prompt);
   const inputEmpty = prompt === undefined ? 'unknown' as const : prompt.length === 0;
+  const inputText = prompt === undefined || prompt.length === 0 ? {} : {
+    inputText: prompt.slice(-512), ...(prompt.length > 512 || continues ? { inputTextTruncated: true } : {}),
+  };
   const output = lines.filter((line) => !SHELL_PROMPT.test(line) && !rules.prompt?.test(line));
   const toolMatch = rules.tool ? output.map((line) => rules.tool!.exec(line)).find((match) => match !== null) : undefined;
   const tool = toolMatch ? { name: toolMatch[1]!, elapsed: toolMatch[2]!.trim() } : null;
   const busyLine = output.find((line) => rules.busy.some((one) => one.test(line)));
-  if (busyLine !== undefined) return { ...base, state: 'working', reason: `screen: ${busyLine.trim().slice(0, 120)}`, inputEmpty, tool };
+  if (busyLine !== undefined) return { ...base, state: 'working', reason: `screen: ${busyLine.trim().slice(0, 120)}`, inputEmpty, ...inputText, tool };
   const repromptRules = input.repromptRules ?? readRepromptRules();
   const blocked = blockedScreenLine(lines, rules.prompt, repromptRules);
-  if (blocked !== undefined) return { ...base, state: 'blocked', reason: `screen: ${blocked.trim().slice(0, 120)}`, inputEmpty, tool: null, waitsFor: blockedKind(lines, rules.prompt, repromptRules) ?? 'hand' };
-  if (prompt !== undefined) return { ...base, state: 'idle', reason: 'prompt shown, no working row', inputEmpty, tool: null };
+  if (blocked !== undefined) return { ...base, state: 'blocked', reason: `screen: ${blocked.trim().slice(0, 120)}`, inputEmpty, ...inputText, tool: null, waitsFor: blockedKind(lines, rules.prompt, repromptRules) ?? 'hand' };
+  if (prompt !== undefined) return { ...base, state: 'idle', reason: 'prompt shown, no working row', inputEmpty, ...inputText, tool: null };
   return { ...base, state: 'unknown', reason: UNRECOGNISED_PROMPT, inputEmpty, tool: null };
 }
 

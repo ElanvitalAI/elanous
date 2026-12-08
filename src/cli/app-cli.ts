@@ -96,7 +96,51 @@ export function renderAppRoleChecks(slug: string, appsRoot: string, readFile: ty
 }
 
 export function registerAppCommands(program: Command, deps: AppCliDeps = {}): void {
-  const app = program.command('app').description('Validate and build local app sources');
+  const app = program.command('app').description('Validate, build and share local apps');
+  // DESKTOP-APPS-FIND-RUN PR2 — share an app person to person through the compute-grant code door (code · link · QR).
+  app.command('publish <folder>')
+    .description('Share the app in <folder> (its elanous-app.json) — prints a code, a link and a QR; people add it in Apps')
+    .option('--seats <n>', 'how many devices may add it (default: anyone with the code)')
+    .option('--expires <date>', 'the code ends (YYYY-MM-DD = end of that day UTC, or ISO time)')
+    .option('--from <text>', 'who people see as the sharer, e.g. "KD class" (default: the manifest publisher)')
+    .option('--base <url>', 'relay address people reach (default: compute-grant.yaml relay.public_base)')
+    .option('--qr-png <path>', 'also write the QR as a PNG (for a lecture screen)')
+    .action(async (folder: string, o: { seats?: string; expires?: string; from?: string; base?: string; qrPng?: string }) => {
+      const { publishAppFolder } = await import('../kit/compute-grant/app-share.js');
+      const { GrantStore } = await import('../kit/compute-grant/store.js');
+      const { grantDbPath, relayBase } = await import('../kit/compute-grant/cli.js');
+      const { loadGrantPolicy } = await import('../kit/compute-grant/policy.js');
+      const { loadDesktopAppsPolicy } = await import('../nexus/apps/app-catalog.js');
+      const { qrPng, qrText } = await import('../kit/compute-grant/qr.js');
+      const { writeFileSync } = await import('node:fs');
+      const expires = o.expires ? (/^\d{4}-\d{2}-\d{2}$/.test(o.expires) ? `${o.expires}T23:59:59.000Z` : new Date(o.expires).toISOString()) : null;
+      const store = new GrantStore(grantDbPath());
+      const r = publishAppFolder(folder, {
+        store, policy: loadDesktopAppsPolicy(), base: relayBase(loadGrantPolicy(), o.base),
+        ...(o.from ? { from: o.from } : {}), seats: o.seats ? Number(o.seats) : null, expiresAt: expires,
+      });
+      store.close();
+      if (!r.ok) { process.stderr.write(`app publish: ${r.error}\n`); process.exitCode = 1; return; }
+      const out = (line: string) => process.stdout.write(`${line}\n`);
+      out(`${r.manifest.name} (${r.manifest.id} ${r.manifest.version}) · shared as ${r.share.label}`);
+      out(`code  ${r.share.code}   (${r.share.seats ?? 'any number of'} devices${r.share.expires_at ? ` · until ${r.share.expires_at}` : ''})`);
+      out(`link  ${r.link}`);
+      out(`app   ${r.deepLink}`);
+      if (o.qrPng) { const p = resolve(o.qrPng); writeFileSync(p, qrPng(r.link)); out(`qr    ${p}`); }
+      out(qrText(r.link));
+      out('People add it in Apps › «Paste a code or link». Keep `eln grant serve` running so they can reach this machine.');
+    });
+  app.command('unshare <code>')
+    .description('Withdraw a shared app code (devices that already added it keep it; new adds are refused)')
+    .action(async (code: string) => {
+      const { GrantStore } = await import('../kit/compute-grant/store.js');
+      const { grantDbPath } = await import('../kit/compute-grant/cli.js');
+      const { normalizeShareCode } = await import('../kit/compute-grant/policy.js');
+      const store = new GrantStore(grantDbPath());
+      const done = store.revokeAppShare(normalizeShareCode(code) ?? code);
+      store.close();
+      process.stdout.write(done ? `withdrawn ${code}\n` : 'nothing to withdraw (unknown or already withdrawn)\n');
+    });
   app.command('lifecycle <slug>')
     .description('Read the durable app lifecycle history and tile projection')
     .action((slug: string) => {

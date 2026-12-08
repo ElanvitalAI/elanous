@@ -11,20 +11,31 @@ version: 1
 # signed-in browser (only with an explicitly chosen profile).
 local_order: [desktop, ego-lite, aside]
 
+# Five browser tiers ordered from cheapest read-only fetch to paid cloud overflow (PTY-BROWSER-TIERS).
+tiers:
+  1: firecrawl
+  2: local
+  3: aside
+  4: vm
+  5: cloud
+
 providers:
   desktop:
     label: Elanous desktop browser
+    tier: 2
     driver: desktop-bridge          # apps/desktop/src/browser-bridge.ts loopback door · same bridge as desktop_browser_* tools
     runtime: local
     session: machine                # the agent's own tab in its own cookie jar; the person's tab is never driven
   ego-lite:
     label: ego lite
+    tier: 2
     driver: ego-browser
     runtime: local
     command: ego-browser
     session: machine                # an agent-owned TaskSpace; tabs the person opened stay protected
   aside:
     label: Aside
+    tier: 3
     driver: aside-repl
     runtime: local
     command: aside
@@ -32,8 +43,18 @@ providers:
     # Never the browser's default profile: a run names the profile (for tests: the elanoustest profile only).
     profile_env: ELANOUS_ASIDE_PROFILE
     account_env: ELANOUS_ASIDE_ACCOUNT
+  vm:
+    label: Server isolated VM browser
+    tier: 4
+    driver: cloud-http
+    runtime: local                  # host/VM runtime (never charged against paid cloud overflow cap)
+    session: remote
+    capabilities: [isolated-screen]
+    endpoint_env: ELANOUS_VM_BROWSER_URL
+    token_env: ELANOUS_VM_BROWSER_TOKEN
   cloud:
     label: Cloud browser (overflow)
+    tier: 5
     driver: cloud-http
     runtime: cloud
     session: remote

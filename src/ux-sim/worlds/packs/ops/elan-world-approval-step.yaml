@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELAN-WORLD-APPROVAL-STEP
+    module: src/ux-sim/sim-world/ops/elan-world-approval-step.ts

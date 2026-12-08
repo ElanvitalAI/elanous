@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WAKE-DOOR-UNSUBMITTED-CLAUDE-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "One swallowed Enter is recovered, human drafts (including multi-line drafts) and busy panes are preserved, and two swallowed Enters yield one unsubmitted receipt."
+    }
+  }
+}

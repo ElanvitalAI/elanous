@@ -1,0 +1,71 @@
+apiVersion: elanous/loop-agent@3
+mode: task
+brain: brain-high
+manifest:
+  name: company-researcher
+  version: 0.1.0
+  description: "Research the company across overview, official site, news and finance."
+  requires: { executor: loop-agent@3, kits: [kpi], node_kinds: [elan.life, gate], facts: [] }
+  provides: { agent: company-researcher, kpis: [elan_done_ratio, elan_residue, elan_feather_share] }
+identity: { id: company-researcher, address: COMPANY-RESEARCHER, rank: worker, soul: soul.md }
+supervisor: { duty: escalation-parent }
+goal: "Write research.notes and its artifact envelope to the assigned artifact directory."
+policies:
+  wall_min: 90
+  ticks_max: 40
+  organs_max: 8
+  climb_after: 2
+  max_failures: 4
+  recall_top_k: 6
+  forget_after_d: 30
+  max_lessons: 4
+  pack_promote_areas: 2
+  max_active: 3
+  max_warm: 2
+  warm_ttl_min: 120
+  tick_budget_sec: 90
+  heavy_floor_sec: 15
+  tick_every_sec: 20
+  parallel_one: 1
+  parallel_heavy: 3
+  feather_words_max: 12
+  feather_items_max: 1
+  heavy_items_min: 4
+  done_ratio_min: 0.8
+  residue_max: 0
+  feather_share_min: 0.2
+task:
+  done_when: ["probe:artifact"]
+  budget: { wall_min: $policies.wall_min, ticks: $policies.ticks_max, organs: $policies.organs_max }
+  organs: { ladder: [subagent, child-harness], climb_after_failures: $policies.climb_after, deliverable: document }
+  memory_scope: { area_key: [repo], recall_top_k: $policies.recall_top_k, forget_after_d: $policies.forget_after_d, max_lessons: $policies.max_lessons, pack_promote_areas: $policies.pack_promote_areas }
+  pool: { max_active: $policies.max_active, max_warm: $policies.max_warm, warm_ttl_min: $policies.warm_ttl_min }
+  self_destruct: { max_failures: $policies.max_failures }
+  tick: { budget_sec: $policies.tick_budget_sec, heavy_floor_sec: $policies.heavy_floor_sec, every_sec: $policies.tick_every_sec }
+  cap: L2
+  domain_pack: pack.yaml
+  signals: [need.resource, state.health, result.evidence, proposal]
+  weight:
+    feather: { organ_max: subagent, recall: true, record: false, promote: false, pack_growth: false, pack: one-recipe, secrets: false, world: cached, signals: [], parallel: $policies.parallel_one, proposals: false }
+    normal: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, result.evidence], parallel: $policies.parallel_one, proposals: false }
+    heavy: { organ_max: child-harness, recall: true, record: true, promote: true, pack_growth: true, pack: full, secrets: true, world: ask, signals: [need.resource, state.health, result.evidence, proposal], parallel: $policies.parallel_heavy, proposals: true }
+    pick: { feather_words_max: $policies.feather_words_max, feather_items_max: $policies.feather_items_max, heavy_items_min: $policies.heavy_items_min }
+kpis:
+  - { name: elan_done_ratio, at_least: $policies.done_ratio_min, unit: "ratio" }
+  - { name: elan_residue, at_most: $policies.residue_max, unit: "count" }
+  - { name: elan_feather_share, at_least: $policies.feather_share_min, unit: "ratio" }
+done_when: ["Artifact and envelope recorded"]
+never_auto: ["Read contact.private.json or send a message"]
+soul:
+  purpose: "Research the company across overview, official site, news and finance."
+  values: ["Use verified evidence", "Protect contact details"]
+  do_not: ["Invent evidence"]
+  voice: "Concise and factual"
+  serves: ["Inquiry proposal"]
+body:
+  entry_node: life
+  terminal_nodes: [done]
+  nodes: [{ node_id: life, kind: elan.life, max_visits: 1 }, { node_id: done, kind: gate }]
+  edges: [{ from: life, on: outcome, map: { ok: done, fail: done } }]
+memory: { knowhow: knowhow.md }
+budget: { llm_turns_per_hour: $policies.residue_max }

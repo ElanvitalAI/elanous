@@ -4,8 +4,8 @@
 // desktop-menu-tree.yaml · desktop-layout.yaml) and the REAL page flow (apps/pwa/src/lib/apps-client.ts — the same functions
 // the Apps screen and the pinned apps call; apps/pwa/src/lib/cell-layout.ts — the chat page's one-shot open request).
 // Done-when: the side menu shows «Apps» to a normal desktop user (no advanced switch).
-// Done-when: an instructor publishes Photo Booth (the Booth Studio manifest contract) into the «KD class» space.
-// Done-when: a student searches «photo» → one search answers all three rows; the card sits in «From your space» with its
+// Done-when: an app the instructor shared (Photo Booth · the Booth Studio manifest contract · via «KD class») is kept.
+// Done-when: a student searches «photo» → one search answers all three rows; the card sits in «Shared with you» with its
 //            icon · «Instructor · KD class» · one line · Verified; the marketplace copy of the same id is hidden.
 // Done-when: Run the first time asks one line («Uses: camera, files in this project») and installs nothing until accepted;
 //            an app re-published between the confirm and the click asks again (the agreement is bound to what was shown).
@@ -49,7 +49,7 @@ const PHOTO_BOOTH = {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-APPS',
-  title: 'Apps: an instructor publishes Photo Booth to the class space · a student finds it, runs it in a cell · pinned',
+  title: 'Apps: Photo Booth shared by the instructor · a student finds it, runs it in a cell · pinned',
   async run(ctx) {
     const failures: string[] = [];
     const check = (name: string, actual: unknown, expected: unknown): void => {
@@ -77,27 +77,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tree = parseDesktopMenuTree(parse(readFileSync(join(REPO_ROOT, 'graphs/policies/desktop-menu-tree.yaml'), 'utf8')));
     check('the side menu shows Apps without the advanced switch', desktopRailShown(tree, '/apps', { advanced: false, enterprise: false }), true);
 
-    // 2 · the instructor publishes into the class space (the marketplace has a public copy of the same id and another app).
+    // 2 · the instructor's app is shared with the student (the redeem itself = DESKTOP-APPS-SHARE) · the marketplace has a copy.
     const store = createAppCatalogStore(instanceRoot);
-    const published = store.publishToSpace({ space: 'kd-class', spaceName: 'KD class', manifest: PHOTO_BOOTH });
+    const published = store.addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest: PHOTO_BOOTH });
     store.listInMarket({ manifest: { ...PHOTO_BOOTH, publisher: 'Someone else' } });
     store.listInMarket({ manifest: { id: 'photo-filters', name: 'Photo Filters', icon: '🎞️', publisher: 'Elanous', description: 'Add a filter to a photo.', permissions: [], entry: 'https://photo-filters.elanous.app/' } });
     store.listInMarket({ manifest: { id: 'daily-brief', name: 'Daily Brief', icon: '📰', publisher: 'Elanous', description: 'A morning summary.', permissions: [], entry: 'https://daily-brief.elanous.app/' } });
     store.listInMarket({ manifest: { id: 'timer', name: 'Class Timer', icon: '⏱️', publisher: 'Elanous', description: 'A big countdown.', permissions: [], entry: 'https://timer.elanous.app/' } });
-    check('the instructor publish lands in the class space', published.ok ? published.entry.space : published, { id: 'kd-class', name: 'KD class' });
-    const badPerm = store.publishToSpace({ space: 'kd-class', manifest: { ...PHOTO_BOOTH, id: 'bad-one', permissions: ['root'] } });
-    const badEntry = store.publishToSpace({ space: 'kd-class', manifest: { ...PHOTO_BOOTH, id: 'bad-two', entry: 'http://evil.example/' } });
+    check('the app shared by the instructor lands in Shared with you', published.ok ? published.entry.via : published, { code: 'ELN-KDCL-ASS2', name: 'KD class', relay: 'https://relay.test' });
+    const badPerm = store.addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest: { ...PHOTO_BOOTH, id: 'bad-one', permissions: ['root'] } });
+    const badEntry = store.addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest: { ...PHOTO_BOOTH, id: 'bad-two', entry: 'http://evil.example/' } });
     check('an unknown permission or a non-https entry is refused at publish', [badPerm.ok, badEntry.ok], [false, false]);
 
     // 3 · the student searches «photo»: three rows at once.
     const found = await searchApps(client, 'photo');
     check('one search answers the three rows', found.map((r) => ({ id: r.id, label: r.label, apps: r.apps.map((a) => a.id) })), [
       { id: 'mine', label: 'My apps', apps: [] },
-      { id: 'space', label: 'From your space', apps: ['photo-booth'] },
+      { id: 'shared', label: 'Shared with you', apps: ['photo-booth'] },
       { id: 'market', label: 'Marketplace', apps: ['photo-filters'] },
     ]);
-    const card = found.find((r) => r.id === 'space')!.apps[0]!;
-    check('the card: icon · publisher with the space · one line · verified · asks once',
+    const card = found.find((r) => r.id === 'shared')!.apps[0]!;
+    check('the card: icon · publisher with who shared it · one line · verified · asks once',
       { icon: card.icon, publisher: card.publisher, description: card.description, verified: card.verified, needsConsent: card.needsConsent, consent: card.consent },
       { icon: '📸', publisher: 'Instructor · KD class', description: PHOTO_BOOTH.description, verified: true, needsConsent: true, consent: 'Uses: camera, files in this project' });
 
@@ -107,9 +107,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('the first run asks one line and installs nothing', { outcome: first.kind, consent: first.kind === 'consent' ? first.consent : null, sameAsCard: shownKey === card.consentKey, installed: store.installed().length },
       { outcome: 'consent', consent: 'Uses: camera, files in this project', sameAsCard: true, installed: 0 });
     // The instructor re-publishes with the microphone between the confirm and the student's click: asked again, nothing installed.
-    store.publishToSpace({ space: 'kd-class', manifest: { ...PHOTO_BOOTH, permissions: [...PHOTO_BOOTH.permissions, 'microphone'] } });
+    store.addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest: { ...PHOTO_BOOTH, permissions: [...PHOTO_BOOTH.permissions, 'microphone'] } });
     const stale = await runApp(client, 'photo-booth', shownKey);
-    store.publishToSpace({ space: 'kd-class', manifest: PHOTO_BOOTH });
+    store.addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest: PHOTO_BOOTH });
     check('an app changed after the confirm asks again', { kind: stale.kind, consent: stale.kind === 'consent' ? stale.consent : null, installed: store.installed().length },
       { kind: 'consent', consent: 'Uses: camera, files in this project, microphone', installed: 0 });
 
@@ -137,9 +137,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const after = await searchApps(client, 'photo');
     check('the second run is one click · My apps only · the same cell', {
       kind: second.kind, firstRun: second.kind === 'opened' ? second.firstRun : null,
-      mine: rowOf(after, 'mine'), space: rowOf(after, 'space'), market: rowOf(after, 'market'),
+      mine: rowOf(after, 'mine'), shared: rowOf(after, 'shared'), market: rowOf(after, 'market'),
       cells: pageAgain?.cells.filter((c) => c.kind === 'app').length, runs: store.installed()[0]?.runs,
-    }, { kind: 'opened', firstRun: false, mine: ['photo-booth'], space: [], market: ['photo-filters'], cells: 1, runs: 2 });
+    }, { kind: 'opened', firstRun: false, mine: ['photo-booth'], shared: [], market: ['photo-filters'], cells: 1, runs: 2 });
 
     // 7 · pinned under Apps: the last 3 run, newest first.
     for (const id of ['daily-brief', 'timer', 'photo-filters']) {

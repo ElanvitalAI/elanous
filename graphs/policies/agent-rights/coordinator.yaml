@@ -31,7 +31,7 @@ profile:
     - { id: els, argv: [els], describe: "els CLI — loop open/close · baton · seat · status" }
     - { id: graph-run, argv: [eln, graph, run], describe: "그래프 실행 — 저장소 graphs/ 아래 그래프만(수시 레일 graphs/ops/rail.yaml · codex 미러 graphs/ops/codex-mirror-ops.yaml · 직권 착지 그래프·merge 노드는 거부 목록)",
         args_re: { 3: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
-    - { id: trigger-register, argv: [eln, trigger, register], describe: "트리거 등록 — 저장소 graphs/ 아래 선언만", args_re: { 3: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
+    - { id: trigger-register, argv: [eln, loop, trigger, register], describe: "트리거 등록 — 저장소 graphs/ 아래 선언만", args_re: { 4: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
     - { id: plugin-add, argv: [eln, plugin, add], describe: "플러그인 추가 — 저장소 plugins/·graphs/ 아래만", args_re: { 3: '^(?!.*\.\.)(plugins|graphs)/[A-Za-z0-9_./-]+$' } }
     - { id: launchctl, argv: [launchctl], sub: [kickstart, setenv, unsetenv], describe: "launchd 재기동·환경 쓰기(els 서버 재기동 = launchctl kickstart -k … · getenv/print 는 비밀을 쏟으므로 없음)",
         undo: { setenv: [launchctl, unsetenv, "{2}"] } }

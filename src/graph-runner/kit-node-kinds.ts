@@ -9,6 +9,7 @@
  *   - `kit:secret-lease` (src/kit/credential-keeper + src/kit/guard — metadata & host-lease check, never exposes tokens)
  *   - `kit:brain-supply` (src/kit/brain-door — the guardian's brain probes ⊕ survey · GUARDIAN-BRAIN-ROUTER)
  */
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HostProbe } from '../guardian-agent/hosts.js';
 import { codexAuthMeta, refreshDue } from '../kit/credential-keeper/index.js';
@@ -30,6 +31,7 @@ export const BUILTIN_KIT_NODE_NAMES = [
   'secret-lease',
   'phase-guard',
   'brain-supply',
+  'git-ref-hygiene',
 ] as const;
 
 export type BuiltinKitNodeName = typeof BUILTIN_KIT_NODE_NAMES[number];
@@ -39,6 +41,8 @@ export interface ExecuteKitNodeInput {
   readonly action?: string;
   readonly inputs: Readonly<Record<string, unknown>>;
   readonly root: string;
+  readonly stateRoot?: string;
+  readonly receiptRollupAfterArchive?: (day: string) => void;
   readonly artifactsDir: string;
 }
 
@@ -56,8 +60,23 @@ export async function executeKitNode(req: ExecuteKitNodeInput): Promise<InProces
   const action = asString(inputs.action, req.action ?? '').toLowerCase();
 
   switch (kitName) {
+    case 'git-ref-hygiene': {
+      const { liveGitHygiene } = await import('../kit/git-ref-hygiene/index.js');
+      const result = await liveGitHygiene();
+      return { ok: true, outcome: 'ok', result, evidence: { executor: 'kit', kit: 'git-ref-hygiene' } };
+    }
     case 'receipt': {
       const mode = action || 'gate.run';
+      if (mode === 'rollup') {
+        const { rollupReceiptLedger } = await import('../kit/receipt/rollup.js');
+        const stateRoot = req.stateRoot ?? root;
+        const ledgerPath = asString(inputs.ledgerPath, join(stateRoot, 'land-graph', 'receipts.jsonl'));
+        const result = rollupReceiptLedger(ledgerPath, { afterArchive: req.receiptRollupAfterArchive });
+        const statusDir = join(stateRoot, 'land-graph');
+        mkdirSync(statusDir, { recursive: true });
+        writeFileSync(join(statusDir, 'receipt-rollup-status.json'), JSON.stringify({ at: new Date().toISOString(), ...result }) + '\n');
+        return { ok: true, outcome: 'ok', result: { mode, ledgerPath, ...result }, evidence: { executor: 'kit', kit: 'receipt', mode } };
+      }
       if (mode === 'read') {
         const dir = asString(inputs.dir);
         const pr = typeof inputs.pr === 'number' ? inputs.pr : undefined;

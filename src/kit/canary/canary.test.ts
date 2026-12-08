@@ -95,34 +95,34 @@ describe('측정 못 함 ≠ 회귀 (12-02 09:41 RAIL-CANARY 933fb8729365 → 27
   const at = '2026-12-02T00:40:00.000Z';
   const base = { 'seat-panes': { ok: true, value: 28, detail: '28', at } } as const;
   const swapped = () => { const s = emptyCanaryState(); noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1)); ready(s, 'aaaaaaaaaaaa', 'bbbbbbbbbbbb'); return s; };
-  test('a timeout read → ok null · not a regression · no rollback inside the window', () => {
+  test('a timeout read → ok null · not a regression · no rollback inside the window', async () => {
     const r = judgeReading(panes, { value: null, error: 'bun elanous.mjs side ls: timeout 20s' }, base['seat-panes'], at);
     expect(r).toEqual({ ok: null, value: null, detail: '측정 못 함 · bun elanous.mjs side ls: timeout 20s', at, unmeasured: true });
     expect(isRegression(r, base['seat-panes'])).toBe(false);
     expect(unmeasuredOf([panes], { 'seat-panes': r }, base)).toEqual(['seat-panes']);
     const s = swapped();
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], { 'seat-panes': r }, P, T(6), ['seat-panes'])).toEqual({ kind: 'none', why: 'no measured regression (측정 못 함: seat-panes)' });
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], { 'seat-panes': r }, P, T(6), ['seat-panes'])).toEqual({ kind: 'none', why: 'no measured regression (측정 못 함: seat-panes)' });
     expect(s.unmeasured).toEqual({ 'seat-panes': '2026-11-28T14:06:00.000Z' });
     expect(s.rollbacks).toEqual([]);
   });
-  test('a real drop 28 → 20 (−29% > 25%) → rollback 1', () => {
+  test('a real drop 28 → 20 (−29% > 25%) → rollback 1', async () => {
     const r = judgeReading(panes, { value: 20 }, base['seat-panes'], at);
     expect(r).toEqual({ ok: false, value: 20, detail: '28→20 (−29% > 25%)', at });
     expect(isRegression(r, base['seat-panes'])).toBe(true);
     const s = swapped();
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], { 'seat-panes': r }, P, T(6), [])).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] });
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], { 'seat-panes': r }, P, T(6), [])).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] });
   });
-  test('timeout then a measured re-read → cleared · no card when the window closes', () => {
+  test('timeout then a measured re-read → cleared · no card when the window closes', async () => {
     const s = swapped();
-    decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(6), ['seat-panes']);
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], { 'seat-panes': { ok: true, value: 27, detail: '28→27', at } }, P, T(11), [])).toEqual({ kind: 'none', why: 'no regression' });
+    await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(6), ['seat-panes']);
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], { 'seat-panes': { ok: true, value: 27, detail: '28→27', at } }, P, T(11), [])).toEqual({ kind: 'none', why: 'no regression' });
     expect(s.unmeasured).toEqual({});
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(31), [])).toEqual({ kind: 'none', why: 'outside the watch window — baseline only' });
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(31), [])).toEqual({ kind: 'none', why: 'outside the watch window — baseline only' });
   });
-  test('unmeasured to the end of the window → one «측정 불가» decision (a card), never a rollback', () => {
+  test('unmeasured to the end of the window → one «측정 불가» decision (a card), never a rollback', async () => {
     const s = swapped();
-    for (const m of [6, 11, 16, 21, 26]) decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(m), ['seat-panes']);
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(31), [])).toEqual({ kind: 'unmeasured', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'],
+    for (const m of [6, 11, 16, 21, 26]) await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(m), ['seat-panes']);
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(31), [])).toEqual({ kind: 'unmeasured', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'],
       why: '감시 창 30분 동안 seat-panes 를 재지 못했다 (처음 2026-11-28T14:06:00.000Z) — 되돌리지 않음' });
     expect(s.rollbacks).toEqual([]);
   });
@@ -134,46 +134,46 @@ describe('측정 못 함 ≠ 회귀 (12-02 09:41 RAIL-CANARY 933fb8729365 → 27
 });
 
 describe('the swap state machine', () => {
-  test('first sight = baseline · a swap opens the window · regression → rollback to the watched build · landed → verify fixed', () => {
+  test('first sight = baseline · a swap opens the window · regression → rollback to the watched build · landed → verify fixed', async () => {
     const s = emptyCanaryState();
     expect(noteBuild(s, B('aaaaaaaaaaaa', 'zzzzzzzzzzzz', -60), T(-10))).toBe('first');
-    expect(decide(s, B('aaaaaaaaaaaa', 'zzzzzzzzzzzz', -60), ['seat-panes'], {}, P, T(-10))).toEqual({ kind: 'none', why: 'no swap to watch (first)' });
+    expect(await decide(s, B('aaaaaaaaaaaa', 'zzzzzzzzzzzz', -60), ['seat-panes'], {}, P, T(-10))).toEqual({ kind: 'none', why: 'no swap to watch (first)' });
     expect(noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1))).toBe('swap');
     expect([s.sha, s.prevSha, s.swapAt, s.origin]).toEqual(['bbbbbbbbbbbb', 'aaaaaaaaaaaa', '2026-11-28T14:00:00.000Z', 'swap']);
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(1))).toEqual({ kind: 'none', why: 'no regression' });
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), [], {}, P, T(1))).toEqual({ kind: 'none', why: 'no regression' });
     ready(s, 'aaaaaaaaaaaa', 'bbbbbbbbbbbb');
-    const d = decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes', 'fed-hands'], {}, P, T(6));
+    const d = await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes', 'fed-hands'], {}, P, T(6));
     expect(d).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes', 'fed-hands'] });
     expect(kpiOf(s, P, T(8))).toEqual({ canary_fail_to_rollback_minutes: 2, false_rollbacks: 0 });
     const row = noteRollback(s, d as Extract<typeof d, { kind: 'rollback' }>, T(8));
     expect(row).toEqual({ from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', at: '2026-11-28T14:08:00.000Z', failSince: '2026-11-28T14:06:00.000Z', probes: ['seat-panes', 'fed-hands'], minutes: 2, verdict: 'pending' });
     expect(noteBuild(s, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 8), T(9))).toBe('same');
-    expect(decide(s, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 8), [], { 'seat-panes': ok(24), 'fed-hands': ok(16) }, P, T(13))).toEqual({ kind: 'none', why: 'rollback verified — seat-panes, fed-hands back on aaaaaaaaaaaa' });
+    expect(await decide(s, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 8), [], { 'seat-panes': ok(24), 'fed-hands': ok(16) }, P, T(13))).toEqual({ kind: 'none', why: 'rollback verified — seat-panes, fed-hands back on aaaaaaaaaaaa' });
     expect(s.rollbacks.map(r => r.verdict)).toEqual(['fixed']);
     expect(kpiOf(s, P, T(13))).toEqual({ canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
   });
-  test('the same sha re-installed and regressing again → limit (no second rollback) · an unwatched previous → no-target', () => {
+  test('the same sha re-installed and regressing again → limit (no second rollback) · an unwatched previous → no-target', async () => {
     const s = emptyCanaryState();
     noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('cccccccccccc', 'aaaaaaaaaaaa', 0), T(1)); ready(s, 'aaaaaaaaaaaa', 'cccccccccccc');
-    const d = decide(s, B('cccccccccccc', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(6));
+    const d = await decide(s, B('cccccccccccc', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(6));
     noteRollback(s, d as Extract<typeof d, { kind: 'rollback' }>, T(6));
     noteBuild(s, B('cccccccccccc', 'aaaaaaaaaaaa', 120), T(121));
-    expect(decide(s, B('cccccccccccc', 'aaaaaaaaaaaa', 120), ['seat-panes'], {}, P, T(126))).toEqual({ kind: 'limit', sha: 'cccccccccccc', probes: ['seat-panes'], why: 'cccccccccccc was rolled back 1× already — not again' });
+    expect(await decide(s, B('cccccccccccc', 'aaaaaaaaaaaa', 120), ['seat-panes'], {}, P, T(126))).toEqual({ kind: 'limit', sha: 'cccccccccccc', probes: ['seat-panes'], why: 'cccccccccccc was rolled back 1× already — not again' });
     const u = emptyCanaryState();
     noteBuild(u, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(u, B('dddddddddddd', 'eeeeeeeeeeee', 0), T(1));
-    expect(decide(u, B('dddddddddddd', 'eeeeeeeeeeee', 0), ['origin-slug'], {}, P, T(6)))
+    expect(await decide(u, B('dddddddddddd', 'eeeeeeeeeeee', 0), ['origin-slug'], {}, P, T(6)))
       .toEqual({ kind: 'no-target', sha: 'dddddddddddd', probes: ['origin-slug'], why: 'install.json previous (versions/0.3.40-dev.0-eeeeeeeeeeee) is not the build watched healthy (aaaaaaaaaaaa)' });
   });
-  test('outside the window = baseline only · a rollback that did not fix → false rollback after verify_min', () => {
+  test('outside the window = baseline only · a rollback that did not fix → false rollback after verify_min', async () => {
     const s = emptyCanaryState();
     noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1));
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(31))).toEqual({ kind: 'none', why: 'outside the watch window — baseline only' });
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(31))).toEqual({ kind: 'none', why: 'outside the watch window — baseline only' });
     const f = emptyCanaryState();
     noteBuild(f, B('aaaaaaaaaaaa', null, -60), T(-10)); noteBuild(f, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1)); ready(f, 'aaaaaaaaaaaa', 'bbbbbbbbbbbb');
-    const d = decide(f, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['op-gh-budget'], {}, P, T(6));
+    const d = await decide(f, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['op-gh-budget'], {}, P, T(6));
     noteRollback(f, d as Extract<typeof d, { kind: 'rollback' }>, T(6));
-    expect(decide(f, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 6), [], { 'op-gh-budget': bad(99) }, P, T(11))).toEqual({ kind: 'none', why: 'verifying rollback (op-gh-budget still failing)' });
-    const v = decide(f, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 6), [], { 'op-gh-budget': bad(99) }, P, T(21));
+    expect(await decide(f, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 6), [], { 'op-gh-budget': bad(99) }, P, T(11))).toEqual({ kind: 'none', why: 'verifying rollback (op-gh-budget still failing)' });
+    const v = await decide(f, B('aaaaaaaaaaaa', 'bbbbbbbbbbbb', 6), [], { 'op-gh-budget': bad(99) }, P, T(21));
     expect(v.kind).toBe('false-rollback');
     expect(kpiOf(f, P, T(21))).toEqual({ canary_fail_to_rollback_minutes: 0, false_rollbacks: 1 });
   });
@@ -198,32 +198,32 @@ describe('RAIL-CANARY-ATTRIBUTION (12-02 16:04: land-tick-age 31 min rolled heal
     const panes: ProbeSpec = { id: 'seat-panes', what: '', read: { kind: 'cmd', argv: ['els'], timeoutSec: readSec, json: null }, failIf: { under: 1 }, errorIsFail: false };
     expect(preInstallStall(panes, bad(0), T(0).toISOString(), T(30).getTime())).toBeNull();
   });
-  test('② the ladder: a confirmed regression → restart first · re-probe after restart_settle_min · only then rollback', () => {
+  test('② the ladder: a confirmed regression → restart first · re-probe after restart_settle_min · only then rollback', async () => {
     const s = swapped(); s.readings.aaaaaaaaaaaa = { 'seat-panes': ok(24) };
     const b = B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0);
-    expect(decide(s, b, ['seat-panes'], {}, P, T(6))).toEqual({ kind: 'restart', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'] });
+    expect(await decide(s, b, ['seat-panes'], {}, P, T(6))).toEqual({ kind: 'restart', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'] });
     s.restarted.bbbbbbbbbbbb = T(6).toISOString();
-    expect(decide(s, b, ['seat-panes'], {}, P, T(9))).toEqual({ kind: 'none', why: '재기동(14:06Z) 뒤 재탐침 대기 5분 — seat-panes' });
-    expect(decide(s, b, ['seat-panes'], {}, P, T(11))).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] });
+    expect(await decide(s, b, ['seat-panes'], {}, P, T(9))).toEqual({ kind: 'none', why: 'Waiting 5 min to re-probe seat-panes after restart at 14:06Z' });
+    expect(await decide(s, b, ['seat-panes'], {}, P, T(11))).toEqual({ kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] });
     // a regression confirmed at minute 28 still gets its re-probe after the window closes (the episode stays open)
     const late = swapped(); late.readings.aaaaaaaaaaaa = { 'seat-panes': ok(24) };
-    expect(decide(late, b, ['seat-panes'], {}, P, T(28)).kind).toBe('restart');
+    expect((await decide(late, b, ['seat-panes'], {}, P, T(28))).kind).toBe('restart');
     late.restarted.bbbbbbbbbbbb = T(28).toISOString();
-    expect(decide(late, b, ['seat-panes'], {}, P, T(33)).kind).toBe('rollback');
+    expect((await decide(late, b, ['seat-panes'], {}, P, T(33))).kind).toBe('rollback');
   });
-  test('③ never onto a build not seen healthy — a failing probe on it · rolled back from it before → no-target naming the last healthy', () => {
+  test('③ never onto a build not seen healthy — a failing probe on it · rolled back from it before → no-target naming the last healthy', async () => {
     const s = swapped(); s.readings.aaaaaaaaaaaa = { 'seat-panes': ok(24), 'guardian-lint': bad(0) }; s.restarted.bbbbbbbbbbbb = T(0).toISOString();
-    expect(decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(6))).toEqual({ kind: 'no-target', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'],
+    expect(await decide(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), ['seat-panes'], {}, P, T(6))).toEqual({ kind: 'no-target', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'],
       why: '이전 빌드 aaaaaaaaaaaa 는 캐너리가 건강하게 본 적 없는 판(실패 탐침 guardian-lint) — 마지막 건강한 판 모름' });
     const h = emptyCanaryState(); h.readings = { zzzzzzzzzzzz: { 'seat-panes': ok(24) }, aaaaaaaaaaaa: { 'seat-panes': ok(24) }, bbbbbbbbbbbb: { 'seat-panes': bad(0) } }; h.bad = ['aaaaaaaaaaaa'];
     expect([healthyBuild(h, 'zzzzzzzzzzzz'), healthyBuild(h, 'aaaaaaaaaaaa'), healthyBuild(h, 'bbbbbbbbbbbb'), healthyBuild(h, null)]).toEqual([true, false, false, false]);
     expect(lastHealthyBuild(h, ['bbbbbbbbbbbb'])).toBe('zzzzzzzzzzzz');
   });
-  test('④ card-only probes never move the host · expiring overrides (expired / malformed rows ignored and listed)', () => {
+  test('④ card-only probes never move the host · expiring overrides (expired / malformed rows ignored and listed)', async () => {
     const s = swapped(); s.readings.aaaaaaaaaaaa = { 'land-tick-age': ok(3), 'seat-panes': ok(24) };
     const b = B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0);
-    expect(decide(s, b, ['land-tick-age'], {}, P, T(6), [], new Set(['land-tick-age']))).toEqual({ kind: 'card-only', sha: 'bbbbbbbbbbbb', probes: ['land-tick-age'], why: 'land-tick-age 은(는) 카드만(on_fail: card) — 되돌리지 않음' });
-    expect(decide(s, b, ['land-tick-age', 'seat-panes'], {}, P, T(6), [], new Set(['land-tick-age']))).toEqual({ kind: 'restart', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'] });
+    expect(await decide(s, b, ['land-tick-age'], {}, P, T(6), [], new Set(['land-tick-age']))).toEqual({ kind: 'card-only', sha: 'bbbbbbbbbbbb', probes: ['land-tick-age'], why: 'land-tick-age 은(는) 카드만(on_fail: card) — 되돌리지 않음' });
+    expect(await decide(s, b, ['land-tick-age', 'seat-panes'], {}, P, T(6), [], new Set(['land-tick-age']))).toEqual({ kind: 'restart', sha: 'bbbbbbbbbbbb', probes: ['seat-panes'] });
     const text = "probes:\n  land-tick-age: { on_fail: card, until: '2026-11-29T07:00:00+09:00', why: 'HQ move' }\n  seat-panes: { on_fail: card, until: '2026-11-28T13:00:00Z' }\n  fed-hands: { on_fail: maybe, until: x }\n";
     expect(parseProbeOverrides(text, T(0))).toEqual({ active: { 'land-tick-age': { onFail: 'card', until: '2026-11-29T07:00:00+09:00', why: 'HQ move' } },
       ignored: ['seat-panes: expired 2026-11-28T13:00:00Z', 'fed-hands: needs on_fail (card|rollback) and until'] });

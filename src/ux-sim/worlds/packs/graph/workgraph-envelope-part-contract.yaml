@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WORKGRAPH-ENVELOPE-PART-CONTRACT
+    module: src/ux-sim/sim-world/graph/workgraph-envelope-part-contract.ts

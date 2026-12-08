@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PROJECT-CHAT-RESEARCH-ON-REQUEST": {
+      "expect": "green",
+      "reason": "A project-bound desktop chat turn and a member web-chat turn enter web research only on request; a plain chat keeps the default structured route.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

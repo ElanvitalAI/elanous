@@ -26,6 +26,7 @@
 // data · media) and/or `completion` (task-hand COMPLETION_KINDS) — and the capsule's params carry them, so a non-code goal grows
 // the hetero-body work-graph body (graphs/work/<completion>.yaml) instead of a code body. Neither named = a code body (today).
 // An unknown kind, or a deliverable that contradicts its completion (code vs plain), is a `refused` envelope before any spawn.
+import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../kit/goal-contract/index.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, totalmem } from 'node:os';
@@ -159,6 +160,7 @@ export interface BatchGoal {
   /** Caller's label (default g1, g2, …). */
   readonly id?: string;
   readonly goal: string;
+  readonly contract?: GoalContract;
   /** Caller identity and base for an individually submitted harness goal. */
   readonly base?: string;
   readonly seat?: string;
@@ -345,6 +347,8 @@ export interface BatchResult {
 export type BatchFleet = Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy'>>;
 
 export interface RunFleetBatchInput {
+  /** Absolute real path of the CLI version root captured at batch entry; direct callers may omit it. */
+  readonly startVersionRoot?: string;
   readonly goals: readonly BatchGoal[];
   readonly kind: string;
   readonly params?: Readonly<Record<string, unknown>>;
@@ -476,9 +480,11 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const body = resolveBatchGoalBody(g, input.bodyKinds); // runOne refused a bad one before the claim
     let spawned;
     try {
-      spawned = await fleet.spawn({ target: input.kind, goal: g.goal, owner: input.owner ?? 'fleet-batch',
+      spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
         params: { ...(input.params ?? {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
-          ...(body.ok ? body.params : {}) } });
+          ...(body.ok ? body.params : {}),
+          // FLEET-BATCH-VERSION-PIN-1: the version root captured at batch entry rides to the execution boundary
+          ...(input.startVersionRoot ? { startVersionRoot: input.startVersionRoot } : {}) } });
     } catch (error) {
       return { ...base(id), state: 'refused', summary: `spawn threw: ${errText(error)}` };
     }

@@ -18,11 +18,14 @@ def event(s):
  with open(os.environ['FAKE_HOST_EVENTS'],'a') as f:f.write(s+'\\n')
 if name=='ssh':
  if state.get('transport') is False:sys.exit(255)
- command=shlex.split(args[-1])[-1]
- if 'test -d /mirror-host/elanous-agent.git' in command:
-  command=command.replace('test -d /mirror-host/elanous-agent.git','true' if state.get('mirror_host_path',True) else 'false')
+ raw=args[-1]
  remote_env=dict(os.environ)
  if state.get('remote_kubeconfig'):remote_env['KUBECONFIG']=state['remote_kubeconfig']
+ if raw.startswith(('git-receive-pack ','git-upload-pack ')):
+  sys.exit(subprocess.run(['bash','-c',raw],env=remote_env).returncode)
+ command=shlex.split(raw)[-1]
+ if 'test -d /mirror-host/elanous-agent.git' in command:
+  command=command.replace('test -d /mirror-host/elanous-agent.git','true' if state.get('mirror_host_path',True) else 'false')
  sys.exit(subprocess.run(['bash','-c',command],env=remote_env).returncode)
 if name=='tailscale':
  if state.get('access') is False:sys.exit(1)
@@ -192,7 +195,27 @@ print('unexpected stub:',name,args,file=sys.stderr);sys.exit(99)
     p,b=run({'pod_rows':[{'name':'gate-0','phase':'Running','ready':True,'status':'Running'},
                           {'name':'junk','phase':'Failed','ready':False,'status':'Error'}]},extra=('--repair',))
     assert p.returncode==1 and result_item(b,'pods')[2]=='FAIL' and 'restart k3s' not in event_file.read_text(),b
-    print('PASS: real entrypoint; 9 injected failures; origin lookup UNMEASURED; warm Running/Ready; kubeconfig repair preserves existing config, mode 0600 and profile idempotence; explicit KUBECONFIG on recheck; inactive native-k3s restart; missing hostPath fail-closed; ledger-before-caps failure; Pod repair guard')
+    # HQ-REPO-SHALLOW-MIRROR-PUSH-1: Baseline reproduction with a depth-one source and empty bare mirror.
+    shallow_home=root/'shallow-home'
+    shallow_source=shallow_home/'source/elanous-agent'; shallow_source.parent.mkdir(parents=True)
+    empty_mirror=root/'empty-mirror.git'
+    git('init','--bare','-q',str(empty_mirror))
+    git('clone','-q','--depth','1','--branch','main',f'file://{origin}',str(shallow_source))
+    assert git('-C',str(shallow_source),'rev-list','--count','HEAD')=='1'
+    shallow_caps=root/'shallow-caps.tsv'; shallow_caps.write_text('host\\tcaps\\naws1\\t0\\n')
+    shallow_ledger=root/'shallow-ledger.tsv'
+    state_file.write_text(json.dumps({})); event_file.write_text('')
+    shallow_cmd=[str(script),*args]
+    shallow_cmd.remove('--check-only')
+    shallow_cmd[shallow_cmd.index('--mirror-path')+1]=str(empty_mirror)
+    shallow_cmd[shallow_cmd.index('--ledger')+1]=str(shallow_ledger)
+    shallow_cmd[shallow_cmd.index('--caps-file')+1]=str(shallow_caps)
+    shallow_cmd.append('--repair')
+    p=subprocess.run(shallow_cmd,env={**env,'HOME':str(shallow_home)},capture_output=True,text=True)
+    b=json.loads(p.stdout)
+    mirror_row=result_item(b,'mirror')
+    assert p.returncode==1 and b['verdict']=='BLOCKED' and mirror_row[2]=='FAIL' and mirror_row[3]=='no' and mirror_row[5]=='remote mirror main unavailable',(p.returncode,b)
+    print('PASS: real entrypoint; 9 injected failures; origin lookup UNMEASURED; warm Running/Ready; kubeconfig repair preserves existing config, mode 0600 and profile idempotence; explicit KUBECONFIG on recheck; inactive native-k3s restart; missing hostPath fail-closed; ledger-before-caps failure; Pod repair guard; depth-1 shallow source baseline reproduces mirror FAIL without shallow diagnosis')
 finally:
     shutil.rmtree(root)
 PY

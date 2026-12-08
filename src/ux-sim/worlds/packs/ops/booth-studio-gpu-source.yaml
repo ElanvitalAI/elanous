@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: BOOTH-STUDIO-GPU-SOURCE
+    module: src/ux-sim/sim-world/ops/booth-studio-gpu-source.ts

@@ -515,6 +515,10 @@ land-repair-organ-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" autopsy land-repair'
   timeout_ms: 30000 # one file read ⊕ one row append.
 
+knowhow-harvest:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/knowhow/harvest-live.ts"'
+  timeout_ms: 900000
+
 plugin-scout-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/plugins/scout/plugin-scout.ts"'
   timeout_ms: 30000 # Read and inspect the local candidate feed, then atomically publish the report.

@@ -8,7 +8,7 @@ import { appOpenRequestKey, cellLayoutPolicy } from '@/lib/cell-layout';
 import { AppCardWidget } from './AppCardWidget';
 
 const card = { id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor · KD class', description: 'Take a photo.', verified: true,
-  source: 'space', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: 'k1' };
+  source: 'shared', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: 'k1' };
 const originals = { window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement, Node: globalThis.Node, Event: globalThis.Event,
   act: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT };
 let root: import('react-dom/client').Root;

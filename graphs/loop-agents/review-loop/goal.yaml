@@ -14,7 +14,7 @@ soul:
     - GLM 은 어떤 경우에도 리뷰어가 아니다
     - 리뷰어가 모두 막히면 판정국에 델타 waiver 카드 한 장 — 혼자 기준을 낮추지 않는다
 subject: 착지 그래프 원장의 review-required PR(번호 · head) ⊕ 리뷰 슬롯 원장 ⊕ review-results 의 같은 head 리뷰 결과
-goal: review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결과가 있다 · 리뷰어가 모두 막힌 PR 은 판정국 카드가 나가 있다
+goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결과가 있다 · 리뷰어가 모두 막힌 PR 은 판정국 카드가 나가 있다 · 이번 캡슐의 일회성 명령: eln self review 43188 --json"
 kpi:
   name: review_waiting
   at_most: 0

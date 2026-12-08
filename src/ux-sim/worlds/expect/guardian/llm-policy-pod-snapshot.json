@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LLM-POLICY-POD-SNAPSHOT": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "Pod snapshot envelope carries host decideLlmAccounts order/rotateAtPercent/skip-credits/revision, Pod child rotation matches host demote/skip/empty-order and restart revision, read/write failures are observable, and concurrent changes keep consistent value-revision pairs"
+    }
+  }
+}

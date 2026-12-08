@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/HETERO-M3-COMPOSITION-1": {
+      "expect": "green",
+      "reason": "The real composition runs implementation, review, child verification and captain aggregation in order.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

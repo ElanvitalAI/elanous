@@ -405,8 +405,8 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   if (result.code === 0) {
     try {
       const { principlesDoor } = await import('../../kit/principles-lint/live.js');
-      const c = result.cell as { id: string; owner?: string; kind?: string; dispatchKind?: string; doneProof?: { universe: string; command: string } };
-      principlesDoor('claim', { subject: 'cell', id: c.id, ...(c.owner ? { owner: c.owner } : {}), ...(c.kind ? { kind: c.kind } : {}), ...(c.dispatchKind ? { dispatchKind: c.dispatchKind } : {}), ...(c.doneProof ? { doneProof: c.doneProof } : {}) },
+      const c = result.cell as import('../../release-loop/checklist.js').ChecklistItem;
+      principlesDoor('claim', { subject: 'cell', id: c.id, contract: c.contract, doneCriterion: c.doneCriterion, goalText: [c.title, c.body, c.doneCriterion].filter(Boolean).join('\n'), ...(c.owner ? { owner: c.owner } : {}), ...(c.kind ? { kind: c.kind } : {}), ...(c.dispatchKind ? { dispatchKind: c.dispatchKind } : {}), ...(c.doneProof ? { doneProof: c.doneProof } : {}) },
         { warn: (line) => { principleLines.push(line); } });
     } catch { principleLines = []; /* the claim never waits on the checker */ }
   }

@@ -110,6 +110,9 @@ export class FakeView {
 }
 
 export class FakeBaseWindow extends Emitter {
+  menu: unknown = null;
+  setMenu(menu: unknown) { this.menu = menu; }
+  setAutoHideMenuBar() {}
   contentView = new FakeContainer('popout');
   setContentView(view: FakeContainer) { this.contentView = view; }
   destroyed = false;

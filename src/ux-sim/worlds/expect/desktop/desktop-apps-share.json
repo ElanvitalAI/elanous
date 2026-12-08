@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-APPS-SHARE": {
+      "expect": "green",
+      "reason": "Person to person through the one compute-grant code door (kind: app): the instructor's publish prints a code, its link and deep link, and the link page says it is an app; on the student's daemon the bare code asks for the link and adds nothing, the link adds Photo Booth to «Shared with you» (Instructor · KD class · Verified); Run asks the one line, Allow installs it and the chat page opens it in a cell; a withdrawn code, an expired code and a non-code each answer one clear line.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

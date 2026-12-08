@@ -81,7 +81,8 @@ describe('BATCH-8 — the shipped risk lets GREEN PRs ride together', () => {
     const pair = [car(42889, 900), car(42925, 900)];
     expect(carRisk(pair[0]!, POLICY)).toBe(0.953);
     expect(composeTrain(pair, POLICY).train.map((c) => c.pr)).toEqual([42889, 42925]);
-    const old = { ...POLICY, risk: { ...POLICY.risk, per100ChangedLines: 0.01 } };
+    // the 12-06 counterfactual is the Π-only rule (no TRAIN-BATCH-COMPOSE floor)
+    const old = { ...POLICY, train: { ...POLICY.train, minCars: undefined }, risk: { ...POLICY.risk, per100ChangedLines: 0.01 } };
     expect(composeTrain(pair, old).train.map((c) => c.pr)).toEqual([42889]);
   });
 });

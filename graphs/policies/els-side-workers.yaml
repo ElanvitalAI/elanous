@@ -5,3 +5,7 @@ version: 1
 # A done/failed worker row leaves the side list this long after it finished. Display only — the registry record stays
 # (graphs/policies/els-worker-ledger.yaml decides when a record leaves the registry). Computed on each listing — no timer.
 finished_grace_minutes: 5
+# ELS-SIDEBAR-HUMAN-FIRST (대표 12-07 21:0x «사이드에 있는 이것들은 다 무엇일까요? 저것을 다 보여 줄 필요가 있나요?»)
+# The whole worker section folds to ONE line («Workers ▸ 40 tasks · 1 running») by default; expand shows the per-parent
+# groups. Group names come from the server (parent goal → «OP 서브에이전트» → short id) — never raw hex turn ids.
+workers_collapsed_by_default: true

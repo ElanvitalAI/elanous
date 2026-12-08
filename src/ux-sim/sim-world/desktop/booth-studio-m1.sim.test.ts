@@ -17,7 +17,7 @@ test('BOOTH-STUDIO-M1 sim scene runs green and matches its pack + expect files',
     const outcome = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
     if (!outcome.ok) console.log((outcome as { diff?: string }).diff);
     expect(outcome).toEqual({ ok: true });
-    expect(events.filter((e) => e.name === 'desktop.check').length).toBe(11);
+    expect(events.filter((e) => e.name === 'desktop.check').length).toBe(12);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

@@ -9,8 +9,10 @@ import { createConnection, createServer, type Server, type Socket } from 'node:n
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import { onPtyEvent, startPty, unregisterPty, type WheelRoute } from '../pty-shell/registry.js';
 import type { ElsPty } from './core.js';
+import { HOLDER_CONNECTION_LOST_REASON } from './space.js';
 import { peerPid, processIdentity, processStartStamp } from './peer-seat.js';
 import { createLineDecoder } from './wire.js';
 import { loginEnvForSpawn } from './login-env-handoff.js';
@@ -644,6 +646,26 @@ export function holderAdapterId(paneId: string): string {
 // 출처: 내부 문서 `ELS-SIDETAB-SERVER` «attach» — 한 단계 실화면 대기와 같은 형태. 홀더 기동
 // (PTY → 소켓 bind → meta 기록)과 재결속의 dead-홀더 판정이 이 안에 끝나야 한다(100 ms 간격 재시도).
 const HOLDER_CONNECT_TIMEOUT_MS = 5_000;
+/** SERVE-RESTART-KEEPS-LIVE-HOLDERS: the pong window (from the connect callback) and the loop-stall grace —
+ *  policy values live in graphs/policies/els-holder-handshake.yaml; an unreadable or invalid file keeps these defaults. */
+export interface HolderHandshakePolicy { readonly timeoutMs: number; readonly lateSlackMs: number; readonly lateGraceMs: number }
+const defaultHandshakePolicy: HolderHandshakePolicy = { timeoutMs: 5_000, lateSlackMs: 1_000, lateGraceMs: 2_000 };
+export const holderHandshakePolicyPath = (repoRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '../..')): string =>
+  join(repoRoot, 'graphs', 'policies', 'els-holder-handshake.yaml');
+export function loadHolderHandshakePolicy(path = holderHandshakePolicyPath()): HolderHandshakePolicy {
+  try {
+    if (!existsSync(path)) return defaultHandshakePolicy;
+    const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') return defaultHandshakePolicy;
+    const ms = (value: unknown, fallback: number): number =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+    return { timeoutMs: ms(raw.timeout_ms, defaultHandshakePolicy.timeoutMs),
+      lateSlackMs: ms(raw.late_slack_ms, defaultHandshakePolicy.lateSlackMs),
+      lateGraceMs: ms(raw.late_grace_ms, defaultHandshakePolicy.lateGraceMs) };
+  } catch { return defaultHandshakePolicy; }
+}
+let handshakePolicyCache: HolderHandshakePolicy | undefined;
+const handshakePolicy = (): HolderHandshakePolicy => (handshakePolicyCache ??= loadHolderHandshakePolicy());
 const HOLDER_CONNECT_RETRY_MS = 100;
 
 /** 홀더 소켓에 붙는 ElsPty — 연결·재시도·exit 방송·쓰기 큐를 한데 묶는다(기동 전 쓰기는 소켓 뒤에 쌓인다).
@@ -864,6 +886,21 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
       case 'error': pending.shift()?.reject(new Error(message.message)); return;
     }
   };
+  const armHandshakeTimer = (connected: Socket, windowMs: number, allowLateGrace: boolean): void => {
+    const armedAt = Date.now();
+    handshakeTimer = setTimeout(() => {
+      handshakeTimer = undefined;
+      if (handshakeComplete || exited || detached) return;
+      // Fired late by more than the slack: the server's loop was blocked, so the peer was never given its window.
+      if (allowLateGrace && Date.now() - armedAt >= windowMs + handshakePolicy().lateSlackMs) {
+        setImmediate(() => { if (!handshakeComplete && !exited && !detached) armHandshakeTimer(connected, handshakePolicy().lateGraceMs, false); });
+        return;
+      }
+      connected.destroy();
+      fireExit();
+    }, windowMs);
+    handshakeTimer.unref?.();
+  };
   const attach = (connected: Socket): void => {
     if (detached || exited) { connected.destroy(); return; }
     socket = connected;
@@ -880,8 +917,13 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
       if (!detached) fireExit();
     });
     // Bound the handshake too: a connected but silent peer must not strand requests.
-    handshakeTimer = setTimeout(() => { connected.destroy(); fireExit(); }, Math.max(0, deadline - Date.now()));
-    handshakeTimer.unref?.();
+    // SERVE-RESTART-KEEPS-LIVE-HOLDERS (12-08 13:31 · 12 seat panes lost): the window used to be «what is left of the
+    // connect deadline» — measured from the reattach call. A serve boot that blocks its event loop past that deadline
+    // (38 panes adopted, journal + ledger + sweep work on a loaded host) reached this connect callback with 0 ms left,
+    // so the handshake timer fired before the poll phase ever read the holder's pong, and every live holder was
+    // recorded «holder connection lost». The window now starts when the connection exists, and a timer that fires
+    // late (the loop itself was stalled, not the peer) gives the waiting pong one more poll turn before giving up.
+    armHandshakeTimer(connected, handshakePolicy().timeoutMs, true);
     // Only the validated pong releases the queue or a deferred kill.
     // 보안 HOLD 수리(OP #129232): 신뢰 등록(새 입양 비밀 설치)을 credential 큐 앞에 싣는다 —
     // 홀더는 라인 순서대로 처리하므로 credential 질의보다 등록이 먼저 도착한다.
@@ -896,18 +938,21 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
     connected.once('error', () => {
       connected.destroy();
       if (detached || exited || socket) return;
+      // SERVE-RESTART-KEEPS-LIVE-HOLDERS: the retry window opens at the first refusal this loop actually saw — a boot
+      // that stalled past a window counted from the call would give up (and delete the meta) without one retry.
+      deadline ??= Date.now() + HOLDER_CONNECT_TIMEOUT_MS;
       if (Date.now() >= deadline) { giveUp(); return; }
       setTimeout(attempt, HOLDER_CONNECT_RETRY_MS);
     });
   };
-  const deadline = Date.now() + HOLDER_CONNECT_TIMEOUT_MS;
+  let deadline: number | undefined;
   attempt();
   return {
     id,
     get pid() { return pidNow; },
     get processBinding() { return pidNow && holderPtyId && processStart && !exited && !detached ? { pid: pidNow, generation: holderPtyId, start: processStart } : undefined; },
     isAlive: () => alive,
-    exitInfo: () => exitCodeSeen === undefined ? { code: null, reason: 'holder connection lost (no exit report)' } : { code: exitCodeSeen, reason: exitCodeSeen === null ? 'killed by a signal' : `exit ${exitCodeSeen}` },
+    exitInfo: () => exitCodeSeen === undefined ? { code: null, reason: HOLDER_CONNECTION_LOST_REASON } : { code: exitCodeSeen, reason: exitCodeSeen === null ? 'killed by a signal' : `exit ${exitCodeSeen}` },
     write: (text) => {
       if (detached || exited) throw new Error('els holder: pane is not running');
       push({ op: 'input', bytes: text });
@@ -1067,6 +1112,12 @@ export function holderPty(stateRoot: string): (command: readonly string[], cwd: 
 
 /** meta 가 가리키는 홀더가 «실제로 있는가» — 동기 점검: meta.pid(= PTY 자식)가 살아 있고 소켓 파일이 소켓이다.
  *  비정상 종료(SIGKILL·정전)는 홀더가 못 지운 meta·소켓만 남기므로 meta 존재만으로는 생존을 믿을 수 없다. */
+/** SERVE-RESTART-KEEPS-LIVE-HOLDERS: the pane's holder meta is present and its PTY child and socket are real. */
+export function holderStillLive(stateRoot: string, paneId: string): boolean {
+  const meta = loadHolderMeta(holderMetaPath(stateRoot, paneId));
+  return !!meta && holderLooksReal(stateRoot, meta);
+}
+
 function holderLooksReal(stateRoot: string, meta: HolderMeta): boolean {
   if (!Number.isInteger(meta.pid) || meta.pid <= 0) return false;
   try { process.kill(meta.pid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false; }

@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import subprocess
 from pathlib import Path
 
@@ -91,7 +90,7 @@ def assert_evidence(kind, data):
         "rtu-sha-fetch": ["launcher", "launcher"],
         "rtu-dirty-patch": ["launcher", "launcher"],
         "rtu-worker-offline": ["offline", "launcher"],
-        "rtu-prod-parent": ["prod-command"],
+        "rtu-prod-parent": ["launcher"],
         "rtu-cache-lru": ["launcher", "launcher", "launcher"],
     }
     assert data["transport"] == expected_transport[kind]
@@ -101,28 +100,28 @@ def assert_evidence(kind, data):
         assert all(re.fullmatch(r"[0-9a-f]{40}", key) for key in keys)
         assert data["left"] == sorted(keys[1:])
         assert data["outputs"] == [probe(key, f"v{index}") for index, key in enumerate(keys, 1)]
-        fetched, run, evicted = data["lines"]
+        fetched, mirror, run, evicted = data["lines"]
+        assert_mirror(mirror, keys[-1])
         assert fetched == f"fetch {keys[-1]}"
         assert_run(run, keys[-1])
         assert evicted == f"evicted {keys[0]}"
         return
 
-    if kind == "rtu-prod-parent":
-        shell, flag, command = shlex.split(data["command"])
-        assert (shell, flag) == ("bash", "-lc")
-        depth, shell, flag, script = shlex.split(command)
-        assert (depth, shell, flag) == ("ELANOUS_SUBAGENT_DEPTH=1", "sh", "-c")
-        assert script.startswith('printf "%s|%s|%s|%s|%s" "$ELANOUS_REMOTE_UNIVERSE"')
-        assert data["sentScript"] is False
-        assert data["output"] == "prod body"
-        assert data["logCount"] == 0 and data["cacheKeys"] == []
-        return
-
     head = data["head"]
     assert re.fullmatch(r"[0-9a-f]{40}", head)
+    if kind == "rtu-prod-parent":
+        assert data["output"] == f"prod|{head}|v1|-|{head}"
+        present, mirror, run = data["lines"]
+        assert present == f"commit-present {head}"
+        assert_mirror(mirror, head, "prod")
+        assert_run(run, head, kind="prod")
+        assert data["stateRoots"] == []
+        return
+
     if kind == "rtu-same-sha":
         assert data["output"] == probe(head, "v1")
-        present, run = data["lines"]
+        present, mirror, run = data["lines"]
+        assert_mirror(mirror, head)
         assert present == f"commit-present {head}"
         assert_run(run, head)
         assert data["stateRoots"] == []
@@ -136,7 +135,8 @@ def assert_evidence(kind, data):
         assert re.fullmatch(r"[0-9a-f]{64}", patch_hash)
         assert data["output"] == probe(base, "v3-dirty", "fresh", head)
         assert data["cacheKeys"] == [f"{base}-{patch_hash[:16]}"]
-        present, applied, run = data["lines"]
+        present, applied, mirror, run = data["lines"]
+        assert_mirror(mirror, head)
         assert present == f"commit-present {base}"
         assert applied == f"patch-applied {patch_hash}"
         assert_run(run, head, base, patch_hash)
@@ -154,9 +154,14 @@ def probe(base, content, untracked="-", head=None):
     return f"test|{base}|{content}|{untracked}|{head or base}"
 
 
-def assert_run(line, head, base=None, patch="none"):
-    prefix = f"run kind=test head={head} base={base or head} patch={patch}"
+def assert_mirror(line, head, kind="test"):
+    prefix = f"credential-mirror kind={kind} head={head}"
+    assert re.fullmatch(re.escape(prefix) + r" config=[0-9a-f]{12} status=missing", line)
+
+
+def assert_run(line, head, base=None, patch="none", kind="test"):
+    prefix = f"run kind={kind} head={head} base={base or head} patch={patch}"
     # The recorder keeps the real launcher line. The config and state tag vary per run.
     assert re.fullmatch(
-        re.escape(prefix) + r" config=([0-9a-f]{12}) state=/.+/rtu-test-\1-[^/]+", line,
+        re.escape(prefix) + rf" config=([0-9a-f]{{12}}) state=/.+/rtu-{kind}-\1-[^/]+", line,
     )

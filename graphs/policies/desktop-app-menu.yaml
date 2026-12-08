@@ -1,0 +1,65 @@
+# DESKTOP-MAIN-SEAMS (대표 12-08 16:0x «모두 메인을 건드리는 구조가 이상 · 모듈을 나눠야»): the Electron menu bar, declared.
+# The order of menus and items, their labels and shortcuts live here; what an item does lives in its feature module
+# (apps/desktop/src/features/*/index.ts registers `action` ids and `slot` ids on the shell context). Adding, moving or
+# renaming a menu item = this file only; a new action = its feature module + one line here. Built by
+# apps/desktop/src/shell/app-menu.ts (Builder · Composite); parsed and checked by apps/desktop/src/shell/app-menu-layout.ts —
+# an unknown action or slot fails the menu build (logged, the window keeps the previous menu).
+#
+# Item kinds (one per item):
+#   action: <id>          a feature's action · label / accelerator here win over the action's own (browser keys: browser-keymap.ts)
+#   slot: <id>            items a feature computes at build time (routes from desktop-menu-tree.yaml `menu:` · installed apps …)
+#   separator: true
+#   role: <electron role> a native item (quit) · label optional
+# A menu is `items:` or `role:` (editMenu: copy / paste / IME).
+# register_accelerator: false = the page owns the key; the menu only shows it.
+# Accelerators declared here are reserved: a route of the menu tree may not take one (menu-accelerators.ts drops it).
+version: 1
+menus:
+  - id: elanous
+    label: Elanous
+    items:
+      # graphs/policies/desktop-menu-tree.yaml `menu:` (shown routes · their fixed shortcuts).
+      - { slot: routes }
+      - { separator: true }
+      # DESKTOP-UTILITIES-MENU — graphs/policies/desktop-utilities.yaml.
+      - { slot: utilities }
+      - { slot: installed-apps }
+      # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
+      - { action: booth-studio.open, label: Booth Studio }
+      - { action: credits.redeem, label: "Settings › Credits › Redeem code" }
+      - { separator: true }
+      - { slot: show-advanced }
+      # An explicit label: the role's default reads the package name («Quit @elanous/desktop»).
+      - { role: quit, label: Quit Elanous }
+  - id: file
+    label: File
+    items:
+      - { action: project.open-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O }
+      - { separator: true }
+      # DESKTOP-ZERO-SETUP-DAEMON — add a subscription or sign in again later, in the same pane-based sign-in.
+      - { action: first-run.connect-subscription, label: "Connect AI Subscription…" }
+      # DESKTOP-MEMBER-RESTORE — «Settings › Account» of the design: the only place a «Not now» person signs in later.
+      - { action: first-run.sign-in, label: "Sign in to Elanous…" }
+  - { id: edit, role: editMenu }
+  - id: browser
+    label: Browser
+    items:
+      # Labels and keys come from the one browser keymap (apps/desktop/src/browser-keymap.ts).
+      - { action: browser.toggle }
+      - { action: browser.open-location }
+      # ELANOUS-BROWSER-POPOUT — the browser in its own window (same session) · again = back beside the chat.
+      - { action: browser.popout }
+      - { separator: true }
+      - { action: browser.shortcuts, label: Keyboard Shortcuts }
+  # DESKTOP-PANELS-LAYOUT — the right panel (Browser | Files | Work) and the center terminal shortcut.
+  - id: view
+    label: View
+    items:
+      - { action: panels.toggle-files, label: Show or Hide Files, accelerator: CmdOrCtrl+Shift+E }
+      # DESKTOP-WORK-RIGHT-TAB — the Work canvas (board · canvas · artifacts) as the right panel's third tab.
+      - { action: panels.toggle-work, label: Show or Hide Work, accelerator: CmdOrCtrl+Shift+W }
+      - { action: panels.toggle-layout, label: Split or Tab the Right Panel, accelerator: CmdOrCtrl+Shift+S }
+      - { action: panels.close-all, label: Close the Right Panel }
+      - { separator: true }
+      # The page owns Ctrl+` (it has the keys while the chat is focused); the menu item only shows the shortcut.
+      - { action: panels.switch-mode, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false }

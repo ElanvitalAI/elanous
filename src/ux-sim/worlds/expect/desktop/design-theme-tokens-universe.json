@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-THEME-TOKENS-UNIVERSE": {
+      "expect": "green",
+      "reason": "Scoped organization selection emits design.theme.applied with the selected theme and literal scope; the focused real ThemeProvider test passes.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

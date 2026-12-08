@@ -16,7 +16,8 @@ import { decomposeBatchGoals, fleetBatchCliSummary } from '../../../worker/fleet
 import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
 import { createWorkerFleet, type FleetDriver } from '../../../worker/fleet.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
-import { loadFleetDecomposePolicy, type DecomposeGoal, type SubCell } from '../../../worker/fleet-decompose.js';
+import { loadFleetDecomposePolicy, subCellVerdict, type DecomposeGoal, type SubCell } from '../../../worker/fleet-decompose.js';
+import { graphEndLine } from '../../../worker/child-harness-graph.js';
 import { scoreGoalRubric } from '../../../self-dev/goal-rubric.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -82,7 +83,7 @@ interface World {
   readonly root: string;
 }
 
-function world(opts: { plans: unknown[]; planFor?: (user: string) => unknown; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; random: () => number }): World {
+function world(opts: { plans: unknown[]; planFor?: (user: string) => unknown; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; graphChildren?: boolean; random: () => number }): World {
   const root = mkdtempSync(join(tmpdir(), 'sim-fleet-decompose-'));
   const prompts: string[] = []; const registered: string[] = []; const launches: string[] = []; const cards: DecomposeCard[] = []; const blocked: string[] = [];
   let answer = 0;
@@ -100,6 +101,15 @@ function world(opts: { plans: unknown[]; planFor?: (user: string) => unknown; pa
       registered.push(`${s.id}<${parent.cellId}${s.dependsOn.length ? `|after ${s.dependsOn.join('+')}` : ''}`); return { ok: true, detail: 'added' }; },
     runSubCell: async (s, attempt) => {
       launches.push(`${s.id}#${attempt}`);
+      if (opts.graphChildren) {
+        // the capsule's real end line (graphEndLine) judged by the live port's real verdict (subCellVerdict) — no hand-written ok
+        const fail = opts.failAlways?.includes(s.id) === true;
+        if (!fail) pr += 1;
+        const summary = graphEndLine({ stage: fail ? 'gate-failed' : 'pr-opened', ok: !fail, runId: `run-${s.id}-${attempt}`, prUrl: fail ? null : `https://github.com/o/r/pull/${pr}`,
+          prNumber: fail ? null : pr, branch: null, detail: fail ? 'gate failed after main-sync (clean-merge integration break)' : null, engine: 'graph', graphRunId: `si-run-${s.id}-${attempt}` },
+          'kinds agent 3 · gate 4 · git 2 · judge 1');
+        return { ...subCellVerdict(fail ? 'blocked' : 'done', summary, s.id), summary };
+      }
       if (opts.failAlways?.includes(s.id)) return { ok: false, pr: null, summary: `tool budget spent before ${s.files[0]}` };
       pr += 1;
       return { ok: true, pr, summary: `CHILD_RESULT ${s.id} pr=${pr} head=abcdefabcdef tests=3/0 done` };
@@ -187,6 +197,29 @@ async function boardUnregisteredScene(ctx: SimWorldScenarioContext): Promise<Out
 }
 
 /** sub-cell 2 fails both tries → its wave fails → 4 (next wave) never starts → the parent is blocked with the autopsy · 3 (wave 0) ran. */
+/** FLEET-DECOMPOSE-GRAPH-PR (12-07 night batch A · 5 parents blocked, 6 sub-cell PRs opened — one merged — all counted failed):
+ *  children that end on the graph engine's `graph pr-opened · … · pr <url>` line count as done the first time — one launch per
+ *  sub-cell, no duplicate PR, the dependants start, the parent decomposes. A gate-failed graph child still fails and blocks. */
+async function graphChildPrScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const plan = { subcells: [
+    sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts']),
+    sub('ENT-LEDGER-UNIFY-2', ['src/ent/members.ts'], ['ENT-LEDGER-UNIFY-1']),
+    sub('ENT-LEDGER-UNIFY-3', ['src/ent/audit.ts']),
+  ] };
+  const ok = await inWorld({ plans: [plan], pastFailures: { 'ENT-LEDGER-UNIFY': 3 }, graphChildren: true, random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal', out.terminal, 'decomposed'),
+    same('one launch per sub-cell', [...w.launches].sort(), ['ENT-LEDGER-UNIFY-1#1', 'ENT-LEDGER-UNIFY-2#1', 'ENT-LEDGER-UNIFY-3#1']),
+    same('prs named', Object.values(out.prs).every((n) => typeof n === 'number' && n > 0) && Object.keys(out.prs).length === 3, true),
+    same('blocked rows', w.blocked.length, 0),
+  ));
+  if (!ok.ok) return ok;
+  return inWorld({ plans: [plan], pastFailures: { 'ENT-LEDGER-UNIFY': 3 }, graphChildren: true, failAlways: ['ENT-LEDGER-UNIFY-1'], random: ctx.random }, BIG_GOAL, (w, out) => first(
+    same('terminal (gate-failed child)', out.terminal, 'blocked'),
+    same('gate-failed tries', w.launches.filter((l) => l.startsWith('ENT-LEDGER-UNIFY-1#')), ['ENT-LEDGER-UNIFY-1#1', 'ENT-LEDGER-UNIFY-1#2']),
+    same('dependant never started', w.launches.some((l) => l.startsWith('ENT-LEDGER-UNIFY-2#')), false),
+  ));
+}
+
 async function subcellFailsTwiceScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const plan = { subcells: [
     sub('ENT-LEDGER-UNIFY-1', ['src/ent/orgs.ts']),
@@ -355,6 +388,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'DECOMPOSE-NEEDS-DESIGN', title: 'goal-decompose: open questions → a decision card with them · no launch', run: needsDesignScene },
   { id: 'DECOMPOSE-INDIVISIBLE', title: 'goal-decompose: a big cell with no valid split after max_replans → indivisible (launched as one capsule) · no board row · no child · no card', run: indivisibleScene },
   { id: 'DECOMPOSE-BOARD-UNREGISTERED', title: 'goal-decompose: every board write refused (HQ relay too) → needs a person · no sub-cell launched', run: boardUnregisteredScene },
+  { id: 'DECOMPOSE-GRAPH-CHILD-PR', title: 'goal-decompose: graph-engine children ending «graph pr-opened · … · pr <url>» count as done on the first try (one launch each · no duplicate PR · parent decomposed) · a gate-failed graph child still blocks', run: graphChildPrScene },
   { id: 'DECOMPOSE-SUBCELL-FAILS-TWICE', title: 'goal-decompose: a sub-cell fails twice → dependants never start · parent blocked with the autopsy', run: subcellFailsTwiceScene },
   { id: 'DECOMPOSE-NEW-FILE-GOAL-LAUNCHES', title: 'fleet batch: a one-line goal listing two new files in a new dir → launch as is · no brain', run: newFileGoalScene },
   { id: 'DECOMPOSE-SMALL-SKIPS', title: 'fleet batch: a goal listing ≤ as_is_max_listed_files files skips decompose even with past failures', run: smallSkipsDecomposeScene },

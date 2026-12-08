@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CALIBRATION-BOTTLENECK-IGNORES-FAILED-CAPACITY": {
+      "expect": "green",
+      "reason": "Failed capacity wins; recently rejected identical plans create no decision cards.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

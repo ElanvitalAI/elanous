@@ -293,7 +293,7 @@ test('ORG-STORE: on a state root — memory note kept · channel removed at diss
 
 test('the shipped land-repair organ loads: members resolve to the existing Elans · every verb resolves through the verb catalog', () => {
   const all = loadOrgans(resolve(import.meta.dir, '..', '..', '..'));
-  expect(all.map(o => `${o.name}:${o.errors.length}`)).toEqual(['booth-studio:0', 'dev-mission:0', 'event-prep:0', 'land-repair:0']);
+  expect(all.map(o => `${o.name}:${o.errors.length}`)).toEqual(['booth-studio:0', 'dev-mission:0', 'elanous-design:0', 'event-prep:0', 'land-repair:0']);
   const o = all.find(x => x.name === 'land-repair')!;
   expect(o.members.map(m => `${m.role}=${m.ref}:${m.resolved}`)).toEqual(['convener=resident:dsp:true', 'doctor=resident:run-doctor:true', 'repairer=task:land-repair-task:true', 'hand=hand:hand:true']);
   expect(o.verbs.map(v => `${v.verb}=${v.call}`)).toEqual(['collect=verb-watch@1', 'research=verb-research@1', 'make=make-code@1', 'verify=verb-verify@1', 'remember=verb-remember@1']);

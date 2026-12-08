@@ -1,0 +1,5 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: PREGATE-AUTHOR-TREE-CALLER-ONLY-CALLER-SCOPE
+    module: src/ux-sim/sim-world/self-implement/pregate-author-tree-caller-only-caller-scope.ts

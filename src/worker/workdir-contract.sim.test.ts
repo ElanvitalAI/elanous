@@ -103,7 +103,7 @@ test('W1 test-universe parent → the child runs the TREE eln (not the installed
   const first = starts[0]!;
   expect(executed(first.argv, first.env)).toBe(join(TREE, 'bin', 'elanous.mjs'));
   expect(first.argv.slice(2, 4)).toEqual(['--config-dir', process.env.ELANOUS_STATE_DIR!]);
-  expect(first.argv.slice(4)).toEqual(['agent', '--json', 'fix it']);
+  expect(first.argv.slice(4)).toEqual(['agent', '--json', `fix it\n\n<!-- verify_how -->\n${loadWorkerFleetPolicy().brief!.verifyHow}\n<!-- /verify_how -->`]);
   // a tool inside the body that calls `eln` gets the shim — and the shim runs the tree
   const binDir = first.env.PATH!.split(delimiter)[0]!;
   expect(first.env.ELANOUS_ELN_BIN_DIR).toBe(binDir);
@@ -290,6 +290,56 @@ test('W7 the task Elan validates the contract at wake, hands it to every organ, 
   } finally { store.close(); }
 });
 
+test('W7c plain user folder (no repo anywhere): a document Elan with work organs wakes and grows its organ · a code Elan is still refused «missing-repo» (INQUIRY-PLAIN-FOLDER · 12-08 brils rehearsal)', async () => {
+  // a document template with work organs and no repo need (the research-brief researcher minus its `needs: [repo]` line —
+  // a user folder has no repo to observe)
+  const src = join(TREE, 'plugins', 'research-brief', 'graphs', 'loop-agents', '_templates', 'desk-researcher');
+  const docDir = tmp('wd-doc-tpl-');
+  for (const f of ['agent.yaml', 'pack.yaml', 'workflow.yaml', 'soul.md', 'knowhow.md']) {
+    if (!existsSync(join(src, f))) continue;
+    const text = readFileSync(join(src, f), 'utf8');
+    writeFileSync(join(docDir, f), f === 'pack.yaml' ? text.replace(/^needs: \[repo\]\n/m, '') : text);
+  }
+  const doc = lintAgentDir(docDir, { triggersDir: join(TREE, 'graphs', 'triggers') });
+  expect(doc.ok).toBe(true);
+  expect(doc.compiled!.task?.organs.deliverable).toBe('document');
+  const code = lintAgentDir(join(TREE, 'graphs', 'loop-agents', '_templates', 'land-repair-task'), { triggersDir: join(TREE, 'graphs', 'triggers') });
+  expect(code.compiled!.task?.organs.deliverable ?? 'code').toBe('code');
+  const dir = tmp('wd-plain-');
+  const store = new WorkerRegistryStore(join(dir, 'worker-registry.sqlite'));
+  const seen: unknown[] = [];
+  const organ = (id: string) => ({ id, async spawn(input: { params?: Record<string, unknown> }, _p: unknown, emit: (e: { kind: 'result'; ok: boolean; summary: string }) => void) {
+    seen.push(input.params?.deliverable); setTimeout(() => emit({ kind: 'result', ok: true, summary: 'elan-artifact@1 notes' }), 1);
+    return { ref: `${id}-${seen.length}`, registryId: `${id}:${seen.length}`, adopt: false };
+  }, async collect() { return { tail: 'elan-artifact@1', result: { ok: true, summary: 'elan-artifact@1' } }; }, async stop() { return 'stopped'; } });
+  const fleet = createWorkerFleet({ store, policy: loadWorkerFleetPolicy(), drivers: ['subagent', 'hand', 'child-harness', 'ta'].map(organ) as never });
+  let clock = Date.parse('2026-12-08T05:00:00.000Z');
+  // the plain folder: no repo location anywhere (a user's own project folder)
+  const world = { ...minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'child-harness', cwd: dir, universe: 'test', envKeep: ['PATH'] }), organs: ['subagent', 'hand', 'child-harness', 'ta'],
+    host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 }, locations: {} };
+  const base = {
+    fleet, worldGuide: null, minimalWorld: () => world, memoryPort: () => null, secrets: () => null, skills: () => null,
+    env: { PATH: '/usr/bin' }, now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; await new Promise((r) => setTimeout(r, 2)); },
+    log: () => undefined, holder: 'w7c', judge: async () => ({ ok: true, evidence: 'judged' }),
+    workdir: { policy: POLICY, resolve: ({ id }: { id: string }) => resolveElanWorkdirContract(facts({ run: id, repo: null }), POLICY) },
+  };
+  try {
+    resetElanWorldCache();
+    const refused = await startElan({ goal: 'PR 3 refused — bring it back', doneWhen: ['probe:pr-ready'], owner: 'TC', area: { repo: 'r-w7c' } },
+      { ...base, template: code.compiled! });
+    expect('refused' in refused && refused.refused.includes('missing-repo')).toBe(true);
+    resetElanWorldCache();
+    const ok = await startElan({ goal: 'Write research notes on the company', doneWhen: ['probe:artifact'], owner: 'OP', area: { role: 'research' } },
+      { ...base, template: doc.compiled! });
+    if ('refused' in ok) throw new Error(ok.refused);
+    // woke past the run-level contract: it grows its first organ (a plain document body · deliverable rides the spawn)
+    for (let i = 0; i < 200 && seen.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(seen[0]).toBe('document');
+    ok.stop('w7c done');
+    await ok.done;
+  } finally { store.close(); }
+});
+
 test('W8 receptor: the contract is read from the world — guide facts win with their source · a fact nobody gives is «unobservable», never guessed', async () => {
   const pc = minimalWorld({ stateRoot: '/tmp/w8-state', localOrgan: 'child-harness', cwd: '/src/tree', universe: 'test', envKeep: ['PATH'],
     bodyRoots: { worktreeRoot: '.worktrees/capsule', salvageRoot: '.worktrees/capsule-salvage', source: 'worker-fleet.yaml child-harness' } });
@@ -323,6 +373,7 @@ test('W8 receptor: the contract is read from the world — guide facts win with 
   expect(noRepo.missing.map((m) => m.fact)).toEqual(['repo', 'gate']);
   const nv = validateElanWorkdirContract(noRepo, { scope: 'run', policy: POLICY });
   expect(!nv.ok && nv.reasons.map((r) => r.code)).toEqual(['missing-repo']);
+  expect(validateElanWorkdirContract(noRepo, { scope: 'plain-run', policy: POLICY })).toEqual({ ok: true });
 });
 
 test('W9 the envelope names every hint given outside the world (approval · area · steer) — a hint-free run has none', async () => {
@@ -337,7 +388,8 @@ test('W9 the envelope names every hint given outside the world (approval · area
   let clock = Date.parse('2026-12-03T12:00:00.000Z');
   const pc = minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'child-harness', cwd: '/src/tree', universe: 'test', envKeep: ['PATH'],
     bodyRoots: { worktreeRoot: '.worktrees/capsule', salvageRoot: '.worktrees/capsule-salvage', source: 'worker-fleet.yaml child-harness' } });
-  const world = { ...pc, organs: ['subagent', 'hand', 'child-harness', 'ta'] };
+  const world = { ...pc, organs: ['subagent', 'hand', 'child-harness', 'ta'],
+    host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 } };
   const deps = {
     template: lint.compiled!, fleet, worldGuide: null, minimalWorld: () => world, memoryPort: () => null, secrets: () => null, skills: () => null,
     env: { PATH: '/usr/bin' }, now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; await new Promise((r) => setTimeout(r, 2)); },

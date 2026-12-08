@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { Command } from 'commander';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -230,7 +231,7 @@ test('existing cells without representative load preserve normal priority and ca
 test('checklist CLI adds/sets minutes and day with history, rejects invalid values without a ledger write', async () => {
   setup();
   const cmd = new Command(); registerReleaseCommands(cmd);
-  const run = (...args: string[]) => cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' });
+  const run = (...args: string[]) => cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' });
   await run('add', 'SNS', 'SNS', '--version', v, '--owner', 'MK', '--ceo-minutes', '10', '--ceo-date', '2026-10-05');
   expect(listChecklist(v).items[0]).toMatchObject({ ceoMinutes: 10, ceoDate: '2026-10-05' });
   await run('set', 'SNS', '--version', v, '--ceo-minutes', '20');

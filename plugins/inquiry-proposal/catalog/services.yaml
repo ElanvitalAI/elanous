@@ -1,0 +1,29 @@
+version: 1
+services:
+  - id: elanous-ai-service
+    title: Elanous AI Service
+    for: Teams adopting a desktop AI workflow on one machine
+    outcomes: [Connected desktop workflows, Coordinated task execution]
+    phases: [Workflow selection, Desktop setup, Team handover]
+    weeks_range: { min: 1, max: 4 }
+    price_band: { public: false, basis: Standard subscription with separate consultation for enterprise workspaces }
+    proof: []
+  - id: ai-education
+    title: AI Education
+    for: Companies building practical AI skills
+    outcomes: [Hands-on practice, Reusable workflows]
+    phases: [Training needs assessment, Practical workshop, Follow-up]
+    weeks_range: { min: 1, max: 4 }
+    price_band: { public: false, basis: Quote based on workshop scope }
+    proof:
+      - { date: '2027-01-04', title: Corporate hands-on AI lecture, company: a manufacturing/planning company, status: scheduled, level: public-anonymous }
+  - id: ax-consulting
+    title: AX Consulting
+    for: Leadership teams redesigning work with AI
+    outcomes: [Prioritized opportunities, Pilot plan, Adoption roadmap]
+    phases: [Discovery, Priority workshop, Pilot design, Roadmap]
+    weeks_range: { min: 2, max: 8 }
+    price_band: { public: false, basis: Quote based on engagement scope }
+    proof: []
+    options:
+      - { id: executive-coaching, title: CEO and C-level coaching, interest: 코칭 }

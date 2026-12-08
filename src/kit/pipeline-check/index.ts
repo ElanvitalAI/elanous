@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..', '..');
@@ -85,7 +86,10 @@ export function parsePipelineCheckPolicy(doc: unknown): PipelineCheckPolicy {
   };
 }
 
-export function loadPipelineCheckPolicy(path = PIPELINE_CHECK_POLICY): PipelineCheckPolicy { return parsePipelineCheckPolicy(parseYaml(readFileSync(path, 'utf8'))); }
+/** Board tokens ({board.working} …) resolve at load — the board number lives in one place (`eln release line`), never in this policy. */
+export function loadPipelineCheckPolicy(path = PIPELINE_CHECK_POLICY, resolveBoard: (doc: unknown) => unknown = resolveBoardTokensLive): PipelineCheckPolicy {
+  return parsePipelineCheckPolicy(resolveBoard(parseYaml(readFileSync(path, 'utf8'))));
+}
 export function tryLoadPipelineCheckPolicy(path = PIPELINE_CHECK_POLICY): { ok: true; policy: PipelineCheckPolicy } | { ok: false; why: string } {
   try { return { ok: true, policy: loadPipelineCheckPolicy(path) }; } catch (e) { return { ok: false, why: e instanceof Error ? e.message : String(e) }; }
 }

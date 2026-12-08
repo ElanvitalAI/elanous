@@ -14,7 +14,7 @@ test('«Open Photo Booth» → the tool answers one card the chat can read back 
   const r = mkdtempSync(join(tmpdir(), 'app-card-tool-'));
   roots.push(r);
   const store = createAppCatalogStore(r);
-  store.publishToSpace({ space: 'kd-class', spaceName: 'KD class', manifest });
+  store.addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest });
   store.listInMarket({ manifest: { ...manifest, id: 'photo-filters', name: 'Photo Filters', permissions: [] } });
   expect(appCardTool.name).toBe('app_card');
   const found = dispatchAppCard({ name: 'photo booth' }, r);

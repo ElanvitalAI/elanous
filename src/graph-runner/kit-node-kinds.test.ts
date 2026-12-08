@@ -132,8 +132,8 @@ describe('KIT-AS-NODE-KIND', () => {
         head: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         facts,
         probeMap: {
-          'sim-worker-a': { host: 'sim-worker-a', reachable: true, load1: 1.0, ncpu: 8, memFreePct: 70 },
-          'sim-worker-b': { host: 'sim-worker-b', reachable: true, load1: 6.0, ncpu: 8, memFreePct: 40 },
+          'sim-worker-a': { host: 'sim-worker-a', reachable: true, load1: 1.0, ncpu: 8, memFreePct: 70, diskFreeMb: 100_000 },
+          'sim-worker-b': { host: 'sim-worker-b', reachable: true, load1: 6.0, ncpu: 8, memFreePct: 40, diskFreeMb: 100_000 },
         },
         procs: [
           { pid: 99901, ppid: 1, pgid: 99901, ageMs: 3 * 60 * 60_000, cpu: 0, command: 'bun test /tmp/elanous-sim-old --state-root=/tmp/elanous-sim-old' },

@@ -94,3 +94,18 @@ export function openAppInCell(open: OpenApp, permissions: readonly string[], dep
   deps.go(url);
   return url;
 }
+
+export type RedeemOutcome = { readonly ok: true; readonly app: AppCard | null } | { readonly ok: false; readonly message: string };
+
+/** «Paste a code or link someone shared» → the daemon asks the sharer's relay → the app lands in «Shared with you». */
+export async function redeemSharedApp(client: Client, input: string): Promise<RedeemOutcome> {
+  let res: Response;
+  try {
+    res = await client.fetchResponse('/v1/apps/catalog/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input }) });
+  } catch {
+    return { ok: false, message: 'Could not reach Elanous on this computer. Try again in a moment.' };
+  }
+  const body = (await res.json().catch(() => null)) as { app?: AppCard | null; message?: unknown } | null;
+  if (!res.ok) return { ok: false, message: typeof body?.message === 'string' ? body.message : 'This code could not be added.' };
+  return { ok: true, app: body?.app ?? null };
+}

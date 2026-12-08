@@ -6,6 +6,7 @@
 #
 # Stages, in the order they will be wired (each a small PR). `wired: false` = not connected yet — no values, no shadow: the
 # stage is simply not allocated by this graph today (its old fixed number keeps working where it lives).
+# Stage aliases (no extra stages added under `stages:`): `gate=test` (`stages.test`) · `authoring=author` (`stages.author`).
 stages:
   # 착지 (land graph · src/land-graph) — LIVE. Signal = one row per land tick (waiting for a slot · same-file conflict
   # refusals · landed). Before this the count was the fixed config land.graph.slots (4 → 8 by hand at 20:59, 19 waiting).
@@ -79,7 +80,7 @@ stages:
       unmeasured_cpu_share: 0.25
       min_open_hosts: 1
       incident_severity: P2
-  # 테스트 (pregate host slots · RES/tools/pregate least-loaded host) — LIVE (STAGE-SLOTS-BY-PRESSURE).
+  # 테스트 (pregate host slots · RES/tools/pregate least-loaded host · alias gate=test) — LIVE (STAGE-SLOTS-BY-PRESSURE).
   test:
     wired: true
     start: 4
@@ -180,7 +181,7 @@ stages:
     silence: { incident_after_min: 30, owner: RELEASE-ROCKET, severity: P2 }
     behind_target: { target: greens_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
 
-  # Fleet conductor authoring. The ceiling matches fleet-conductor.yaml write.concurrency.
+  # Fleet conductor authoring (alias authoring=author). The ceiling matches fleet-conductor.yaml write.concurrency.
   # Start at one third of the ceiling, then step up under sustained queue pressure.
   author:
     wired: true
@@ -200,6 +201,8 @@ stages:
     silence: { incident_after_min: 30, owner: DSP, severity: P3 }
     behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
 
+# Default maximum signal age (minutes) before a stage blocks cap updates as stale-signal (stages may declare tighter limits).
+signal_max_age_min: 15
 # The guardian's snapshot: a consumer reads it only when fresh (else its own fixed fallback, said in its line).
 snapshot_max_age_min: 15
 # KPI «착지 슬롯 대기 p50» window (guardian agent.yaml land_slot_wait_p50).

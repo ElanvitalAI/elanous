@@ -5,13 +5,16 @@
 // them; sent-back cars (unmeasured · main red · land held · conflict) go back to the queue head; culprits and refusals leave it
 // with a ledger line. The queue file is shared with other writers under the same flock (`<queue>.lk` or LAND_TRAIN_QUEUE_LOCK).
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
+import { dirname, join } from 'node:path';
 import type { Car, LandTrainPolicy } from './plan.js';
 import { composeTrain } from './plan.js';
 import { STACK_PARENT_MARK, stackParentOf } from './stacks.js';
 import type { TrainRunResult } from './body.js';
 import type { TrainReviewDispatch } from './review-dispatch.js';
+import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
+import type { TrainReservations } from './upgrade-handoff.js';
 import type { LoopBreaker } from '../no-spin/loop-breaker.js';
 
 /** LAND-NO-SPIN (b): a why with shas / counts / times stripped — the same failure reads the same across retries. */
@@ -34,10 +37,109 @@ function retryNote(note: string, stackParent?: number, p0?: boolean, memo?: stri
 export function operatorMemo(note: string): string {
   let m = note.trim().replace(/^p0\b\s*/u, '');
   m = m.replace(new RegExp(`${STACK_PARENT_MARK}\\d+\\s*·?\\s*`, 'u'), '');
-  const cut = m.search(/(?:^|\s·\s)(?:requeued\b|unparked:|reboard-wait:)/u);
+  const cut = m.search(/(?:^|\s·\s)(?:requeued\b|unparked:|reboard-wait:|parked:\s*repair-lane\b)/u);
   if (cut >= 0) m = m.slice(0, cut);
   // at most 120 of the line's 200 chars: the train's own reason after it stays readable in the ledger
   return m.replace(/[\s·]+$/u, '').trim().slice(0, 120);
+}
+
+/** REPAIR-LANE-DIVERT-NOT-LOST: a diverted car stays in `hq-lane.queue` until repaired (`newHead`) or updated (`unrepairable`). */
+export const isRepairParkedNote = (note: string): boolean => /\bparked:\s*repair-lane\b/i.test(note);
+
+export function repairParkedHead(note: string): string | null {
+  return note.match(/(?:^|\s)head=([a-f0-9]{12,40})\b/i)?.[1] ?? null;
+}
+
+function prefixNote(stackParent?: number, p0?: boolean, memo?: string): string {
+  const stack = stackParent === undefined ? '' : `${STACK_PARENT_MARK}${stackParent} · `;
+  return (p0 ? 'p0 ' : '') + stack + (memo ? `${memo} · ` : '');
+}
+
+/** Build a `parked: repair-lane head=<sha>` note preserving p0 / stack / memo while keeping `head=<sha>` intact inside 200 chars. */
+export function formatRepairParkedNote(head: string, why: string, opts: { stackParent?: number; p0?: boolean; memo?: string; unrepairable?: string } = {}): string {
+  const cleanWhy = why.replace(/\s+/g, ' ').trim();
+  const tail = opts.unrepairable
+    ? `parked: repair-lane unrepairable: ${opts.unrepairable.replace(/\s+/g, ' ').trim()} head=${head}`
+    : `parked: repair-lane head=${head}${cleanWhy ? ` (${cleanWhy})` : ''}`;
+  const headToken = `head=${head}`;
+  const marker = opts.unrepairable ? `parked: repair-lane unrepairable: ` : `parked: repair-lane ${headToken}`;
+  const pre = prefixNote(opts.stackParent, opts.p0, opts.memo);
+  if (pre.length + tail.length <= 200) return pre + tail;
+  const maxPre = Math.max(0, 200 - marker.length - headToken.length - 12);
+  const compactPre = prefixNote(opts.stackParent, opts.p0, opts.memo?.slice(0, maxPre).replace(/[\s·]+$/u, ''));
+  const budget = Math.max(0, 200 - compactPre.length);
+  if (!opts.unrepairable) {
+    const core = `parked: repair-lane ${headToken}`;
+    const rest = Math.max(0, budget - core.length - 3);
+    const suffix = cleanWhy && rest > 0 ? ` (${cleanWhy.slice(0, rest)})` : '';
+    return (compactPre + core + suffix).slice(0, 200);
+  }
+  const suffix = ` ${headToken}`;
+  const reasonBudget = Math.max(0, budget - 'parked: repair-lane unrepairable: '.length - suffix.length);
+  const reasonPart = opts.unrepairable.replace(/\s+/g, ' ').trim().slice(0, reasonBudget);
+  return `${compactPre}parked: repair-lane unrepairable: ${reasonPart}${suffix}`.slice(0, 200);
+}
+
+export type RepairQueueUpdate =
+  | { pr: number; kind: 'repaired'; oldHead: string; newHead: string; why?: string }
+  | { pr: number; kind: 'unrepairable'; head: string; why: string };
+
+/** Replace `parked: repair-lane` lines on repair outcome (`repaired` → new head, `unrepairable` → reason). */
+export function reconcileRepairQueue(
+  queue: Pick<QueueStore, 'read' | 'take' | 'requeue'> & { transact?: (update: (before: string) => string | undefined) => boolean },
+  updates: readonly RepairQueueUpdate[],
+): number {
+  if (!updates.length) return 0;
+  const byPr = new Map(updates.map((u) => [u.pr, u]));
+  const nextNote = (existing: string, u: RepairQueueUpdate): string | null => {
+    const p0 = isP0Line({ pr: u.pr, note: existing });
+    const stackParent = stackParentOf(existing) ?? undefined;
+    const memo = operatorMemo(existing);
+    if (u.kind === 'repaired') {
+      const parked = repairParkedHead(existing);
+      if (parked && parked !== u.oldHead && !u.oldHead.startsWith(parked) && !parked.startsWith(u.oldHead)) return null;
+      if (!isRepairParkedNote(existing) && parked === u.newHead) return null;
+      return retryNote(`requeued: repaired head=${u.newHead}`, stackParent, p0, memo);
+    }
+    const desired = formatRepairParkedNote(u.head, u.why, { stackParent, p0, memo, unrepairable: u.why });
+    return existing === desired ? null : desired;
+  };
+  let updated = 0;
+  if (queue.transact) {
+    queue.transact((before) => {
+      let changed = false;
+      const out = before.split('\n').map((raw) => {
+        const line = raw.trim();
+        if (!line) return raw;
+        const idx = line.indexOf('|');
+        const pr = Number(idx >= 0 ? line.slice(0, idx) : line);
+        const u = Number.isSafeInteger(pr) ? byPr.get(pr) : undefined;
+        if (!u) return raw;
+        const note = idx >= 0 ? line.slice(idx + 1) : '';
+        if (!isRepairParkedNote(note) && u.kind !== 'repaired') return raw;
+        const replacement = nextNote(note, u);
+        if (replacement === null) return raw;
+        changed = true;
+        updated++;
+        return `${pr}|${replacement}`;
+      });
+      return changed ? out.join('\n') : undefined;
+    });
+    return updated;
+  }
+  const current = queue.read();
+  const replacements: QueueLine[] = [];
+  for (const row of current) {
+    const u = byPr.get(row.pr);
+    if (!u || (!isRepairParkedNote(row.note) && u.kind !== 'repaired')) continue;
+    const replacement = nextNote(row.note, u);
+    if (replacement === null) continue;
+    replacements.push({ pr: row.pr, note: replacement });
+  }
+  if (!replacements.length) return 0;
+  queue.take(replacements.map((r) => r.pr));
+  queue.requeue(replacements);
+  return replacements.length;
 }
 
 /** A `PR|p0…` line: the operator's «land this first» mark. */
@@ -67,18 +169,44 @@ export interface QueueStore {
   requeue(lines: readonly QueueLine[]): void;
 }
 
-export function fileQueueStore(file: string, lock = `${file}.lk`): QueueStore {
+export function fileQueueStore(file: string, lock = `${file}.lk`) {
   const locked = (script: string, args: string[], input = ''): void => {
-    const r = spawnSync('flock', [lock, 'sh', '-c', script, 'land-train-queue', file, ...args], { input, encoding: 'utf8' });
+    const command = ['sh', '-c', script, 'land-train-queue', file, ...args];
+    const r = spawnSync('flock', [lock, ...command], { input, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`queue ${file}: ${(r.stderr ?? '').trim() || `rc=${r.status}`}`);
   };
+  const snapshot = (): string => {
+    try { return readFileSync(file, 'utf8'); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw e; }
+  };
   return {
+    snapshot,
+    /** Inspect and update the file under both queue writer locks. */
+    transact(update: (before: string) => string | undefined): boolean {
+      const release = tryAdvisoryFileLock(lock);
+      if (!release) return false;
+      try {
+        const extra = `${file}.lock`;
+        const legacy = extra !== lock && existsSync(extra);
+        const releaseLegacy = legacy ? tryAdvisoryFileLock(extra) : null;
+        if (legacy && !releaseLegacy) return false;
+        try {
+          const next = update(snapshot());
+          if (next !== undefined) {
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(`${file}.intake`, next);
+            renameSync(`${file}.intake`, file);
+          }
+          return true;
+        } finally { releaseLegacy?.(); }
+      } finally { release(); }
+    },
     read: () => { try { return parseQueue(readFileSync(file, 'utf8')); } catch { return []; } },
-    take(prs) {
+    take(prs: readonly number[]) {
       if (!prs.length) return;
       locked('grep -vE "^($2)(\\||$)" "$1" > "$1.take" || true; mv "$1.take" "$1"', [prs.join('|')]);
     },
-    requeue(lines) {
+    requeue(lines: readonly QueueLine[]) {
       if (!lines.length) return;
       locked('cat - "$1" > "$1.requeue" && mv "$1.requeue" "$1"', [], lines.map((l) => `${l.pr}|${l.note.replace(/\n/g, ' ')}`).join('\n') + '\n');
     },
@@ -95,8 +223,10 @@ export interface ServeDeps {
   wait(ms: number): Promise<void>;
   /** clock for park backoffs (sims) · live = Date.now */
   now?(): number;
+  greenIntake?(busy: ReadonlySet<number>, parked: ReadonlyMap<number, string>): Promise<ReadonlySet<number> | undefined>;
+  greenDeparture?(pr: number, head: string, at: number): void;
   /** Stack release (code node): children whose base landed go to repair, then into the queue on a GREEN receipt. */
-  stacks?(): void;
+  stacks?(reservedPrs: ReadonlySet<number>): void;
   /** Needs-merge repair (the smart-merge graph): bring a parked car onto main. The new head returns through unpark (it needs a
    *  GREEN receipt — the smart-merge receipt over the old head's GREEN counts, see resolveCars). Absent = parked cars only wait. */
   repair?(car: { pr: number; head: string }): Promise<{ outcome: string; head?: string; detail?: string }>;
@@ -116,10 +246,16 @@ export interface ServeDeps {
   card?(to: string, body: string, subject: string): void;
   /** Who gets the loop card (loop_breaker.card_owner). */
   loopOwner?(): string;
-  /** SERVE-UPGRADE-SELF-RESTART (src/kit/serve-upgrade-watch): a newer install is in place. Asked at the top of each tick only —
-   *  while pending no train boards, no repair starts and no stack is released; once nothing is in flight (trains AND repairs)
-   *  the parked cars go back to the queue file, restart() writes the `upgrade-restart from→to` row and serve returns `upgrade`
-   *  for the caller to exit on. Absent = never restarts (sims · `land train run`). */
+  /** Managed upgrades release the intake baton before finishing old work. */
+  handoff?: {
+    reserve(): TrainReservations;
+    release(upgrade: { from: string; to: string }, reservations: TrainReservations): Promise<boolean>;
+    intake(): void;
+    composed(): void;
+    wake: Promise<void>;
+  };
+  /** At a tick or pick boundary, a pending upgrade retires this scheduler.
+   * Without a managed handoff, the caller restarts after the drain. */
   upgrade?: { pending(): { from: string; to: string } | null; restart(extra?: Record<string, unknown>): void };
 }
 
@@ -149,8 +285,8 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   onHold?: (s: { pr: number; why: string; head: string }) => void,
   onTake?: (lines: readonly QueueLine[]) => void): Promise<Car[]> {
   const t = deps.now?.() ?? Date.now();
-  // A PR in loop backoff waits out of the window so unrelated cars can board.
-  const eligible = deps.queue.read().filter((q) => !busyPrs.has(q.pr) && !deps.breaker?.blockedUntil(`car:${q.pr}`, t));
+  // A PR in loop backoff or parked in the repair lane waits out of the window so unrelated cars can board.
+  const eligible = deps.queue.read().filter((q) => !busyPrs.has(q.pr) && !isRepairParkedNote(q.note) && !deps.breaker?.blockedUntil(`car:${q.pr}`, t));
   const byQueuePr = new Map(eligible.map((line) => [line.pr, line]));
   const parentOf = new Map(eligible.map((line) => [line.pr, stackParentOf(line.note)]));
   const p0 = new Set<number>();
@@ -265,6 +401,9 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     exclusions.get(pr) ?? { pr, kind: 'defer', reason: 'unresolved', why: 'queue resolution did not return a result' });
   if (omitted.length) deps.ledger({ event: 'train.intake-skip', skipped: omitted });
   if (train.length) {
+    // ELAN-IMMUNE-T0-WIRE: the take is on the ledger before the line leaves the queue — a reader that sees the car gone (the
+    // guardian queue patrol) always sees this row naming it, so a loaded car is never mistaken for a lost one.
+    deps.ledger({ event: 'train.take', prs: train.map((c) => c.pr) });
     deps.queue.take(train.map((c) => c.pr));
     onTake?.(window.filter(({ pr }) => boarded.has(pr)));
   }
@@ -346,11 +485,28 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     for (const f of files) busyFiles.add(f);
     for (const c of train) busyPrs.add(c.pr);
     sum.trains++;
+    deps.handoff?.composed();
     const p = deps.runTrain(train).then((res) => {
       // A run that did not finish (a handler threw mid-train) leaves cars with no outcome: they go back too.
       const decided = new Set([...res.landed.map((l) => l.pr), ...res.culprits.map((c) => c.pr), ...res.refused.map((r) => r.pr), ...res.sentBack.map((s) => s.pr), ...(res.staleDiverts ?? []).map((s) => s.pr)]);
       if (res.status !== 'done') for (const c of train) if (!decided.has(c.pr)) res.sentBack.push({ pr: c.pr, why: `land train run ${res.status} before this car had an outcome` });
       const uniq = res.sentBack.filter((s, i, a) => a.findIndex((x) => x.pr === s.pr) === i);
+      for (const s of uniq) deps.greenDeparture?.(s.pr, s.park?.head ?? byPr.get(s.pr)!.head, now());
+      const divertLines: QueueLine[] = [];
+      for (const s of res.staleDiverts ?? []) {
+        deps.greenDeparture?.(s.pr, s.head, s.departedAt ?? now());
+        const c = byPr.get(s.pr);
+        divertLines.push({
+          pr: s.pr,
+          note: formatRepairParkedNote(s.head, s.why, {
+            stackParent: c?.stackParent,
+            p0: priority.has(s.pr),
+            memo: memos.get(s.pr),
+          }),
+        });
+        deps.ledger({ event: 'train.parked', pr: s.pr, head: s.head, why: `repair-lane: ${s.why} · ${s.detail.slice(0, 140)}` });
+      }
+      if (divertLines.length) deps.queue.requeue(divertLines);
       for (const s of uniq) {
         if (!s.park) continue;
         const until = s.park.backoff ? now() + policy.intake.holdBackoffSec * 1000 : undefined;
@@ -385,12 +541,28 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     });
     inFlight.add(p);
   };
+  const intake = async () => {
+    if (!deps.greenIntake) return;
+    try {
+      const handled = await deps.greenIntake(new Set([...busyPrs, ...repairing, ...sum.landed, ...(deps.handoff?.reserve().prs ?? [])]), new Map([...parked].filter(([, p]) => p.until !== undefined).map(([pr, p]) => [pr, p.head])));
+      for (const pr of handled ?? []) parked.delete(pr);
+    } catch (e) { deps.ledger({ event: 'train.green-intake-error', error: String(e) }); }
+  };
+  let retirement: UpgradePending | null = null;
   for (;;) {
     let picked = false;
     // tick boundary (and between two picks, below): where an upgrade is noticed (a train · a land · a push · a repair is never cut)
-    let upgrade: { from: string; to: string } | null = null;
-    try { upgrade = deps.upgrade?.pending() ?? null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
+    let upgrade: UpgradePending | null = retirement;
+    try { upgrade ??= deps.upgrade?.pending() ?? null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
     if (upgrade) {
+      if (deps.handoff && !retirement) {
+        const accepted = await deps.handoff.release(upgrade, {
+          files: [...busyFiles],
+          prs: [...new Set([...busyPrs, ...repairing, ...parked.keys()])],
+        });
+        if (!accepted) continue;
+        retirement = upgrade;
+      }
       if (!inFlight.size && !repairing.size) {
         // parked cars live in memory only — out of the queue file (an intake review hold never left it): put them back so the
         // new process sees them (it re-parks what still holds)
@@ -411,7 +583,9 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       else await deps.wait(policy.intake.idleSec * 1000);
       continue;
     }
-    try { deps.stacks?.(); } catch (e) { deps.ledger({ event: 'train.stack-error', error: String(e).slice(0, 300) }); }
+    deps.handoff?.intake();
+    await intake();
+    try { deps.stacks?.(new Set(deps.handoff?.reserve().prs)); } catch (e) { deps.ledger({ event: 'train.stack-error', error: String(e).slice(0, 300) }); }
     try { await unpark(); } catch (e) { deps.ledger({ event: 'train.unpark-error', error: String(e).slice(0, 300) }); }
     try { kickRepairs(); } catch (e) { deps.ledger({ event: 'train.repair-error', error: String(e).slice(0, 300) }); }
     let upgradeSeen = false;
@@ -424,8 +598,11 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       // upgrade was never asked. Between two picks is a tick boundary too (nothing boarding · no land is cut): ask here as well.
       try { upgradeSeen = (deps.upgrade?.pending() ?? null) !== null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
       if (upgradeSeen) break;
+      await intake();
       const priority = new Set<number>(); const memos = new Map<number, string>();
-      const train = await pickTrain(deps, policy, busyFiles, new Set([...busyPrs, ...parked.keys()]), (h) => {
+      const reserved = deps.handoff?.reserve();
+      const files = reserved?.files.length ? new Set([...busyFiles, ...reserved.files]) : busyFiles;
+      const train = await pickTrain(deps, policy, files, new Set([...busyPrs, ...parked.keys(), ...(reserved?.prs ?? [])]), (h) => {
         if (parked.has(h.pr)) return;
         const until = now() + policy.intake.holdBackoffSec * 1000;
         parked.set(h.pr, { head: h.head, why: h.why.slice(0, 120), until, queued: true });
@@ -444,8 +621,9 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     if (upgradeSeen) continue; // the tick top drains (waits for what is in flight)
     // stop() is asked only when nothing is in flight (a finishing train may requeue cars).
     if (!inFlight.size && deps.stop?.()) return sum;
-    if (inFlight.size && (picked || inFlight.size >= policy.intake.workers)) await Promise.race([...inFlight]);
-    else if (inFlight.size) await Promise.race([...inFlight, deps.wait(policy.intake.idleSec * 1000)]);
-    else await deps.wait(policy.intake.idleSec * 1000);
+    const wake = deps.handoff ? [deps.handoff.wake] : [];
+    const full = inFlight.size && (picked || inFlight.size >= policy.intake.workers);
+    if (!full || deps.handoff || deps.greenIntake) wake.push(deps.wait(policy.intake.idleSec * 1000));
+    await Promise.race([...inFlight, ...wake]);
   }
 }

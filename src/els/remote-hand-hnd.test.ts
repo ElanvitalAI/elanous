@@ -1,7 +1,7 @@
 // REMOTE-HAND-HND-POOL (대표 11-30 09:4x) — remote hand rows: the origin's seat for a `zsh -lc … exec eln` pane · HQ's seat fallback
 // and space name · the side list homes a remote row by its space name and draws the display name. Expectations are literals.
 import { describe, expect, test } from 'bun:test';
-import { shellExecsAgent } from './core.js';
+import { shellExecsAgent } from './pane-seat-identity.js';
 import { remoteSeatOf } from './federation.js';
 import { parseRemoteRows } from './attach-view.js';
 import { agentEntry } from './agent-entry.js';

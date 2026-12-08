@@ -1,0 +1,9 @@
+schema: 1
+world: loop
+scenarios:
+  - id: LOOP-IN-PROCESS-LIGHT-NODES
+    module: src/ux-sim/sim-world/loop/loop-in-process-light.ts
+  - id: LOOP-IN-PROCESS-NODE-THROWS
+    module: src/ux-sim/sim-world/loop/loop-in-process-light.ts
+  - id: LOOP-IN-PROCESS-POLICY-REFUSED
+    module: src/ux-sim/sim-world/loop/loop-in-process-light.ts

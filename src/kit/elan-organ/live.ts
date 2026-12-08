@@ -54,6 +54,7 @@ export interface LiveElanRequest {
   /** DESKTOP-PROJECT-CONTEXT — what the project-context receptor answered for the organ's working folder (instruction files ⊕
    *  retrieved passages, each under its file name) — the world's facts, not a hint. Absent = the folder belongs to no project. */
   readonly context?: string;
+  readonly upstream?: readonly Pick<LiveArtifact, 'id' | 'path' | 'facts'>[];
 }
 /** A started Elan: its instance id and the promise of its end (a rejection = the Elan died). */
 export interface LiveElanHandle { readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
@@ -129,6 +130,8 @@ export interface LiveOrganInput {
   readonly units: readonly LiveUnit[];
   /** Ticks at most (a live organ also ends on its own wall / idle budget). */
   readonly maxTicks: number;
+  readonly missionFolder?: string;
+  readonly packFolder?: string;
   /** Tick period while Elans run. */
   readonly tickEveryMs: number;
 }
@@ -162,10 +165,10 @@ interface Running { lease: string; role: string; elan: string; brain: ElanBrain;
 export function partContract(spec: OrganSpec, role: string): string | null {
   const parts = spec.package?.package.parts.filter(p => p.role === role) ?? [];
   if (!parts.length) return null;
-  const facts = (artifact: string): string[] => [...new Set((spec.package?.checks ?? []).flatMap(c => [c.left, c.right])
-    .filter(ref => ref.startsWith(`${artifact}.`)).map(ref => ref.slice(artifact.length + 1)))];
+  const facts = (artifact: string): string[] => [...new Set((spec.package?.checks ?? []).flatMap(c => [c.left, ...(c.rightSum ?? [c.right])])
+    .filter(ref => ref.startsWith(`${artifact}.`) && !ref.endsWith('.$filename')).map(ref => ref.slice(artifact.length + 1)))];
   const owed = parts.map(p => { const f = facts(p.artifact); return `${p.artifact}${f.length ? ` (facts: ${f.join(', ')})` : ''}${p.required ? '' : ' — optional'}`; });
-  return `deliver: elan-artifact@1 envelope(s) ${owed.join(' · ')} — each artifact file and its envelope in $ELANOUS_ELAN_ARTIFACTS (format graphs/loop-agents/_shared/elan-artifact.yaml); facts are numbers read from the artifact itself`;
+  return `deliver: elan-artifact@1 envelope(s) ${owed.join(' · ')} — each artifact file and its envelope in $ELANOUS_ELAN_ARTIFACTS (format graphs/loop-agents/_shared/elan-artifact.yaml); facts are values read from the artifact itself`;
 }
 
 export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps): Promise<LiveOrganResult> {
@@ -187,7 +190,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       (outputs[role] ??= []).push(...artifacts);
     }
   };
-  if (initialState?.phase === 'active') restoreOutputs(initialState.slots.filter(s => s.status === 'done').map(s => s.id));
+  if (initialState?.phase === 'active') restoreOutputs(initialState.slots.filter(s => s.status === 'done' && s.units.some(id => unitById.has(id))).map(s => s.id));
   const released: string[] = [];
   const events: OrganEventLine[] = []; const allMoves: OrganMove[] = [];
   let ownerGeneration = initialState?.generation ?? 0;
@@ -266,11 +269,19 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     // Elan learns what to deliver from the organ YAML, never from a hint in the units (12-04 canary aws2: two bodies wrote their notes
     // into the repo with no envelope, because only the KD units happened to spell the envelope id out)
     const contract = partContract(spec, role);
-    const goal = contract ? `${work}\n${contract}` : work;
+    const member = taskMemberFor(spec, role);
+    const upstream = (member.after ?? []).flatMap(role => {
+      const latest = new Map((outputs[role] ?? []).map(a => [a.id, a]));
+      return [...latest.values()].map(({ id, path, facts }) => ({ id, path, facts }));
+    });
+    const goal = [work, contract,
+      input.missionFolder ? `Mission folder: ${input.missionFolder}` : null,
+      input.packFolder ? `Installed organ pack: ${input.packFolder}` : null,
+      upstream.length ? `Upstream artifacts: ${JSON.stringify(upstream)}` : null].filter(Boolean).join('\n');
     // a member that declares an isolated body (worktree · pod) runs each part in its own lane of the area (ELAN-ORGAN-PART-AREA)
-    const isolation = spec.members.find(m => m.role === role)?.isolation ?? 'none';
+    const isolation = member.isolation ?? 'none';
     const lane = isolation === 'none' ? null : need.lease;
-    const opened = await deps.door.open(need, brain, () => deps.start({ organ: spec.id, lease: need.lease, role, template, brain, units, goal, lane, approval: desk.portFor({ role }), ...(projectContext?.block ? { context: projectContext.block } : {}) }));
+    const opened = await deps.door.open(need, brain, () => deps.start({ organ: spec.id, lease: need.lease, role, template, brain, units, goal, lane, upstream, approval: desk.portFor({ role }), ...(projectContext?.block ? { context: projectContext.block } : {}) }));
     if ('refused' in opened) {
       deps.log?.('elan.organ.door-refused', { organ: spec.id, lease: need.lease, why: opened.refused });
       // the reason is an organ event too (12-04 real run: the promo door refused six times and only the debug log knew why)
@@ -289,8 +300,38 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     return opened.body;
   };
 
+  const rework = (role: string, suffix: string, reason: string): LiveUnit => {
+    const affected = new Set([role]);
+    for (const member of spec.members) {
+      if (member.kind === 'task' && member.after?.some(upstream => affected.has(upstream))) affected.add(member.role);
+    }
+    const base = units.find(u => u.role === role);
+    if (done.has(`${role}-${suffix}`) || unitById.has(`${role}-${suffix}`)) suffix += `-${units.length + done.size}`;
+    const fix: LiveUnit = { ...base, id: `${role}-${suffix}`, role, goal: `${base?.goal ?? role} — rework: ${reason}` };
+    const reruns: LiveUnit[] = [];
+    if (affected.size > 1) {
+      // New units make the existing prerequisite check wait for the repaired inputs.
+      for (let i = units.length - 1; i >= 0; i--) {
+        const unit = units[i]!;
+        if (!unit.role || !affected.has(unit.role)) continue;
+        units.splice(i, 1);
+        unitById.delete(unit.id);
+        delete outputs[unit.role];
+        if (unit.role !== role) reruns.unshift({ ...unit, id: `${unit.id}-${suffix}` });
+      }
+    }
+    for (const unit of [fix, ...reruns]) {
+      units.push(unit);
+      unitById.set(unit.id, unit);
+    }
+    return fix;
+  };
+
   const inherited = new Set(deps.recoverSlots?.().map(s => s.slot) ?? []);
   let ticks = 0; let note: OrganMemoryNote | null = null;
+  // why the package is not delivered (card refused · no answer · stop · owner judgment with no desk) — the dissolve line says so
+  // instead of «goal met» (12-08 rehearsal 2 D1: a Failed card under a «goal met» banner)
+  let undelivered: string | null = null;
   while (ticks < input.maxTicks) {
     const current = deps.recoverState?.();
     if (deps.recoverState && ((current?.generation ?? 0) !== ownerGeneration || (current?.phase ?? 'dormant') !== ownerPhase)) {
@@ -355,6 +396,14 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     }
     // ── aggregate@1: every unit done and no Elan running → the captain merges · checks · decides (a reassign = one rework unit) ──
     if (!packaged && !running.size && units.every(u => done.has(u.id))) {
+      // BRILS 예행 3 D11 — the parts that just ended go on the board before the captain merges and asks the owner: the
+      // sign-off can wait minutes, and the last writer stayed «Working» on the stage the whole time (its node.done and
+      // artifacts arrived after the approval, stamped with the old time). Started/refused facts still follow this tick's moves.
+      const finished = factsQueue.filter(f => f.kind !== 'started' && f.kind !== 'refused');
+      if (finished.length) {
+        for (const f of finished) factsQueue.splice(factsQueue.indexOf(f), 1);
+        emit(elanEvents(finished, { spec, gen, at: now.toISOString(), seq0: seq }));
+      }
       const prior = aggregates.at(-1);
       // the latest artifact of an id wins (a rework replaces the part it fixed)
       const parts = Object.fromEntries(Object.entries(outputs).map(([role, list]) => [role, [...list].reverse()]));
@@ -363,10 +412,8 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       emit(aggregateEvents(a, { organ: spec.id, gen, at: now.toISOString(), seq0: seq }) as unknown as OrganEventLine[]);
       allMoves.push(...a.moves.map(m => ({ kind: m.kind as OrganMove['kind'], by: 'captain', why: m.why, ...(m.units ? { units: m.units } : {}), shadow: false, say: m.why })));
       if (a.outcome === 'reassign' && a.reassign) {
-        const role = a.reassign.role;
-        const base = units.find(u => u.role === role);
-        const fix: LiveUnit = { id: `${role}-fix-${aggregates.length}`, role, goal: `${base?.goal ?? role} — rework: ${a.reassign.note}` };
-        units.push(fix); unitById.set(fix.id, fix);
+        undelivered = null;
+        rework(a.reassign.role, `fix-${aggregates.length}`, a.reassign.note);
       } else {
         packaged = true;
         const needsOwner = a.outcome === 'ask-owner' || a.outcome === 'missing';
@@ -378,9 +425,14 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
           const sendBack = humanRounds < spec.package!.conflict.maxReassign
             ? (needsOwner ? [a.conflict ? (spec.package!.checks.find(c => c.id === a.conflict!.check)?.owner ?? null) : null, ...(a.missing ?? []).map(m => m.split('.')[0]!)].filter((r): r is string => !!r && roles.includes(r)) : roles)
             : [];
+          const approval = needsOwner
+            ? { key: 'accept-with-note', label: 'Accept as is, with a note', consequence: 'the package is delivered with the discrepancy noted' }
+            : { key: 'approve', label: 'Approve the package', consequence: 'the package is delivered and the organ dissolves' };
           const choices = [
-            ...(needsOwner ? [{ key: 'accept-with-note', label: 'Accept as is, with a note', consequence: 'the package is delivered with the discrepancy noted' }]
-              : [{ key: 'approve', label: 'Approve the package', consequence: 'the package is delivered and the organ dissolves' }]),
+            // a repair-owner package offers no acceptance while a part can still go back — once no part can (the rework budget is
+            // spent), «accept with a note» stays so the owner keeps a real choice (12-08 rehearsal 2 D1: «Stop here» alone → the
+            // decision ledger refused a one-option card → Failed while the stage said «goal met»)
+            ...(needsOwner && spec.package!.conflict.repairOwner && sendBack.length ? [] : [approval]),
             ...[...new Set(sendBack)].map(r => ({ key: `rework-${r}`, label: `Send ${r} back to rework`, consequence: `a new ${r} Elan redoes its part, the captain re-checks and asks again` })),
             { key: 'stop', label: 'Stop here', consequence: 'the organ dissolves without delivering the package' },
           ];
@@ -397,6 +449,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
           if ('refused' in raised) {
             deps.log?.('elan.organ.human-refused', { organ: spec.id, node, why: raised.refused });
             humanLog.push({ node, decision: null, choice: null, by: null, refused: raised.refused });
+            undelivered = `the owner's card could not be raised (${raised.refused})`;
             emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'human.refused', node, ask: q.problem, refused: raised.refused,
               say: `The owner's card could not be raised (${raised.refused}) — the package stays undelivered.` }]);
           } else {
@@ -407,6 +460,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
             while (!got && deps.now().getTime() < waitUntil) { await deps.sleep(input.tickEveryMs); got = deps.human.answer(raised.id); }
             humanLog.push({ node, decision: raised.id, choice: got?.choice ?? null, by: got?.by ?? null });
             const at2 = deps.now().toISOString();
+            undelivered = !got ? `no owner answer on ${raised.id}` : got.choice === 'stop' ? `the owner stopped at ${node}` : null;
             if (!got) emit([{ v: 1, seq: seq + 1, at: at2, organ: spec.id, gen, type: 'human.timeout', node, decision: raised.id, say: `No answer on ${raised.id} within ${spec.signOff?.waitMin ?? 0} min — the package stays undelivered.` }]);
             else {
               emit([{ v: 1, seq: seq + 1, at: at2, organ: spec.id, gen, type: 'human.answered', node, decision: raised.id, choice: got.choice, by: got.by, say: `The owner answered ${got.choice} (${got.by}).` }]);
@@ -414,20 +468,21 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
               const role = /^rework-(.+)$/u.exec(got.choice)?.[1];
               if (role && roles.includes(role)) {
                 packaged = false;
-                const base = units.find(u => u.role === role);
-                const fix: LiveUnit = { id: `${role}-owner-${humanRounds}`, role, goal: `${base?.goal ?? role} — rework: the owner sent this part back at ${node} (${raised.id})` };
-                units.push(fix); unitById.set(fix.id, fix);
+                const fix = rework(role, `owner-${humanRounds}`, `the owner sent this part back at ${node} (${raised.id})`);
                 emit([{ v: 1, seq: seq + 1, at: at2, organ: spec.id, gen, type: 'signal.sent', kind: 'send-back', role, unit: fix.id, say: `The ${role} part goes back for rework.` }]);
               }
             }
           }
-        } else if (needsOwner) emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'human.needed', node: spec.package!.package.id, ask: askText }]);
+        } else if (needsOwner) {
+          undelivered = `owner judgment needed — ${askText}`;
+          emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'human.needed', node: spec.package!.package.id, ask: askText }]);
+        } else undelivered = null;
       }
     }
     const pending = units.filter(u => !done.has(u.id)).map(u => ({ id: u.id, since, ...(u.files ? { files: [...u.files] } : {}), ...(u.role ? { role: u.role } : {}) }));
     let res: OrganTickResult;
     try {
-      res = await deps.tick({ pending, members, stages, failureReasons, liveUnits: units, hands: null }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}) });
+      res = await deps.tick({ pending, members, stages, failureReasons, liveUnits: units, hands: null }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}), ...(undelivered ? { undelivered } : {}) });
     } catch (e) {
       if (!(e instanceof OrganGenerationFenced)) throw e;
       emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'organ.fenced', say: 'Driver stopped: organ generation changed.' }]);
@@ -492,5 +547,8 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   const lastAnswer = humanLog.at(-1);
   const delivered = note !== null && (!spec.package || !deps.aggregate
     || (!!lastAgg && (lastAnswer ? ['approve', 'accept-with-note'].includes(lastAnswer.choice ?? '') : (lastAgg.outcome === 'package-ok' && !(deps.human && spec.signOff)))));
-  return { dissolved: note !== null, delivered, note, ticks, outputs, elans: history, released, events, moves: allMoves, aggregates, asks: desk.asks(), human: humanLog };
+  const strictDelivery = !spec.package?.conflict.repairOwner ||
+    (lastAgg?.outcome === 'package-ok' && (!spec.signOff || lastAnswer?.choice === 'approve'))
+    || (lastAnswer?.choice === 'accept-with-note' && lastAnswer.node === 'ask-owner');
+  return { dissolved: note !== null, delivered: delivered && strictDelivery, note, ticks, outputs, elans: history, released, events, moves: allMoves, aggregates, asks: desk.asks(), human: humanLog };
 }

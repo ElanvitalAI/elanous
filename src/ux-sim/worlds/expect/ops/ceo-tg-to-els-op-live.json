@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CEO-TG-ELS-OP-1": {
+      "expect": "green",
+      "greenSince": "CEO-TG-TO-ELS-OP-LIVE-1 (verification pending)",
+      "reason": "CEO-TG-TO-ELS-OP-LIVE-1 왕복 축: 허용 채팅 CEO 텔레그램 메시지 accepted → 대기 1행 → from=CEO to=OP coord 봉투(ELS 채널 포스트) → seen → answered → 같은 chat/messageId/thread 회신 1건 → counts 0/1/0"
+    },
+    "ops/CEO-TG-ELS-OP-2": {
+      "expect": "green",
+      "greenSince": "CEO-TG-TO-ELS-OP-LIVE-1 (verification pending)",
+      "reason": "CEO-TG-TO-ELS-OP-LIVE-1 비활성 채널 축 1: 발송 불가 채널의 답장은 outbox(ceo_authorized_outbox)에 영수로 남는다(state 'reply-pending' · counts.outbox 1 · audit 'answer-send-failed') — 예외가 아니라 영수이며, 채널 복구 뒤 retryOutbox 로 정확히 한 번 전송된다(audit 'outbox-retried' · counts 0/1/0)"
+    },
+    "ops/CEO-TG-ELS-OP-3": {
+      "expect": "green",
+      "greenSince": "CEO-TG-TO-ELS-OP-LIVE-1 (verification pending)",
+      "reason": "CEO-TG-TO-ELS-OP-LIVE-1 비활성 채널 축 2: 채널 전체 장애(sendReply false + 우편 봉투 post throw)에서도 메시지는 accepted·대기열 생존, 실패는 from=CEO 봉투 영수로 남는다('answer-send-failed' · counts.outbox 1), 재부팅 뒤 손실 없이 정확히 한 번 답장되어 counts 0/1/0"
+    }
+  }
+}

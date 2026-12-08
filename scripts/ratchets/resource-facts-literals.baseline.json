@@ -615,7 +615,8 @@
     "scripts/ops/rail-catchup.py": 6,
     "scripts/ops/rail-now.sh": 10,
     "src/ux-sim/sim-world/ops/relay-body-live-proof.ts": 12,
-    "src/ux-sim/worlds/expect/ops/relay-body-live-proof.json": 1
+    "src/ux-sim/worlds/expect/ops/relay-body-live-proof.json": 1,
+    "src/ux-sim/sim-world/land/host-gone-regate-fallback.ts": 4
   },
   "account": {
     "graphs/policies/llm/accounts.yaml": 4,

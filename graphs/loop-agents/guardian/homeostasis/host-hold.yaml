@@ -1,13 +1,17 @@
-# Prescription action `hold-out-of-placement` (infra class reach) — hold the prescribed host out of placement (the maintenance
-# hold the kit owns · re-admitted by the disk/load playbooks when they measure it recovered, or by hand).
+# Reachability prescription for a single host, confirmed against a fleet sweep.
 playbook_id: guardian-host-hold
 duty: hold-out-of-placement
 owner: guardian
 recipe: K-GUARDIAN-DUTY-HOSTS
 for_each: hosts
-entry_node: hold
+inputs: { unreachable_runs: 1 }
+entry_node: reach
 nodes:
+  - { node_id: reach, op: hosts.reach }
+  - { node_id: include, op: host.include }
   - { node_id: hold, op: host.exclude }
   - { node_id: done, kind: gate }
 edges:
+  - { from: reach, on: outcome, map: { unreachable: hold, recovered: include, ok: done } }
+  - { from: include, on: outcome, map: { '*': done } }
   - { from: hold, on: outcome, map: { '*': done } }

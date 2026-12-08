@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-PROJECT-LINK-NEXT": { "expect": "green", "reason": "Next project stack, tokens and component locations are persisted.", "greenSince": "2026-12-09" },
+    "desktop/DESIGN-PROJECT-LINK-UNSUPPORTED": { "expect": "green", "reason": "Unsupported projects are refused without a design directory.", "greenSince": "2026-12-09" },
+    "desktop/DESIGN-PROJECT-LINK-IDEMPOTENT": { "expect": "green", "reason": "Repeated links produce identical bytes.", "greenSince": "2026-12-09" },
+    "desktop/DESIGN-PROJECT-LINK-EVENT": { "expect": "green", "reason": "A synthetic request reaches the event entry point and persists the link.", "greenSince": "2026-12-09" }
+  }
+}

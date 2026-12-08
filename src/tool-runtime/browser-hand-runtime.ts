@@ -15,6 +15,7 @@ import type { ToolRuntime, ToolRuntimeContext } from './types.js';
 import { coordinateBrowserRoundtrip } from '../agent-mission/browser-roundtrip-coordinator.js';
 import { appendRunLedgerEntry } from '../self-implement/run-ledger.js';
 import { getHarnessRunId } from '../harness/harness-space.js';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SELECTION_COMMENT = '이것도 반영';
@@ -32,6 +33,8 @@ export interface BrowserHandArgs {
   alternateUrl?: string;
   includeThisToo?: boolean;
   selection?: { text?: string; tab?: string };
+  dial?: string;
+  actionKind?: string;
 }
 
 export interface BrowserHandRepairNode extends Record<string, unknown> {
@@ -209,6 +212,7 @@ export async function dispatchBrowserHand(args: BrowserHandArgs, _ctx?: ToolRunt
   const runId = _ctx?.runId || getHarnessRunId() || undefined;
   const browserActDeps = {
     ...deps.browserActDeps,
+    errandLedger: deps.browserActDeps?.errandLedger ?? new DecisionLedger(),
     ...(_ctx?.runId
       ? { getRunId: () => _ctx.runId! }
       : deps.browserActDeps?.getRunId
@@ -263,7 +267,9 @@ export async function dispatchBrowserHand(args: BrowserHandArgs, _ctx?: ToolRunt
     };
     try {
       return await (deps.browserAct ?? performBrowserAction)({
-        url: actionUrl, target, armed: true, entryPoint: 'tool-runtime/browser-hand', ...(persona ? { persona } : {}),
+        url: actionUrl, target, armed: true, entryPoint: 'tool-runtime/browser-hand',
+        errand: { dial: args.dial, actionKind: args.actionKind ?? 'click' },
+        ...(persona ? { persona } : {}),
       }, { ...browserActDeps, observe, reversibilityPolicy: 'navigation-only' });
     } catch (error) {
       // Only classified session failures enter the one-shot alternate path;
@@ -405,6 +411,8 @@ export const browserHandRuntime: ToolRuntime<BrowserHandArgs, BrowserHandResult>
       properties: {
         url: { type: 'string' }, target: { type: 'string', description: 'CSS selector of the element to click.' },
         armed: { type: 'boolean', description: 'Must be true only after explicit human approval.' },
+        dial: { type: 'string', enum: ['ask', 'normal', 'trust'], description: 'Errand autonomy dial; omitted uses policy default.' },
+        actionKind: { type: 'string', description: 'Declared action intent. DOM classification may only make it stricter.' },
         linearSubtaskId: { type: 'string', description: 'Linear issue UUID of the active subtask.' },
         alternateUrl: { type: 'string', description: '로그인·페이월 시 1회만 이동할 대체 출처. persona actionHosts에 포함되어야 합니다.' },
         persona: { type: 'string', description: '허용 호스트가 선언된 브라우저 페르소나 ID.' }, includeThisToo: { type: 'boolean' },
@@ -418,6 +426,8 @@ export const browserHandRuntime: ToolRuntime<BrowserHandArgs, BrowserHandResult>
       url: args.url,
       target: args.target,
       armed: args.armed,
+      ...(args.dial ? { dial: args.dial } : {}),
+      ...(args.actionKind ? { actionKind: args.actionKind } : {}),
       ...(args.persona ? { persona: args.persona } : {}),
       ...(args.alternateUrl ? { alternateUrl: args.alternateUrl } : {}),
       humanSelection: {

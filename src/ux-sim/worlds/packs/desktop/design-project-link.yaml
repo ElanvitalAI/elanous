@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-PROJECT-LINK-NEXT
+    module: src/ux-sim/sim-world/desktop/design-project-link.ts
+  - id: DESIGN-PROJECT-LINK-UNSUPPORTED
+    module: src/ux-sim/sim-world/desktop/design-project-link.ts
+  - id: DESIGN-PROJECT-LINK-IDEMPOTENT
+    module: src/ux-sim/sim-world/desktop/design-project-link.ts
+  - id: DESIGN-PROJECT-LINK-EVENT
+    module: src/ux-sim/sim-world/desktop/design-project-link.ts

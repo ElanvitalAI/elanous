@@ -21,12 +21,14 @@ function world(o: { last: () => string | null | undefined; installed?: boolean; 
 
 describe('trigger-clock — the outside clock of the registry tick', () => {
   test('the shipped policy pack parses to the documented numbers', () => {
-    expect(parseTriggerClockPolicy(readFileSync(triggerClockPolicyPath(), 'utf8'))).toEqual({ staleAfterMin: 6, wakeEveryMin: 10, cardAfterMin: 20, cardEveryH: 6, owner: 'OP' });
+    expect(parseTriggerClockPolicy(readFileSync(triggerClockPolicyPath(), 'utf8'))).toEqual({ staleAfterMin: 6, wakeEveryMin: 10, cardAfterMin: 0, cardEveryH: 6, owner: 'OP' });
   });
 
   test('a malformed pack is refused, never a silent default', () => {
     expect(() => parseTriggerClockPolicy('version: 1\nclock: { owner: OP, stale_after_min: 0 }')).toThrow('trigger-clock policy: clock.stale_after_min must be a positive number');
     expect(() => parseTriggerClockPolicy('version: 2')).toThrow('trigger-clock policy: version must be 1');
+    expect(() => parseTriggerClockPolicy('version: 1\nclock: { owner: OP, stale_after_min: 6, wake_every_min: 10, card_after_min: -1, card_every_h: 6 }')).toThrow('trigger-clock policy: clock.card_after_min must be a number ≥ 0');
+    expect(parseTriggerClockPolicy('version: 1\nclock: { owner: OP, stale_after_min: 6, wake_every_min: 10, card_after_min: 0, card_every_h: 6 }').cardAfterMin).toBe(0);
   });
 
   test('fresh beat → nothing; a host without the schedule entry is never ticked', async () => {
@@ -67,7 +69,8 @@ describe('trigger-clock — the outside clock of the registry tick', () => {
 
   test('a failing port is a line, not a throw', async () => {
     const w = world({ last: () => iso(-30) });
-    const p = { ...w.ports(0), wake: async () => { throw new Error('spawn EACCES'); } };
-    expect(await runTriggerClock(POLICY, p)).toEqual({ status: 'unknown', line: 'trigger-clock failed — spawn EACCES', woke: false, carded: null });
+    // (a throwing wake is no longer a whole-sweep failure — the card still goes out: trigger-tick-deadman.sim.test.ts)
+    const p = { ...w.ports(0), readState: () => { throw new Error('state EACCES'); } };
+    expect(await runTriggerClock(POLICY, p)).toEqual({ status: 'unknown', line: 'trigger-clock failed — state EACCES', woke: false, carded: null });
   });
 });

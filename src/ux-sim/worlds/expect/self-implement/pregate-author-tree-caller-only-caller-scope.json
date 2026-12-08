@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/PREGATE-AUTHOR-TREE-CALLER-ONLY-CALLER-SCOPE": {
+      "expect": "green",
+      "reason": "pregate AUTHOR_TREE_DIRTY refuses only when the invoking caller worktree is dirty on the PR branch, while a clean caller with a dirty same-PR sibling worktree proceeds.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

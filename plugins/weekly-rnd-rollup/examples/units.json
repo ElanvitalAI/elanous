@@ -1,0 +1,8 @@
+[
+  {"id": "physical-ai", "role": "physical-ai", "goal": "Collect only physical-ai from physical-ai-rnd-tasks.xlsx under context/rnd in the project root."},
+  {"id": "ai", "role": "ai", "goal": "Collect only ai from ai-rnd-tasks.xlsx under context/rnd in the project root."},
+  {"id": "robotics", "role": "robotics", "goal": "Collect only robotics from robotics-rnd-tasks.xlsx under context/rnd in the project root."},
+  {"id": "rollup", "role": "rollup", "goal": "Write the rollup workbook from all division workbooks under context/rnd in the project root."},
+  {"id": "delay-judge", "role": "delay-judge", "goal": "Write the delays and decision JSON from all division workbooks under context/rnd in the project root."},
+  {"id": "report-writer", "role": "report-writer", "goal": "Write the one-page report from all division workbooks and project notes under context/rnd in the project root."}
+]

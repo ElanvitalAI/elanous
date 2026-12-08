@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/LIVE-REMOTE-BATCH-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-08 (CHILD-HARNESS-BATCH-REMOTE-SPAWN-8-2)",
+      "reason": "The live remote batch path records runId and distinct originHost and executionHost in the run ledger across seeds 1-5."
+    }
+  }
+}

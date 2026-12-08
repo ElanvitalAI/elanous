@@ -7,18 +7,15 @@ recipe: K-GUARDIAN-DUTY-HOSTS
 for_each: hosts
 inputs:
   unreachable_runs: 3
-  pressure_pct: 92
-  exclude_pct: 97
-  include_below_pct: 85
 entry_node: recipe
 nodes:
   - { node_id: recipe, op: recipe.load }
-  - { node_id: probe, op: disk.measure }
   - { node_id: reach, op: hosts.reach }
+  - { node_id: include, op: host.include }
   - { node_id: exclude, op: host.exclude }
   - { node_id: done, kind: gate }
 edges:
-  - { from: recipe, on: outcome, map: { '*': probe } }
-  - { from: probe, on: outcome, map: { '*': reach } }
-  - { from: reach, on: outcome, map: { unreachable: exclude, ok: done } }
+  - { from: recipe, on: outcome, map: { '*': reach } }
+  - { from: reach, on: outcome, map: { unreachable: exclude, recovered: include, ok: done } }
+  - { from: include, on: outcome, map: { '*': done } }
   - { from: exclude, on: outcome, map: { '*': done } }

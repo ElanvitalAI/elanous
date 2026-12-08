@@ -3,10 +3,8 @@
 // tier ladder (`llm-tier-map.ts`) so one call turns a raw input into a
 // concrete model override.
 //
-// This is the seam call-sites use. It stays PURE + injectable: the caller
-// supplies the active provider, the optional classifier `runLlm`, and the
-// enable gate. It never reads global config or calls an LLM itself — that
-// keeps it unit-testable and lets the runner own the streamLLM wiring.
+// Callers supply the active provider and enable gate. Ambiguous inputs can
+// use the Jev site or a caller-supplied classifier.
 //
 // Contract (PLAN §3.1): returns `null` — meaning "no override, keep the
 // caller's default" — whenever routing is disabled. The caller is ALSO
@@ -18,7 +16,7 @@ import type { LLMProviderName } from '../user-config/types.js';
 import { lookupLlmTierSpec } from './llm-tier-map.js';
 import { adjustTier, detectNuanceDelta } from './nuance-adjust.js';
 import type { LlmRunner } from './preset-suggest-llm.js';
-import { routeTier, type RouteTierOpts, type RouterInput, type TierRouteSource } from './task-router.js';
+import { routeTier, routeTierJev, type RouteTierOpts, type RouterInput, type TierRouteSource } from './task-router.js';
 import type { ModelTier } from './types.js';
 import type { ReasoningLevel } from '../user-config/types.js';
 
@@ -28,6 +26,9 @@ export interface AutoRouteDeps {
   /** Optional classifier LLM for the hybrid escalation. Omit for
    *  heuristic-only routing (zero per-turn LLM cost). */
   runLlm?: LlmRunner;
+  useJev?: boolean;
+  /** Injectable Jev dependencies for offline tests. */
+  jevDeps?: import('../kit/jev-decide/index.js').JevDecideDeps;
 }
 
 export interface AutoRouteResult {
@@ -37,6 +38,7 @@ export interface AutoRouteResult {
   reasoningLevel?: ReasoningLevel;
   tier: ModelTier;
   source: TierRouteSource;
+  confidence: number;
   rationale: string;
 }
 
@@ -58,7 +60,9 @@ export async function resolveAutoRoute(
   opts: ResolveAutoRouteOpts = {},
 ): Promise<AutoRouteResult | null> {
   if (!opts.enabled) return null;
-  const route = await routeTier(input, deps.runLlm, opts);
+  const route = deps.useJev
+    ? await routeTierJev(input, deps.jevDeps, opts)
+    : await routeTier(input, deps.runLlm, opts);
   let tier = route.tier;
   let rationale = route.rationale;
   if (opts.applyNuance) {
@@ -77,6 +81,7 @@ export async function resolveAutoRoute(
     reasoningLevel: spec.reasoningLevel,
     tier,
     source: route.source,
+    confidence: route.confidence,
     rationale,
   };
 }

@@ -1,4 +1,5 @@
-# DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x «앱 배포해서 쉽게 실행하는 것은 사이드 메뉴에서 어떻게? 마켓플레이스에서 강사가 배포한
+# DESKTOP-APPS-FIND-RUN (대표 12-06 20:0x «기업 스페이스 제공은 지금 무리 — 개인 차원 한정» → «From your space» became «Shared with you» ·
+# 대표 12-06 18:3x «앱 배포해서 쉽게 실행하는 것은 사이드 메뉴에서 어떻게? 마켓플레이스에서 강사가 배포한
 # Photo Booth 앱을 검색하고 실행하는 과정을 일단 심플하게 시작» · 내부 문서 `DESKTOP-SHELL-REDESIGN` §5h).
 # The desktop «Apps» screen: one search box over three rows, a one-line permission confirm the first time, the app opens
 # in a main-area cell, and the last few apps run are pinned under Apps in the side menu.
@@ -12,7 +13,8 @@ search:
 # The three rows, top to bottom. One search covers all three at once. An installed app shows only in «My apps».
 rows:
   - { id: mine, label: My apps, empty: No apps yet — run one below and it stays here. }
-  - { id: space, label: From your space, empty: Nothing published to your spaces yet. }
+  # Shared with you = apps a person gave you by code / link / QR (`eln app publish` · the compute-grant code door).
+  - { id: shared, label: Shared with you, empty: Nothing shared with you yet — paste a code or a link above. }
   - { id: market, label: Marketplace, empty: No marketplace apps match. }
 
 # What the confirm line says for each permission a manifest declares («Uses: camera, files in this project»).
@@ -27,6 +29,11 @@ permissions:
 consent:
   prefix: "Uses:"
   none: Uses nothing on this computer.
+
+# The box that takes a shared app (a code ELN-XXXX-XXXX, or the link / QR the sharer gave).
+redeem:
+  placeholder: Paste a code or link someone shared
+  button: Add
 
 # Up to this many recently run apps are pinned under Apps in the side menu (newest first · this device).
 recent:

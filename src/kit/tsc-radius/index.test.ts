@@ -19,6 +19,8 @@ base_cache: { dir: /tmp/x, lock_wait_sec: 60, keep_hours: 24 }
 slots:
   dir: /tmp/y
   mem_reserve_gb: 16
+  mem_reserve_frac: 0.25
+  optional_wait_sec: 30
   lock_stale_sec: 30
   poll_sec: 5
   wait_sec: 20

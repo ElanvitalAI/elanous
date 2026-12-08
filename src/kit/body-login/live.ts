@@ -8,6 +8,7 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSshArgs } from '../host-exec/index.js';
 import { asideApproveScript, parseAsideResult } from './aside-script.js';
+import { approveInOrder, remedyLine, type BrowserDriver, type BrowserDriverName } from './index.js';
 import type { ApproveVerdict, BodyLoginPolicy, BodyLoginPorts, BodyName, LaunchVerdict, LoginSession, ProbeVerdict } from './index.js';
 
 export interface RunResult { readonly code: number | null; readonly out: string; readonly timedOut: boolean }
@@ -212,10 +213,29 @@ export function startScript(policy: BodyLoginPolicy, body: BodyName, dir: string
 export interface LivePortDeps {
   readonly notify?: (line: string) => Promise<boolean>;
   readonly asideBin?: string;
+  /** BROWSER-OAUTH-ADAPTER — the desktop browser driver (tests inject one; default = the desktop app's bridge). */
+  readonly desktop?: BrowserDriver;
 }
 
 export function livePorts(policy: BodyLoginPolicy, deps: LivePortDeps = {}): BodyLoginPorts {
   const T = policy.timeouts;
+  const approveInAside = async (url: string, account: string | null): Promise<ApproveVerdict> => {
+    const bin = deps.asideBin ?? 'aside';
+    const work = mkdtempSync(join(tmpdir(), 'eln-body-login-aside-'));
+    try {
+      const file = join(work, 'approve.js');
+      writeFileSync(file, asideApproveScript({ url, account, policy }));
+      const r = spawnSync(bin, ['repl', '--agent', policy.browser.agentLabel, '--title', 'body login: approve sign-in', '--file', file],
+        { encoding: 'utf8', timeout: T.browserSec * 1000 + 15_000 });
+      if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return { kind: 'unavailable', detail: `${bin} is not installed` };
+      return parseAsideResult(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, r.status);
+    } finally { rmSync(work, { recursive: true, force: true }); }
+  };
+  const notify = async (line: string): Promise<boolean> => {
+    if (deps.notify) return deps.notify(line);
+    const { sendOutbound } = await import('../../domains/outbound-alert.js');
+    return sendOutbound(line, 'body-login');
+  };
   return {
     now: () => Date.now(),
     async reach(host) {
@@ -274,28 +294,59 @@ export function livePorts(policy: BodyLoginPolicy, deps: LivePortDeps = {}): Bod
       const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       return new CliSession(policy, host, body, dir, child);
     },
-    async approve(url, account): Promise<ApproveVerdict> {
-      const bin = deps.asideBin ?? 'aside';
-      const work = mkdtempSync(join(tmpdir(), 'eln-body-login-aside-'));
-      try {
-        const file = join(work, 'approve.js');
-        writeFileSync(file, asideApproveScript({ url, account, policy }));
-        const r = spawnSync(bin, ['repl', '--agent', policy.browser.agentLabel, '--title', 'body login: approve sign-in', '--file', file],
-          { encoding: 'utf8', timeout: T.browserSec * 1000 + 15_000 });
-        if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return { kind: 'unavailable', detail: `${bin} is not installed` };
-        return parseAsideResult(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, r.status);
-      } finally { rmSync(work, { recursive: true, force: true }); }
+    async approve(url, account, label = 'Signing in'): Promise<ApproveVerdict> {
+      // BROWSER-OAUTH-ADAPTER — the Elanous desktop's own browser first, then Aside, then the link to the person.
+      const drivers: Partial<Record<BrowserDriverName, BrowserDriver>> = {
+        desktop: deps.desktop ?? desktopDriver(policy, notify),
+        aside: (u, a) => approveInAside(u, a),
+        human: async (u, _a, l) => {
+          const sent = await notify(remedyLine(policy, 'open-url', { host: l, body: '', detail: u }));
+          return sent ? { kind: 'human', detail: 'the sign-in link was sent to you (no Elanous desktop and no Aside here)' } : { kind: 'unavailable', detail: 'the sign-in link could not be sent' };
+        },
+      };
+      const { verdict, via, tried } = await approveInOrder(policy.browser.order, drivers, url, account, label);
+      console.error(`[body-login] browser via=${via}${tried.length ? ` tried=${tried.join(' · ')}` : ''} verdict=${verdict.kind}`);
+      return verdict;
     },
-    async notify(line) {
-      if (deps.notify) return deps.notify(line);
-      const { sendOutbound } = await import('../../domains/outbound-alert.js');
-      return sendOutbound(line, 'body-login');
-    },
+    notify,
     async tag(host, body, state, reason) {
       const { writeHost } = await import('../../resource-ledger/host-registry.js');
       const remove = policy.registry.states.filter((s) => s !== state).map((s) => `body:${body}=${s}`);
       const plan = writeHost({ op: 'tag', host, by: policy.registry.by, reason: `eln body login: ${reason}`, addTags: [`body:${body}=${state}`], removeTags: remove });
       return { ok: plan.result === 'applied' || plan.result === 'noop', detail: `${plan.result}: ${plan.why}` };
     },
+  };
+}
+
+/** BROWSER-OAUTH-ADAPTER — run the approval in the Elanous desktop's own browser (hidden tab · the person's sign-ins) through
+ *  its bridge (desktop_browser_oauth). No desktop app running = «unavailable» (the next browser in order takes it). */
+export function desktopDriver(
+  policy: BodyLoginPolicy,
+  notify: (line: string) => Promise<boolean>,
+  call: (name: 'desktop_browser_oauth', args: Record<string, unknown>) => Promise<Record<string, unknown>> = async (name, args) => (await import('../../tool-runtime/desktop-browser-runtimes.js')).callDesktopBrowser(name, args),
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: () => number = Date.now,
+): BrowserDriver {
+  return async (url, account, label) => {
+    const authHosts = [...new Set(Object.values(policy.bodies).flatMap((b) => b.authHosts))];
+    const r = await call('desktop_browser_oauth', {
+      url, account: account ?? undefined, label, callbackHosts: [...policy.callbackHosts], autoHosts: [...authHosts, ...policy.browser.autoHosts],
+      approveButtons: [...policy.browser.approveButtons], humanMarkers: [...policy.browser.humanMarkers], maxSteps: policy.browser.maxSteps,
+    });
+    if (r.ok !== true) return { kind: 'unavailable', detail: `desktop browser: ${String(r.code ?? 'error')} ${String(r.error ?? r.output ?? '').slice(0, 120)}`.trim() };
+    if (r.kind === 'callback' && typeof r.url === 'string') return { kind: 'callback', url: r.url };
+    // The page needs the person: tell them where it waits, keep the CLI's sign-in open, and read the callback once they finish.
+    if (typeof r.pending === 'string') {
+      await notify(remedyLine(policy, 'desktop-continue', { host: label, body: '', detail: String(r.detail ?? '') }));
+      const until = now() + policy.timeouts.browserSec * 1000;
+      while (now() < until) {
+        await sleep(policy.browser.pollSec * 1000);
+        const p = await call('desktop_browser_oauth', { pending: r.pending });
+        if (p.ok === true && p.kind === 'callback' && typeof p.url === 'string') return { kind: 'callback', url: p.url };
+        if (p.ok !== true) break;
+      }
+    }
+    if (r.kind === 'ambiguous') return { kind: 'ambiguous', detail: String(r.detail ?? '') };
+    return { kind: 'human', detail: `${String(r.detail ?? 'the sign-in needs you')}${r.continue ? ` — ${String(r.continue)}` : ''}` };
   };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RUN-DOCTOR-MISSING-ORGANS": {
+      "expect": "green",
+      "reason": "Run Doctor plans executable actions and sends one owner card per day when they are all unavailable.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

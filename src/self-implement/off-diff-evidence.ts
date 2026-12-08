@@ -122,6 +122,36 @@ export function parseOffDiffEvidence(summary: string): OffDiffEvidenceParse {
 }
 
 /**
+ * ★ `ALL-ELANOUS-DIFF-LIVE-1` — 런의 **이벤트 원장**에서 일곱 측정치를 도출한다. **순수**.
+ *
+ * ⛔ **왜 이벤트에서 다시 도출하는가**: `parseOffDiffEvidence(summary)` 는 **문자열 요약**을 먹는다.
+ * 하지만 칸(부모 `ALL-ELANOUS-DIFF-LIVE`)의 완료선은 *\"A results JSON per arm with the 7 measures,
+ * **produced from the run's events**\"* 다 — 원천이 자식이 조립한 요약이 아니라 **런 자체의 이벤트**여야 한다.
+ * 컨덕터는 매 파트가 끝날 때 `receipt` 이벤트를 남기고 그 `receipt.summary` 에 파트가 **확인한 것**을
+ * 싣는다(`CopilotReceipt`). 이벤트 원장은 이미 디스크(`<stateRoot>/copilot/<runId>/events.jsonl`)에
+ * 있으므로, 도출은 이벤트를 읽어 요약을 재구성하는 것만으로 끝난다.
+ *
+ * ⚠️ **요약은 조립하지 않는다** — 각 `receipt.summary` 를 그대로 줄바꿈으로 이어 붙인다. 파서의
+ * 계약(`#5920` 리뷰)은 "버린 것을 세어 남긴다"와 "짝을 발명하지 않는다"다. 여기서 텍스트를 재배열하거나
+ * 거르면 **같은 원장에서 다른 측정치**가 나온다. `receipt.summary` 는 conductor가 조립한 그 문자열이며,
+ * 파싱이 분류를 담당한다.
+ * ⛔ `pane-message.text` 를 원천에 섞지 않는다 — 진행 중 화면 글은 receipt 와 다른 예산·다른 신뢰이고,
+ * 섞으면 고아 `RESULT:` 가 파서의 `orphanResult` 를 오르게 한다(있지도 않은 결손을 만든다).
+ * ⛔ 순서를 보존한다 — `seq` 순이 아니면 최신 라운드의 증거가 판정 대상이라는 원칙이 깨진다.
+ */
+export function measuresFromRunEvents(events: readonly unknown[]): OffDiffEvidenceParse {
+  const summaries: string[] = [];
+  for (const event of events) {
+    if (typeof event !== 'object' || event === null) continue;
+    const { type, receipt } = event as { type?: unknown; receipt?: { summary?: unknown } };
+    if (type !== 'receipt') continue;
+    const summary = receipt?.summary;
+    if (typeof summary === 'string') summaries.push(summary);
+  }
+  return parseOffDiffEvidence(summaries.join('\n'));
+}
+
+/**
  * 자식 프롬프트에 실을 안내. ⛔ **행위를 부르지 않는다** — `featurePrompt` 의 범위 제한
  * (*"git commit/push/PR/브랜치 조작 금지"*)과 충돌하면 자식이 멈춘다(실측: 그래서 런이 죽었다).
  */

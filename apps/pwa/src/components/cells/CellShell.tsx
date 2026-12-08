@@ -46,6 +46,7 @@ import { newSplitTerminalId } from '@/components/terminal/pane-split-state';
 import {
   defaultLauncher,
   LAST_LAUNCHER_KEY,
+  pickedLauncherToStart,
   launcherStartLine,
   loadPaneLayout,
   paneKeyAction,
@@ -104,7 +105,7 @@ import {
   type DesktopCellLayoutPolicy,
 } from '@/lib/cell-layout';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
-import { BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest } from '../../../../../src/maturity/desktop-browser-rail';
+import { BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserOpenConsoleLines, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest } from '../../../../../src/maturity/desktop-browser-rail';
 
 const mint = (kind: CellKind): string => mintCellId(kind, Date.now(), Math.random());
 
@@ -112,6 +113,12 @@ const mint = (kind: CellKind): string => mintCellId(kind, Date.now(), Math.rando
 function nativeLine(body: string): void {
   // eslint-disable-next-line no-console -- the console is the wire to the desktop main process
   console.info(`elanous-cells ${body}`);
+}
+
+/** DESKTOP-BROWSER-SKEW — open the browser on whichever wire this desktop main speaks (browserOpenConsoleLines). */
+function openBrowserLine(mainSpeaksCells: boolean): void {
+  // eslint-disable-next-line no-console -- the console is the wire to the desktop main process
+  for (const line of browserOpenConsoleLines(mainSpeaksCells)) console.info(line);
 }
 
 function sessionStore(): Storage | null {
@@ -333,7 +340,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       .catch((e: unknown) => debugLog('desktop.cells.destroy-error', { terminalId, reason: String(e) }));
   }, [client, sessionId]);
 
-  /** A new terminal cell: it asks what to run (the picker) and takes the focus. */
+  /** A new terminal cell: a menu pick (installed) starts that agent at once; plain ⌘T keeps the multi-add flow. */
   const addTerminals = useCallback((count: number): void => {
     const current = stateRef.current;
     if (!current) return;
@@ -345,7 +352,18 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     debugLog('desktop.cells.new', { kind: 'terminal', cells: next.cells.length, requested: count, added: available });
     if (next !== current) commit(next);
   }, [commit, policy]);
-  const newTerminal = useCallback(() => addTerminals(1), [addTerminals]);
+  /** DESKTOP-AGENT-DROPDOWN — the sidebar menu picked an installed agent: that one starts at once, no tiles step. */
+  const newTerminal = useCallback((picked?: string): void => {
+    if (!picked) { addTerminals(1); return; }
+    const startNow = pickedLauncherToStart(picked, launchers);
+    const s = stateRef.current;
+    if (!s) return;
+    const id = mint('terminal');
+    const next = openCell(s, { id, kind: 'terminal', terminalId: newSplitTerminalId(Date.now(), Math.random()), launcher: startNow }, policy);
+    if (startNow && next !== s) { setLastLauncher(startNow); try { storage()?.setItem(LAST_LAUNCHER_KEY, startNow); } catch { /* the pick still applies */ } }
+    debugLog('desktop.cells.new', { kind: 'terminal', cells: next.cells.length, refused: next === s, launcher: startNow });
+    commit(next);
+  }, [addTerminals, commit, launchers, policy]);
   const split = useCallback(() => {
     if (desktopSpaces && spaceRef.current === 'chat') changeMode({ kind: 'split' });
     newTerminal();
@@ -437,7 +455,8 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       const command = parseTerminalPanesCommand((event as CustomEvent).detail);
       if (!command) return;
       if (spaceRef.current !== 'terminal') return;
-      if (command.action === 'new') newTerminal();
+      // DESKTOP-AGENT-DROPDOWN: the agent was picked on the menu — the new cell starts it at once (no tiles step).
+      if (command.action === 'new') newTerminal(command.launcher);
       else if (command.action === 'focus') focus(command.paneId);
     };
     const onRequestTerminals = (event: Event): void => {
@@ -479,12 +498,17 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   // DESKTOP-BROWSER-AS-CELL — the desktop main's browser and Files views are cells. Say hello once the cells are drawn (main
   // then gives the app view the whole window), fold main's reports into the cells, and tell main where those cells are.
   const [nativeTitle, setNativeTitle] = useState('');
+  // DESKTOP-BROWSER-SKEW — does this desktop main speak the cells wire? (an older desktop app never answers the hello)
+  const mainSpeaksCells = useRef(false);
+  const [speaksCells, setSpeaksCells] = useState(false);
   const loaded = state !== null;
   // A layout effect declared before the hello's: the listener is up before «hello» goes out, so main's first answer to it
   // (dedup'd on main's side — never resent) cannot land before anyone listens.
   useLayoutEffect(() => {
     if (!loaded) return;
     const onNative = (event: Event): void => {
+      // DESKTOP-BROWSER-SKEW — main answered on the cells wire (it always does right after «hello»).
+      if (!mainSpeaksCells.current) { mainSpeaksCells.current = true; setSpeaksCells(true); debugLog('desktop.cells.wire', { speaks: true }); }
       const native = parseNativeCellsState((event as CustomEvent).detail);
       const s = stateRef.current;
       if (!native || !s) return;
@@ -541,7 +565,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
         const step = railBrowserRequest(s);
         railAwaiting.current = step.awaitingFocus;
         debugLog('desktop.cells.rail-browser', { line: step.line ?? 'focus', cells: s.cells.length });
-        if (step.line) nativeLine(step.line);
+        if (step.line) openBrowserLine(mainSpeaksCells.current);
         if (step.state !== s) commit(step.state);
       }
     }
@@ -671,18 +695,18 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
             </button>
           )}
           {state && !state.cells.some((c) => c.id === BROWSER_CELL_ID && !c.poppedOut) && (
-            <button type="button" onClick={() => nativeLine('open browser')} title="Open the browser as a cell (⌘⇧B)" aria-label="Open the browser"
+            <button type="button" onClick={() => { debugLog('desktop.cells.browser-button', { wire: mainSpeaksCells.current ? 'cells' : 'old-desktop' }); openBrowserLine(mainSpeaksCells.current); }} title="Open the browser (⌘⇧B)" aria-label="Open the browser"
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground">
               <Globe className="h-3.5 w-3.5" aria-hidden="true" /> Browser
             </button>
           )}
-          {state && !state.cells.some((c) => c.id === FILES_CELL_ID) && (
+          {state && speaksCells && !state.cells.some((c) => c.id === FILES_CELL_ID) && (
             <button type="button" onClick={() => nativeLine('open files')} title="Open the files as a cell (⌘⇧E)" aria-label="Open the files"
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground">
               <FolderTree className="h-3.5 w-3.5" aria-hidden="true" /> Files
             </button>
           )}
-          <button type="button" disabled={atLimit} onClick={newTerminal} title={atLimit ? `At most ${policy.cells.maxCells} cells` : 'New terminal cell (⌘T)'} aria-label="New terminal cell"
+          <button type="button" disabled={atLimit} onClick={() => newTerminal()} title={atLimit ? `At most ${policy.cells.maxCells} cells` : 'New terminal cell (⌘T)'} aria-label="New terminal cell"
             className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground disabled:opacity-40">
             <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Terminal
           </button>

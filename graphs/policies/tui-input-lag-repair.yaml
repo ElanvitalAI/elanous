@@ -1,0 +1,6 @@
+# A latency breach opens a recovery attempt after typing pauses.
+# The 12-05 incident showed key-to-paint p90 at 3.4 s for six hours.
+window_keys: 20
+window_ms: 60000
+p90_limit_ms: 1000
+retry_ms: 600000

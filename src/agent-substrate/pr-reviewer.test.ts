@@ -6,7 +6,7 @@ import {
   worseReviewVerdict, reviewPullRequest, parseReviewResult, buildReviewPrompt, renderReview,
   splitDiffByFile, budgetFileDiff, budgetedDiff, diffSection, diffShownPercent, reviewDiffCharLimit, budgetReviewerContext, capReviewImages,
   planReviewChunks, foldReviewResults, reviewMaxPasses,
-  isScopeRevertMustFix, isNoneSentinelFinding, NO_VERDICT_LINE_REASON, type ReviewInput, type ReviewerContextItem,
+  isScopeRevertMustFix, isNoneSentinelFinding, NO_VERDICT_LINE_REASON, type ReviewInput, type ReviewerContextItem, type ReviewResult,
 } from './pr-reviewer.js';
 
 describe('REVIEW-ROUND-REAUTHOR — r3+ 분류 그림자', () => {
@@ -760,6 +760,18 @@ describe('reviewPullRequest — llmReview seam·fail-soft·reviewed 구분', () 
     const failed = await reviewPullRequest(withAcceptance, async () => { throw new Error('review backend unavailable'); });
     expect(failed).toMatchObject({ verdict: 'pass', reviewed: false, failureReason: 'review backend unavailable' });
     expect(renderReview(failed)).toBe('⚠️ 자율 PR 리뷰: 리뷰 안 돎 — 사유 review backend unavailable (통과 판정 아님)');
+  });
+  it('REVIEW-REFUSAL-REASON-VISIBLE: a refused review (no failureReason · error ⊕ refusal codes) names its reason, never «미상»', () => {
+    // 12-08 #44178: delta diff over budget → `self review` printed «리뷰 안 돎 — 사유 미상» five times across terra · ACP · grok;
+    // the reason (and the `--full` way out) sat only in the --json `error` field.
+    const refused = { verdict: null, reviewed: false, error: 'PR 44178: 델타 diff 가 20,562자 예산을 초과합니다 — 전체 검사가 필요하면 --full 을 명시하십시오.',
+      refusal: 'delta-base-invalid', deltaRefusal: 'delta-diff-over-20562-chars' } as unknown as ReviewResult;
+    const line = renderReview(refused);
+    expect(line).not.toContain('미상');
+    expect(line).toContain('delta-diff-over-20562-chars');
+    expect(line).toContain('--full');
+    const codeOnly = { verdict: null, reviewed: false, refusal: 'cap-refused' } as unknown as ReviewResult;
+    expect(renderReview(codeOnly)).toBe('⚠️ 자율 PR 리뷰: 리뷰 안 돎 — 사유 cap-refused (통과 판정 아님)');
   });
   it('throw → fail-soft pass·reviewed=false', async () => {
     const r = await reviewPullRequest(input, async () => { throw new Error('down'); });

@@ -1,5 +1,6 @@
 // DESKTOP-PROJECT-CHATS — the desktop window's Chats list: grouped by project, the page's project first and open, other
 // groups fold (remembered), a chat of another project loads that project's page with the chat in its slot.
+import { LauncherIcon } from '@/components/terminal/LauncherIcon';
 import { afterEach, expect, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
@@ -45,7 +46,10 @@ async function mount(search: string, stored: Record<string, string> = {}) {
   } });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Elanous Electron/39.2.0', platform: 'MacIntel' } });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
-    localStorage, location: { search, assign: (url: string) => assigned.push(url) },
+    // href/origin: the list builds `new URL(path, window.location.href)` when it loads another project's page —
+    // since DESKTOP-NEW-CHAT the assign target is a full URL object with the new-chat flag; the mock records
+    // the browser-visible absolute string so expectations compare like a real location.assign.
+    localStorage, location: { search, href: 'http://localhost/app/chat/', origin: 'http://localhost', assign: (url: string | URL) => assigned.push(String(url)) },
   }) });
   window.addEventListener('elanous:terminal-panes', (event) => events.push({ type: event.type, detail: (event as CustomEvent).detail }));
   const client = { fetchJson: async (path: string) => {
@@ -106,10 +110,10 @@ test('a chat of the page project switches in place; a chat of another project lo
   expect(selected).toEqual(['b1']);
   expect(assigned).toEqual([]);
   await act(async () => chat('Alpha pricing').props.onClick());
-  expect(assigned).toEqual(['/app/chat/?project=alpha']);
+  expect(assigned).toEqual(['http://localhost/app/chat/?project=alpha']);
   expect(store.get('elanous.daemon.projectSession.alpha')).toBe('a2');
   await act(async () => chat('Loose question').props.onClick());
-  expect(assigned).toEqual(['/app/chat/?project=alpha', '/app/chat/']);
+  expect(assigned).toEqual(['http://localhost/app/chat/?project=alpha', 'http://localhost/app/chat/']);
   expect(store.get('elanous.daemon.sessionId')).toBe('n1');
   expect(selected).toEqual(['b1']);
 });
@@ -120,7 +124,7 @@ test('New chat in a project row starts a fresh chat there: in place for the page
   expect(selected).toHaveLength(1);
   expect(['a1', 'a2', 'b1', 'n1']).not.toContain(selected[0]);
   await act(async () => button('New chat in alpha-site').props.onClick());
-  expect(assigned).toEqual(['/app/chat/?project=alpha']);
+  expect(assigned).toEqual(['http://localhost/app/chat/?project=alpha&new-chat=']);
   const fresh = store.get('elanous.daemon.projectSession.alpha');
   expect(typeof fresh).toBe('string');
   expect(['a1', 'a2', 'b1', 'n1', selected[0]]).not.toContain(fresh);
@@ -174,16 +178,34 @@ test('a terminal row of the page project focuses that pane in place; of another 
   expect(events).toEqual([{ type: 'elanous:terminal-panes', detail: { action: 'focus', paneId: 'p1' } }]);
   expect(assigned).toEqual([]);
   await act(async () => row('claude', 'alpha-site').props.onClick());
-  expect(assigned).toEqual(['/app/chat/?project=alpha']);
+  expect(assigned).toEqual(['http://localhost/app/chat/?project=alpha']);
   expect(JSON.parse(store.get('elanous.desktop.termPanes.alpha')!).focus).toBe('q2');
   // DESKTOP-CHAT-AS-CELL — the page is asked to show the chosen pane's PTY (its cell takes the focus on load).
   expect(store.get('elanous.desktop.cells.v1.alpha.open')).toBe('split-c');
 });
 
-test('New terminal asks the terminal area for a new pane', async () => {
+test('DESKTOP-AGENT-DROPDOWN: New terminal shows the agent menu at once (icons, keys); a pick asks for a new pane with that agent', async () => {
   const { events } = await mount('?project=beta');
-  await act(async () => tree!.root.find((n) => n.type === 'button' && n.children.join('').includes('New terminal')).props.onClick());
-  expect(events).toEqual([{ type: 'elanous:terminal-panes', detail: { action: 'new' } }]);
+  // The first click shows the menu in the same render — no network answer needed (the policy's launchers).
+  await act(async () => tree!.root.find((n) => n.type === 'button' && n.props['data-new-terminal-menu-button'] !== undefined).props.onClick());
+  const items = tree!.root.findAll((n) => n.type === 'button' && n.props['data-agent-menu-item'] !== undefined);
+  expect(items.map((b) => b.props['data-agent-menu-item'])).toEqual(['claude', 'codex', 'agy', 'eln', 'shell']);
+  expect(items.map((b) => b.findAllByType(LauncherIcon).map((i) => i.props.name))).toEqual([['sparkles'], ['code'], ['rocket'], ['infinity'], ['terminal']]);
+  expect(events).toEqual([]);
+  await act(async () => items[1]!.props.onClick());
+  expect(events).toEqual([{ type: 'elanous:terminal-panes', detail: { action: 'new', launcher: 'codex' } }]);
+  expect(tree!.root.findAll((n) => n.props['data-agent-menu'] !== undefined).length).toBe(0);
+});
+
+test('DESKTOP-AGENT-DROPDOWN: the menu takes 1–5, Enter (the last pick) and Esc', async () => {
+  const { events } = await mount('?project=beta');
+  const open = async () => act(async () => tree!.root.find((n) => n.type === 'button' && n.props['data-new-terminal-menu-button'] !== undefined).props.onClick());
+  const key = async (k: string) => act(async () => tree!.root.find((n) => n.props['data-agent-menu'] !== undefined).props.onKeyDown({ key: k, metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} }));
+  await open(); await key('4');
+  await open(); await key('Escape');
+  expect(tree!.root.findAll((n) => n.props['data-agent-menu'] !== undefined).length).toBe(0);
+  await open(); await key('Enter'); // nothing remembered in this test storage → the first installed one (Claude Code)
+  expect(events.map((e) => (e.detail as { launcher?: string }).launcher)).toEqual(['eln', 'claude']);
 });
 
 // DESKTOP-NEW-PROJECT (§5g) — «New project» sits under New terminal; a chat's ⋯ menu moves it to another project.

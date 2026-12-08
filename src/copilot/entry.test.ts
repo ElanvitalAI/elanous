@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { CopilotCheck } from './events.js';
 import { acceptedChecks, checkLabel, defaultEntryProject, entryAsks, unsafePath } from './entry.js';
+import { isQuestionLine } from './entry-draft.js';
 
 describe('entryAsks', () => {
   test('a conversation without a project asks one project question; one with a project asks none', () => {
@@ -73,4 +74,10 @@ describe('checkLabel', () => {
     expect(checkLabel({ id: 'c1', kind: 'command', argv: ['bun', 'test'] })).toBe('`bun test` succeeds');
     expect(checkLabel({ id: 'j1', kind: 'judge', question: 'Is it done?', paths: [] })).toBe('Is it done?');
   });
+});
+
+// BRILS-REHEARSAL-1208 D9 — questions skip the goal draft; work requests still draft.
+test('isQuestionLine: questions yes · requests no', () => {
+  for (const q of ['로봇사업부 과제 몇 개야?', '지연된 과제는 뭐야', '이번 주 예산 얼마야？', 'How many tasks are delayed?', 'what changed this week', '담당자가 누구지']) expect(isQuestionLine(q)).toBe(true);
+  for (const r of ['주간 R&D 취합으로 이번 주 보고 패키지 만들어줘', '어떻게 하면 좋을지 계획 세워줘', '이 폴더 정리해줘', '매주 월요일 8시에 걸어줘', 'Build a landing page for the demo']) expect(isQuestionLine(r)).toBe(false);
 });

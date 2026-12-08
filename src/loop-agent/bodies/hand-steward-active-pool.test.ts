@@ -3,6 +3,9 @@
 // assigns 0 cells to IDLE terra/codex hands, caps eln tabs to 2 grok + 2 or-glm (per-host spread),
 // and keeps Claude Code / agy main hands unaffected.
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { filterByActivePool, llmActivePool } from '../../kit/resource-facts/llm-pack.js';
 import type { AgentCard } from '../card.js';
 import { emptyAgentState } from '../memory.js';
@@ -124,28 +127,33 @@ describe('HANDS-ACTIVE-POOL-WIRE (hands.yaml active_pool enforced in DSP hand-st
     };
 
     const card = makeCard();
-    const body = createBody({ stateRoot: '/tmp', card }, deps);
-    const ctx: BodyCtx = { card, state: emptyAgentState(), now: new Date(t0), recall: null, level: 'live' };
-    const obs = await body.observe(ctx);
-    expect(obs.kpi).toBe(6); // 2 main + 2 grok + 2 or-glm
-    const planned = body.plan(obs, ctx);
-    expect(planned).toHaveLength(6);
+    const stateRoot = mkdtempSync(join(tmpdir(), 'dsp-active-pool-'));
+    try {
+      const body = createBody({ stateRoot, card }, deps);
+      const ctx: BodyCtx = { card, state: emptyAgentState(), now: new Date(t0), recall: null, level: 'live' };
+      const obs = await body.observe(ctx);
+      expect(obs.kpi).toBe(6); // 2 main + 2 grok + 2 or-glm
+      const planned = body.plan(obs, ctx);
+      expect(planned).toHaveLength(6);
 
-    for (const act of planned) {
-      const r = await body.actions[act.action]!.run(act.target, { ...ctx, obs, by: 'DSP' });
-      expect(r.ok).toBe(true);
+      for (const act of planned) {
+        const r = await body.actions[act.action]!.run(act.target, { ...ctx, obs, by: 'DSP' });
+        expect(r.ok).toBe(true);
+      }
+
+      const assignedSeats = assigned.map((a) => a.seat);
+      expect(assignedSeats.filter((s) => s.includes('TERRA') || s.includes('CODEX'))).toEqual([]);
+      expect(assignedSeats.filter((s) => s.startsWith('HAND-GROK-'))).toHaveLength(2);
+      expect(assignedSeats.filter((s) => s.startsWith('HAND-GLM-'))).toHaveLength(2);
+      expect(assignedSeats).toContain('HAND-CC-1');
+      expect(assignedSeats).toContain('HAND-AGY-1');
+
+      // Defense-in-depth: direct assign action against an excluded terra hand is refused fail-closed.
+      const refused = await body.actions.assign!.run('CELL-9@HAND-TERRA-1', { ...ctx, obs, by: 'DSP' });
+      expect(refused.ok).toBe(false);
+      expect(refused.line).toContain('active_pool');
+    } finally {
+      rmSync(stateRoot, { recursive: true, force: true });
     }
-
-    const assignedSeats = assigned.map((a) => a.seat);
-    expect(assignedSeats.filter((s) => s.includes('TERRA') || s.includes('CODEX'))).toEqual([]);
-    expect(assignedSeats.filter((s) => s.startsWith('HAND-GROK-'))).toHaveLength(2);
-    expect(assignedSeats.filter((s) => s.startsWith('HAND-GLM-'))).toHaveLength(2);
-    expect(assignedSeats).toContain('HAND-CC-1');
-    expect(assignedSeats).toContain('HAND-AGY-1');
-
-    // Defense-in-depth: direct assign action against an excluded terra hand is refused fail-closed.
-    const refused = await body.actions.assign!.run('CELL-9@HAND-TERRA-1', { ...ctx, obs, by: 'DSP' });
-    expect(refused.ok).toBe(false);
-    expect(refused.line).toContain('active_pool');
   });
 });

@@ -60,7 +60,7 @@ export function registerMsgWaitForCommands(msg: Command, deps: MsgWaitForCliDeps
   };
 
   msg.command('wait-for <condition>')
-    .description('Arm a self wake bound to a commitment ledger entry: time:<dur> · pr-merged:<N> · review:<N> · mail-reply:<M> · file:<path> · pregate-receipt:<PR>[@head] · cell-status:<id>=green|owner=<seat> · seat-idle:<seat> · file-exists:<path> · mail-from:<seat>')
+    .description('Arm a self wake bound to a commitment ledger entry: time:<dur> · pr-merged:<N> · review:<N> · mail-reply:<M> · file:<path> · pregate-receipt:<PR>[@head] · cell-status:<id>=green|owner=<seat> · seat-idle:<seat> · file-exists:<path> · mail-from:<seat> · kpi:<metric><=N')
     .requiredOption('--notify <seat>', 'seat whose mailbox receives the fired/expired notice')
     .requiredOption('--commitment <id>', 'commitment ledger entry this waker is bound to (required)')
     .option('--within <dur>', 'horizon (30s · 10m · 2h); default 10m for mail-reply (then one reminder to the counterpart, 5 more min, then cancelled with a result) · other conditions default to the max horizon · ceiling = max horizon')

@@ -38,6 +38,7 @@ export function historyStamp(iso: string, timeZone?: string): string {
 
 const SOURCE_LABEL: Readonly<Record<AgentDump['timeline'][number]['source'], string>> = { journal: '행동', case: '판단', exec: '실행', fire: '발화' };
 const BAD = new Set(['failed', 'denied', 'exception', 'timeout', 'refused']);
+// memo-skipped is a finished neutral window and keeps the plain tone.
 const WARN = new Set(['deferred', 'retry-wait', 'stale-skipped']);
 
 /** The history, oldest first. `thread` = the tab's conversation (CROWN / seats ↔ the agent) · `address` = the agent's mail address. */

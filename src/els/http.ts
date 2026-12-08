@@ -19,7 +19,8 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { withNewDefaults } from './cli-args.js';
 import { parseAddress } from './address.js';
-import { checkUniqueSeat, type ElsCore, type ElsResult } from './core.js';
+import { checkUniqueSeat } from './pane-seat-identity.js';
+import type { ElsCore, ElsResult } from './core.js';
 import { isTailnetOrLoopback } from './hosts.js';
 import { createLineDecoder } from './wire.js';
 

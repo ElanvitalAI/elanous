@@ -5,11 +5,12 @@ import type { SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { parse as parseYaml } from 'yaml';
 import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
 import { pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
-import { dispatchOnce, fileDeskStore, finish, isInfraOutcome, launchZeroIncidents, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
+import { dispatchLaneRoom, dispatchOnce, fileDeskStore, finish, isInfraOutcome, launchZeroIncidents, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
 import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 import { butlerHome } from '../../judge-butler/memory.js';
@@ -51,6 +52,15 @@ function readLiveTestSlots(nowMs: number, stateRoot: string): { cap: number; hos
     const sl = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
     return sl.liveTestSlots({ now: nowMs, stateRoot });
   } catch { return null; }
+}
+
+function liveDispatchRoom(stateRoot: string, nowMs: number) {
+  const testSlots = readLiveTestSlots(nowMs, stateRoot);
+  return {
+    room: (lane: string) => liveRoom(lane, nowMs, stateRoot),
+    laneCap: (lane: string) => lane === 'pregate' ? testSlots?.cap ?? null : null,
+    laneHostOrder: (lane: string) => lane === 'pregate' ? testSlots?.hostOrder ?? null : null,
+  };
 }
 
 /** STAGE-SLOTS-BY-PRESSURE (`test` stage): emit one `test` signal row per desk pass (fail-open). */
@@ -109,14 +119,12 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
   const store = liveDeskStore(stateRoot);
   const phase = liveDeskPhase(stateRoot, nowMs);
   const kinds = phase.kinds(loadJobKinds());
-  const testSlots = readLiveTestSlots(nowMs, stateRoot);
+  const capacity = liveDispatchRoom(stateRoot, nowMs);
   const report = dispatchOnce(store, kinds, {
     nowMs, runnerHost: hostname(), held: phase.held,
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { process.kill(pid, 'SIGTERM'); },
-    room: (lane) => liveRoom(lane, nowMs, stateRoot),
-    laneCap: (lane) => (lane === 'pregate' ? (testSlots?.cap ?? null) : null),
-    laneHostOrder: (lane) => (lane === 'pregate' ? (testSlots?.hostOrder ?? null) : null),
+    ...capacity,
     registryHosts: () => {
       try {
         const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
@@ -131,7 +139,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
     },
     launch: (job) => liveLaunch(job),
   });
-  recordTestStageSignal(store, report, stateRoot, nowMs, testSlots?.cap ?? null);
+  recordTestStageSignal(store, report, stateRoot, nowMs, capacity.laneCap('pregate'));
   mkdirSync(deskRoot(stateRoot), { recursive: true });
   recordLaunchZero(store, report, stateRoot, kinds.desk.launchZeroTicksMax);
   const tmp = join(deskRoot(stateRoot), `last-dispatch.json.${process.pid}.tmp`);
@@ -243,17 +251,20 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
   const policy = se.loadSimEvidencePolicy();
   const runRoot = se.simEvidenceRunRoot(policy);
   const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
-  const buildSha = installedBuildSha(repoRoot());
+  const scoped = !!job.params.version && !!job.params.cell;
+  if (scoped && !/^[a-f0-9]{40}$/u.test(head)) return { rc: null, why: 'scoped sim requires a full head', failed: true };
+  const buildSha = scoped ? head : installedBuildSha(repoRoot());
   const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
   const deadline = Date.now() + timeoutMs;
   const installPwa = remoteInstallPwa(loadJobKinds(), job.kind); // DESK-SCENE-INSTALL-PWA
   let busy: string | null = null;
+  const passing = new Map<string, string>();
   const res = sr.runNamedScene({
-    policy, git, runRoot, buildSha, exists: existsSync,
+    policy, git, runRoot, buildSha, exists: scoped ? () => false : existsSync,
     fetchHead: (n) => { git(['fetch', '-q', 'origin', `pull/${n}/head`]); },
     read: (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
     moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, existsSync(to) ? `${to}.${Date.now()}` : to); },
-    write: (p, text) => { writeFileSync(p, text); },
+    ...(scoped ? {} : { write: (p: string, text: string) => { writeFileSync(p, text); } }),
     run: (argv) => {
       const runId = argv.includes('--run-id') ? argv[argv.indexOf('--run-id') + 1] ?? '' : '';
       const args = argv.filter((a) => !a.startsWith('--test')).map(shq).join(' ');
@@ -271,11 +282,28 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
       const stdout = o.stdout.toString('utf8');
       const m = /__GATE_DESK_SUMMARY_BEGIN__\n([\s\S]*?)\n?__GATE_DESK_SUMMARY_END__/u.exec(stdout);
       const summary = m?.[1]?.trim();
+      if (scoped) {
+        const seed = Number(argv[argv.indexOf('--seed') + 1]);
+        if (o.rc !== 0 || !se.passingSimSeed(summary, { runId, head, scene, world, seed }, policy)) {
+          return { rc: o.rc || 1, out: 'sim receipt missing or invalid for the pinned checkout' };
+        }
+        passing.set(runId, summary!);
+        return { rc: 0, out: '' };
+      }
       if (runId && summary) { const dir = join(runRoot, 'sim-world', runId); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'summary.json'), summary); }
       return { rc: o.rc, out: `${stdout.replace(m?.[0] ?? '', '')}${o.stderr.toString('utf8')}` };
     },
   }, world, scene, Number(pr), head);
   if (busy) return { busy };
+  if (scoped && res.rc === 0) {
+    if (passing.size !== policy.minSeeds) return { rc: 1, why: 'sim receipt did not cover all required seeds' };
+    for (const [runId, summary] of passing) {
+      const dir = join(runRoot, 'sim-world', runId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'summary.json'), summary);
+    }
+    return { rc: 0, simHead: head, outTail: tail(res.out, 400) };
+  }
   return { rc: res.rc, outTail: tail(res.out, 400) };
 }
 
@@ -364,6 +392,8 @@ export interface PregateLightDeps {
   ensureCommit(pr: number, head: string): { ok: boolean; why?: string };
   runRemote(head: string, script: string, timeoutMs: number): PregateLightRemoteResult;
   readonly now?: () => number;
+  /** TRAIN-RATCHET-BEFORE-BOARD: the ratchet step · undefined = graphs/policies/pregate-light.yaml · null = none */
+  readonly ratchet?: PregateRatchet | null;
 }
 
 interface RemotePregatePayload {
@@ -379,8 +409,26 @@ const prDigitsRe = /^\d+$/u;
 const hexHeadRe = /^[0-9a-f]{7,40}$/iu;
 const headPrefixLen = 12; // 출처: 내부 문서 `YAML-SYSTEM` §3 (12-hex pregate receipt dir prefix)
 
+/** TRAIN-RATCHET-BEFORE-BOARD: the ratchet step of the light pregate (graphs/policies/pregate-light.yaml · absent = no ratchet step). */
+export interface PregateRatchet { readonly tests: readonly string[]; readonly timeoutSec: number; /** a listed test absent from the checkout: fail (default) · record */ readonly onMissing?: 'fail' | 'record' }
+export function parsePregateLightPolicy(src: string): { ratchet: PregateRatchet | null } {
+  const d = parseYaml(src) as Record<string, any> | null;
+  if (!d || d.schema !== 1) throw new Error('pregate-light policy: schema 1 required');
+  const r = d.ratchet;
+  if (r === undefined || r === null) return { ratchet: null };
+  if (!Array.isArray(r.tests) || !r.tests.length || r.tests.some((t: unknown) => typeof t !== 'string' || !/^[A-Za-z0-9_./*@%+-]+$/u.test(t) || t.includes('..'))) throw new Error('pregate-light policy: ratchet.tests must be a list of plain paths / globs');
+  if (typeof r.timeout_sec !== 'number' || !Number.isInteger(r.timeout_sec) || r.timeout_sec < 1) throw new Error('pregate-light policy: ratchet.timeout_sec must be a positive integer');
+  if (r.on_missing !== undefined && r.on_missing !== 'fail' && r.on_missing !== 'record') throw new Error('pregate-light policy: ratchet.on_missing must be fail or record');
+  return { ratchet: { tests: r.tests as string[], timeoutSec: r.timeout_sec, onMissing: r.on_missing === 'record' ? 'record' : 'fail' } };
+}
+const pregateLightPolicyPath = () => resolve(import.meta.dir, '../../../graphs/policies/pregate-light.yaml');
+export const loadPregateRatchet = (path = pregateLightPolicyPath()): PregateRatchet | null => {
+  if (!existsSync(path)) return null; // the file is the switch: absent = the old three steps
+  return parsePregateLightPolicy(readFileSync(path, 'utf8')).ratchet;
+};
+
 /** Remote script run inside the isolated checkout at exact commit `head` (no merge with origin/main so merged PR heads never hit merge conflict). */
-export function buildPregateLightScript(): string {
+export function buildPregateLightScript(ratchet: PregateRatchet | null = null): string {
   return [
     "const { spawnSync } = require('node:child_process');",
     "const { existsSync } = require('node:fs');",
@@ -420,6 +468,32 @@ export function buildPregateLightScript(): string {
     "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1 });",
     "  if ((tRun.status ?? 1) !== 0 && !failure) failure = 'changed-tsc';",
     "}",
+    // TRAIN-RATCHET-BEFORE-BOARD: every grade (an .md under .rules/ tripped refactor-radius on 12-08) · globs expanded here (no shell)
+    ...(ratchet ? [
+      `const ratchetPatterns = ${JSON.stringify(ratchet.tests)};`,
+      "const { readdirSync } = require('node:fs');",
+      "const globMatch = (pat, f) => { const parts = pat.split('*'); if (!f.startsWith(parts[0]) || !f.endsWith(parts[parts.length - 1])) return false;",
+      "  let i = parts[0].length; for (const part of parts.slice(1, -1)) { const j = f.indexOf(part, i); if (j < 0) return false; i = j + part.length; }",
+      "  return i <= f.length - parts[parts.length - 1].length; };",
+      "const expand = (p) => { if (!p.includes('*')) return existsSync(p) ? [p] : []; const d = dirname(p); if (!existsSync(d)) return [];",
+      "  return readdirSync(d).filter((f) => globMatch(basename(p), f)).sort().map((f) => join(d, f)); };",
+      "const ratchetTests = ratchetPatterns.flatMap(expand);",
+      "const ratchetMissing = ratchetPatterns.filter((p) => !expand(p).length);",
+      // fail closed: the policy asks for a ratchet and nothing of it is in this checkout → never a silent GREEN without the step
+      `const ratchetMissingFails = ${JSON.stringify((ratchet.onMissing ?? 'fail') === 'fail')};`,
+      "if (!ratchetTests.length || (ratchetMissingFails && ratchetMissing.length)) { steps.push({ name: 'ratchet', exit: 1, sec: 0, missing: ratchetMissing }); if (!failure) failure = 'ratchet-missing'; }",
+      "else {",
+      // rules-contract reads the work item from the branch (the train passes GITHUB_HEAD_REF) — a pregate checkout is detached, so the
+      // PR's own review fragment (.rules/reviews/<encoded work item>.md, exactly one) names it; none / several = left to the test
+      "  const fragments = files.map((f) => /^\\.rules\\/reviews\\/(.+)\\.md$/u.exec(f)).filter(Boolean);",
+      "  let workItem = '';",
+      "  if (fragments.length === 1) { try { workItem = decodeURIComponent(fragments[0][1]); } catch { workItem = ''; } }",
+      "  const t0 = Date.now();",
+      `  const rRun = spawnSync('bun', ['run', 'test:deterministic', ...ratchetTests], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: { ...process.env, ...(base ? { ELANOUS_GATE_BASE_SHA: base } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } });`,
+      "  steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
+      "  if ((rRun.status ?? 1) !== 0) { focusedRaw += '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); if (!failure) failure = 'ratchet'; }",
+      "}",
+    ] : []),
     "console.log('__GATE_DESK_PREGATE_BEGIN__');",
     "console.log(JSON.stringify({ head, base, grade, files, focused, steps, focusedRaw, failure }));",
     "console.log('__GATE_DESK_PREGATE_END__');",
@@ -439,7 +513,7 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
   const startedAtMs = now();
   const ensured = deps.ensureCommit(prNum, head);
   if (!ensured.ok) return { rc: null, why: ensured.why ?? `commit ${head.slice(0, headPrefixLen)} unavailable`, failed: true };
-  const remote = deps.runRemote(head, buildPregateLightScript(), deps.timeoutMs);
+  const remote = deps.runRemote(head, buildPregateLightScript(deps.ratchet === undefined ? loadPregateRatchet() : deps.ratchet), deps.timeoutMs);
   if (remote.kind === 'busy') return { busy: `host ${job.host} busy (${remote.occupied ?? '?'} slots)` };
   if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}${remote.stage ? ` @${remote.stage}` : ''}`, failed: true };
   const m = /__GATE_DESK_PREGATE_BEGIN__\r?\n([\s\S]*?)\r?\n__GATE_DESK_PREGATE_END__/u.exec(remote.stdout);
@@ -606,15 +680,12 @@ function execOffload(job: Job, stateRoot: string, timeoutMs: number): ExecOutcom
 export function liveClaim(stateRoot: string, key: string, nowMs = Date.now()): DispatchReport {
   const store = liveDeskStore(stateRoot);
   const kinds = liveDeskPhase(stateRoot, nowMs).kinds(loadJobKinds());
-  const testSlots = readLiveTestSlots(nowMs, stateRoot);
   const only: DeskStore = { ...store, list: () => store.list().filter((j) => j.status === 'running' || j.key === key) };
   return dispatchOnce(only, kinds, {
     nowMs, runnerHost: hostname(),
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { if (pid !== process.pid) process.kill(pid, 'SIGTERM'); },
-    room: (lane) => liveRoom(lane, nowMs, stateRoot),
-    laneCap: (lane) => (lane === 'pregate' ? (testSlots?.cap ?? null) : null),
-    laneHostOrder: (lane) => (lane === 'pregate' ? (testSlots?.hostOrder ?? null) : null),
+    ...liveDispatchRoom(stateRoot, nowMs),
     launch: (job) => (job.key === key ? process.pid : null),
   });
 }
@@ -651,8 +722,15 @@ function execPrFacts(job: Job, timeoutMs: number, now: () => number): ReturnType
   }), now);
 }
 
+export interface RunJobOnceOpts {
+  /** Override pregate-light execution in offline tests / sims. */
+  readonly execPregateLight?: (job: Job, stateRoot: string, timeoutMs: number) => ExecOutcome;
+  /** Override land-graph re-decide when a `pregate-light` job finishes with a new receipt. */
+  readonly onPregateLightDone?: (job: Job, stateRoot: string, nowMs: number) => void;
+}
+
 /** `eln job run <key>` — the detached runner the desk launched: run the job once on its host, write the receipt, finish. */
-export function runJobOnce(stateRoot: string, key: string, nowMs: () => number = Date.now): Job | null {
+export function runJobOnce(stateRoot: string, key: string, nowMs: () => number = Date.now, opts: RunJobOnceOpts = {}): Job | null {
   const store = liveDeskStore(stateRoot);
   const job = store.read(key);
   if (!job || job.status !== 'running' || !job.host) return job;
@@ -662,7 +740,7 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
   const scratch = kind.workspace === 'scratch' ? openJobScratch(store, key) : null;
   let out: ReturnType<typeof runPrFactsJob>;
   try {
-    out = job.kind === 'pregate-light' ? execPregateLight(job, stateRoot, timeoutMs)
+    out = job.kind === 'pregate-light' ? (opts.execPregateLight ?? execPregateLight)(job, stateRoot, timeoutMs)
       : job.kind === 'pr-facts' ? execPrFacts(job, timeoutMs, nowMs)
       : job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs)
       : job.kind === 'sim-scene' ? execScene(job, timeoutMs)
@@ -686,6 +764,15 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
     out = { ...out, receiptPath: path };
   }
   const done = finish(store, key, job.attempt, out, nowMs());
+  if (job.kind === 'pregate-light' && done?.status === 'done') {
+    try {
+      if (opts.onPregateLightDone) opts.onPregateLightDone(done, stateRoot, nowMs());
+      else if (existsSync(join(stateRoot, 'land-graph', 'ledger.jsonl'))) {
+        (require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js'))
+          .redecideLandPrSync(stateRoot, Number(job.params.pr), job.params.head ?? '', 'gate-desk-pregate-light', nowMs());
+      }
+    } catch { /* fail-open: the next land tick still picks up the replacement receipt */ }
+  }
   ringDone(stateRoot, job.by);
   return done;
 }
@@ -724,16 +811,27 @@ export interface ScaleTickReport { readonly at: string; readonly lanes: ScalePla
 /** The gate-desk loop agent's main tick (node kind gate-desk.scale): demand → request rows only — never a lease, never a run. */
 export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number } = {}): ScaleTickReport {
   const t0 = Date.now(); const now = o.nowMs ?? t0;
-  const kinds = loadJobKinds(); const policy = loadCapacityPolicy();
-  const jobs = liveDeskStore(stateRoot).list();
+  // same kinds as dispatch (the phase may change a kind's slots / lane) — else the «one room» drifts apart again
+  const kinds = liveDeskPhase(stateRoot, now).kinds(loadJobKinds()); const policy = loadCapacityPolicy();
+  // same running set as dispatch after its reap: a running job whose runner on this host is gone holds no slot
+  const runnerHost = hostname();
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const jobs = liveDeskStore(stateRoot).list().filter((j) => !(j.status === 'running' && j.runner?.host === runnerHost && j.runner.pid !== null && !alive(j.runner.pid)));
   const rows = readCapRows(capacityLedgerPath(stateRoot));
   const lanes = [...new Set([...kinds.kinds.values()].filter((k) => k.room !== 'requester').map((k) => k.lane))];
-  const room: Record<string, number> = {};
-  for (const lane of lanes) room[lane] = liveRoom(lane, now, stateRoot).reduce((s, h) => s + h.free, 0);
+  const room: Record<string, number> = {}; const hostRoom: Record<string, number> = {}; const capRoom: Record<string, number | null> = {};
+  const capacity = liveDispatchRoom(stateRoot, now);
+  const running = jobs.filter((j) => j.status === 'running');
+  for (const lane of lanes) {
+    const r = dispatchLaneRoom(lane, capacity.room(lane), running, kinds, capacity.laneCap(lane));
+    room[lane] = r.total;
+    hostRoom[lane] = [...r.free.values()].reduce((a, b) => a + b, 0);
+    capRoom[lane] = r.budget ?? null;
+  }
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');
   let state: ScaleState = { lanes: {} };
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as ScaleState; } catch { /* first tick */ }
-  const plan = planScale({ jobs, kinds, policy, room, rows, state, nowMs: now });
+  const plan = planScale({ jobs, kinds, policy, room, hostRoom, capRoom, rows, state, nowMs: now });
   appendCapRows(stateRoot, plan.requests);
   atomicJson(statePath, plan.state);
   const report: ScaleTickReport = { at: new Date(now).toISOString(), lanes: plan.lanes, requested: plan.requests.map((r) => ({ id: r.id, kind: r.kind, lane: r.lane, slots: r.slots })),

@@ -3,15 +3,15 @@
 // This is the one place in src/ allowed to spell host / account / model names and expiry dates (resource-facts ratchet).
 import type { Caps, HostFact, LlmRouting, ReviewPolicy } from './types.js';
 
-type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'registryHealth' | 'guardian'> & { ncpu?: number | null };
+type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'guardian'> & { ncpu?: number | null };
 
 /** Host census 11-27 — the last-resort seed only (every use is logged «default used»). Office and cloud hosts alike are
  *  capacity hosts; whether one answers is the guardian's probe (host-availability.yaml), not this list (CLOUD-HQ-FORMAL). */
 export const DEFAULT_HOSTS: readonly DefaultHost[] = [
-  { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 1 },
-  { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 2 },
-  { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 3 },
-  { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 4 },
+  { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 1 },
+  { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 2 },
+  { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 3 },
+  { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 4 },
   // CLOUD-HQ-FORMAL (대표 12-03): no host is the HQ by default — the HQ is the lease holder ⊕ federation.yaml hq.authorityLocation
   // (src/hq/declaration.ts → resolveFacts hqHost). The old office HQ is a capacity host like the rest.
   { host: 'mshq', roles: ['hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 9 },

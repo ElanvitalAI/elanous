@@ -170,9 +170,10 @@ export class BrainDoor {
     return holdOf(this.ensure(policy).book, policy, host, provider, account, this.io.now());
   }
 
-  /** Record a sign-in check (probe). */
-  signin(host: string, provider: string, signedIn: boolean, by: string): void {
-    const fact: BrainFact = { event: 'brain-observed', at: new Date(this.io.now()).toISOString(), by, host, provider, fact: 'signin', signedIn };
+  /** Record a sign-in check (probe). `account` = one named account of the provider on this host (REVIEW-TERRA-LOCAL-SLOT) ·
+   *  absent = the provider as a whole ('*'). */
+  signin(host: string, provider: string, signedIn: boolean, by: string, account?: string): void {
+    const fact: BrainFact = { event: 'brain-observed', at: new Date(this.io.now()).toISOString(), by, host, provider, fact: 'signin', signedIn, ...(account ? { account } : {}) };
     try { this.io.append(fact); } catch (e) { log('append-failed', { error: String(e).slice(0, 160) }, 'warn'); }
     if (this.tail) foldBrainFacts([fact], this.tail.book);
   }

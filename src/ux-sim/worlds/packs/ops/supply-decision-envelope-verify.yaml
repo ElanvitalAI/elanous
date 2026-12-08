@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DECISION-ENVELOPE-VERIFY-CORE
+    module: src/ux-sim/sim-world/ops/supply-decision-envelope-verify.ts
+  - id: DECISION-ENVELOPE-VERIFY-EDGE
+    module: src/ux-sim/sim-world/ops/supply-decision-envelope-verify.ts

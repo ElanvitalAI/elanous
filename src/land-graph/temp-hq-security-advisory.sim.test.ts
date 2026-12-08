@@ -1,13 +1,14 @@
 // TEMP-HQ-SECURITY-ADVISORY — synthetic test-universe scene (E4) over the real tickLand:
 //   ① temp HQ on  → a security-4 PR with no review lands · its landed row carries the skip line · next tick queues a post-land
 //                   security review of the landed head (scope security-4).
-//   ② the review finds a security-4 defect → one revert card to the author ⊕ OP · the row closes.
+//   ② the review finds a security-4 defect → one FU owned by the author with OP in cc · the row closes.
 //   ③ the HQ is back on an office host (switch blocking) → a new security-4 PR waits review-required again.
 import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readLedger, tickLand, type LandDeps, type PrInfo, type TerraReview } from './land-graph.js';
+import { readSecurityFuQueue } from './post-land-security-fu.js';
 import { parseSecurityReviewPolicy, securityReviewState } from './security-review-policy.js';
 
 const LINE = 'security-review: skipped (temp-HQ policy)';
@@ -16,7 +17,7 @@ const POLICY = parseSecurityReviewPolicy([
   `receipt_line: "${LINE}"`, 'post_land_review:', '  scope: security-4', '  readback_max_h: 48', '  cc: OP',
 ].join('\n'));
 
-test('temp HQ: security-4 PR lands → post-land review queued → defect → revert card · HQ back → review-required again', async () => {
+test('temp HQ: security-4 PR lands → post-land review queued → finding → security FU · HQ back → review-required again', async () => {
   const root = mkdtempSync(join(tmpdir(), 'temp-hq-secrev-'));
   const org = join(root, 'federation.yaml');
   writeFileSync(org, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
@@ -56,14 +57,13 @@ test('temp HQ: security-4 PR lands → post-land review queued → defect → re
   expect(queued).toEqual([{ pr: 42234, head, scope: 'security-4' }]);
   expect(readLedger(root).filter(r => r.event === 'post-land-review').map(r => r.why)).toEqual(['queued rv-42234 · scope security-4']);
 
-  // ② the review finds a real security-4 defect → revert card to the author and OP · closed
+  // ② the review finds a real security-4 finding → security FU to the author and OP · closed
   review = { verdict: 'fail', securityFindings: ['secret-leak:token in log'] };
   await tickLand(d);
   await tickLand(d);
-  const cards = posts.filter(p => p.body.includes('[land-graph · post-land security] #42234'));
-  expect(cards.map(p => p.to).sort()).toEqual(['HAND-09', 'OP']);
-  expect(cards[0]!.body).toContain('open a revert PR of the merge');
-  expect(readLedger(root).filter(r => r.event === 'post-land-reviewed').map(r => r.why)).toEqual(['defect · fail: secret-leak:token in log']);
+  expect(posts.filter(p => p.body.includes('[land-graph · post-land security] #42234'))).toEqual([]);
+  expect(readSecurityFuQueue(root)).toEqual([expect.objectContaining({ pr: 42234, head, score: 1, owner: 'HAND-09', cc: 'OP' })]);
+  expect(readLedger(root).filter(r => r.event === 'post-land-reviewed').map(r => r.why)).toEqual(['security-fu score 1']);
 
   // ③ the HQ is back on an office host → the gate returns for a new security-4 PR
   hqTemporary = false;

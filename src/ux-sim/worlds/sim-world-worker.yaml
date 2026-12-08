@@ -48,6 +48,7 @@ scenarios:
   - { id: RTU-PROD-WRITE-REFUSED, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: RTU-WORKER-OFFLINE, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: RTU-PROD-PARENT, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
+  - { id: REMOTE-CHILD-TEST-UNIVERSE-3, module: src/ux-sim/sim-world/worker/remote-startup.ts }
   - { id: RTU-CACHE-LRU, module: src/ux-sim/sim-world/worker/remote-test-universe.ts }
   - { id: GOAL-RUBRIC-ATOMIC-MULTI-MODULE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-BIG-FIVE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
@@ -56,6 +57,7 @@ scenarios:
   - { id: DECOMPOSE-NEEDS-DESIGN, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-INDIVISIBLE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-BOARD-UNREGISTERED, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
+  - { id: DECOMPOSE-GRAPH-CHILD-PR, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-SUBCELL-FAILS-TWICE, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-NEW-FILE-GOAL-LAUNCHES, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }
   - { id: DECOMPOSE-SMALL-SKIPS, module: src/ux-sim/sim-world/worker/fleet-decompose.ts }

@@ -29,7 +29,7 @@ const SEC = 1000; // 출처: #41669 — one second in ms (the scenario clock uni
 const MIN = 60 * SEC; // 출처: #41669 — one minute in ms (the scenario clock unit, not a bound)
 const T0 = Date.parse('2026-11-30T12:00:00Z'); // virtual clock origin (in the past, so real goal-file mtimes are ≥ every window)
 /** Test-owned policy (not the shipped pack): land triage 15 min, everything else 5 min. */
-const POLICY: RunTimeoutPolicy = { defaultSec: 300, perGraph: { 'sim-land-triage': 900 }, lagWarnSec: 120, deferSec: 30 };
+const POLICY: RunTimeoutPolicy = { defaultSec: 300, perGraph: { 'sim-land-triage': 900 }, lagWarnSec: 120, deferSec: 30, hqMax: 12 };
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 
@@ -103,6 +103,10 @@ async function sleeper(): Promise<{ child: ChildProcess; pid: number; startedAt:
   return { child, pid, startedAt: new Date(started).toISOString() };
 }
 
+// Remote pregate hosts (aws2 · spot) ran the real-child test in 6.4 s and the 30-minute sim world in 5–33 s against bun's
+// 5 s default — the work is the same, the host is slower. 출처: #43815 pregate receipts 43815-65e63a28bf62-aws2 · 43815-df298f9ef69b-spot.
+const SLOW_HOST_TEST_MS = 60_000; // 출처: #43815 — the slowest observed run (33.3 s) with headroom
+
 test('real child: the tick returns while the run lives on; the next tick holds the trigger; past its timeout the exact pid is stopped → exception card', async () => {
   const base = mkdtempSync(join(tmpdir(), 'ttick-real-')); dirs.push(base);
   const root = install(base, 'bbb222', ['sim-land-triage']);
@@ -149,7 +153,7 @@ test('real child: the tick returns while the run lives on; the next tick holds t
     expect((await tickTriggers(db, deps)).map(e => e.event)).toEqual(['launched']);
     expect(started.length).toBe(2);
   } finally { db.close(); }
-});
+}, SLOW_HOST_TEST_MS);
 
 /**
  * Sim world: virtual processes on a virtual clock. Each tick lands 0–20 s (seeded) after the minute. `sim-land-triage` holds
@@ -232,7 +236,7 @@ for (const seed of [1, 2, 3, 4, 5]) {
       const butler = listFires(w.db, 'sim-judge-butler');
       expect(butler.filter(f => f.status === 'exception')).toEqual([]);
     } finally { w.close(); }
-  });
+  }, SLOW_HOST_TEST_MS);
 }
 
 test('watchers roll-up: per-trigger lag line ⊕ a late trigger (past its timeout) is a subject', () => {
@@ -251,4 +255,88 @@ test('watchers roll-up: per-trigger lag line ⊕ a late trigger (past its timeou
     expect(obs.facts).toContain('트리거 지연 1/2: sim-gate-desk 마지막 done · 발사 지연 12s · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s');
     expect(obs.subjects.find(s => s.id === 'trigger:sim-land-triage')!.summary).toBe('지연 · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s · 레지스트리가 타임아웃에 멈추고 주인 카드');
   } finally { db.close(); }
+});
+
+test('HQ concurrency policy requires a positive integer hq_max', () => {
+  const base = 'version: 1\nrun_timeout: { default_sec: 300, lag_warn_sec: 120, defer_sec: 30 }\n';
+  expect(parseRunTimeoutPolicy(base + 'run_concurrency: { hq_max: 4 }\n').hqMax).toBe(4);
+  for (const invalid of ['', 'run_concurrency: { hq_max: 0 }', 'run_concurrency: { hq_max: 1.5 }', 'run_concurrency: { hq_max: "4" }']) {
+    expect(() => parseRunTimeoutPolicy(base + invalid)).toThrow('run_concurrency.hq_max must be a positive integer');
+  }
+});
+
+test('HQ cap reserves the last slot across overlapping ticks before spawn returns a PID', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'ttick-hq-cap-')); dirs.push(base);
+  const stateRoot = join(base, 'state');
+  const root = install(base, 'cap', ['first', 'second']);
+  const db = openTriggerRegistry(stateRoot);
+  const other = openTriggerRegistry(stateRoot);
+  const spawn = Promise.withResolvers<{ pid: number; pidStartedAt: string }>();
+  const deps: TriggerTickDeps = {
+    now: () => new Date(T0), vars: { stateRoot, seatState: base },
+    runGraph: async () => { throw new Error('unexpected in-process run'); },
+    postCard: async () => { throw new Error('unexpected failure card'); },
+    scheduleAction: async () => {},
+    launcher: {
+      root, timeouts: { ...POLICY, hqMax: 1 },
+      start: async launch => {
+        if (launch.graphId !== 'first') throw new Error('second spawn exceeded cap');
+        return spawn.promise;
+      },
+      alive: () => true, stop: () => { throw new Error('unexpected stop'); },
+    },
+  };
+  let first: Promise<TickEvent[]> | undefined;
+  try {
+    for (const id of ['first', 'second']) registerTrigger(db, decl(id, '0 * * * *'), { now: new Date(T0 - MIN) });
+    first = tickTriggers(db, deps, { only: 'first' });
+    expect(await tickTriggers(other, deps, { only: 'second' })).toMatchObject([
+      { graphId: 'second', event: 'deferred', detail: expect.stringContaining('hq_max=1 reached (live=0, pending=1)') },
+    ]);
+    expect(listFires(other, 'second')).toMatchObject([{ status: 'retry-wait', attempt: 0, runId: null }]);
+    expect(listLaunches(other)).toMatchObject([{ graphId: 'first', pid: null }]);
+  } finally {
+    spawn.resolve({ pid: 4242, pidStartedAt: new Date(T0).toISOString() });
+    try { expect(await first).toMatchObject([{ graphId: 'first', event: 'launched' }]); }
+    finally { other.close(); db.close(); }
+  }
+});
+
+test('HQ cap keeps a PID-less reservation past the PID grace while its spawn is still in flight', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'ttick-hq-cap-grace-')); dirs.push(base);
+  const stateRoot = join(base, 'state');
+  const root = install(base, 'cap', ['first', 'second']);
+  const db = openTriggerRegistry(stateRoot);
+  const other = openTriggerRegistry(stateRoot);
+  const spawn = Promise.withResolvers<{ pid: number; pidStartedAt: string }>();
+  let clock = T0;
+  const deps: TriggerTickDeps = {
+    now: () => new Date(clock), vars: { stateRoot, seatState: base },
+    runGraph: async () => { throw new Error('unexpected in-process run'); },
+    postCard: async () => { throw new Error('unexpected failure card'); },
+    scheduleAction: async () => {},
+    launcher: {
+      root, timeouts: { ...POLICY, hqMax: 1 },
+      start: async launch => {
+        if (launch.graphId !== 'first') throw new Error('second spawn exceeded cap');
+        return spawn.promise;
+      },
+      alive: () => true, stop: () => { throw new Error('unexpected stop'); },
+    },
+  };
+  let first: Promise<TickEvent[]> | undefined;
+  try {
+    for (const id of ['first', 'second']) registerTrigger(db, decl(id, '0 * * * *'), { now: new Date(T0 - MIN) });
+    first = tickTriggers(db, deps, { only: 'first' });
+    clock = T0 + 2 * MIN; // past LAUNCH_PID_GRACE_MS (one nexus beat) — the first spawn has not returned
+    expect(await tickTriggers(other, deps, { only: 'second' })).toMatchObject([
+      { graphId: 'second', event: 'deferred', detail: expect.stringContaining('hq_max=1 reached (live=0, pending=1)') },
+    ]);
+    expect(listFires(other, 'second')).toMatchObject([{ status: 'retry-wait', attempt: 0, runId: null }]);
+    expect(listLaunches(other)).toMatchObject([{ graphId: 'first', pid: null }]);
+  } finally {
+    spawn.resolve({ pid: 4242, pidStartedAt: new Date(T0).toISOString() });
+    try { expect(await first).toMatchObject([{ graphId: 'first', event: 'launched' }]); }
+    finally { other.close(); db.close(); }
+  }
 });

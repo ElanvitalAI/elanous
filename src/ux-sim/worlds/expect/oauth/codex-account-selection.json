@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "oauth/CODEX-ACCOUNT-SELECTION": {
+      "expect": "green",
+      "greenSince": "2026-12-08 TOS-SUBSCRIPTION-PATHS-REVIEW-1",
+      "reason": "Live Codex account rotation selects the eligible non-exhausted subscription account (team, then third once team hits quota) and respects explicit account pinning."
+    }
+  }
+}

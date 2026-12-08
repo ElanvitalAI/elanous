@@ -133,30 +133,39 @@ test('(b) a seat past the slice stays carried in the wave ledger; the next tick 
   const w = world();
   try {
     let restarted = false;
-    const seats = () => [row('TC', 10, DESIRED), restarted ? row('UX', 21, DESIRED, 2) : row('UX', 20, OLD)];
-    const d = () => deps(w, { panes: [pane('TC', 10), pane('UX', 20)], seats });
+    const seats = () => [row('TC', 10, DESIRED), restarted ? row('MK', 21, DESIRED, 2) : row('MK', 20, OLD)];
+    const d = () => deps(w, { panes: [pane('TC', 10), pane('MK', 20)], seats });
     const first = await walk(w, 'run-b1', { launch: 'cli', sender: 'OP', actor: 'OP', actorBasis: 'caller', expectedDesired: DESIRED }, d);
     expect(first).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:waiting', 'baton:ok', 'report:waiting', 'done']);
     let wave: UpdateWave = fileWaveIo(w.root).read()!;
     expect(wave.phase).toBe('waiting');
     expect(wave.rc).toBe(0);
     expect(wave.lock).toBeNull();
-    expect(Object.keys(wave.waits)).toEqual(['UX']);
-    expect(wave.waits.UX).toMatchObject({ tab: 'simhost:w1/t1/UX', rowId: 'tui:20', ownerPid: 20, sessionId: 's-UX', cwd: '/seats/UX' });
-    expect(w.migrated).toEqual(['UX']);
+    expect(Object.keys(wave.waits)).toEqual(['MK']);
+    expect(wave.waits.MK).toMatchObject({ tab: 'simhost:w1/t1/MK', rowId: 'tui:20', ownerPid: 20, sessionId: 's-MK', cwd: '/seats/MK' });
+    expect(w.migrated).toEqual(['MK']);
     const printed = renderUpdateAllWave(wave, { outcome: 'ok' }, '/seats/OP');
-    expect(printed.stdout).toContain('Carried to the next tick: 1 seat(s) at their turn boundary (UX) — graph els-update-all resumes them');
+    expect(printed.stdout).toContain('Carried to the next tick: 1 seat(s) at their turn boundary (MK) — graph els-update-all resumes them');
+    expect(printed.rc).toBe(0);
+    const earlierWave = { ...wave, install: 'updated', rc: 1 };
+    const carried = renderUpdateAllWave(earlierWave, { outcome: 'ok' }, '/seats/OP');
+    expect(carried.rc).toBe(0);
+    expect(carried.stdout).toContain('Carried to the next tick: 1 seat(s) at their turn boundary (MK)');
+    const failed = renderUpdateAllWave({
+      ...earlierWave, rows: [...earlierWave.rows, { tab: 'simhost:w1/t1/TC', seat: 'TC', result: 'failed', detail: 'migration refused' }],
+    }, { outcome: 'ok' }, '/seats/OP');
+    expect(failed.rc).toBe(1);
     // The rail's 7 min cap kills nothing here: the waiting seat is on disk. A tick (no CLI input) resumes it.
     restarted = true;
     w.clock += 120_000;
     const tick = await walk(w, 'run-b2', { launch: 'tick' }, d);
     expect(tick).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:ok', 'baton:ok', 'report:ok', 'done']);
-    expect(w.migrated).toEqual(['UX']);
+    expect(w.migrated).toEqual(['MK']);
     wave = fileWaveIo(w.root).read()!;
     expect(wave.phase).toBe('done');
     expect(wave.rc).toBe(0);
     expect(wave.ticks).toBe(2);
-    expect(wave.rows.map(r => `${r.seat}|${r.result}`)).toEqual(['TC|updated', 'UX|updated']);
+    expect(wave.rows.map(r => `${r.seat}|${r.result}`)).toEqual(['TC|updated', 'MK|updated']);
     expect(w.rail.closed).toEqual([{ id: 'rail-1', rc: 0, outcome: 'ok' }, { id: 'rail-2', rc: 0, outcome: 'ok' }]);
     // A further tick finds nothing to resume.
     expect(await walk(w, 'run-b3', { launch: 'tick' }, d)).toEqual(['actor:idle', 'done']);

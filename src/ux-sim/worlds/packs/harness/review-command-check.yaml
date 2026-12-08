@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: REVIEW-COMMAND-CHECK
+    module: src/ux-sim/sim-world/harness/review-command-check.ts

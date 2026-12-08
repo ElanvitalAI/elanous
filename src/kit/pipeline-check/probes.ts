@@ -2,7 +2,7 @@
 // policy's probe budget; a probe that throws, times out or finds no file leaves its measures null (unknown) and names the source in
 // `unreadable`. Hosts come from the guardian's resource facts (never a list here) · a host the guardian marks down is never dialled.
 import { execFile } from 'node:child_process';
-import { openSync, readFileSync, readSync, closeSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, openSync, readFileSync, readSync, closeSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { foldRefusals, type AgentHealthRow, type HostRow, type PipelineCheckPolicy, type PipelineFacts, type RefusalRow } from './index.js';
@@ -76,6 +76,7 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   const known = new Set(Object.keys(ledger?.goals ?? {}));
   const goalFileNext = guard('goal_files', () => {
     const dir = src('goal_files_dir');
+    if (!existsSync(dir)) return null;   // the board's reserve not authored yet (a fresh board after a flip) = empty, not unreadable
     for (const f of readdirSync(dir).filter(x => x.endsWith('.json')).sort()) {
       let rows: unknown;
       try { rows = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
@@ -87,6 +88,7 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   }, null);
   m.goal_files_left = guard('goal_files', () => {
     const dir = src('goal_files_dir'); let n = 0;
+    if (!existsSync(dir)) return 0;
     for (const f of readdirSync(dir).filter(x => x.endsWith('.json'))) {
       try { const rows = JSON.parse(readFileSync(join(dir, f), 'utf8')) as unknown; if (Array.isArray(rows)) n += rows.filter(r => r && typeof r === 'object' && !known.has(String((r as { id?: unknown }).id))).length; } catch { /* one bad file */ }
     }

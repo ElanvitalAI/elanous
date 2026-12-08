@@ -1,3 +1,4 @@
+import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -155,6 +156,7 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
       let portConflicts = 0;
 
       const controller: HqServiceController = {
+        retireLegacyTelegram: (host) => { running[host]?.delete('ai.elanous.tg-op-bot'); return { ok: true, detail: 'retired' }; },
         isLoaded: (host, label) => running[host]?.has(label) ?? false,
         plistExists: (host, label) => plists[host]?.has(label) ?? false,
         bootstrap: (host, label) => {
@@ -304,3 +306,5 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
     expect(second.alreadyPresent).toHaveLength(4);
   });
 });
+
+testSystemUnitRetirement();

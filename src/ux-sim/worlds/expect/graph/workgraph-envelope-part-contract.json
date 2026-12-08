@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WORKGRAPH-ENVELOPE-PART-CONTRACT": {
+      "expect": "green",
+      "reason": "The inquiry investigation maker writes research.notes with the requested facts, verifies on the first draft, and retains generic envelope behavior when the deliver line is absent.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

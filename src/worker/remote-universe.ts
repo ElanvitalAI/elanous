@@ -1,17 +1,12 @@
-// REMOTE-CHILD-TEST-UNIVERSE (0.4.5 P0 · 대표 12-04 05:43 «시험 우주 원격 연결 가능하게 해 주세요.»). A child the overflow port
-// runs on a worker host (an Agent-tool subagent past the local ceiling · a map-reduce@1 shard) used to run the worker's INSTALLED
-// eln in its OPERATIONAL universe — a test parent's fan-out ran prod code against prod ledgers. The envelope now carries the
-// parent's universe (kind · tree commit · patch hash · config-dir identity · state-root name) and a test/sim child runs the
-// parent's tree on the worker in an isolated per-run state root. Prod parents are unchanged (installed eln).
-// 세 얼굴: 관측 = `remote-universe:` stderr lines (fetch · cache-hit · patch applied · run · boot · evicted) relayed by the port
-//          into debug `agent.spawn/overflow-universe` · 판단 근거 = graphs/policies/remote-universe.yaml ⊕ the captured stamp ·
-//          수복과 인계 = sha not on the worker → fetch · patch hash mismatch / apply failure → one refusal exit code · a prod
-//          root at boot → exit refused · the per-run state root removed on exit · LRU over the cache.
+// Remote overflow startup receipts correlate the parent envelope with worker startup, host mirror availability, and exit.
+// The captured stamp and remote-universe policy select the checkout and per-run state.
+// A mismatched cache is fetched and rebuilt, startup failures exit before execution, and SSH loss permits reassignment.
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { CODEX_OWNER_MIRROR_RELATIVE_PATH } from '../oauth/codex-owner-mirror.js';
 import policyDoc from '../../graphs/policies/remote-universe.yaml';
 
 export type UniverseKind = 'prod' | 'test' | 'sim';
@@ -121,12 +116,11 @@ export function captureUniverse(d: CaptureDeps): UniverseCapture | { readonly er
   };
   if (!d.git) {
     const sha = d.buildSha().trim();
-    if (kind !== 'prod' && !/^[0-9a-f]{7,40}$/.test(sha)) return { error: `remote-universe: the ${kind} parent has no tree commit (not a checkout · no build sha)` };
+    if (!/^[0-9a-f]{7,40}$/.test(sha)) return { error: `remote-universe: the ${kind} parent has no tree commit (not a checkout · no build sha)` };
     return { stamp: { kind, headSha: sha, baseSha: sha, patchHash: null, patchBytes: 0, configDirId, stateRootName }, patch: null };
   }
   const head = text(['rev-parse', 'HEAD']);
   if (!head) return { error: 'remote-universe: git rev-parse HEAD failed in the parent tree' };
-  if (kind === 'prod') return { stamp: { kind, headSha: head, baseSha: head, patchHash: null, patchBytes: 0, configDirId, stateRootName }, patch: null };
   // base: HEAD when a remote ref contains it (fetchable by sha) · else its merge-base with a remote main.
   let base = head;
   if (!text(['branch', '-r', '--contains', head])) {
@@ -202,7 +196,7 @@ export async function liveMeshHosts(policy: RemoteUniversePolicy): Promise<strin
   return aliases.filter((_, i) => ok[i]);
 }
 
-/** The ssh command a test/sim child's launcher runs under — a login shell (the worker's PATH has bun) reading stdin. */
+/** The ssh command a remote child's launcher runs under — a login shell (the worker's PATH has bun) reading stdin. */
 export const REMOTE_UNIVERSE_COMMAND = 'bash -l -s';
 
 // ---------- the worker side: one launcher script (stdin of `ssh <host> bash -l -s`) ----------
@@ -234,33 +228,49 @@ export interface LauncherInput {
   readonly policy: RemoteUniversePolicy;
 }
 
-/** Pure: the bash script a test/sim child runs on the worker. Materialize the tree (lock per key · fetch when the commit is
+/** Pure: the bash script a remote child runs on the worker. Materialize the tree (lock per key · fetch when the commit is
  *  missing · patch hash checked · deps linked or installed) → run in a fresh state root (removed on exit) → LRU the cache. */
 export function remoteUniverseScript(i: LauncherInput): string {
   const s = i.stamp, p = i.policy;
-  if (s.kind === 'prod') throw new Error('remote-universe: a prod child runs the installed eln — no launcher script');
+  if (!['prod', 'test', 'sim'].includes(s.kind)
+    || !/^[0-9a-f]{7,40}$/.test(s.baseSha) || !/^[0-9a-f]{7,40}$/.test(s.headSha)
+    || (s.patchHash !== null && !/^[0-9a-f]{64}$/.test(s.patchHash))
+    || !/^[a-zA-Z0-9_-]+$/.test(s.configDirId) || !/^[a-zA-Z0-9_-]+$/.test(s.stateRootName)) {
+    throw new Error('remote-universe: invalid launcher envelope');
+  }
   const key = universeTreeKey(s);
   const runDir = `${s.stateRootName}-${safeTag(i.runTag)}`;
   const repoRel = p.cacheDir.startsWith(`${p.repoDir}/`) ? p.cacheDir.slice(p.repoDir.length + 1) : null;
   const run = treeArgv(i.argv).map((a) => a === '$TREE/bin/elanous.mjs' ? '"$TREE/bin/elanous.mjs"' : a === '$STATE' ? '"$STATE"' : shq(a)).join(' ');
   const L: string[] = [
     'set -u',
+    'umask 077',
     `REPO=${homePath(p.repoDir)}; CACHE=${homePath(p.cacheDir)}; STATES=${homePath(p.stateRootDir)}`,
     `KEY=${shq(key)}; BASE=${shq(s.baseSha)}; HEAD_SHA=${shq(s.headSha)}; PHASH=${shq(s.patchHash ?? '')}`,
     'TREE="$CACHE/$KEY"; STATE="$STATES/"' + shq(runDir),
     `say() { printf 'remote-universe: %s\\n' "$*" >&2; }`,
     'drop_tree() { rm -rf "$TREE"; git -C "$REPO" worktree prune >/dev/null 2>&1; }',
-    'mkdir -p "$CACHE" "$STATES" || { say "cannot create $CACHE"; exit 1; }',
+    'mkdir -p "$CACHE" || { say "cache-write-failed"; exit 1; }',
+    'mkdir -p "$STATES" || { say "state-write-failed"; exit 1; }',
     // the fleet checkout may itself be a linked worktree (.git is a file) — the exclude lives in the common git dir
     ...(repoRel ? [
       'GCD=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)',
       `if [ -n "$GCD" ] && ! grep -qxF ${shq(`/${repoRel}/`)} "$GCD/info/exclude" 2>/dev/null; then mkdir -p "$GCD/info"; echo ${shq(`/${repoRel}/`)} >> "$GCD/info/exclude"; fi`,
     ] : []),
-    'exec 9>"$CACHE/.$KEY.lock"; flock -x 9',
-    'if [ ! -f "$TREE/.universe-ready" ]; then',
+    // Python provides BSD flock on workers without the util-linux command.
+    `lock() { if command -v flock >/dev/null; then flock "$@"; else python3 -c 'import fcntl,sys; fcntl.flock(int(sys.argv[-1]), {"-x":fcntl.LOCK_EX,"-n":fcntl.LOCK_EX | fcntl.LOCK_NB}[sys.argv[1]])' "$@"; fi; }`,
+    'exec 9>"$CACHE/.$KEY.lock"',
+    'lock -x 9 || { say "cache-lock-failed"; exit 1; }',
+    'MISMATCH=no',
+    'if [ -f "$TREE/.universe-ready" ]; then',
+    '  EXPECTED=$(git -C "$REPO" rev-parse --verify "$BASE^{commit}" 2>/dev/null)',
+    '  ACTUAL=$(git -C "$TREE" rev-parse --verify HEAD 2>/dev/null)',
+    '  if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ] || { [ -z "$PHASH" ] && ! git -C "$TREE" diff --quiet HEAD --; }; then say "cache-mismatch want=$BASE got=$ACTUAL"; MISMATCH=yes; fi',
+    'fi',
+    'if [ "$MISMATCH" = yes ] || [ ! -f "$TREE/.universe-ready" ]; then',
     '  drop_tree',
-    '  if git -C "$REPO" cat-file -e "$BASE^{commit}" 2>/dev/null; then say "commit-present $BASE"; else',
-    '    say "fetch $BASE"',
+    '  if [ "$MISMATCH" = no ] && git -C "$REPO" cat-file -e "$BASE^{commit}" 2>/dev/null; then say "commit-present $BASE"; else',
+    '    if [ "$MISMATCH" = yes ]; then say "cache-fetch $BASE"; else say "fetch $BASE"; fi',
     `    timeout ${p.fetchTimeoutS} git -C "$REPO" fetch --quiet --no-tags ${shq(p.repoUrl)} "$BASE" >/dev/null 2>&1 || { say "commit $BASE is not fetchable from ${p.repoUrl.replace(/["`$\\]/g, '')}"; exit ${p.exit.fetchFailed}; }`,
     '  fi',
     `  git -C "$REPO" worktree add --detach "$TREE" "$BASE" >/dev/null 2>&1 || { say "worktree add $BASE failed"; drop_tree; exit ${p.exit.fetchFailed}; }`,
@@ -282,22 +292,24 @@ export function remoteUniverseScript(i: LauncherInput): string {
     '    if [ -d "$REPO/node_modules" ] && cmp -s "$TREE/bun.lock" "$REPO/bun.lock"; then ln -s "$REPO/node_modules" "$TREE/node_modules"; say "deps-linked";',
     `    else (cd "$TREE" && timeout ${p.installTimeoutS} bun install --frozen-lockfile >/dev/null 2>&1) || { say "bun install failed in $TREE"; drop_tree; exit ${p.exit.fetchFailed}; }; say "deps-installed"; fi`,
     '  fi',
-    '  printf "%s %s\\n" "$BASE" "$PHASH" > "$TREE/.universe-ready"',
+    '  printf "%s %s\\n" "$BASE" "$PHASH" > "$TREE/.universe-ready" || { say "cache-write-failed"; drop_tree; exit 1; }',
     'else say "cache-hit $KEY"; fi',
     'touch "$TREE/.universe-ready"',
-    // downgrade to shared: this run holds the tree while it runs · LRU in another run cannot take it
-    'flock -s 9',
-    'rm -rf "$STATE"; mkdir -p "$STATE"',
+    // Hold the exclusive lock through execution. BSD flock lock conversions can release the lock.
+    'mkdir "$STATE" || { say "state-write-failed"; exit 1; }',
     'trap \'rm -rf "$STATE"\' EXIT',
     "trap 'exit 143' TERM INT HUP",
     `export ELANOUS_STATE_DIR="$STATE" ELANOUS_STATE_DIR_SOURCE=derived ELANOUS_REMOTE_UNIVERSE=${s.kind} ELANOUS_SUBAGENT_DEPTH=1`,
     `export ELANOUS_UNIVERSE_HEAD_SHA="$HEAD_SHA" ELANOUS_UNIVERSE_BASE_SHA="$BASE" ELANOUS_UNIVERSE_PATCH_HASH="$PHASH" ELANOUS_UNIVERSE_CONFIG_ID=${shq(s.configDirId)}`,
     ...(s.kind === 'sim' ? ['export ELANOUS_SIM_UNIVERSE=1'] : []),
     'cd "$TREE" || exit 1',
-    `say "run kind=${s.kind} head=$HEAD_SHA base=$BASE patch=\${PHASH:-none} config=${s.configDirId} state=$STATE"`,
-    ...(i.child === 'agent'
-      ? ['bun "$TREE/bin/elanous.mjs" --config-dir "$STATE" config sync-test --state-dir "$STATE" >/dev/null 2>&1 && say "credential-mirror synced state=$STATE" || say "credential-mirror failed state=$STATE — the child boots with an empty config"']
+    ...(i.child === 'agent' || i.argv[0] === 'eln' || i.argv[0] === 'elanous'
+      ? ['bun "$TREE/bin/elanous.mjs" --config-dir "$STATE" config sync-test --state-dir "$STATE" >/dev/null 2>&1 || { say "config-sync-failed"; exit 1; }']
       : []),
+    `MIRROR=${homePath(`~/.elanous/${CODEX_OWNER_MIRROR_RELATIVE_PATH}`)}`,
+    'MIRROR_STATUS=missing; if [ -f "$MIRROR" ] && [ -r "$MIRROR" ] && [ ! -L "$MIRROR" ]; then MIRROR_STATUS=available; fi',
+    `say "credential-mirror kind=${s.kind} head=$HEAD_SHA config=${s.configDirId} status=$MIRROR_STATUS"`,
+    `say "run kind=${s.kind} head=$HEAD_SHA base=$BASE patch=\${PHASH:-none} config=${s.configDirId} state=$STATE"`,
     `${run}`,
     'RC=$?',
     // LRU — newest first; past max_entries or max_mb the older trees go (never this key · never a tree another run holds)
@@ -306,7 +318,7 @@ export function remoteUniverseScript(i: LauncherInput): string {
     'for d in "$CACHE"/*/; do [ -f "$d.universe-ready" ] && printf "%s %s\\n" "$(stat -c %Y "$d.universe-ready" 2>/dev/null || stat -f %m "$d.universe-ready")" "${d%/}"; done | sort -rn | while read -r _ts dir; do',
     '  N=$((N+1)); MB=$((MB + $(du -sm "$dir" 2>/dev/null | cut -f1)))',
     '  k=$(basename "$dir"); [ "$k" = "$KEY" ] && continue',
-    `  if [ "$N" -gt ${p.cacheMaxEntries} ] || [ "$MB" -gt ${p.cacheMaxMb} ]; then ( exec 8>"$CACHE/.$k.lock"; flock -n -x 8 && rm -rf "$dir" && say "evicted $k" ); fi`,
+    `  if [ "$N" -gt ${p.cacheMaxEntries} ] || [ "$MB" -gt ${p.cacheMaxMb} ]; then ( exec 8>"$CACHE/.$k.lock"; lock -n 8 && rm -rf "$dir" && say "evicted $k" ); fi`,
     'done',
     'git -C "$REPO" worktree prune >/dev/null 2>&1',
     'exit $RC',
@@ -316,11 +328,11 @@ export function remoteUniverseScript(i: LauncherInput): string {
 
 // ---------- the child side: boot assertion ----------
 
-/** Pure: a test/sim remote child must not resolve the host's operational root. */
+/** Pure: a remote child must not resolve the host's operational root. */
 export function remoteUniverseBootVerdict(input: { readonly env: Readonly<Record<string, string | undefined>>; readonly root: string; readonly prodRoot: string }):
   { readonly ok: true; readonly line: string | null } | { readonly ok: false; readonly line: string } {
   const kind = input.env.ELANOUS_REMOTE_UNIVERSE;
-  if (kind !== 'test' && kind !== 'sim') return { ok: true, line: null };
+  if (kind !== 'test' && kind !== 'sim' && kind !== 'prod') return { ok: true, line: null };
   if (resolve(input.root) === resolve(input.prodRoot))
     return { ok: false, line: `remote-universe: refused — a ${kind} child resolved the host's operational root ${input.prodRoot}` };
   return { ok: true, line: `remote-universe: boot kind=${kind} root=${input.root} head=${input.env.ELANOUS_UNIVERSE_HEAD_SHA ?? '?'}` };
@@ -329,7 +341,7 @@ export function remoteUniverseBootVerdict(input: { readonly env: Readonly<Record
 /** Called once by bin/elanous.mjs before any command: refuse (exit prod_root_refused) or print the one boot line. */
 export async function assertRemoteUniverseBoot(): Promise<void> {
   const kind = process.env.ELANOUS_REMOTE_UNIVERSE;
-  if (kind !== 'test' && kind !== 'sim') return;
+  if (kind !== 'test' && kind !== 'sim' && kind !== 'prod') return;
   const { effectiveInstanceRoot, prodInstanceRoot } = await import('../instance/resolve.js');
   // the flag is applied later in boot — read it here so `--config-dir ~/.elanous` cannot slip past the assertion
   const { extractConfigDirFlag } = await import('../cli/config-dir-flag.js');
@@ -341,7 +353,7 @@ export async function assertRemoteUniverseBoot(): Promise<void> {
 }
 
 /** Pure: the `remote-universe:` lines of a child's stderr (what the port relays to the parent's log). */
-/** The parent's ledger of test/sim remote children — one row per launch (host · task · kind · head · base · patch · exit · the
+/** The parent's ledger of remote attempts — one row per launch (host · task · kind · head · base · patch · exit · the
  *  launcher's and the child's `remote-universe:` lines), in the parent's own universe. */
 export const remoteUniverseLedgerPath = (root: string): string => join(root, 'subagents', 'remote-universe.jsonl');
 

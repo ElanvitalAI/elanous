@@ -19,7 +19,7 @@ import { getUserConfig } from './user-config/reader.js';
 import { resolveChannelBotToken } from './channel-bot-token.js';
 import { forwardTelegramDispatch } from './telegram-dispatch-forward.js';
 import { mergeCapturedPath, warmCapturedEnv } from './shell-env-bootstrap.js';
-import type { NexusTelegramQaPollerWireHandle } from './nexus/index.js';
+import type { NexusTelegramQaPollerWireHandle } from './nexus/boot/telegram-pollers.js';
 
 export interface TelegramRunResult {
   started: NexusTelegramQaPollerWireHandle[];
@@ -68,7 +68,7 @@ export async function startTelegramPollers(): Promise<TelegramRunResult> {
     console.warn('[telegram run] ⚠️ telegram.poller 가 standalone 이 아니다 — 넥서스도 같은 토큰을 폴링하려 한다. 토큰 잠금이 먼저 잡은 쪽만 띄운다.');
   }
   const [{ wireNexusTelegramQaPollers }, { makeTelegramAgentRunTurn }, channels, { createNexusTelegramTriggerBot }, lock] = await Promise.all([
-    import('./nexus/index.js'),
+    import('./nexus/boot/telegram-pollers.js'),
     import('./telegram-agent.js'),
     import('./domains/telegram-channels.js'),
     import('./nexus/api/telegram-trigger-bot.js'),

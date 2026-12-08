@@ -94,7 +94,7 @@ export const latestRoom = (rows: readonly CapRow[]): RoomRow | null => { for (le
 // ── desk side: demand → requests (hysteresis) ─────────────────────────────────────────────────────────────────────────
 export interface LaneMemory { readonly overSince: number | null; readonly emptySince: number | null }
 export interface ScaleState { readonly lanes: Readonly<Record<string, LaneMemory>> }
-export interface LaneDemand extends ScaleReason { readonly lane: string; readonly over: boolean; readonly empty: boolean; readonly held: number; readonly action: string }
+export interface LaneDemand extends ScaleReason { readonly lane: string; readonly over: boolean; readonly empty: boolean; readonly held: number; readonly action: string; readonly capBound?: boolean }
 export interface ScalePlan { readonly requests: RequestRow[]; readonly state: ScaleState; readonly lanes: LaneDemand[] }
 
 const p50 = (xs: number[]): number | null => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]!; };
@@ -111,9 +111,13 @@ export function estMinutes(jobs: readonly Job[], kind: string, policy: CapacityP
  * Desk tick (pure): per lane, need = ceil(Σ queued × est / target) − room − running. Over (need > 0) for scale_up_after_min →
  * one scale-up of min(need, step_max_slots). Empty (no queued, no running) for scale_down_idle_min with held leases at least
  * min_lease_min old → one scale-down of those leases (≤ step_max_slots). Same lane: one request per cooldown_min · never while
- * one is unanswered and not expired.
+ * one is unanswered and not expired. Cap-bound (a lane cap leaves no more room than the hosts already give: capRoom ≤ hostRoom)
+ * → no scale-up — new hosts could not run anything — the lane reports `capBound` and the cap signal instead; a scale-up never
+ * asks for more slots than the cap can still feed (capRoom − hostRoom).
  */
-export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: CapacityPolicy; room: Readonly<Record<string, number>>; rows: readonly CapRow[]; state: ScaleState; nowMs: number; by?: string }): ScalePlan {
+export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: CapacityPolicy; room: Readonly<Record<string, number>>; rows: readonly CapRow[]; state: ScaleState; nowMs: number; by?: string;
+  /** Host room per lane before any lane cap (free host slots less desk runners). */ hostRoom?: Readonly<Record<string, number>>;
+  /** Lane cap room per lane (cap − in-flight) · absent/null = no cap (host room alone bounds the lane). */ capRoom?: Readonly<Record<string, number | null>> }): ScalePlan {
   const { policy, nowMs: now } = i;
   const by = i.by ?? 'GATE-DESK';
   const roomRow = latestRoom(i.rows);
@@ -144,13 +148,17 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const heldSlots = held.reduce((s, h) => s + h.slots, 0);
     const busy = pending.some((r) => r.lane === lane);
     const cooled = now - lastAt(lane) >= policy.cooldownMin * MIN;
+    const capLeft = i.capRoom?.[lane]; const hostRoom = i.hostRoom?.[lane];
+    const headroom = typeof capLeft === 'number' && typeof hostRoom === 'number' ? capLeft - hostRoom : null; // slots new hosts could still feed
+    const capBound = over && headroom !== null && headroom <= 0;
     let action = over ? 'over' : empty ? 'empty' : 'steady';
     const base = { v: 1 as const, at: iso(now), by, lane, reason, ttlMin: policy.requestTtlMin, expiresAt: iso(now + policy.requestTtlMin * MIN) };
     if (over && m.overSince !== null && now - m.overSince >= policy.scaleUpAfterMin * MIN) {
-      if (busy) action = 'over · waiting answer';
+      if (capBound) action = `over · cap-bound (cap room ${capLeft} ≤ host room ${hostRoom}) · raise the stage-slots cap, not hosts`;
+      else if (busy) action = 'over · waiting answer';
       else if (!cooled) action = 'over · cooldown';
       else {
-        const slots = Math.min(needSlots, policy.stepMaxSlots);
+        const slots = Math.min(needSlots, policy.stepMaxSlots, headroom ?? Infinity);
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: 'scale-up', slots,
           why: `대기 목표 초과 ${Math.round((now - m.overSince) / MIN)}분 지속 · 줄 ${reason.queued} · 예상 ${reason.estMin}분 · 목표 ${reason.targetMin}분 · room ${room} · 실행 ${running} → +${slots}` });
         action = `scale-up +${slots}`;
@@ -168,7 +176,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
         action = `scale-down −${s}`;
       }
     }
-    out.push({ lane, ...reason, over, empty, held: heldSlots, action });
+    out.push({ lane, ...reason, over, empty, held: heldSlots, action, ...(headroom !== null ? { capBound } : {}) });
   }
   return { requests, state: { lanes: mem }, lanes: out };
 }

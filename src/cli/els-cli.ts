@@ -115,7 +115,12 @@ function emit(result: ElsResult): void {
   process.exit(result.exitCode);
 }
 
-const ask = async (request: ElsRequest): Promise<void> => emit(await requestEls(elsSocketPath(), request));
+function cliRequest(request: ElsRequest): ElsRequest {
+  if (request.op !== 'close' && request.op !== 'close-tab' && request.op !== 'close-workspace') return request;
+  const outgoing = { ...request, origin: 'cli' };
+  return outgoing;
+}
+const ask = async (request: ElsRequest): Promise<void> => emit(await requestEls(elsSocketPath(), cliRequest(request)));
 
 // ELS-REMOTE-LS-TOLERANCE: a host's /els/ls wait, the remote cadence and the down judgement are policy
 // (graphs/policies/els-remote-ls.yaml — msb1 under load answered in up to 2.35 s, past the old 2 s bound).
@@ -245,7 +250,7 @@ export function buildUpdateAllDeps(o: {
       const closeReq = pane.tab
         ? ({ op: 'close-tab', tab: pane.tab, confirmed: true } as const)
         : ({ op: 'close', pane: pane.pane ?? pane.address.split('/').pop() ?? pane.address, confirmed: true } as const);
-      const closed = await requestEls(elsSocketPath(), closeReq);
+      const closed = await requestEls(elsSocketPath(), cliRequest(closeReq));
       if (closed.exitCode !== 0) return { ok: false, detail: closed.message };
       const root = resolvePath(import.meta.dir, '../..');
       const opened = await requestEls(elsSocketPath(), {
@@ -755,7 +760,7 @@ export function registerElsCommands(program: Command): void {
         ...(opts.ws ? { ws: opts.ws } : {}),
         ...(opts.handoff ? { handoff: opts.handoff } : {}),
         ...(opts.dryRun ? { dryRun: true } : {}),
-        request: (r) => requestEls(elsSocketPath(), r),
+        request: (r) => requestEls(elsSocketPath(), cliRequest(r)),
       });
       console.log(JSON.stringify(result.receipt));
       process.exitCode = result.exitCode;
@@ -1297,7 +1302,7 @@ export function registerElsCommands(program: Command): void {
       const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], elsListing, new Map([[target.decl.id, target.decl.address]]), { currentBin });
       lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, ws });
       for (const one of plan.close) {
-        const closed = await requestEls(elsSocketPath(), { op: 'close-tab', tab: one.tab, confirmed: true });
+        const closed = await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab: one.tab, confirmed: true }));
         if (closed.exitCode !== 0) process.stderr.write(`els loop open: close ${one.tab} refused — ${closed.message}\n`);
       }
       if (!plan.open.length) {
@@ -1319,7 +1324,7 @@ export function registerElsCommands(program: Command): void {
       lv.writeLoopViewTab(effectiveInstanceRoot(), { agent: id, ws: null });
       const listing = (await federationListing()) ?? { panes: [] };
       const tabs = [...new Set((listing.panes as Array<{ tab?: string; command?: string[]; state?: string }>).filter((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === id && p.tab).map((p) => p.tab!))];
-      for (const tab of tabs) await requestEls(elsSocketPath(), { op: 'close-tab', tab, confirmed: true });
+      for (const tab of tabs) await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab, confirmed: true }));
       emit({ exitCode: 0, message: `els loop close: ${id} · closed ${tabs.length} tab(s) · forgotten` });
     });
   // ELS-ZAXIS: z-axis overlays (floating elements over the els screen) — open obsidian|toast · close · ls.
@@ -1596,7 +1601,7 @@ export function registerElsCommands(program: Command): void {
       // tab no seat owns — report it exactly like the interactive path reports a timed-out prompt —
       // exit 2, the same words — while the OP seat-tab close above still lands unconfirmed.
       if (!process.stdin.isTTY || !process.stdout.isTTY) {
-        const result = await requestEls(elsSocketPath(), { op: 'close-tab', tab: id });
+        const result = await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab: id }));
         emit(result.exitCode !== 0 && /close-tab denied/.test(result.message)
           ? { exitCode: 2, message: `els tab close: confirmation unavailable (${result.message})` }
           : result);
@@ -2027,7 +2032,7 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
       resize: (address, cols, rows) => hosts.resize(address, cols, rows, process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown') },
     // REMOTE-HAND-HND-POOL: seat-roles.yaml `display` names ⊕ the hands' home (read once · unreadable = plain ids).
     ...liveSeatDisplay(),
-    request: (request) => requestEls(elsSocketPath(), request.op === 'overlay' ? { ...request, viewerId: overlayViewerId } : request),
+    request: (request) => requestEls(elsSocketPath(), request.op === 'overlay' ? { ...request, viewerId: overlayViewerId } : cliRequest(request)),
     attach: (pane, size, handlers) => attachEls(elsSocketPath(), pane, size, handlers),
     // ELS-ZAXIS: the server's overlay stack by push; clicks/Esc/keys go back as overlay acts; elements render here.
     overlays: {

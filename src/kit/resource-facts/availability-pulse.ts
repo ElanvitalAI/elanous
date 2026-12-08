@@ -13,6 +13,9 @@ interface Ports {
   poolSize(): number;
   publish(event: string, data: Record<string, unknown>): void;
   card(key: string, body: string): number | null;
+  /** HQ-NET-HOLD-DENOMINATOR: hosts already out of routing before this pulse (declared off · unanswered past unreachable_after_min).
+   *  Their silence is old news, not a common-mode outage — they stay out of the failure fraction. Absent = every probe counts. */
+  outBefore?(host: string): boolean;
 }
 
 /** The Guardian pulse owns this state. HQ outages suspend host observations across process restarts. */
@@ -40,11 +43,14 @@ function reconcileNetwork(
     writeFileSync(temp, JSON.stringify(next));
     renameSync(temp, path);
   };
-  const failed = probes.filter(p => !p.reachable || p.load1 === null || !p.ncpu).length;
+  // 12-08 16:20 KST: ~28 preempted/retired spot rows stayed in the probe set → 28/34 «failed» → a false hold froze every host's load
+  // (room 1 per host · pregate 5 running with 43 queued). Only hosts that were in the pool can show a common-mode loss.
+  const counted = ports.outBefore ? probes.filter(p => !ports.outBefore!(p.host)) : probes;
+  const failed = counted.filter(p => !p.reachable || p.load1 === null || !p.ncpu).length;
   const hqFailure = ports.checkHq(policy.hqProbeUrl);
-  const hold = hqFailure !== null || (probes.length === 0
+  const hold = hqFailure !== null || (counted.length === 0
     ? previous.since !== null
-    : failed / probes.length >= policy.commonFailureFraction);
+    : failed / counted.length >= policy.commonFailureFraction);
   if (!hold) {
     if (previous.since === null) return writeHostFacts(probes, now, ledgerPath);
     let written: number;
@@ -89,5 +95,12 @@ export function liveHostAvailabilityPulse(probes: readonly HostProbe[], now: Dat
     }) }).length,
     publish: (event, data) => { debug.log('guardian.lease', event, data, { level: 'info' }); },
     card,
+    outBefore: (() => {
+      let out: Set<string> | null = null;
+      return (host: string) => {
+        if (!out) { try { out = new Set(resourceFacts().hosts.filter(h => h.health === 'unhealthy').map(h => h.host)); } catch { out = new Set(); } }
+        return out.has(host);
+      };
+    })(),
   });
 }

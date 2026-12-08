@@ -495,6 +495,8 @@ export async function* runAgent(
     onTerminal?: (task: AgentTask) => void;
     /** Called once when the task flips to running (registry.spawn injects `notifyTaskStart`). */
     onStart?: (task: AgentTask) => void;
+    /** Live text snapshots and tool calls for registry observers. */
+    onProgress?: (event: Extract<AgentEvent, { type: 'tool_call' }> | { type: 'text'; accumulated: string }) => void;
     /** AGENT-STEER — continue `task.messages` as they are (registry.resume appended the new user message). */
     resume?: boolean;
   },
@@ -576,14 +578,20 @@ export async function* runAgent(
       //     📌 그래서 라이브 소비자는 여전히 «툴 라운드 «전»» 텍스트를 화면에 들고 있고,
       //        최종 `done.text` 는 그것을 «뺀» 값이다(실측: 델타 누적 "checking done" ↔ done.text " done").
       //        ⇒ 그건 «별개 결손»이고 이 줄이 고치지 않는다. AgentEvent 에 지움 의미가 생겨야 닫힌다.
-      onText: (delta) => { if (delta !== '') stepDeltas.push(delta); },
+      onText: (delta, accumulated) => {
+        if (delta === '') return;
+        stepDeltas.push(delta);
+        try { opts.onProgress?.({ type: 'text', accumulated }); } catch { /* observer isolation */ }
+      },
       onToolCall: (call) => {
         // 도구 호출 앞 텍스트는 걸음의 «답»이 아니라 진행 서술이다 — 순서를 지켜 바로 흘린다.
         //   붙들어 두는 것은 마지막 도구 라운드 뒤의 텍스트(= 이 걸음의 답)뿐이다.
         flushStep();
         task.toolCallCount = (task.toolCallCount ?? 0) + 1;
         queue.push({ type: 'status', stage: 'tool' });
-        queue.push({ type: 'tool_call', id: call.id, name: call.name, args: call.args });
+        const event = { type: 'tool_call' as const, id: call.id, name: call.name, args: call.args };
+        queue.push(event);
+        try { opts.onProgress?.(event); } catch { /* observer isolation */ }
       },
       onToolResult: ({ id, name, result }) => {
         queue.push({ type: 'tool_result', id, name, result });

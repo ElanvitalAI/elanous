@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { resolveRepositoryName } from '../harness/repository-name.js';
+import type { DoneProof } from '../kit/principles-lint/index.js';
 import { addItem, rolloverYellowAtCut, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistItem } from './checklist.js';
 import { assignedVersions, move, moveMany, releasedVersion } from './feature-store.js';
 import { debug } from '../debug/log.js';
@@ -33,6 +34,8 @@ export interface PlacementDeps {
   by?: string;
   /** Backlog releases are a source of cells, never a placement target (default {@link BACKLOG_VERSIONS}). */
   backlog?: readonly string[];
+  /** Explicit doneProof passed into checklist cell creation for newly placed cells. */
+  doneProof?: DoneProof;
 }
 
 /** 0.9.0 is the backlog bucket: cells are pulled out of it, never placed into it. */
@@ -259,7 +262,7 @@ export function placeCell(input: PlacementCell, deps: PlacementDeps = {}): Place
     if (from && from !== chosen.version) move(input.id, from, chosen.version, by, undefined, undefined, reason);
     if (from && (existing?.priority !== input.priority || JSON.stringify(existing.predecessors ?? []) !== JSON.stringify(input.predecessors) || (input.deadlineVersion !== undefined && existing.deadlineVersion !== input.deadlineVersion) || (input.ceoMinutes !== undefined && existing.ceoMinutes !== input.ceoMinutes) || (input.ceoDate !== undefined && existing.ceoDate !== input.ceoDate) || (input.accelerator !== undefined && (existing?.accelerator === true) !== (input.accelerator === true))))
       setItem(chosen.version, input.id, { priority: input.priority, predecessors: input.predecessors, ...(input.deadlineVersion ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator !== undefined ? { accelerator: input.accelerator === true ? true : null } : {}) }, by);
-    if (!from) addItem(chosen.version, { origin: { by: 'hand' }, id: input.id, title: input.title, owner: input.owner, priority: input.priority, predecessors: input.predecessors, deadlineVersion, ...(load.ceoMinutes !== undefined ? { ceoMinutes: load.ceoMinutes } : {}), ...(load.ceoDate !== undefined ? { ceoDate: load.ceoDate } : {}), ...(accelerator ? { accelerator: true } : {}) });
+    if (!from) addItem(chosen.version, { origin: { by: 'hand', via: 'placement' }, id: input.id, title: input.title, owner: input.owner, priority: input.priority, predecessors: input.predecessors, deadlineVersion, doneProof: deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` }, ...(load.ceoMinutes !== undefined ? { ceoMinutes: load.ceoMinutes } : {}), ...(load.ceoDate !== undefined ? { ceoDate: load.ceoDate } : {}), ...(accelerator ? { accelerator: true } : {}) });
   }
   return decision;
 }

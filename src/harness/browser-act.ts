@@ -12,6 +12,10 @@ import { decideActionBoundary } from './browser-act-boundary.js';
 import { BROWSER_ACT_CATEGORY, BROWSER_ACT_EVENT } from './browser-act-step.js';
 import { CLICK_KIND_EXPRESSION, decideReversibility, type ClickKind, type ReversibilityPolicy } from './browser-act-reversibility.js';
 import type { PersonaProfile } from '../persona/types.js';
+import { randomUUID } from 'node:crypto';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
+import { gateErrandWithCard } from '../work-canvas/hitl.js';
+import type { ErrandAction } from '../kit/errand-autonomy/index.js';
 
 /**
  * 조작이 «그 자리에서» 관측한 사실.
@@ -72,6 +76,8 @@ export interface BrowserActionRequest {
   url: string;
   target: string;
   armed: boolean;
+  /** The caller's declared action kind and dial; an omitted dial uses the policy default. */
+  errand?: Pick<ErrandAction, 'dial' | 'actionKind'> & { id?: string };
   /** Profile selected by the existing persona lookup caller. */
   persona?: PersonaProfile;
   /**
@@ -89,6 +95,7 @@ export interface BrowserActionCoordinates {
 }
 
 export interface BrowserActionDeps {
+  errandLedger?: Pick<DecisionLedger, 'raiseOnce' | 'show'>;
   connect?: (port?: number) => Promise<CdpClient>;
   port?: number;
   execute?: (client: CdpClient, target: string) => Promise<BrowserActionCoordinates>;
@@ -239,7 +246,7 @@ export interface ClickedElement {
   text: string | null;
 }
 
-async function executeClick(
+export async function executeClick(
   client: CdpClient,
   target: string,
   policy: ReversibilityPolicy = 'navigation-only',
@@ -249,6 +256,8 @@ async function executeClick(
   boundaryHosts?: readonly string[],
   /** 🆕 목적지를 미리 못 적는 봇이 «명시»한 값. 기본은 `blocked`(지금까지와 같다). */
   offsiteNavigation?: 'blocked' | 'allowed',
+  errand?: BrowserActionRequest['errand'],
+  errandLedger?: Pick<DecisionLedger, 'raiseOnce' | 'show'>,
 ): Promise<ClickedElement> {
   const probed = await client.evaluate(clickExpression(target));
   const coordinates = parseCoordinates(probed);
@@ -272,6 +281,18 @@ async function executeClick(
     ...(offsiteNavigation === undefined ? {} : { offsiteNavigation }),
   });
   if (!boundary.allowed) throw new Error(`browser action refused (boundary): ${boundary.detail}`);
+  // A legacy `any` action is already armed for one click; a declared errand always takes the dial path.
+  if (errand || policy !== 'any') {
+    // The DOM classification is authoritative. A caller may tighten it by declaring
+    // pay/send/publish/call, but a claimed click cannot downgrade a submit.
+    const declaredKind = errand?.actionKind;
+    const actionKind = declaredKind && ['pay', 'send', 'publish', 'call'].includes(declaredKind)
+      ? declaredKind : decision.kind === 'navigation' ? 'click' : decision.kind;
+    const card = await gateErrandWithCard({ id: errand?.id ?? randomUUID(), title: `Browser action: ${actionKind}`,
+      dial: errand?.dial, actionKind, reversible: decision.kind === 'navigation' },
+    { ledger: errandLedger ?? new DecisionLedger() });
+    if (!card.allowed) throw new Error(`browser action stopped (${card.reason ?? card.verdict})${card.decisionId ? `: ${card.decisionId}` : ''}`);
+  }
   if (!client.click) throw new Error('browser action input dispatch is unavailable');
   await client.click(coordinates);
   const probe = probed as { href?: unknown; text?: unknown } | null;
@@ -681,7 +702,7 @@ export async function performBrowserAction(request: BrowserActionRequest, deps: 
       const clicked: ClickedElement = deps.execute
         ? { coordinates: parseCoordinates(await deps.execute(client, request.target)), href: null, text: null }
         : await executeClick(client, request.target, deps.reversibilityPolicy ?? 'navigation-only',
-            request.url, request.persona?.actionHosts, request.persona?.offsiteNavigation);
+            request.url, request.persona?.actionHosts, request.persona?.offsiteNavigation, request.errand, deps.errandLedger);
       const coordinates = clicked.coordinates;
       // 클릭 반환 뒤 `init` 이 올 수 있다. 이미 연 lifecycle 구독으로 기존 시한 안에서 판별하고,
       // 이동이 보이면 그 문서의 load 뒤에 화면을 찍는다. 추가 CDP 왕복·고정 sleep 없음.

@@ -3,9 +3,9 @@
 # (review settle → retry at once) and #43641 (review asked at intake) were landed and installed but never ran. The rail swaps
 # `<prefix>/current` and restarts nexus · telegram only (11-23: the els server ran 1.5 days of old code the same way).
 # Read by src/kit/serve-upgrade-watch: at a tick boundary (never inside a land · push · repair) the service compares the install
-# it booted from with `<prefix>/current/install.json`; once the new one has stayed the same for settle_sec it stops taking new
-# work, waits for in-flight work to finish, writes one `upgrade-restart from→to` ledger row and exits with exit_code — launchd
-# KeepAlive / systemd Restart=on-failure starts it again on the new code. A checkout (test universe) never restarts itself.
+# it booted from with `<prefix>/current/install.json`; once the new one has stayed the same for settle_sec it can start handing off
+# work. Land train keeps taking work while the new worker warms up, then hands off intake and drains its existing work.
+# The fallback drain-and-exit path uses exit_code (launchd KeepAlive / systemd Restart=on-failure). Checkouts do not self-upgrade.
 version: 1
 enabled: true
 # how often the install identity is read (one small file read · realpath)

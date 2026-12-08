@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WORKER-UNIFY-DONE-NOTIFY
+    module: src/ux-sim/sim-world/ops/worker-unify-done-notify.ts
+  - id: WORKER-UNIFY-DONE-NOTIFY-DELIVERY-FAIL
+    module: src/ux-sim/sim-world/ops/worker-unify-done-notify.ts
+  - id: WORKER-UNIFY-DONE-NOTIFY-CONCURRENT
+    module: src/ux-sim/sim-world/ops/worker-unify-done-notify.ts

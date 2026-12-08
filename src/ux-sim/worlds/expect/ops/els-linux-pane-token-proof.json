@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-LINUX-PANE-TOKEN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The live els socket writes once for a Linux descendant and denies a copied token, a reused shell PID, and missing peer credentials."
+    }
+  }
+}

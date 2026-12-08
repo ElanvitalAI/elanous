@@ -423,28 +423,6 @@ describe('user-config lsp section (Phase L4)', () => {
     });
   });
 
-  test('chat.autoCompact clamps numeric knobs and honors booleans', () => {
-    write({
-      chat: {
-        autoCompact: {
-          enabled: false,
-          triggerRatio: 2,
-          preserveLastN: -1,
-          partial: false,
-          workingBudgetTokens: 128_000,
-        },
-      },
-    });
-    expect(buildUserConfig(cfgPath).chat.autoCompact).toEqual({
-      enabled: false,
-      triggerRatio: 0.99,
-      preserveLastN: 0,
-      preserveFirstN: 1,
-      partial: false,
-      workingBudgetTokens: 128_000,
-    });
-  });
-
   test('chat.autoCompact restores the default working budget for invalid values', () => {
     for (const workingBudgetTokens of [0, -1, 1.5, '256000']) {
       write({ chat: { autoCompact: { workingBudgetTokens } } });

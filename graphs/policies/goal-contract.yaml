@@ -1,0 +1,19 @@
+schema: 1
+core_max: 4
+scenes_max: 8
+seeds: 5
+synthetic_prefixes:
+  - bun test
+  - eln sim run
+  - eln sim world
+  - elanous sim run
+  - elanous sim world
+edge_catalogue:
+  proc-lifecycle:
+    match: '\b(spawn|kill|reap(?:s|ed|er|ing)?|watchdog|child.process)\b'
+    cases:
+      setsid: setsid child
+      double-fork: double fork
+      sync-busy: sync-busy child
+      reaper: reaper spawn failure
+      windows: Windows

@@ -38,6 +38,8 @@ import { policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
 import { meshPeersFromWorld, parseWorkerMeshPolicy, WORKER_MESH_POLICY_PATH } from './worker-mesh.js';
 import { onboardHostAsync, type OnboardDeps, type OnboardOutcome } from './onboard-door.js';
 import { kitJevAsk, monthSpendUsd, type JevAsk } from './vm-autoscale.js';
+import { resolveGateRemoteSettings } from '../self-implement/gate-remote.js';
+import { getUserConfig } from '../user-config/read.js';
 import { kstDay, loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
 
 export { meshPeersFromWorld } from './worker-mesh.js';
@@ -564,6 +566,8 @@ export interface SpotDeps {
   onboardSafety?: Pick<OnboardDeps, 'sourceTree' | 'registryHealth'>;
   /** SPOT-CATCHUP-TO-HQ: the HQ's installed eln commit (install.json) · null = unknown (catch-up only checks that eln runs) */
   hqSha?(): string | null;
+  /** SPOT-GATE-MIRROR: the remote pregate's mirror path (`gateRemote.mirror` · gate-remote) the catch-up prepares · null = skip */
+  gateMirror?(): string | null;
   /** the world registry row of a spot host (resource-facts policy.json hosts.<host>) — pregate facts and the fleet pool read it */
   facts: { register(host: string, row: Record<string, unknown>): void; retire(host: string): void };
   /** new host name (sims pass a fixed one) */
@@ -1029,8 +1033,9 @@ export async function nodeHand(d: SpotDeps, step: 'hand-lease' | 'hand-proof', h
 }
 
 /** SPOT-CATCHUP-TO-HQ (pure): the catch-up offer — the HQ's installed commit ⊕ the worker's source checkout · null = check only. */
-export function catchupArg(pol: SpotPolicy, hqSha: string | null): { wantSha?: string; sourceDir?: string; aptPackages: string[] } {
-  return hqSha && /^[0-9a-f]{40}$/.test(hqSha) && pol.onboard.catchupSourceDir ? { wantSha: hqSha, sourceDir: pol.onboard.catchupSourceDir, aptPackages: pol.providers.aptPackages } : { aptPackages: pol.providers.aptPackages };
+export function catchupArg(pol: SpotPolicy, hqSha: string | null, gateMirror: string | null = null): { wantSha?: string; sourceDir?: string; aptPackages: string[]; gateMirror?: string } {
+  const mirror = gateMirror ? { gateMirror } : {};
+  return hqSha && /^[0-9a-f]{40}$/.test(hqSha) && pol.onboard.catchupSourceDir ? { wantSha: hqSha, sourceDir: pol.onboard.catchupSourceDir, aptPackages: pol.providers.aptPackages, ...mirror } : { aptPackages: pol.providers.aptPackages, ...mirror };
 }
 
 export async function nodeOnboard(d: SpotDeps, host?: string): Promise<Out> {
@@ -1043,10 +1048,18 @@ export async function nodeOnboard(d: SpotDeps, host?: string): Promise<Out> {
   return { outcome: cleanup || results.some(r => r.outcome === 'fail') ? 'fail' : 'ok', results };
 }
 
+/** SPOT-GATE-MIRROR: an unreadable gate-remote config is an onboarding failure (never «caught up» without the pregate mirror). */
+export async function catchupStep(d: SpotDeps, host: string): Promise<ActResult> {
+  let mirror: string | null;
+  try { mirror = d.gateMirror ? d.gateMirror() : null; }
+  catch (error) { return { status: 1, stdout: '', stderr: `gate mirror config unreadable: ${error instanceof Error ? error.message : String(error)}` }; }
+  return actuateSpot(d, 'version', host, catchupArg(d.policy, d.hqSha?.() ?? null, mirror));
+}
+
 async function onboardSpotWorker(d: SpotDeps, fleet: SpotFleet, w: SpotWorker): Promise<Out> {
   const offer = offerById(d.policy, w.offerId);
   const actuate = async (step: string, host: string, tag: string): Promise<ActResult> =>
-    step === 'catchup' ? actuateSpot(d, 'version', host, catchupArg(d.policy, d.hqSha?.() ?? null))
+    step === 'catchup' ? catchupStep(d, host)
       : step === 'auth' ? actuateSpot(d, 'auth', host, { repoDir: workerRepoDir(d.policy) })
       : step === 'smoke' ? actuateSpot(d, 'smoke', host, { ...(offer ? offerArg(offer, d.policy) : {}), repoDir: workerRepoDir(d.policy), tests: d.policy.onboard.smokeTests })
       : d.resAsync ? d.resAsync(step, host, tag) : d.res(step, host, tag);
@@ -1327,6 +1340,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
   const t: Record<string, number> = { quota: 120_000, version: 900_000, price: 60_000, launch: 480_000, join: 900_000, notice: 20_000, cloud: 60_000, terminate: 450_000, simulate: 30_000, list: 60_000 };
   return {
     now: new Date(), root, seatState, policy,
+    gateMirror: () => resolveGateRemoteSettings(getUserConfig().gateRemote).mirror,   // throws → the catch-up step fails (no silent skip)
     hqSha: () => {
       // the installed eln of this HQ (~/.local/share/elanous/install.json commit) — the commit every spot worker catches up to
       try { const c = (JSON.parse(readFileSync(join(homedir(), '.local', 'share', 'elanous', 'install.json'), 'utf8')) as { commit?: unknown }).commit; return typeof c === 'string' ? c : null; } catch { return null; }

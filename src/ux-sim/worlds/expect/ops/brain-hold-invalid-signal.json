@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRAIN-HOLD-INVALID-SIGNAL": {
+      "expect": "green",
+      "reason": "Invalid and corrupt observations leave all accounts eligible, while only the measured account at cap is skipped.",
+      "greenSince": "BRAIN-HOLD-INVALID-SIGNAL"
+    }
+  }
+}

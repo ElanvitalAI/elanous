@@ -1,0 +1,9 @@
+# RAIL-CANARY-LADDER-GRAPH — rule node evaluated by the main canary tick
+# after confirming attribution, the rollback budget, and the target build.
+decision:
+  mode: rule
+  choices: [restart, wait, rollback]
+  rules:
+    - { when: 'restarted == false', choice: restart, rationale: 'The current build has not been restarted' }
+    - { when: 'settle_remaining_ms > 0', choice: wait, rationale: 'The restart is still settling' }
+    - { when: 'settle_remaining_ms <= 0', choice: rollback, rationale: 'A fresh probe still fails after the restart settled' }

@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: HETERO-M3-COMPOSITION-1
+    module: src/ux-sim/sim-world/elan-organ/hetero-union.ts

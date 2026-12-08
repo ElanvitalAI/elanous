@@ -517,6 +517,20 @@ html, body {
   border-radius: calc(var(--radius) * 0.8);
   padding: 0.75rem 0.875rem;
 }
+/* Tables in answers (BRILS-REHEARSAL-1208) — no typography plugin here, so cells need their own padding and rules. */
+.elanous-md-table {
+  margin: 0.5rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.8);
+}
+.elanous-md-table table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: 0.8125rem; line-height: 1.45; }
+.elanous-md-table th,
+.elanous-md-table td { padding: 0.375rem 0.75rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; white-space: nowrap; }
+.elanous-md-table th { background: var(--muted); font-weight: 600; }
+.elanous-md-table tr:last-child td { border-bottom: none; }
+.elanous-md-table td:not(:first-child) { font-variant-numeric: tabular-nums; }
 [data-elanous-message] .prose :where(:not(pre) > code) {
   border-radius: 0.3rem;
   background: var(--muted);

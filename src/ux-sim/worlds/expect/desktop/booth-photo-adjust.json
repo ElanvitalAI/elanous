@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-PHOTO-ADJUST-PLAN": { "expect": "green", "reason": "Panel crop, color plan, canvas drawing and edited name.", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-PHOTO-ADJUST-UNDO": { "expect": "green", "reason": "Undo, redo, branching and reset preserve the original.", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-PHOTO-ADJUST-REFUSE": { "expect": "green", "reason": "Clamp and refusal are observable.", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-PHOTO-ADJUST-EVENT": { "expect": "green", "reason": "Synthetic event reaches the real plan entry.", "greenSince": "2026-12-09" }
+  }
+}

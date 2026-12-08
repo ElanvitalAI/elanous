@@ -90,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // Keys stay in the browser: plain letters and unknown chords pass through.
     check('plain keys and unknown chords pass to the page', {
-      plain: second.webContents.press({ key: 't' }), shifted: second.webContents.press({ key: 't', shift: true, ...mod }), alt: second.webContents.press({ key: 'f', alt: true, ...mod }),
+      plain: second.webContents.press({ key: 't' }), shifted: second.webContents.press({ key: 'f', shift: true, ...mod }), alt: second.webContents.press({ key: 'f', alt: true, ...mod }),
     }, { plain: false, shifted: false, alt: false });
     check('only Shift keys are app-wide menu keys; ⌘T/W/L/R/F/N are browser-only', BROWSER_SHORTCUTS.filter((s) => s.scope === 'app').every((s) => s.accelerator.includes('Shift'))
       && ['CmdOrCtrl+T', 'CmdOrCtrl+W', 'CmdOrCtrl+L', 'CmdOrCtrl+R', 'CmdOrCtrl+F', 'CmdOrCtrl+N'].every((k) => BROWSER_SHORTCUTS.find((s) => s.accelerator === k)?.scope === 'browser'), true);

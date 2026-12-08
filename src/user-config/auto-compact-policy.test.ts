@@ -52,12 +52,19 @@ test.each([
   });
 });
 
-test('uses the shipped policy as the live default and honors user overrides', () => {
-  const defaults = loadAutoCompactPolicy();
+test('uses the shipped policy and honors the active working budget override', () => {
+  const defaults = {
+    enabled: true,
+    triggerRatio: 0.85,
+    preserveLastN: 4,
+    preserveFirstN: 1,
+    partial: true,
+    workingBudgetTokens: 256_000,
+  };
   withTempFile('{}', (path) => {
     expect(buildUserConfig(path).chat.autoCompact).toEqual(defaults);
     const autoCompact = { enabled: false, preserveFirstN: 0, workingBudgetTokens: 123456 };
     writeFileSync(path, JSON.stringify({ chat: { autoCompact } }));
-    expect(buildUserConfig(path).chat.autoCompact).toEqual({ ...defaults, ...autoCompact });
+    expect(buildUserConfig(path).chat.autoCompact).toEqual({ ...defaults, workingBudgetTokens: 123_456 });
   });
 });

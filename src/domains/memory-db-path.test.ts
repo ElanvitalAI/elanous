@@ -2,7 +2,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resetStrayMergeAttempts, strayMergeRunCount } from './memory-db-path.js';
+import { memoryStateDir, resetStrayMergeAttempts, strayMergeRunCount } from './memory-db-path.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { homedir } from 'node:os';
 import { openSurfaceEventsDb, recordEvent, surfaceEventsDbPath } from './surface-events.js';
 import { knowledgeDbPath, openKnowledgeDb } from './knowledge.js';
 
@@ -66,4 +68,21 @@ test('openKnowledgeDb on the production path merges docs and docs_fts from the s
     expect((db.prepare('SELECT id, text FROM docs').all() as Array<{ id: string; text: string }>)).toEqual([{ id: 'doc-1', text: 'stray doc' }]);
     expect((db.prepare('SELECT id FROM docs_fts').all() as Array<{ id: string }>).map(row => row.id)).toEqual(['doc-1']);
   } finally { db.close(); }
+});
+
+// BRILS-REHEARSAL-1208 — an explicit --config-dir universe owns its memory DBs (minih: a rehearsal nexus wrote the operating knowledge.db).
+test('memoryStateDir: an isolated --config-dir wins · a programmatic prod override keeps the stamp · no override = the stamp', () => {
+  const prod = join(homedir(), '.elanous');
+  try {
+    setElanousConfigDir('/tmp/elanous-rehearsal-x', 'flag');
+    expect(memoryStateDir({})).toBe('/tmp/elanous-rehearsal-x');
+    expect(memoryStateDir({ ELANOUS_STATE_DIR: '/tmp/stamp' })).toBe('/tmp/elanous-rehearsal-x');
+    setElanousConfigDir(prod, 'programmatic');
+    expect(memoryStateDir({ ELANOUS_STATE_DIR: '/tmp/stamp' })).toBe('/tmp/stamp');
+    setElanousConfigDir(prod, 'flag');
+    expect(memoryStateDir({ ELANOUS_STATE_DIR: '/tmp/stamp' })).toBe(prod);
+    resetElanousConfigDir();
+    expect(memoryStateDir({ ELANOUS_STATE_DIR: '/tmp/stamp' })).toBe('/tmp/stamp');
+    expect(memoryStateDir({})).toBeUndefined();
+  } finally { resetElanousConfigDir(); }
 });

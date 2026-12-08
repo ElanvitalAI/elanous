@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-PHOTO-ADJUST-PLAN
+    module: src/ux-sim/sim-world/desktop/booth-photo-adjust.ts
+  - id: BOOTH-PHOTO-ADJUST-UNDO
+    module: src/ux-sim/sim-world/desktop/booth-photo-adjust.ts
+  - id: BOOTH-PHOTO-ADJUST-REFUSE
+    module: src/ux-sim/sim-world/desktop/booth-photo-adjust.ts
+  - id: BOOTH-PHOTO-ADJUST-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-photo-adjust.ts

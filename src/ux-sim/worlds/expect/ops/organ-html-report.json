@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ORGAN-HTML-REPORT": {
+      "expect": "green",
+      "reason": "Installed user-universe pack graph writes page.html; the captain reads numbers from source cells and page marks; the shelf previews HTML; edited pages and false claims fail validation.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

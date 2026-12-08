@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REVIEW-WAIVER-RACE-AI-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "A newer same-head FAIL replaces a card published after that FAIL, and an eligible unclassified delegation records a template waiver during an AI outage."
+    }
+  }
+}

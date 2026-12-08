@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-PANEL-TEXT-FIT": { "expect": "green", "reason": "Mixed Korean text fits the fascia and draws the computed background and text.", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-PANEL-TEXT-OVERFLOW": { "expect": "green", "reason": "Long unspaced Korean text wraps and shortens within both margins.", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-PANEL-TEXT-REFUSE": { "expect": "green", "reason": "Empty and oversized text is refused; invalid color defaults with a note.", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-PANEL-TEXT-EVENT": { "expect": "green", "reason": "The synthetic event invokes the real handler, draws and returns the PNG name.", "greenSince": "2026-12-09" }
+  }
+}

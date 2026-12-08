@@ -2271,6 +2271,14 @@ function wireAcpConnection(
           registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap } =
           await import('../web-terminal/preview-tap-registry.js');
 
+        // Resolve the spawn dependencies before checking the registry. From the
+        // lookup through registration there must be no yield: another ACP peer
+        // can request this same desktop pane while the imports are in flight.
+        const { PreviewTerminal } = await import('../preview/terminal.js');
+        const desktopPane = /^split-/.test(tid)
+          ? await import('../desktop-overview/live-panes.js').catch(() => null)
+          : null;
+
         // Preserve same-session idempotency; remove dead registrations before
         // adopting a live shell or creating a replacement.
         const sameSession = lookupPreviewTerminal(p.sessionId, tid);
@@ -2306,12 +2314,9 @@ function wireAcpConnection(
           };
         }
 
-        const { PreviewTerminal } = await import('../preview/terminal.js');
-        // DESKTOP-NEEDS-YOU-STRIP — a desktop pane's shell (`split-…`) gets the pane-event wire, so an `eln` started in it
-        // reports its own state to the Overview (src/desktop-overview/pane-events-host.ts) instead of being read off its screen.
-        const paneEventEnv = /^split-/.test(tid)
-          ? await import('../desktop-overview/live-panes.js').then((m) => m.desktopPaneSpawnEnv(tid)).catch(() => null)
-          : null;
+        // A desktop pane reports its own state to Overview over the pane-event wire.
+        let paneEventEnv: Record<string, string> | undefined;
+        try { paneEventEnv = desktopPane?.desktopPaneSpawnEnv(tid); } catch { /* optional event wire */ }
         const pt = (opts.createWebTerminal ?? ((terminalOpts) => new PreviewTerminal(terminalOpts)))({
           cols, rows, cwd,
           ...(paneEventEnv ? { env: paneEventEnv } : {}),
@@ -2331,6 +2336,7 @@ function wireAcpConnection(
           useRegistry: true,
           ...(typeof p.shell === 'string' && p.shell.length > 0 ? { shell: p.shell } : {}),
           onExit: () => {
+            if (tid.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.offDesktopPaneQuietly(tid, pt)).catch(() => { /* best-effort */ });
             void import('../web-terminal/preview-tap-registry.js')
               .then(({ unregisterPreviewTerminalForWebTap }) => unregisterPreviewTerminalForWebTap(pt))
               .catch(() => { /* best-effort */ });
@@ -2341,6 +2347,8 @@ function wireAcpConnection(
         } catch (e) {
           return { error: 'spawn_failed', reason: String(e) };
         }
+
+        if (tid.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.registerDesktopPaneQuietly({ terminalId: tid, cwd, launcher: (p as { launcher?: unknown }).launcher }, pt)).catch(() => { /* best-effort */ });
 
         // Register the PTY for ACP fan-out so terminalOutput broadcasts
         // can reach this peer (and any other PWAs sharing the
@@ -2481,6 +2489,7 @@ function wireAcpConnection(
             }), { level: 'error' });
           }
         }
+        if (p.terminalId.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.offDesktopPaneQuietly(p.terminalId as string, pt)).catch(() => { /* best-effort */ });
         unregisterPreviewTerminalForWebTap(pt);
         {
           debug.log('webterm.acp', 'destroy.ok', () => ({ sessionId: p.sessionId, terminalId: p.terminalId }));

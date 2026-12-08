@@ -13,6 +13,8 @@ export interface ScheduleProposal { id: string; title: string; action: Action; r
 type Policy = { allowed_timezones: string[]; allowed_actions: string[]; max_title_chars: number; max_prompt_chars: number; max_mission_chars: number; next_runs: number; min_hour: number; max_hour: number };
 const policy = (): Policy => parseYaml(readFileSync(resolve(import.meta.dir, '../../graphs/policies/chat-schedule.yaml'), 'utf8')) as Policy;
 const slug = (s: string): boolean => /^[a-z][a-z0-9-]*$/.test(s);
+/** A project id is a slug or a UUID (UUIDs may start with a digit — 12-08 demo: «Organ action needs a valid … project» on 45e79f2a-…). */
+const projectId = (s: string): boolean => /^[a-z0-9][a-z0-9-]*$/i.test(s);
 
 export const PROPOSE_SCHEDULE_SPEC: LLMToolSpec = {
   name: 'propose_schedule',
@@ -36,7 +38,7 @@ export function proposeSchedule(args: Record<string, unknown>, now = new Date())
   if (!action || typeof action !== 'object' || !p.allowed_actions.includes(String(action.kind))) return { error: 'Action is not allowed by policy.' };
   let safeAction: Action;
   if (action.kind === 'organ') {
-    if (typeof action.organ !== 'string' || !slug(action.organ) || typeof action.mission !== 'string' || !action.mission.trim() || action.mission.length > p.max_mission_chars || /[\r\n%]/.test(action.mission) || (action.project !== undefined && (typeof action.project !== 'string' || !slug(action.project)))) return { error: 'Organ action needs a valid organ, one-line mission and optional project.' };
+    if (typeof action.organ !== 'string' || !slug(action.organ) || typeof action.mission !== 'string' || !action.mission.trim() || action.mission.length > p.max_mission_chars || /[\r\n%]/.test(action.mission) || (action.project !== undefined && (typeof action.project !== 'string' || !projectId(action.project)))) return { error: 'Organ action needs a valid organ, one-line mission and optional project.' };
     safeAction = { kind: 'organ', organ: action.organ, mission: action.mission.trim(), ...(action.project ? { project: action.project as string } : {}) };
   } else {
     if (typeof action.text !== 'string' || !action.text.trim() || action.text.length > p.max_prompt_chars) return { error: `Prompt must be 1–${p.max_prompt_chars} characters.` };

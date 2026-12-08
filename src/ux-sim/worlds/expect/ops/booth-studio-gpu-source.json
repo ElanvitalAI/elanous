@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BOOTH-STUDIO-GPU-SOURCE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "BOOTH-STUDIO-GPU-SOURCE: one photo becomes one GLB via a granted seat at $0.03 (≤ $0.10), and with no live seat the CPU fallback still writes one GLB at $0."
+    }
+  }
+}

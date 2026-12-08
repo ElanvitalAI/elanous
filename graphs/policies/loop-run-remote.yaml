@@ -1,0 +1,14 @@
+# LOOP-RUN-REMOTE-WORKER ② — where a loop graph run's heavy nodes go (src/loops/loop-run-remote.ts placeLoopNode).
+# A node whose kind is listed runs on a remote worker picked by the resource-facts router for `route_purpose`
+# (kit/resource-facts pickHost — eligibility · live probe · load/capacity/in-flight spread · HQ never for this lane).
+# No eligible remote host = the node is deferred (the window waits for the next tick) — never run on HQ instead.
+# Kinds are harness node kinds (src/graph-kinds/registry.ts) — an unknown kind is refused, never read as «stays on HQ».
+# Kinds not listed (gate · decision · observe · memory …) stay on HQ (① runs them inside the nexus).
+version: 1
+# The cell's heavy kinds are agent · llm · tool · subgraph — in harness node-kind names llm = prompt («Run an LLM prompt») and
+# tool = capability («Invoke a registered generic capability»). judge stays on HQ (a judgment node, like decision).
+remote:
+  kinds: [agent, prompt, capability, subgraph]
+  # Judgment and ledger kinds never leave HQ — a policy listing one of these under `kinds` is refused (Terra #44186).
+  hq_only: [gate, decision, observe, judge, memory, hitl, git]
+  route_purpose: pregate

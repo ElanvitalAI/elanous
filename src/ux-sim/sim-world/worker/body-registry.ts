@@ -1,4 +1,4 @@
-// Done-when: the handler loads all six shipped bodies from the copilot policy and follows changes to those rows.
+// Done-when: the handler loads every shipped body from the copilot policy and follows changes to those rows (the count is the policy's — 7 since child-harness joined).
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'yaml';
@@ -25,8 +25,8 @@ export async function bodyRegistry() {
   const updated = parseBodyHandlerPolicy(stringify({ ...source, bodies: synthetic })).bodies;
   const observed = { shippedBodies: Object.keys(shipped), syntheticEdit: { removed, added, row }, syntheticBodies: Object.keys(updated) };
 
-  if (Object.keys(expected).length !== 6 || !isDeepStrictEqual(shipped, expected)) {
-    return { ok: false, reason: 'The loader did not return the six shipped copilot body rows', observed };
+  if (Object.keys(expected).length === 0 || !isDeepStrictEqual(shipped, expected)) {
+    return { ok: false, reason: 'The loader did not return the shipped copilot body rows', observed };
   }
   if (!isDeepStrictEqual(updated, synthetic)) {
     return { ok: false, reason: 'The parser did not follow the synthetic addition and removal in the policy', observed };

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRAIN-CHECK-VERDICT-ENVELOPE
+    module: src/ux-sim/sim-world/ops/train-check-verdict-envelope.ts

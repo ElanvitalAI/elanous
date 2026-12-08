@@ -21,14 +21,21 @@ import { defaultConditionProbes, type ConditionProbes } from './trigger-conditio
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
 import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
-  tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
+  memoCaps, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
+import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { installPrefixOf } from '../version/stale-install.js';
 import { debug } from '../debug/log.js';
 import { currentTriggerRoot } from './trigger-install-paths.js';
+import { spawnSync } from 'node:child_process';
+import type { Database } from 'bun:sqlite';
+import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
+import { acquireTickLock, pruneTriggerLedger, registryJournalMode, tickGuardPolicy, type TickLockProcess, type TickLockResult } from './trigger-tick-guard.js';
+import { readIsolation, recordChild, rowIsolatePolicy } from './trigger-row-isolate.js';
+import type { RowIsolateDeps } from './trigger-registry.js';
 import type { CronPortBundle } from './cron-port.js';
 
 /** Marker on the one crontab line that drives every registered trigger. */
@@ -36,7 +43,7 @@ export const TRIGGER_TICK_LOOP_ID = 'graph-trigger-tick';
 export const TRIGGER_TICK_MARKER = `elanous-loop=${TRIGGER_TICK_LOOP_ID}`;
 /** Source: condition triggers (retro «by :15», idle ≥ 10 min) need a few-minute evaluation grain; every 2 min keeps
  *  edge latency ≤ 2 min with one short bun start per tick and no resident daemon (대표 11-25 condition triggers). */
-export const TRIGGER_TICK_CRON = '*/2 * * * *';
+export const TRIGGER_TICK_CRON = `*/${triggerTickSchedule.periodMin} * * * *`;
 
 async function output(value: unknown, json: boolean): Promise<void> {
   if (json) await writeStdoutJson(JSON.stringify(value) + '\n');
@@ -128,6 +135,61 @@ export interface TriggerCliDeps {
   /** TRIGGER-TICK-NONBLOCKING seam: the detached launcher (null = await runGraph in the tick). Default = liveLauncher unless a
    *  `runGraph` is injected (unit sims keep their in-process runner). */
   launcher?: TriggerLauncher | null;
+  /** TRIGGER-TICK-LOCK-SPIRAL seam: process facts for the full-pass tick lock. Default = ps start time ⊕ command ⊕ SIGTERM. */
+  tickLockProcess?: TickLockProcess;
+  /** TRIGGER-ROW-ISOLATE seam (null = off · unit sims keep every row in-process). Default = liveRowIsolate outside `bun test`. */
+  isolate?: RowIsolateDeps | null;
+}
+
+/** TRIGGER-ROW-ISOLATE: the live process boundary — detached `eln loop trigger tick --only <id>` from the pinned install,
+ *  exact-PID liveness and process-group stop (the same probes the launch ledger uses). Off under `bun test`. */
+export function liveRowIsolate(root: string, stateRoot: string): RowIsolateDeps | undefined {
+  if (process.env.NODE_ENV === 'test') return undefined;
+  const pinned = pinRoot(currentTriggerRoot(root)) ?? root;
+  return {
+    policy: rowIsolatePolicy(),
+    launch: async (graphId) => {
+      const { spawnElanous } = await import('../instance/spawn-elanous.js');
+      const child = spawnElanous(['loop', 'trigger', 'tick', '--only', graphId, '--state-root', stateRoot, '--json'],
+        { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, detached: true, stdio: 'ignore' });
+      child.unref();
+      if (!child.pid) throw new Error('isolated tick child has no pid');
+      let started: number | null = null;
+      for (let i = 0; i < 25 && started === null; i++) { started = psProcessStartMs(child.pid); if (started === null) await Bun.sleep(20); }
+      return { pid: child.pid, pidStartedAt: new Date(started ?? Date.now()).toISOString() };
+    },
+    alive: (pid, startedAt) => launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
+    stop: (pid, startedAt) => stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
+  };
+}
+
+/** TRIGGER-TICK-LOCK-SPIRAL: live process facts for the tick lock (exact PID: start time and command re-read from ps). */
+export function liveTickLockProcess(): TickLockProcess {
+  return {
+    startMs: pid => psProcessStartMs(pid),
+    command: pid => {
+      const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 });
+      return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+    },
+    // 12-08 measured: a tick blocked inside SQLite's busy loop never runs its SIGTERM handler — TERM, wait, then KILL the same
+    // verified process (start time unchanged), never a pattern.
+    kill: (pid, expectedStartMs) => {
+      const same = () => { const now = psProcessStartMs(pid); return now !== null && Math.abs(now - expectedStartMs) <= START_TOLERANCE_MS; };
+      if (!same()) throw new Error(`pid ${pid} is no longer the recorded tick (start time changed or gone)`);
+      process.kill(pid, 'SIGTERM');
+      const until = Date.now() + tickGuardPolicy().stopGraceSec * 1000; // trigger-registry.yaml tick_guard.stop_grace_sec
+      while (Date.now() < until) {
+        if (!same()) return;
+        Bun.sleepSync(200);
+      }
+      if (same()) process.kill(pid, 'SIGKILL');
+    },
+    toleranceMs: START_TOLERANCE_MS,
+  };
+}
+
+function selfStartIso(proc: TickLockProcess): string | null {
+  try { const ms = proc.startMs(process.pid); return ms === null ? null : new Date(ms).toISOString(); } catch { return null; }
 }
 
 /**
@@ -216,6 +278,7 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
 
 export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string): TriggerTickDeps {
   return {
+    ...(deps.isolate === null ? {} : { isolate: deps.isolate ?? liveRowIsolate(root, stateRoot) }),
     now: deps.now ?? (() => new Date()),
     vars: { seatState: seatStateRoot(), stateRoot },
     probes: deps.probes ?? defaultConditionProbes(),
@@ -438,12 +501,13 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       const db = openTriggerRegistry(roots(opts).stateRoot);
       try {
         if (opts.owner) { await output(opsWorkListing(listTriggers(db), roots(opts).root, opts.owner), !!opts.json); return; }
-        const since = new Date((deps.now?.() ?? new Date()).getTime() - 3_600_000).toISOString();
+        const now = deps.now?.() ?? new Date();
+        const since = new Date(now.getTime() - 3_600_000).toISOString();
         const byGraph = memoSkipCounts(db, since);
-        const rows = listTriggers(db).map(row => ({ ...row, skippedPerHour: byGraph.get(row.graphId) ?? 0 }));
+        const rows = listTriggers(db).map(row => ({ ...row, memo: memoCaps(row, now).caps, skippedPerHour: byGraph.get(row.graphId) ?? 0 }));
         if (opts.json) { await output(rows, true); return; }
-        console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy\tskipped/h');
-        for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—', r.skippedPerHour].join('\t'));
+        console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy\tmemo policy max skip (ms)\tmemo effective max skip (ms)\tskipped/h');
+        for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—', r.memo.policyMaxSkipMs ?? '—', r.memo.effectiveMaxSkipMs, r.skippedPerHour].join('\t'));
       } finally { db.close(); }
     }));
   trigger.command('fires [id]').option('--limit <n>', 'Rows', '20').option('--state-root <dir>').option('--json')
@@ -694,13 +758,56 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           }
         }
       }
-      const db = openTriggerRegistry(stateRoot, root);
+      // TRIGGER-TICK-LOCK-SPIRAL: one full pass per state root at a time — an overlapping tick skips (one loop-log line); a holder
+      // past tick_guard.lock_stale_sec is the antigen loops.trigger-tick.stale and gets its exact-PID first aid.
+      const guard = tickGuardPolicy();
+      let lock: TickLockResult | null = null;
+      if (!opts.only) {
+        const proc = deps.tickLockProcess ?? liveTickLockProcess();
+        const now = new Date(at);
+        lock = acquireTickLock(stateRoot, { now, policy: guard, proc,
+          self: { pid: process.pid, pidStartedAt: selfStartIso(proc), at },
+          // The immune kit loads only when a stale holder is actually found — an idle tick stays light (TRIGGER-TICK-RUNNER-CHAIN-CUT).
+          firstAid: (holder, ageSec, stillHolding) => (require('./trigger-tick-immune.js') as typeof import('./trigger-tick-immune.js'))
+            .staleTickFirstAid({ stateRoot, now, proc })(holder, ageSec, stillHolding) });
+        if (!lock.acquired) {
+          const skipped = { at, skipped: 'overlap', why: lock.why, holder: lock.holder, holderAgeSec: Math.round(lock.ageSec) };
+          appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify(skipped)}\n`, stateRoot);
+          await output(skipped, !!opts.json);
+          return;
+        }
+        if (lock.took) appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, staleLock: lock.took })}\n`, stateRoot);
+      }
+      let db: Database;
+      try { db = openTriggerRegistry(stateRoot, root); }
+      catch (error) { if (lock?.acquired) lock.release(); throw error; }
       try {
         // TRIGGER-TICK-NONBLOCKING: read declarations from the root pinned at tick start (a rail swap mid-tick changes nothing).
         const tick = tickDeps(deps, root, stateRoot);
+        // TRIGGER-ROW-ISOLATE: an isolated row's own-process pass registers itself (pid ⊕ start) before working — a parent that
+        // died between spawn and its own record cannot make the next full pass start a second child.
+        if (opts.only && tick.isolate) {
+          try {
+            const proc = deps.tickLockProcess ?? liveTickLockProcess();
+            const mine = readIsolation(db).get(opts.only);
+            // Only claim the record when no OTHER live child holds it (an operator's manual --only beside the child keeps the
+            // child's ownership — the full pass must keep tracking that child).
+            const other = mine?.childPid != null && mine.childPid !== process.pid && mine.childStartedAt
+              && tick.isolate.alive(mine.childPid, mine.childStartedAt);
+            if (mine?.isolated && !other) recordChild(db, opts.only, process.pid, selfStartIso(proc), at);
+          } catch { /* the parent's record stands */ }
+        }
         const anomalies = triggerRegistrationAnomalies(tick.launcher?.root ?? pinRoot(root) ?? root, listTriggers(db));
         const events = await tickTriggers(db, tick, opts.only ? { only: opts.only } : {});
-        appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, events, anomalies })}\n`, stateRoot);
+        // Retention after a full pass only (the lock holder is the one writer doing it) — a failed prune never fails the tick.
+        let pruned: unknown;
+        if (!opts.only) {
+          try { pruned = pruneTriggerLedger(db, new Date(), guard); }
+          catch (error) { pruned = { error: error instanceof Error ? error.message : String(error) }; }
+        }
+        // TRIGGER-TICK-LOCK-SPIRAL: a full pass names a non-WAL registry (a long-lived reader blocked the switch) on its line.
+        const journal = opts.only ? undefined : registryJournalMode(db);
+        appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, events, anomalies, ...(pruned ? { pruned } : {}), ...(journal && journal !== 'wal' ? { journal } : {}) })}\n`, stateRoot);
         // only a full pass beats `trigger-tick` (a `--only` wake from a loop agent is not the registry tick — the outside clock
         // src/loops/trigger-clock.ts and watchers-check read this beat as «the crontab tick runs»)
         if (!opts.only) beatSafe({ name: 'trigger-tick', saw: events.length, everyMin: 2, last: at, ...(anomalies.length ? { err: `${anomalies.length} unregistered, stale or invalid trigger declaration(s)` } : {}) });
@@ -709,7 +816,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, error: error instanceof Error ? error.message : String(error) })}\n`, stateRoot);
         if (!opts.only) beatSafe({ name: 'trigger-tick', saw: 0, everyMin: 2, last: at, err: error instanceof Error ? error.message : String(error) });
         throw error;
-      } finally { db.close(); }
+      } finally { db.close(); if (lock?.acquired) lock.release(); }
     }));
   trigger.command('run-launch <runId>').description('Detached runner of one launched trigger run (started by the tick · reports on the launch row)')
     .option('--state-root <dir>')

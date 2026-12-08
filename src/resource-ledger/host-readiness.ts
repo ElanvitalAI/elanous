@@ -2,6 +2,16 @@ import { readResourceLedger, resourceLedgerPath, type HostReadinessHeartbeat } f
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { HostFact, HostRole } from '../kit/resource-facts/types.js';
+
+/** Evaluate the start policy independently of a VM's stop-protection (keep-on). */
+export function vmStartEligible(
+  host: Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'state'> & { keepOff?: boolean; keepOn?: boolean },
+  startRole: HostRole,
+): boolean {
+  return !host.keepOff && host.state !== 'retired' && host.state !== 'removed'
+    && host.roles.includes(startRole) && host.paid && host.paidApproved && !host.hq;
+}
 
 type VmStartState = { eligible: boolean; keepOff: boolean; keepOn?: boolean; state: string };
 type VmStartDecision = { eligible: true } | { eligible: false; reason: 'keep-off' | 'retired' | 'ineligible' };

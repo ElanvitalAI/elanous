@@ -40,6 +40,12 @@ export interface SavingsInput {
   readonly estimatedCostSavedUsd: number;
   readonly estimatedHoursSaved: number;
   readonly proof?: SavingsProofReceipt | null;
+  /**
+   * Digest the ledger computed over the finalized snapshot and the proof body.
+   * A presented receipt unlocks numbers only when its sha256 equals this digest.
+   * Omitted by direct unit callers that already checked the receipt shape.
+   */
+  readonly expectedProofSha256?: string | null;
 }
 
 export interface PublicSavingsMetrics {
@@ -66,12 +72,16 @@ const RAW_SECRET_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|g
 /** Evaluate savings proof gate: numbers stay hidden (`null` / `pending-proof`) until a verified proof receipt is present. */
 export function gateSavingsMetrics(input: SavingsInput): PublicSavingsMetrics {
   const proof = input.proof ?? null;
+  const digestOk = input.expectedProofSha256 == null
+    ? true
+    : Boolean(proof) && input.expectedProofSha256.toLowerCase() === proof?.sha256.toLowerCase();
   const isProven = Boolean(
     proof &&
     proof.verified === true &&
     proof.command.trim().length > 0 &&
     proof.measuredWindowDays > 0 &&
-    /^[a-f0-9]{64}$/i.test(proof.sha256),
+    /^[a-f0-9]{64}$/i.test(proof.sha256) &&
+    digestOk,
   );
 
   if (!isProven || !proof) {
@@ -104,10 +114,13 @@ export function buildMyWorldScreen(input: {
   readonly keys: readonly MyWorldKeySlot[];
   readonly costs: MyWorldCostSummary;
   readonly savings: SavingsInput;
+  /** When set, a proof whose digest does not match is treated as tampered and stays hidden. */
+  readonly expectedProofSha256?: string | null;
 }): MyWorldScreenModel {
   for (const slot of input.keys) {
-    if (RAW_SECRET_SHAPE_RE.test(slot.id) || RAW_SECRET_SHAPE_RE.test(slot.provider)) {
-      throw new Error(`my-world refused: key slot "${slot.id}" appears to contain raw secret material`);
+    const fields = [slot.id, slot.provider, slot.billingMode];
+    if (fields.some((field) => RAW_SECRET_SHAPE_RE.test(field))) {
+      throw new Error('my-world refused: key slot appears to contain raw secret material');
     }
   }
 
@@ -118,7 +131,7 @@ export function buildMyWorldScreen(input: {
     agents: [...input.agents],
     keys: [...input.keys],
     costs: { ...input.costs },
-    savings: gateSavingsMetrics(input.savings),
+    savings: gateSavingsMetrics({ ...input.savings, expectedProofSha256: input.expectedProofSha256 ?? input.savings.expectedProofSha256 }),
   };
 }
 
@@ -127,11 +140,17 @@ export function renderMyWorldScreen(model: MyWorldScreenModel): string {
   const readyMachines = model.machines.filter((m) => m.status === 'ready').length;
   const healthyAgents = model.agents.filter((a) => a.kpiStatus === 'healthy').length;
   const configuredKeys = model.keys.filter((k) => k.configured).length;
+  const machineLines = model.machines.map((m) => `Machine ${m.id} (${m.platform}): ${m.status}`);
+  const agentLines = model.agents.map((a) => `Agent ${a.id} "${a.name}": ${a.kpiStatus} ${a.securityBadge}`);
+  const keyLines = model.keys.map((k) => `Key ${k.id} provider=${k.provider} billing=${k.billingMode} configured=${k.configured ? 'yes' : 'no'}`);
   return [
     `# ${model.title}`,
     `Machines: ${readyMachines}/${model.machines.length} ready`,
+    ...machineLines,
     `Agents: ${healthyAgents}/${model.agents.length} healthy`,
+    ...agentLines,
     `Keys: ${configuredKeys}/${model.keys.length} configured (metadata only)`,
+    ...keyLines,
     `Costs (${model.costs.periodDays}d): $${model.costs.paidCreditUsd.toFixed(2)} paid credits · ${model.costs.subscriptionUtilizationPct}% subscription utilization`,
     model.savings.displayLine,
   ].join('\n');

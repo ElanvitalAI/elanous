@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-SIDE-SHELL-PTY-LOOP": {
+      "expect": "green",
+      "greenSince": "0.4.8 ELS-SIDE-SHELL-PTY-LOOP",
+      "reason": "Side shell feedback, approval, and attachment gates"
+    }
+  }
+}

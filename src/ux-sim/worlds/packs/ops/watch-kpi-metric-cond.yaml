@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WATCH-KPI-METRIC-COND
+    module: src/ux-sim/sim-world/ops/watch-kpi-metric-cond.ts

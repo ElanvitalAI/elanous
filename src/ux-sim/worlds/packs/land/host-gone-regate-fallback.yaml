@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HOST-GONE-REGATE-FALLBACK
+    module: src/ux-sim/sim-world/land/host-gone-regate-fallback.ts

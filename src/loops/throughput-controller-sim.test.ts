@@ -12,7 +12,7 @@ import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeVerdictLedgerPath, liveThroughputActuators, longestPhaseOf, probeCellLinkBoardScope, readCellLinkSweepRowsStrict, readJudgeVerdictLedger, throughputLedgerPath } from './throughput-controller-live.js';
+import { judgeVerdictLedgerPath, readConflictBacklog, liveThroughputActuators, longestPhaseOf, probeCellLinkBoardScope, readCellLinkSweepRowsStrict, readJudgeVerdictLedger, throughputLedgerPath } from './throughput-controller-live.js';
 import { classifyCellLinkBoardScope, decideThroughput, evaluateJudgeCandidateVerdicts, executeThroughput, renderThroughputBlock, type ThroughputSnapshot, type TpOpenPr, type TpRefusal } from './throughput-controller.js';
 import * as checklist from '../release-loop/checklist.js';
 import * as currentVersion from '../ops-dashboard/current-version.js';
@@ -238,6 +238,29 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.lever.actions).toEqual([]);
   });
 
+  test('hot lane routes a shared GitHub author to the PR writer seat', async () => {
+    const world = seedWorld(1);
+    const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'OP/foo' } : p);
+    const verdict = decideThroughput({ ...world, openPrs: prs });
+    expect(verdict.binding.kind).toBe('hot-file-churn');
+    const action = verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!;
+    expect(action.to).toEqual(['OP']);
+    const posted: string[] = [];
+    await executeThroughput({ ...verdict, safety: [], lever: { ...verdict.lever, actions: [action] } },
+      { card: to => { posted.push(to); return '1'; }, sentKeys: () => new Set(), record: () => {} }, 'live');
+    expect(posted).toEqual(['OP']);
+  });
+
+  test('hot lane preserves author fallback and honors an explicit writer', () => {
+    const world = seedWorld(1);
+    const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'unknown/foo' } :
+      i === 1 ? { ...p, author: 'joosung80', headRefName: 'OP/foo', body: '작성: HAND-27' } : p);
+    const verdict = decideThroughput({ ...world, openPrs: prs });
+    expect(verdict.binding.kind).toBe('hot-file-churn');
+    expect(verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!.to).toEqual(['joosung80']);
+    expect(verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[1]!.pr}:`))!.to).toEqual(['HAND-27']);
+  });
+
   test('seed 1 hot-file churn → hot lane lever: merge-main request to every open non-draft PR in the lane, deduped by head', async () => {
     const v = decideThroughput(seedWorld(1));
     expect(v.chain).toBe('land');
@@ -252,6 +275,22 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     const did = await executeThroughput(v, { card: (to) => { posted.push(to); return String(posted.length); }, sentKeys: () => sent, record: () => {} }, 'live');
     expect(did[0]!.status).toBe('skip');
     expect(did.filter(d => d.status === 'did').length).toBe(v.lever.actions.length - 1);
+  });
+
+  test('conflict backlog wins over ready drought at 20 blocked PR heads with zero ready PRs', () => {
+    const w = base(rng(20));
+    const blocked: ThroughputSnapshot = { ...w, landsLastHour: 0, graphLandsLastHour: 0, greensLastHour: 0, readyCells: 0,
+      land: { ...w.land!, readyToLand: 0, conflictBacklog: 20 }, churn: [] };
+    const v = decideThroughput(blocked);
+    expect(v.binding.kind).toBe('conflict-backlog');
+    expect(v.lever.id).toBe('L-REPAIR');
+    expect(v.lever.owner).toBe('TC');
+    const pulse = renderThroughputBlock(v);
+    expect(pulse.split('\n').slice(1, 3).join(' ')).toContain('conflict-backlog');
+    expect(pulse).toContain('L-REPAIR (TC)');
+
+    expect(decideThroughput({ ...blocked, land: { ...blocked.land!, conflictBacklog: 19 } }).binding.kind).toBe('ready-drought');
+    expect(decideThroughput({ ...blocked, land: { ...blocked.land!, readyToLand: 1 } }).binding.kind).not.toBe('conflict-backlog');
   });
 
   test('seed 2 tsc OOM → the receipt gets a re-run card on another host even when tsc-blind is not the binding constraint', async () => {
@@ -921,4 +960,27 @@ describe('THROUGHPUT-CELL-LINK-BOARD-SCOPE — synthetic E4', () => {
     expect(corruptScope.currentBoardDenominator).toBeNull();
     expect(corruptScope.currentBoardUnlinked).toBeNull();
   });
+});
+
+
+test('current-head conflict backlog takes priority over ready drought', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tp-conflicts-'));
+  try {
+    const dir = join(root, 'land-graph'); mkdirSync(dir, { recursive: true });
+    const heads = new Map(Array.from({ length: 21 }, (_, i) => [i + 1, `head-${i}`]));
+    const rows = [...heads].map(([pr, head]) => ({ pr, head, event: 'decision', action: 'skip', cls: 'merge-conflict' }));
+    rows.push({ pr: 21, head: 'head-20', event: 'decision', action: 'wait', cls: 'no-receipt' });
+    rows.push({ pr: 99, head: 'old', event: 'decision', action: 'skip', cls: 'merge-conflict' });
+    writeFileSync(join(dir, 'ledger.jsonl'), rows.map(r => JSON.stringify(r)).join('\n'));
+    const count = readConflictBacklog(root, heads);
+    expect(count).toBe(20);
+    const w = base(rng(42));
+    const v = decideThroughput({ ...w, landsLastHour: 0, greensLastHour: 0, readyCells: 0, land: { ...w.land!, readyToLand: 0, conflictBacklog: count } });
+    expect(v.binding.kind).toBe('conflict-backlog');
+    expect(v.lever.id).toBe('L-REPAIR');
+    expect(v.lever.owner).toBe('TC');
+    expect(renderThroughputBlock(v)).toContain('conflict-backlog');
+    writeFileSync(join(dir, 'ledger.jsonl'), '{broken');
+    expect(readConflictBacklog(root, heads)).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

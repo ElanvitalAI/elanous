@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESKTOP-ERRAND-AUTONOMY-DIAL": {
+      "expect": "green",
+      "reason": "One irreversible card controls synthetic payment; denial and deadline stop it.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

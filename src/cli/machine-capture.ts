@@ -88,37 +88,51 @@ function parseBrewRows(stdout: string): { rows: { name: string; version?: string
   return { rows, omittedRows };
 }
 
-function readBrewRows(args: readonly string[], pathValue: string, home: string): {
+function readBrewInventory(pathValue: string, home: string): {
+  formulae: BrewRows; casks: BrewRows;
+} {
+  const result = spawnSync('brew', ['info', '--json=v2', '--installed'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    maxBuffer: 20 * 1024 * 1024,
+    windowsHide: true,
+    env: { PATH: pathValue, HOME: home } as unknown as NodeJS.ProcessEnv,
+  });
+  const failure = (unavailable: boolean, untrusted: boolean): { formulae: BrewRows; casks: BrewRows } => {
+    const row: BrewRows = { status: unavailable ? 'unavailable' : 'failed', failureClass: unavailable ? 'command-unavailable' : untrusted ? 'untrusted-tap' : 'command-failed', rows: [], omittedRows: 0 };
+    return { formulae: row, casks: row };
+  };
+  if (result.error) return failure((result.error as NodeJS.ErrnoException).code === 'ENOENT', false);
+  if (result.status !== 0) return failure(false, (result.stderr ?? '').toLowerCase().includes('untrusted tap'));
+  try {
+    const inventory: unknown = JSON.parse(result.stdout);
+    if (!inventory || typeof inventory !== 'object' || !('formulae' in inventory) || !('casks' in inventory)
+      || !Array.isArray(inventory.formulae) || !Array.isArray(inventory.casks)) return failure(false, false);
+    const parse = (items: unknown[], cask: boolean): BrewRows => {
+      let omittedRows = 0;
+      const lines: string[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') { omittedRows++; continue; }
+        const entry = item as Record<string, unknown>;
+        const name = cask ? entry.full_token : entry.full_name;
+        const versions = cask ? [entry.installed] : Array.isArray(entry.installed)
+          ? entry.installed.map((version: unknown) => version && typeof version === 'object' ? (version as Record<string, unknown>).version : undefined) : [];
+        if (typeof name !== 'string' || !/^(?:[A-Za-z0-9][A-Za-z0-9@+._-]*\/){0,2}[A-Za-z0-9][A-Za-z0-9@+._-]*$/.test(name) || !versions.length || versions.some(version => typeof version !== 'string' || !/^[A-Za-z0-9@+.,_-]+$/.test(version))) { omittedRows++; continue; }
+        lines.push(`${name} ${versions.join(' ')}`);
+      }
+      const parsed = parseBrewRows(lines.join('\n'));
+      return { status: 'captured', rows: parsed.rows, omittedRows: omittedRows + parsed.omittedRows };
+    };
+    return { formulae: parse(inventory.formulae, false), casks: parse(inventory.casks, true) };
+  } catch { return failure(false, false); }
+}
+
+type BrewRows = {
   status: 'captured' | 'unavailable' | 'failed';
   failureClass?: 'command-unavailable' | 'untrusted-tap' | 'command-failed';
   rows: { name: string; version?: string }[];
   omittedRows: number;
-} {
-  const result = spawnSync('brew', [...args], {
-    encoding: 'utf8',
-    timeout: 10_000,
-    windowsHide: true,
-    env: { PATH: pathValue, HOME: home },
-  });
-  if (result.error) {
-    const unavailable = (result.error as NodeJS.ErrnoException).code === 'ENOENT';
-    return {
-      status: unavailable ? 'unavailable' : 'failed',
-      failureClass: unavailable ? 'command-unavailable' : 'command-failed',
-      rows: [],
-      omittedRows: 0,
-    };
-  }
-  if (result.status !== 0) {
-    return {
-      status: 'failed',
-      failureClass: result.stderr.toLowerCase().includes('untrusted tap') ? 'untrusted-tap' : 'command-failed',
-      rows: [],
-      omittedRows: 0,
-    };
-  }
-  return { status: 'captured', ...parseBrewRows(result.stdout) };
-}
+};
 
 function readBrewTaps(pathValue: string, home: string): {
   status: 'captured' | 'unavailable' | 'failed';
@@ -126,14 +140,14 @@ function readBrewTaps(pathValue: string, home: string): {
   taps: string[];
 } {
   const result = spawnSync('brew', ['tap'], {
-    encoding: 'utf8', timeout: 10_000, windowsHide: true, env: { PATH: pathValue, HOME: home },
+    encoding: 'utf8', timeout: 10_000, windowsHide: true, env: { PATH: pathValue, HOME: home } as unknown as NodeJS.ProcessEnv,
   });
   if (result.error) {
     const unavailable = (result.error as NodeJS.ErrnoException).code === 'ENOENT';
     return { status: unavailable ? 'unavailable' : 'failed', failureClass: unavailable ? 'command-unavailable' : 'command-failed', taps: [] };
   }
   if (result.status !== 0) {
-    return { status: 'failed', failureClass: result.stderr.toLowerCase().includes('untrusted tap') ? 'untrusted-tap' : 'command-failed', taps: [] };
+    return { status: 'failed', failureClass: (result.stderr ?? '').toLowerCase().includes('untrusted tap') ? 'untrusted-tap' : 'command-failed', taps: [] };
   }
   const taps: string[] = [];
   let invalid = false;
@@ -257,12 +271,12 @@ export function captureMachineProfile(deps: MachineCaptureDeps = {}): MachineCap
   const platform = deps.platform ?? process.platform;
   const home = deps.home ?? homedir();
   const brewSupported = platform === 'darwin' || platform === 'linux';
-  const formulae = brewSupported
-    ? readBrewRows(['list', '--formula', '--full-name', '--versions'], deps.path ?? process.env.PATH ?? '', home)
-    : { status: 'unsupported-platform' as const, failureClass: undefined, rows: [], omittedRows: 0 };
-  const casks = brewSupported
-    ? readBrewRows(['list', '--cask', '--full-name', '--versions'], deps.path ?? process.env.PATH ?? '', home)
-    : { status: 'unsupported-platform' as const, failureClass: undefined, rows: [], omittedRows: 0 };
+  const inventory = brewSupported
+    ? readBrewInventory(deps.path ?? process.env.PATH ?? '', home)
+    : null;
+  const unsupported = { status: 'unsupported-platform' as const, failureClass: undefined, rows: [], omittedRows: 0 };
+  const formulae = inventory?.formulae ?? unsupported;
+  const casks = inventory?.casks ?? unsupported;
   const taps = brewSupported
     ? readBrewTaps(deps.path ?? process.env.PATH ?? '', home)
     : { status: 'unsupported-platform' as const, failureClass: undefined, taps: [] };

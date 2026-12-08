@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/MEMORY-DB-FOLLOWS-CONFIG-DIR": {
+      "expect": "green",
+      "greenSince": "2026-12-08 BRILS-REHEARSAL-1208",
+      "reason": "A universe chosen by --config-dir alone keeps knowledge.db and surface_events.db inside its own root; an ELANOUS_STATE_DIR stamp and the operating root resolve as before"
+    }
+  }
+}

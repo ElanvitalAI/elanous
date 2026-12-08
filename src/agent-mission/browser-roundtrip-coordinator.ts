@@ -66,6 +66,8 @@ export async function coordinateBrowserRoundtrip(
     url: request.url,
     target: request.target,
     armed: request.armed,
+    ...(request.dial ? { dial: request.dial } : {}),
+    ...(request.actionKind ? { actionKind: request.actionKind } : {}),
     linearSubtaskId: selectedSubtaskId,
     ...(request.persona ? { persona: request.persona } : {}),
     ...(request.alternateUrl ? { alternateUrl: request.alternateUrl } : {}),

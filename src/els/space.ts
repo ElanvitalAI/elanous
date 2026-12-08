@@ -3,6 +3,9 @@
 
 export type PaneKind = 'pty' | 'agent' | 'harness-child' | 'graph-view' | 'remote';
 export type PaneState = 'working' | 'idle' | 'blocked' | 'done' | 'exited';
+/** DEMO-PANE-EXIT-VISIBLE: the exit reason of a pane whose holder stopped answering without an exit report.
+ *  SERVE-RESTART-KEEPS-LIVE-HOLDERS: it is the one exit the next start re-checks — the holder may still be alive. */
+export const HOLDER_CONNECTION_LOST_REASON = 'holder connection lost (no exit report)';
 export type RestorePolicy = 'none' | 'cwd' | 'command' | 'resume';
 
 // ELS-POD-TAB (출처: seat-state/OP/orders/WORKER-MIGRATION-PHASE1-1119.md 40행): the physical side of a pane —

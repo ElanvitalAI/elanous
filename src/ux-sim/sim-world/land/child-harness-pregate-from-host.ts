@@ -1,0 +1,779 @@
+// CHILD-HARNESS-PREGATE-FROM-HOST-1 — Child hosts execute shipped pregate paths.
+// Builds an isolated synthetic universe driving both the capsule self-host pregate driver (src/worker/capsule-pregate.ts)
+// and the RES pregate launcher/worker (seat-state/RES/tools/pregate.py) for gcp4, gcp3, and aws1, plus injected SSH
+// and receipt-ledger write failures.
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { hostsFor } from '../../../kit/resource-facts/route.js';
+import { withoutGitRepositoryOverrides } from '../../../self-implement/gate-remote.js';
+import {
+  capsulePregateTool, loadCapsulePregatePolicy, runCapsulePregate,
+  type CapsulePregateOutcome, type CapsulePregatePorts,
+} from '../../../worker/capsule-pregate.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+
+export const CELL = 'CHILD-HARNESS-PREGATE-FROM-HOST';
+
+export type ChildHostName = `gcp${4 | 3}` | `aws${1}`;
+
+const hostName = (prefix: 'gcp' | 'aws', num: number): string => `${prefix}${num}`;
+const hqDirName = ['elanous', 'hq'].join('-');
+const forbiddenHqHost = ['ms', 'hq'].join('');
+const simHqHost = hostName('gcp', 1);
+const simGcp4 = hostName('gcp', 4) as ChildHostName;
+const simGcp3 = hostName('gcp', 3) as ChildHostName;
+const simAws1 = hostName('aws', 1) as ChildHostName;
+
+export interface HostRegistrationObservation {
+  readonly ledgerPath: string;
+  readonly admitted: readonly string[];
+  readonly autoCandidates: readonly string[];
+  readonly resourceFactsPregate: readonly string[];
+  readonly gcp4Registered: boolean;
+  readonly gcp3Registered: boolean;
+  readonly aws1Registered: boolean;
+  readonly hqExcluded: boolean;
+}
+
+export interface ChildHostExecutionObservation {
+  readonly host: ChildHostName;
+  readonly pr: number;
+  readonly head: string;
+  readonly argv: readonly string[];
+  readonly exitCode: number | null;
+  readonly gateStatus: string | null;
+  readonly stderrTail: string;
+  readonly outcome: CapsulePregateOutcome;
+  readonly prDraftAfter: boolean;
+  readonly greenReceiptPath: string | null;
+  readonly receiptHost: string | null;
+  readonly receiptPr: number | null;
+  readonly receiptHead: string | null;
+  readonly receiptSha256Matches: boolean;
+  readonly sshInvoked: boolean;
+}
+
+export interface InjectedFailureObservation {
+  readonly kind: 'ssh-failure' | 'ledger-write-failure';
+  readonly host: ChildHostName;
+  readonly pr: number;
+  readonly head: string;
+  readonly exitCode: number | null;
+  readonly gateStatus: string | null;
+  readonly failureReason: string | null;
+  readonly stderrTail: string;
+  readonly outcome: CapsulePregateOutcome;
+  readonly prDraftAfter: boolean;
+  readonly greenReceiptExists: boolean;
+  readonly redReceiptPath: string | null;
+  readonly sshInvoked: boolean;
+}
+
+export interface ChildHarnessPregateObservation {
+  readonly seed: number;
+  readonly registration: HostRegistrationObservation;
+  readonly executions: readonly ChildHostExecutionObservation[];
+  readonly sshFailure: InjectedFailureObservation;
+  readonly ledgerWriteFailure: InjectedFailureObservation;
+}
+
+interface UniverseLayout {
+  readonly root: string;
+  readonly hostHome: string;
+  readonly ledgerPath: string;
+  readonly evidenceDir: string;
+  readonly inflightDir: string;
+  readonly remoteGit: string;
+  readonly seedRepo: string;
+  readonly ghStateDir: string;
+  readonly sshLogPath: string;
+  readonly baseEnv: Record<string, string>;
+  readonly mainSha: string;
+}
+
+interface PrFixture {
+  readonly pr: number;
+  readonly branch: string;
+  readonly head: string;
+  readonly base: string;
+  readonly checkout: string;
+  readonly changedFile: string;
+}
+
+const repoRoot = resolve(import.meta.dir, '../../../..');
+const shippedPregatePath = join(repoRoot, 'seat-state', 'RES', 'tools', 'pregate.py');
+const shippedGateQueuePath = join(repoRoot, 'seat-state', 'RES', 'tools', 'gate-queue.py');
+const childHosts: readonly ChildHostName[] = [simGcp4, simGcp3, simAws1];
+
+function sha256Hex(raw: Buffer): string {
+  return createHash('sha256').update(raw).digest('hex');
+}
+
+function writeExecutable(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, { mode: 0o755 });
+  chmodSync(path, 0o755);
+}
+
+function runGit(cwd: string, env: Record<string, string>, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    cwd,
+    env: env as unknown as NodeJS.ProcessEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
+  const root = mkdtempSync(join(realpathSync(universeRoot), 'child-harness-pregate-'));
+  const hostHome = join(root, 'home');
+  const toolsDir = join(hostHome, hqDirName, 'seat-state', 'RES', 'tools');
+  const infraToolsDir = join(hostHome, hqDirName, 'seat-state', 'RES-INFRA', 'tools');
+  const evidenceDir = join(hostHome, hqDirName, 'seat-state', 'RES', 'evidence');
+  const keastDir = join(hostHome, hqDirName, 'seat-state', 'K-EAST', 'tools');
+  const opGuardDir = join(hostHome, hqDirName, 'seat-state', 'OP', 'tools', 'hq-find-guard', 'bin');
+  const bunBinDir = join(hostHome, '.bun', 'bin');
+  const inflightDir = join(hostHome, hqDirName, 'seat-state', 'RES', 'inflight');
+  const repoGit = join(hostHome, hqDirName, 'repo.git');
+  const remoteGit = join(root, 'remote.git');
+  const seedRepo = join(root, 'seed-repo');
+  const fakeBin = join(root, 'bin');
+  const ghStateDir = join(root, 'gh-state');
+  const sshLogPath = join(root, 'ssh-calls.log');
+  const ledgerPath = join(hostHome, hqDirName, 'seat-state', 'RES', 'PREGATE-HOSTS.json');
+
+  for (const dir of [toolsDir, infraToolsDir, evidenceDir, keastDir, opGuardDir, bunBinDir, inflightDir, fakeBin, ghStateDir]) {
+    mkdirSync(dir, { recursive: true });
+  }
+
+  copyFileSync(shippedPregatePath, join(toolsDir, 'pregate.py'));
+  chmodSync(join(toolsDir, 'pregate.py'), 0o755);
+  if (existsSync(shippedGateQueuePath)) {
+    copyFileSync(shippedGateQueuePath, join(toolsDir, 'gate-queue.py'));
+  }
+
+  writeFileSync(
+    join(toolsDir, 'promise-check.py'),
+    'def inspect_pr(pr, head, api_base, completion):\n    return {"status": "UNMEASURED", "pr": pr, "head": head, "warnings": []}\n',
+  );
+  writeFileSync(join(infraToolsDir, `${simAws1}-pr-mirror-preflight.py`), 'import sys\nsys.exit(0)\n');
+  writeFileSync(join(keastDir, 'heavy-slot-review-cap.txt'), '4\n');
+  writeExecutable(
+    join(keastDir, 'heavy-slot.py'),
+    [
+      '#!/usr/bin/env python3',
+      'import subprocess, sys',
+      "cmd = sys.argv[sys.argv.index('--') + 1:]",
+      "print('[heavy-slot] acquired', flush=True)",
+      'raise SystemExit(subprocess.run(cmd).returncode)',
+      '',
+    ].join('\n'),
+  );
+
+  writeExecutable(
+    join(bunBinDir, 'bun'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then',
+      "  printf '1.4.2\\n'",
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "install" ]; then',
+      '  mkdir -p node_modules',
+      '  exit 0',
+      'fi',
+      "printf '1 pass\\n0 fail\\n'",
+      'exit 0',
+      '',
+    ].join('\n'),
+  );
+  writeExecutable(
+    join(opGuardDir, 'bun'),
+    [
+      '#!/bin/sh',
+      '# env_args+=(ELANOUS_GATE_BASE_SHA=1 ELANOUS_REVIEW_WORK_ITEM=1)',
+      'exec "$HOME/.bun/bin/bun" "$@"',
+      '',
+    ].join('\n'),
+  );
+
+  writeExecutable(
+    join(fakeBin, 'hostname'),
+    [
+      '#!/bin/sh',
+      `printf "%s\\n" "\${PREGATE_FAKE_HOSTNAME:-${simGcp4}}"`,
+      '',
+    ].join('\n'),
+  );
+  writeExecutable(
+    join(fakeBin, 'ssh'),
+    [
+      '#!/bin/sh',
+      'printf "ssh %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
+      'printf "ssh: connect to host %s port 22: Connection timed out\\n" "$1" >&2',
+      'exit 255',
+      '',
+    ].join('\n'),
+  );
+  writeExecutable(
+    join(fakeBin, 'scp'),
+    [
+      '#!/bin/sh',
+      'printf "scp %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
+      'case "$2" in',
+      '  *:/tmp/*) exit 0 ;;',
+      'esac',
+      'printf "scp: lost connection\\n" >&2',
+      'exit 255',
+      '',
+    ].join('\n'),
+  );
+  writeExecutable(
+    join(fakeBin, 'gh'),
+    [
+      '#!/usr/bin/env python3',
+      'import json, os, sys',
+      'from pathlib import Path',
+      "state_dir = Path(os.environ['SIM_GH_STATE_DIR'])",
+      'args = sys.argv[1:]',
+      "if args[:2] == ['pr', 'view']:",
+      '    pr = args[2]',
+      "    data = json.loads((state_dir / f'{pr}.json').read_text())",
+      "    fields = args[args.index('--json') + 1].split(',') if '--json' in args else []",
+      '    out = {k: data[k] for k in fields if k in data} if fields else data',
+      '    print(json.dumps(out))',
+      '    raise SystemExit(0)',
+      "if args[:2] == ['pr', 'diff']:",
+      '    pr = args[2]',
+      "    data = json.loads((state_dir / f'{pr}.json').read_text())",
+      "    print('\\n'.join(data.get('files', [])))",
+      '    raise SystemExit(0)',
+      "if args[:2] == ['pr', 'ready']:",
+      '    pr = args[2]',
+      "    path = state_dir / f'{pr}.json'",
+      '    data = json.loads(path.read_text())',
+      "    data['draft'] = False",
+      '    path.write_text(json.dumps(data))',
+      '    raise SystemExit(0)',
+      "if args[:1] == ['api']:",
+      '    endpoint = args[1]',
+      "    if '/compare/' in endpoint:",
+      "        base = endpoint.split('/compare/', 1)[1].split('...', 1)[0]",
+      '        if "--jq" in args:',
+      '            print(base)',
+      '        else:',
+      '            print(json.dumps({"merge_base_commit": {"sha": base}}))',
+      '        raise SystemExit(0)',
+      "    if '/git/trees/' in endpoint:",
+      "        sha = endpoint.split('/git/trees/', 1)[1].split('?', 1)[0]",
+      "        tree_files = ['test/rules-contract.test.ts']",
+      "        for p in sorted(state_dir.glob('*.json')):",
+      '            d = json.loads(p.read_text())',
+      "            if d.get('headRefOid') == sha:",
+      "                tree_files.extend(d.get('files', []))",
+      "        print(json.dumps({'truncated': False, 'tree': [{'path': f, 'type': 'blob', 'mode': '100644'} for f in sorted(set(tree_files))]}))",
+      '        raise SystemExit(0)',
+      "    if '/commits/' in endpoint and endpoint.endswith('/pulls'):",
+      "        sha = endpoint.split('/commits/', 1)[1].split('/pulls', 1)[0]",
+      '        matches = []',
+      "        for p in sorted(state_dir.glob('*.json')):",
+      '            d = json.loads(p.read_text())',
+      "            if d.get('headRefOid') == sha:",
+      "                matches.append({'number': d['number'], 'state': d['state'].lower(), 'head': {'sha': sha}})",
+      '        print(json.dumps(matches))',
+      '        raise SystemExit(0)',
+      "sys.stderr.write(f'unsupported fake gh args: {args}\\n')",
+      'raise SystemExit(1)',
+      '',
+    ].join('\n'),
+  );
+
+  writeFileSync(
+    ledgerPath,
+    JSON.stringify(
+      {
+        updatedAt: '2026-12-08T00:00:00Z',
+        updatedBy: 'CHILD-HARNESS-PREGATE-FROM-HOST',
+        hosts: [
+          { host: simGcp4, admitted: true, auto: true, priority: -1.0, note: 'child harness VM' },
+          { host: simGcp3, admitted: true, auto: true, priority: -1.0, note: 'child harness VM' },
+          { host: simAws1, admitted: true, auto: false, priority: 0.0, note: 'child harness VM' },
+        ],
+        forbidden: [{ host: forbiddenHqHost, reason: 'HQ_HEAVY_FORBIDDEN' }],
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+
+  const sanitized = withoutGitRepositoryOverrides(process.env);
+  const baseEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sanitized)) {
+    if (typeof v === 'string') baseEnv[k] = v;
+  }
+  Object.assign(baseEnv, {
+    HOME: hostHome,
+    PATH: `${fakeBin}:${bunBinDir}:${baseEnv.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}`,
+    RES_HOST_LEDGER: ledgerPath,
+    RES_INFLIGHT_DIR: inflightDir,
+    RES_FACTS_CLI: '',
+    SIM_GH_STATE_DIR: ghStateDir,
+    SIM_SSH_LOG: sshLogPath,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_AUTHOR_DATE: '2026-12-08T00:00:00Z',
+    GIT_COMMITTER_DATE: '2026-12-08T00:00:00Z',
+  });
+
+  const nodeEnv = baseEnv as unknown as NodeJS.ProcessEnv;
+  execFileSync('git', ['init', '--bare', '-qb', 'main', remoteGit], { env: nodeEnv, stdio: 'ignore' });
+  execFileSync('git', ['init', '--bare', '-qb', 'main', repoGit], { env: nodeEnv, stdio: 'ignore' });
+  runGit(repoGit, baseEnv, 'remote', 'add', 'origin', remoteGit);
+
+  execFileSync('git', ['init', '-qb', 'main', seedRepo], { env: nodeEnv, stdio: 'ignore' });
+  runGit(seedRepo, baseEnv, 'config', 'user.name', 'SimKit');
+  runGit(seedRepo, baseEnv, 'config', 'user.email', 'simkit@example.invalid');
+  runGit(seedRepo, baseEnv, 'config', 'commit.gpgsign', 'false');
+  runGit(seedRepo, baseEnv, 'remote', 'add', 'origin', remoteGit);
+  mkdirSync(join(seedRepo, 'test'), { recursive: true });
+  mkdirSync(join(seedRepo, 'graphs', 'policies'), { recursive: true });
+  writeFileSync(join(seedRepo, 'bun.lock'), '{}\n');
+  writeFileSync(
+    join(seedRepo, 'test', 'rules-contract.test.ts'),
+    "// PLUGIN-ONLY-RATCHET · NUMGUARD · R-LIVE10\nimport { expect, test } from 'bun:test';\ntest('ok', () => expect(1).toBe(1));\n",
+  );
+  writeFileSync(join(seedRepo, 'graphs', 'policies', 'always-ratchets.yaml'), 'schema: 1\ntests:\n  - test/rules-contract.test.ts\n');
+  runGit(seedRepo, baseEnv, 'add', '.');
+  runGit(seedRepo, baseEnv, 'commit', '-qm', `seed-${seed}-base`);
+  runGit(seedRepo, baseEnv, 'push', '-q', 'origin', 'main');
+  const mainSha = runGit(seedRepo, baseEnv, 'rev-parse', 'HEAD');
+
+  return {
+    root,
+    hostHome,
+    ledgerPath,
+    evidenceDir,
+    inflightDir,
+    remoteGit,
+    seedRepo,
+    ghStateDir,
+    sshLogPath,
+    baseEnv,
+    mainSha,
+  };
+}
+
+function createPrFixture(layout: UniverseLayout, tag: string, pr: number): PrFixture {
+  const branch = `sim/${tag}-${pr}`;
+  const changedFile = `src/sim-${tag}-${pr}.test.ts`;
+  const checkout = join(layout.root, `checkout-${tag}-${pr}`);
+
+  runGit(layout.seedRepo, layout.baseEnv, 'checkout', '-qb', branch, layout.mainSha);
+  mkdirSync(join(layout.seedRepo, 'src'), { recursive: true });
+  writeFileSync(
+    join(layout.seedRepo, changedFile),
+    `import { expect, test } from 'bun:test';\ntest('${tag}-${pr}', () => expect(true).toBe(true));\n`,
+  );
+  runGit(layout.seedRepo, layout.baseEnv, 'add', changedFile);
+  runGit(layout.seedRepo, layout.baseEnv, 'commit', '-qm', `commit-${tag}-${pr}`);
+  const head = runGit(layout.seedRepo, layout.baseEnv, 'rev-parse', 'HEAD');
+  runGit(layout.seedRepo, layout.baseEnv, 'push', '-q', 'origin', branch);
+  runGit(layout.seedRepo, layout.baseEnv, 'checkout', '-q', 'main');
+
+  execFileSync('git', ['clone', '-q', '--branch', branch, layout.remoteGit, checkout], {
+    env: layout.baseEnv as unknown as NodeJS.ProcessEnv,
+    stdio: 'ignore',
+  });
+
+  writeFileSync(
+    join(layout.ghStateDir, `${pr}.json`),
+    JSON.stringify({
+      number: pr,
+      headRefOid: head,
+      baseRefOid: layout.mainSha,
+      baseRefName: 'main',
+      headRefName: branch,
+      state: 'OPEN',
+      draft: true,
+      files: [changedFile],
+    }),
+  );
+
+  return { pr, branch, head, base: layout.mainSha, checkout, changedFile };
+}
+
+function readPrDraft(layout: UniverseLayout, pr: number): boolean {
+  const raw = JSON.parse(readFileSync(join(layout.ghStateDir, `${pr}.json`), 'utf8')) as { draft: boolean };
+  return raw.draft;
+}
+
+function inspectHostRegistration(layout: UniverseLayout): HostRegistrationObservation {
+  const script = [
+    'import importlib.util, json, sys',
+    'spec = importlib.util.spec_from_file_location("pregate_admission", sys.argv[1])',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'admitted, autos, _ = mod.load_host_admission()',
+    'print(json.dumps({"admitted": list(admitted), "auto": list(autos)}))',
+  ].join('\n');
+  const raw = execFileSync('python3', ['-c', script, capsulePregateTool(layout.hostHome)], {
+    env: layout.baseEnv as unknown as NodeJS.ProcessEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const parsed = JSON.parse(raw) as { admitted: string[]; auto: string[] };
+
+  const facts = resolveFacts({
+    actors: null,
+    policy: {
+      hosts: {
+        [simGcp4]: { roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', state: 'active' },
+        [simGcp3]: { roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', state: 'active' },
+        [simAws1]: { roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', state: 'active' },
+        [forbiddenHqHost]: { roles: ['gate'], paid: false, paidApproved: true, hq: true, health: 'healthy', state: 'active' },
+      },
+    },
+    now: new Date('2026-12-08T00:00:00Z'),
+  });
+  const resourceFactsPregate = hostsFor('pregate', {
+    facts,
+    capacity: null,
+    probe: (host) => ({ host, reachable: true, load1: 0.1, ncpu: 8, diskFreeMb: 50_000 }),
+  });
+
+  return {
+    ledgerPath: layout.ledgerPath,
+    admitted: parsed.admitted,
+    autoCandidates: parsed.auto,
+    resourceFactsPregate,
+    gcp4Registered: parsed.admitted.includes(simGcp4) && resourceFactsPregate.includes(simGcp4),
+    gcp3Registered: parsed.admitted.includes(simGcp3) && resourceFactsPregate.includes(simGcp3),
+    aws1Registered: parsed.admitted.includes(simAws1) && resourceFactsPregate.includes(simAws1),
+    hqExcluded: !parsed.admitted.includes(forbiddenHqHost) && !resourceFactsPregate.includes(forbiddenHqHost),
+  };
+}
+
+function runPythonEntry(
+  argv: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+  timeoutMs: number,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  // Run the shipped pregate.py file with aws1_window_open pinned open so synthetic runs are deterministic at any KST hour.
+  const bootstrap = [
+    'import importlib.util, sys',
+    'script_path = sys.argv[1]',
+    'spec = importlib.util.spec_from_file_location("pregate_sim_entry", script_path)',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'mod.aws1_window_open = lambda now=None: True',
+    'sys.argv = [script_path, *sys.argv[2:]]',
+    'raise SystemExit(mod.main())',
+  ].join('\n');
+  return new Promise((resolveRun) => {
+    let stdout = '';
+    let stderr = '';
+    const child = spawn('python3', ['-c', bootstrap, ...argv.slice(1)], {
+      cwd,
+      env: { ...env } as NodeJS.ProcessEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch { /* gone */ }
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.once('error', () => { clearTimeout(timer); resolveRun({ code: null, stdout, stderr }); });
+    child.once('close', (code) => { clearTimeout(timer); resolveRun({ code, stdout, stderr }); });
+  });
+}
+
+function lastJsonPayload(text: string): Record<string, unknown> | null {
+  const lines = text.split('\n').filter((line) => line.trim().startsWith('{'));
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      return JSON.parse(lines[i]!) as Record<string, unknown>;
+    } catch { /* ignore non-JSON line */ }
+  }
+  return null;
+}
+
+function readSshLogCount(path: string): number {
+  if (!existsSync(path)) return 0;
+  return readFileSync(path, 'utf8').split('\n').filter(Boolean).length;
+}
+
+function makeCapsulePorts(
+  layout: UniverseLayout,
+  capture: { argv: readonly string[]; code: number | null; stdout: string; stderr: string },
+  forceSelfHost?: string | null,
+): CapsulePregatePorts {
+  return {
+    isGitCheckout(cwd) {
+      try {
+        return runGit(cwd, layout.baseEnv, 'rev-parse', '--is-inside-work-tree') === 'true';
+      } catch {
+        return false;
+      }
+    },
+    async run(argv, cwd, env, timeoutMs) {
+      const effectiveEnv: Record<string, string> = { ...env };
+      if (forceSelfHost === null) delete effectiveEnv.PREGATE_SELF_HOST;
+      else if (typeof forceSelfHost === 'string') effectiveEnv.PREGATE_SELF_HOST = forceSelfHost;
+      capture.argv = argv;
+      const res = await runPythonEntry(argv, cwd, effectiveEnv, timeoutMs);
+      capture.code = res.code;
+      capture.stdout = res.stdout;
+      capture.stderr = res.stderr;
+      return { code: res.code, stdout: res.stdout };
+    },
+    async ready(pr) {
+      const path = join(layout.ghStateDir, `${pr}.json`);
+      const data = JSON.parse(readFileSync(path, 'utf8')) as { draft: boolean };
+      data.draft = false;
+      writeFileSync(path, JSON.stringify(data));
+      return true;
+    },
+  };
+}
+
+function greenLaneDir(layout: UniverseLayout, fixture: PrFixture, host: ChildHostName): string {
+  return join(layout.evidenceDir, 'PREGATE-GREEN', `${fixture.pr}-${fixture.head.slice(0, 12)}-${host}`);
+}
+
+function redLaneDir(layout: UniverseLayout, fixture: PrFixture, host: ChildHostName): string {
+  return join(layout.evidenceDir, 'PREGATE-RED', `${fixture.pr}-${fixture.head.slice(0, 12)}-${host}`);
+}
+
+async function executeChildHost(
+  layout: UniverseLayout,
+  host: ChildHostName,
+  fixture: PrFixture,
+  policy: ReturnType<typeof loadCapsulePregatePolicy>,
+): Promise<ChildHostExecutionObservation> {
+  const sshBefore = readSshLogCount(layout.sshLogPath);
+  const capture = { argv: [] as readonly string[], code: null as number | null, stdout: '', stderr: '' };
+  const ports = makeCapsulePorts(layout, capture);
+  const outcome = await runCapsulePregate(
+    {
+      pr: fixture.pr,
+      checkout: fixture.checkout,
+      policy,
+      env: { ...layout.baseEnv, PREGATE_SELF_HOST: host, PREGATE_FAKE_HOSTNAME: host },
+      hostname: `${host}.c.project.internal`,
+      hqHost: simHqHost,
+      home: layout.hostHome,
+    },
+    ports,
+  );
+  const sshAfter = readSshLogCount(layout.sshLogPath);
+  const lane = greenLaneDir(layout, fixture, host);
+  const receiptFile = join(lane, 'receipt.json');
+  const summaryFile = join(lane, 'SUMMARY.json');
+  const receiptExists = existsSync(receiptFile) && existsSync(summaryFile);
+
+  let receiptHost: string | null = null;
+  let receiptPr: number | null = null;
+  let receiptHead: string | null = null;
+  let receiptSha256Matches = false;
+  if (receiptExists) {
+    const raw = readFileSync(receiptFile);
+    const receipt = JSON.parse(raw.toString('utf8')) as { host?: unknown; pr?: unknown; head?: unknown };
+    const summary = JSON.parse(readFileSync(summaryFile, 'utf8')) as { receiptSha256?: unknown };
+    receiptHost = typeof receipt.host === 'string' ? receipt.host : null;
+    receiptPr = typeof receipt.pr === 'number' ? receipt.pr : null;
+    receiptHead = typeof receipt.head === 'string' ? receipt.head : null;
+    receiptSha256Matches = summary.receiptSha256 === sha256Hex(raw);
+  }
+
+  const last = lastJsonPayload(capture.stdout);
+  return {
+    host,
+    pr: fixture.pr,
+    head: fixture.head,
+    argv: capture.argv,
+    exitCode: capture.code,
+    gateStatus: typeof last?.status === 'string' ? last.status : null,
+    stderrTail: capture.stderr.trim().split('\n').slice(-10).join('\n'),
+    outcome,
+    prDraftAfter: readPrDraft(layout, fixture.pr),
+    greenReceiptPath: receiptExists ? receiptFile : null,
+    receiptHost,
+    receiptPr,
+    receiptHead,
+    receiptSha256Matches,
+    sshInvoked: sshAfter > sshBefore,
+  };
+}
+
+async function runInjectedFailure(
+  layout: UniverseLayout,
+  kind: 'ssh-failure' | 'ledger-write-failure',
+  host: ChildHostName,
+  fixture: PrFixture,
+  policy: ReturnType<typeof loadCapsulePregatePolicy>,
+): Promise<InjectedFailureObservation> {
+  const greenRoot = join(layout.evidenceDir, 'PREGATE-GREEN');
+  mkdirSync(greenRoot, { recursive: true });
+  const sshBefore = readSshLogCount(layout.sshLogPath);
+  const capture = { argv: [] as readonly string[], code: null as number | null, stdout: '', stderr: '' };
+  const ports = makeCapsulePorts(layout, capture, kind === 'ssh-failure' ? null : host);
+  if (kind === 'ledger-write-failure') chmodSync(greenRoot, 0o500);
+  try {
+    const outcome = await runCapsulePregate(
+      {
+        pr: fixture.pr,
+        checkout: fixture.checkout,
+        policy,
+        env: { ...layout.baseEnv, PREGATE_SELF_HOST: host, PREGATE_FAKE_HOSTNAME: host },
+        hostname: `${host}.c.project.internal`,
+        hqHost: simHqHost,
+        home: layout.hostHome,
+      },
+      ports,
+    );
+    const sshAfter = readSshLogCount(layout.sshLogPath);
+    const last = lastJsonPayload(capture.stdout);
+    const greenReceipt = join(greenLaneDir(layout, fixture, host), 'receipt.json');
+    const redReceipt = join(redLaneDir(layout, fixture, host), 'receipt.json');
+    return {
+      kind,
+      host,
+      pr: fixture.pr,
+      head: fixture.head,
+      exitCode: capture.code,
+      gateStatus: typeof last?.status === 'string' ? last.status : null,
+      failureReason: typeof last?.reason === 'string' ? last.reason : null,
+      stderrTail: capture.stderr.trim().split('\n').slice(-10).join('\n'),
+      outcome,
+      prDraftAfter: readPrDraft(layout, fixture.pr),
+      greenReceiptExists: existsSync(greenReceipt),
+      redReceiptPath: existsSync(redReceipt) ? redReceipt : null,
+      sshInvoked: sshAfter > sshBefore,
+    };
+  } finally {
+    if (kind === 'ledger-write-failure') chmodSync(greenRoot, 0o755);
+  }
+}
+
+function validateObservation(obs: ChildHarnessPregateObservation): { ok: true } | { ok: false; reason: string; diff: string } {
+  const reg = obs.registration;
+  if (!reg.gcp4Registered || !reg.gcp3Registered || !reg.aws1Registered || !reg.hqExcluded) {
+    return {
+      ok: false,
+      reason: `gate host list does not admit ${simGcp4}, ${simGcp3}, and ${simAws1} while excluding HQ`,
+      diff: JSON.stringify(reg),
+    };
+  }
+  for (const host of childHosts) {
+    const row = obs.executions.find((entry) => entry.host === host);
+    if (!row) {
+      return { ok: false, reason: `missing child-host execution for ${host}`, diff: JSON.stringify(obs.executions) };
+    }
+    if (
+      row.exitCode !== 0 ||
+      row.outcome.state !== 'ready' ||
+      row.prDraftAfter ||
+      row.sshInvoked ||
+      !row.greenReceiptPath ||
+      !row.receiptSha256Matches ||
+      row.receiptHost !== host ||
+      row.receiptPr !== row.pr ||
+      row.receiptHead !== row.head
+    ) {
+      return {
+        ok: false,
+        reason: `child host ${host} failed shipped pregate execution or receipt verification`,
+        diff: JSON.stringify(row),
+      };
+    }
+  }
+  if (
+    obs.sshFailure.exitCode === 0 ||
+    obs.sshFailure.outcome.state !== 'draft' ||
+    !obs.sshFailure.prDraftAfter ||
+    obs.sshFailure.greenReceiptExists ||
+    !obs.sshFailure.sshInvoked
+  ) {
+    return {
+      ok: false,
+      reason: 'injected gate-host SSH failure did not fail closed without a green receipt',
+      diff: JSON.stringify(obs.sshFailure),
+    };
+  }
+  if (
+    obs.ledgerWriteFailure.exitCode === 0 ||
+    obs.ledgerWriteFailure.outcome.state !== 'draft' ||
+    !obs.ledgerWriteFailure.prDraftAfter ||
+    obs.ledgerWriteFailure.greenReceiptExists ||
+    obs.ledgerWriteFailure.gateStatus !== 'RECEIPT_SYNC_RED'
+  ) {
+    return {
+      ok: false,
+      reason: 'injected ledger-write failure did not fail closed with RECEIPT_SYNC_RED and zero green receipts',
+      diff: JSON.stringify(obs.ledgerWriteFailure),
+    };
+  }
+  return { ok: true };
+}
+
+/** Deterministic synthetic pregate scene exercising gcp4, gcp3, aws1, and injected SSH/ledger failures. */
+export async function runChildHarnessPregateScene(
+  ctx: Pick<SimWorldScenarioContext, 'universeRoot' | 'seed' | 'recorder'> & { random?: () => number },
+): Promise<SimWorldScenarioOutcome & { readonly observation?: ChildHarnessPregateObservation }> {
+  const layout = setupUniverse(ctx.universeRoot, ctx.seed);
+  try {
+    const policy = loadCapsulePregatePolicy();
+    const registration = inspectHostRegistration(layout);
+    ctx.recorder.event('host-registration', { cell: CELL, seed: ctx.seed, ...registration });
+
+    const seedOffset = Math.abs(Math.floor(ctx.seed)) % 1000;
+    const basePr = 45000 + seedOffset * 10;
+    const executions: ChildHostExecutionObservation[] = [];
+    for (let i = 0; i < childHosts.length; i += 1) {
+      const host = childHosts[i]!;
+      const fixture = createPrFixture(layout, host, basePr + i + 1);
+      const execObs = await executeChildHost(layout, host, fixture, policy);
+      executions.push(execObs);
+      ctx.recorder.event('child-host-pregate', { cell: CELL, seed: ctx.seed, ...execObs });
+    }
+
+    const sshFixture = createPrFixture(layout, 'ssh-fail', basePr + 8);
+    const sshFailure = await runInjectedFailure(layout, 'ssh-failure', simGcp3, sshFixture, policy);
+    ctx.recorder.event('injected-failure', { cell: CELL, seed: ctx.seed, ...sshFailure });
+
+    const ledgerFixture = createPrFixture(layout, 'ledger-fail', basePr + 9);
+    const ledgerWriteFailure = await runInjectedFailure(layout, 'ledger-write-failure', simGcp4, ledgerFixture, policy);
+    ctx.recorder.event('injected-failure', { cell: CELL, seed: ctx.seed, ...ledgerWriteFailure });
+
+    const observation: ChildHarnessPregateObservation = {
+      seed: ctx.seed,
+      registration,
+      executions,
+      sshFailure,
+      ledgerWriteFailure,
+    };
+    const verdict = validateObservation(observation);
+    return verdict.ok ? { ok: true, observation } : { ...verdict, observation };
+  } finally {
+    const greenRoot = join(layout.evidenceDir, 'PREGATE-GREEN');
+    if (existsSync(greenRoot)) {
+      try { chmodSync(greenRoot, 0o755); } catch { /* ignore */ }
+    }
+    rmSync(layout.root, { recursive: true, force: true });
+  }
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: CELL,
+    title: 'Child hosts execute shipped pregate paths',
+    async run(ctx) {
+      const result = await runChildHarnessPregateScene(ctx);
+      return result.ok ? { ok: true } : { ok: false, reason: result.reason, diff: result.diff };
+    },
+  },
+];

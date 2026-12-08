@@ -99,7 +99,7 @@ import { jsonResponse } from './json-response.js';
 import { claimSessionForMember, findSessionMeta, isMemberSessionId, sessionOwnedByMember } from './webchat-session-owner.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
 import { registerActiveChatTurn } from './chat-turn-lifecycle.js';
-import { bindSessionProject, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../../project/session-context.js';
+import { bindSessionProject, promptResearchEntry, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../../project/session-context.js';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -660,6 +660,7 @@ export async function handlePromptPost(
         ...(effectiveSurface ? { toolSurface: effectiveSurface } : {}),
         ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}),
         ...(projectContext?.instructions ? { projectInstructions: projectContext.instructions } : {}),
+        ...((entry) => entry ? { researchEntry: entry } : {})(promptResearchEntry({ webChatMember: false, projectBound: !!projectContext })),
         dispatchToolErrorMessage: 'NEXUS prompt runtime has no tool surface (start nexus with `--tools readonly|webterm`)',
         }));
       },
@@ -1067,7 +1068,8 @@ export async function handlePromptStreamPost(
                 ...(pdfSurface ? { fastPathEnabled: false } : {}),
                 // WEBCHAT-ORDINARY-SKIP-GROUNDING (OP 11-26): a member web-chat turn (wcs_ / emt_ relay channel) does
                 // not enter research by default — ordinary lines answer at once, sourced facts keep the fact path + tools.
-                ...(webChatMember !== undefined ? { researchEntry: 'on-request' as const } : {}),
+                // BRILS-REHEARSAL-1208: a project-bound turn answers from its project first — research on request too.
+                ...((entry) => entry ? { researchEntry: entry } : {})(promptResearchEntry({ webChatMember: webChatMember !== undefined, projectBound: !!projectContext })),
                 ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}),
                 ...(projectContext?.instructions ? { projectInstructions: projectContext.instructions } : {}),
                 signal: turnAbortController.signal,

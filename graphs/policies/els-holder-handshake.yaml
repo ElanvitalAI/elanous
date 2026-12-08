@@ -1,0 +1,8 @@
+# SERVE-RESTART-KEEPS-LIVE-HOLDERS (12-08 P0) — how long the els server waits for an adopted holder's pong.
+# Read by src/els/holder.ts (loadHolderHandshakePolicy). The window starts at the connect callback, not the reattach call.
+# A handshake timer that fires more than late_slack_ms past its window means the server's own loop stalled (a loaded
+# boot) — the waiting pong then gets one more late_grace_ms before the pane is recorded «holder connection lost».
+version: 1
+timeout_ms: 5000
+late_slack_ms: 1000
+late_grace_ms: 2000

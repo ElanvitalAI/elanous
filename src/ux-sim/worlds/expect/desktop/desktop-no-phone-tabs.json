@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-NO-PHONE-TABS": {
+      "expect": "green",
+      "reason": "Inside the desktop app a compact chat cell shows no phone bottom tab bar; a phone browser still gets it.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

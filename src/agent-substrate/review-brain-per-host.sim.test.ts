@@ -25,7 +25,8 @@ const hosts: PlacementHost[] = [
 test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to load-spread Terra', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-brain-sim-'));
   const path = join(dir, 'events.jsonl');
-  const placement = loadReviewPlacementPolicy();
+  // 12-07 policy: the HQ lane was Claude's only (terra got its HQ lane 12-09 · REVIEW-TERRA-LOCAL-SLOT scene below).
+  const placement = { ...loadReviewPlacementPolicy(), localSlots: { 'claude-acp': 2 } };
   const policy = {
     ...loadReviewMixPolicy(),
     mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 }, // 출처: #43687 · production's two equal halves at 12-07 11:1x.
@@ -204,5 +205,66 @@ test('SIGTERM wakes a live placement wait and exits 75 within one second', async
   } finally {
     clearTimeout(deadline);
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// REVIEW-TERRA-LOCAL-SLOT · 12-09 00:1x KST (대표 «리뷰 문제 0순위»): codex default (spent 100 % until 12-10 07:37Z) is the only codex
+// account on every review host; team (68 %) and third (19 %) were re-logged on the HQ only (review_cap 0). Claude ACP on quota.
+// Before: terra «no eligible host» → grok (no sign-in on aws2) → «Authentication required» for every PR.
+test('12-09 00:1x: terra reviews on the HQ lane with the account that has room — never the spent default · bounded by its slots', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-terra-local-'));
+  const path = join(dir, 'events.jsonl');
+  const at = Date.parse('2026-12-09T00:15:00+09:00');
+  const reset = Date.parse('2026-12-10T07:37:26Z');
+  const placement = loadReviewPlacementPolicy();
+  expect(placement.localSlots?.terra).toBe(2); // the YAML lane (review-host-caps.yaml placement.acp_local_slots.terra)
+  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 } };
+  const usage = [
+    { provider: 'codex', account: 'default', status: 'ok', usedPercent: 100, resetsAt: reset },
+    { provider: 'codex', account: 'team', status: 'ok', usedPercent: 68, resetsAt: reset },
+    { provider: 'codex', account: 'third', status: 'ok', usedPercent: 19, resetsAt: reset },
+  ];
+  const door = new BrainDoor({ ledgerPath: path, now: () => at, gradeSteps: () => [],
+    append: fact => appendFileSync(path, JSON.stringify(fact) + '\n'),
+    buildFacts: () => ({ usage, caps: { 'codex:default': 100, 'codex:team': 100, 'codex:third': 100 }, defaultCapPct: 95, pace: {}, routerUses: {}, routerRoutes: {} }) as never });
+  for (const { host } of hosts) {
+    door.signin(host, 'codex', true, '12-09 scene');
+    door.signin(host, 'codex', true, '12-09 scene', 'default');
+  }
+  for (const account of ['team', 'third']) door.signin('mshq', 'codex', true, '12-09 scene (per-account probe)', account);
+  const remote: string[] = [];
+  const local: PlacedReviewBrain[] = [];
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const deps: PlacementRunDeps = {
+    hosts: () => ({ localCap: 0, hosts: hosts.slice(1) }),
+    isHq: () => true,
+    brainChoices: () => { const rows = door.status(); return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows); },
+    claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
+    ssh: (host, command) => { if (command.includes(' self review ')) remote.push(host); return { rc: 0 }; },
+    localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
+    mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene-1209',
+    sleep: async () => false, fail: () => {}, log: () => {}, now: () => at,
+  };
+  const run = (pr: number) => {
+    const decision = decideReviewer({ pr, policy, signals: null });
+    return placeSelfReview({ localHost: 'mshq', reviewArgv: [String(pr), '--json'], prArgs: [String(pr)], env: {}, policy: placement,
+      brain: { reviewer: 'terra', decision: { ...decision, order: ['terra'], fallback: [] } },
+      runLocal: async brain => { local.push(brain); await held; return 0; },
+    }, deps);
+  };
+  const active: Promise<number | null>[] = [];
+  try {
+    active.push(run(44156), run(44174));
+    expect(local.map(b => [b.reviewer, b.account])).toEqual([['terra', expect.stringMatching(/^(team|third)$/u)], ['terra', expect.stringMatching(/^(team|third)$/u)]]);
+    expect(remote).toEqual([]); // no review host has an account with room
+    // the third terra call while both HQ slots are held: no local slot · no remote account → no review body anywhere (waits/fails)
+    expect(await run(44387)).toBe(75);
+    expect(local).toHaveLength(2);
+    expect(remote).toEqual([]);
+  } finally {
+    finish();
+    await Promise.allSettled(active);
+    rmSync(dir, { recursive: true, force: true });
   }
 });

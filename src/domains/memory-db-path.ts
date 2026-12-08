@@ -15,11 +15,26 @@ import { existsSync, renameSync, mkdirSync, readFileSync, statSync, writeFileSyn
 import type { Database } from 'bun:sqlite';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource } from '../elanous-config-dir.js';
 
 /** managed 메모리/지식 DB 의 정본 경로. ELANOUS_STATE_DIR 격리 인스턴스는 자기 파일, 아니면
  *  `~/.elanous/memory/`. (global opt-in 은퇴 — 전부 scoped·격리 불변식.) */
 export function memoryDbPath(name: string): string {
-  return memoryDbPathIn(process.env.ELANOUS_STATE_DIR, name);
+  return memoryDbPathIn(memoryStateDir(), name);
+}
+
+/** BRILS-REHEARSAL-1208 (P0 isolation) — the universe whose memory this process owns. An explicit `--config-dir` (or a
+ *  programmatic override to an isolated root) IS the universe (instance/resolve effectiveInstanceRoot: the override wins
+ *  over the stamp); before, only the raw `ELANOUS_STATE_DIR` env counted, so `nexus run --config-dir ~/.elanous-x`
+ *  indexed its projects into the operating `~/.elanous/memory/knowledge.db` (minih 12-08 · 7 demo files).
+ *  A programmatic override that points at the operating root does not pull a stamped isolated process into it
+ *  (instance/resolve stateRootOverStamp — the same rule as the state axis). */
+export function memoryStateDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const stamp = env.ELANOUS_STATE_DIR?.trim() || undefined;
+  const override = getElanousConfigDirOverride();
+  if (!override) return stamp;
+  if (!isProdStamp(override)) return override;
+  return getElanousConfigDirOverrideSource() === 'programmatic' && stamp ? stamp : override;
 }
 
 const prodRoot = () => resolve(join(homedir(), '.elanous'));
@@ -50,7 +65,7 @@ export function strayProdMemoryDbPath(stateDir: string | undefined, name: string
 export function migrateLegacyMemoryDb(name: string): void {
   const target = memoryDbPath(name);
   // scoped 격리(ELANOUS_STATE_DIR)엔 conatus legacy 가 없다 — prod(미설정 또는 prod 루트 스탬프)만 이전.
-  const stamp = process.env.ELANOUS_STATE_DIR?.trim();
+  const stamp = memoryStateDir();
   if (stamp && !isProdStamp(stamp)) return;
   if (existsSync(target)) return;
   const legacy = join(homedir(), '.elanous', 'conatus', name);
@@ -73,8 +88,8 @@ export interface StrayMergeResult { stray: string; merged: Record<string, number
  *  stray is skipped with one stat. The stray stays in place (a process still on old code may keep
  *  writing to it until restart; the marker then sees the change and merges again). Undefined = nothing to do. */
 export function mergeStrayMemoryDb(db: Database, name: string, tables: readonly string[],
-  files: { stray?: string; canonical: string } = { stray: strayProdMemoryDbPath(process.env.ELANOUS_STATE_DIR, name),
-    canonical: memoryDbPathIn(process.env.ELANOUS_STATE_DIR, name) }): StrayMergeResult | undefined {
+  files: { stray?: string; canonical: string } = { stray: strayProdMemoryDbPath(memoryStateDir(), name),
+    canonical: memoryDbPathIn(memoryStateDir(), name) }): StrayMergeResult | undefined {
   const { stray, canonical } = files;
   if (!stray || !existsSync(stray)) return undefined;
   const stat = statSync(stray);
@@ -111,13 +126,13 @@ export function mergeStrayMemoryDb(db: Database, name: string, tables: readonly 
 const strayMergeAttempted = new Set<string>();
 const strayMergeRuns = new Map<string, number>();
 let strayPathResolver: (name: string) => string | undefined =
-  name => strayProdMemoryDbPath(process.env.ELANOUS_STATE_DIR, name);
+  name => strayProdMemoryDbPath(memoryStateDir(), name);
 
 /** Test seam: forget the per-process attempts (and run counts); optionally point the stray lookup at a fixture. */
 export function resetStrayMergeAttempts(resolver?: (name: string) => string | undefined): void {
   strayMergeAttempted.clear();
   strayMergeRuns.clear();
-  strayPathResolver = resolver ?? (name => strayProdMemoryDbPath(process.env.ELANOUS_STATE_DIR, name));
+  strayPathResolver = resolver ?? (name => strayProdMemoryDbPath(memoryStateDir(), name));
 }
 
 /** How many merge calls this process made for `canonical` (the cap keeps it at one; the marker may still skip the scan). */

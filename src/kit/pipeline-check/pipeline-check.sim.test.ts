@@ -9,14 +9,19 @@ import { parse as parseYaml } from 'yaml';
 import { checkSeverity, cronOf, foldRefusals, judge, loadPipelineCheckPolicy, REPO_ROOT } from './index.js';
 import type { HostFactLite, ProbePorts, ProbeRoots } from './probes.js';
 import { runPipelineCheck } from './run.js';
+import { resolveBoardTokens } from '../../release-loop/release-line.js';
 
-const policy = loadPipelineCheckPolicy();
+// A literal board view — the sim never reads the live release line (RELEASE-LINE-SINGLE-SOURCE · the policy carries tokens).
+const BOARD_VIEW = { current: '0.9.1', working: '0.9.1', lastReleased: '0.9.0', next: [{ version: '0.9.2' }] };
+const policy = loadPipelineCheckPolicy(undefined, (doc) => resolveBoardTokens(doc, BOARD_VIEW));
 const NOW = new Date('2026-12-06T06:30:00.000Z');
 const iso = (minAgo: number): string => new Date(NOW.getTime() - minAgo * 60_000).toISOString();
 
 interface World {
   queue?: number; idle?: boolean; hostDown?: boolean; sshFails?: string[]; lands60?: number; cars?: number[]; noVerdict?: number;
   railFailed?: boolean; sinceInstall?: number; corruptConductor?: boolean; greens?: number;
+  /** a fresh board after a flip — its goal-file reserve not authored yet (no fleet-goals-<working> directory) */
+  freshBoard?: boolean;
 }
 
 function build(w: World): { roots: ProbeRoots; ports: ProbePorts; dir: string } {
@@ -28,8 +33,10 @@ function build(w: World): { roots: ProbeRoots; ports: ProbePorts; dir: string } 
   for (let i = 0; i < (w.queue ?? 12); i += 1) goals[`G-${i}`] = { status: 'verified' };
   const batches = w.idle ? {} : { b1: { state: 'placed', host: 'msb1' } };
   writeFileSync(join(conductor, 'ledger.json'), w.corruptConductor ? '{not json' : JSON.stringify({ goals, batches, pregates: {}, hostHolds: {} }));
-  const gf = mk(join(seatState, 'OP', 'fleet-goals-0.4.7'));
-  writeFileSync(join(gf, 'impl-001.json'), JSON.stringify([{ id: 'NEW-1', goal: 'x' }, { id: 'NEW-2', goal: 'y' }]));
+  if (!w.freshBoard) {
+    const gf = mk(join(seatState, 'OP', `fleet-goals-${policy.act.supply.version}`));
+    writeFileSync(join(gf, 'impl-001.json'), JSON.stringify([{ id: 'NEW-1', goal: 'x' }, { id: 'NEW-2', goal: 'y' }]));
+  }
   const green = mk(join(seatState, 'RES', 'evidence', 'PREGATE-GREEN'));
   for (let i = 0; i < (w.greens ?? 20); i += 1) { const d = mk(join(green, `${43000 + i}-abc-minim5`)); utimesSync(d, NOW, NOW); }
   const rr = mk(join(stateRoot, 'review-results'));
@@ -99,6 +106,14 @@ describe('pipeline check — sim scenes', () => {
     expect(r.facts?.goalFileNext).toEqual({ file: 'impl-001.json', goals: 2 });
   });
 
+  test('fresh board after a flip (no goal files for the working board) → empty reserve, not unreadable · no dispatch', async () => {
+    const { r } = await scene({ queue: 0, idle: true, freshBoard: true });
+    expect(r.facts?.goalFileNext).toBeNull();
+    expect(r.facts?.measures.goal_files_left).toBe(0);
+    expect(r.facts?.unreadable.goal_files).toBeUndefined();
+    expect(r.judgement?.supplyDispatch).toBe(false);
+  });
+
   test('rail stuck (landed since install ≥ min and last rail failed) → rail → RELEASE-ROCKET', async () => {
     const { r } = await scene({ railFailed: true, sinceInstall: 40 });
     expect(r.row?.measures.rail_stale).toBe(1);
@@ -142,6 +157,14 @@ describe('pipeline check — sim scenes', () => {
 });
 
 describe('pipeline check — pure parts', () => {
+  test('the board comes from the release line — {board.working} resolves in the goal dir and the supply version', () => {
+    expect(policy.act.supply.version).toBe('0.9.1');
+    const raw = parseYaml(readFileSync(join(REPO_ROOT, 'graphs', 'policies', 'pipeline-check.yaml'), 'utf8')) as { sources: { goal_files_dir: string }; act: { supply: { version: string } } };
+    expect(raw.act.supply.version).toBe('{board.working}');
+    expect(raw.sources.goal_files_dir).toEndWith('/fleet-goals-{board.working}');
+    expect(resolveBoardTokens(raw, BOARD_VIEW).sources.goal_files_dir).toEndWith('/fleet-goals-0.9.1');
+  });
+
   test('severity: at_least / at_most / null', () => {
     expect(checkSeverity({ measure: 'x', atLeast: 30 }, 15)).toBe(0.5);
     expect(checkSeverity({ measure: 'x', atMost: 0 }, 2)).toBe(1);

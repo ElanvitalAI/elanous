@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-CHAT-TITLE-AND-WORKED-FOR
+    module: src/ux-sim/sim-world/desktop/desktop-chat-title-worked-for.ts

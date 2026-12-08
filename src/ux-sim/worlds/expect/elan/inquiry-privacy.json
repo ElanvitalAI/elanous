@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/INQUIRY-NORMALIZE-PRIVACY": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The normalizer removes contact details from the public mission and identifies decline candidates."
+    }
+  }
+}

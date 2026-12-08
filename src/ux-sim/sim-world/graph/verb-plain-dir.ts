@@ -41,16 +41,16 @@ function recipes(brain: PlainBrain, seen: string[]) {
   };
 }
 
-function folder(name: string) {
-  const dir = mkdtempSync(join(tmpdir(), `verb-plain-${name}-`));
+function folder(name: string, root = tmpdir()) {
+  const dir = mkdtempSync(join(root, `verb-plain-${name}-`));
   const workdir = join(dir, 'work'); mkdirSync(workdir);
   return { dir, workdir, artifacts: join(dir, 'artifacts'), state: join(dir, 'state') };
 }
 
 type R = { ok: boolean; reason?: string; observed: Record<string, unknown> };
 
-export async function verbPlainDir(): Promise<R> {
-  const f = folder('l1');
+export async function verbPlainDir(root?: string): Promise<R> {
+  const f = folder('l1', root);
   const prompts: string[] = []; const seen: string[] = [];
   const brain: PlainBrain = async (prompt, cwd) => {
     prompts.push(prompt);
@@ -114,6 +114,66 @@ export async function verbPlainDirReviewRework(): Promise<R> {
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 }
 
+// WORKGRAPH-ENVELOPE-PART-CONTRACT — the department contract line the organ appends to a part's goal (kit/elan-organ/live.ts).
+const CONTRACT_ASK = 'Write research notes on the company.\n'
+  + 'deliver: elan-artifact@1 envelope(s) research.notes (facts: company_name, source_count) — each artifact file and its envelope in $ELANOUS_ELAN_ARTIFACTS (format graphs/loop-agents/_shared/elan-artifact.yaml); facts are values read from the artifact itself';
+
+/** L1 VERB-PLAIN-DIR-CONTRACT: two contract facts asked → the maker writes research.notes.md with its facts line → the handed-over
+ *  contract envelope carries id research.notes and both facts → verify passes on the first draft (no rework). */
+export async function verbPlainDirContract(root?: string): Promise<R> {
+  const f = folder('contract', root);
+  const seen: string[] = []; const prompts: string[] = []; let drafts = 0; let reviews = 0;
+  const brain: PlainBrain = async (prompt, cwd) => {
+    prompts.push(prompt);
+    if (prompt.startsWith('You are the verifier')) { reviews += 1; return { ok: true, reply: '{"verdict":"pass","must-fix":[],"summary":"notes and facts present"}' }; }
+    drafts += 1;
+    // the stand-in follows the maker prompt's contract section (no hint from the scene): file name and facts line
+    const asked = prompt.includes('- research.notes.md') && prompt.includes('elan-facts');
+    writeFileSync(join(cwd, asked ? 'research.notes.md' : 'notes.md'),
+      `# Research notes\n\nCompany: Example Robotics. Sources: 11.\n\n${asked ? '<!-- elan-facts {"company_name": "Example Robotics", "source_count": 11} -->\n' : ''}`);
+    return { ok: true, reply: 'wrote the notes' };
+  };
+  try {
+    const run = await runGraph(join(REPO, 'graphs/work/run-research.yaml'), {
+      input: { ask: CONTRACT_ASK, context: { workdir: f.workdir, artifacts: f.artifacts }, prior: {} },
+      deps: { root: f.state, runBash: recipes(brain, seen) },
+    });
+    const envs = readArtifactEnvelopes(f.artifacts).envelopes;
+    const contract = envs.find((e) => e.id === 'research.notes');
+    const reworks = seen.filter((step) => step === 'verb-verify:rework-loop').length;
+    const observed = { status: run.status, path: run.path, drafts, reviews, reworks, envelopes: envs.map((e) => e.id), facts: contract?.facts ?? null, seen };
+    if (run.status !== 'done' || run.path.join('>') !== 'make-doc>verify>done') return { ok: false, reason: `the contract run did not finish make-doc → verify → done: ${run.status} ${run.path.join('>')}`, observed };
+    if (!contract || contract.facts.company_name !== 'Example Robotics' || contract.facts.source_count !== 11) return { ok: false, reason: 'the contract envelope research.notes does not carry both facts', observed };
+    if (drafts !== 1 || reviews !== 1 || reworks !== 0) return { ok: false, reason: 'the contract was not met on the first draft', observed };
+    return { ok: true, observed };
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+}
+
+/** L2 VERB-PLAIN-DIR-CONTRACT-MISSING: the maker never states the facts → verify's gate sends it back naming the part and the exact
+ *  missing facts (the reviewer is never asked) · the unit does not finish done. */
+export async function verbPlainDirContractMissing(): Promise<R> {
+  const f = folder('contract-missing');
+  const seen: string[] = []; const prompts: string[] = []; let reviews = 0;
+  const brain: PlainBrain = async (prompt, cwd) => {
+    prompts.push(prompt);
+    if (prompt.startsWith('You are the verifier')) { reviews += 1; return { ok: true, reply: '{"verdict":"pass","must-fix":[],"summary":"x"}' }; }
+    writeFileSync(join(cwd, 'research.notes.md'), '# Research notes\n\nNo facts line.\n');
+    return { ok: true, reply: 'wrote the notes' };
+  };
+  try {
+    const run = await runGraph(join(REPO, 'graphs/work/run-research.yaml'), {
+      input: { ask: CONTRACT_ASK, context: { workdir: f.workdir, artifacts: f.artifacts }, prior: {} },
+      deps: { root: f.state, runBash: recipes(brain, seen) },
+    });
+    const told = prompts.filter((p) => !p.startsWith('You are the verifier') && p.includes('facts missing company_name, source_count')).length;
+    const observed = { status: run.status, path: run.path, reviews, toldMaker: told, seen };
+    if (run.status === 'done' && run.path.at(-1) === 'done') return { ok: false, reason: 'a contract without its facts was accepted', observed };
+    if (reviews !== 0) return { ok: false, reason: 'the reviewer was asked although the contract gate failed', observed };
+    if (told < 1) return { ok: false, reason: 'the maker was not told the exact missing facts', observed };
+    return { ok: true, observed };
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+}
+
 async function verifyUnit(name: string, handoffIn: string | null, f: ReturnType<typeof folder>, reviewerCalls: { n: number }, handoffRef?: unknown) {
   const brain: PlainBrain = async () => { reviewerCalls.n += 1; return { ok: true, reply: '{"verdict":"pass","must-fix":[],"summary":"x"}' }; };
   const seen: string[] = [];
@@ -169,5 +229,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   scene('VERB-PLAIN-DIR', 'A document ask in a plain folder walks make-doc → verify → done with an envelope and a sha256 handoff', verbPlainDir),
   scene('VERB-PLAIN-DIR-REVIEW-REWORK', 'A rejected review sends the draft back and verifies the revised handoff', verbPlainDirReviewRework),
   scene('VERB-PLAIN-DIR-NO-HANDOFF', 'verify in a plain folder with no handoff sends the work back to the maker', verbPlainDirNoHandoff),
+  scene('VERB-PLAIN-DIR-CONTRACT', 'A department contract asking two facts is met on the first draft: research.notes envelope with both facts, verify passes', verbPlainDirContract),
+  scene('VERB-PLAIN-DIR-CONTRACT-MISSING', 'A contract part without its facts is sent back by the gate naming the exact missing facts', verbPlainDirContractMissing),
   scene('VERB-PLAIN-DIR-CHANGED', 'a handed-over file changed after the maker finished is sent back for rework', verbPlainDirChanged),
 ];

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  capsuleSelfHost, loadCapsulePregatePolicy, parseCapsulePregatePolicy, planCapsulePregate, pregateStatus, runCapsulePregate,
+  capsulePregateAfterDone, capsuleSelfHost, loadCapsulePregatePolicy, parseCapsulePregatePolicy, planCapsulePregate, pregateStatus, runCapsulePregate,
   type CapsulePregatePolicy, type CapsulePregatePorts,
 } from './capsule-pregate.js';
 import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
@@ -154,4 +154,55 @@ test('driver: a done capsule with NO commit past its base is never gated', async
     expect(d.end(s.ref)?.state).toBe('done');
     expect(seen).toEqual([]);
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('RESERVED-R2-CAPSULE-GATE-2: active newWorkHold refuses new admission without stopping an admitted capsule', async () => {
+  const newAdmission = fakePorts({ stdout: '{"status":"LIGHT_PASS_NOT_FULL_GATE"}\n' });
+  const refused = await runCapsulePregate(
+    { ...input({ PREGATE_SELF_HOST: 'gcp4' }), newWorkHold: 'capture hold active' },
+    newAdmission.ports,
+  );
+  expect(refused).toEqual({
+    state: 'draft',
+    host: 'gcp4',
+    status: null,
+    line: 'capsule pregate refused: newWorkHold active on gcp4: capture hold active · #42400 stays draft',
+  });
+  expect(newAdmission.calls.run).toEqual([]);
+  expect(newAdmission.calls.ready).toEqual([]);
+
+  const admitted = fakePorts({ stdout: '{"status":"LIGHT_PASS_NOT_FULL_GATE"}\n' });
+  const completed = await runCapsulePregate(
+    { ...input({ PREGATE_SELF_HOST: 'gcp4' }), newWorkHold: { active: true, reason: 'capture hold active' }, admitted: true },
+    admitted.ports,
+  );
+  expect(completed).toEqual({
+    state: 'ready',
+    host: 'gcp4',
+    status: 'LIGHT_PASS_NOT_FULL_GATE',
+    line: 'capsule pregate on gcp4: LIGHT_PASS_NOT_FULL_GATE · #42400 ready',
+  });
+  expect(admitted.calls.run).toHaveLength(1);
+  expect(admitted.calls.ready).toEqual([42400]);
+
+  let prLookedUp = 0;
+  const afterRefused = await capsulePregateAfterDone('/w/capsule/abc', 'a'.repeat(40), {
+    policy: POLICY,
+    env: { PREGATE_SELF_HOST: 'gcp4' },
+    hostname: 'gcp4.c.project.internal',
+    hqHost: 'gcp1',
+    newWorkHold: true,
+    ports: fakePorts().ports,
+    prForHead: async () => {
+      prLookedUp += 1;
+      return 42401;
+    },
+  });
+  expect(afterRefused).toEqual({
+    state: 'draft',
+    host: 'gcp4',
+    status: null,
+    line: 'capsule pregate refused: newWorkHold active on gcp4: reserved',
+  });
+  expect(prLookedUp).toBe(0);
 });

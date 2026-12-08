@@ -75,6 +75,7 @@ function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null 
   k.ports = {
     now: o.now,
     hosts: () => hosts.map(h => ({ host: h, hq: h === hosts[0], health: k.health[h]!, note: null })),
+    reachable: () => true,
     diskPct: h => k.disk[h] ?? null,
     runDoor(h, argv) { k.doors.push(`${h}: ${argv.join(' ')}`); if (argv.includes('--worktrees') && k.relief[h] !== undefined) k.disk[h] = k.relief[h]!; return { ok: true, line: 'ok' }; },
     setHealth(h, health) { k.health[h] = health; return true; },
@@ -90,7 +91,7 @@ function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null 
     knowhow: owner => (o.knowhow !== undefined ? o.knowhow : repoText(`graphs/loop-agents/${owner}/knowhow.md`)),
     brief: (owner, duty, text) => { k.briefs[`${owner}.${duty}`] = text; },
     prescriptions: () => k.rx.filter(r => !k.consumed.some(c => c.finding === r.finding)),
-    consume: (row, r) => { k.consumed.push({ finding: row.finding, executed: r.executed, by: r.by, trail: r.trail, ...(r.before !== undefined ? { before: r.before, after: r.after } : {}) }); },
+    consume: (row, r) => { k.consumed.push({ finding: row.finding, agent: row.agent ?? null, owner: r.owner ?? null, executed: r.executed, by: r.by, trail: r.trail, ...(r.before !== undefined ? { before: r.before, after: r.after } : {}) }); },
     reap(h, pid, match) { const c = k.procs[pid]; if (c === undefined) return { ok: true, line: 'gone' }; if (!c.includes(match)) return { ok: false, line: 'mismatch' }; k.reaped.push(`${h}:${pid}`); delete k.procs[pid]; return { ok: true, line: 'reaped' }; },
     loadRatio: h => k.load[h] ?? null,
   };
@@ -745,6 +746,34 @@ const RX1: DailyRegressionScenario['run'] = async ctx => {
   return x.done();
 };
 
+/** LOOP-ADDRESS-ROUTING (대표 12-08): the consumption receipt is addressed to the seat that OWNS the loop `agent` names — never the
+ * raw agent id — and a readback card goes ONLY to windowed owners: MEMORY-STEWARD · GUARDIAN · LAND-GRAPH loops have no response
+ * window, so a readback card to them can never be read (the consumption row alone is the receipt). */
+const RX4: DailyRegressionScenario['run'] = async ctx => {
+  const x = new Expect(ctx);
+  const kit = fakeKit(['host-a']);
+  const t0 = Date.now();
+  kit.rx.push({ finding: 'f-dsp-fold', kind: 'coord', agent: 'dsp', host: '-', sign: 'responsive', action: 'fold-backlog', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
+  kit.rx.push({ finding: 'f-ms-deputy', kind: 'coord', agent: 'memory-steward', host: '-', sign: 'duty', action: 'hand-duty-to-deputy', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
+  kit.rx.push({ finding: 'f-guard-swap', kind: 'coord', agent: 'guardian', host: '-', sign: 'brain', action: 'swap-brain', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
+  kit.rx.push({ finding: 'f-land-swap', kind: 'coord', agent: 'land-graph', host: '-', sign: 'brain', action: 'swap-brain', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
+  kit.rx.push({ finding: 'f-old-seat', kind: 'coord', agent: 'run-supervisor', host: '-', sign: 'duty', action: 'hand-duty-to-deputy', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
+  const spec = repoSpec('guardian'); const duty = spec.duties.find(d => d.id === 'consume-prescriptions')!;
+  const r = runPlaybook(duty.playbook, duty.recipe, kit.ports, { ...runOpts('GUARDIAN', 'consume-prescriptions', false) });
+  x.raw('trail', r.trail.join(' ')); x.raw('consumed', JSON.stringify(kit.consumed));
+  // owner direct-address: each consumption row carries the OWNING seat, not the raw agent id — including the demoted
+  // run-supervisor whose old seat RUN-SUPERVISOR belongs to RUN-DOCTOR
+  x.eq('owner seat on every consumption row', kit.consumed.map(c => `${String(c.finding)}→${String(c.owner)}`),
+    ['f-dsp-fold→DSP', 'f-ms-deputy→MEMORY-STEWARD', 'f-guard-swap→GUARDIAN', 'f-land-swap→LAND-GRAPH', 'f-old-seat→RUN-DOCTOR']);
+  // readback: exactly ONE card — the windowed owner (DSP) of the unsupported fold-backlog; the three windowless loops got
+  // none. The kit card() port stores the LINE (not the key), so count the marker «처방 소비 영수»; brain-key's own swap-brain
+  // representative card ([homeostasis] GUARDIAN/swap-brain …) is a playbook card, not a readback — the marker excludes it.
+  const readback = kit.cards.filter(c => c.includes('처방 소비 영수'));
+  x.eq('readback cards: windowed owner only', [readback.length, readback.filter(c => c.includes('→ MEMORY-STEWARD')).length, readback.filter(c => c.includes('→ GUARDIAN')).length, readback.filter(c => c.includes('→ LAND-GRAPH')).length], [1, 0, 0, 0]);
+  x.eq('the one readback names the owner seat', /처방 소비 영수 → DSP \(dsp 루프\)/u.test(readback[0] ?? ''), true);
+  return x.done();
+};
+
 /** 대표 08:54 §1b — infra hygiene classes through existing doors (exact-PID reap · load hold · allow-listed product doors). */
 const RX2: DailyRegressionScenario['run'] = async ctx => {
   const x = new Expect(ctx);
@@ -944,6 +973,7 @@ export const homeostasisScenarios: readonly DailyRegressionScenario[] = [
   scene('E10', 'slow but progressing duty → slow-note only · no false takeover', E10),
   scene('RX1', 'auditor prescription overdue → duty late · GUARDIAN consumes (one row · no verdict) · duty back in SLA', RX1),
   scene('RX2', 'infra hygiene classes: exact-pid reap · load hold · allow-listed product doors only', RX2),
+  scene('RX4', 'LOOP-ADDRESS-ROUTING: consumption rows carry the owning seat · readback cards only to windowed owners', RX4),
   scene('MF1', 'guardian-survival: a disk / credential fail still runs the later duties · the run ends failed (#42826 must-fix 1)', MF1),
   scene('MF2', 'lease fencing: a stale owner neither renews nor releases a newer grant · no same-name re-entry · no token-less release · real concurrent racers (must-fix 2)', MF2),
   scene('MF3', 'prescription ledger missing / unreadable → unmeasured, never an empty healthy queue (must-fix 3)', MF3),

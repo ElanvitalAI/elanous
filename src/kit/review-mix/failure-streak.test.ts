@@ -3,8 +3,12 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
 import { decideReviewer, loadReviewMixPolicy, reviewFailureStreaks, type ReviewSignals } from './index.js';
+import { liveReviewFailureBlocks } from './live.js';
+import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../stage-ledger/review.js';
 
 const policy = loadReviewMixPolicy();
 const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
@@ -48,6 +52,31 @@ test('refused rows never enter the streak — neither a failure nor a success', 
   const mixed = [{ reviewer: 'terra', at: T - 3 * oneMinute, failed: true, overload: false }, { reviewer: 'terra', at: T - 2 * oneMinute, failed: true, overload: false },
     ...refused, { reviewer: 'terra', at: T + 3 * oneMinute, failed: true, overload: false }];
   expect(reviewFailureStreaks(mixed, s, T + 5 * oneMinute)).toEqual({ terra: '3 failed runs in a row (last 2026-12-02T06:31:26.724Z) — out 60 min' });
+});
+
+test('three refusal ledger rows followed by gpt-6.1-terra success leave zero terra blocking', () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'review-mix-streak-'));
+  try {
+    const store = fileReviewLedgerStore(root);
+    const io = { store, policy: loadReviewStagePolicy().policy! };
+    const head = 'a'.repeat(40);
+    const at = Date.parse('2026-12-07T04:00:00.000Z');
+    for (const [i, refusal] of ['delta-diff-over-budget', 'main-merge-unknown', 'waiver-needed'].entries()) {
+      const pr = 48001 + i;
+      const now = new Date(at + i * 60_000);
+      expect(requestReview(io, { pr, head, actor: 'REVIEW-LOOP', via: 'review-loop' }, now).ok).toBe(true);
+      expect(recordReviewResult(io, { pr, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'terra', reviewed: false, verdict: null, failed: true, refused: refusal, failureReason: refusal }, now).ok).toBe(true);
+    }
+    const successAt = new Date(at + 3 * 60_000);
+    expect(requestReview(io, { pr: 48004, head, actor: 'REVIEW-LOOP', via: 'review-loop' }, successAt).ok).toBe(true);
+    expect(recordReviewResult(io, { pr: 48004, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'gpt-6.1-terra', reviewed: true, verdict: 'PASS' }, successAt).ok).toBe(true);
+    const results = store.read().rows.filter(row => row.phase === 'result');
+    expect(results.map(row => row.meta?.failed)).toEqual([false, false, false, false]);
+    const pure = results.map(row => ({ reviewer: String(row.meta?.reviewer), at: Date.parse(row.at), failed: row.meta?.failed === true, overload: false, refused: typeof row.meta?.refused === 'string' }));
+    expect(reviewFailureStreaks(pure, { runs: 3, blockMin: 60 }, at + 4 * 60_000)).toEqual({});
+    expect(liveReviewFailureBlocks(root, policy, at + 4 * 60_000)).toEqual({});
+    expect(reviewFailureStreaks([...pure.slice(0, 3).map(row => ({ ...row, failed: true, refused: false })), pure[3]!], { runs: 3, blockMin: 60 }, at + 4 * 60_000)).toEqual({});
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('subscription phase: both mix halves out → agy (gemini-acp) before grok (roles.yaml review fallback)', () => {

@@ -30,15 +30,17 @@ import { parse as parseYaml } from 'yaml';
 import { readDefinitionYaml } from '../definitions/yaml.js';
 import { currentTriggerRoot, installedTriggerPath, stableTriggerFile } from './trigger-install-paths.js';
 import { debug } from '../debug/log.js';
-import { previousLoopFire } from './schedule-due.js';
+import { nextLoopWindow, previousLoopFire, triggerTickSchedule } from './schedule-due.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
 import { detectorOwner } from '../kit/supervisor-index/owners.js';
 import { evaluatePredicate, parsePredicate, parseWhen, type ConditionProbes, type Predicate } from './trigger-conditions.js';
-import { parseMemoPolicy, readMemoStreak, warnMemo } from './trigger-memo.js';
+import { graphDigest, parseMemoPolicy, readMemoStreak, warnMemo } from './trigger-memo.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
 import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { isNowInQuietWindow, isQuietWindowExempt, type ReleaseWindowQuietPolicy } from './release-window-quiet.js';
-import { claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
+import { applyRegistryPragmas } from './trigger-tick-guard.js';
+import { readIsolation, recordChild, recordInProcessDurations, recordIsolatedRun, type RowIsolatePolicy } from './trigger-row-isolate.js';
+import { claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
   type LaunchedProcess, type LaunchRow, type RunTimeoutPolicy } from './trigger-launch.js';
 
 export type TriggerStage = 'shadow' | 'live' | 'retired';
@@ -209,6 +211,18 @@ export interface TriggerTickDeps {
   writeFire?: (graphId: string, window: string, fields: FireUpdateFields, at: string, guard?: { status: FireStatus; attempt: number }) => boolean;
   /** TRIGGER-TICK-NONBLOCKING: detached launches (the CLI tick's default). Absent = `runGraph` is awaited in the tick. */
   launcher?: TriggerLauncher;
+  /** TRIGGER-ROW-ISOLATE: per-trigger process boundary for rows that keep holding the tick. Absent = every row in-process. */
+  isolate?: RowIsolateDeps;
+}
+
+export interface RowIsolateDeps {
+  policy: RowIsolatePolicy;
+  /** Start a detached `eln loop trigger tick --only <graphId>` (its own process group). */
+  launch(graphId: string): Promise<{ pid: number; pidStartedAt: string }>;
+  /** The recorded child is still that process (pid ⊕ start time). */
+  alive(pid: number, pidStartedAt: string): boolean;
+  /** Stop that exact child (process group) — returns a line for the event. */
+  stop(pid: number, pidStartedAt: string): string;
 }
 
 export type FireUpdateFields = Partial<Record<'status' | 'attempt' | 'run_id' | 'dispatched_at' | 'check_at' | 'next_retry_at' | 'error' | 'card', string | number | null>>;
@@ -234,7 +248,8 @@ export interface TickEvent {
   event: 'fired' | 'deduped' | 'stale-skipped' | 'memo-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
     | 'expired' | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm'
     | 'skipped-in-flight' | 'stale-in-flight' | 'hq-fenced' | 'quiet-window-skipped' | 'retry-read-error' | 'retry-write-error'
-    | 'launched' | 'deferred' | 'run-timeout' | 'run-lost';
+    | 'launched' | 'deferred' | 'run-timeout' | 'run-lost'
+    | 'row-slow' | 'row-isolated' | 'row-released' | 'row-isolate-launched' | 'row-isolate-timeout' | 'row-isolate-error';
   detail?: string;
 }
 
@@ -271,7 +286,7 @@ const PACKAGE_ROOT = resolve(import.meta.dir, '../..');
 export function openTriggerRegistry(stateRoot: string, packageRoot = PACKAGE_ROOT): Database {
   mkdirSync(stateRoot, { recursive: true });
   const db = new Database(triggerRegistryPath(stateRoot));
-  db.exec('PRAGMA busy_timeout = 5000'); // Source: same bounded lock wait as graph-trigger-dispatch-lease.ts.
+  applyRegistryPragmas(db); // TRIGGER-TICK-LOCK-SPIRAL: WAL ⊕ busy_timeout from trigger-registry.yaml tick_guard
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_registry (
     graph_id TEXT PRIMARY KEY,
     decl_json TEXT NOT NULL,
@@ -311,6 +326,8 @@ export function openTriggerRegistry(stateRoot: string, packageRoot = PACKAGE_ROO
       }
     }).immediate();
   }
+  // TRIGGER-TICK-LOCK-SPIRAL: window range reads (KPI · loop views · retention) never scan the whole fire history.
+  db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_fires_window ON graph_trigger_fires (window)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_fires_memo_skipped_at ON graph_trigger_fires (memo_skipped_at) WHERE memo_skipped_at IS NOT NULL');
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_conditions (
     graph_id TEXT PRIMARY KEY,
@@ -678,12 +695,36 @@ function fireCause(row: TriggerRow, stored: unknown): FireCause {
   return row.condition ? 'max-wait' : 'cron';
 }
 
-function memoFor(row: TriggerRow, deps: TriggerTickDeps, cause: FireCause) {
-  const memo = deps.memoPolicy === undefined ? triggerDeclDefaults().memo : deps.memoPolicy;
-  if (!memo?.enabled || memo.exempt.some(glob => glob.match(row.graphId))
+function memoFor(row: TriggerRow, deps?: TriggerTickDeps, cause?: FireCause) {
+  const memo = deps?.memoPolicy === undefined ? triggerDeclDefaults().memo : deps.memoPolicy;
+  if (!memo?.enabled || row.stage === 'retired' || memo.exempt.some(glob => glob.match(row.graphId))
     || (cause === 'predicate' && !memo.skipConditionFires)
     || (row.condition && someEvent(row.condition.predicate, () => true))) return null;
   return memo;
+}
+
+/** Cap for the current cadence. Sparse cron schedules and one-shot conditions have no safe skip. */
+export function memoCaps(row: TriggerRow, now: Date, currentWindow?: string, deps?: TriggerTickDeps, cause?: FireCause) {
+  const policy = triggerDeclDefaults().memo;
+  const memo = memoFor(row, deps, cause);
+  const tickMs = triggerTickSchedule.periodMin * 60_000;
+  const windowMs = memo && row.cron
+    ? currentWindow === undefined
+      ? nextLoopWindow(row.cron, now.getTime() - 60_000, now.getTime() + memo.freshnessMs, row.timeZone)
+      : Date.parse(currentWindow)
+    : null;
+  const next = memo && row.cron && typeof windowMs === 'number'
+    ? nextLoopWindow(row.cron, windowMs, windowMs + memo.freshnessMs, row.timeZone) : null;
+  const cadence = row.cron
+    ? next !== null && typeof windowMs === 'number' ? next - windowMs : Infinity
+    : row.condition?.onMaxWait === 'fire' && row.condition.maxWaitMin !== undefined && row.condition.cooldownMin <= row.condition.maxWaitMin
+      && !row.condition.maxWaitAt && !row.condition.expiresAt
+      ? tickMs + (row.condition.edgeRecheckMin ?? 0) * 60_000 : Infinity;
+  // Counted from the last start: a cron row re-checks the deadline at every window (memoSkip), so only its missing next
+  // window (sparse) forbids a skip; a condition row has no window ahead and keeps one cadence of latency in reserve.
+  const reserve = row.cron ? (next !== null ? 0 : Infinity) : cadence;
+  const effectiveMaxSkipMs = memo ? Math.max(0, Math.min(memo.maxSkipMs, memo.freshnessMs - reserve - 1)) : 0;
+  return { caps: { policyMaxSkipMs: policy?.maxSkipMs ?? null, effectiveMaxSkipMs }, next };
 }
 
 async function memoAlarm(db: Database, row: TriggerRow, deps: TriggerTickDeps, events: TickEvent[], cause: FireCause): Promise<void> {
@@ -702,61 +743,108 @@ async function memoAlarm(db: Database, row: TriggerRow, deps: TriggerTickDeps, e
   events.push({ graphId: row.graphId, event: 'outcome-alarm', cause, detail: `${summary} → ${card}` });
 }
 
-function memoSkip(db: Database, row: TriggerRow, deps: TriggerTickDeps, reason: string | null, now: Date, cause: FireCause): string | null {
+function memoSkip(db: Database, row: TriggerRow, deps: TriggerTickDeps, reason: string | null, now: Date, window: string, cause: FireCause): string | null {
   const memo = memoFor(row, deps, cause);
   if (!memo || !deps.launcher?.root) return null;
   const wakes = reason?.matchAll(/(?:file=)?([^\s=·]+\/wake\.signal)(?=@|\s|$)/g);
   if (wakes && Array.from(wakes).some(match => existsSync(match[1]!))) return null;
-  const repeated = readMemoStreak(db, row.graphId, memo.k);
+  // An edge can disappear. Only a recurring max-wait fire can remain due after a condition skip.
+  if (row.condition && !reason?.startsWith('max-wait:')) return null;
+  const { caps: { effectiveMaxSkipMs }, next: nextWindow } = memoCaps(row, now, window, deps, cause);
+  if (!effectiveMaxSkipMs) return null;
+  const repeated = readMemoStreak(db, row.graphId, memo.k, effectiveMaxSkipMs);
   if (!repeated) return null;
   const { last, streak, interval } = repeated;
   const graphPath = pinnedGraphPath(deps.launcher.root, row.file);
   const modified = statSync(graphPath, { throwIfNoEntry: false })?.mtimeMs;
-  if (graphPath !== last.graph_path || modified === undefined || modified > Date.parse(last.started_at)) return null;
-  const delay = Math.min(memo.maxSkipMs, interval * 2 ** (streak - memo.k + 1));
-  const next = Date.parse(last.ended_at) + delay;
+  // An edit is EITHER a content change (digest differs, whatever the mtime) OR a moved mtime (forward or back, same bytes).
+  // A row launched before these columns (NULL digest or mtime) is treated as changed: the next window runs once and records both.
+  const edited = modified === undefined || last.graph_hash == null || last.graph_mtime == null
+    || modified !== last.graph_mtime || graphDigest(graphPath) !== last.graph_hash;
+  if (graphPath !== last.graph_path || edited) return null;
+  // C1: freshness counts from the last actual START (fire), never its end — a long run ending late must not buy an extra
+  // skipped window (00:00 start · 00:06 end must not skip 00:10 and fire at 00:16 · review #43832).
+  const started = Date.parse(last.started_at);
+  // An irregular cron may have a longer gap ahead. Never close the last window before the deadline.
+  if (nextWindow !== null) {
+    const tickMs = triggerTickSchedule.periodMin * 60_000;
+    const nextTick = Math.ceil(nextWindow / tickMs) * tickMs;
+    if (nextTick > started + memo.freshnessMs) return null;
+  }
+  const delay = Math.min(effectiveMaxSkipMs, interval * 2 ** (streak - memo.k + 1));
+  const next = started + delay;
   return now.getTime() < next ? `memo: ${streak} same · next >= ${new Date(next).toISOString()}` : null;
 }
 
-async function dispatch(db: Database, row: TriggerRow, window: string, attempt: number, deps: TriggerTickDeps, events: TickEvent[], retry = false): Promise<void> {
+function bindDispatch(db: Database, row: TriggerRow, window: string, attempt: number, at: string, deps: TriggerTickDeps, events: TickEvent[]): string | null {
+  // Run identity goes through the existing binding SSOT: same (trigger, window#attempt) → same runId.
+  const triggerId = `${row.condition ? 'condition' : 'cron'}:${row.graphId}`;
+  const bindOpts = { registryRoot: deps.vars.stateRoot, stateRoot: deps.vars.stateRoot };
+  let binding: ReturnType<typeof registerGraphTriggerDispatchBinding>;
+  try {
+    binding = registerGraphTriggerDispatchBinding({ triggerId, dedupeKey: `${window}#${attempt}`, graphId: row.graphId }, bindOpts);
+    // A reused binding means this (window, attempt) already started a run once (crash recovery re-dispatch, or a
+    // retry landing on an old key): the graph runner refuses an existing run id, so bind a fresh one (11-25 op-pulse).
+    for (let n = 2; !binding.created; n++)
+      binding = registerGraphTriggerDispatchBinding({ triggerId, dedupeKey: `${window}#${attempt}~${n}`, graphId: row.graphId }, bindOpts);
+  } catch (error) {
+    // TRIGGER-TICK-LOCK-SPIRAL: a binding that cannot be written (db locked) must not leave the claimed fire `running` with no
+    // run id (12-08: 1,890 such orphans fed the spiral). The window goes back to retry-wait without spending the attempt.
+    const why = error instanceof Error ? error.message : String(error);
+    const retryAt = new Date(deps.now().getTime() + (deps.launcher?.timeouts.deferSec ?? row.backoffSec[0] ?? 60) * 1000).toISOString();
+    try {
+      if (writeFireGuarded(db, deps, row.graphId, window, { status: 'retry-wait', attempt: attempt - 1, next_retry_at: retryAt, error: `deferred: binding: ${why}` }, at, { status: 'running', attempt }))
+        events.push({ graphId: row.graphId, window, event: 'deferred', detail: `dispatch binding failed (${why}) — retry at ${retryAt}, attempt not spent` });
+    } catch (writeError) {
+      // Both writes failed: the claim stays `running` with no run id (the crash path recovers it after the goal deadline) —
+      // the tick must not report success over it, so the failure goes up (the tick's beat and loop-log carry it).
+      const msg = writeError instanceof Error ? writeError.message : String(writeError);
+      events.push({ graphId: row.graphId, window, event: 'retry-write-error', detail: msg });
+      throw new Error(`trigger ${row.graphId} window ${window}: dispatch binding failed (${why}) and the retry-wait write failed (${msg}) — claim left for crash recovery`);
+    }
+    debug.log('loops.trigger-registry', 'binding-deferred', { graphId: row.graphId, window, attempt, why }, { level: 'warn' });
+    return null;
+  }
+  try {
+    if (!writeFireGuarded(db, deps, row.graphId, window, { run_id: binding.runId }, at, { status: 'running', attempt })) return null;
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    events.push({ graphId: row.graphId, window, event: 'retry-write-error', detail: why });
+    debug.log('loops.trigger-registry', 'retry-write-error', { graphId: row.graphId, window, attempt, why }, { level: 'warn' });
+    return null;
+  }
+  return binding.runId;
+}
+
+async function dispatch(db: Database, row: TriggerRow, window: string, attempt: number, deps: TriggerTickDeps, events: TickEvent[], retry = false, onMemoSkip?: () => void): Promise<void> {
   const now = deps.now();
   const at = now.toISOString();
   const fire = db.query<{ reason: string | null; cause: string | null }, [string, string]>(
     'SELECT reason, cause FROM graph_trigger_fires WHERE graph_id = ? AND window = ?').get(row.graphId, window);
   const reason = fire?.reason ?? null;
   const cause = fireCause(row, fire?.cause);
-  const skipped = deps.launcher && !retry ? memoSkip(db, row, deps, reason, now, cause) : null;
+  const skipped = deps.launcher && !retry ? memoSkip(db, row, deps, reason, now, window, cause) : null;
   if (skipped) {
-    const claimed = db.query(`UPDATE graph_trigger_fires SET status = 'memo-skipped', attempt = 0, reason = ?, updated_at = ?, memo_skipped_at = ?
-      WHERE graph_id = ? AND window = ? AND status = 'running' AND attempt = ? AND run_id IS NULL`).run(skipped, at, at, row.graphId, window, attempt).changes;
-    if (claimed) {
+    const closeWindow = db.transaction(() => {
+      const claimed = db.query(`UPDATE graph_trigger_fires SET status = 'memo-skipped', attempt = 0, reason = ?, updated_at = ?, memo_skipped_at = ?
+        WHERE graph_id = ? AND window = ? AND status = 'running' AND attempt = ? AND run_id IS NULL`).run(skipped, at, at, row.graphId, window, attempt).changes;
+      if (claimed) onMemoSkip?.();
+      return claimed;
+    });
+    if (closeWindow()) {
       events.push({ graphId: row.graphId, window, event: 'memo-skipped', cause, detail: skipped });
       await memoAlarm(db, row, deps, events, cause);
     }
     return;
   }
-  // Run identity goes through the existing binding SSOT: same (trigger, window#attempt) → same runId.
-  const triggerId = `${row.condition ? 'condition' : 'cron'}:${row.graphId}`;
-  const bindOpts = { registryRoot: deps.vars.stateRoot, stateRoot: deps.vars.stateRoot };
-  let binding = registerGraphTriggerDispatchBinding({ triggerId, dedupeKey: `${window}#${attempt}`, graphId: row.graphId }, bindOpts);
-  // A reused binding means this (window, attempt) already started a run once (crash recovery re-dispatch, or a
-  // retry landing on an old key): the graph runner refuses an existing run id, so bind a fresh one (11-25 op-pulse).
-  for (let n = 2; !binding.created; n++)
-    binding = registerGraphTriggerDispatchBinding({ triggerId, dedupeKey: `${window}#${attempt}~${n}`, graphId: row.graphId }, bindOpts);
-  try {
-    if (!writeFireGuarded(db, deps, row.graphId, window, { run_id: binding.runId }, at, { status: 'running', attempt })) return;
-  } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    events.push({ graphId: row.graphId, window, event: 'retry-write-error', detail: why });
-    debug.log('loops.trigger-registry', 'retry-write-error', { graphId: row.graphId, window, attempt, why }, { level: 'warn' });
-    return;
-  }
   const input: TriggerRunInput = { graphId: row.graphId, window, stage: row.stage, attempt,
     shadowDir: join(deps.vars.stateRoot, 'loops', 'shadow', row.graphId), vars: deps.vars, ...(reason ? { reason } : {}) };
-  if (deps.launcher) { await launch(db, row, window, attempt, binding.runId, input, deps.launcher, deps, events, cause); return; }
+  if (deps.launcher) { await launch(db, row, window, attempt, input, deps.launcher, deps, events, cause); return; }
+  const runId = bindDispatch(db, row, window, attempt, at, deps, events);
+  if (!runId) return;
   let result: TickRunResult;
-  try { result = await deps.runGraph(row, input, binding.runId); }
-  catch (error) { result = { status: 'failed', runId: binding.runId, error: error instanceof Error ? error.message : String(error) }; }
+  try { result = await deps.runGraph(row, input, runId); }
+  catch (error) { result = { status: 'failed', runId, error: error instanceof Error ? error.message : String(error) }; }
   const after = deps.now().toISOString();
   if (result.status === 'done') {
     const checkAt = new Date(deps.now().getTime() + row.goalDeadlineMin * 60_000).toISOString();
@@ -768,7 +856,7 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
       debug.log('loops.trigger-registry', 'retry-write-error', { graphId: row.graphId, window, attempt, why }, { level: 'warn' });
       return;
     }
-    events.push({ graphId: row.graphId, window, event: 'fired', cause, detail: `attempt ${attempt} run ${binding.runId}` });
+    events.push({ graphId: row.graphId, window, event: 'fired', cause, detail: `attempt ${attempt} run ${runId}` });
     return;
   }
   await fail(db, row, window, attempt, `graph run ${result.status}${result.error ? `: ${result.error}` : ''}`, deps, events);
@@ -779,22 +867,52 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
  * (versions/<sha> behind `current`): missing → the window is deferred `defer_sec` without spending an attempt (a rail swap is not
  * a failure). The launch row is claimed first (one open launch per trigger · window · attempt) so a racing tick starts nothing.
  */
-async function launch(db: Database, row: TriggerRow, window: string, attempt: number, runId: string, input: TriggerRunInput,
+async function launch(db: Database, row: TriggerRow, window: string, attempt: number, input: TriggerRunInput,
   launcher: TriggerLauncher, deps: TriggerTickDeps, events: TickEvent[], cause: FireCause): Promise<void> {
   const now = deps.now(); const at = now.toISOString();
   const graphPath = launcher.root ? pinnedGraphPath(launcher.root, row.file) : null;
+  const defer = (why: string, retryAt: string, detail = why): void => {
+    if (!setFire(db, row.graphId, window, { status: 'retry-wait', attempt: attempt - 1, next_retry_at: retryAt, run_id: null, error: `deferred: ${why}` }, at, { status: 'running', attempt })) return;
+    events.push({ graphId: row.graphId, window, event: 'deferred', cause, detail: `${detail} — retry at ${retryAt}, attempt not spent` });
+    debug.log('loops.trigger-registry', 'deferred', { graphId: row.graphId, window, attempt, why });
+  };
   if (!graphPath || !existsSync(graphPath)) {
     const why = graphPath ? `graph file missing at ${graphPath}` : 'package root does not resolve';
-    const retryAt = new Date(now.getTime() + launcher.timeouts.deferSec * 1000).toISOString();
-    if (!setFire(db, row.graphId, window, { status: 'retry-wait', attempt: attempt - 1, next_retry_at: retryAt, error: `deferred: ${why}` }, at, { status: 'running', attempt })) return;
-    events.push({ graphId: row.graphId, window, event: 'deferred', detail: `${why} (rail swap?) — retry at ${retryAt}, attempt not spent` });
-    debug.log('loops.trigger-registry', 'deferred', { graphId: row.graphId, window, attempt, why });
+    defer(why, new Date(now.getTime() + launcher.timeouts.deferSec * 1000).toISOString(), `${why} (rail swap?)`);
     return;
   }
   const timeoutSec = runTimeoutSec(launcher.timeouts, row.graphId, row.goalDeadlineMin);
-  const claimed = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey: launchKeyOf(row.graphId, window, attempt), graphPath,
-    startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
-  if (!claimed) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: `launch ${launchKeyOf(row.graphId, window, attempt)} already open` }); return; }
+  const atCapacity = (): boolean => {
+    let live = 0;
+    let pending = 0;
+    for (const l of openLaunches(db)) {
+      if (l.pid !== null && l.pidStartedAt !== null) {
+        if (launcher.alive(l.pid, l.pidStartedAt)) live++;
+      } else pending++;
+      // A reservation without a PID holds its slot until the collect step closes it (done · lost) — never by age alone:
+      // a spawn still in flight past LAUNCH_PID_GRACE_MS would otherwise share its slot with the next launch (#43815 review).
+    }
+    const { hqMax } = launcher.timeouts;
+    if (live + pending < hqMax) return false;
+    defer(`run_concurrency.hq_max=${hqMax} reached (live=${live}, pending=${pending})`, at);
+    return true;
+  };
+  // Avoid creating a dispatch binding on every deferred tick. The binding uses its own DB connection.
+  if (atCapacity()) return;
+  const runId = bindDispatch(db, row, window, attempt, at, deps, events);
+  if (!runId) return;
+  const launchKey = launchKeyOf(row.graphId, window, attempt);
+  // Recheck and reserve under one write lock, including slots whose spawn hasn't reported a PID yet.
+  const claimed = db.transaction(() => {
+    if (atCapacity()) return null;
+    return claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey, graphPath,
+      startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
+  }).immediate();
+  if (claimed === null) return;
+  if (!claimed) {
+    events.push({ graphId: row.graphId, window, event: 'deduped', detail: `launch ${launchKey} already open` });
+    return;
+  }
   const stored = readLaunch(db, runId)!;
   let proc: LaunchedProcess;
   try { proc = await launcher.start(stored); }
@@ -819,33 +937,49 @@ const LAUNCH_PID_GRACE_MS = 60_000; // Source: one nexus beat (pulse.every_sec 6
  * an exception card (no retry: a hung run is the owner's to look at) · alive inside it → nothing (the in-flight hold keeps
  * the trigger from starting a second run).
  */
+async function readRunLedgerStatus(deps: TriggerTickDeps, graphId: string, runId: string): Promise<string | null> {
+  const fromLauncher = deps.launcher?.ledgerStatus?.(graphId, runId) ?? null;
+  if (fromLauncher) return fromLauncher;
+  try {
+    const { readGraphRun } = await import('../graph-runner/runner.js');
+    return readGraphRun(graphId, runId, deps.vars.stateRoot).status ?? null;
+  } catch { return null; }
+}
+
 async function collectLaunch(db: Database, row: TriggerRow, window: string, attempt: number, l: LaunchRow, launcher: TriggerLauncher,
   deps: TriggerTickDeps, events: TickEvent[], cause: FireCause): Promise<void> {
   const now = deps.now(); const at = now.toISOString();
   let status = l.status; let error = l.error;
   if (status === 'running') {
-    const ageMs = now.getTime() - Date.parse(l.startedAt);
-    const alive = l.pid !== null && l.pidStartedAt !== null ? launcher.alive(l.pid, l.pidStartedAt) : ageMs < LAUNCH_PID_GRACE_MS;
-    if (alive) {
-      if (ageMs <= l.timeoutSec * 1000) return;
-      const stopped = l.pid !== null && l.pidStartedAt !== null
-        ? launcher.stop(l.pid, l.pidStartedAt, { graphId: row.graphId, runId: l.runId })
-        : 'no pid recorded';
-      const why = `run timeout: ${l.runId} ran ${Math.round(ageMs / 1000)}s > ${l.timeoutSec}s — ${stopped}`;
-      finishLaunch(db, l.runId, 'killed', at, why);
-      events.push({ graphId: row.graphId, window, event: 'run-timeout', detail: why });
-      debug.log('loops.trigger-registry', 'run-timeout', { graphId: row.graphId, window, runId: l.runId, pid: l.pid, ageSec: Math.round(ageMs / 1000), timeoutSec: l.timeoutSec, stopped }, { level: 'warn' });
-      await fail(db, row, window, attempt, why, deps, events, { final: true });
-      return;
+    const ledgerEarly = await readRunLedgerStatus(deps, row.graphId, l.runId);
+    if (ledgerEarly === 'done') {
+      status = 'done';
+      error = null;
+      finishLaunch(db, l.runId, 'done', at, null);
+    } else {
+      const ageMs = now.getTime() - Date.parse(l.startedAt);
+      const alive = l.pid !== null && l.pidStartedAt !== null ? launcher.alive(l.pid, l.pidStartedAt) : ageMs < LAUNCH_PID_GRACE_MS;
+      if (alive) {
+        if (ageMs <= l.timeoutSec * 1000) return;
+        const stopped = l.pid !== null && l.pidStartedAt !== null
+          ? launcher.stop(l.pid, l.pidStartedAt, { graphId: row.graphId, runId: l.runId })
+          : 'no pid recorded';
+        const why = `run timeout: ${l.runId} ran ${Math.round(ageMs / 1000)}s > ${l.timeoutSec}s — ${stopped}`;
+        finishLaunch(db, l.runId, 'killed', at, why);
+        events.push({ graphId: row.graphId, window, event: 'run-timeout', detail: why });
+        debug.log('loops.trigger-registry', 'run-timeout', { graphId: row.graphId, window, runId: l.runId, pid: l.pid, ageSec: Math.round(ageMs / 1000), timeoutSec: l.timeoutSec, stopped }, { level: 'warn' });
+        await fail(db, row, window, attempt, why, deps, events, { final: true });
+        return;
+      }
+      const ledger = launcher.ledgerStatus?.(row.graphId, l.runId) ?? null;
+      status = ledger === 'done' ? 'done' : 'lost';
+      const reapedNode = status === 'lost' ? launcher.stopActiveNode?.(row.graphId, l.runId) ?? null : null;
+      error = ledger === 'done'
+        ? null
+        : `runner pid ${l.pid ?? '?'} gone without a report${ledger ? ` (run ledger ${ledger})` : ''}${reapedNode ? ` · ${reapedNode}` : ''}`;
+      finishLaunch(db, l.runId, status, at, error);
+      if (status === 'lost') events.push({ graphId: row.graphId, window, event: 'run-lost', detail: error! });
     }
-    const ledger = launcher.ledgerStatus?.(row.graphId, l.runId) ?? null;
-    status = ledger === 'done' ? 'done' : 'lost';
-    const reapedNode = status === 'lost' ? launcher.stopActiveNode?.(row.graphId, l.runId) ?? null : null;
-    error = ledger === 'done'
-      ? null
-      : `runner pid ${l.pid ?? '?'} gone without a report${ledger ? ` (run ledger ${ledger})` : ''}${reapedNode ? ` · ${reapedNode}` : ''}`;
-    finishLaunch(db, l.runId, status, at, error);
-    if (status === 'lost') events.push({ graphId: row.graphId, window, event: 'run-lost', detail: error! });
   }
   if (status === 'done') {
     const checkAt = new Date(now.getTime() + row.goalDeadlineMin * 60_000).toISOString();
@@ -888,11 +1022,17 @@ async function fail(db: Database, row: TriggerRow, window: string, attempt: numb
     + (row.supervisor ? `. Owner supervisor: loop:${row.supervisor}` : '');
   // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml GRAPH-TRIGGER per_day 0 · exceptions loop-exception): a loop owned by OP (the default
   // trigger owner) sends its exception to the routing table's owner (TC — technical first response), never OP's box. Other owners as before.
-  let cardTo = row.owner;
-  try {
-    const b = await import('../kit/mail-door/op-inbound-budget.js');
-    if (!b.opMailAllowed('GRAPH-TRIGGER', row.owner)) cardTo = b.exceptionOwner('GRAPH-TRIGGER', row.owner).to;
-  } catch { cardTo = row.owner; }
+  // Deployed host schedules declare guardian as supervisor and OP as owner.
+  // Send their exception to the supervisor who maintains the host schedules.
+  const hostSchedule = row.supervisor === 'guardian' && row.goal.kind === 'file-mtime'
+    && row.goal.path === `{stateRoot}/loops/host-schedule/${row.graphId}.stamp`;
+  let cardTo = hostSchedule ? 'GUARDIAN' : row.owner;
+  if (!hostSchedule) {
+    try {
+      const b = await import('../kit/mail-door/op-inbound-budget.js');
+      if (!b.opMailAllowed('GRAPH-TRIGGER', row.owner)) cardTo = b.exceptionOwner('GRAPH-TRIGGER', row.owner).to;
+    } catch { /* keep the declared owner */ }
+  }
   let card: string;
   try { card = await deps.postCard(cardTo, body); }
   catch (error) { card = `card-post-failed: ${error instanceof Error ? error.message : String(error)}`; }
@@ -1127,10 +1267,13 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
     if (!claimConditionFire(db, row.graphId, state, { key, at })) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: 'another tick claimed this edge' }); return; }
     const inserted = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason, cause)
       VALUES (?, ?, ?, 'running', 1, ?, ?, ?)`).run(row.graphId, window, row.stage, at, reason, cause).changes === 1;
-    if (inserted) { await dispatch(db, row, window, 1, deps, events); return; }
-    // A second edge inside the same minute window (fire rows are per minute): un-claim so the next tick fires it —
-    // otherwise the new key is consumed with no run (lost edge · found by the release-traffic test-universe run).
-    db.query('UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ? WHERE graph_id = ? AND fired_key IS ?').run(state.fired_key, state.last_fire_at, row.graphId, key);
+    const unclaim = () => db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ?, max_wait_done = ?
+      WHERE graph_id = ? AND fired_key = ? AND last_fire_at = ?`)
+      .run(state.fired_key, state.last_fire_at, state.max_wait_done, row.graphId, key, at);
+    // A neutral window or a second edge inside the same minute window (fire rows are per minute) leaves the condition
+    // pending: un-claim so the next tick fires it — otherwise the new key is consumed with no run (lost edge).
+    if (inserted) { await dispatch(db, row, window, 1, deps, events, false, unclaim); return; }
+    unclaim();
     events.push({ graphId: row.graphId, window, event: 'deduped', detail: `edge ${key} deferred to the next minute (window already fired)` });
   };
   if (result?.blocked) {
@@ -1203,10 +1346,57 @@ function launchAwareDeps(db: Database, deps: TriggerTickDeps): TriggerTickDeps {
     const l = readLaunch(db, runId);
     if (!l) return base(graphId, runId);
     if (l.status !== 'running') return { alive: false, startedAt: l.startedAt, why: `launch ${l.status}` };
+    const ledger = await readRunLedgerStatus(deps, graphId, runId);
+    if (ledger === 'done') return { alive: false, startedAt: l.startedAt, why: 'ledger status done' };
     const alive = l.pid !== null && l.pidStartedAt !== null ? launcher.alive(l.pid, l.pidStartedAt) : deps.now().getTime() - Date.parse(l.startedAt) < LAUNCH_PID_GRACE_MS;
     // No stale cap: the launch's own timeout (collect step) stops it, so a second run of the same trigger never starts beside it.
     return { alive, startedAt: l.startedAt, why: alive ? `launch pid ${l.pid ?? 'pending'} alive` : `launch pid ${l.pid ?? '?'} gone`, capMs: Number.POSITIVE_INFINITY };
   } };
+}
+
+/** TRIGGER-ROW-ISOLATE: for each isolated row — a live child past child_timeout_sec is stopped (exact pid ⊕ start); no live child →
+ *  start one. Returns the ids the in-process pass must skip. A spawn failure keeps the row in-process this tick (never lost). */
+async function handOffIsolated(db: Database, rows: readonly TriggerRow[], deps: TriggerTickDeps, events: TickEvent[]): Promise<Set<string>> {
+  const iso = deps.isolate!;
+  const ledger = readIsolation(db);
+  const skip = new Set<string>();
+  const nowMs = deps.now().getTime();
+  for (const row of rows) {
+    const cur = ledger.get(row.graphId);
+    if (!cur) continue;
+    const at = deps.now().toISOString();
+    const childLive = cur.childPid !== null && cur.childStartedAt !== null && iso.alive(cur.childPid, cur.childStartedAt);
+    // A row released by its own still-running child: never run it here beside that child — wait until the child is gone.
+    if (!cur.isolated) { if (childLive) skip.add(row.graphId); continue; }
+    // A launch in flight (marker written before the spawn · the child registers its own pid): never a second child.
+    if (cur.childPid === null && cur.childStartedAt !== null && nowMs - Date.parse(cur.childStartedAt) <= iso.policy.childTimeoutMs) { skip.add(row.graphId); continue; }
+    if (childLive && cur.childPid !== null && cur.childStartedAt !== null) {
+      const age = nowMs - Date.parse(cur.childStartedAt);
+      if (age <= iso.policy.childTimeoutMs) { skip.add(row.graphId); continue; }
+      const how = iso.stop(cur.childPid, cur.childStartedAt);
+      recordChild(db, row.graphId, null, null, at, { resetFastRuns: true }); // a timed-out child breaks the fast streak
+      events.push({ graphId: row.graphId, event: 'row-isolate-timeout', detail: `own-process pass pid ${cur.childPid} ran ${Math.round(age / 1000)}s > ${iso.policy.childTimeoutMs / 1000}s — ${how}` });
+    }
+    let child: { pid: number; pidStartedAt: string };
+    try {
+      recordChild(db, row.graphId, null, at, at); // the launch marker first: a parent that dies right after the spawn leaves it
+      child = await iso.launch(row.graphId);
+    } catch (error) {
+      // Nothing was started: the row runs in-process this tick (never lost).
+      try { recordChild(db, row.graphId, null, null, at); } catch { /* the marker ages out after child_timeout_sec */ }
+      events.push({ graphId: row.graphId, event: 'row-isolate-error', detail: `launch failed — runs in-process this tick: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
+    }
+    // A child IS running from here on: never fall back to in-process, even if recording its pid fails (it registers itself).
+    skip.add(row.graphId);
+    try {
+      recordChild(db, row.graphId, child.pid, child.pidStartedAt, at);
+      events.push({ graphId: row.graphId, event: 'row-isolate-launched', detail: `own process pid ${child.pid} (--only ${row.graphId})` });
+    } catch (error) {
+      events.push({ graphId: row.graphId, event: 'row-isolate-error', detail: `child pid ${child.pid} started but not recorded (it registers itself): ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+  return skip;
 }
 
 /** One tick over every registered trigger. Safe to run concurrently: every state change is a guarded update. */
@@ -1218,8 +1408,18 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   const candidates = listTriggers(db).filter(row => row.stage !== 'retired' && (!options.only || options.only === row.graphId));
   // No await unless a gate is asked: callers rely on the first claim happening synchronously (overlapping ticks dedupe).
   const hqAllowed = !deps.hqGate || !candidates.some(row => triggerScope(row) === 'hq') ? true : await hqShareAllowed(candidates, deps, events);
-  const rows = candidates.filter(row => hqAllowed || triggerScope(row) === 'host');
-  const results = await Promise.allSettled(rows.map(async row => {
+  const allowed = candidates.filter(row => hqAllowed || triggerScope(row) === 'host');
+  // TRIGGER-ROW-ISOLATE: a full pass hands isolated rows to their own `--only` child instead of running them here.
+  const isolated = deps.isolate && !options.only ? await handOffIsolated(db, allowed, deps, events) : new Set<string>();
+  const rows = allowed.filter(row => !isolated.has(row.graphId));
+  const durations = new Map<string, number>();
+  const passStarted = Date.now();
+  // TRIGGER-ROW-ISOLATE: with isolation on, a full pass runs its in-process rows one after another so each row's time is its own
+  // (concurrently, a synchronous wait in one row inflates every row's wall time and the culprit cannot be named). Runs are
+  // detached (launcher) and isolated rows are out of the pass, so the serial pass stays short; without isolation (unit sims ·
+  // `--only`) rows stay concurrent as before.
+  const serial = !!deps.isolate && !options.only;
+  const stepRow = (row: TriggerRow) => { const t0 = Date.now(); return (async () => {
     const now = deps.now();
     const at = now.toISOString();
     if (row.condition?.expiresAt && now.getTime() >= Date.parse(row.condition.expiresAt)) {
@@ -1235,6 +1435,25 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
       && await cutover(db, row, deps, events, `at threshold ${effectiveCutoverAfter(row, deps.cutoverAfterOverride)}`)) row.stage = 'live';
     // 0b. LOOP-RETRY-WAIT-STUCK: claim and dispatch due retry-wait rows BEFORE new cron/condition fires so a busy
     // condition edge or cron cadence can never starve an overdue retry-wait row.
+    // 0c. Reap any `running` fire whose run ledger already shows `done` before checking in-flight holds on the beat.
+    let openRunning: Record<string, unknown>[] = [];
+    try { openRunning = readOpenRows(db, deps, row.graphId, ['running']); } catch { /* handled by retry-read-error below */ }
+    for (const raw of openRunning) {
+      const runId = raw.run_id ? String(raw.run_id) : null;
+      if (!runId) continue;
+      const launched = deps.launcher ? readLaunch(db, runId) : null;
+      const ledger = launched?.status === 'done' ? 'done' : await readRunLedgerStatus(deps, row.graphId, runId);
+      if (ledger !== 'done') continue;
+      const reapNow = deps.now();
+      const reapAt = reapNow.toISOString();
+      if (launched?.status === 'running') finishLaunch(db, runId, 'done', reapAt, null);
+      const rw = String(raw.window); const rAttempt = Number(raw.attempt);
+      const checkAt = new Date(reapNow.getTime() + row.goalDeadlineMin * 60_000).toISOString();
+      try {
+        if (!writeFireGuarded(db, deps, row.graphId, rw, { status: 'dispatched', dispatched_at: raw.dispatched_at ? String(raw.dispatched_at) : reapAt, check_at: checkAt, error: null }, reapAt, { status: 'running', attempt: rAttempt })) continue;
+        events.push({ graphId: row.graphId, window: rw, cause: fireCause(row, raw.cause), event: 'fired', detail: `attempt ${rAttempt} run ${runId} (collected from run ledger done)` });
+      } catch { /* retry-write / Step 2 covers concurrent writers */ }
+    }
     const retriedWindows = new Set<string>();
     const runDueRetry = async (raw: Record<string, unknown>): Promise<void> => {
       if (raw.status !== 'retry-wait') return;
@@ -1304,7 +1523,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     }
     for (const raw of open) {
       const w = String(raw.window); const attempt = Number(raw.attempt);
-      if (retriedWindows.has(w)) continue;
+      if (retriedWindows.has(w) || events.some(e => e.graphId === row.graphId && e.window === w && e.event === 'deferred')) continue;
       const nowMs = deps.now().getTime();
       if (raw.status === 'running') {
         const launched = deps.launcher && raw.run_id ? readLaunch(db, String(raw.run_id)) : null;
@@ -1334,15 +1553,41 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
         await runDueRetry(raw);
       }
     }
-  }));
+  })().finally(() => durations.set(row.graphId, Date.now() - t0)); };
+  let results: PromiseSettledResult<void>[];
+  if (serial) {
+    results = [];
+    for (const row of rows) results.push(...await Promise.allSettled([stepRow(row)]));
+  } else results = await Promise.allSettled(rows.map(stepRow));
   const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-  if (rejected) throw rejected.reason;
   // OUTCOME-DONE-ALARMS: after the fire/goal bookkeeping, measure what each probed loop actually produced.
-  for (const row of listTriggers(db)) {
-    const probe = deps.outcomes?.[row.graphId];
-    if (!probe || row.stage === 'retired' || (options.only && options.only !== row.graphId) || (!hqAllowed && triggerScope(row) === 'hq')) continue;
-    await outcomeStep(db, row, probe, deps, events);
+  if (!rejected) {
+    for (const row of listTriggers(db)) {
+      const probe = deps.outcomes?.[row.graphId];
+      if (!probe || row.stage === 'retired' || (options.only && options.only !== row.graphId) || (!hqAllowed && triggerScope(row) === 'hq')
+        || isolated.has(row.graphId)) continue; // TRIGGER-ROW-ISOLATE: an isolated row's outcome probe runs in its own `--only` process
+      const t0 = Date.now();
+      await outcomeStep(db, row, probe, deps, events);
+      // TRIGGER-ROW-ISOLATE: the outcome probe is part of the row's own time (a slow probe earns the strike too).
+      if (durations.has(row.graphId)) durations.set(row.graphId, durations.get(row.graphId)! + Date.now() - t0);
+    }
   }
+  if (deps.isolate) {
+    try {
+      const at = deps.now().toISOString();
+      if (!options.only) events.push(...recordInProcessDurations(db, durations, deps.isolate.policy, at));
+      else {
+        // Only a pass that really ran this row (not fenced out) and finished without a rejection counts toward the release.
+        const ran = rows.some(r => r.graphId === options.only);
+        // A fenced pass says nothing; a failed pass breaks the fast streak (failure = not «fast»).
+        const back = ran ? recordIsolatedRun(db, options.only, rejected ? Number.POSITIVE_INFINITY : Date.now() - passStarted, deps.isolate.policy, at) : null;
+        if (back) events.push(back);
+      }
+    } catch (error) {
+      events.push({ graphId: options.only ?? 'row-isolate', event: 'row-isolate-error', detail: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (rejected) throw rejected.reason;
   debug.log('loops.trigger-registry', 'tick', { events: events.length, kinds: events.map(e => e.event) });
   return events;
 }

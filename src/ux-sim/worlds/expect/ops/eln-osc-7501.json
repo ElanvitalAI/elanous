@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELN-OSC-7501": {
+      "expect": "green",
+      "reason": "One 16 GB machine emits OSC 7501 on its PTY through approval, cancellation and close, even if the socket sink fails. Redirected output stays empty.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

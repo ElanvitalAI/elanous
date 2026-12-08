@@ -33,6 +33,8 @@ import { extractLanguage, extractText } from '@/lib/code-block-preview';
 import { parseDecisionJson, pdfHref, sheetSourceOfLanguage } from '@/lib/rich-widgets';
 import { InlineDecisionCard } from './blocks/InlineDecisionCard';
 import { PdfCard } from './blocks/PdfCard';
+import { HtmlArtifactCard } from './blocks/HtmlArtifactCard';
+import { paragraphHtmlHref } from '@/lib/html-artifact';
 import { browserWidget, durationWords, workedForMs } from '@/lib/browser-activity';
 import { BrowserWidget } from './BrowserWidget';
 import { terminalWidget } from '@/lib/terminal-activity';
@@ -70,13 +72,23 @@ function RichParagraph({ node, children }: { node?: HastNode; children?: ReactNo
   const href = typeof only?.properties?.href === 'string' ? only.properties.href : undefined;
   const pdf = pdfHref(href ?? (kids.length === 1 && kids[0]?.type === 'text' ? kids[0].value ?? '' : ''));
   if (pdf) return <PdfCard href={pdf} />;
+  // DESKTOP-HTML-ARTIFACT-WIDGET — a paragraph that is only an http(s) .html address/link is the report itself.
+  // A titled link («[Search result](…/page.html)») stays a link: only the bare address (autolink or plain text) is a report.
+  const html = only
+    ? paragraphHtmlHref({ link: { ...(href ? { href } : {}), text: (only.children ?? []).map((c) => c.value ?? '').join('') } })
+    : paragraphHtmlHref(kids.length === 1 && kids[0]?.type === 'text' ? { text: kids[0].value ?? '' } : {});
+  if (html) return <HtmlArtifactCard href={html} />;
   if (only && googleSheetLink(href)) {
     const label = (only.children ?? []).map((c) => c.value ?? '').join('').trim();
     return <GoogleSheetWidget href={href!} {...(label && label !== href ? { label } : {})} />;
   }
   return <p>{children}</p>;
 }
-const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage, p: RichParagraph };
+/** BRILS-REHEARSAL-1208 — a table scrolls sideways inside its own bordered box instead of gluing its cells together. */
+function MarkdownTable({ children }: { children?: ReactNode }) {
+  return <div data-elanous-table className="elanous-md-table"><table>{children}</table></div>;
+}
+const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage, p: RichParagraph, table: MarkdownTable };
 
 interface Props {
   message: ChatMessageT;
@@ -304,6 +316,7 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
         if (block.kind === 'organ_run') return <OrganRunCard key={block.receipt.runId} block={block} />;
         if (block.kind === 'decision') return <InlineDecisionCard key={`decision-${idx}`} card={block.card} />;
         if (block.kind === 'pdf') return <PdfCard key={`pdf-${idx}`} href={block.href} pages={block.pages} />;
+        if (block.kind === 'html') return <HtmlArtifactCard key={`html-${idx}`} href={block.href} {...(block.title ? { title: block.title } : {})} />;
         if (block.kind === 'tool_use') {
           return (
             <div key={`${block.id}-${idx}`}>
@@ -419,7 +432,9 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   // DESKTOP-SIMPLE-MODE — the agent's browser work as one card (null when the turn never used the browser).
   const browser = browserWidget(blocks, !!message.streaming, Date.now());
   const terminal = terminalWidget(blocks);
-  const workedMs = completed ? workedForMs(blocks) : null;
+  // BRILS-WORKED-FOR (예행 3 D13) — a live turn carries its start; `timestamp` is then its end.
+  const workedMs = completed ? (message.turnStartedAt !== undefined
+    ? workedForMs(blocks, message.turnStartedAt, message.timestamp) : workedForMs(blocks, message.timestamp)) : null;
   if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal) return null;
   return (
     <div className="flex flex-col gap-2">

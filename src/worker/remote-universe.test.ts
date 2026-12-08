@@ -48,8 +48,10 @@ describe('launcher', () => {
     expect(s).toContain('config sync-test --state-dir "$STATE"');
     expect(s).not.toContain('__ELANOUS_UNIVERSE_PATCH__');
   });
-  test('a prod stamp has no launcher', () => {
-    expect(() => remoteUniverseScript({ stamp: { ...STAMP, kind: 'prod' }, patch: null, argv: ['eln'], child: 'agent', runTag: 't', policy: loadRemoteUniversePolicy() })).toThrow('installed eln');
+  test('a prod stamp also launches in a derived state root', () => {
+    const script = remoteUniverseScript({ stamp: { ...STAMP, kind: 'prod' }, patch: null, argv: ['eln'], child: 'agent', runTag: 't', policy: loadRemoteUniversePolicy() });
+    expect(script).toContain('ELANOUS_REMOTE_UNIVERSE=prod');
+    expect(script).toContain('ELANOUS_STATE_DIR_SOURCE=derived');
   });
   test('universe lines are the prefixed stderr lines only', () => {
     expect(universeLines('noise\nremote-universe: fetch abc\nremote-universe: run kind=test\n')).toEqual(['fetch abc', 'run kind=test']);

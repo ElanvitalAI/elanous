@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import type { Checklist } from '../release-loop/checklist.js';
 
 const cwd = join(import.meta.dir, '..', '..');
 function cli(root: string, ...args: string[]) {
-  const result = Bun.spawnSync(['bun', 'bin/elanous.mjs', '--test', '--config-dir', root, 'release', 'checklist', ...args], {
+  const result = Bun.spawnSync(['bun', 'bin/elanous.mjs', '--test', '--config-dir', root, 'release', 'checklist', ...withChecklistProof(args)], {
     cwd, stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
   });
   return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };

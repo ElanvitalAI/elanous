@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-PANEL-TEXT-FIT
+    module: src/ux-sim/sim-world/desktop/booth-panel-text.ts
+  - id: BOOTH-PANEL-TEXT-OVERFLOW
+    module: src/ux-sim/sim-world/desktop/booth-panel-text.ts
+  - id: BOOTH-PANEL-TEXT-REFUSE
+    module: src/ux-sim/sim-world/desktop/booth-panel-text.ts
+  - id: BOOTH-PANEL-TEXT-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-panel-text.ts

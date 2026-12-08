@@ -17,7 +17,7 @@ test('DESKTOP-FIRST-SCREEN sim scene runs green and matches its pack + expect fi
     const outcome = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
     if (!outcome.ok) console.log((outcome as { diff?: string }).diff);
     expect(outcome).toEqual({ ok: true });
-    expect(events.filter((e) => e.name === 'desktop.check').length).toBe(10);
+    expect(events.filter((e) => e.name === 'desktop.check').length).toBe(14);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

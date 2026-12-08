@@ -135,8 +135,8 @@ export async function sweepConditions(opts: SweepOptions = {}, deps: SelfTimerDe
         probes++;
         const m = await measurePredicate(w.condition, { seat: w.seat, sinceIso: w.armedAt }, { ...deps, root });
         if (m.kind === 'met') row('would-fire', m.evidence);
-        else if (overdue >= 0) row('would-expire');
-        else row(m.kind === 'missing' ? 'unmeasured' : 'pending');
+        else if (overdue >= 0) row('would-expire', m.kind === 'not-met' && m.reason ? m.evidence : undefined);
+        else row(m.kind === 'missing' ? 'unmeasured' : 'pending', m.kind === 'not-met' && m.reason ? m.evidence : undefined);
         continue;
       }
       if (wakes >= maxWakes) { row('deferred'); continue; }

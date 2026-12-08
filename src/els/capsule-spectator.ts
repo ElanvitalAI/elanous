@@ -157,6 +157,8 @@ export interface CapsuleSidebarRow {
   readonly kindLabel: string;
   /** ELS-SIDE-WORKER-GROUPS: set when the parent is not a pane of this server — the side list folds rows by this (parent id · owner · '' = none). */
   readonly group?: string;
+  /** ELS-SIDEBAR-HUMAN-FIRST: display name of that group — the parent's goal (or its owner seat) instead of a raw hex id. */
+  readonly groupLabel?: string;
   /** The registry fanout word (a scale-out lease's work kind: e4-run · security-review …). */
   readonly fanout?: string;
 }
@@ -389,6 +391,12 @@ export function projectCapsuleSidebarRows(input: {
   readonly finishedGraceMs?: number;
   readonly loopAgentBodies?: LoopAgentBodies;
 }): CapsuleSidebarRow[] {
+  /** ELS-SIDEBAR-HUMAN-FIRST helpers: is this group word a seat id (OP · HAND-01 …)? and a short id for a hex worker id. */
+  const isSeatWord = (word: string): boolean => /^[A-Z][A-Z0-9]*(-[A-Z0-9]+)*$/.test(word.trim()) && !/[0-9a-f]{8,}/.test(word.trim());
+  const shortWorkerId = (id: string): string => {
+    const bare = id.startsWith('worker-') ? id.slice(7) : id;
+    return /^[0-9a-f-]{12,}$/i.test(bare) ? bare.slice(0, 8) : bare;
+  };
   const ptyPanes = new Set(input.listed.panes.filter((p) => p.kind !== 'harness-child').map((p) => p.pane));
   const livePanes = new Set(input.listed.panes.filter(liveParentPane).map((p) => p.pane));
   const parents = workerParentAliases(input.storeRows ?? []);
@@ -483,6 +491,14 @@ export function projectCapsuleSidebarRows(input: {
           policy: elsGhostPolicy(),
         })
       : undefined;
+    // ELS-SIDEBAR-HUMAN-FIRST: a group's display name — the parent's goal first (the goal it launched its capsules with), then
+    // its owner seat («OP 서브에이전트» when a seat spawned them), else a short id. The raw hex parent id never reaches the person.
+    const grouped = !(parentRef.parentPane && (ptyPanes.has(parentRef.parentPane) || [...spectatorByWorker.values()].includes(parentRef.parentPane)));
+    const groupOf = grouped ? item.rawParent ?? item.owner ?? '' : undefined;
+    const groupLabel = groupOf === undefined ? undefined
+      : item.rawParent && parent?.goal ? parent.goal
+        : item.rawParent && !isSeatWord(item.rawParent) && item.owner ? `${item.owner} 서브에이전트`
+          : groupOf ? shortWorkerId(groupOf) : undefined;
     return {
       workerId: item.workerId,
       kind: item.kind,
@@ -505,8 +521,8 @@ export function projectCapsuleSidebarRows(input: {
       kindLabel: item.kindLabel,
       // ELS-SIDE-WORKER-GROUPS: a parent that is a pane here (or its spectator) keeps the row nested under it; any other parent
       // (a loop agent leasing capsules · an Elan · a row of another host) becomes the row's group — no parent: its owner.
-      ...(parentRef.parentPane && (ptyPanes.has(parentRef.parentPane) || [...spectatorByWorker.values()].includes(parentRef.parentPane))
-        ? {} : { group: item.rawParent ?? item.owner ?? '' }),
+      ...(groupOf !== undefined ? { group: groupOf } : {}),
+      ...(groupLabel !== undefined ? { groupLabel } : {}),
       ...(item.fanout ? { fanout: item.fanout } : {}),
     };
   });

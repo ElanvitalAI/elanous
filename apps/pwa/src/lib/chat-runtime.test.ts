@@ -312,6 +312,7 @@ describe('runChatTurnStreaming — block accumulator (Phase B-2)', () => {
 
   it('B-3: flips matching tool_use block to done on tool-result event (same id)', async () => {
     dateNowSpy = spyOn(Date, 'now')
+      .mockReturnValueOnce(50) // the turn's start (BRILS-WORKED-FOR · turnStartedAt)
       .mockReturnValueOnce(100)
       .mockReturnValueOnce(200);
     globalThis.fetch = mockSseResponseChunks([
@@ -631,7 +632,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
   it('turns the app_card tool answer into one app card in the finished message — no raw text block (DESKTOP-APPS-FIND-RUN PR3)', async () => {
     const handle = makeProgrammableAcp();
     const appCard = { id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor · KD class', description: 'Take a photo.', verified: true,
-      source: 'space', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: 'k1' };
+      source: 'shared', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: 'k1' };
     const answer = { appCard, output: 'Here is Photo Booth. Click Run to open it.' };
     handle.programNext('session/prompt', [
       chunkUpdate('sess-app', { sessionUpdate: 'tool_call', toolCallId: 'card', title: 'app_card' }),

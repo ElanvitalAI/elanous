@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-LINUX-PANE-TOKEN-PROOF-1
+    module: src/ux-sim/sim-world/els/els-linux-pane-token-proof-1.ts

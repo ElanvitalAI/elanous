@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: DESKTOP-EXPERIENCE-ELANOUS
     module: src/ux-sim/sim-world/desktop/desktop-experience-elanous.ts
+  - id: SIMKIT-DESIGN-WORLD-BASELINE
+    module: src/ux-sim/sim-world/desktop/simkit-design-world-baseline.test.ts

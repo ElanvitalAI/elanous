@@ -3,7 +3,7 @@
 import { expect, test } from 'bun:test';
 import { rankHostsByCapacity } from './land-check-hosts.js';
 import { spawnSync } from 'node:child_process';
-import { resultLine, runRemoteCheck, SLOT_PROBE, slotVerdict, type RemoteIo } from './land-checks-remote.js';
+import { memFloorGb, resultLine, runRemoteCheck, SLOT_PROBE, slotVerdict, type RemoteIo } from './land-checks-remote.js';
 
 // 출처: #42361 — graphs/policies/land-checks-remote.yaml capacity (literal copy, independent of the product file)
 const POL = { minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15 };
@@ -129,6 +129,26 @@ test('failed host probes skip the hosts and cannot produce a passing remote chec
   const result = runRemoteCheck('isolation', { pr: '42400', head: HEAD, main: MAIN, tree: '/repo', hosts: ['gcp4', 'aws1'] }, w.io, SLOTS);
   expect([result.status, result.rc, w.ssh]).toEqual(['unmeasured', 2, []]);
   expect(result.tried).toEqual([{ host: 'gcp4', status: 'skipped', why: 'probe exit 255' }, { host: 'aws1', status: 'skipped', why: 'probe exit 255' }]);
+});
+
+// ── TRAIN-TSC-SPOT-RESERVE-VS-PREGATE (12-08): pregate slots carve the spot's MemAvailable to 14.5 GB — the train tsc (floor 9 ⊕ 16 = 25 GB)
+// must not be co-placed with the running pregate: it is refused there and runs on the next host. Done-when: no-result ratio 0 (the check
+// measured and passed, never «no-free-slot»), the host intersection with the running-pregate host is empty, and the floor stays 25 GB. ──
+test('TRAIN-TSC-SPOT-RESERVE-VS-PREGATE: spot at 14.5 GB under a running pregate → the train tsc runs elsewhere (intersection ∅ · floor 25 GB)', () => {
+  const hosts = ['spot', 'aws1']; // capacity ranking: spot first by idle CPU
+  const w = overloadWorld({ spot: probeOut(64, 14.5, 1, 0), aws1: probeOut(64, 50, 0, 0) }); // spot: 1 running tsc (the pregate)
+  const tsc = runRemoteCheck('tsc', { pr: '44076', head: HEAD, main: MAIN, tree: '/repo', hosts }, w.io, SLOTS);
+  expect([tsc.status, tsc.host, tsc.rc]).toEqual(['passed', 'aws1', 0]);
+  expect(tsc.tried).toEqual([{ host: 'spot', status: 'skipped', why: 'mem available 15 GB < 9 + 16 reserve' }, { host: 'aws1', status: 'passed' }]);
+  expect(w.ssh).toEqual(['probe@spot', 'probe@aws1', 'tsc@aws1']);
+  // the train tsc host ∩ the running-pregate host = ∅ (never co-placed on the same spot)
+  const runningPregateHosts = new Set(['spot']);
+  expect([tsc.host, ...tsc.tried.filter(t => t.status !== 'skipped').map(t => t.host)].filter(h => runningPregateHosts.has(h))).toEqual([]);
+  // the memory floor stayed the slot gate's own YAML numbers (9 tsc ⊕ 16 reserve = 25 GB)
+  expect(memFloorGb('tsc', SLOTS.slots)).toBe(SLOTS.slots.memGb.tsc + SLOTS.slots.memReserveGb);
+  expect(SLOTS.slots.memGb.tsc + SLOTS.slots.memReserveGb).toBe(25);
+  // the 1h record has no no-result refusal: the check measured (passed), not «no-free-slot» / «no-result»
+  expect(tsc.line).not.toMatch(/no-result|no-free-slot/);
 });
 
 test('remote isolation gate failure is a failure, not a host fallback', () => {

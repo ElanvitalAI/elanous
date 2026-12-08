@@ -35,3 +35,25 @@ test('unknown id records only in this chat', async () => {
   expect(status).toBe('Recorded in this chat');
   expect(choice).toBe('yes');
 });
+
+test('a decision with no recommendation renders as a card with no Recommended mark (null and skipped forms)', async () => {
+  const { parseDecisionJson } = await import('@/lib/rich-widgets');
+  const base = { title: 'AI-B GPU budget', background: ['GPU 140%'], options: [{ id: 'a', label: 'Approve' }, { id: 'b', label: 'Hold' }], deadline: '2026-12-09T18:00:00+09:00' };
+  for (const recommendation of [null, { skipped: true, reason: 'No pick in the sheet' }]) {
+    const parsed = parseDecisionJson(JSON.stringify({ ...base, recommendation }));
+    expect(parsed).not.toBeNull();
+    await act(async () => { tree = create(<InlineDecisionCard card={parsed!} />); });
+    expect(tree!.root.findAllByProps({ 'data-decision-card': parsed!.title })).not.toEqual([]);
+    expect(JSON.stringify(tree!.toJSON())).not.toContain('Recommended');
+    await act(async () => tree!.unmount()); tree = undefined;
+  }
+});
+
+test('a malformed recommendation never throws and is rejected', async () => {
+  const { parseDecisionJson } = await import('@/lib/rich-widgets');
+  const base = { title: 'x', background: [], options: [{ id: 'a', label: 'A' }], deadline: '2026-12-09T18:00:00+09:00' };
+  for (const recommendation of ['a', 3, true, [], { skipped: false, option: 'zzz', why: 'no such option' }, { option: 'zzz', why: 'no such option' }]) {
+    expect(() => parseDecisionJson(JSON.stringify({ ...base, recommendation }))).not.toThrow();
+    expect(parseDecisionJson(JSON.stringify({ ...base, recommendation }))).toBeNull();
+  }
+});

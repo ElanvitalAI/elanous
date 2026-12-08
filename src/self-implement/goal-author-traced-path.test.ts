@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { lintGoalFile, tracedPathReferences, verbatimOriginalAsk } from './goal-author.js';
 import { tracedPathReferences as tracedPathReferencesFromText, verbatimOriginalAsk as verbatimOriginalAskFromText } from './goal-author-text.js';
+import { goalContractFixture } from './goal-author-test-fixtures.js';
+
+const contract = goalContractFixture('Traced paths exclude descriptions that refer elsewhere.', 'src/self-implement/goal-author-traced-path.test.ts');
 
 const goalWithTracedPaths = (paths: string) => `## PROBLEM
 problem
@@ -11,6 +14,8 @@ build
 
 ## ACCEPTANCE CRITERIA
 criteria
+
+${contract}
 
 ## REQUIRED EVIDENCE
 - [proof] a checkable result

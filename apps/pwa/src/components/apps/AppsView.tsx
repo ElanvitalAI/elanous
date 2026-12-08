@@ -1,12 +1,12 @@
 'use client';
 
 // DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x · DESKTOP-SHELL-REDESIGN §5h) — the desktop «Apps» screen: one search box over
-// My apps · From your space · Marketplace. Run = a one-line permission confirm the first time → the app opens in a cell of
+// My apps · Shared with you · Marketplace. «Paste a code or link» adds an app someone shared (PR2 · compute-grant code door). Run = a one-line permission confirm the first time → the app opens in a cell of
 // the chat page; next times one click. Rules = src/maturity/desktop-apps.ts · words = graphs/policies/desktop-apps.yaml.
 
 import { useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { DESKTOP_APPS, searchApps } from '@/lib/apps-client';
+import { DESKTOP_APPS, redeemSharedApp, searchApps } from '@/lib/apps-client';
 import type { AppRow } from '../../../../../src/maturity/desktop-apps';
 import { RunnableAppCard } from './RunnableAppCard';
 
@@ -21,6 +21,9 @@ export function AppsView({ go }: AppsViewProps) {
   const [rows, setRows] = useState<AppRow[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'offline'>('loading');
   const asked = useRef(0);
+  const [code, setCode] = useState('');
+  const [redeem, setRedeem] = useState<{ state: 'idle' | 'busy' } | { state: 'done'; line: string; error: boolean }>({ state: 'idle' });
+  const [reload, setReload] = useState(0);
 
   // A pinned app that is gone sends the person here with its name in the box (?q=…).
   useEffect(() => {
@@ -41,7 +44,19 @@ export function AppsView({ go }: AppsViewProps) {
       });
     }, query ? 150 : 0);
     return () => clearTimeout(timer);
-  }, [client, query]);
+  }, [client, query, reload]);
+
+  /** A code or link someone shared → «Shared with you» (one clear line either way). */
+  const add = async (): Promise<void> => {
+    if (!code.trim()) return;
+    setRedeem({ state: 'busy' });
+    const r = await redeemSharedApp(client, code.trim());
+    if (!r.ok) { setRedeem({ state: 'done', line: r.message, error: true }); return; }
+    setCode('');
+    setQuery(''); // the added app is in sight (a search left in the box would hide it)
+    setRedeem({ state: 'done', line: r.app ? `${r.app.name} was added to Shared with you.` : 'Added to Shared with you.', error: false });
+    setReload((n) => n + 1);
+  };
 
   return (
     <main className="mx-auto w-full max-w-5xl space-y-6 px-5 py-8" data-elanous-apps>
@@ -50,6 +65,14 @@ export function AppsView({ go }: AppsViewProps) {
         <input type="search" aria-label={DESKTOP_APPS.searchPlaceholder} placeholder={DESKTOP_APPS.searchPlaceholder} value={query}
           onChange={(e) => setQuery(e.target.value)} autoFocus
           className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void add(); }} data-elanous-apps-redeem>
+          <input type="text" aria-label={DESKTOP_APPS.redeemPlaceholder} placeholder={DESKTOP_APPS.redeemPlaceholder} value={code}
+            onChange={(e) => setCode(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-sm" />
+          <button type="submit" disabled={redeem.state === 'busy' || !code.trim()}
+            className="rounded-md border border-border px-3 py-1.5 text-sm font-medium disabled:opacity-60">{redeem.state === 'busy' ? 'Adding…' : DESKTOP_APPS.redeemButton}</button>
+        </form>
+        {redeem.state === 'done' && <p role={redeem.error ? 'alert' : 'status'} data-elanous-apps-redeem-line
+          className={redeem.error ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{redeem.line}</p>}
       </header>
       {state === 'loading' && <p role="status" className="text-sm text-muted-foreground">Loading apps…</p>}
       {state === 'offline' && <p role="status" className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">

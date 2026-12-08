@@ -1,0 +1,242 @@
+// LAND-REPAIR-43155-2: one-land-tick host-gone regate (tickLand enqueue -> gate-desk runJobOnce/runPregateLightJob -> redecideSinglePr).
+import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pickSameHeadReceipt, readReceipt } from '../cli/land-graph-cli.js';
+import { dispatchOnce, fileDeskStore, parseJobKinds, submit, type Job } from '../kit/gate-desk/index.js';
+import { deskRoot, runJobOnce, runPregateLightJob } from '../kit/gate-desk/live.js';
+import { writePregateReceipt } from '../kit/receipt/index.js';
+import { redecideSinglePr } from './incremental-decide.js';
+import { rehomeDesk } from './land-desk.js';
+import { readLedger, tickLand, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
+import { createLedgerSshGrep, localFocusedRaw, readFocused } from './receipt-evidence.js';
+import { hostUnavailable, strandedReceipts } from './receipt-rehome.js';
+
+const KINDS = parseJobKinds(readFileSync(join(import.meta.dir, '../../graphs/policies/job-kinds.yaml'), 'utf8'));
+const ORG_YAML = 'org:\n  duties:\n    landing: TC\n    veto: JUD\n';
+const HEAD_A = 'a'.repeat(40);
+
+function writeStrandedReceipt(seatState: string, pr: number, head: string, receiptHost: string): string {
+  const dir = join(seatState, 'RES', 'evidence', 'PREGATE-GREEN', `${pr}-${head.slice(0, 12)}-${receiptHost}`);
+  const payload = {
+    pr,
+    head,
+    host: receiptHost,
+    mode: 'light',
+    mergedOk: true,
+    status: 'LIGHT_PASS_NOT_FULL_GATE',
+    grade: 'L2',
+    focused: ['src/x.test.ts'],
+    rawDir: '/tmp/unreachable-raw',
+    steps: [{ name: 'focused', exit: 0 }],
+    rawSha256: { 'focused.raw': '0'.repeat(64) },
+    security: { status: 'CLEAR', candidates: [], scanned: true },
+  };
+  const summary = { pr, head, host: receiptHost, mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] };
+  writePregateReceipt(dir, payload, summary);
+  return dir;
+}
+
+describe('LAND-REPAIR-43155-2 · one-land-tick regate and gate-desk execution', () => {
+  test('createLedgerSshGrep marks ssh 255/null unreachable immediately before ledger updates', () => {
+    const ledger = [{ host: 'host-gone-ssh', health: 'healthy' as const, note: null }];
+    let probes = 0;
+    const grep = createLedgerSshGrep(
+      () => {
+        probes++;
+        return { status: 255, stdout: '' };
+      },
+      (h) => hostUnavailable(h, ledger),
+    );
+    const prReceipt: Receipt = { dir: '/tmp/r1', head: HEAD_A, host: 'Host-Gone-Ssh', focused: ['src/x.test.ts'], rawDir: '/tmp/raw' };
+    expect(readFocused(prReceipt, grep)).toBe('unreadable');
+    expect(readFocused(prReceipt, grep)).toBe('unreadable');
+    expect(probes).toBe(1);
+    expect(grep.unavailable?.('host-gone-ssh')).toBe('host-unavailable host-gone-ssh (ssh connection failed)');
+    expect(strandedReceipts({
+      receipts: [{ host: 'host-gone-ssh', localRaw: false }],
+      pregateHosts: ['host-live'],
+      unavailable: (h) => grep.unavailable?.(h) ?? hostUnavailable(h, ledger),
+    })).toEqual({
+      stranded: true,
+      why: 'host-unavailable host-gone-ssh (ssh connection failed)',
+    });
+  });
+
+  test('tickLand enqueues pregate-light -> gate-desk runs it on live host -> redecide clears host-unavailable to 0', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'host-gone-regate-tick-'));
+    try {
+      const stateRoot = join(root, 'state');
+      const seatState = join(root, 'seat-state');
+      const orgPath = join(root, 'federation.yaml');
+      writeFileSync(orgPath, ORG_YAML);
+      let nowMs = Date.parse('2026-12-08T09:00:00Z');
+      const prNum = 43155;
+      const pr: PrInfo = { number: prNum, head: HEAD_A, base: 'main', draft: false, state: 'OPEN', title: 'Test PR', author: 'HAND-01', files: ['src/x.ts'] };
+      const store = fileDeskStore(deskRoot(stateRoot), () => nowMs);
+
+      // Original pregate-light finished earlier on host-gone; host-gone is now stopped/unhealthy.
+      const prevJob = submit(store, KINDS, { kind: 'pregate-light', by: 'judge', params: { pr: String(prNum), head: HEAD_A } }, nowMs).job;
+      store.write({ ...prevJob, status: 'done', host: 'host-gone', endedAt: new Date(nowMs).toISOString(), result: { rc: 0 } });
+      const strandedDir = writeStrandedReceipt(seatState, prNum, HEAD_A, 'host-gone');
+
+      const ledgerFacts = [
+        { host: 'host-gone', health: 'unhealthy' as const, note: 'stopped' },
+        { host: 'host-live', health: 'healthy' as const, note: null },
+      ];
+      const sshGrep = createLedgerSshGrep(() => ({ status: 255, stdout: '' }), (h) => hostUnavailable(h, ledgerFacts));
+
+      const receiptDirs = (): string[] => [
+        strandedDir,
+        join(seatState, 'RES', 'evidence', 'PREGATE-GREEN', `${prNum}-${HEAD_A.slice(0, 12)}-host-live`),
+      ];
+      const readReceiptsFor = (n: number): Receipt[] =>
+        receiptDirs()
+          .map((dir) => readReceipt(dir, { expectedPr: n }))
+          .filter((r): r is Receipt => !!r);
+
+      const deps: LandDeps = {
+        now: () => new Date(nowMs),
+        stateRoot,
+        mode: 'live',
+        slots: 1,
+        org: { path: orgPath },
+        listPrs: async () => [pr],
+        prNow: async () => pr,
+        receipt: (n, h) => {
+          const all = readReceiptsFor(n).filter((r) => r.head === h);
+          return pickSameHeadReceipt(all, (r) => localFocusedRaw(r) !== null, (r) => readFocused(r, sshGrep)) ?? null;
+        },
+        olderReceiptHead: () => null,
+        focused: (r) => readFocused(r, sshGrep),
+        security: () => [],
+        land: async () => ({ rc: 0, text: '' }),
+        post: () => {},
+        record: () => {},
+        rehome: rehomeDesk(
+          store,
+          KINDS,
+          2,
+          (n, h) => strandedReceipts({
+            receipts: readReceiptsFor(n).filter((r) => r.head === h).map((r) => ({ host: r.host, localRaw: localFocusedRaw(r) !== null })),
+            pregateHosts: ['host-live'],
+            unavailable: (host) => sshGrep.unavailable?.(host) ?? hostUnavailable(host, ledgerFacts),
+          }),
+          () => nowMs,
+        ),
+      };
+
+      // Step 1: Land tick sees focused-unreadable + host-unavailable and enqueues pregate-light regate.
+      const tick1 = await tickLand(deps);
+      expect(tick1.rehome?.requested).toBe(1);
+      expect(tick1.decisions[0]).toMatchObject({
+        pr: prNum,
+        action: 'wait',
+        cls: 'focused-unreadable',
+        next: { owner: 'land-graph', action: 're-gate on an available host (gate desk)' },
+      });
+      const queuedJob = store.read(prevJob.key)!;
+      expect([queuedJob.status, queuedJob.attempt, queuedJob.params.regate]).toEqual(['queued', 2, 'host-gone']);
+
+      // Step 2: gate-desk dispatches the queued regate job to host-live, runs it, writes local focused.raw, and re-decides immediately.
+      nowMs += 30_000;
+      const dispatched = dispatchOnce(store, KINDS, {
+        nowMs,
+        runnerHost: 'controller',
+        alive: () => true,
+        kill: () => {},
+        room: () => [{ host: 'host-live', free: 2 }],
+        launch: () => 4242,
+      });
+      expect(dispatched.launched.map((l) => [l.key, l.host])).toEqual([[prevJob.key, 'host-live']]);
+
+      let redecidedTrigger = '';
+      const finished = runJobOnce(stateRoot, prevJob.key, () => nowMs, {
+        execPregateLight: (job) => runPregateLightJob(job, {
+          stateRoot,
+          seatState,
+          timeoutMs: 60_000,
+          now: () => nowMs,
+          ensureCommit: () => ({ ok: true }),
+          runRemote: () => ({
+            kind: 'done',
+            rc: 0,
+            stderr: '',
+            stdout: [
+              '__GATE_DESK_PREGATE_BEGIN__',
+              JSON.stringify({
+                head: HEAD_A,
+                grade: 'L2',
+                focused: ['src/x.test.ts'],
+                steps: [{ name: 'diff-check', exit: 0 }, { name: 'focused', exit: 0 }, { name: 'changed-tsc', exit: 0 }],
+                focusedRaw: ' 4 pass\n 0 fail\n',
+                failure: null,
+              }),
+              '__GATE_DESK_PREGATE_END__',
+            ].join('\n'),
+          }),
+        }),
+        onPregateLightDone: (job, sr, t) => {
+          redecidedTrigger = job.key;
+          redecideSinglePr(deps, pr, { trigger: 'gate-desk-pregate-light', now: new Date(t) });
+          void sr;
+        },
+      });
+      expect([finished?.status, finished?.result?.rc, redecidedTrigger]).toEqual(['done', 0, prevJob.key]);
+
+      // Latest status row before Tick 2 already shows focused-unreadable host-unavailable = 0.
+      const rowsAfterDesk = readLedger(stateRoot);
+      const latestAfterDesk = rowsAfterDesk.filter((r) => r.event === 'decision').at(-1);
+      expect([latestAfterDesk?.action, latestAfterDesk?.cls]).toEqual(['land', undefined]);
+      const hostUnavailableAfterDesk = latestAfterDesk?.cls === 'focused-unreadable' ? 1 : 0;
+      expect(hostUnavailableAfterDesk).toBe(0);
+
+      // Next land tick collects the finished regate and stays cleared (host-unavailable = 0).
+      nowMs += 30_000;
+      const tick2 = await tickLand({ ...deps, land: async () => ({ rc: 0, text: 'landed' }) });
+      expect(tick2.rehome?.done.some((j) => j.key === prevJob.key && j.status === 'done' && j.rc === 0)).toBe(true);
+      expect(tick2.decisions[0]?.cls).not.toBe('focused-unreadable');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('runJobOnce remains fail-open if pregate-light post-completion re-decide throws', () => {
+    const root = mkdtempSync(join(tmpdir(), 'host-gone-failopen-'));
+    try {
+      const stateRoot = join(root, 'state');
+      const seatState = join(root, 'seat-state');
+      const nowMs = Date.parse('2026-12-08T09:10:00Z');
+      const store = fileDeskStore(deskRoot(stateRoot), () => nowMs);
+      const job = submit(store, KINDS, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: '43156', head: HEAD_A } }, nowMs).job;
+      store.write({ ...job, status: 'running', host: 'host-live', runner: { host: 'controller', pid: 100 } });
+
+      const done = runJobOnce(stateRoot, job.key, () => nowMs, {
+        execPregateLight: (j) => runPregateLightJob(j, {
+          stateRoot,
+          seatState,
+          timeoutMs: 60_000,
+          now: () => nowMs,
+          ensureCommit: () => ({ ok: true }),
+          runRemote: () => ({
+            kind: 'done',
+            rc: 0,
+            stderr: '',
+            stdout: [
+              '__GATE_DESK_PREGATE_BEGIN__',
+              JSON.stringify({ head: HEAD_A, grade: 'L0', focused: [], steps: [{ name: 'diff-check', exit: 0 }], focusedRaw: '', failure: null }),
+              '__GATE_DESK_PREGATE_END__',
+            ].join('\n'),
+          }),
+        }),
+        onPregateLightDone: () => {
+          throw new Error('simulated redecide outage');
+        },
+      });
+      expect([done?.status, done?.result?.rc]).toEqual(['done', 0]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

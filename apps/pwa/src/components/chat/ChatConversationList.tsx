@@ -33,6 +33,10 @@ import {
 } from '@/lib/project-chat-list';
 import {
   layoutWithNewPane,
+  defaultLauncher,
+  LAST_LAUNCHER_KEY,
+  unknownLauncherStatuses,
+  type DesktopTerminalLauncherStatus,
   loadPaneLayout,
   paneLeaves,
   projectTerminalRows,
@@ -46,7 +50,8 @@ import {
 import { centerTerminalPolicy, loadCenterTerminalState, saveCenterTerminalState } from '@/lib/center-terminal-split';
 import { newSplitTerminalId } from '@/components/terminal/pane-split-state';
 import { cellLayoutPolicy, requestOpenTerminal } from '@/lib/cell-layout';
-import { DESKTOP_TERMINAL_STATUS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
+import { DESKTOP_TERMINAL_LAUNCHERS_PATH, DESKTOP_TERMINAL_STATUS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
+import { AgentMenu } from '@/components/terminal/AgentMenu';
 import { useSessionListError, useSessions } from '@/lib/use-sessions';
 import { getSessionsService, type SessionSummary } from '@/lib/sessions-service';
 import { SessionsStoreApi, type SessionStoreCard } from '@/lib/sessions-store-api';
@@ -68,7 +73,18 @@ import {
 } from '../../../../../src/maturity/desktop-menu-tree';
 
 export function conversationTitle(s: SessionSummary, title?: string): string {
-  return title?.trim() || s.lastMsgPreview?.trim().split(/\r?\n/)[0]?.trim() || 'Chat';
+  return plainTitle(title) || plainTitle(s.lastMsgPreview?.trim().split(/\r?\n/)[0]) || 'Chat';
+}
+
+/** BRILS-REHEARSAL-1208 — a title is plain words: the answer's markdown markers (heading #, quote >, list -, bold/italic
+ *  stars and underscores, code ticks) never reach the chat list («이번 주 **R&D …», «# 이번 주 …» on camera). */
+export function plainTitle(raw: string | undefined): string {
+  return (raw ?? '').trim()
+    .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/u, '')
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/gu, '$2')
+    .replace(/\*\*|__/gu, '')
+    .replace(/`([^`]*)`/gu, '$1')
+    .trim();
 }
 
 export function conversationTime(iso: string, now = Date.now()): string {
@@ -245,6 +261,23 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
     saveCenterTerminalState(storage, center, projectId, { ...state, open: true, terminalId: state.terminalId ?? (layout ? paneLeaves(layout.root)[0]?.terminalId ?? null : null) });
     onSelect?.();
     window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
+  };
+  // DESKTOP-AGENT-DROPDOWN — the agent menu: the policy's launchers at once, the daemon's installed / signed-in answer after.
+  const [agentMenu, setAgentMenu] = useState(false);
+  const [agentLaunchers, setAgentLaunchers] = useState<DesktopTerminalLauncherStatus[]>(() => unknownLauncherStatuses(terminalLaunchers()));
+  useEffect(() => {
+    if (!agentMenu) return;
+    let live = true;
+    void daemon.client.fetchJson<{ launchers?: DesktopTerminalLauncherStatus[] }>(DESKTOP_TERMINAL_LAUNCHERS_PATH)
+      .then((body) => { if (live && Array.isArray(body.launchers) && body.launchers.length > 0) setAgentLaunchers(body.launchers); })
+      .catch(() => { /* the menu stays usable with the policy's list */ });
+    return () => { live = false; };
+  }, [agentMenu, daemon.client]);
+  const lastAgent = (): string | null => { try { return chatStorage()?.getItem(LAST_LAUNCHER_KEY) ?? null; } catch { return null; } };
+  const pickAgent = (id: string) => {
+    setAgentMenu(false);
+    window.dispatchEvent(new CustomEvent(TERMINAL_PANES_EVENT, { detail: { action: 'new', launcher: id } }));
+    onSelect?.();
   };
   const toggleGroup = (key: string) => setCollapsed((current) => {
     const next = toggleCollapsedGroup(current, key);
@@ -436,10 +469,15 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
           <Plus className="h-4 w-4" aria-hidden="true" /> New chat
         </button>
         {shell.desktop && desktopMode !== 'chat' && (
-          <button type="button" onClick={newTerminal} title="New terminal (⌘T) — pick Claude Code, Codex, Antigravity, Elanous or a shell"
-            className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted">
-            <SquareTerminal className="h-4 w-4" aria-hidden="true" /> New terminal <span className="ml-auto text-xs text-muted-foreground">⌘T</span>
-          </button>
+          <div className="relative">
+            {/* DESKTOP-AGENT-DROPDOWN — one click shows the agents with their icons; a pick starts it in a new pane at once. */}
+            <button type="button" onClick={() => setAgentMenu((open) => !open)} aria-haspopup="menu" aria-expanded={agentMenu}
+              title="New terminal (⌘T) — Claude Code, Codex, Antigravity, Elanous or a shell" data-new-terminal-menu-button
+              className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted">
+              <SquareTerminal className="h-4 w-4" aria-hidden="true" /> New terminal <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> <span className="ml-auto text-xs text-muted-foreground">⌘T</span>
+            </button>
+            {agentMenu && <AgentMenu launchers={agentLaunchers} defaultId={defaultLauncher(agentLaunchers, lastAgent())} onPick={pickAgent} onClose={() => setAgentMenu(false)} />}
+          </div>
         )}
         {shell.desktop && <NewProjectButton desktop={shell.desktop} {...(onSelect ? { onDone: onSelect } : {})} />}
         <label className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 focus-within:ring-2 focus-within:ring-ring">

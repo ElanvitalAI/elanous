@@ -31,6 +31,8 @@ import { hqLocalHostName } from '../hq/hq.js';
 import { liveHqLoadPolicy } from '../hq/load-policy.js';
 import { localHqLoadSample, recordHqLoad, type HqLoadSample } from '../hq/load-receipt.js';
 import { handsUnknown } from '../worker/census.js';
+import { debug } from '../debug/log.js';
+import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, readMemory, readQueueTreatmentEvents, recordMemory, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
 
 import { codexHomeMeta, liveCredentials } from '../kit/guardian-pulse/pulse-credentials.js';
 import { liveFuelPhasePorts, liveFuelRoutes } from '../kit/guardian-pulse/pulse-fuel.js';
@@ -40,6 +42,8 @@ export { codexHomeMeta, liveCredentials, liveFuelPhasePorts, liveFuelRoutes };
 export interface PulseDeps {
   readonly stateRoot: string;
   readonly now: Date;
+  /** Treatment receipts collected from fleet case ledgers for this guardian. */
+  treatmentEvents?(): readonly CaseTreatmentEvent[];
   /** GUARDIAN-PULSE-BUDGET: wall clock (ms) for the pulse budget — absent = Date.now (sims pass one that advances per sub). */
   clock?(): number;
   readonly memory: ButlerMemory;
@@ -186,6 +190,21 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const clock = d.clock ?? Date.now; const t0 = clock();
   const overBudget = (): boolean => clock() - t0 > gp('pulse_budget_sec') * 1000;
   const deferred: string[] = []; const subMs: Record<string, number> = {};
+  if (d.treatmentEvents) {
+    try {
+      const events = d.treatmentEvents();
+      if (events.length) {
+        const existing = readMemory(d.stateRoot);
+        const pending = convergeEvents(events, existing);
+        const graded = gradeTreatmentRows(pending, existing, loadMemoryPolicy(), nowMs);
+        for (const row of graded) recordMemory(row, d.stateRoot);
+        debug.log('guardian.immune', 'treatment-convergence', { received: events.length, appended: pending.length });
+      }
+    } catch {
+      // The next delivery can retry the batch against the rows already appended.
+      debug.log('guardian.immune', 'treatment-convergence-failed', {}, { level: 'error' });
+    }
+  }
   const mem = d.memory; const level = mem.level().level;
   // GUARDIAN-V3-SMART: the ONE definition (graphs/loop-agents/guardian/agent.yaml) — refused → last-known-good ⊕ one L0 card
   const def = guardianDef({ stateRoot: d.stateRoot, ...(d.defDir ? { dir: d.defDir } : {}) });
@@ -645,7 +664,26 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const runSub = (s: GuardianSub): ReturnType<SubAgentRunner> => {
     if (s.kind === 'kpi-rollup') {
       if (!s.kpiRollup) return { kpi: { value: `${s.id}: agent.yaml kpi_rollup 없음`, ok: null }, actions: [] };
-      return { kpi: runKpiRollup(s.kpiRollup, { stateRoot: d.stateRoot, now: d.now, rows: world, installedSha: () => d.installedSha?.() ?? null }), actions: [] };
+      const kpi = runKpiRollup(s.kpiRollup, { stateRoot: d.stateRoot, now: d.now, rows: world, installedSha: () => d.installedSha?.() ?? null });
+      // ELAN-IMMUNE-T0-WIRE: a sub holding the `requeue` right patrols the lane queue (observe → recall → Treg → requeue → receipt)
+      if (!s.rights.includes('requeue')) return { kpi, actions: [] };
+      const actions: string[] = [];
+      let q: import('../kit/immune/queue-patrol.js').QueueImmuneResult;
+      try {
+        q = (require('../kit/immune/queue-patrol.js') as typeof import('../kit/immune/queue-patrol.js')).runQueueImmunePatrol({ stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT });
+        if (q.recovered.length || q.refused.length) debug.log('guardian.immune', 'queue-patrol', { recovered: q.recovered, refused: q.refused });
+        actions.push(...q.recovered.map(pr => `requeue ${pr}`), ...q.refused.map(r => `requeue-refused ${r.pr} ${r.reason}`));
+      } catch (e) { debug.log('guardian.immune', 'queue-patrol-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
+      try {
+        const rs = (require('../kit/immune/repair-stall.js') as typeof import('../kit/immune/repair-stall.js')).runRepairLaneStallPatrol({
+          stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT, alert: (to, body, key) => { d.post(key, to, body); },
+        });
+        if (rs.stalled) {
+          debug.log('guardian.immune', 'repair-lane-stall', { pendingWakes: rs.pendingWakes, silentMin: rs.silentMin, alerted: rs.alerted, triggers: rs.triggers });
+          if (rs.alerted) actions.push('repair-stall-alert');
+        }
+      } catch (e) { debug.log('guardian.immune', 'repair-stall-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
+      return { kpi, actions };
     }
     if (s.kind === 'resource-check' && s.resourceCheck) return runResourceCheck(s.resourceCheck, {
       at, nowMs, policies: def.policies, rows, sent: state.sent, mark: (k, v) => { mine[k] = v; }, post: (k, to, b) => d.post(k, to, b),
@@ -871,6 +909,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
   const sweepHosts = (hosts: readonly string[]): string[] => (require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js')).reachableForSweep(hosts, probed).hosts;
   return {
     stateRoot, now, memory,
+    treatmentEvents: () => readQueueTreatmentEvents(stateRoot),
     hqLoadSample: () => {
       const hq = declaredHqHost();
       return hq && hq === hqLocalHostName() ? localHqLoadSample(hq, Date.now()) : null;

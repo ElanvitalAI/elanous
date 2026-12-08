@@ -27,6 +27,7 @@ run:
 # Metric events: a scene may record `simkit.metric` events (recorder.event('simkit.metric', { completed, hints, costUsd, calls, … }));
 # numeric fields are summed per side. Always present without scene help: runs, pass, failures, wallMs.
 # Axes: completion = completed/tasks when both sides report them, else pass/runs · hint-free = ok runs with hints 0 / runs ·
+#   design = contrastFailures / touchTargetFailures / overflowCount / clickCount deltas when both sides report them ·
 #   time = timeMs metric when both report it (a fake clock), else measured wallMs · cost = costUsd when both report it.
 ab:
   # ratio guards: a metric ratio b/a inside [1 - tie_band, 1 + tie_band] is a tie on that axis.
@@ -43,6 +44,16 @@ ab:
       - { when: "hint_free_delta < 0", choice: a-better, rationale: "B needs more hints" }
       - { when: "hint_free_delta > 0", choice: b-better, rationale: "B completes more scenes hint-free" }
       - { when: "cost_over_cap == 1", choice: b-regressed, rationale: "B costs more than max_cost_ratio of A" }
+      # Design metrics are counts; fewer violations or clicks are better. Only jointly measured axes are compared.
+      # Any design regression is checked before any design improvement (a fixed contrast never hides a shrunk touch target).
+      - { when: "contrast_failures_delta > 0", choice: b-regressed, rationale: "B has more contrast failures" }
+      - { when: "touch_target_failures_delta > 0", choice: b-regressed, rationale: "B has more touch targets under 44px" }
+      - { when: "overflow_count_delta > 0", choice: b-regressed, rationale: "B has more overflow" }
+      - { when: "click_count_delta > 0", choice: b-regressed, rationale: "B needs more clicks" }
+      - { when: "contrast_failures_delta < 0", choice: b-better, rationale: "B has fewer contrast failures" }
+      - { when: "touch_target_failures_delta < 0", choice: b-better, rationale: "B has fewer touch targets under 44px" }
+      - { when: "overflow_count_delta < 0", choice: b-better, rationale: "B has less overflow" }
+      - { when: "click_count_delta < 0", choice: b-better, rationale: "B needs fewer clicks" }
       # deterministic axes (scene-reported metrics) before the measured wall clock (host load moves it)
       - { when: "cost_axis < 0", choice: b-better, rationale: "B is cheaper beyond the tie band" }
       - { when: "cost_axis > 0", choice: a-better, rationale: "B is dearer beyond the tie band" }

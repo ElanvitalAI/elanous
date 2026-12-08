@@ -72,6 +72,8 @@ export async function previewCode(input: string, opts: { relay?: string | null; 
   if (!relay) return { ok: false as const, code: 'no-relay', message: 'Open the shared link, or add the relay address.' };
   const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/preview`, { method: 'POST', body: JSON.stringify({ code: parsed.code }) });
   if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not reach the credit.') };
+  // kind: app (DESKTOP-APPS-FIND-RUN PR2) — an app code is not credit: say where it goes instead of reading an offer it has not.
+  if (r.body?.kind === 'app') return { ok: false as const, code: 'not-credit', message: 'This code is for an app — add it in Apps.' };
   return { ok: true as const, code: parsed.code, relay: base(relay), offer: r.body.offer as { from: string; jobs: string[]; perSeat: string; left: string; until: string } };
 }
 
@@ -91,12 +93,16 @@ export async function redeemCode(input: string, opts: { install: string; name: s
       return prior ? st : { ...st, pending: [...st.pending, { code: parsed.code, relay: base(relay), key, at }] };
     });
   } catch (e) { return { ok: false as const, code: 'seat-file', message: `${(e as Error).message} (${opts.seatsPath})` }; }
-  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/redeem`, { method: 'POST', body: JSON.stringify({ code: parsed.code, install: opts.install, name: opts.name, redeemKey: key }) });
+  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/redeem`, { method: 'POST', body: JSON.stringify({ code: parsed.code, install: opts.install, name: opts.name, redeemKey: key, kind: 'credit' }) });
   const dropPending = (st: SeatState) => ({ ...st, pending: st.pending.filter((p) => !(p.code === parsed.code && p.relay === base(relay))) });
   if (r.status !== 200) {
     // a definite «no» clears the retry key · no answer (0) or a server error keeps it for the next try
     if (r.status >= 400 && r.status < 500) await updateState(opts.seatsPath, dropPending).catch(() => {});
     return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not redeem.') };
+  }
+  if (r.body?.kind === 'app' || !r.body?.badge) {
+    await updateState(opts.seatsPath, dropPending).catch(() => {});
+    return { ok: false as const, code: 'not-credit', message: 'This code is for an app — add it in Apps.' };
   }
   const entry: SeatEntry = { relay: base(relay), grant: r.body.grant, seat: r.body.seat, token: r.body.token, from: r.body.badge.from, jobs: r.body.badge.jobs, until: r.body.badge.until, redeemedAt: at };
   try {
@@ -124,4 +130,18 @@ export function resolveGpuSource(job: string, opts: { ownKeyPresent: boolean; ow
   const now = (opts.now?.() ?? new Date()).getTime();
   const seat = readSeats(opts.seatsPath).find((s) => s.jobs.includes(job) && Date.parse(s.until) > now);
   return seat ? { kind: 'grant', seat } : { kind: 'local-cpu' };
+}
+
+/** kind: app — take an app shared by code or link (DESKTOP-APPS-FIND-RUN PR2). The manifest is checked by the caller. */
+export async function redeemAppCode(input: string, opts: { install: string; name: string; relay?: string | null; fetch?: Fetch }) {
+  let parsed: ReturnType<typeof parseShareInput> = null;
+  try { parsed = parseShareInput(input); } catch { parsed = null; } // a broken link (bad %-escape) is «not valid», never a throw
+  if (!parsed) return { ok: false as const, code: 'unknown-code', message: 'This code is not valid.' };
+  const relay = parsed.relay ?? opts.relay;
+  if (!relay) return { ok: false as const, code: 'no-relay', message: 'Open the shared link, or add the relay address.' };
+  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/redeem`, { method: 'POST', body: JSON.stringify({ code: parsed.code, install: opts.install, name: opts.name, kind: 'app' }) });
+  if (r.status === 0) return { ok: false as const, code: 'unreachable', message: 'The person who shared this is not reachable right now. Try again later.' };
+  if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not redeem.') };
+  if (r.body?.kind !== 'app') return { ok: false as const, code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Credits.' };
+  return { ok: true as const, code: parsed.code, relay: base(relay), from: String(r.body.from ?? ''), app: r.body.app as unknown };
 }

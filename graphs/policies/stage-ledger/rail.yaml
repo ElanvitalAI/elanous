@@ -36,6 +36,11 @@ actor:
 incident:
   key_prefix: rail-actor-missing   # key = rail-actor-missing:<host>:<kind> (one per host·kind while unresolved)
   severity: P1
+# fed kpi evaluates the parked cohort from the rail-park ledger. Requeue is
+# eligible only after the service durably accepts the original work ID. A resume
+# receipt records progress. Final disposition needs a terminal or requeue receipt.
+lost_work:
+  resolution_kinds: [terminal, requeue]
 kpis:
   - { name: installs_24h,            kind: [rail, install, self-update, catch-up, auto, update-all], outcome: ok, agg: count, window_h: 24 }
   - { name: rollbacks_24h,           kind: [rollback],                                             agg: count, window_h: 24 }

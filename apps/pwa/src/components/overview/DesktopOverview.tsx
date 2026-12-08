@@ -31,8 +31,12 @@ import {
   DESKTOP_OVERVIEW_PATH,
   PANE_STATE_DOT,
   PANE_STATE_LABEL,
+  cardForDigit,
+  cardsBesideStrip,
   continueCards,
   needsYouStrip,
+  recentProjectId,
+  askLauncherFor,
   overviewGroups,
   projectForFolder,
   type ContinueCard,
@@ -88,9 +92,26 @@ export function DesktopOverview() {
   // DESKTOP-FIRST-SCREEN — the one main action and the «Continue where you left off» cards.
   const [ask, setAsk] = useState('');
   // COPILOT-ABSORB ① — a goal typed here gets the conductor's draft checks and one project pick (GoalDraftCard).
-  const [goalDraft, setGoalDraft] = useState<{ text: string; draft: Extract<DraftAnswer, { kind: 'goal' }> } | null>(null);
+  const [goalDraft, setGoalDraft] = useState<{ text: string; draft: Extract<DraftAnswer, { kind: 'goal' }>; projectId: string | null } | null>(null);
   const [goalError, setGoalError] = useState('');
   const [askLauncher, setAskLauncher] = useState(DESKTOP_OVERVIEW.firstScreen.askDefault);
+  // null = not chosen yet → the most recent card's project (t3code: the draft opens in the most recent project).
+  const [askProject, setAskProject] = useState<string | null | undefined>(undefined);
+  // The agents' readiness on the first screen itself (orca PreflightBanner · t3code «one ready agent is enough»), not only in the chooser.
+  const [askReady, setAskReady] = useState<ReadonlyMap<string, DesktopTerminalLauncherStatus>>(new Map());
+  useEffect(() => {
+    let live = true;
+    void client.fetchJson<{ launchers?: DesktopTerminalLauncherStatus[] }>(DESKTOP_TERMINAL_LAUNCHERS_PATH)
+      .then((b) => {
+        if (!live || !Array.isArray(b.launchers)) return;
+        const ready = new Map(b.launchers.map((l) => [l.id, l]));
+        setAskReady(ready);
+        // The picked agent turned out not installed: the select moves to Elanous (what Start will use).
+        setAskLauncher((picked) => askLauncherFor(picked, (id) => ready.get(id)?.installed, DESKTOP_OVERVIEW.firstScreen.askDefault));
+      })
+      .catch(() => { /* unknown = every agent offered, as before */ });
+    return () => { live = false; };
+  }, [client]);
   const [showOlder, setShowOlder] = useState(false);
   // DESKTOP-SIDE-PANEL-WORK — «Centre = your workbench · Right = tools and work status», once per install, in the desktop app.
   const [workbenchHint, setWorkbenchHint] = useState(false);
@@ -137,8 +158,15 @@ export function DesktopOverview() {
   const [launcherStatus, setLauncherStatus] = useState<DesktopTerminalLauncherStatus[] | 'loading' | 'failed'>('loading');
   const launcherAsk = useRef(0);
   const chooserRef = useRef<HTMLDivElement>(null);
+  const chooserHolderRef = useRef<HTMLDivElement>(null);
   const chooserOpen = chooser !== null;
   useEffect(() => { if (chooserOpen) chooserRef.current?.focus?.(); }, [chooserOpen]);
+  useEffect(() => {
+    if (!chooserOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+    const outside = (event: MouseEvent): void => { if (chooserHolderRef.current && !chooserHolderRef.current.contains(event.target as Node)) setChooser(null); };
+    document.addEventListener('mousedown', outside);
+    return () => document.removeEventListener('mousedown', outside);
+  }, [chooserOpen]);
   const openChooser = (projectId: string | null) => {
     setChooser({ projectId });
     // DESKTOP-SPLIT-AGENT-PICK — the same installed / signed-in facts as the split picker (one list everywhere · §4b).
@@ -188,7 +216,10 @@ export function DesktopOverview() {
   const supply = useMemo(() => pickerChoices(pickerSupply(usage, DESKTOP_OVERVIEW), launcherStatus === 'loading' ? null : launcherStatus), [usage, launcherStatus]);
   const pickBlocked = busy || launcherStatus === 'loading';
   const running = panes.filter((p) => p.state === 'running').length;
-  const { cards, older } = useMemo(() => continueCards({ panes, chats, projects, launcherOf, now: Date.now() }, DESKTOP_OVERVIEW), [panes, chats, projects, launcherOf]);
+  const { cards: allCards, older } = useMemo(() => continueCards({ panes, chats, projects, launcherOf, now: Date.now() }, DESKTOP_OVERVIEW), [panes, chats, projects, launcherOf]);
+  // The Needs you strip (right under the line) shows the waiting panes with their reply boxes — the cards leave them out.
+  const cards = useMemo(() => cardsBesideStrip(allCards, strip), [allCards, strip]);
+  const askProjectId = askProject === undefined ? recentProjectId(allCards) : askProject;
 
   /** Show a pane in its project's chat page: that page shows the PTY as its focus cell (adopted by id · DESKTOP-CHAT-AS-CELL). */
   const openPane = (pane: OverviewPane) => showTerminal(pane.terminalId, projectForFolder(pane.cwd, projects)?.id ?? null);
@@ -239,27 +270,44 @@ export function DesktopOverview() {
     } finally { setBusy(false); }
   };
   /** «What do you want to do?» — Elanous answers in a new chat (the line waits in its box); a CLI that takes a prompt starts with it. */
-  const toChat = (text: string) => {
+  const toChat = (text: string, projectId: string | null) => {
     writeSharePrefill(text);
     setSessionId(forkSession());
-    window.location.assign(`/app/chat/?${NEW_CHAT_QUERY}=`);
+    const query = new URLSearchParams({ [NEW_CHAT_QUERY]: '' });
+    if (projectId) query.set('project', projectId);
+    window.location.assign(`/app/chat/?${query}`);
   };
   const submitAsk = async () => {
     const text = ask.trim();
     // one goal at a time: while a draft card is open (or being drafted) the line waits in its box
     if (!text || busy || goalDraft) return;
-    const launcher = DESKTOP_OVERVIEW.picker.launchers.find((l) => l.id === askLauncher);
+    // A CLI the daemon reports as not installed never starts — Elanous (a chat) takes the line instead.
+    const effective = askLauncherFor(askLauncher, (id) => askReady.get(id)?.installed, DESKTOP_OVERVIEW.firstScreen.askDefault);
+    const launcher = DESKTOP_OVERVIEW.picker.launchers.find((l) => l.id === effective);
     if (!launcher || !launcher.promptArg) {
       // COPILOT-ABSORB ① — Elanous: the conductor drafts checks; a line it cannot check is a chat line (as before).
       setBusy(true); setGoalError('');
-      const draft = await draftGoal(client, text, null);
+      const draft = await draftGoal(client, text, askProjectId);
       setBusy(false);
-      if (draft.kind === 'goal') { setGoalDraft({ text, draft }); return; }
-      toChat(text);
+      if (draft.kind === 'goal') { setGoalDraft({ text, draft, projectId: askProjectId }); return; }
+      toChat(text, askProjectId);
       return;
     }
-    void startPane(launcher.id, null, { prompt: text });
+    void startPane(launcher.id, askProjectId, { prompt: text });
   };
+  // 1–9 open the matching card (its number badge) when the focus is not in a field (orca Landing's shortcut rows · paseo tooltips).
+  const continueRef = useRef<(card: ContinueCard) => void>(() => undefined);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (event.metaKey || event.ctrlKey || event.altKey || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || chooser) return;
+      const card = cardForDigit(cards, event.key);
+      if (card) { event.preventDefault(); continueRef.current(card); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cards, chooser]);
   /** ⏎ on the draft: the run starts in the picked project, and its chat opens (the Elan stage blooms there). */
   const acceptGoal = async (goal: { text: string; draft: Extract<DraftAnswer, { kind: 'goal' }> }, accepted: GoalDraftAccept) => {
     setBusy(true); setGoalError('');
@@ -282,10 +330,12 @@ export function DesktopOverview() {
     const min = Math.max(0, Math.round((Date.now() - at) / 60_000));
     return min < 1 ? 'just now' : min < 60 ? `${min}m ago` : min < 48 * 60 ? `${Math.round(min / 60)}h ago` : `${Math.round(min / 1440)}d ago`;
   };
+  continueRef.current = continueCard;
   const cardButton = (card: ContinueCard) => (card.action === 'focus' ? 'Open' : card.action === 'resume' ? 'Resume' : card.action === 'restart' ? 'Start again' : 'Open');
-  const renderCard = (card: ContinueCard) => (
+  const renderCard = (card: ContinueCard, index?: number) => (
     <li key={`${card.kind}-${card.id}`} data-elanous-continue-card={card.id} data-continue-action={card.action} data-continue-needs-you={card.needsYou ? 'true' : undefined}
       className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${card.needsYou ? 'border-amber-500 bg-amber-500/10' : 'border-border'}`}>
+      {index !== undefined && index < 9 && <kbd className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground" data-elanous-continue-key>{index + 1}</kbd>}
       {card.needsYou && <span aria-label="Needs you" className="font-semibold text-amber-600">⚠</span>}
       <span className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground" data-elanous-body-badge={card.badge}>{card.badge}</span>
       <span className="shrink-0 text-xs font-medium">{card.projectName}</span>
@@ -305,19 +355,59 @@ export function DesktopOverview() {
         <p className="text-sm text-muted-foreground" data-elanous-overview-summary>
           {panes.length === 0 ? 'No terminal panes are open.' : `${panes.length} ${panes.length === 1 ? 'pane' : 'panes'} · ${running} running · ${strip.length} ${strip.length === 1 ? 'needs' : 'need'} you`}
         </p>
-        <button type="button" onClick={() => openChooser(null)} className="ml-auto rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90" data-elanous-new-pane>
+        <div className="relative ml-auto" ref={chooserHolderRef}>
+        <button type="button" onClick={() => openChooser(null)} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted" data-elanous-new-pane>
           New pane
         </button>
+        {/* DESKTOP-AGENT-DROPDOWN — the chooser hangs right under «New pane» (no dimmed modal); a click outside closes it. */}
+        {chooser && (
+            <div role="dialog" aria-label="New pane" tabIndex={-1} ref={chooserRef}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') { setChooser(null); return; }
+                if (e.metaKey || e.ctrlKey || e.altKey || pickBlocked || (e.target as HTMLElement | null)?.tagName === 'SELECT') return;
+                // Enter on a focused launcher button presses that button; Enter on the dialog itself = the recommended one.
+                if (e.key === 'Enter' && e.target !== e.currentTarget) return;
+                const id = pickerChoiceForKey(supply, e.key);
+                if (id) { e.preventDefault(); void newPane(id); }
+              }}
+              className="absolute right-0 top-full z-50 mt-1 w-[28rem] max-w-[90vw] rounded-lg border border-border bg-background p-3 shadow-xl outline-none" data-elanous-new-pane-dialog>
+              <div className="mb-3 flex items-center gap-2">
+                <h2 className="text-sm font-semibold">New pane</h2>
+                <select aria-label="Project" value={chooser.projectId ?? ''} onChange={(e) => setChooser({ projectId: e.target.value || null })} className="ml-auto rounded border border-border bg-background px-2 py-1 text-xs">
+                  <option value="">No project (home folder)</option>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </div>
+              <PickerSupplyHint items={supply} onPick={(id) => void newPane(id)} busy={pickBlocked} />
+              {launcherStatus === 'loading' && <p className="mt-2 text-[11px] text-muted-foreground" data-elanous-picker-checking>Checking which agents are installed…</p>}
+              {launcherStatus === 'failed' && <p className="mt-2 text-[11px] text-amber-600" data-elanous-picker-unchecked>Could not check which agents are installed — only Shell can open. Close and open this chooser to try again.</p>}
+              <p className="mt-3 text-[11px] text-muted-foreground">The pane starts in the project&apos;s folder. Any folder works — git is not needed. Press a number to pick, Enter for the recommended one.</p>
+            </div>
+        )}
+        </div>
       </header>
       <form data-elanous-ask onSubmit={(e) => { e.preventDefault(); void submitAsk(); }} className="flex items-center gap-2 rounded-lg border border-border p-2">
         <input value={ask} onChange={(e) => setAsk(e.target.value)} autoFocus aria-label="What do you want to do?" placeholder="What do you want to do?"
           className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-base outline-none" />
+        <select aria-label="Project" value={askProjectId ?? ''} onChange={(e) => setAskProject(e.target.value || null)} className="max-w-36 rounded border border-border bg-background px-2 py-1 text-xs" data-elanous-ask-project>
+          <option value="">No project</option>
+          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
         <select aria-label="Agent" value={askLauncher} onChange={(e) => setAskLauncher(e.target.value)} className="rounded border border-border bg-background px-2 py-1 text-xs">
-          {/* Elanous (a chat) and the CLIs that take a first prompt — the line always reaches the agent picked. */}
-          {DESKTOP_OVERVIEW.picker.launchers.filter((l) => l.id === 'eln' || l.promptArg).map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+          {/* Elanous (a chat) and the CLIs that take a first prompt — the line always reaches the agent picked; one not installed is shown, not offered. */}
+          {DESKTOP_OVERVIEW.picker.launchers.filter((l) => l.id === 'eln' || l.promptArg).map((l) => {
+            const ready = askReady.get(l.id);
+            const missing = ready?.installed === false && l.id !== DESKTOP_OVERVIEW.firstScreen.askDefault;
+            return <option key={l.id} value={l.id} disabled={missing}>{l.label}{missing ? ' — not installed' : ready?.signedIn === false ? ' — sign in first' : ''}</option>;
+          })}
         </select>
         <button type="submit" disabled={!ask.trim() || busy || !!goalDraft} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40">Start</button>
       </form>
+      <p className="-mt-3 flex flex-wrap gap-x-3 px-1 text-[11px] text-muted-foreground" data-elanous-first-screen-keys>
+        <span><kbd className="rounded border border-border px-1 font-mono">⏎</kbd> Start</span>
+        <span><kbd className="rounded border border-border px-1 font-mono">1</kbd>–<kbd className="rounded border border-border px-1 font-mono">9</kbd> open a card</span>
+        <span><kbd className="rounded border border-border px-1 font-mono">⌘T</kbd> new terminal</span>
+      </p>
       {workbenchHint && (
         <p role="note" data-elanous-workbench-hint className="-mt-3 flex items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">{WORKBENCH_HINT}</span>
@@ -325,28 +415,15 @@ export function DesktopOverview() {
         </p>
       )}
       {goalDraft && (
-        <GoalDraftCard goal={goalDraft.text} draft={goalDraft.draft.doneWhen} deliverable={goalDraft.draft.deliverable} projectId={null}
+        <GoalDraftCard goal={goalDraft.text} draft={goalDraft.draft.doneWhen} deliverable={goalDraft.draft.deliverable} projectId={goalDraft.projectId}
           projects={projects} desktop={shell.desktop} busy={busy} error={goalError}
-          onAccept={(accepted) => void acceptGoal(goalDraft, accepted)} onChat={() => { const text = goalDraft.text; setGoalDraft(null); toChat(text); }} />
+          onAccept={(accepted) => void acceptGoal(goalDraft, accepted)} onChat={() => { setGoalDraft(null); toChat(goalDraft.text, goalDraft.projectId); }} />
       )}
       {/* DESKTOP-NEW-PROJECT (§5g) — a project in one step: open a folder, or type a name and Elanous makes the folder. */}
       <div className="flex items-center gap-2" data-elanous-first-screen-new-project={projects.length === 0 ? 'no-project-yet' : 'has-projects'}>
         <NewProjectButton desktop={shell.desktop} variant="inline" />
         {projects.length === 0 && <span className="text-xs text-muted-foreground">No project yet — a project keeps its chats, files and agents together.</span>}
       </div>
-      <section aria-label="Continue where you left off" data-elanous-continue={cards.length} data-elanous-continue-older={older.length}>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Continue where you left off</h2>
-        {cards.length === 0 ? <p className="text-sm text-muted-foreground">Nothing recent. Type above to start.</p> : <ul className="flex flex-col gap-1.5">{cards.map(renderCard)}</ul>}
-        {older.length > 0 && (
-          <button type="button" onClick={() => setShowOlder((v) => !v)} className="mt-2 text-xs text-muted-foreground hover:underline" data-elanous-show-older>
-            {showOlder ? 'Hide older' : `Show ${older.length} older`}
-          </button>
-        )}
-        {showOlder && <ul className="mt-1.5 flex flex-col gap-1.5 opacity-80">{older.map(renderCard)}</ul>}
-      </section>
-      {error && <p role="status" className="text-sm text-destructive">{error}</p>}
-      {notice && <p role="status" className="text-sm text-muted-foreground" data-elanous-overview-notice>{notice}</p>}
-
       <section aria-label="Needs you" data-elanous-needs-you-strip={strip.length} className="rounded-lg border border-border">
         <h2 className="border-b border-border px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Needs you {strip.length > 0 ? `(${strip.length})` : ''}</h2>
         {strip.length === 0 ? <p className="px-3 py-2 text-sm text-muted-foreground">Nothing needs you.</p> : (
@@ -376,6 +453,19 @@ export function DesktopOverview() {
           </ul>
         )}
       </section>
+      <section aria-label="Continue where you left off" data-elanous-continue={cards.length} data-elanous-continue-older={older.length}>
+        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Continue where you left off</h2>
+        {cards.length === 0 ? <p className="text-sm text-muted-foreground">Nothing recent. Type above to start.</p> : <ul className="flex flex-col gap-1.5">{cards.map((card, i) => renderCard(card, i))}</ul>}
+        {older.length > 0 && (
+          <button type="button" onClick={() => setShowOlder((v) => !v)} className="mt-2 text-xs text-muted-foreground hover:underline" data-elanous-show-older>
+            {showOlder ? 'Hide older' : `Show ${older.length} older`}
+          </button>
+        )}
+        {showOlder && <ul className="mt-1.5 flex flex-col gap-1.5 opacity-80">{older.map((card) => renderCard(card))}</ul>}
+      </section>
+      {error && <p role="status" className="text-sm text-destructive">{error}</p>}
+      {notice && <p role="status" className="text-sm text-muted-foreground" data-elanous-overview-notice>{notice}</p>}
+
 
       <button type="button" onClick={() => setShowAll((v) => !v)} className="self-start text-xs text-muted-foreground hover:underline" data-elanous-show-all>
         {showAll ? 'Hide all panes and chats' : `All panes and chats by project (${panes.length} · ${chats.length})`}
@@ -470,32 +560,6 @@ export function DesktopOverview() {
 
       <OverviewUtilities daemonUp={body !== null} />
 
-      {chooser && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-[12vh]" onMouseDown={(e) => { if (e.target === e.currentTarget) setChooser(null); }}>
-          <div role="dialog" aria-modal="true" aria-label="New pane" tabIndex={-1} ref={chooserRef}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') { setChooser(null); return; }
-              if (e.metaKey || e.ctrlKey || e.altKey || pickBlocked || (e.target as HTMLElement | null)?.tagName === 'SELECT') return;
-              // Enter on a focused launcher button presses that button; Enter on the dialog itself = the recommended one.
-              if (e.key === 'Enter' && e.target !== e.currentTarget) return;
-              const id = pickerChoiceForKey(supply, e.key);
-              if (id) { e.preventDefault(); void newPane(id); }
-            }}
-            className="w-full max-w-lg rounded-lg border border-border bg-background p-4 shadow-xl outline-none" data-elanous-new-pane-dialog>
-            <div className="mb-3 flex items-center gap-2">
-              <h2 className="text-sm font-semibold">New pane</h2>
-              <select aria-label="Project" value={chooser.projectId ?? ''} onChange={(e) => setChooser({ projectId: e.target.value || null })} className="ml-auto rounded border border-border bg-background px-2 py-1 text-xs">
-                <option value="">No project (home folder)</option>
-                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-            <PickerSupplyHint items={supply} onPick={(id) => void newPane(id)} busy={pickBlocked} />
-            {launcherStatus === 'loading' && <p className="mt-2 text-[11px] text-muted-foreground" data-elanous-picker-checking>Checking which agents are installed…</p>}
-            {launcherStatus === 'failed' && <p className="mt-2 text-[11px] text-amber-600" data-elanous-picker-unchecked>Could not check which agents are installed — only Shell can open. Close and open this chooser to try again.</p>}
-            <p className="mt-3 text-[11px] text-muted-foreground">The pane starts in the project&apos;s folder. Any folder works — git is not needed. Press a number to pick, Enter for the recommended one.</p>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

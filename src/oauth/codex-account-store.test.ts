@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { spawnRealCli } from '../testing/real-cli-spawn.js';
 import { writeAvailabilityState, writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
 import { readAccountWindowSnapshot } from '../model-tier/account-window-snapshot.js';
 import { planWorkRoute, windowAccountChildEnv } from '../self-implement/work-route.js';
@@ -926,3 +927,99 @@ test('codex-account-store defers the claude-pty maturity loader until that chain
   // 자식 둘이 각 15s 상한(spawnSync timeout)인데 bun 기본 시험 상한은 5s — 상한이 서로 모순이라
   // 부하 걸린 호스트에서 콜드 기동 두 번이 5s 를 넘으면 자식이 null 로 끊긴다(12-03 load 60 실측).
 }, 2 * 15_000 + 5_000); // 출처: 위 자식 두 번의 spawnSync 상한(15 s) 합 + 여유
+
+describe('SELF-UPDATE-HELP-ALERT-NOISE-1 — baseline reproduction & isolated credit alert tests', () => {
+  const repoRoot = resolve(dirname(new URL(import.meta.url).pathname), '../..');
+  const cliBin = join(repoRoot, 'bin', 'elanous.mjs');
+
+  test('self-update --help on a fresh install does not queue or print credit alerts', async () => {
+    const root = isolatedRoot('self-update-help-clean-');
+    const home = join(root, 'home');
+    const cfg = join(root, 'cfg');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(cfg, { recursive: true });
+    const res = await spawnRealCli(
+      [process.execPath, cliBin, '--config-dir', cfg, 'self-update', '--help'],
+      { cwd: repoRoot, env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        CODEX_HOME: join(home, '.codex'),
+        TERM: 'dumb',
+        ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
+      }, timeoutMs: 45_000 },
+    );
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('Usage: elanous self-update|update');
+    expect(`${res.stdout}\n${res.stderr}`).not.toContain('Codex credits in use');
+    expect(res.stderr).not.toContain('[outbound]');
+    expect(existsSync(join(home, '.elanous', 'conatus', 'outbound_deferred.jsonl'))).toBe(false);
+  }, 60_000);
+
+  test('self-update --help on isolated HOME + --config-dir does not send credit alerts', async () => {
+    const root = isolatedRoot('self-update-help-repro-');
+    const home = join(root, 'home');
+    const cfg = join(root, 'cfg');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(cfg, { recursive: true });
+    const childEnv: Record<string, string | undefined> = {
+      PATH: process.env.PATH,
+      TMPDIR: process.env.TMPDIR,
+      USER: process.env.USER,
+      LOGNAME: process.env.LOGNAME,
+      SHELL: process.env.SHELL,
+      TERM: process.env.TERM,
+      HOME: home,
+      CODEX_HOME: join(home, '.codex'),
+      ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
+    };
+
+    const res = await spawnRealCli(
+      [process.execPath, cliBin, '--config-dir', cfg, 'self-update', '--help'],
+      { cwd: repoRoot, env: childEnv, timeoutMs: 45_000 },
+    );
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('Usage: elanous self-update|update');
+    // The baseline reproduction expected this defect; the normal contract is zero help-time alerts.
+    const combined = `${res.stdout}\n${res.stderr}`;
+    expect(combined).not.toContain('💳 Codex credits in use');
+    expect(combined).not.toContain('[outbound]');
+    expect(existsSync(join(home, '.elanous', 'conatus', 'outbound_deferred.jsonl'))).toBe(false);
+  }, 60_000);
+
+  test('isolated no-account resolution preserves default resolution without touching operational config', () => {
+    const root = isolatedRoot('codex-no-accounts-');
+    const store = join(root, 'auth.json');
+    const emptyCodexHome = join(root, 'empty-codex-home');
+    const counterPath = join(root, 'budget', 'codex-credit-spend-alert.json');
+    mkdirSync(emptyCodexHome, { recursive: true });
+    _setRotationConfigReaderForTesting(() => ({ llm: { codexCreditsAllowed: false } }));
+    const sent: string[] = [];
+    _setCodexAccountOutboundSenderForTesting((text) => { sent.push(text); return true; });
+
+    const account = resolveCodexAccountForRun({ CODEX_HOME: emptyCodexHome }, { storePath: store, counterPath });
+    expect(account.name).toBe('default');
+    expect(account.storeKey).toBe('openai-codex');
+    expect(sent).toEqual([]);
+    expect(existsSync(counterPath)).toBe(false);
+  });
+
+  test('isolated real-spend credit decision still sends daily alert once per UTC day', () => {
+    const root = isolatedRoot('codex-real-spend-');
+    const home = join(root, 'default-home');
+    mkdirSync(home, { recursive: true });
+    const store = join(root, 'auth.json');
+    const counterPath = join(root, 'budget', 'codex-credit-spend-alert.json');
+    saveTokens('openai-codex', tokens(), { mirrorCodex: false, codexHome: home }, store);
+    writeQuotaSignal(undefined, 100, home);
+    writeAvailabilityState(0, home);
+    _setRotationConfigReaderForTesting(() => ({ llm: { codexCreditsAllowed: true } }));
+    const sent: Array<{ text: string; kind?: string }> = [];
+    _setCodexAccountOutboundSenderForTesting((text, kind) => { sent.push({ text, kind }); return true; });
+
+    resolveCodexAccountForRun({ CODEX_HOME: home }, { storePath: store, counterPath });
+    resolveCodexAccountForRun({ CODEX_HOME: home }, { storePath: store, counterPath });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.kind).toBe('alert');
+    expect(sent[0]?.text).toContain('💳 Codex credits in use');
+  });
+});

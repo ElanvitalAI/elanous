@@ -38,6 +38,8 @@ export interface RunResult { readonly code: number | null; readonly stdout: stri
 export interface CanaryDeps {
   /** The probe pack (throws when unreadable or refused — the runtime records observe-error, subject-lost after 3). */
   pack(): CanaryPack;
+  /** An alternate YAML recovery policy scoped to this canary body. */
+  readonly recoveryPolicyPath?: URL;
   /** install.json as parsed JSON · null = unreadable. */
   installRecord(path: string): unknown;
   run(argv: readonly string[], timeoutSec: number): RunResult;
@@ -143,7 +145,7 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
       if (watching && isRegression(r, base[p.id])) regressed.push(p.id);
     }
     st.readings[st.sha!] = { ...(st.readings[st.sha!] ?? {}), ...readingsNow };
-    decision = decide(st, build, regressed, readingsNow, policy, now, watching ? unmeasuredOf(pack.probes, readingsNow, base) : [], cardOnly);
+    decision = await decide(st, build, regressed, readingsNow, policy, now, watching ? unmeasuredOf(pack.probes, readingsNow, base) : [], cardOnly, deps.recoveryPolicyPath);
     save(now);
     const k = kpiNow(now);
     const subjects: Subject[] = (decision.kind === 'none' ? [] : decision.probes)

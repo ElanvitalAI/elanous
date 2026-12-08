@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-LINUX-PANE-TOKEN-PROOF-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELS-LINUX-PANE-TOKEN-PROOF-1",
+      "reason": "Matching Linux SO_PEERCRED peer PID and /proc start time prove the pane token for both direct holder and descendant pane writes while outsider PIDs stay refused."
+    }
+  }
+}

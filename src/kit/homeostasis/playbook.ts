@@ -67,11 +67,12 @@ export function parsePlaybook(text: string): { pb: Playbook | null; errors: stri
   return { pb: errors.length ? null : pb, errors };
 }
 
-export interface HostView { readonly host: string; readonly hq: boolean; readonly health: string; readonly note: string | null }
+export interface HostView { readonly host: string; readonly hq: boolean; readonly health: string; readonly note: string | null; readonly holdNote?: string }
 export interface KitState { readonly unreachable: Readonly<Record<string, number>>; readonly excluded: readonly string[] }
 export interface KitPorts {
   now(): Date;
   hosts(): HostView[];
+  reachable(host: string): boolean;
   diskPct(host: string): number | null;
   runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
   setHealth(host: string, health: 'unhealthy' | 'healthy', note: string): boolean;
@@ -92,8 +93,9 @@ export interface KitPorts {
   brief(owner: string, duty: string, text: string): void;
   /** 대표 08:50: the auditor's open prescriptions (desired-state rows · finding · host · sign · action · deadline · state). */
   prescriptions(): Array<Record<string, unknown>>;
-  /** One consumption row per prescription — executed / unsupported, with the trail. Never a verdict: the auditor verifies. */
-  consume(row: Record<string, unknown>, result: { executed: boolean; by: string; trail: readonly string[]; at: string; before?: string | null; after?: string | null }): void;
+  /** One consumption row per prescription — executed / unsupported, with the trail. Never a verdict: the auditor verifies.
+   * LOOP-ADDRESS-ROUTING: `owner` = the seat that owns the loop `row.agent` names (demoted bodies → their owner supervisor). */
+  consume(row: Record<string, unknown>, result: { executed: boolean; by: string; trail: readonly string[]; at: string; owner?: string; before?: string | null; after?: string | null }): void;
   /** 대표 08:54 §1b leaked process: signal ONE exact pid on a host, only when its command line still contains `match` (never pkill). */
   reap(host: string, pid: number, match: string): { ok: boolean; line: string };
   /** 대표 08:54 §1b load: 1-min load average / cores on a host (null = no reading). */
@@ -102,6 +104,35 @@ export interface KitPorts {
 export interface RunOpts { readonly by: string; readonly degraded: boolean; readonly forbidArgv: readonly string[]; readonly owner: string; readonly duty: string; readonly onlyHost?: string;
   /** The prescription row a consume-driven run executes (rx.door argv · proc.reap pid/match). */
   readonly rx?: Readonly<Record<string, unknown>> }
+
+// LOOP-ADDRESS-ROUTING (대표 12-08): a prescription's `agent` names the loop that must feel the change — but the mail address that
+// owns that loop is the SUPERVISOR seat (V2_AGENT_SEATS), and a demoted body's old seat belongs to its owner supervisor
+// (DEMOTED_AGENT_OWNER_SEATS). Two leaf DATA maps from src/loop-agent/seats.ts, inlined here so playbook stays a leaf module
+// (no import of the msg layer): loop:<id> → seat, seat → owning supervisor seat.
+const LOOP_AGENT_SEAT: Readonly<Record<string, string>> = {
+  dsp: 'DSP', 'memory-steward': 'MEMORY-STEWARD', guardian: 'GUARDIAN', 'land-graph': 'LAND-GRAPH', 'run-doctor': 'RUN-DOCTOR',
+  'train-manager': 'TRAIN-MANAGER', 'release-rocket': 'RELEASE-ROCKET', 'silence-watch': 'GUARDIAN', 'watchers-check': 'GUARDIAN',
+  macrophage: 'GUARDIAN', 'fed-analyst': 'GUARDIAN', 'run-supervisor': 'RUN-DOCTOR', autopsy: 'RUN-DOCTOR', 'land-steward': 'TRAIN-MANAGER',
+  'supervisor-auditor': 'AUD', 'review-loop': 'REVIEW-LOOP', brd: 'BRD', admin: 'ADMIN', 'rail-canary': 'RAIL-CANARY', 'steward-mail': 'COS', 'fed-auditor': 'GUARDIAN',
+};
+const DEMOTED_OWNER_SEAT: Readonly<Record<string, string>> = {
+  'WATCHERS-CHECK': 'GUARDIAN', 'SILENCE-WATCH': 'GUARDIAN', MACROPHAGE: 'GUARDIAN', 'FED-ANALYST': 'GUARDIAN',
+  'RUN-SUPERVISOR': 'RUN-DOCTOR', AUTOPSY: 'RUN-DOCTOR', 'LAND-STEWARD': 'TRAIN-MANAGER', 'FED-AUDITOR': 'GUARDIAN',
+};
+
+/** LOOP-ADDRESS-ROUTING: the seat that owns the loop the prescription's `agent` names — null when it names no known loop. */
+export function loopOwnerSeat(agent: string): string | null {
+  const id = agent.trim().toLowerCase();
+  if (!id) return null;
+  const seat = LOOP_AGENT_SEAT[id];
+  if (seat) return seat;
+  const demoted = DEMOTED_OWNER_SEAT[agent.trim().toUpperCase()];
+  return demoted ?? null;
+}
+
+/** LOOP-ADDRESS-ROUTING: loops with NO response window — a readback card addressed to them can never be read, so none is sent
+ * (the consumption row alone is the receipt). MEMORY-STEWARD · GUARDIAN · LAND-GRAPH per the cell. */
+const WINDOWLESS_LOOP_OWNERS: ReadonlySet<string> = new Set(['MEMORY-STEWARD', 'GUARDIAN', 'LAND-GRAPH']);
 export interface RunResult { readonly playbook: string; readonly usedDefault: boolean; readonly hosts: readonly string[]; readonly trail: readonly string[]; readonly cards: number; readonly done: boolean;
   /** Nodes that ended fail / error (`host:node`) — empty = the run succeeded. */
   readonly failed: readonly string[] }
@@ -140,7 +171,16 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
   const unreachable: Record<string, number> = { ...state.unreachable };
   const excluded = new Set(state.excluded);
   const trail: string[] = []; const failed: string[] = [];
-  const targets = pb.forEach === 'hosts' ? p.hosts().map(h => h.host).filter(h => !o.onlyHost || h === o.onlyHost) : [o.onlyHost ?? '-'];
+  const fleet = pb.forEach === 'hosts' ? p.hosts() : [];
+  const targets = pb.forEach === 'hosts' ? fleet.filter(h => !o.onlyHost || h.host === o.onlyHost).map(h => h.host) : [o.onlyHost ?? '-'];
+  const reach = new Map<string, boolean>();
+  if (targets.length && pb.nodes.some(n => n.op === 'hosts.reach')) {
+    for (const host of fleet) reach.set(host.host, p.reachable(host.host));
+    if ([...reach.values()].every(answered => !answered)) {
+      p.row({ at, kind: 'observer-fault', playbook: pb.id, duty: o.duty, by: o.by, hosts: [...reach.keys()], detail: 'All hosts failed reachability in one sweep' });
+      return { playbook: pb.id, usedDefault, hosts: targets, trail: ['observer-fault'], cards, done: true, failed: ['observer-fault'] };
+    }
+  }
   const inp = (k: string, d: number) => pb.inputs[k] ?? d;
   for (const host of targets) {
     let cur = pb.entry; let steps = 0; let used: number | null = null;
@@ -159,8 +199,8 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
         }
         case 'disk.measure': case 'disk.after': {
           used = p.diskPct(host);
-          if (used === null) { unreachable[host] = (unreachable[host] ?? 0) + 1; outcome = 'unreachable'; detail = 'no reading'; break; }
-          unreachable[host] = 0; detail = `${used}%`;
+          if (used === null) { outcome = 'unreachable'; detail = 'no reading'; break; }
+          detail = `${used}%`;
           if (node.op === 'disk.after') outcome = used >= inp('exclude_pct', 97) ? 'low' : 'ok';
           else outcome = used >= inp('pressure_pct', 92) ? 'pressure' : used < inp('include_below_pct', 85) ? 'recovered' : 'ok';
           break;
@@ -179,18 +219,27 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           const ok = p.setHealth(host, 'unhealthy', `homeostasis:${o.duty} ${used ?? '?'}% (by ${o.by})`);
           if (ok) excluded.add(host);
           outcome = ok ? 'done' : 'fail'; detail = ok ? 'excluded' : 'world write failed';
+          if (reach.size) {
+            if (ok) card(`host-excluded:${host}`, `[homeostasis] ${host} held out of placement after failed reachability. A successful reach probe will restore placement.`);
+            break;
+          }
           card(`host-excluded:${host}`, `[homeostasis] ${host} 제외 — ${o.duty} ${used ?? '?'}% · 복귀는 ${inp('include_below_pct', 85)}% 아래에서 자동 (by ${o.by})`);
           break;
         }
         case 'host.include': {
-          if (!excluded.has(host)) { outcome = 'skip'; detail = 'not excluded by the kit'; break; }
+          if (!reach.size && !excluded.has(host)) { outcome = 'skip'; detail = 'not excluded by the kit'; break; }
           const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`);
           if (ok) excluded.delete(host);
           outcome = ok ? 'done' : 'fail'; detail = ok ? 're-admitted' : 'world write failed'; break;
         }
         case 'hosts.reach': {
-          const n = unreachable[host] ?? 0;
-          outcome = n >= inp('unreachable_runs', 3) ? 'unreachable' : 'ok'; detail = `unreachable runs ${n}`; break;
+          const answered = reach.get(host) === true;
+          const n = answered ? 0 : (unreachable[host] ?? 0) + 1;
+          unreachable[host] = n;
+          const note = fleet.find(h => h.host === host)?.holdNote;
+          const reachHold = /^homeostasis:(?:host-facts|host-unreachable|hold-out-of-placement) /u.test(note ?? '');
+          outcome = answered && reachHold ? 'recovered' : n >= inp('unreachable_runs', 3) ? 'unreachable' : 'ok';
+          detail = answered ? 'Reachable' : `Unreachable for ${n} sweeps`; break;
         }
         case 'creds.scan': {
           const soon = p.creds().filter(c => c.expiresAtMs !== null && c.expiresAtMs - now.getTime() <= inp('warn_h', 48) * 3_600_000);
@@ -213,12 +262,23 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             const cls = keys.find(k => node.map[k]) ?? keys[0] ?? '';
             const h = typeof rx.host === 'string' ? rx.host : typeof rx.target === 'string' ? rx.target : '';
             const target = h && h !== '-' ? h : undefined;
+            const agent = typeof rx.agent === 'string' && rx.agent && rx.agent !== '-' ? rx.agent : null;
+            // LOOP-ADDRESS-ROUTING: the consumption receipt is addressed to the seat that OWNS the loop the prescription names —
+            // never the raw agent id (a demoted body's old seat would strand the receipt). Windowless owners (GUARDIAN ·
+            // MEMORY-STEWARD · LAND-GRAPH) get the row only: a readback card to a loop with no response window cannot be read.
+            const ownerSeat = agent ? loopOwnerSeat(agent) : null;
             const pbPath = node.map[cls];
-            if (!pbPath || pbPath === path) { p.consume(rx, { executed: false, by: o.by, trail: [`unsupported ${keys.join('/') || '—'}`], at }); done.push(`${fid}:unsupported`); continue; }
+            if (!pbPath || pbPath === path) {
+              p.consume(rx, { executed: false, by: o.by, trail: [`unsupported ${keys.join('/') || '—'}`], at, ...(ownerSeat ? { owner: ownerSeat } : {}) });
+              // unsupported still reaches the owner: fold-backlog (unmapped) is owned by the inner watchdog/ladder — the
+              // readback card tells the windowed owner what was tried; windowless owners get the row only.
+              if (ownerSeat && !WINDOWLESS_LOOP_OWNERS.has(ownerSeat))
+                card(`rx-readback:${ownerSeat}:${fid}`, `[homeostasis] 처방 소비 영수 → ${ownerSeat} (${agent} 루프) — 시도: ${cls} · 결과: not executed (unsupported) · 회신 창: 이 카드를 ${ownerSeat} 자리에서 읽어 다음 사이클 검증과 대조`);
+              done.push(`${fid}:unsupported`); continue;
+            }
             p.writeState({ unreachable, excluded: [...excluded].sort() });
             // 대표 11:41 alert → 인지 → 조치: a prescription about an agent carries a before/after receipt of that agent's duties (the
             // auditor still verifies on its next cycle — this is the consumer's own re-measure, not a verdict)
-            const agent = typeof rx.agent === 'string' && rx.agent && rx.agent !== '-' ? rx.agent : null;
             const before = agent ? p.measure(agent) : null;
             const r = runPlaybook(pbPath, null, p, { ...o, duty: cls, onlyHost: target, rx });
             const after = agent ? p.measure(agent) : null;
@@ -226,7 +286,9 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             // a sub-run with a failed node is NOT an executed prescription — consumed as executed:false with its trail (the auditor
             // sees it and re-routes) · the parent node reports `failed`
             const executed = r.failed.length === 0; if (!executed) anyFailed = true;
-            p.consume(rx, { executed, by: o.by, trail: executed ? r.trail : [...r.trail, `failed ${r.failed.join(',')}`], at, ...(agent ? { before, after } : {}) }); done.push(`${fid}:${cls}${executed ? '' : ':failed'}`);
+            p.consume(rx, { executed, by: o.by, trail: executed ? r.trail : [...r.trail, `failed ${r.failed.join(',')}`], at, ...(agent ? { before, after } : {}), ...(ownerSeat ? { owner: ownerSeat } : {}) }); done.push(`${fid}:${cls}${executed ? '' : ':failed'}`);
+            // LOOP-ADDRESS-ROUTING: an executed (or failed) sub-run leaves the row + trail for the auditor — never a readback
+            // card (RX3's invariant: the system acted). A readback exists only for an unsupported prescription (below).
           }
           outcome = !open.length ? 'empty' : anyFailed ? 'failed' : 'consumed'; detail = done.join(',') || 'no open prescription'; break;
         }

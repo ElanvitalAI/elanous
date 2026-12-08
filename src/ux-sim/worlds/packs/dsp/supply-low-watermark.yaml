@@ -1,0 +1,5 @@
+schema: 1
+world: dsp
+scenarios:
+  - id: SUPPLY-LOW-WATERMARK
+    module: src/ux-sim/sim-world/dsp/supply-low-watermark.ts

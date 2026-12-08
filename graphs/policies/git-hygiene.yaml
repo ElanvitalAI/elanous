@@ -1,0 +1,35 @@
+# Companion to host-layout.yaml (#42862), which can reference this policy by file.
+# repo_root is the canonical shared repo; other paths cover existing clones and the pregate mirror.
+# Ref budgets are informational. Expiry starts at the loose ref's last write
+# or when Guardian first sees a packed ref with no recorded timestamp.
+fetch:
+  prune: true
+  tag_opt: --no-tags
+  base_refs: [refs/heads/main]
+  open_pr_heads: 'refs/pull/{number}/head'
+  open_pr_prefix: refs/elanous/open-pr/
+  open_pr_destination: '{number}'
+  forge_host: github.com
+gate_refs:
+  prefix: refs/elanous/gate/
+  ttl_days: 7
+transport:
+  command_timeout_ms: 20000
+  host_timeout_ms: 90000
+  connect_timeout_sec: 8
+  max_output_bytes: 33554432
+repos:
+  repo_root:
+    paths: [elanous-hq/repo.git]
+    forge_repo: joosung80/elanous-agent
+    open_prs: true
+    ref_budget: 300
+  source_clone:
+    paths: [source/elanous-agent, source/elanous, source/elanous-rail-edge, elanous-hq/repo-fresh.git]
+    open_prs: true
+    ref_budget: 300
+  pregate_mirror:
+    paths: [mirror/elanous-agent.git]
+    open_prs: false
+    allow_no_remote: true
+    ref_budget: 500

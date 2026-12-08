@@ -72,7 +72,7 @@ test('batch forwards one goal and its base, seat and correlation to the child', 
   const goal = { id: 'ask-1', goal: 'exact body\nsecond line', base: 'feature/base', seat: 'OP', correlation: 'request-42', askRunId: 'run-123' };
   const parsed = parseGoalsText(JSON.stringify([goal]));
   expect(parsed).toEqual([goal]);
-  const result = await runFleetBatch({ goals: parsed, kind: 'child-harness', fleet, host: { ...host, hostname: 'worker-b', load1: 0 }, policy, sleep: async () => {} });
+  const result = await runFleetBatch({ goals: parsed as RunFleetBatchInput['goals'], kind: 'child-harness', fleet, host: { ...host, hostname: 'worker-b', load1: 0 }, policy, sleep: async () => {} });
   expect(result.envelopes).toHaveLength(1);
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ goal: goal.goal, params: { base: goal.base, seat: goal.seat, correlation: goal.correlation, askRunId: goal.askRunId } });
@@ -146,7 +146,7 @@ test('conductor places one ask batch and harvests its envelope into the originat
     expect(submitted).toHaveLength(1);
     expect(submitted[0]).toMatchObject({ goal: 'verbatim\nbody\n', base: 'branch', seat: 'OP', correlation: 'correlation-1', askRunId: 'run-scene' });
     const goals = parseGoalsText(JSON.stringify(submitted));
-    const result = await runFleetBatch({ goals, kind: 'child-harness', fleet: childFleet, host: { ...host, hostname: 'worker-b', load1: 0 }, policy, sleep: async () => {} });
+    const result = await runFleetBatch({ goals: goals as RunFleetBatchInput['goals'], kind: 'child-harness', fleet: childFleet, host: { ...host, hostname: 'worker-b', load1: 0 }, policy, sleep: async () => {} });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ goal: 'verbatim\nbody\n', params: { base: 'branch', seat: 'OP', correlation: 'correlation-1', askRunId: 'run-scene' } });
     batchOutput = JSON.stringify(result);

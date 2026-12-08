@@ -208,9 +208,9 @@ export async function checkDoorOutcomes(io: IncidentIo, contracts: OutcomeContra
 }
 
 /** A loop agent's walk (runtime closedLoop): its own rows — contract rows by the generic probe, the rest by the body's. */
-export function checkAgentOutcomes(io: IncidentIo, by: string, now: Date, ports: OutcomePorts | null, bodyProbe: (rb: Readback) => boolean | null): Promise<ReadbackCheck> {
-  if (!ports) return Promise.resolve(checkReadbacks(io, now, rb => (rb.expect ? null : bodyProbe(rb)), { by }));
-  return walk(io, now, ports, rb => rb.by === by, bodyProbe);
+export function checkAgentOutcomes(io: IncidentIo, by: string, now: Date, ports: OutcomePorts | null, bodyProbe: (rb: Readback) => boolean | null, include: (rb: Readback) => boolean = () => true): Promise<ReadbackCheck> {
+  if (!ports) return Promise.resolve(checkReadbacks(io, now, rb => (rb.expect ? null : bodyProbe(rb)), { by, where: include }));
+  return walk(io, now, ports, rb => rb.by === by && include(rb), bodyProbe);
 }
 
 // ── the auditor's fact line ─────────────────────────────────────────────────────────────────────────────────────────

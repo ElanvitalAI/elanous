@@ -11,7 +11,7 @@ import {
 } from '../capabilities.js';
 import {
   createSubagentScaleOut, liveSubagentCeiling, loadSubagentScaleOutPolicy, type ChildResult, type OverflowHost,
-  type OverflowTarget, type SubagentEnvelope, type SubagentScaleOutPolicy,
+  type LaunchAnswer, type OverflowTarget, type SubagentEnvelope, type SubagentNotification, type SubagentScaleOutPolicy,
 } from '../../worker/subagent-scale-out.js';
 
 export const SUBAGENT_FAN_OUT_CONTRACT: GraphCapabilityContract = Object.freeze({
@@ -47,6 +47,8 @@ export interface SubagentFanOutPorts {
   readonly localCeiling: number;
   readonly policy?: SubagentScaleOutPolicy;
   readonly now?: () => number;
+  readonly onAdmission?: (envelope: SubagentEnvelope, answer: LaunchAnswer) => void;
+  readonly onCompletion?: (notification: SubagentNotification) => void;
 }
 
 const itemText = (item: unknown): string => (typeof item === 'string' ? item : JSON.stringify(item));
@@ -77,19 +79,22 @@ export async function runSubagentFanOut(input: {
       deliver: (n) => {
         const idx = Number(n.taskId.split(':').at(-1));
         rows.set(n.taskId, { item: input.items[idx], ok: n.ok, output: n.output, ranOn: n.ranOn });
+        ports.onCompletion?.(n);
       },
       now: ports.now ?? Date.now,
     },
   });
   input.items.forEach((item, i) => {
-    so.launch({
+    const envelope: SubagentEnvelope = {
       taskId: `${input.runId}:${i}`,
       description: input.description ? `${input.description} · ${i + 1}/${input.items.length}` : `fan-out ${i + 1}/${input.items.length}`,
       prompt: input.prompt.includes('{item}') ? input.prompt.split('{item}').join(itemText(item)) : `${input.prompt}\n\n${itemText(item)}`,
       subagentType: input.subagentType ?? 'general-purpose',
       depth: 0,
       ...(input.budgetMinutes !== undefined ? { budgetMinutes: input.budgetMinutes } : {}),
-    });
+    };
+    const answer = so.launch(envelope);
+    ports.onAdmission?.(envelope, answer);
   });
   await so.idle();
   hostSnapshot = [];

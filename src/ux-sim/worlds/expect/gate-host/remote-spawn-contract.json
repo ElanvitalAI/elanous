@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/REMOTE-SPAWN-CONTRACT": {
+      "expect": "green",
+      "reason": "Placed execution and injected transport failures follow the dispatch contract.",
+      "greenSince": "2026-12-07 CHILD-HARNESS-BATCH-REMOTE-SPAWN-7-1"
+    }
+  }
+}

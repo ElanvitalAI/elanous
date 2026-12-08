@@ -1,6 +1,7 @@
 // `eln msg req list|close|next|wait` (OP-REQUIREMENT-LOOP) — the structured write path for the requirement ledger.
-// The ledger closes only through `close` with evidence; `wait` records «I asked X» as a wait, never as closure.
+// A KPI wait arms the linked commitment; its tick evidence is recorded by the commitment watcher.
 import type { Command } from 'commander';
+import { join } from 'node:path';
 
 export interface MsgRequirementCliDeps {
   out?: Pick<Console, 'log' | 'error'>;
@@ -38,7 +39,7 @@ export function registerMsgRequirementCommands(msg: Command, deps: MsgRequiremen
     const mod = await import('../op-requirements/requirement-loop.js');
     const root = deps.stateRoot ? deps.stateRoot() : (await import('../autopilot/state-paths.js')).elanousStateRoot();
     const path = mod.requirementStorePath(root, seat);
-    return { mod, path, store: mod.readStore(path) };
+    return { mod, root, path, store: mod.readStore(path) };
   };
   const run = <A extends unknown[]>(name: string, action: (...args: A) => Promise<void>) => async (...args: A) => {
     try { await action(...args); } catch (error) { out.error(`msg req ${name}: ${error instanceof Error ? error.message : String(error)}`); setExitCode(1); }
@@ -88,11 +89,42 @@ export function registerMsgRequirementCommands(msg: Command, deps: MsgRequiremen
     }));
 
   req.command('wait <id>').option('--seat <seat>', 'seat', 'OP')
-    .requiredOption('--commitment <id>').requiredOption('--condition <cond>').requiredOption('--deadline <iso>')
-    .action(run('wait', async (id: string, opts: { seat: string; commitment: string; condition: string; deadline: string }) => {
-      const { mod, path, store } = await open(opts.seat);
-      const r = mod.attachWait(store, id, { commitmentId: opts.commitment, condition: opts.condition, deadlineAt: opts.deadline }, now().toISOString());
+    .option('--commitment <id>').requiredOption('--condition <cond>', 'wait condition, including kpi:<metric><=N')
+    .option('--deadline <iso>')
+    .action(run('wait', async (id: string, opts: { seat: string; commitment?: string; condition: string; deadline?: string }) => {
+      const { mod, root, path, store } = await open(opts.seat);
+      const at = now();
+      let { commitment: commitmentId, condition, deadline: deadlineAt } = opts;
+      if (/^\s*kpi\s*:/i.test(condition)) {
+        const { armWaker, formatWaitCondition, parseWaitCondition, SELF_TIMER_MAX_HORIZON_MS } = await import('../msg/self-timer-watch.js');
+        const { CommitmentLedger } = await import('../commitment/ledger.js');
+        condition = formatWaitCondition(parseWaitCondition(condition));
+        const requirement = store.requirements.find(r => r.id === id);
+        if (!requirement) throw new Error(`requirement not found: ${id}`);
+        if (['closed', 'superseded', 'stale'].includes(requirement.status)) throw new Error(`requirement ${requirement.status}: ${id}`);
+        const sameWait = requirement.waitFor?.condition === condition ? requirement.waitFor : undefined;
+        const withinMs = deadlineAt === undefined ? SELF_TIMER_MAX_HORIZON_MS : Date.parse(deadlineAt) - at.getTime();
+        if (!(withinMs > 0 && withinMs <= SELF_TIMER_MAX_HORIZON_MS)) {
+          throw new Error('KPI wait deadline must be in the future and within the maximum wait horizon');
+        }
+        const ledgerRoot = join(root, 'commitments');
+        const ledger = deps.stateRoot ? new CommitmentLedger({ root: ledgerRoot, now }) : new CommitmentLedger();
+        commitmentId ??= sameWait?.commitmentId ?? (requirement.source.kind === 'delegated-request' ? requirement.source.commitmentId : undefined);
+        if (!commitmentId) {
+          commitmentId = ledger.add({
+            seat: opts.seat, sessionId: `req:${id}`, text: `Wait for ${condition} (${requirement.title})`,
+            evidence: `Requirement ${id} requested a KPI wait`, assignee: opts.seat, doneWhen: condition,
+            checkAt: new Date(at.getTime() + withinMs).toISOString(),
+          }).entry.id;
+        }
+        const { waker } = armWaker({ seat: opts.seat, commitmentId, condition, withinMs }, {
+          root: join(ledgerRoot, 'wakers'), ledger, now: () => at,
+        });
+        deadlineAt = waker.deadlineAt;
+      }
+      if (!commitmentId || !deadlineAt) throw new Error('wait needs --commitment and --deadline');
+      const r = mod.attachWait(store, id, { commitmentId, condition, deadlineAt }, at.toISOString());
       mod.writeStore(path, store);
-      out.log(`${id} r${r.revision} waits ${opts.condition} until ${opts.deadline} (still open)`);
+      out.log(`${id} r${r.revision} waits ${condition} until ${deadlineAt} (still open)`);
     }));
 }

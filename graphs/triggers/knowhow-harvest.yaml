@@ -1,0 +1,28 @@
+graph_id: knowhow-harvest
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: Preserve learned operating knowledge
+  root: Guardian
+  managed_by: trigger-registry
+  description: Read each registered host's learned cards, propose new cards in one documentation pull request, and record their sources. Unreachable hosts are reported and read again the following day.
+  owner: GUARDIAN
+  scope: hq
+  trigger:
+    cron: '17 2 * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/knowhow-harvest.jsonl'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+entry_node: harvest
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: harvest, kind: agent, recipe: 'cmd:knowhow-harvest', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: harvest, on: outcome, map: { ok: done, fail: failed, error: failed } }

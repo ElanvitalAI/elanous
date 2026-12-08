@@ -29,6 +29,8 @@ import { branchCellIds, cellRefs } from '../land-graph/cell-link.js';
 import type { SweepRow } from '../land-graph/main-cell-link.js';
 import { isVerifiedSignable, type GreenTriageReadiness, type GreenTriageReadinessCounts } from '../release-loop/green-triage.js';
 import { readHandStuckPolicy, summarizeStuckHands, type StuckHandEventIn, type StuckHandsSummary } from '../kit/hand-stuck/index.js';
+import { resolveWriterSeat } from '../kit/writer-seat/index.js';
+import { liveWriterRules } from '../kit/writer-seat/live.js';
 
 export type ConstraintKind =
   | 'green-judge' | 'green-linkage'
@@ -901,10 +903,14 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
     case 'hot-file-churn': {
       const lane = new Set(x.hot.map(h => h.file));
       const targets = (s.openPrs ?? []).filter(p => !p.draft && p.files.some(f => lane.has(f)));
+      const writerRules = liveWriterRules();
       return { ...base, what: `hot lane(s) ${x.hot.slice(0, 3).map(h => h.file).join(' · ') || '(repeat refusals)'}: every open PR in the lane merges origin/main now, then light pregate; one writer lane per hot file`,
         commands: ['git fetch origin && git merge origin/main   # in the PR worktree, then:', 'pregate.py <PR> --light --host minim5', '(new PRs on a hot file: wait for the lane — one open writer per hot file)'],
-        doneWhen: 'no PR refused twice for churn in the next hour', actions: targets.map(p => ({ key: `merge-main:${p.pr}:${p.head.slice(0, 12)}`, do: 'merge-main-request' as const, to: [p.author || 'OP'],
-          body: `[처리량 · 핫 파일 레인] #${p.pr} @${p.head.slice(0, 12)} shares ${p.files.filter(f => lane.has(f)).slice(0, 3).join(', ')} with PRs that keep bouncing (merge conflict / stale base). Merge origin/main into it NOW, then pregate.py ${p.pr} --light — the land graph lands churn victims first. Do not open another PR on these files until this one lands.` })) };
+        doneWhen: 'no PR refused twice for churn in the next hour', actions: targets.map(p => {
+          const writer = resolveWriterSeat({ pr: { body: p.body, headRef: p.headRefName } }, writerRules);
+          return { key: `merge-main:${p.pr}:${p.head.slice(0, 12)}`, do: 'merge-main-request' as const, to: [writer.basis === 'fallback' ? (p.author || 'OP') : writer.seat],
+            body: `[처리량 · 핫 파일 레인] #${p.pr} @${p.head.slice(0, 12)} shares ${p.files.filter(f => lane.has(f)).slice(0, 3).join(', ')} with PRs that keep bouncing (merge conflict / stale base). Merge origin/main into it NOW, then pregate.py ${p.pr} --light — the land graph lands churn victims first. Do not open another PR on these files until this one lands.` };
+        }) };
     }
     case 'land-slots': {
       const nextSlots = Math.floor(s.land!.slots!) + 1;

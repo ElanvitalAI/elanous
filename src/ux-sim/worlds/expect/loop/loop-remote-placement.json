@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/LOOP-REMOTE-HEAVY-NODES": {
+      "expect": "green",
+      "reason": "30 graphs: every spec-heavy kind (agent · llm=prompt · tool=capability · subgraph — fixed in the scene, independent of the policy file) is placed on remote workers by the real router and spread (max−min ≤ 1); gate · decision · observe · judge · memory · git stay on HQ; the HQ host is never a remote worker.",
+      "greenSince": "2026-12-08 LOOP-RUN-REMOTE-WORKER ②"
+    },
+    "loop/LOOP-REMOTE-UNREACHABLE": {
+      "expect": "green",
+      "reason": "Every remote worker unreachable: each heavy node is deferred with the router's unreachable reason; light nodes keep running on HQ.",
+      "greenSince": "2026-12-08 LOOP-RUN-REMOTE-WORKER ②"
+    },
+    "loop/LOOP-REMOTE-POLICY-REFUSED": {
+      "expect": "green",
+      "reason": "Empty kinds and an unknown route purpose are refused with both reasons; a misspelled kind («agen») is refused; an HQ-only kind (gate · judge) listed as remote is refused by name; with no policy a node stays visibly on HQ; a crashing router defers the node with its reason.",
+      "greenSince": "2026-12-08 LOOP-RUN-REMOTE-WORKER ②"
+    }
+  }
+}

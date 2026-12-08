@@ -42,8 +42,8 @@ export function setDesktopBrowserDeps(next: Partial<DesktopBrowserDeps> | null):
   deps = next ? { ...defaultDeps, ...next } : defaultDeps;
 }
 
-function agentPolicy(): { bridgeFile: string; requestTimeoutMs: number; importTimeoutMs: number; otpTimeoutMs: number } {
-  const pack = policyPack as { agent?: { bridge_file?: unknown; request_timeout_ms?: unknown }; session_import?: { request_timeout_ms?: unknown }; otp_autofill?: { request_timeout_ms?: unknown } };
+function agentPolicy(): { bridgeFile: string; requestTimeoutMs: number; importTimeoutMs: number; otpTimeoutMs: number; oauthTimeoutMs: number } {
+  const pack = policyPack as { agent?: { bridge_file?: unknown; request_timeout_ms?: unknown }; session_import?: { request_timeout_ms?: unknown }; otp_autofill?: { request_timeout_ms?: unknown }; oauth?: { request_timeout_ms?: unknown } };
   const agent = pack.agent;
   if (typeof agent?.bridge_file !== 'string' || typeof agent.request_timeout_ms !== 'number') {
     throw new Error('desktop-browser policy: agent.bridge_file / agent.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
@@ -52,7 +52,9 @@ function agentPolicy(): { bridgeFile: string; requestTimeoutMs: number; importTi
   if (typeof importTimeoutMs !== 'number') throw new Error('desktop-browser policy: session_import.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
   const otpTimeoutMs = pack.otp_autofill?.request_timeout_ms;
   if (typeof otpTimeoutMs !== 'number') throw new Error('desktop-browser policy: otp_autofill.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
-  return { bridgeFile: agent.bridge_file, requestTimeoutMs: agent.request_timeout_ms, importTimeoutMs, otpTimeoutMs };
+  const oauthTimeoutMs = pack.oauth?.request_timeout_ms;
+  if (typeof oauthTimeoutMs !== 'number') throw new Error('desktop-browser policy: oauth.request_timeout_ms missing (graphs/policies/desktop-browser.yaml)');
+  return { bridgeFile: agent.bridge_file, requestTimeoutMs: agent.request_timeout_ms, importTimeoutMs, otpTimeoutMs, oauthTimeoutMs };
 }
 
 const NOT_RUNNING = 'The Elanous desktop app is not running (or its browser bridge is not up). Ask the person to open the Elanous desktop app, then retry.';
@@ -108,6 +110,7 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
   desktop_browser_fill_credential: 'fill',
   desktop_browser_import_session: 'import',
   desktop_browser_fill_otp: 'otp',
+  desktop_browser_oauth: 'oauth',
 };
 
 /** One bridge round trip. Never throws: failures come back as {ok:false, code, error, output}. */
@@ -132,6 +135,7 @@ export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Rec
   // So does a verification code (the consent question + waiting for the text to arrive).
   const requestTimeoutMs = name === 'desktop_browser_import_session' ? policy.importTimeoutMs
     : name === 'desktop_browser_fill_otp' ? policy.otpTimeoutMs
+    : name === 'desktop_browser_oauth' ? policy.oauthTimeoutMs
     : policy.requestTimeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
@@ -220,6 +224,9 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
     }
     case 'desktop_browser_fill_otp':
       return `filled the verification code (${String(body.digits)} digits · from ${String(body.source ?? 'Messages')}) for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
+    case 'desktop_browser_oauth':
+      return body.kind === 'callback' ? `approved — the browser reached the callback ${String(body.url)}`
+        : `${String(body.kind)}: ${String(body.detail)}${body.continue ? ` — ${String(body.continue)}` : ''}`;
     case 'desktop_browser_state': {
       const h = body.handoff as { mode?: unknown } | undefined;
       return `${body.open === false ? 'browser pane closed' : 'browser pane open'}${body.agentTab === false ? ' · no agent tab yet' : where}${h?.mode ? ` · agent tab: ${String(h.mode)}` : ''}`;
@@ -247,8 +254,12 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
   desktop_browser_open: {
     name: 'desktop_browser_open',
-    description: "Open a URL in the agent's own tab of the Elanous desktop app browser (the person watches it; their own tab is never touched). Opens the pane if it is closed. http/https only. Returns the final url and title. A sign-in, CAPTCHA or 2FA page hands the tab to the person — the result then says STOP.",
-    parameters: obj({ url: { type: 'string', description: 'Address, e.g. https://example.com or example.com' } }, ['url']),
+    description: "Open a URL in the agent's own tab of the Elanous desktop app browser (their own tab is never touched). The side browser stays closed while the agent works (the chat's browser widget shows the work) unless show is true. http/https only. Returns the final url and title. A sign-in, CAPTCHA or 2FA page hands the tab to the person — the result then says STOP.",
+    parameters: obj({
+      url: { type: 'string', description: 'Address, e.g. https://example.com or example.com' },
+      // DESKTOP-OPEN-SITE-SIDE-BROWSER
+      show: { type: 'boolean', description: 'true on the ONE page the person asked to open or see («애플 홈페이지 보여줘» → the Apple page you found; not your search steps): the side browser opens beside the chat. Leave it out for your own lookups.' },
+    }, ['url']),
   },
   desktop_browser_state: {
     name: 'desktop_browser_state',
@@ -325,6 +336,20 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
     parameters: obj({
       submit: { type: 'boolean', description: "Submit the code field's form after filling (default false)" },
     }),
+  },
+  desktop_browser_oauth: {
+    name: 'desktop_browser_oauth',
+    description: "Approve one OAuth sign-in in the person's Elanous desktop browser, in a hidden tab (their own sign-ins · never typed passwords): opens url, picks account on an account chooser, presses the first of approveButtons on consent pages, and stops when the browser is sent to a callbackHosts URL — that callback URL is returned (the navigation itself is cancelled) so the caller can replay it where the sign-in listens. A password / 2-step / unknown page returns kind=human (the page waits in the person's tabs); several matching accounts return kind=ambiguous.",
+    parameters: obj({
+      url: { type: 'string', description: 'The sign-in / consent URL (https)' },
+      callbackHosts: { type: 'array', items: { type: 'string' }, description: 'Hosts of the callback, e.g. ["localhost","127.0.0.1"]' },
+      account: { type: 'string', description: 'Account (email) to pick on an account chooser' },
+      approveButtons: { type: 'array', items: { type: 'string' }, description: 'Button labels that may be pressed, in order of preference' },
+      autoHosts: { type: 'array', items: { type: 'string' }, description: "The provider's sign-in hosts — buttons are pressed only there (none given = nothing is pressed)" },
+      humanMarkers: { type: 'array', items: { type: 'string' }, description: 'Page text that means a person must act (password · 2-step)' },
+      maxSteps: { type: 'number', description: 'Clicks at most' },
+      label: { type: 'string', description: 'What the person reads («Signing in to agy on build-host»)' },
+    }, ['url', 'callbackHosts', 'autoHosts']),
   },
   desktop_browser_pick: {
     name: 'desktop_browser_pick',

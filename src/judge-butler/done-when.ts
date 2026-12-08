@@ -72,13 +72,16 @@ export function security4Hits(files: readonly string[], table: Security4Table = 
 
 export interface CellIn { readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string;
   /** AUTHOR-RESOLVE: the hand writing a coordinator-held cell (board `writer` event) — refusals go to it first. */
-  readonly writerSeat?: string }
+  readonly writerSeat?: string;
+  /** Desk-backed line verified by the live reader against the current cell and landing. */
+  readonly verifiedSimE4?: string }
 export type FocusedIn = { readonly pass: number; readonly fail: number } | { readonly exit: number } | null;
 export interface PrFacts {
   readonly pr: number;
   readonly merged: boolean;
   /** The head that landed (land-graph ledger «landed» row, else the PR's final head); null = unknown. */
   readonly landedHead: string | null;
+  readonly ledgerHead?: string;
   readonly receipt: ReceiptFacts | null;
   /** A GREEN receipt exists only on an older head (none counts for the landed head) — named in the refusal reason. */
   readonly olderReceiptHead?: string | null;
@@ -138,6 +141,7 @@ export const SIM_POLICY: SimEvidencePolicy = loadSimEvidencePolicy();
 /** ③ — the structured evidence-run line for THIS cell with rc 0 (never body words) · layers = judging.yaml
  *  sim_evidence.synthetic_as_live.layers (test · sim · ops-synthetic). */
 export function simEvidenceLine(cell: CellIn, policy: Pick<SimEvidencePolicy, 'syntheticAsLive'> = SIM_POLICY): string | null {
+  if (cell.verifiedSimE4 && (cell.evidence ?? '').split(/\r?\n/u).includes(cell.verifiedSimE4)) return cell.verifiedSimE4;
   const id = cell.id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const layers = policy.syntheticAsLive.layers.join('|'); // loader keeps only [a-z-] layer names (no regex metacharacters)
   const re = new RegExp(`^E4 (?:${layers}) 층 — .*·\\s*칸 ${id}(?:\\s|·|$).*·\\s*rc 0(?:\\s|·|$)`, 'u');
@@ -147,7 +151,7 @@ export function simEvidenceLine(cell: CellIn, policy: Pick<SimEvidencePolicy, 's
 /** JUDGE-BUTLER-E4-RESIGN-SCOPE (JUD #195765 · MK #195749): an «<cell>-E4» cell is independent — its done line IS its own E4
  *  evidence run. The parent PR's same-head receipt + focused exit 0 (cited in its evidence) is never E4 evidence for it. */
 export const isE4Cell = (id: string): boolean => /-E4$/iu.test(id.trim());
-const e4RunId = (line: string): string => /runId (\S+)/u.exec(line)?.[1] ?? 'evidence-run';
+const e4RunId = (line: string): string => /^(?:E4 sim receipt — )(sim-scene-\w+\/\d+)\b/u.exec(line)?.[1] ?? /runId (\S+)/u.exec(line)?.[1] ?? 'evidence-run';
 
 export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules = GREEN_RULES): Verdict {
   const refs = evidencePrRefs(cell.evidence ?? '');

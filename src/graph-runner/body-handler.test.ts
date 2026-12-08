@@ -30,6 +30,20 @@ edges:
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('supervision refuses malformed or missing prior evidence before invoking the body', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'body-supervision-'));
+  try {
+    let calls = 0;
+    const handler = createBodyHandler({ installed: () => true, doors: { native: async () => { calls++; return { ended: 'ok', text: 'PASS' }; } } });
+    const ctx = { graphId: 'g', runId: 'r', nodeId: 'supervise', input: { ask: 'x', context: { workdir: dir } }, outputs: {} };
+    const missing = await handler({ ...ctx, nodeInput: { body: 'elanous', verdict: true, supervision_from: ['$review.result'] } });
+    expect(missing.error).toBe('Required supervision evidence is missing');
+    const malformed = await handler({ ...ctx, nodeInput: { body: 'elanous', verdict: true, supervision_from: 'review' } });
+    expect(malformed.error).toBe('supervision_from must be a list of output references');
+    expect(calls).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 const c = loadHeteroBodyContract();
 
 function writeDoc(dir: string, path: string) {

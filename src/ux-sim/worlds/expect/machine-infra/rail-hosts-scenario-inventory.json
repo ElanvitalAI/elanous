@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/RAIL-HOSTS-SCENARIO-INVENTORY": {
+      "expect": "green",
+      "greenSince": "2026-12-08 RAIL-HOSTS-FROM-WORLD-FACTS-4-1",
+      "reason": "The host-facts scenario inventory enumerates all four parent acceptance scenarios (HOSTFACTS-ROUTED, HOSTFACTS-MAINT-RESERVED, HOSTFACTS-LEDGER-FAULT, HOSTFACTS-ON-CHANGE) in parity with host-facts-scenarios.ts, sim-world-machine-infra.yaml, and expect/machine-infra.json."
+    }
+  }
+}

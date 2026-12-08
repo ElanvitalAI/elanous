@@ -1,0 +1,74 @@
+# Elan organ — Elanous Design (DESIGN-ORGAN-V0 · ELANOUS-DESIGN.md).
+# Live cluster over existing resident Elans and task templates mapped to codex-only brains (no Claude path).
+apiVersion: elanous/elan-organ@1
+id: elanous-design
+title: "Elanous Design organ — existing templates + codex-only brains for UX planning, layer conversion, and code delivery"
+goal: "Every design unit completes UX flow, layer/token updates, verification, and memory via codex-only task Elans"
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "Convenes design units across task Elans and judges dissolution" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Supervises live design runs and reaps stalled members" }
+  - { role: planner, kind: task, template: mice-analyst, isolation: none, max: $policies.one_per_lane, brain: brain-base, label: "Plan", color: "#5b5bd6", duty: "Design brief analysis, requirements, and UX flow outline" }
+  - { role: canvas, kind: task, template: mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Canvas", color: "#0fa3a3", duty: "Browser selection to layer conversion, theme tokens, and preview" }
+  - { role: builder, kind: task, template: dev-mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Builder", color: "#2f6feb", duty: "Apply design changes to code with SimKit verification" }
+  - { role: hand, kind: hand, per_slot: $policies.hands_per_slot, duty: "Task slot worker hand" }
+form:
+  source: unit-list
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, builder, planner, canvas, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: research }
+  - { verb: make, variant: make-code@1 }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair, add-node]
+aggregate:
+  call: aggregate@1
+  merge: [units, files, evidence]
+  checks:
+    - { check: all-parts-done, on_fail: needs-human }
+    - { check: units-covered, on_fail: conflict }
+    - { check: no-file-overlap, on_fail: conflict }
+    - { check: same-base, on_fail: conflict }
+  resolve: { conflict: serialize, max_rounds: $policies.aggregate_rounds_max }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.stage, organ.dissolved]
+  subscribers: [convener, doctor, planner, canvas, builder]
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 3
+  one_per_lane: 1
+  hands_per_slot: 1
+  units_min: 1
+  window_min: 240
+  idle_dissolve_min: 60
+  elan_runs_max: 6
+  wall_min: 180
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 2
+  aggregate_rounds_max: 2

@@ -20,7 +20,7 @@ const hostLine = (host: string, meta: Record<string, unknown>, extra: Record<str
 });
 
 test('pregate list routes reject low and missing disk without changing other purposes', () => {
-  const facts = resolveFacts({ actors: null, policy: null });
+  const facts = resolveFacts({ actors: null, policy: { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, msb1: { registryHealth: 'ready' }, minih: { registryHealth: 'ready' } } } });
   const names = hostsFor('tsc', { facts, capacity: null });
   expect(names.length).toBeGreaterThanOrEqual(3);
   const [good, low, unknown] = names;
@@ -84,7 +84,7 @@ test('migrated call sites pick hosts from the registry: ledger roles and health 
 });
 
 test('pickHost: least load per core wins; needCpu, exclude, leases at capacity and unreachable hosts are skipped', () => {
-  const f = resolveFacts({ actors: null, policy: null });
+  const f = resolveFacts({ actors: null, policy: { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, msb1: { registryHealth: 'ready' }, minih: { registryHealth: 'ready' } } } });
   const loads: Record<string, number> = { minim5: 9, mbp: 2, 'msb1': 1, 'minih': 5 }; // Source: R-TST36 synthetic per-host load fixture
   const probe = (h: string): HostProbe => (h === 'minih' ? { host: h, reachable: false, load1: null, ncpu: null, why: 'ssh timeout' } : { host: h, reachable: true, load1: loads[h]!, ncpu: 10 });
   expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set() }).host).toBe('msb1');

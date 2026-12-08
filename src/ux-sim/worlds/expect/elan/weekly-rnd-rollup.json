@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/weekly-rnd-rollup": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The installed organ reads the rollup workbook's Totals cells (the envelope stays intact while one cell is corrupted) and repairs the incorrect count, preserves the decision deadline and split options, reports downstream and milestone impacts, and delivers the Typst PDF and the QC-passed Korean Bookforge PDF."
+    },
+    "elan/weekly-rnd-rollup-edge": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The organ reports the missing division in the table, preserves the legacy decision fallback, and keeps the PDF pending with the tool unavailable error."
+    },
+    "elan/ROLLUP-KO-BOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The reporting Elan delivers the QC-passed Korean Bookforge PDF and the PDF text contains all five independently checked values."
+    },
+    "elan/ROLLUP-KO-BOOK-G7": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Installed Bookforge fails QC G7 on every render: each attempt renders four chapters then one merged chapter, keeps the merged draft, withholds the Korean PDF, and the captain's check names G7-MID."
+    },
+    "elan/ROLLUP-KO-BOOK-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The captain records the unavailable plugin and the organ withholds the Korean PDF."
+    }
+  }
+}

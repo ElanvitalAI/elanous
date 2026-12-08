@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ORGAN-STAGED-UNITS-FILE-ZERO-ROLE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The real CLI rejects a staged units file that omits the research role."
+    },
+    "elan/ORGAN-STAGED-AFTER-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The live driver waits for research, passes its envelope fields to insight, and the parser rejects later and self dependencies."
+    },
+    "elan/ORGAN-REPAIR-OWNER-FAILCLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "After one automatic reassign the repeated mismatch goes to the owner without an approval option."
+    },
+    "elan/AGGREGATE-POLICY-RIGHT-FILENAME": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Aggregate checks an envelope basename and numeric policy threshold and rejects missing policy references."
+    },
+    "elan/ORGAN-REWORK-SPENT-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "With the rework budget spent the owner card still has two choices; «stop» dissolves as package not delivered, not goal met."
+    },
+    "elan/ORGAN-REWORK-SPENT-ACCEPT": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "With the rework budget spent the owner accepts the package as is with a note and it is delivered."
+    },
+    "elan/ORGAN-STAGED-REWORK-STALE-DOWNSTREAM": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A completed insight stage stays done when research is reworked."
+    }
+  }
+}

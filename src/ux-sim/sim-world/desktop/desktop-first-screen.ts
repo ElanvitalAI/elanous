@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { handleDesktopOverview, handleDesktopOverviewPane, type DesktopPaneSource } from '../../../nexus/api/desktop-overview-route.js';
-import { continueCards, needsYouStrip, parseDesktopOverviewPolicy, type OverviewPane } from '../../../maturity/desktop-overview.js';
+import { askLauncherFor, cardForDigit, cardsBesideStrip, continueCards, needsYouStrip, parseDesktopOverviewPolicy, recentProjectId, type OverviewPane } from '../../../maturity/desktop-overview.js';
 import type { SimWorldScenario } from '../types.js';
 
 const REPO_ROOT = join(import.meta.dir, '../../../..');
@@ -87,6 +87,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('waiting cards obey the per-project limit too', { cards: r.cards.length, older: r.older.length, olderWaiting: r.older.every((c) => c.needsYou) }, { cards: policy.firstScreen.perProject, older: 5 - policy.firstScreen.perProject, olderWaiting: true });
     }
     check('nothing restored by itself: every card is one explicit action', cards.every((c) => ['focus', 'resume', 'open', 'restart'].includes(c.action)), true);
+
+    // 2b · DESKTOP-FIRST-SCREEN-2 (§5f): the line starts in the most recent card's project · the cards leave out what the Needs
+    //      you strip (right under the line) already shows · 1–9 open a card.
+    {
+      const beside = cardsBesideStrip(cards, strip);
+      check('the line starts in the most recent project; the cards leave out the strip\'s waiting panes; 1–9 open a card', {
+        project: recentProjectId(cards), beside: beside.map((c) => c.id), one: cardForDigit(beside, '1')?.id ?? null, ten: cardForDigit(beside, '0'), far: cardForDigit(beside, '9'),
+      }, { project: 'p-shop', beside: ['c-1', 'split-codex', 'split-eln-old', 'c-2'], one: 'c-1', ten: null, far: null });
+      check('nothing recent → the line starts with no project', recentProjectId([]), null);
+      // The newest by time decides, not the waiting-first order; the newest without a project → no project.
+      check('the newest card decides the project (a project-less newest → none)', [
+        recentProjectId([{ projectId: 'p-old', at: 1 }, { projectId: 'p-new', at: 9 }]), recentProjectId([{ projectId: 'p-old', at: 1 }, { projectId: null, at: 9 }]),
+      ], ['p-new', null]);
+      const installed = (id: string) => (id === 'claude' ? false : id === 'codex' ? true : undefined);
+      check('a not-installed agent never takes the line — Elanous does', [askLauncherFor('claude', installed, 'eln'), askLauncherFor('codex', installed, 'eln'), askLauncherFor('agy', installed, 'eln')], ['eln', 'codex', 'agy']);
+    }
 
     // 3 · Resume / start again / the one line → the daemon types the right command into a new pane.
     {

@@ -29,6 +29,10 @@ if step == "scaffold":
         "title": flags["--title"], "style": flags["--style"],
         "series": "BOOKFORGE DEFAULT", "credit": "Typeset by Bookforge",
     }))
+elif step == "build":
+    draft = book / "draft" / "book.pdf"
+    draft.parent.mkdir(exist_ok=True)
+    draft.write_bytes(b"%PDF-draft")
 elif step == "qc_gate":
     mode_file = book / "mode"
     mode = mode_file.read_text() if mode_file.exists() else "pass"
@@ -52,7 +56,7 @@ class ManuscriptTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.engine = self.root / "fake-engine"
         scripts = self.engine / "scripts"
         scripts.mkdir(parents=True)
@@ -136,6 +140,7 @@ class ManuscriptTest(unittest.TestCase):
         self.assertEqual((book / "book.json").read_bytes(), original_metadata)
         self.assertFalse(result["ok"])
         self.assertFalse(result["qc_pass"])
+        self.assertEqual((book / "draft" / "book.pdf").read_bytes(), b"%PDF-draft")
         self.assertIsNone(result["pdf"])
         self.assertEqual(result["pages"], 0)
         self.assertEqual(result["why"], "Bookforge QC failed. Failing gates: G07, G14-A")

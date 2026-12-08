@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LANE-CLASSIFIER-KIT": {
+      "expect": "green",
+      "reason": "Card fields classify into express/standard/heavy/blocked by lane-triage.yaml rules reusing docs-only, land-train classes and security4; only border items reach the Jev site lane-triage in one batched call; a Jev 402/timeout falls back to standard; a missing policy means no lanes.",
+      "greenSince": "2026-12-07 0.4.8 LANE-CLASSIFIER-KIT"
+    }
+  }
+}

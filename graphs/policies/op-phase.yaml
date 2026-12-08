@@ -73,6 +73,9 @@ calibration:
   gap_big_pct: 30           # target vs measured off by more than this → calibrate now (not only on the hour)
   effect_window_min: 60     # before/after window around a phase change for «did the knob move the number»
   effect_min_pct: 10        # a change under this is «효과 없음» → the knob did not touch the binding stage
+  capacity_fail_ratio: 0.5 # a subscriber failing at least half its executed work is a stronger bottleneck signal than an on-target verdict (REVIEW-LOOP 7/7 on 12-07)
+  queue_age_x_target: 10   # only an age over 10× the subscriber's own queue target overrides the verdict (397m against REVIEW-LOOP 10m)
+  rejected_resend_quiet_h: 24 # OP rejected the same BRD 0.7→0.8 proposal four times on 12-07 without a measured lands/h change; retain the draft, send no card
   history_n: 5              # the last N calibration effects feed the next phase's default (learned knob)
   auto_adopt_after_min: 0   # 대표 21:3x — (legacy · any plan, no cap check) adopted when OP has not answered for this long · 0 = off · 12-02: `delegation` below replaces it
   measured_rows: 6          # newest throughput-controller verdict rows the calibrator reads (≈ 6 h)
@@ -129,6 +132,7 @@ bottleneck_owner:
   hands-frozen:   { stage: hands,   owner: DSP }
   ready-drought:  { stage: supply,  owner: BRD }
   on-target:      { stage: none,    owner: OP }
+  capacity-review: { stage: review, owner: REVIEW-LOOP } # subscriber capacity evidence; actor→stage is policy, never a code constant
 
 # OP-PHASE-CALIBRATE-V4-KNOBS: knobs explicitly barred from calibration candidates (and ignored if proposed).
 # v4 judge-butler submits E4 jobs to GATE-DESK; raising in-tick e4_runs_per_tick risks 10-min livelock (calibration-20261201150901).

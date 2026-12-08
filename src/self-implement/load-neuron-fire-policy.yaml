@@ -1,0 +1,20 @@
+# Decay is exponential: multiply accumulated potential by 0.5 every half_life_minutes.
+signals:
+  timeout:
+    weight: 2
+    half_life_minutes: 10
+  rejection_spike:
+    weight: 3
+    half_life_minutes: 10
+domain_thresholds:
+  host: 4
+  gate: 4
+  supply: 4
+# Both durations are measured in minutes after the last action.
+refractory_minutes: 5
+recovery_check_minutes: 5
+action_ladder:
+  - reassign_and_degrade_host
+  - reduce_input
+  - expand_local_then_budgeted_vm
+  - escalate_to_op_on_failure

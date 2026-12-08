@@ -19,6 +19,8 @@ import type {
   AgentDefinition, AgentEvent, AgentSpawnOpts, AgentTask, AgentState,
 } from './types.js';
 
+type AgentProgress = Parameters<NonNullable<Parameters<typeof runAgent>[1]['onProgress']>>[0];
+
 /** Result of a spawn call: task for state queries, events for streaming. */
 export interface SpawnHandle {
   task: AgentTask;
@@ -106,6 +108,7 @@ export class AgentRegistry {
    *  task-notification queue subscribes here for background tasks;
    *  future roster panes will too. */
   private taskDoneListeners = new Set<(task: AgentTask) => void>();
+  private taskProgressListeners = new Set<(id: string, event: AgentProgress) => void>();
   /** Listeners for a task starting to run (spawn's runner or runManaged). */
   private taskStartListeners = new Set<(task: AgentTask) => void>();
   /** AGENT-STEER — the spawn options of each spawned task, kept so a finished task can resume with the same
@@ -165,6 +168,7 @@ export class AgentRegistry {
       ...opts,
       onTerminal: (t) => this.notifyTaskDone(t),
       onStart: (t) => this.notifyTaskStart(t),
+      onProgress: (event) => this.notifyTaskProgress(task.id, event),
     });
     return { task, events };
   }
@@ -243,6 +247,7 @@ export class AgentRegistry {
       resume: true,
       onTerminal: (t) => this.notifyTaskDone(t),
       onStart: (t) => this.notifyTaskStart(t),
+      onProgress: (event) => this.notifyTaskProgress(task.id, event),
     });
     return { task, events };
   }
@@ -420,6 +425,7 @@ export class AgentRegistry {
     this.spawnOpts.clear();
     this.taskResumeListeners.clear();
     this.toolCallListeners.clear();
+    this.taskProgressListeners.clear();
     this.taskDoneListeners.clear();
   }
 
@@ -443,6 +449,18 @@ export class AgentRegistry {
     if (this.toolCallListeners.size === 0) return;
     for (const listener of this.toolCallListeners) {
       try { listener(ev); } catch { /* observer isolation */ }
+    }
+  }
+
+  /** Live runner progress, independent of the detailed debug tool timeline. */
+  onTaskProgress(listener: (id: string, event: AgentProgress) => void): { dispose(): void } {
+    this.taskProgressListeners.add(listener);
+    return { dispose: () => { this.taskProgressListeners.delete(listener); } };
+  }
+
+  private notifyTaskProgress(id: string, event: AgentProgress): void {
+    for (const listener of this.taskProgressListeners) {
+      try { listener(id, event); } catch { /* observer isolation */ }
     }
   }
 

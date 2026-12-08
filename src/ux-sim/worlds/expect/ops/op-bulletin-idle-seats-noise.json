@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-BULLETIN-IDLE-SEATS-NOISE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Idle-seat churn preserves the 30-minute bulletin cadence. Landed-count and raised-hand changes can still trigger it sooner."
+    }
+  }
+}

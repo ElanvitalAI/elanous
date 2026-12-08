@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-ACTION-TIMELINE": {
+      "expect": "green",
+      "reason": "Title bar, action lines with thumbnails, Thinking, two Stop cards, in-place Expand, auto-open 0.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

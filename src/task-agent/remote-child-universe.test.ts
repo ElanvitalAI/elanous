@@ -65,7 +65,15 @@ test('offline worker redispatches the same universe and records a fetch failure'
     expect(attempt.stdin).toContain('ELANOUS_REMOTE_UNIVERSE=test');
   }
   expect(result).toEqual({ kind: 'result', result: { ok: false, output: 'child crashed on worker-b: exit 83 · remote-universe: fetch failed' }, ranOn: 'worker-b', redispatches: 1 });
-  expect(logs).toEqual([{ event: 'overflow-universe', data: { host: 'worker-b', taskId: 'child-1', kind: 'test', headSha: '0123456789abcdef0123456789abcdef01234567', baseSha: '0123456789abcdef0123456789abcdef01234567', patchHash: null, configDirId: '2ff4f637ccfa', exit: 83, lines: ['fetch failed'] } }]);
+  const startup = {
+    taskId: 'child-1', kind: 'test', headSha: '0123456789abcdef0123456789abcdef01234567',
+    baseSha: '0123456789abcdef0123456789abcdef01234567', patchHash: null, patchBytes: 0,
+    configDirId: '2ff4f637ccfa', stateRootName: 'rtu-test-2ff4f637ccfa', ok: false,
+  };
+  expect(logs).toEqual([
+    { event: 'overflow-universe', data: { ...startup, host: 'worker-a', exit: 255, lines: [] } },
+    { event: 'overflow-universe', data: { ...startup, host: 'worker-b', exit: 83, lines: ['fetch failed'] } },
+  ]);
 });
 
 test('failure evidence persists in the parent universe ledger', () => {

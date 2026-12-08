@@ -37,6 +37,7 @@ export interface PhasePolicy {
   readonly budgetCaps: readonly BudgetCapSource[];
   readonly observed: { readonly everyMin: number; readonly staleAfterMin: number; readonly divergeTicks: number };
   readonly calibration: { readonly everyMin: number; readonly gapBigPct: number; readonly effectWindowMin: number; readonly effectMinPct: number; readonly historyN: number; readonly measuredRows: number; readonly autoAdoptAfterMin: number;
+    readonly capacityFailRatio?: number; readonly queueAgeXTarget?: number; readonly rejectedResendQuietH?: number;
     readonly dryrun: { readonly engine: string; readonly structure: string; readonly seeds: readonly number[]; readonly hours: number; readonly prefilterMax: number; readonly variantsMax: number;
       readonly fit: Readonly<Record<string, { readonly field: string; readonly grid: readonly number[] }>> } };
   readonly bottleneckOwner: Readonly<Record<string, { readonly stage: string; readonly owner: string }>>;
@@ -104,6 +105,9 @@ export function parsePhasePolicy(doc: unknown): PhasePolicy {
     calibration: { everyMin: num(c, 'every_min', 'calibration', 1), gapBigPct: num(c, 'gap_big_pct', 'calibration'), effectWindowMin: num(c, 'effect_window_min', 'calibration', 1),
       effectMinPct: num(c, 'effect_min_pct', 'calibration'), historyN: num(c, 'history_n', 'calibration', 1), measuredRows: num(c, 'measured_rows', 'calibration', 1),
       autoAdoptAfterMin: num(c, 'auto_adopt_after_min', 'calibration'),
+      ...(c.capacity_fail_ratio === undefined ? {} : { capacityFailRatio: num(c, 'capacity_fail_ratio', 'calibration') }),
+      ...(c.queue_age_x_target === undefined ? {} : { queueAgeXTarget: num(c, 'queue_age_x_target', 'calibration', 1) }),
+      ...(c.rejected_resend_quiet_h === undefined ? {} : { rejectedResendQuietH: num(c, 'rejected_resend_quiet_h', 'calibration') }),
       dryrun: { engine: typeof dr.engine === 'string' ? dr.engine : bad('calibration.dryrun.engine'), structure: typeof dr.structure === 'string' ? dr.structure : bad('calibration.dryrun.structure'),
         seeds, hours: num(dr, 'hours', 'calibration.dryrun', 1), prefilterMax: num(dr, 'prefilter_max', 'calibration.dryrun', 1), variantsMax: num(dr, 'variants_max', 'calibration.dryrun', 1),
         fit: Object.fromEntries(Object.entries(obj(dr.fit)).map(([stage, raw]) => { const f = obj(raw);
@@ -208,7 +212,7 @@ export interface KnobObs { readonly want: number; readonly actual: number; reado
 export interface ObservedRow extends RowBase { readonly type: 'observed'; readonly actor: string; readonly phase: string; readonly desiredId: string | null; readonly knobs: Readonly<Record<string, KnobObs>>; readonly ok: boolean; readonly dissent?: string }
 export interface CapacityRow extends RowBase { readonly type: 'capacity'; readonly actor: string; readonly phase: string; readonly fields: Readonly<Partial<Record<CapacityField, number | null>>>; readonly knobs: Readonly<Record<string, number>> }
 export interface CalibrationRow extends RowBase {
-  readonly type: 'calibration'; readonly decision: 'recommended' | 'approved' | 'refused' | 'expired'; readonly phase: string;
+  readonly type: 'calibration'; readonly decision: 'recommended' | 'approved' | 'refused' | 'expired' | 'suppressed'; readonly phase: string;
   readonly of?: string;  // for a decision row: the recommended row it answers
   readonly facts?: readonly { name: string; value: string; source: string }[];
   readonly bottleneck?: { readonly stage: string; readonly owner: string; readonly from: string };
@@ -502,10 +506,15 @@ export function proposalRow(sub: PhaseSubscription, phase: string, knobs: Readon
   return { v: 1, id: rowId('proposal', at, sub.actor.toLowerCase()), type: 'proposal', at, by: sub.actor, why, actor: sub.actor, phase, knobs, evidence };
 }
 
+/** Find the latest completed calibration, including a suppressed recommendation. */
+export function lastCompletedCalibration(rows: readonly PhaseRow[]): CalibrationRow | undefined {
+  return [...rows].reverse().find((r): r is CalibrationRow => r.type === 'calibration' && (r.decision === 'recommended' || r.decision === 'suppressed'));
+}
+
 /**
  * COS-LOOP-V4 (calibrate thread): how far the calibration thread is behind. Pure over the ledger rows. lagMin = the larger of
  * ① the oldest outstanding phase-dryrun job (queued · running · done-but-not-collected — a job is outstanding until its last state is
- * collected or failed) ② how far the newest «recommended» calibration is past every_min (0 when inside it). No calibration and no job
+ * collected or failed) ② how far the newest completed calibration is past every_min (0 when inside it). No calibration and no job
  * yet = null (unknown · never 0 — a fresh install is not «on time»).
  */
 export function calibrationLag(rows: readonly PhaseRow[], everyMin: number, now: number): { lagMin: number | null; waiting: number; lastAgeMin: number | null } {
@@ -515,7 +524,7 @@ export function calibrationLag(rows: readonly PhaseRow[], everyMin: number, now:
   for (const r of rows) if (r.type === 'job' && !first.has(r.launchKey)) first.set(r.launchKey, Date.parse(r.at));
   const open = [...last.values()].filter(j => j.state !== 'collected' && j.state !== 'failed');
   const oldest = open.length ? Math.min(...open.map(j => first.get(j.launchKey) ?? Date.parse(j.at))) : null;
-  const rec = [...rows].reverse().find((r): r is CalibrationRow => r.type === 'calibration' && r.decision === 'recommended');
+  const rec = lastCompletedCalibration(rows);
   const lastAgeMin = rec ? Math.max(0, (now - Date.parse(rec.at)) / 60_000) : null;
   if (oldest === null && lastAgeMin === null) return { lagMin: null, waiting: 0, lastAgeMin: null };
   const jobLag = oldest === null ? 0 : Math.max(0, (now - oldest) / 60_000);

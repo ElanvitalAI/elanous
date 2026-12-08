@@ -2,13 +2,15 @@
 // list-append conflicts auto-resolved, revert guard trips, LLM capsule path, head-moved / closed / fetch failure / lock.
 // Expected values are literals written from the scenario, not computed by the code under test.
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitWorld } from './fixture.js';
 import { deltaSince, prDelta, stablePatchId } from './delta.js';
 import { revertGuard } from './revert-guard.js';
 import { importUnion, parseDiff3, resolveFileStructurally } from './conflict-ladder.js';
-import { acquirePrLock, smartRefresh, smartRefreshSync } from './smart-refresh.js';
+import { acquirePrLock, smartRefresh, smartRefreshSync, sweepStaleSmartDirs } from './smart-refresh.js';
+import { cachedBehindByMain } from '../../land-graph/repair-run.js';
 import { runFinisher, settle, type FinishBook, type FinishDeps } from '../../land-graph/finisher.js';
 import type { PrInfo } from '../../land-graph/land-graph.js';
 
@@ -377,4 +379,44 @@ test('identical YAML additions permit a clean merge of independent keys', () => 
   const r = smartRefreshSync({ repo: w.land, pr: 49, head, branch: 'pr', lockDir: w.lockDir });
   expect(r.result).toBe('merged');
   expect(w.show('pr', path)).toBe(('diagnosis: pulse\n' + base + shared + 'observe: facts\n').trim());
+});
+
+test('sweepStaleSmartDirs removes unlocked or expired git-smart-* dirs and prunes worktrees while skipping live locks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'smart-sweep-'));
+  const tmpRoot = join(root, 'tmp');
+  const lockDir = join(root, 'locks');
+  mkdirSync(join(tmpRoot, 'git-smart-101-orphan'), { recursive: true });
+  mkdirSync(join(tmpRoot, 'git-smart-102-expired'), { recursive: true });
+  mkdirSync(join(tmpRoot, 'git-smart-103-active'), { recursive: true });
+  mkdirSync(join(tmpRoot, 'unrelated-dir'), { recursive: true });
+  mkdirSync(lockDir, { recursive: true });
+  const nowMs = Date.now();
+  writeFileSync(join(lockDir, 'pr-102.lock'), '999 old\n');
+  utimesSync(join(lockDir, 'pr-102.lock'), new Date(nowMs - 40 * 60_000), new Date(nowMs - 40 * 60_000));
+  writeFileSync(join(lockDir, 'pr-103.lock'), `${process.pid} fresh\n`);
+  const gitCalls: string[][] = [];
+  const res = sweepStaleSmartDirs({ tmpRoot, lockDir, nowMs, repo: (args) => { gitCalls.push([...args]); return { status: 0, stdout: '', stderr: '' }; } });
+  expect(res.removed).toBe(2);
+  expect(existsSync(join(tmpRoot, 'git-smart-101-orphan'))).toBe(false);
+  expect(existsSync(join(tmpRoot, 'git-smart-102-expired'))).toBe(false);
+  expect(existsSync(join(tmpRoot, 'git-smart-103-active'))).toBe(true);
+  expect(existsSync(join(tmpRoot, 'unrelated-dir'))).toBe(true);
+  expect(gitCalls).toEqual([['worktree', 'prune']]);
+});
+
+test('cachedBehindByMain hits cache for unchanged main and invalidates when main moves', () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'repair-behind-cache-'));
+  let calls = 0;
+  const measure = (_head: string) => { calls++; return calls === 1 ? 12 : 15; };
+  const c1 = cachedBehindByMain(stateRoot, 'aaa'.repeat(13) + 'a', measure);
+  expect(c1.behind('h1')).toBe(12);
+  expect(c1.behind('h1')).toBe(12);
+  c1.flush();
+  expect(calls).toBe(1);
+  const c2 = cachedBehindByMain(stateRoot, 'aaa'.repeat(13) + 'a', measure);
+  expect(c2.behind('h1')).toBe(12);
+  expect(calls).toBe(1);
+  const c3 = cachedBehindByMain(stateRoot, 'bbb'.repeat(13) + 'b', measure);
+  expect(c3.behind('h1')).toBe(15);
+  expect(calls).toBe(2);
 });

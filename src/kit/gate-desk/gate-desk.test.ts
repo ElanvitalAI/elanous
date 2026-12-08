@@ -605,3 +605,23 @@ test('pr-facts accepts a measured remote block, requeues infra and fences stale 
   expect(finish(store, job.key, 2, { rc: 0 }, 1, publish)?.result?.receiptPath).toBe('receipt');
   expect(published).toBe(1);
 });
+
+test('runner loss burst holds only pregate on that host, survives ticks and expires', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-loss-')); dirs.push(dir);
+  let now = 1_000_000;
+  const store = fileDeskStore(dir, () => now);
+  const add = (pr: string) => submit(store, kinds, { kind: 'pregate-light', by: 'TC', params: { pr, head: 'abc' } }, now);
+  const deps = () => ({ nowMs: now, runnerHost: 'hq', alive: () => false, kill: () => {}, launch: () => 7,
+    room: () => [{ host: 'minim5', free: 10 }], registryHosts: () => new Set(['minim5']) });
+  for (let i = 0; i < 3; i++) add(String(i));
+  expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(3);
+  now += 60_000;
+  add('new');
+  expect(dispatchOnce(store, kinds, deps()).launched).toEqual([]);
+  now += 60_000;
+  expect(dispatchOnce(store, kinds, deps()).launched).toEqual([]);
+  const rows = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map((s) => JSON.parse(s));
+  expect(rows.filter((r) => r.ev === 'runner-loss-host-hold').map((r) => r.host)).toEqual(['minim5']);
+  now += 29 * 60_000;
+  expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(4);
+});

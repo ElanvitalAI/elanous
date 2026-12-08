@@ -12,7 +12,13 @@ export interface DesktopTerminalLauncher {
   /** One line shown when the command is not found ('' for the shell). */
   readonly install: string;
   readonly gatekeeperMessage?: string;
+  /** DESKTOP-AGENT-DROPDOWN — the picture on the agent menu and the new pane's tiles (LAUNCHER_ICONS). */
+  readonly icon: LauncherIconName;
 }
+
+/** The pictures a launcher can name (apps/pwa/src/components/terminal/LauncherIcon.tsx draws each). */
+export const LAUNCHER_ICONS = ['sparkles', 'code', 'rocket', 'infinity', 'terminal'] as const;
+export type LauncherIconName = (typeof LAUNCHER_ICONS)[number];
 
 export interface DesktopTerminalLaunchers {
   readonly launchers: readonly DesktopTerminalLauncher[];
@@ -68,7 +74,9 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
     const install = maybeText(entry.install, `${field}.install`).trim();
     if (command !== '' && install === '') fail(`${field}.install`, 'must say how to install the command');
     const gatekeeperMessage = entry.gatekeeper_message === undefined ? undefined : text(entry.gatekeeper_message, `${field}.gatekeeper_message`);
-    return { id, label: text(entry.label, `${field}.label`), command, key, install, ...(gatekeeperMessage ? { gatekeeperMessage } : {}) };
+    const icon = entry.icon === undefined ? 'terminal' : entry.icon;
+    if (!LAUNCHER_ICONS.includes(icon as LauncherIconName)) fail(`${field}.icon`, `must be one of ${LAUNCHER_ICONS.join(' · ')}`);
+    return { id, label: text(entry.label, `${field}.label`), command, key, install, ...(gatekeeperMessage ? { gatekeeperMessage } : {}), icon: icon as LauncherIconName };
   });
   if (!launchers.some((launcher) => launcher.command === '')) fail('launchers', 'must include a plain shell (command: \'\')');
   const panes = record(doc.panes, 'panes');

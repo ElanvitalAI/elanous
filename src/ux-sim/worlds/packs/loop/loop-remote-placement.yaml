@@ -1,0 +1,9 @@
+schema: 1
+world: loop
+scenarios:
+  - id: LOOP-REMOTE-HEAVY-NODES
+    module: src/ux-sim/sim-world/loop/loop-remote-placement.ts
+  - id: LOOP-REMOTE-UNREACHABLE
+    module: src/ux-sim/sim-world/loop/loop-remote-placement.ts
+  - id: LOOP-REMOTE-POLICY-REFUSED
+    module: src/ux-sim/sim-world/loop/loop-remote-placement.ts

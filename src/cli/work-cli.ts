@@ -1,3 +1,4 @@
+import type { HqDeps } from '../hq/hq.js';
 import type { Command } from 'commander';
 
 /**
@@ -7,7 +8,7 @@ import type { Command } from 'commander';
  * Every action loads its implementation with a dynamic import at run time — keep it that way:
  * a static import here is paid by every `eln work …` call (guard: src/cli/cli-lazy-import.test.ts).
  */
-export function registerWorkCommands(program: Command): void {
+export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
   const workCmd = program.command('work').description('PULL work: claim your next READY cell');
   workCmd.command('next').description('Claim the next READY cell from the federation hand pool: P0/priority cells in any space → your space board → other spaces (borrow · pool.lend) · WIP 1 counts active cells only — cells waiting on a verdict/receipt/HOLD do not block (exit 4 = continue your active cell) · exit 3 = 일감 0')
     .option('--scope <space>', 'coordinator scope (default: your seat\'s coordinator)')
@@ -48,8 +49,9 @@ export function registerWorkCommands(program: Command): void {
     .option('--version <v>', 'checklist version (default: current dev)')
     .option('--by <seat>', 'who set it (default: ELANOUS_TRACK or OP)')
     .option('--json', 'JSON output')
-    .action(async (ids: string[], opts: { version?: string; by?: string; json?: boolean }) => {
-      process.exitCode = (await import('../kit/work-pull/roster-cli.js')).runWorkRosterCli(ids ?? [], opts);
+    .option('--hq-override', 'Override the HQ lease check and log the override')
+    .action(async (ids: string[], opts: { version?: string; by?: string; json?: boolean; hqOverride?: boolean }) => {
+      process.exitCode = (await import('../kit/work-pull/roster-cli.js')).runWorkRosterCli(ids ?? [], opts, hqDeps);
     });
   workCmd.command('block <cell>').description('My cell waits on another seat (approval · HOLD · decision): park it on my coordinator\'s board as blocked-on:<seat> (lease released · one exception mail to that seat\'s coordinator) — then run `eln work next`. The cell comes back to me first when that seat answers.')
     .requiredOption('--on <seat>', 'the seat the cell waits on (e.g. RES)')

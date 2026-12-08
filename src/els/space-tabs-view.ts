@@ -15,7 +15,7 @@ import { readMasterTabsPolicy } from './master-tabs.js';
 import { agentEntry, remoteMark } from './agent-entry.js';
 import { heartbeatRow, isLoopTabTitle, loopFoldKey, loopsFoldedByDefault, loopsSubHead, type LoopFacts } from './loop-agents.js';
 import { CEO_CROWN_BADGE, formatCeoWaitingAge } from './ceo-badge-failover.js';
-import { WORKER_GROUP_FOLDED_BY_DEFAULT, workerGroupKey, workerGroupName, workerGroupSummaryParts } from './side-workers.js';
+import { WORKER_GROUP_FOLDED_BY_DEFAULT, WORKER_SECTION_KEY, workerGroupKey, workerGroupName, workerGroupSummaryParts, workerSectionSummary } from './side-workers.js';
 import { liveParentPane, PARENT_GONE, type ElsGhost, type ParentSubagentGroup, type SubagentStatusColor, type SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
 
 export interface SpaceTabRow extends PaneRow {
@@ -25,6 +25,8 @@ export interface SpaceTabRow extends PaneRow {
   /** ELS-TAB-STATE-BADGE: the server's stall verdict for the pane (a working pane with no event for the window). */
   readonly stalled?: boolean;
   readonly capsuleGhost?: ElsGhost | null;
+  /** ELS-SIDEBAR-HUMAN-FIRST: the group's display label from the server (the parent's goal · «OP 서브에이전트» · a short id) — replaces the raw hex id. */
+  readonly capsuleGroupLabel?: string;
   readonly liveParentProcess?: boolean;
   /** ELS-POD-TAB: the pane's physical place from the ls answer ({ host, runtime }); a pod runtime draws the tab badge. */
   readonly place?: { readonly host?: string; readonly runtime: 'process' | 'pod' };
@@ -601,7 +603,9 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
     if (agentsFrom < 0) {
       agentsFrom = items.length;
       items.push({ text: '─'.repeat(width) });
-      items.push({ text: ` Workers · ${workerRows.length}`, mode: 'dim' });
+      // ELS-SIDEBAR-HUMAN-FIRST: the section's own folded line IS the header (one line); the dim «Workers · n» head only when it is open.
+      const sectionFolded = workerItems[0]?.group?.ws === WORKER_SECTION_KEY;
+      if (!sectionFolded) items.push({ text: ` Workers · ${workerRows.length}`, mode: 'dim' });
     }
     items.push(...workerItems);
   }
@@ -726,18 +730,31 @@ const fitKeepingTail = (head: string, tail: string, width: number): string =>
 /** ELS-SIDE-WORKER-GROUPS: a headless worker row the server put in a parent group (its parent is not a pane of this server). */
 export const isSideWorkerRow = (row: Pick<SpaceTabRow, 'capsuleHeadless' | 'capsuleGroup'>): boolean => row.capsuleHeadless === true && row.capsuleGroup !== undefined;
 
+/** ELS-SIDEBAR-HUMAN-FIRST: the group's display label from the server — any member carries it (the parent's goal · «OP 서브에이전트» · a short id). */
+const workerGroupLabelOf = (members: readonly SpaceTabRow[]): string | undefined =>
+  members.find((row) => (row.capsuleGroupLabel ?? '').trim())?.capsuleGroupLabel;
+
 /**
  * ELS-SIDE-WORKER-GROUPS: one line per parent — «› JUDGE-BUTLER ▸ 8 e4-run capsules (2 running)» — folded by default (a click on
  * the line or ctrl+b on a member toggles it, the same group fold as a space); opened, each member under it with its real body
  * word. Groups keep first-seen order (a state change repaints, never moves a line). «Active» keeps only groups with a running member.
  */
-export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, groupFolds: GroupFolds = new Map(), activeOnly = false): { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly color?: SubagentStatusColor; readonly group?: { readonly ws: string; readonly folded: boolean } }[] {
+export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: string | undefined, width: number, groupFolds: GroupFolds = new Map(), activeOnly = false, workersCollapsedByDefault = true): { readonly text: string; readonly ws?: string; readonly pane?: string; readonly mode?: 'focus' | 'dim'; readonly color?: SubagentStatusColor; readonly group?: { readonly ws: string; readonly folded: boolean } }[] {
   const groups = new Map<string, SpaceTabRow[]>();
   for (const row of workers) {
     const key = row.capsuleGroup ?? '';
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
+  const membersAll = [...workers];
   const out: { text: string; ws?: string; pane?: string; mode?: 'focus' | 'dim'; color?: SubagentStatusColor; group?: { ws: string; folded: boolean } }[] = [];
+  // ELS-SIDEBAR-HUMAN-FIRST: the whole section folds to ONE line («40 tasks · 1 running») until the person opens it — the
+  // person's choice (groupFolds[WORKER_SECTION_KEY]) first, then the policy default (workers_collapsed_by_default).
+  const sectionFolded = groupFolds.get(WORKER_SECTION_KEY) ?? workersCollapsedByDefault;
+  if (workers.length > 0 && sectionFolded) {
+    const summary = workerSectionSummary(membersAll.map((row) => ({ state: wordOfState(row.state) })));
+    out.push({ text: fitKeepingTail(` ${GROUP_FOLDED} Workers ▸ ${summary}`, '', width), group: { ws: WORKER_SECTION_KEY, folded: true } });
+    return out;
+  }
   for (const [group, members] of groups) {
     const running = members.some((row) => wordOfState(row.state) === 'working');
     const holdsSelection = members.some((row) => row.pane === selectedPane);
@@ -747,7 +764,7 @@ export function sideWorkerItems(workers: readonly SpaceTabRow[], selectedPane: s
     const summary = workerGroupSummaryParts(members.map((row) => ({ state: wordOfState(row.state), ...(row.capsuleKind ? { kindLabel: row.capsuleKind } : {}), ...(row.capsuleFanout ? { fanout: row.capsuleFanout } : {}) })));
     const stalled = members.filter((row) => row.capsuleGhost === 'stalled').length;
     const stallTail = stalled ? ` · ${stalled} ${running ? 'stalled' : PARENT_GONE}` : '';
-    const headText = ` ${folded ? GROUP_FOLDED : GROUP_OPEN} ${workerGroupName(group)} ▸ ${summary.main}`;
+    const headText = ` ${folded ? GROUP_FOLDED : GROUP_OPEN} ${workerGroupName(group, workerGroupLabelOf(members))} ▸ ${summary.main}`;
     out.push({ text: fitKeepingTail(headText, summary.running + stallTail, width), group: { ws: key, folded }, ...(running ? {} : { mode: 'dim' as const }) });
     if (folded) continue;
     for (const row of members) {

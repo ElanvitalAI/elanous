@@ -33,6 +33,18 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { evaluateDecisionNode, parseGraphDecisionNodeSpec } from '../../graph-runner/decision-node.js';
+
+const recoveryPath = new URL('../../../graphs/policies/canary-recovery.yaml', import.meta.url);
+
+async function recoveryRung(restartedAt: string | undefined, settleRemainingMs: number, policyPath: URL) {
+  const errors: Array<{ path: string; message: string }> = [];
+  const spec = parseGraphDecisionNodeSpec(parse(readFileSync(policyPath, 'utf8')).decision, 'decision', errors);
+  if (spec?.mode !== 'rule' || errors.length) {
+    throw new Error(`Invalid canary recovery decision: ${errors.map(error => error.message).join('; ') || 'expected a rule node'}`);
+  }
+  return evaluateDecisionNode({ spec, input: { restarted: restartedAt !== undefined, settle_remaining_ms: settleRemainingMs } });
+}
 
 export { CANARY_POLICY_NAMES } from './policy-names.js';
 
@@ -371,8 +383,8 @@ export const unmeasuredOf = (probes: readonly ProbeSpec[], readingsNow: Readonly
 
 /** One tick's decision from the confirmed regressions on the installed build. Mutates `s` (episode · verdicts). `unmeasuredNow` =
  *  unmeasuredOf(...) this tick — never a rollback; still unmeasured when the window closes = one «측정 불가» card. */
-export function decide(s: CanaryState, b: BuildInfo, regressed: readonly string[], readingsNow: Readonly<Record<string, Reading>>, p: CanaryPolicy, now: Date, unmeasuredNow: readonly string[] = [],
-  cardOnly: ReadonlySet<string> = new Set()): Decision {
+export async function decide(s: CanaryState, b: BuildInfo, regressed: readonly string[], readingsNow: Readonly<Record<string, Reading>>, p: CanaryPolicy, now: Date, unmeasuredNow: readonly string[] = [],
+  cardOnly: ReadonlySet<string> = new Set(), recoveryPolicyPath: URL = recoveryPath): Promise<Decision> {
   const nowIso = now.toISOString();
   // a rollback this canary made: did the build it rolled back to bring the failed probes back?
   const last = s.rollbacks[s.rollbacks.length - 1];
@@ -409,11 +421,19 @@ export function decide(s: CanaryState, b: BuildInfo, regressed: readonly string[
     const last = lastHealthyBuild(s, [sha, s.prevSha]);
     return { kind: 'no-target', sha, probes: moving, why: `이전 빌드 ${s.prevSha} 는 캐너리가 건강하게 본 적 없는 판(${(s.bad ?? []).includes(s.prevSha!) ? '전에 되돌렸던 판' : `실패 탐침 ${Object.entries(s.readings[s.prevSha!] ?? {}).filter(([, r]) => r.ok === false).map(([id]) => id).join(',') || '기록 없음'}`}) — 마지막 건강한 판 ${last ?? '모름'}` };
   }
-  // ② the ladder: restart the doors once, re-probe after restart_settle_min, and only then roll back
+  // Only a freshly confirmed regression with an eligible target reaches the rule node.
   const restartedAt = s.restarted?.[sha];
-  if (!restartedAt) return { kind: 'restart', sha, probes: moving };
-  if (now.getTime() - Date.parse(restartedAt) < p.restartSettleMin * MIN) return { kind: 'none', why: `재기동(${restartedAt.slice(11, 16)}Z) 뒤 재탐침 대기 ${p.restartSettleMin}분 — ${moving.join(', ')}` };
-  return { kind: 'rollback', from: sha, to: s.prevSha!, probes: moving };
+  const remainingMs = restartedAt ? p.restartSettleMin * MIN - (now.getTime() - Date.parse(restartedAt)) : p.restartSettleMin * MIN;
+  const rung = await recoveryRung(restartedAt, remainingMs, recoveryPolicyPath);
+  if (rung.choice === 'restart' && !restartedAt) return { kind: 'restart', sha, probes: moving };
+  if (rung.choice === 'wait') {
+    const why = restartedAt
+      ? `Waiting ${p.restartSettleMin} min to re-probe ${moving.join(', ')} after restart at ${restartedAt.slice(11, 16)}Z`
+      : `Waiting before restart for ${moving.join(', ')}: ${rung.rationale}`;
+    return { kind: 'none', why };
+  }
+  if (rung.choice === 'rollback' && restartedAt && remainingMs <= 0) return { kind: 'rollback', from: sha, to: s.prevSha!, probes: moving };
+  throw new Error(`Canary recovery decision refused: ${rung.rationale}`);
 }
 
 /** The rollback landed (install.json names `to`): record it and switch the state to the rolled-back build. Mutates `s`. */

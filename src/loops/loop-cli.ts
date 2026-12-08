@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { listAllLoops, listLoops, loopStatus, runLoop, runLoopCron, setLoopEnabled, unregisteredCronLoops, type AllLoopEntry, type LoopRegistryOptions } from './registry.js';
-import { checkLoops, countLoopStates, entriesFromRegistry, LOOP_STATES, notifyOwners, observeLoopCheck, pruneJudgment, pruneText, type RegistryAdapterDeps } from './checker.js';
+import { checkLoops, countLoopStates, entriesFromRegistry, LOOP_STATES, notifyOwners, observeLoopCheck, pruneJudgment, pruneText, publishJsonAtomic, type RegistryAdapterDeps } from './checker.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { verifyLoopPackage } from './package/verify.js';
 import { loopActivity } from './activity.js';
@@ -63,8 +63,10 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
   loop.command('status [id]').option('--all', 'Check all registered loops')
     .option('--json', 'Print JSON').option('--notify', 'Queue late/failing loops for their owners')
     .option('--prune', 'Judge idle retire · unregistered cleanup · sibling folding · alive ≤ 25')
-    .action((id: string | undefined, opts: { all?: boolean; json?: boolean; notify?: boolean; prune?: boolean }) => handle(async () => {
+    .option('--out <path>', 'With --all: publish the JSON report to this file atomically (temp + rename; never empty)')
+    .action((id: string | undefined, opts: { all?: boolean; json?: boolean; notify?: boolean; prune?: boolean; out?: string }) => handle(async () => {
       if (!opts.all) {
+        if (opts.out) throw new Error('loop status --out requires --all');
         if (!id) throw new Error('loop status requires an id or --all');
         await output(loopStatus(id), !!opts.json);
         return;
@@ -80,6 +82,7 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
       const prune = pruneJudgment(results, { now });
       observeLoopCheck(results, scope, { root, now });
       if (opts.notify) notifyOwners(results, { root, now });
+      if (opts.out) publishJsonAtomic(opts.out, { results, counts, scope, prune });
       if (opts.json) { await output({ results, counts, scope, prune }, true); return; }
       console.log('id\tstate\tlast run\texpected interval\towner\treason');
       for (const result of results) console.log(`${result.id}\t${result.state}\t${result.lastRunAt ?? '—'}\t${result.expectEveryMinutes === undefined ? '—' : `${result.expectEveryMinutes}m`}\t${result.owner ?? '—'}\t${result.reason}`);

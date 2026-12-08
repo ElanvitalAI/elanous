@@ -18,6 +18,20 @@ const step = (name: string, exit: number) => ({ name, exit });
 const ND: BaselineDiff = { receipt: '/e/nd/namediff.json', command: 'bun test x', headPass: 40, headFail: 2 };
 
 describe('redVerdict', () => {
+  test('each RED verdict preserves its complete classification', () => {
+    expect(redVerdict({ red: { failed: [step('focused', 1)] } })).toEqual({ kind: 'focused-only', tscTimeout: false, focusedRed: true, other: [] });
+    expect(redVerdict({ red: { failed: [step('changed-tsc', 124), step('focused', 1)] } })).toEqual({ kind: 'tsc-timeout', tscTimeout: true, focusedRed: true, other: [] });
+    expect(redVerdict({ red: { failed: [step('merge-main', 1)] } })).toEqual({ kind: 'merge-conflict', tscTimeout: false, focusedRed: false, other: [] });
+    expect(redVerdict({ red: { failed: [], failure: 'launcher-exit-before-dispatch' } })).toEqual({ kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] });
+    expect(redVerdict({ red: { failed: [step('infra-error', 1)] } })).toEqual({ kind: 'infra-only', tscTimeout: false, focusedRed: false, other: [] });
+    expect(redVerdict({ red: { failed: [step('rules-and-ratchets', 1)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['rules-and-ratchets=1'] });
+    expect(redVerdict({ red: { failed: [] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['no failed step recorded'] });
+    expect(redVerdict({ red: { failed: [step('merge-main', 1), step('focused', 1)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: true, other: ['merge-main=1'] });
+    expect(redVerdict({})).toBeNull();
+  });
+  test('merge-main errors other than conflict are not classified as merge conflicts', () => {
+    expect(redVerdict({ red: { failed: [step('merge-main', 2)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['merge-main=2'] });
+  });
   test('focused (+ baseline) only · tsc timeout · infra-only · mixed infra/regression · no step recorded', () => {
     expect(redVerdict({ red: { failed: [step('focused', 1), step('baseline-focused', 1)] } })?.kind).toBe('focused-only');
     expect(redVerdict({ red: { failed: [step('changed-tsc', 124)] } })).toEqual({ kind: 'tsc-timeout', tscTimeout: true, focusedRed: false, other: [] });
@@ -83,6 +97,12 @@ describe('decide on RED receipts (11-27 stopgap cases)', () => {
     expect(d.why).toContain('rules-and-ratchets=1');
     expect(d.why).not.toContain('infra-error');
     expect(d.card?.to).toEqual(['UX', 'TC']);
+  });
+  test('merge-main conflict refreshes while another exit remains a RED refusal', () => {
+    const conflict = decide(facts(red([step('merge-main', 1)]), { swept: true, exit: 0 }));
+    const error = decide(facts(red([step('merge-main', 2)]), { swept: true, exit: 0 }));
+    expect([conflict.action, conflict.cls]).toEqual(['refuse', 'merge-conflict']);
+    expect([error.action, error.cls, error.why]).toEqual(['refuse', 'pregate-red', 'pregate RED: merge-main=2']);
   });
   test('other red step → refuse pregate-red to the author', () => {
     const d = decide(facts(red([step('rules-and-ratchets', 1)]), { swept: true, exit: 0 }));

@@ -48,6 +48,7 @@ export { mcpResultImages, mcpAppResourceUriOf };
 import { creativeWidgetId } from '../../../../src/creative/widget-contract';
 import { appCardFromToolOutput, type AppCard } from '../../../../src/maturity/desktop-apps';
 import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, type InlineDecision } from './rich-widgets';
+import { mcpResultHtmls } from './html-artifact';
 import type { ScheduleProposal } from '../../../../src/domains/chat-schedule';
 import { foundValuesFromOutput, type FoundValues } from './found-values';
 import { mcpResultWorkbooks } from './workbook';
@@ -202,6 +203,10 @@ export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean 
   for (const pdf of mcpResultPdfs(rawOutput)) {
     if (!blocks.some(block => block.kind === 'pdf' && block.href === pdf.href)) blocks.push({ kind: 'pdf', ...pdf });
   }
+  // DESKTOP-HTML-ARTIFACT-WIDGET — a text/html report the tool named → the chat's HTML card (preview · beside · full screen).
+  for (const html of mcpResultHtmls(rawOutput)) {
+    if (!blocks.some(block => block.kind === 'html' && block.href === html.href)) blocks.push({ kind: 'html', ...html });
+  }
   const jobId = creativeWidgetId(rawOutput);
   if (jobId && !blocks.some((block) => block.kind === 'creative_widget' && block.id === jobId)) {
     blocks.push({ kind: 'creative_widget', id: jobId });
@@ -351,6 +356,8 @@ export type ChatBlock =
   | { kind: 'workbook'; name: string; data: string }
   | { kind: 'decision'; card: InlineDecision }
   | { kind: 'pdf'; href: string; pages?: number }
+  /** DESKTOP-HTML-ARTIFACT-WIDGET — an HTML report a tool named (text/html) · rendered as HtmlArtifactCard. */
+  | { kind: 'html'; href: string; title?: string }
   /** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록.
    *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
    *  quote(원문 구절) · sourceLabel(출처명 · 콘텐츠 데이터) · url(웹 근거 링크) ·
@@ -519,6 +526,9 @@ export interface ChatMessage {
   incomplete?: boolean;
   /** End of interim prose before the last tool call. */
   finalTextStart?: number;
+  /** BRILS-WORKED-FOR (예행 3 D13) — when the user's turn started (the final message's `timestamp` is its END, so a 39 s
+   *  turn whose one tool ran 1 s read «Worked for 1s»). «Worked for» counts from here. */
+  turnStartedAt?: number;
   /** Multimodal block list (Phase B-2). Absent on legacy messages.
    *  Used by `runChatTurnStreaming` to attach image content emitted
    *  via the SSE `image-block` event. */
@@ -973,6 +983,7 @@ export async function runChatTurnStreaming(
   ctx: ChatRuntimeContext,
   handlers: RunChatTurnStreamingHandlers = {},
 ): Promise<RunTurnResult> {
+  const turnStartedAt = Date.now();
   debugLog('webterm.chat.runturn.stream.start', {
     sessionId: ctx.sessionId,
     provider: ctx.provider,
@@ -1181,6 +1192,7 @@ export async function runChatTurnStreaming(
     text: res.text ?? '',
     ...(isIncompleteChatStopReason(res.stopReason) ? { incomplete: true } : {}),
     timestamp: Date.now(),
+    turnStartedAt,
     meta: { provider: ctx.provider, stopReason: res.stopReason },
     ...(hasSourceUsage(sourceUsage) && !isIncompleteChatStopReason(res.stopReason) ? { sourceUsage } : {}),
     ...(hasNonTextBlock ? { blocks: snapshot() } : {}),
@@ -1521,6 +1533,7 @@ export async function runChatTurnAcp(
   if (!sessionId) {
     throw new Error('runChatTurnAcp: sessionId required (daemon handshake first)');
   }
+  const turnStartedAt = Date.now();
   const blocks: ChatBlock[] = [];
   let textIdx = -1;
   let finalTextStart = 0;
@@ -1861,6 +1874,7 @@ export async function runChatTurnAcp(
       finalTextStart,
       ...(isIncompleteChatStopReason(stopReason) ? { incomplete: true } : {}),
       timestamp: Date.now(),
+      turnStartedAt,
       meta: { provider: ctx.provider, stopReason },
       ...(hasSourceUsage(sourceUsage) && !isIncompleteChatStopReason(stopReason) ? { sourceUsage } : {}),
       ...(hasNonTextBlock ? { blocks: snapshot() } : {}),

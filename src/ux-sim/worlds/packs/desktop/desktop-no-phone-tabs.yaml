@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-NO-PHONE-TABS
+    module: src/ux-sim/sim-world/desktop/desktop-no-phone-tabs.ts

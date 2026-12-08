@@ -70,4 +70,43 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: false, diff: 'missing artifact or unavailable decision did not stop the package' };
     return { ok: true };
   },
+}, {
+  id: 'AGGREGATE-POLICY-RIGHT-FILENAME',
+  title: 'Aggregate checks the artifact basename and a numeric policy threshold',
+  async run(ctx) {
+    const raw = parse(declaration);
+    raw.checks = parse(`
+- { id: filename, label: Brief filename, left: admin.budget.$filename, op: eq, right: mice.requirements.expected_filename, owner: admin }
+- { id: sources, label: Minimum sources, left: mice.requirements.source_count, op: gte, right: $policies.min_sources, owner: mice }
+`);
+    const missing = parseAggregateSpec(raw, { max_reassign: 1 });
+    const parsed = parseAggregateSpec(raw, { max_reassign: 1, min_sources: 2 });
+    if (!parsed.spec) return { ok: false, diff: parsed.errors.join(' | ') };
+    const spec = parsed.spec;
+    const dir = join(ctx.universeRoot, 'policy-artifacts');
+    mkdirSync(dir, { recursive: true });
+    const write = (id: string, role: string, filename: string, facts: Record<string, string | number>) => {
+      writeFileSync(join(dir, `${role}.artifact.json`), JSON.stringify({
+        apiVersion: 'elanous/elan-artifact@1', id, kind: 'doc', title: id, path: join(dir, filename),
+        producedBy: { elan: role, template: 'worker', role }, version: 1, facts,
+      }));
+    };
+    const run = (runId: string, filename: string, count: number) => {
+      write('mice.requirements', 'mice', 'sources.md', { expected_filename: 'brief.md', source_count: count });
+      write('admin.budget', 'admin', filename, { $filename: 'ignored.md' });
+      const { envelopes } = readArtifactEnvelopes(dir);
+      return runAggregate({ spec, root: ctx.universeRoot, runId,
+        parts: { mice: envelopes.filter(e => e.producedBy.role === 'mice'), admin: envelopes.filter(e => e.producedBy.role === 'admin') } });
+    };
+    const match = await run('match', 'brief.md', 2);
+    const wrongName = await run('wrong-name', 'draft.md', 2);
+    const tooFew = await run('too-few', 'brief.md', 1);
+    const observed = { match: match.checks, wrongName: wrongName.checks, tooFew: tooFew.checks, errors: missing.errors };
+    ctx.recorder.event('aggregate.policy-filename', observed);
+    return !missing.spec && missing.errors.includes('aggregate.checks[1].right: policy must be a finite nonnegative number')
+      && match.outcome === 'package-ok' && match.checks.length === 2 && match.checks.every(c => c.ok)
+      && wrongName.outcome === 'ask-owner' && wrongName.checks[0]?.id === 'filename' && wrongName.checks[0].ok === false
+      && tooFew.outcome === 'ask-owner' && tooFew.checks[1]?.id === 'sources' && tooFew.checks[1].ok === false
+      ? { ok: true } : { ok: false, diff: JSON.stringify(observed) };
+  },
 }];

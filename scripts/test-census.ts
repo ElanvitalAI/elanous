@@ -16,6 +16,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { XMLParser } from 'fast-xml-parser';
 import { spawnSyncText } from '../src/util/spawn-sync-output.js';
+import { releaseLine } from '../src/release-loop/release-line.js';
 
 type CaseAttempt = { report: string; document: number; seconds: number | null; result: 'passed' | 'failed' | 'skipped' };
 
@@ -509,7 +510,13 @@ function tsv(rows: CensusRow[], reportCount: number, gateDir: string, sourceRoot
 export function renderTestCensus(args: string[]): string {
   const root = process.cwd();
   const positional = args[0] && !args[0]!.startsWith('--') ? args[0] : undefined;
-  const gateDir = resolve(positional ?? join(process.env.HOME ?? '', '.elanous/release/0.3.5/gate-logs/cut'));
+  // Default = the last published board's cut logs (RELEASE-LINE-SINGLE-SOURCE · never a literal board).
+  const defaultGateDir = (): string => {
+    const released = releaseLine(0).lastReleased;
+    if (!released) throw new Error('no published board in this universe — pass the gate-log directory');
+    return join(process.env.HOME ?? '', '.elanous', 'release', released, 'gate-logs', 'cut');
+  };
+  const gateDir = resolve(positional ?? defaultGateDir());
   const sourceRootIndex = args.indexOf('--source-root');
   if (sourceRootIndex >= 0 && !args[sourceRootIndex + 1]) throw new Error('--source-root requires a directory');
   const sourceRoot = resolve(sourceRootIndex >= 0 ? args[sourceRootIndex + 1]! : root);

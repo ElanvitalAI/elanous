@@ -367,6 +367,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  - { graph: receipt-ledger-rollup, kpis: [] } # daily receipt retention
   # OP-PHASE-LEDGER C안 (대표 12-01 21:5x): 자원 계획관 RES-PLANNER — capacity 이동평균 ⊕ 예산 → resource-plan 행 · 서명은 이 pulse (graphs/triggers/res-planner.yaml)
   - { graph: res-planner, kpis: [] }
   - { graph: plugin-scout, kpis: [] }   # HAND-PLUGIN-SCOUT · 주간 플러그인 정찰 (graphs/triggers/plugin-scout.yaml names loop:guardian@1 back · D18 pair)
@@ -387,6 +388,7 @@ supervises:
   - { graph: rail-watch, kpis: [subs_kpi_breached] }                 # 우체국(post) sub absorbs: rail-watch (레일 회귀 즉시 카드)
   - { graph: gh-mirror, kpis: [subs_kpi_breached] }                  # 연료(fuel) · GitHub 예산 · 미러
   - { graph: codex-mirror, kpis: [subs_kpi_breached] }               # 연료(fuel) · HOSTS-FROM-REGISTRY-TAGS — codex 접근 토큰 미러(대상 = 원장 태그 role:codex-mirror · 고정 목록 없음)
+  - { graph: knowhow-harvest, kpis: [] }
   - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
   - { graph: host-change-react, kpis: [subs_kpi_breached] }          # 임대관(lease) · HOST-CHANGE-RECORD — 머신 변경 기록 → 수호자 인지 행 ⊕ 원장 health/retire ⊕ 미터 행(대표 12-06)
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
@@ -483,6 +485,7 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: reap-run, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: retry-once, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: classify, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: requeue, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }   # ELAN-IMMUNE-T0-WIRE: a requeued car lost from the lane queue → back under the queue lock (undo = drop-row)
   - { id: redeliver, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: reroute, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: rail-revert-proposal, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
@@ -915,7 +918,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
     name: 순찰대
     duty: 수명 순찰 ①카드 PR 없음 ②부모 없는 프로세스 ③임대 없는 부모 · 부검 감지
     absorbs: [run-supervisor, run-doctor, autopsy, stop-autoheal]
-    actions: [reap-run, retry-once, classify]
+    actions: [reap-run, retry-once, classify, requeue]   # requeue = ELAN-IMMUNE-T0-WIRE lane-queue patrol (kit/immune/queue-patrol.ts)
     policies: [zombie_runs_max, peer_silent_after_min, peer_stale_after_min]
     kpi: { text: "좀비 런 0 · 미분류 사망 0", name: zombie_runs, at_most: $policies.zombie_runs_max }
     every_min: $policies.patrol_every_min
@@ -1021,6 +1024,26 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normal: "every federation host answers the one-call baseline probe (ssh BatchMode)"
         normalize: []
         escalate: { to: l0, sla_min: $policies.host_baseline_case_sla_min }
+  # ── LOAD-NEURON-FIRE — the only judgment trigger (GUARDIAN-TO-ELAN-1 · 대표 12-03 05:1x «수호자는 엘란 변환 1순위»)
+  #   · graphs/policies/fed-cadence.yaml urgent_tokens[0]) ──
+  # 목적 (why judge): 감각 하나의 초과는 판단을 켜지 않는다 — 작은 신호가 영역(host · gate · supply)별로 문턱에 쌓일 때만
+  #   한 번 판단한다(kit/fire integrate-and-fire · "only their sum did"). 맥박마다·감각마다 LLM 판단은 돈과 소음이다; 판단은
+  #   문턱 점화에서만 일어나고 사다리 1단은 결정적으로 돈다(LLM 0 · 아래 actions).
+  # KPI 나무 (what it reads — 모두 $policies 참조, fire_* · 아래 policies: · regions/thresholds): 판단은 KPI 잎사귀 감각만 읽는다 —
+  #   host: host_load_per_cpu → load · timeout · red (fire_host_threshold)
+  #   gate: land/test/impl/review/release_slot_wait_p50 → red-all · refused · queue (fire_gate_threshold)
+  #   supply: hand_ready_per_idle · hand_utilization · hand_first_turn_fail_rate → ready-short · idle-hand (fire_supply_threshold)
+  #   판단 자체 KPI: fire_exhausted ≤ 0 — 점화마다 회복 또는 주인(kpi below).
+  # 세계 맥락 (world context): 서브 감각의 정상 정의·SLA는 각 서브 detector(normal:)와 *_case_sla_min 에 있다 — 판단은 그
+  #   방향으로만 오르고 여기서 재정의하지 않는다. 1머신(16GB·원격 없음)에서도 같다: 다른 호스트가 없으면 1단 route-away 가
+  #   못 하고 곧바로 2단 입력 줄이기로 오른다. 우편 = 점화 묶음 COS 30분 digest · 일급(card)만 OP(mail: 아래). 세계 안내
+  #   신선도 상한 world_guide_age_max_min(30분) — 세계 맥락이 낡으면 판단 근거도 낡다.
+  # 행동 사다리 (action ladder — cause → rungs · 마지막 단은 항상 fire-card, 침묵 없음 · 모든 단에 undo 있음):
+  #   host-overload: route-away → input-cut → vm-burst → fire-card
+  #   input-flood: input-cut → vm-burst → fire-card
+  #   under-supply: supply-proposal → fire-card
+  #   hands-idle: assign-proposal → fire-card
+  #   defect: defect-route → fire-card
   # GUARDIAN-TO-ELAN (대표 12-03 05:1x «수호자는 엘란 변환 1순위») — 신경 기관: 신호 누적 → 문턱 → 판단(apex · 표 안에서 고르기만)
   # → 행동 사다리 → N분 뒤 회복 확인. 사다리 1단은 결정적(LLM 이 막혀도 돈다) · 우편은 COS 30분 묶음 · 일급(card)만 OP.
   - id: neuron

@@ -153,7 +153,7 @@ import { createTurnEventBus } from './turn-events/bus.js';
 import { createNoticeDedupeGate, completionKey } from './turn-events/notice-dedupe.js';
 import { getAgentEventEmitter } from '../agent-events/emit.js';
 import { liveHandTitleReporter, createModelReporter } from '../seat/hand-tab-title.js';
-import { createAgentEventBridge } from './agent-event-bridge.js';
+import { createAgentEventBridge, createTerminalAgentStatus } from './agent-event-bridge.js';
 import { readCapsuleWakePolicy } from './orphan-completion-watch.js';
 import { createDeadWaitTracker, nextTuiHeaderRows } from './dead-wait.js';
 import { setBackgroundPendingProbe } from '../turn-capsule/background-pending.js';
@@ -473,7 +473,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const seatPassiveFlush = detectSeat(process.cwd()) !== null;
   const activeShellCapsules = new Set<string>();
   const agentEventSink = getAgentEventEmitter();
-  const agentEvents = createAgentEventBridge(agentEventSink); // ELN-AGENT-EVENT-PROTOCOL: no ELANOUS_EVENT_SOCKET → no-op
+  const terminalAgentStatus = createTerminalAgentStatus(process.stdout);
+  const agentEvents = createAgentEventBridge(agentEventSink, undefined, terminalAgentStatus);
   // HAND-NAME-NEUTRAL-DYNAMIC ①: a hand seat's els tab title follows its cell · space · model (turn start/end · off the turn path).
   const liveModel = async (): Promise<string | undefined> => {
     const [{ getUserConfig }, { configForSessionProviderTurn, getSessionProvider }] = await Promise.all([import('../user-config.js'), import('../tui-client/session-provider.js')]);
@@ -2208,7 +2209,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // 대시보드(src/dashboard/index.ts)와 같은 배선: 등록이 없으면 noteKey/notePaint 훅이
   // 전부 noop 이라 원격 호스트 실측처럼 줄이 0건으로 나온다. heartbeat 는 위 turnStartBeats 것을
   // 재활용하지 않는다 — 등록 프로브가 칠까지 잰다(창이 겹친다). teardown 에서 해제·dispose.
+  const { createInputLagRepair, repairInputLag } = await import('./input-lag-repair.js');
+  const inputLagRepair = createInputLagRepair();
   const inputLagProbe = createInputLagProbe({
+    onKeyToPaint: (ms) => { if (id) inputLagRepair.note(id, ms); },
     isBusy: () => busy,
     log: (category, event, data) => { debug.log(category, event, { ...data }); },
   });
@@ -4821,6 +4825,47 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     panelOpen: () => Boolean(shellApproval.active() || harnessAskUser.active()),
   }), () => null) : null;
   let simWatchTimer: ReturnType<typeof setInterval> | null = null;
+  const startCompaction = (compactSessionId: string, p90?: number): void => {
+    let compactStatus: string | null = null;
+    setBusy(true);
+    // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(압축): internal 문 관측.
+    try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: compactSessionId, eventId: compactSessionId, source: p90 === undefined ? 'slash:compact' : 'input-lag:compact' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
+    status = 'Compacting';
+    turnAbort = null;
+    turnDone = (async () => {
+      const { localChatModel } = await import('../tui-client/local-chat-turn.js');
+      const modelId = localChatModel(compactSessionId);
+      if (p90 !== undefined) return repairInputLag({ stateRoot: elanousStateRoot(), sessionId: compactSessionId, p90, modelId });
+      const { compactNextTuiSession } = await import('./slash/compact.js');
+      return compactNextTuiSession(compactSessionId, { force: true, modelId });
+    })()
+      .then((outcome) => {
+        if (tuiClosed || id !== compactSessionId) return;
+        if (outcome.fired) compactStatus = outcome.status ?? 'Compacted';
+        status = `${outcome.status ?? 'Compacted'} · Enter send`;
+      })
+      .catch((error: unknown) => {
+        if (tuiClosed || id !== compactSessionId) return;
+        status = `Compaction failed: ${safeStatusText(error instanceof Error ? error.message : String(error))}`;
+      })
+      .finally(() => {
+        if (tuiClosed || id !== compactSessionId) {
+          setBusy(false);
+          return;
+        }
+        session = loadSession(compactSessionId);
+        vanishReload ??= 'compact-reload';
+        messages = compactStatus !== null
+          ? displayAfterCompaction(compactSessionId, session?.messages, compactStatus)
+          : displayAfterReload(compactSessionId, session?.messages, p90 === undefined ? 'manual-compact' : 'input-lag-compact');
+        expandedToolBlocks.clear();
+        setBusy(false);
+        resetScroll('compaction');
+        settle();
+        render();
+      });
+    render();
+  };
   try {
     {
       const { createNextTuiWakeup, setNextTuiWakeupTool } = await import('../tui-client/next-wakeup.js');
@@ -5106,9 +5151,15 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // Raw mode is on and the loop is about to read (injectKey is a no-op before raw mode): items queued during boot —
     // the seat plan's restored active item, mail absorbed at boot — are woken here instead of waiting for a person to
     // type. Inside this try, so the finally always clears the interval.
+    terminalAgentStatus.open();
     queueIdleWatchdog.kick('boot');
     queueIdleTimer = setInterval(() => {
       queueIdleWatchdog.tick();
+      if (!busy && !tuiClosed && id && queue.count === 0 && isInternalWakeForeground()
+        && !editingQueuedItem && !tuiPendingKeyCount() && Date.now() - tuiLastHumanKeyAt() >= 1_000) {
+        const p90 = inputLagRepair.claim(id);
+        if (p90 !== null) startCompaction(id, p90);
+      }
       // QUEUE-FINISH-FIRST — a held item past its wait limit (P1 10 min · P2 20 min) or a closed coalescing window wakes the door.
       if (!busy && finishFirst.heldCount() > 0 && finishFirst.releaseDue(queuedForFinishFirst())) injectKey(queueWake);
     }, QUEUE_IDLE_TICK_MS);
@@ -6247,36 +6298,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             render();
             continue;
           }
-          const compactSessionId = id;
-          let manualCompactStatus: string | null = null;
-          setBusy(true);
-          // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(압축): internal 문 관측.
-          try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id, source: 'slash:compact' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
-          status = 'Compacting';
-          turnAbort = null;
-          turnDone = Promise.all([import('./slash/compact.js'), import('../tui-client/local-chat-turn.js')])
-            .then(([{ compactNextTuiSession }, { localChatModel }]) =>
-              compactNextTuiSession(compactSessionId, { force: true, modelId: localChatModel(compactSessionId) }))
-            .then((outcome) => {
-              if (outcome.fired) manualCompactStatus = outcome.status ?? 'Compacted';
-              status = `${outcome.status ?? 'Compacted'} · Enter send`;
-            })
-            .catch((error: unknown) => {
-              status = `Compaction failed: ${safeStatusText(error instanceof Error ? error.message : String(error))}`;
-            })
-            .finally(() => {
-              session = loadSession(compactSessionId);
-              vanishReload ??= 'compact-reload';
-              messages = manualCompactStatus !== null
-                ? displayAfterCompaction(compactSessionId, session?.messages, manualCompactStatus)
-                : displayAfterReload(compactSessionId, session?.messages, 'manual-compact');
-              expandedToolBlocks.clear();
-              setBusy(false);
-              resetScroll('compaction');
-              settle();
-              render();
-            });
-          render();
+          startCompaction(id);
           continue;
         }
         const resumeCommand = route?.id === 'session.resume' ? parseResumeCommand(submitted) : null;
@@ -6725,6 +6747,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       render();
     }
   } finally {
+    terminalAgentStatus.close();
     saveDisplaySnapshot('exit');
     tuiClosed = true;
     seatDriveBeat.release(); // SEAT-TUI-SINGLETON-PASSIVE — only removes the lease while it is still ours

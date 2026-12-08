@@ -35,11 +35,11 @@ import { fleetBatchScript, readFleetBatchExit } from './remote-fleet-batch.js';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
-import { missionDoorFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
+import { missionDoorFor, relayPreparationFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
 import { fleetBoards } from './release-line.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
-  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
+  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
   pregateVerdict, routeCandidate, shipBranchOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
 } from './index.js';
 
@@ -74,7 +74,7 @@ export interface ConductorPorts {
   authorSignal?(row: Record<string, unknown>): boolean;
   missionAvailable?(host: string): MissionDoorDecision;
   prepareRelayMission?(host: string): RelayPreparation;
-  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null): { ok: true; id?: string } | { ok: false; detail: string };
+  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null): { ok: true; id?: string } | { ok: false; detail: string; notStarted?: true };
   readMission?(host: string, batchId: string, missionId?: string): MissionRead;
   cancelMission?(host: string, batchId: string, missionId?: string): boolean;
   /** the boards to read: the working board, then the next `board.lookahead` scheduled boards (release line order) */
@@ -106,7 +106,7 @@ export interface ConductorPorts {
    *  its first auth failure · a success clears it) · absent = not reported. */
   brainReport?(host: string, brain: CapsuleBrain, result: { readonly ok: true } | { readonly ok: false; readonly error: string }): void;
   /** THE placement port — today `eln fleet batch` on the host (its fleet checkout made first when missing); the fleet pool later */
-  launch(host: string, batchId: string, goals: readonly BatchGoalRow[], env: Readonly<Record<string, string>>): { ok: boolean; detail: string };
+  launch(host: string, batchId: string, goals: readonly BatchGoalRow[], env: Readonly<Record<string, string>>): { ok: boolean; detail: string; notStarted?: true };
   /** the batch result text · null = not finished yet (or unreachable this tick) · `{ died }` = no batch process and no result,
    *  only an error (e.g. «setsid: command not found» on macOS 12-04) — nothing ran */
   /** batch.out text · null = still running · `died` = no batch process and no output (FLEET-BATCH-LIVENESS: an empty batch.err no
@@ -1435,7 +1435,7 @@ export function liveShipToHq(input: { host: string; branch: string; goalId: stri
 }
 
 /** `override.policy` = the same live ports on another policy (a test swaps placement.ssh_argv for a local fake hop · never a host). */
-export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetConductorPolicy } = {}): ConductorDeps {
+export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetConductorPolicy; readonly hostHoldReason?: (host: string) => string | null } = {}): ConductorDeps {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { seatStateRoot } = require('../../seat/seat-identity.js') as typeof import('../../seat/seat-identity.js');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1457,6 +1457,36 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   const capsuleRelayFacts = (body?: { kind: string; onHq: boolean; host: string }) => {
     const relay = require('../../llm/brain-relay/serve-facts.js') as typeof import('../../llm/brain-relay/serve-facts.js');
     return relay.liveRelayPinFacts(body);
+  };
+  const heldLaunchReason = (host: string): { ok: false; notStarted: true; detail: string } | null => {
+    if (override.hostHoldReason) {
+      const why = override.hostHoldReason(host);
+      if (why) return { ok: false, notStarted: true, detail: `host ${host} is held: ${why}` };
+    }
+    const lHold = readJson<Ledger | null>(join(dir, 'ledger.json'), null)?.hostHolds?.[host];
+    if (lHold && Date.parse(lHold.until) > Date.now()) {
+      return { ok: false, notStarted: true, detail: `host ${host} is held until ${lHold.until}: ${lHold.why}` };
+    }
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+      const localPolicy = join(stateRoot, 'resource-facts', 'policy.json');
+      const localLedger = rl.resourceLedgerPath(stateRoot);
+      const facts = rf.resourceFacts({
+        fresh: true,
+        ...(existsSync(localPolicy) ? { policyFile: localPolicy } : {}),
+        ...(existsSync(localLedger) ? { ledgerPath: localLedger } : {}),
+      });
+      const hostKey = host.toLowerCase();
+      const match = facts.hosts.find(h => h.host.toLowerCase() === hostKey)
+        ?? facts.retiredHosts?.find(h => h.host.toLowerCase() === hostKey);
+      if (match?.health === 'reserved') {
+        return { ok: false, notStarted: true, detail: `host ${host} is held: ${match.note ? `reserved (${match.note})` : 'reserved'}` };
+      }
+    } catch { /* fail-open when resource facts are unavailable in an isolated test */ }
+    return null;
   };
   const pgDir = join(dir, 'pregate');
   const ports: ConductorPorts = {
@@ -1591,12 +1621,24 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       const lease = spawnSync(bin!, args.map(arg => arg === '{host}' ? host : arg), {
         stdio: 'ignore', timeout: pl.readTimeoutSec * 1000,
       });
-      return lease.status === 0 ? { ok: true, url } : { ok: false, why: 'HQ relay lease renewal failed' };
+      // BRAIN-RELAY-SOURCE-MISSING (12-08): a spot host is not in the static allow-list, so the renewal above always refuses there —
+      // its relay token is the guardian's onboarding lease (guardian-spot-workers.yaml relay_leases) in this HQ's lease ledger.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const sl = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
+      const item = args[args.indexOf('lease') + 1] ?? '';
+      let leases: ReturnType<typeof sl.readStaticLeaseRecords> = [];
+      try { leases = sl.readStaticLeaseRecords(getElanousConfigDir()); } catch { /* no ledger = renewal alone decides */ }
+      return relayPreparationFor({ url, renewed: lease.status === 0, leases, item, host, nowMs: Date.now(), needMs: policy.yield.missionDeadlineMin * 60_000 });
     },
     launchMission: (host, batchId, goal, mission, repairPr) => {
-      if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, detail: 'unsafe host or batch id' };
+      if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, notStarted: true, detail: 'unsafe host or batch id' };
+      const held = heldLaunchReason(host);
+      if (held) return held;
       const relayUrl = mission.agent === ACP_HQ_RELAY ? mission.relayUrl : null;
       const work = missionPath(batchId);
+      const missionCommand = `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ELANOUS_MISSION_RELAY_HOST=${shellQuote(host)} ` : ''}eln mission run --agent ${mission.agent} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`;
       const local = join(dir, 'batches', `${batchId}.prompt.txt`);
       mkdirSync(dirname(local), { recursive: true });
       writeFileSync(local, goal);
@@ -1605,17 +1647,12 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       const target = `${host}:${pl.remoteWork.replace(/^~\//, '')}/${batchId}/prompt.txt`;
       const cp = spawnSync(pl.scpArgv[0]!, [...pl.scpArgv.slice(1), local, target], { encoding: 'utf8', timeout: pl.readTimeoutSec * 1000 });
       if (cp.status !== 0) return { ok: false, detail: 'mission prompt upload failed' };
-      const base = repairPr ? 'FETCH_HEAD' : 'origin/main';
-      const fetchRepair = repairPr ? `git fetch -q origin pull/${repairPr}/head || exit 1` : ':';
       const launch = [
         missionPathEnv,
         `w=${work}`,
-        fleetCheckoutScript(policy),
-        fetchRepair,
-        `git worktree add -q --detach "$w/tree" ${base} || exit 1`,
-        'cd "$w/tree" || exit 1',
+        fleetMissionCheckoutScript(policy, repairPr ?? null),
         '[ ! -e "$w/cancel" ] || exit 1',
-        `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ELANOUS_MISSION_RELAY_HOST=${shellQuote(host)} ` : ''}eln mission run --agent ${mission.agent} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`,
+        missionCommand,
         'mv "$w/receipt.tmp" "$w/receipt.json"',
       ].join('\n');
       const body = `(sh -c ${shellQuote(launch)} || touch ${work}/failed) > ${work}/launch.log 2>&1`;
@@ -1666,17 +1703,19 @@ ${cmd}`, pl.readTimeoutSec);
 ${cmd}`, pl.readTimeoutSec).status === 0;
     },
     launch: (host, batchId, goals, env) => {
-      if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, detail: 'unsafe host or batch id' };
+      if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, notStarted: true, detail: 'unsafe host or batch id' };
+      const held = heldLaunchReason(host);
+      if (held) return held;
       const universe = captured ??= captureCurrentUniverse(stateRoot);
-      if ('error' in universe) return { ok: false, detail: universe.error };
+      if ('error' in universe) return { ok: false, notStarted: true, detail: universe.error };
       const work = `${pl.remoteWork}/${batchId}`;
       const local = join(dir, 'batches', `${batchId}.goals.json`);
       writeJson(join(dir, 'batches', `${batchId}.dispatch.json`), { host, universe: universe.stamp, goals: goals.map((goal) => goal.id) });
       writeJson(local, goals);
       const mk = remote(host, `mkdir -p ${remoteHomePath(work)}`, pl.readTimeoutSec);
-      if (mk.status !== 0) return { ok: false, detail: `mkdir: ${String(mk.stderr || mk.error || mk.status).trim()}` };
+      if (mk.status !== 0) return { ok: false, notStarted: true, detail: `mkdir: ${String(mk.stderr || mk.error || mk.status).trim()}` };
       const cp = spawnSync(pl.scpArgv[0]!, [...pl.scpArgv.slice(1), local, `${host}:${work.replace(/^~\//, '')}/goals.json`], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: pl.readTimeoutSec * 1000 });
-      if (cp.status !== 0) return { ok: false, detail: `scp: ${String(cp.stderr || cp.error || cp.status).trim()}` };
+      if (cp.status !== 0) return { ok: false, notStarted: true, detail: `scp: ${String(cp.stderr || cp.error || cp.status).trim()}` };
       const script = fleetBatchScript({ universe, workDir: work, runId: batchId }, loadRemoteUniversePolicy(), fleetCheckoutScript(policy), env);
       const r = remote(host, `bash -l -s && test -s ${remoteHomePath(`${work}/batch.pid`)}`, pl.launchTimeoutSec, script);
       return r.status === 0 ? { ok: true, detail: 'launched' } : { ok: false, detail: String(r.stderr || r.error || `exit ${r.status}`).trim() };

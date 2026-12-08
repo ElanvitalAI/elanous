@@ -1,0 +1,87 @@
+# Run from the demo project root: eln elan organs --run weekly-rnd-rollup --mission "이번 주 지연 과제와 내가 결정할 것 알려줘" --context "$PWD" --folder ./weekly-package --project rnd-weekly
+apiVersion: elanous/elan-organ@1
+id: weekly-rnd-rollup
+title: Weekly R&D rollup
+goal: Package the weekly task rollup, delays, decision items and one-page report for owner sign-off
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: "Convene the weekly rollup" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Recover a failed division or package worker lease" }
+  - { role: physical-ai, kind: task, template: weekly-rnd-rollup, isolation: none, max: $policies.one_per_dept, brain: brain-base, duty: "Collect only physical-ai from physical-ai-rnd-tasks.xlsx" }
+  - { role: ai, kind: task, template: weekly-rnd-rollup, isolation: none, max: $policies.one_per_dept, brain: brain-base, duty: "Collect only ai from ai-rnd-tasks.xlsx" }
+  - { role: robotics, kind: task, template: weekly-rnd-rollup, isolation: none, max: $policies.one_per_dept, brain: brain-base, duty: "Collect only robotics from robotics-rnd-tasks.xlsx" }
+  - { role: rollup, kind: task, after: [physical-ai, ai, robotics], template: weekly-rnd-rollup, isolation: none, max: $policies.one_per_dept, brain: brain-base, duty: "Write the rollup workbook from the upstream division artifacts" }
+  - { role: delay-judge, kind: task, after: [physical-ai, ai, robotics, rollup], template: weekly-rnd-rollup, isolation: none, max: $policies.one_per_dept, brain: brain-base, duty: "Cross-check the workbook against upstream collector artifacts and write the delays and decision JSON" }
+  - { role: report-writer, kind: task, after: [physical-ai, ai, robotics, rollup, delay-judge], template: weekly-rnd-rollup, isolation: none, max: $policies.one_per_dept, brain: brain-base, duty: "Write the one-page report from the upstream rollup, delays and decision artifacts" }
+form:
+  source: unit-list
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, rollup, doctor]
+verbs:
+  - { verb: research }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: captain
+  arg: { max_edits: $policies.arg_max_edits, allowed_kinds: [agent], authority: [repair, add-node] }
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.artifact, organ.aggregate, organ.dissolved]
+  subscribers: [convener, doctor, physical-ai, ai, robotics, rollup, delay-judge, report-writer]
+package:
+  package:
+    id: weekly-rnd-package
+    title: Weekly R&D package
+    parts:
+      - { role: physical-ai, artifact: rnd.division.physical-ai, required: true }
+      - { role: ai, artifact: rnd.division.ai, required: true }
+      - { role: robotics, artifact: rnd.division.robotics, required: true }
+      # the checks read the delivered workbook's Totals row, not the envelope's claim (Terra #43854: a corrupt cell must not pass)
+      - { role: rollup, artifact: rnd.rollup, required: true, cells: { sheet: 과제, key: 과제ID, row: Totals, facts: { task_count: Task count, delayed_count: Delayed, at_risk_count: At risk, budget_total: 예산(백만원), spent_total: 집행(백만원) } } }
+      - { role: delay-judge, artifact: rnd.delays, required: true }
+      - { role: delay-judge, artifact: rnd.decisions, required: true }
+      - { role: report-writer, artifact: rnd.report, required: true }
+      - { role: report-writer, artifact: rnd.pdf, required: false }
+      - { role: report-writer, artifact: rnd.report.ko.pdf, required: false }
+  checks:
+    - { id: task_count, label: "task_count across divisions", left: rnd.rollup.task_count, op: eq, right: { sum: [rnd.division.physical-ai.task_count, rnd.division.ai.task_count, rnd.division.robotics.task_count] }, owner: rollup }
+    - { id: delayed_count, label: "delayed_count across divisions", left: rnd.rollup.delayed_count, op: eq, right: { sum: [rnd.division.physical-ai.delayed_count, rnd.division.ai.delayed_count, rnd.division.robotics.delayed_count] }, owner: rollup }
+    - { id: budget_total, label: "budget_total across divisions", left: rnd.rollup.budget_total, op: eq, right: { sum: [rnd.division.physical-ai.budget_total, rnd.division.ai.budget_total, rnd.division.robotics.budget_total] }, tolerance: $policies.budget_tolerance, owner: rollup }
+    - { id: delay-list, label: "Delayed tasks listed", left: rnd.rollup.delayed_count, op: eq, right: rnd.delays.delayed_count, owner: delay-judge }
+    - { id: ko-pdf-qc, label: "한국어 PDF 존재 및 QC PASS", left: rnd.report.ko_pdf_qc, op: eq, right: rnd.report.ko.pdf.qc_pass, owner: report-writer }
+  conflict: { site: elan.organ.aggregate-conflict, max_reassign: $policies.max_reassign, repair_owner: true }
+sign_off:
+  wait_min: $policies.sign_off_wait_min
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  budget_tolerance: 0.000001
+  priority: 3
+  one_per_dept: 1
+  units_min: 1
+  window_min: 1440
+  idle_dissolve_min: 60
+  elan_runs_max: 14
+  wall_min: 120
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 1
+  max_reassign: 1
+  sign_off_wait_min: 30   # the owner has 30 minutes on the sign-off card (no answer = human.timeout · undelivered)

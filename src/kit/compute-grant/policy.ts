@@ -1,7 +1,8 @@
 // kit/compute-grant — policy (graphs/policies/compute-grant.yaml) · codes · seat tokens. 🔗 내부 문서 `COMPUTE-GRANT`
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 
 export interface GrantJobSpec {
@@ -21,7 +22,10 @@ export interface GrantPolicy {
   jobs: Record<string, GrantJobSpec>;
 }
 
-export const COMPUTE_GRANT_POLICY_PATH = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'compute-grant.yaml');
+// BRILS-REHEARSAL-1208 P0: the desktop main bundles this module and runs on Electron's Node, where Bun's `import.meta.dir`
+// is undefined — `join(undefined, …)` threw at module load («A JavaScript error occurred in the main process», no window).
+const HERE = typeof import.meta.dir === 'string' ? import.meta.dir : dirname(fileURLToPath(import.meta.url));
+export const COMPUTE_GRANT_POLICY_PATH = join(HERE, '..', '..', '..', 'graphs', 'policies', 'compute-grant.yaml');
 
 const num = (v: unknown, d: number, min = 0): number => (typeof v === 'number' && Number.isFinite(v) && v >= min ? v : d);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -10,6 +11,7 @@ import { CliUserError } from './cli-user-error.js';
 import '../../scripts/release-loop/resume-test-traffic.js';
 import { getSchedule, setSchedule } from '../release-loop/release-schedule.js';
 import type { RehearsalDeps } from '../release-loop/rehearsal.js';
+import type { ResourceFacts } from '../kit/resource-facts/types.js';
 import { LIGHT_RC_DEFAULT_SHARDS, type LightRcResult } from '../release-loop/light-rc.js';
 import type { ResumeReleaseDeps } from '../../scripts/release-loop/resume-release.js';
 import { tmpdir } from 'node:os';
@@ -28,6 +30,13 @@ import { readActiveForceReleaseRun } from './release-single-flight.js';
 import { appendGateShardLedger, gateShardLedgerPath, readGateShardLedger, type GateShardLedgerRow } from '../release-loop/gate-shard-ledger.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { runGateNode } from '../../scripts/release-loop/gate-node.js';
+
+function approvedPaidCloudFacts(host: string): ResourceFacts {
+  return {
+    hosts: [{ host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'ok', priority: 1, ncpu: 2, note: null, source: 'test' }],
+    warmPoolQuotas: {}, accounts: [], accountNames: {}, review: {} as ResourceFacts['review'], llm: {} as ResourceFacts['llm'], caps: {} as ResourceFacts['caps'],
+  } as unknown as ResourceFacts;
+}
 
 const releaseCliTestCheckout = codeRevision() ?? '';
 const verifiedMainForCliTests = releaseCliTestCheckout;
@@ -365,6 +374,7 @@ test('rehearsal recovery records evidence from the CLI default resumeGate path',
   const rehearsalDeps: RehearsalDeps = {
     now: () => new Date('2026-10-26T06:00:00Z'),
     cloudVmAdapter: { start: async () => {}, stop: async () => {}, status: async () => ({ host: 'aws1', state: 'running' }) },
+    resourceFacts: approvedPaidCloudFacts('aws1'),
     shardPlan: () => ({ shards: 2, testFiles: 7, gatePlanShards: 2,
       resources: { cpus: 2, freeBytes: 2e9, totalBytes: 4e9 }, unmeasured: null }),
     lightRc: async () => ({ version: fixture.version, base: fixture.sha, measuredCommit: fixture.sha, worktreeHead: fixture.sha,
@@ -411,6 +421,7 @@ test('rehearsal recovery keeps missing gate measurement unknown', async () => {
   const rehearsalDeps: RehearsalDeps = {
     now: () => new Date('2026-10-26T06:00:00Z'),
     cloudVmAdapter: { start: async () => {}, stop: async () => {}, status: async () => ({ host: 'aws1', state: 'running' }) },
+    resourceFacts: approvedPaidCloudFacts('aws1'),
     shardPlan: () => ({ shards: 2, testFiles: 7, gatePlanShards: 2, resources: { cpus: 2, freeBytes: 2e9, totalBytes: 4e9 }, unmeasured: null }),
     lightRc: async () => ({ version: fixture.version, base: fixture.sha, measuredCommit: fixture.sha, worktreeHead: fixture.sha,
       importerTests: 0, introduced: null, preexisting: null, unclassified: 1, alwaysInclude: 0, alwaysIncludeMissing: [],
@@ -478,6 +489,7 @@ test('rehearsal CLI no-option tick forwards planned shards and records a measure
     schedules: () => [{ version, cutAt } as ReturnType<NonNullable<RehearsalDeps['schedules']>>[number]],
     git: args => ({ rc: 0, stdout: args[0] === 'rev-parse' ? 'a'.repeat(40) : '' }),
     leakCheck: () => ({ status: 0 }),
+    resourceFacts: approvedPaidCloudFacts('aws1'),
     cloudVmAdapter: { start: async () => {}, stop: async () => {}, status: async () => ({ host: 'aws1', state: 'running' }) },
     shardPlan: () => ({ shards: 2, testFiles: 7, gatePlanShards: 4, resources: { cpus: 2, freeBytes: 2e9, totalBytes: 4e9 }, unmeasured: 'sufficiency threshold not measured' }),
     lightRc: async (_version, _checkout, selection) => {
@@ -594,7 +606,7 @@ describe('release checklist CLI', () => {
     const run = async (track: string, ...args: string[]) => {
       process.env.ELANOUS_TRACK = track;
       const cmd = new Command(); registerReleaseCommands(cmd);
-      await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' });
+      await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' });
     };
     try {
       const title = '대상 경로: src/release-loop/checklist.ts\n- 완료 경계 코드: green 권한 검사\n- 완료 경계 실물: CLI actor 판정\n- 완료 경계 증거 명령: bun test src/cli/release-cli.test.ts';
@@ -609,7 +621,7 @@ describe('release checklist CLI', () => {
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'GREEN-OP')?.status).toBe('red');
       await run('OP', 'set', 'GREEN-OP', '--status', 'green');
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'GREEN-OP')?.status).toBe('green');
-      await run('OP/q1', 'set', 'GREEN-OP', '--status', 'green');
+      await expect(run('OP/q1', 'set', 'GREEN-OP', '--status', 'green')).rejects.toThrow('judge-only');
 
       await run('OPC', 'add', 'GREEN-OPC', title);
       await run('OPC', 'set', 'GREEN-OPC', '--status', 'green');
@@ -627,7 +639,7 @@ describe('release checklist CLI', () => {
     setElanousConfigDir(dir);
     const output = spyOn(console, 'log').mockImplementation(() => {});
     const error = spyOn(console, 'error').mockImplementation(() => {});
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' }); };
     const good = '대상 경로: src/release-loop/checklist.ts\n- 완료 경계 코드: 검사기 변경\n- 완료 경계 실물: CLI 저장\n- 완료 경계 증거 명령: bun test src/release-loop/checklist.test.ts';
     try {
       process.chdir(repo);
@@ -662,7 +674,7 @@ describe('release checklist CLI', () => {
     const error = spyOn(console, 'error').mockImplementation((line: string) => { errors.push(line); });
     const run = async (...args: string[]) => {
       const cmd = new Command(); registerReleaseCommands(cmd);
-      await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' });
+      await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' });
     };
     const prefix = '대상 경로: src/release-loop/checklist.ts\n- 완료 경계 코드: 검사기 변경\n- 완료 경계 실물: CLI 저장\n- 완료 경계 증거 명령: ';
     try {
@@ -687,11 +699,22 @@ describe('release checklist CLI', () => {
     const error = spyOn(console, 'error').mockImplementation(() => {});
     const run = async (version: string, ...args: string[]) => {
       const cmd = new Command(); registerReleaseCommands(cmd);
-      await cmd.parseAsync(['release', 'checklist', '--version', version, ...args], { from: 'user' });
+      await cmd.parseAsync(['release', 'checklist', '--version', version, ...withChecklistProof(args)], { from: 'user' });
     };
     try {
       await run('9.9.8', 'add', 'SHARED', '운영 칸', '--kind', 'ops');
-      await run('9.9.9', 'add', 'SHARED', '대상 경로: src/release-loop/checklist.ts', '--kind', 'code', '--allow-duplicate-id');
+      const contractPath = join(dir, 'contract.json');
+      writeFileSync(contractPath, JSON.stringify({
+        contract: 'goal-contract@1',
+        core: [{
+          id: 'retitle',
+          claim: 'Strict retitle validates the target path in every version.',
+          security4: 'none',
+          proof: { kind: 'test', ref: 'src/cli/release-cli.test.ts', status: 'exists' },
+        }],
+        edges_none_reason: 'This fixture covers cross-version title validation.',
+      }));
+      await run('9.9.9', 'add', 'SHARED', '대상 경로: src/release-loop/checklist.ts', '--kind', 'code', '--allow-duplicate-id', '--contract', contractPath);
       await expect(run('9.9.8', 'retitle', 'SHARED', '운영 새 제목', '--strict')).rejects.toThrow('첫 줄 대상 경로');
       expect(listChecklist('9.9.8').items[0]?.title).toBe('운영 칸');
       expect(listChecklist('9.9.9').items[0]?.title).toBe('대상 경로: src/release-loop/checklist.ts');
@@ -722,7 +745,7 @@ describe('release checklist CLI', () => {
       process.chdir(repo);
       const run = async (id: string, title: string) => {
         const cmd = new Command(); registerReleaseCommands(cmd);
-        await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', 'add', id, title, '--strict'], { from: 'user' });
+        await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(['add', id, title, '--strict'])], { from: 'user' });
       };
       const boundary = '\n- 완료 경계 코드: 파일 생성\n- 완료 경계 실물: 파일 확인\n- 완료 경계 증거 명령: bun test';
       await expect(run('NOREF', `대상 경로: bin/new-tool\n신설: bin/new-tool${boundary}`)).rejects.toThrow('origin/main Git 조회 실패');
@@ -746,10 +769,10 @@ describe('release checklist CLI', () => {
   test('actual isolated skip-note exits nonzero for a stale title so dispatcher does not mark it sent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'release-skip-note-cli-'));
     setElanousConfigDir(dir);
-    const run = (...args: string[]) => simCli(['release', 'checklist', '--version', '9.9.9', ...args], {
+    const run = (...args: string[]) => simCli(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], {
       allowPaths: [['release', 'checklist']], stateRoot: dir,
     });
-    const actualCli = (...args: string[]) => simCli(['--test', dir, 'release', 'checklist', '--version', '9.9.9', ...args], {
+    const actualCli = (...args: string[]) => simCli(['--test', dir, 'release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], {
       allowPaths: [['release', 'checklist']], stateRoot: dir, cwd: join(import.meta.dir, '..', '..'),
     });
     try {
@@ -773,7 +796,7 @@ describe('release checklist CLI', () => {
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('--version', '9.9.8', 'add', 'A', '절 칸', '--ref', 'package.json#§1');
       await run('--version', '9.9.9', 'add', 'B', '파일 칸', '--ref', 'package.json');
@@ -812,7 +835,7 @@ describe('release checklist CLI', () => {
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
     const observation = spyOn(debug, 'log').mockImplementation((category, event, data) => { if (category === 'release.checklist' && event === 'refs-lint') logs.push(data); });
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       process.chdir(join(repo, 'docs', 'sub'));
       expect(refRoots()).toContain(repo);
@@ -846,7 +869,7 @@ describe('release checklist CLI', () => {
     }) as typeof process.stdout.write);
     const log = spyOn(console, 'log').mockImplementation(() => {});
     const cli = new Command(); registerReleaseCommands(cli);
-    const run = (...args: string[]) => cli.parseAsync(['release', ...args], { from: 'user' });
+    const run = (...args: string[]) => cli.parseAsync(['release', ...withChecklistProof(args)], { from: 'user' });
     const rubric = (s: number) => `루브릭: A1 E2 R1 D0 M1 B0 S${s} X0`;
     try {
       const ledger = join(dir, 'release', 'features.sqlite');
@@ -905,7 +928,7 @@ describe('release checklist CLI', () => {
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('--version', '9.9.9', 'add', 'K1', '첫 칸');
       await run('--version', '9.9.9', 'set', 'K1', '--status', 'red', '--evidence', '#1');
@@ -922,7 +945,7 @@ describe('release checklist CLI', () => {
       const cmd = new Command(); registerReleaseCommands(cmd);
       const release = cmd.commands.find((c) => c.name() === 'release')!;
       // recover-landing is part of this PR's CLI surface; keep the registered command and its help discoverable.
-      expect(release.commands.map((c) => c.name())).toEqual(['status', 'critpath', 'gate-shards', 'schedule', 'place', 'rebalance', 'budget', 'pull-forward', 'checklist', 'prepare', 'yank', 'publish', 'tag', 'verify', 'notes', 'cut-branch', 'run', 'traffic-prep', 'preflight', 'light-rc', 'resume', 'recover', 'recover-landing', 'gate-history', 'rehearsal', 'auto-start']);
+      expect(release.commands.map((c) => c.name())).toEqual(['status', 'critpath', 'graph', 'cadence', 'line', 'current', 'revision', 'gate-shards', 'schedule', 'place', 'rebalance', 'rollover-stranded', 'budget', 'pull-forward', 'checklist', 'prepare', 'yank', 'publish', 'tag', 'verify', 'notes', 'cut-branch', 'run', 'traffic-prep', 'preflight', 'light-rc', 'resume', 'recover', 'recover-landing', 'gate-history', 'rehearsal', 'auto-start']);
       expect(release.commands.find((c) => c.name() === 'recover-landing')!.helpInformation()).toContain('착지 알림 수동 재생 입구');
       expect(release.commands.find((c) => c.name() === 'prepare')!.helpInformation()).toContain('네트워크 쓰기 없음');
       expect(release.commands.find((c) => c.name() === 'publish')!.helpInformation()).toContain('--notes-file <file>');
@@ -940,7 +963,7 @@ describe('release checklist CLI', () => {
     const dir = mkdtempSync(join(tmpdir(), 'release-postpub-cli-'));
     setElanousConfigDir(dir);
     const output = spyOn(console, 'log').mockImplementation(() => {});
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('add', 'POSTPUB-VERIFY', '발행 뒤 실측', '--kind', 'postpub', '--proof-universe', 'ops-synthetic', '--proof-command', 'eln sim run postpub');
       expect(listChecklist('9.9.9').items[0]?.kind).toBe('postpub');
@@ -963,7 +986,7 @@ describe('release checklist CLI', () => {
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('add', 'R1', 'refs cell', '--ref', 'package.json');
       await run('add', 'R0', 'no refs');
@@ -987,7 +1010,7 @@ describe('release checklist CLI', () => {
     expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
     setElanousConfigDir(dir);
     const before = process.cwd();
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' }); };
     const output = spyOn(console, 'log').mockImplementation(() => {});
     try {
       await run('add', 'R1', 'refs cell');
@@ -1009,7 +1032,7 @@ describe('release checklist CLI', () => {
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('add', 'A', 'release', '--owner', 'TC/rel');
       await run('add', 'B', 'parent', '--owner', 'TC');
@@ -1058,7 +1081,7 @@ describe('release checklist CLI', () => {
     const run = async (...args: string[]) => {
       const cmd = new Command();
       registerReleaseCommands(cmd);
-      await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' });
+      await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' });
     };
     try {
       await run('add', 'K1', 'carry', '--version', '0.2.9');
@@ -1068,7 +1091,7 @@ describe('release checklist CLI', () => {
       await run('move', 'K1', '--from', '0.2.10', '--to', '0.2.11', '--reason', 'needs more work');
       const entries = checklistHistory('K1');
       expect(entries.map(({ version, field }) => [version, field])).toEqual([
-        ['0.2.9', 'add'], ['0.2.10', 'move'], ['0.2.11', 'move'],
+        ['0.2.9', 'add'], ['0.2.10', 'move'], ['0.2.10', 'writer'], ['0.2.11', 'writer'], ['0.2.11', 'move'],
       ]);
       expect(entries.filter(({ field }) => field === 'move').map(({ from, to, at, reason }) => ({ from, to, at, reason }))).toEqual([
         { from: '0.2.9', to: '0.2.10', at: expect.any(String), reason: 'next cut' },
@@ -1077,7 +1100,7 @@ describe('release checklist CLI', () => {
       expect(entries.every(({ id, at }) => id === 'K1' && !Number.isNaN(Date.parse(at)))).toBe(true);
       expect(entries.every((entry, index) => index === 0 || entry.at >= entries[index - 1]!.at)).toBe(true);
       expect(checklistHistory('OTHER').map(({ field }) => field)).toEqual(['add']);
-      expect(listChecklist('0.2.11').history.at(-1)).toMatchObject({ field: 'move', reason: 'needs more work' });
+      expect(listChecklist('0.2.11').history.find((entry) => entry.field === 'move')).toMatchObject({ reason: 'needs more work' });
     } finally {
       output.mockRestore(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true });
       if (oldTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = oldTrack;
@@ -1091,7 +1114,7 @@ describe('release checklist CLI', () => {
     process.env.ELANOUS_TRACK = 'OP';
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('add', 'L13e', '옛 제목', '--version', '0.2.9');
       await run('set', 'L13e', '--version', '0.2.9', '--status', 'green');
@@ -1100,8 +1123,8 @@ describe('release checklist CLI', () => {
       await run('move', 'L13e', '--from', '0.2.9', '--to', '0.2.10', '--reason', 'next release');
       await run('history', 'L13e', '--json');
       const rows = JSON.parse(lines.at(-1)!);
-      expect(rows.map((row: { field: string }) => row.field)).toEqual(['add', 'status', 'title', 'evidence.add', 'move']);
-      expect(rows.at(-1)).toMatchObject({ version: '0.2.10', from: '0.2.9', to: '0.2.10' });
+      expect(rows.map((row: { field: string }) => row.field)).toEqual(['add', 'status', 'title', 'evidence.add', 'move', 'writer']);
+      expect(rows.find((row: { field: string }) => row.field === 'move')).toMatchObject({ version: '0.2.10', from: '0.2.9', to: '0.2.10' });
       await run('claim', 'L13e', '--version', '0.2.10', '--by', 'TC');
       lines.length = 0;
       await run('history', 'L13e');
@@ -1124,7 +1147,7 @@ describe('release checklist CLI', () => {
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('--version', '9.9.9', 'add', 'K1', 'real version');
       await run('status', '--version', '9.9.9', '--json');
@@ -1142,7 +1165,7 @@ describe('release checklist CLI', () => {
     const lines: string[] = [];
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('seed', '--version', '0.2.5', '--from', join(import.meta.dir, '..', '..', 'docs/ROADMAP-releases-0.2.5-and-0.2.6-2026-09-29.md'));
       await run('status', '--version', 'graph', '--json');
@@ -1165,7 +1188,7 @@ test('isolated checklist ledger skips HQ adjudication and records the bypass', a
   const error = spyOn(console, 'error').mockImplementation(() => {});
   const previous = process.exitCode;
   const hq: HqDeps = { store: { read: () => { throw new Error('HQ adjudicator contacted'); }, cas: () => { throw new Error('HQ adjudicator contacted'); } } };
-  const run = async (...args: string[]) => { const cli = new Command(); registerReleaseCommands(cli, {}, {}, hq); await cli.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
+  const run = async (...args: string[]) => { const cli = new Command(); registerReleaseCommands(cli, {}, {}, hq); await cli.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' }); };
   try {
     process.exitCode = 0;
     await run('add', 'K1', 'Isolated');
@@ -1181,7 +1204,7 @@ test('isolated checklist ledger skips HQ adjudication and records the bypass', a
 test('actual isolated checklist CLI ignores a foreign HQ lease without an override', () => {
   const dir = mkdtempSync(join(tmpdir(), 'release-hq-child-'));
   const store = fileLeaseStore(join(dir, 'hq', 'lease.json'), () => 100);
-  const run = (...args: string[]) => spawnSync('bun', ['bin/elanous.mjs', `--test=${dir}`, 'release', 'checklist', '--version', '9.9.9', ...args],
+  const run = (...args: string[]) => spawnSync('bun', ['bin/elanous.mjs', `--test=${dir}`, 'release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)],
     { cwd: join(import.meta.dir, '..', '..'), encoding: 'utf8', timeout: 60_000 });
   try {
     expect(store.cas(null, serializeLease({ holder: 'other-host', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
@@ -1206,7 +1229,7 @@ test('isolated schedule and evidence writes bypass the lease; a schedule targeti
   try {
     const cli = new Command();
     registerReleaseCommands(cli, {}, { run: () => ({ status: 0, stdout: '[]', stderr: '' }) }, hq);
-    const run = async (...args: string[]) => cli.parseAsync(['release', ...args], { from: 'user' });
+    const run = async (...args: string[]) => cli.parseAsync(['release', ...withChecklistProof(args)], { from: 'user' });
     expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
     process.exitCode = 0;
     await run('schedule', 'set', '--version', '9.9.9', '--cut-at', '2026-10-04T12:00+09:00');
@@ -1241,7 +1264,7 @@ test('place and rebalance refuse a foreign HQ before writing the schedule ledger
     process.env.ELANOUS_TRACK = 'OP';
     const cli = new Command();
     registerReleaseCommands(cli, { ledgerRoot: ledger }, {}, hq);
-    const run = (...args: string[]) => cli.parseAsync(['release', ...args], { from: 'user' });
+    const run = (...args: string[]) => cli.parseAsync(['release', ...withChecklistProof(args)], { from: 'user' });
     await run('checklist', 'add', 'K1', 'Fixture', '--version', '9.9.9', '--owner', 'OP', '--priority', 'P1', '--deadline-version', '9.9.9');
     setSchedule('9.9.9', { cutAt: '2099-10-04T12:00+09:00', landBy: '2099-10-04T11:00+09:00' }, 'fixture', ledger);
     expect(store.cas(null, serializeLease({ holder: 'msb1', generation: 2, acquiredAt: 100, renewedAt: 100, ttlSeconds: 1500 }))).toBe(true);
@@ -1548,9 +1571,9 @@ describe('release run CLI', () => {
       await run('--if-ready', '--publish-at', '2099-10-09T20:00+09:00');
       await run();
       expect(inputs).toEqual([
-        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', publishAt: '2099-10-09T11:00:00.000Z', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
-        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', publishAt: '2099-10-09T11:00:00.000Z', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
-        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
+        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', publishAt: '2099-10-09T11:00:00.000Z', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
+        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', publishAt: '2099-10-09T11:00:00.000Z', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
+        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
       ]);
       process.exitCode = 0;
       await run('--publish-at', '2099-10-09T20:00');
@@ -1787,7 +1810,7 @@ describe('release run CLI', () => {
       await cli.parseAsync(['release', 'run', '--version', '0.2.4', '--dry-run', '--json'], { from: 'user' });
       expect(stdout).toHaveLength(1);
       expect(stdout[0]!.endsWith('\n')).toBe(true);
-      expect(JSON.parse(stdout[0]!)).toEqual({ ok: true, dryRun: true, input: { ...loop, version: '0.2.4', previousVersion: '0.2.3', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true } });
+      expect(JSON.parse(stdout[0]!)).toEqual({ ok: true, dryRun: true, input: { ...loop, version: '0.2.4', previousVersion: '0.2.3', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true } });
       expect(stderr.join('\n')).toContain('"previousVersion":"0.2.3"');
       expect([checklistCalls, graphCalls]).toEqual([0, 0]);
       expect(process.exitCode ?? 0).toBe(0);
@@ -1856,9 +1879,9 @@ describe('release run CLI', () => {
       for (const flags of [[], ['--cut-commit', currentCommit], ['--if-ready', '--cut-commit', currentCommit]])
         await cli.parseAsync(['release', 'run', '--version', '0.2.4', ...flags], { from: 'user' });
       expect(inputs).toEqual([
-        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
-        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', cutCommit: currentCommit },
-        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', cutCommit: currentCommit },
+        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests },
+        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', cutCommit: currentCommit },
+        { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', cutCommit: currentCommit },
       ]);
     } finally { output.mockRestore(); process.exitCode = previous ?? 0; rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1922,14 +1945,14 @@ describe('release run CLI', () => {
           graph: async () => { graphCalls++; throw new Error('preview invoked graph'); } });
         await cli.parseAsync(['release', 'run', '--version', '0.2.4', '--dry-run', '--if-ready', '--json'], { from: 'user' });
         expect(stdout).toHaveLength(1);
-        expect(JSON.parse(stdout[0]!)).toEqual({ ok: true, dryRun: true, input: { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'preview-pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true } });
+        expect(JSON.parse(stdout[0]!)).toEqual({ ok: true, dryRun: true, input: { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'preview-pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true } });
         expect([checklistCalls, graphCalls]).toEqual([0, 0]);
         expect(existsSync(target)).toBe(false);
         expect(process.exitCode).toBe(0);
         await cli.parseAsync(['release', 'run', '--version', '0.2.4', '--dry-run', '--if-ready'], { from: 'user' });
         expect(human).toHaveLength(1);
         expect(human[0]).toStartWith('· 드라이런 0.2.4 · 입력 ');
-        expect(JSON.parse(human[0]!.split(' · 입력 ')[1]!)).toEqual({ version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'preview-pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true });
+        expect(JSON.parse(human[0]!.split(' · 입력 ')[1]!)).toEqual({ version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'preview-pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true });
         expect([checklistCalls, graphCalls]).toEqual([0, 0]);
         expect(existsSync(target)).toBe(false);
         expect(process.exitCode).toBe(0);
@@ -1951,7 +1974,7 @@ describe('release run CLI', () => {
       await cli.parseAsync(['release', 'run', '--version', '0.2.4', '--dry-run'], { from: 'user' });
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('드라이런');
-      expect(JSON.parse(lines[0]!.split(' · 입력 ')[1]!)).toEqual({ version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', gateRemote: 'msb1', branchCut: true });
+      expect(JSON.parse(lines[0]!.split(' · 입력 ')[1]!)).toEqual({ version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', gateRemote: 'msb1', branchCut: true });
       expect(process.exitCode ?? 0).toBe(0);
     } finally { process.exitCode = before ?? 0; output.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1976,7 +1999,7 @@ describe('release run CLI', () => {
         checklist: () => { checklistCalls++; throw new Error('gate ran before injected cut'); },
         graph: async () => { graphCalls++; throw new Error('graph ran before injected cut'); },
       });
-      const run = async (...args: string[]) => cli.parseAsync(['release', ...args], { from: 'user' });
+      const run = async (...args: string[]) => cli.parseAsync(['release', ...withChecklistProof(args)], { from: 'user' });
       await run('schedule', 'set', '--version', version, '--cut-at', cutAt);
       expect(lines.at(-1)).toBe('0.2.10 컷 10-03(토) 08:00 KST');
       await run('schedule', 'show', '--version', version, '--json');
@@ -2115,7 +2138,7 @@ describe('release run CLI', () => {
       graph: async (path, opts) => { expect(path).toEndWith('graphs/release/release-loop.yaml'); expect((opts.input as unknown as Record<string, unknown>).previousVersion).toBe('0.2.3'); graphCalls++; return { status: 'awaiting-approval', runId: 'run-1' } as never; } });
     try {
       await cli.parseAsync(['release', 'run', '--version', '0.2.4', '--json'], { from: 'user' });
-      expect(JSON.parse(stdout[0]!)).toEqual({ ok: true, dryRun: false, input: { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests }, state: { status: 'awaiting-approval', runId: 'run-1' } });
+      expect(JSON.parse(stdout[0]!)).toEqual({ ok: true, dryRun: false, input: { version: '0.2.4', previousVersion: '0.2.3', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests }, state: { status: 'awaiting-approval', runId: 'run-1' } });
       expect([checklistCalls, graphCalls]).toEqual([1, 1]);
       expect(process.exitCode ?? 0).toBe(0);
       const blocked = new Command();
@@ -2527,6 +2550,36 @@ describe('release verify — 공개 주소로 끝까지', () => {
     expect(verifyCalls.find((call) => call.command === 'bash')).toEqual({ command: 'bash', args: ['-s', '--', '--yes', '--no-modify-path', '--no-setup'] });
   });
 
+  test('prepare preserves all public export leak diagnostics', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-prepare-leaks-'));
+    const repoRoot = join(root, 'repo');
+    mkdirSync(join(repoRoot, 'node_modules'), { recursive: true });
+    writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ version: '0.1.1' }));
+    const markers = Array.from({ length: 80 }, (_, i) => `marker src/example-${i}.ts:${i + 1}`).join('\n');
+    let exportArgs: readonly string[] = [];
+    const runner: Runner = (command, args) => {
+      if (command === 'git') {
+        if (args[0] === 'clone') return { status: 1, stdout: '', stderr: 'offline fixture' };
+        if (args[0] === 'worktree' && args[1] === 'add') {
+          mkdirSync(join(root, 'out', 'source'), { recursive: true });
+          writeFileSync(join(root, 'out', 'source', 'package.json'), JSON.stringify({ version: '0.1.1' }));
+        }
+        return { status: 0, stdout: 'fixture\n', stderr: '' };
+      }
+      if (command === 'bun' && args[0] === 'scripts/public-export.ts') {
+        exportArgs = args;
+        return { status: 1, stdout: '', stderr: markers };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    try {
+      await expect(prepareRelease({ version: '0.1.1', source: 'HEAD', out: join(root, 'out'), repoRoot, log: () => {} }, runner)).rejects.toThrow(markers);
+      expect(exportArgs).toContain('--all');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('prepare installer failure includes its stderr tail in the node log and error', async () => {
     const root = mkdtempSync(join(tmpdir(), 'release-prepare-installer-failure-'));
     const repoRoot = join(root, 'repo');
@@ -2889,7 +2942,7 @@ describe('RELEASE-REHEARSAL-RC CLI freshness scope', () => {
       process.exitCode = 0;
       await cli.parseAsync(['release', 'run', '--version', '0.2.18', '--prerelease', 'rc', '--if-ready', '--json'], { from: 'user' });
       expect(JSON.parse(stdout.at(-1)!)).toMatchObject({ ok: true, input: { version: '0.2.18-rc.1', branchCut: true } });
-      expect(inputs).toEqual([{ version: '0.2.18-rc.1', previousVersion: '0.2.17', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests }]);
+      expect(inputs).toEqual([{ version: '0.2.18-rc.1', previousVersion: '0.2.17', gatePodPool: 'pool', gateExecutor: 'pod', gateImagePin: 'cut-commit', graphCutover: 'legacy', opApprovalMarker: 'publish requires human approval', branchCut: true, branchCutBaseCommit: verifiedMainForCliTests }]);
       expect(process.exitCode).toBe(0);
       await cli.parseAsync(['release', 'run', '--version', '0.2.18', '--prerelease', 'beta', '--json'], { from: 'user' });
       expect(JSON.parse(stdout.at(-1)!)).toMatchObject({ ok: false, error: '--prerelease supports rc only: beta' });
@@ -2904,7 +2957,7 @@ describe('CHECKLIST-PRED-CLEAR — set --no-predecessor', () => {
     const dir = mkdtempSync(join(tmpdir(), 'release-checklist-pred-clear-'));
     setElanousConfigDir(dir);
     const quiet = spyOn(console, 'log').mockImplementation(() => {});
-    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...args], { from: 'user' }); };
+    const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('--version', '9.9.9', 'add', 'A', '앞 칸');
       await run('--version', '9.9.9', 'add', 'B', '뒤 칸', '--predecessor', 'A');
@@ -2967,7 +3020,7 @@ describe('LBY-VERSION-OPEN-MISMATCH — --version 의 since 는 --open 과 같�
         if (typeof done === 'function') done();
         return true;
       }) as typeof process.stdout.write);
-      try { await cli.parseAsync(['release', 'checklist', ...args], { from: 'user' }); } finally { out.mockRestore(); }
+      try { await cli.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); } finally { out.mockRestore(); }
       return lines[lines.length - 1] ?? '';
     };
     try {

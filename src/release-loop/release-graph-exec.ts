@@ -772,6 +772,7 @@ export function noGoWith(stateRoot: string, version: string, by: string, reason:
 
 // ───────────────────────────── tick ─────────────────────────────
 
+/** A dev-bump hard stop keeps `done` false after cleanup, until REL resolves the stop. */
 export interface TickSummary { version: string; mode: Mode; events: LedgerRow[]; done: boolean; hardStop: RunState['hardStop'] }
 
 function satisfied(st: StepState, step: StepDef, mode: Mode, nowMs: number): boolean {
@@ -1125,7 +1126,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     ? state.hardStop.step !== 'dev-bump' && !state.hardStop.noncritical && !anyRunning
       && steps.filter(s => s.always).every(s => state.steps[s.id]!.status !== 'pending')
     : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
-  if (finished && !state.done) {
+  if (state.hardStop?.step === 'dev-bump') {
+    // Also correct persisted runs that were marked finished after traffic restore.
+    state.done = false;
+  } else if (finished && !state.done) {
     state.done = true; log({ kind: 'finished', hardStop: state.hardStop?.reason ?? null });
     if (state.kind === 'rehearsal' && mode === 'live') {
       const rows = steps.map(s => ({ step: s.id, status: state.steps[s.id]!.status, exit: state.steps[s.id]!.exit ?? null, warnings: state.steps[s.id]!.warnings ?? [] }));

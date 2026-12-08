@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SILENCE-WATCH-SKIP-CAPSULE-ADDR
+    module: src/ux-sim/sim-world/ops/silence-watch-skip-capsule-addr.ts

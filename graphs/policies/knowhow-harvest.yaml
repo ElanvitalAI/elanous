@@ -1,0 +1,9 @@
+# Repository cards allocated by the daily harvest start in the 1xx range.
+first_card_number: 100
+pack_directory: graphs/loop-agents
+ledger: docs/handbook/KNOWHOW-HARVEST.jsonl
+learned_file: knowhow/learned.md
+branch_prefix: docs/knowhow-harvest-
+read_timeout_ms: 15000
+read_max_bytes: 4194304
+publish_timeout_ms: 90000

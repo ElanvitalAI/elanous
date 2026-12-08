@@ -47,6 +47,12 @@ describe('history entries (the dump collector\'s facts · oldest first)', () => 
       '12-01 09:00 ⏸ 멈춤 · no tick for 40m (cadence 10m)',
     ]);
   });
+  test('memo-skipped fire windows have neutral tone', () => {
+    const timeline = [{ at: AT, source: 'fire', status: 'memo-skipped', what: 'repeat', why: '', refs: [], rc: null, error: null }] satisfies HistoryDump['timeline'];
+    const entries = historyEntries(dump({ timeline }), 'DSP', null, UTC);
+    expect(entries.find(entry => entry.lines[0]?.includes('memo-skipped'))?.tone).toBe('plain');
+  });
+
   test('the conversation thread joins by mail id (no double row) · a request without a reply says so', () => {
     const thread = [
       { id: 7, at: '2026-12-01T08:55:00.000Z', from: 'OP', to: 'DSP', kind: 'request', replyTo: null, body: 'status?' },
@@ -134,15 +140,39 @@ describe('session: the history comes from the injected dump loader (the `eln loo
       history: { load: async () => loads[Math.min(n++, loads.length - 1)]!, timeZone: UTC } });
     session.refresh();
     await session.historyReady();
-    const first = session.frame(100, 12);
+    const first = session.frame(100, 20);
     expect(first.some((l) => l.includes('12-01 08:50 실행 rc=1 · run «eln land hold 41000»'))).toBe(true);
     expect(first.find((l) => l.startsWith('── 히스토리'))).toContain('따라가는 중');
     expect(session.key('\u001b[5~')).toBe(false);
     session.refresh();
     await session.historyReady();
-    const after = session.frame(100, 12).find((l) => l.startsWith('── 히스토리'))!;
+    const after = session.frame(100, 20).find((l) => l.startsWith('── 히스토리'))!;
     expect(after).toContain('새 항목 1 ↓');
     expect(after).not.toContain('따라가는 중');
+    expect(session.key('q')).toBe(true);
+  });
+  // Height 20 above: the DSP card's six KPI lines leave a 12-row screen only two history rows, too few to hold the 08:50 exec
+  // row (pre-existing on main · review #43832 should-fix). The 12-row screen keeps its own scene: newest rows · follow · scroll ·
+  // «새 항목 1 ↓» on a reload while scrolled up.
+  test('a 12-row screen: the newest rows follow; scrolled up, a reload counts the new entry without moving the window', async () => {
+    let n = 0;
+    const loads = [dump({ blocker: { code: 'ok', line: '' } }), dump({ blocker: { code: 'stalled', line: 'no tick for 40m' } })];
+    const session = loopViewSession({ target: 'dsp', cardsRoot: resolve(import.meta.dir, '../../../graphs/loop-agents'), stateRoot: state, policy: loadLoopViewPolicy(), mail: null,
+      history: { load: async () => loads[Math.min(n++, loads.length - 1)]!, timeZone: UTC } });
+    session.refresh();
+    await session.historyReady();
+    const first = session.frame(100, 12);
+    expect(first).toHaveLength(12);
+    expect(first.some((l) => l.includes('12-01 08:58 틱'))).toBe(true);
+    expect(first.find((l) => l.startsWith('── 히스토리'))).toContain('따라가는 중');
+    expect(session.key('\u001b[5~')).toBe(false);
+    const scrolled = session.frame(100, 12);
+    expect(scrolled.find((l) => l.startsWith('── 히스토리'))).not.toContain('따라가는 중');
+    session.refresh();
+    await session.historyReady();
+    const after = session.frame(100, 12);
+    expect(after.find((l) => l.startsWith('── 히스토리'))).toContain('새 항목 1 ↓');
+    expect(after.filter((l) => /^  12-01 /.test(l))).toEqual(scrolled.filter((l) => /^  12-01 /.test(l)));
     expect(session.key('q')).toBe(true);
   });
 });

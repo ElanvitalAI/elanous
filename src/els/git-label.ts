@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync, watch } from 'node:fs';
 import { execGit } from '../git-fs/dirty.js';
 import { findGitDir } from '../git-fs/locate.js';
 
@@ -13,7 +13,7 @@ export interface GitLabel {
 
 export type GitLabelRunner = (root: string) => Promise<GitLabel | null>;
 
-// SIDE-SERVE-GIT-STATUS-POLL: share a 30-second floor across all panes in a checkout.
+// Recheck paths outside repositories occasionally; Git probes themselves are event-driven.
 const REFRESH_MS = 30_000;
 
 export interface GitLabels {
@@ -28,9 +28,26 @@ function worktreeRoot(cwd: string): string | null {
   catch { return null; }
 }
 
+// Watch the checkout and its per-worktree/shared Git metadata. A failed watch never
+// falls back to periodic git status; the cached answer remains available.
+function watchWorktree(root: string, changed: () => void): () => void {
+  const git = findGitDir(root);
+  const dirs = new Set([root, ...(git ? [git.gitDir, git.commonGitDir] : [])]);
+  const watchers: Array<{ close(): void }> = [];
+  for (const dir of dirs) {
+    try {
+      const watcher = watch(dir, { recursive: true, persistent: false }, changed);
+      watcher.on('error', () => { watcher.close(); });
+      watchers.push(watcher);
+    } catch { /* unsupported or inaccessible watch: keep the cached answer */ }
+  }
+  return () => { for (const watcher of watchers) watcher.close(); };
+}
+
 interface WorktreeLabel {
-  startedAt: number;
   running: boolean;
+  dirty: boolean;
+  close: () => void;
   label?: GitLabel;
 }
 
@@ -38,6 +55,7 @@ export function createGitLabels(
   run: GitLabelRunner,
   now: () => number = () => performance.now(),
   resolveRoot: (cwd: string) => string | null = worktreeRoot,
+  watchRoot: (root: string, changed: () => void) => () => void = watchWorktree,
 ): GitLabels {
   const worktrees = new Map<string, WorktreeLabel>();
   const paths = new Map<string, { root: string | null; checkedAt: number }>();
@@ -54,16 +72,21 @@ export function createGitLabels(
       paths.set(cwd, { root, checkedAt });
       if (!root) continue;
       const existing = worktrees.get(root);
-      if (existing && (existing.running || checkedAt - existing.startedAt < REFRESH_MS)) continue;
+      if (existing && (existing.running || !existing.dirty)) continue;
 
-      const entry: WorktreeLabel = { startedAt: now(), running: true, label: existing?.label };
-      worktrees.set(root, entry);
+      const entry: WorktreeLabel = existing ?? { running: false, dirty: true, close: () => {} };
+      if (!existing) {
+        worktrees.set(root, entry);
+        entry.close = watchRoot(root, () => { entry.dirty = true; });
+      }
+      entry.running = true;
+      entry.dirty = false;
       void (async () => {
         try {
           const label = await run(root);
           if (label) entry.label = label;
         } catch {
-          // Keep the last answer and allow the next eligible listing to retry.
+          // Keep the last answer; a subsequent filesystem event permits a retry.
         } finally {
           entry.running = false;
         }
@@ -77,12 +100,17 @@ export function createGitLabels(
     },
     refresh(cwds) {
       const at = now();
+      const active = new Set(cwds.map((cwd) => paths.get(cwd)?.root).filter((root): root is string => !!root));
+      // New aliases have not been resolved yet, so defer eviction until the next listing.
+      if (cwds.every((cwd) => paths.has(cwd))) {
+        for (const [root, entry] of worktrees) if (!active.has(root)) { entry.close(); worktrees.delete(root); }
+      }
       for (const cwd of cwds) {
         if (!cwd) continue;
         const path = paths.get(cwd);
         if (path?.root) {
           const entry = worktrees.get(path.root);
-          if (entry && (entry.running || at - entry.startedAt < REFRESH_MS)) continue;
+          if (entry && (entry.running || !entry.dirty)) continue;
         } else if (path && at - path.checkedAt < REFRESH_MS) {
           continue;
         }

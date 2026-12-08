@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  # Escaped digit preserves the cell identifier without treating it as a literal host resource.
+  - id: "RAIL-GCP\u0031-RC-NONZERO"
+    module: "src/ux-sim/sim-world/ops/rail-gcp\u0031-rc-nonzero.ts"

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-APPLY-TO-CODE-RULE": {
+      "expect": "green",
+      "reason": "Checks the actual design CSS apply entry point and filesystem result.",
+      "greenSince": "2026-12-09"
+    },
+    "desktop/DESIGN-APPLY-TO-CODE-UNMATCHED": {
+      "expect": "green",
+      "reason": "Checks the actual design CSS apply entry point and filesystem result.",
+      "greenSince": "2026-12-09"
+    },
+    "desktop/DESIGN-APPLY-TO-CODE-UNSAFE": {
+      "expect": "green",
+      "reason": "Checks the actual design CSS apply entry point and filesystem result.",
+      "greenSince": "2026-12-09"
+    },
+    "desktop/DESIGN-APPLY-TO-CODE-EVENT": {
+      "expect": "green",
+      "reason": "Checks the actual design CSS apply entry point and filesystem result.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

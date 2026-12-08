@@ -88,13 +88,19 @@ export type SupState = '정상' | '이상' | '모름';
 export interface SupRow {
   readonly id: string; readonly label: string; readonly address: string;
   readonly tickAgeMin: number | null; readonly stalled: boolean;
-  readonly kpi: 'ok' | 'breach' | 'unknown' | 'missing'; readonly breachMin: number | null;
+  readonly kpi: 'ok' | 'breach' | 'unknown' | 'missing';
+  /** Observed breach age. Only a positive age can count as a SUP KPI anomaly or trigger a KPI proposal. */
+  readonly breachMin: number | null;
   readonly watchOnly: boolean; readonly outcomeFailed: number; readonly overlaps: readonly string[];
   readonly state: SupState;
 }
 /** The representative's own row (it is not in its fleet — the auditor never audits itself): its own health = the age of its last
  *  audit before this tick against audit_age_max_min (the fleet's watch-only count is already on the members' rows — never twice). */
 export interface SupSelf { readonly id: string; readonly auditAgeMin: number | null; readonly auditAgeMaxMin: number }
+
+function hasKpiBreach(kpi: SupRow['kpi'], breachMin: SupRow['breachMin']): boolean {
+  return kpi === 'breach' && breachMin !== null && breachMin > 0;
+}
 
 /** One row per member, from this tick's verdicts (self from `self`). Pure. */
 export function supRows(p: SupReportPolicy, verdicts: readonly FleetVerdict[], self: SupSelf, outcomeFailedBy: Readonly<Record<string, number>>, overlaps: readonly string[]): SupRow[] {
@@ -109,8 +115,9 @@ export function supRows(p: SupReportPolicy, verdicts: readonly FleetVerdict[], s
     const v = verdicts.find(x => x.id === m.id);
     if (!v) return { id: m.id, label: m.label, address: m.address, tickAgeMin: null, stalled: false, kpi: 'unknown', breachMin: null, watchOnly: false, outcomeFailed: failed, overlaps: ov, state: '모름' };
     const stalled = v.flags.includes('tick-stale');
-    const watchOnly = v.flags.includes('watch-only');
-    const state: SupState = stalled || v.kpiState === 'breach' || watchOnly || failed > 0 || ov.length || v.flags.length ? '이상' : '정상';
+    const breach = hasKpiBreach(v.kpiState, v.breachMin);
+    const watchOnly = breach && v.flags.includes('watch-only');
+    const state: SupState = breach || failed > 0 || ov.length || v.flags.some(flag => flag !== 'watch-only') ? '이상' : '정상';
     return { id: m.id, label: m.label, address: m.address, tickAgeMin: v.tickAgeMin, stalled, kpi: v.kpiState, breachMin: v.breachMin, watchOnly, outcomeFailed: failed, overlaps: ov, state };
   });
 }
@@ -123,7 +130,7 @@ export function supLine(r: SupRow): string | null {
   if (r.state === '모름') return `${r.label}: 모름 — 집·정의를 읽지 못했다(정상 아님)`;
   const parts: string[] = [];
   if (r.stalled) parts.push(`멈춤 — 틱 ${r.tickAgeMin === null ? '없음' : `${dur(r.tickAgeMin)} 전`}`);
-  if (r.kpi === 'breach') parts.push(`KPI 위반${r.breachMin !== null ? ` ${dur(r.breachMin)}` : ''}${r.watchOnly ? ' · 감시만(행동 0)' : ''}`);
+  if (hasKpiBreach(r.kpi, r.breachMin)) parts.push(`KPI 위반${r.breachMin !== null ? ` ${dur(r.breachMin)}` : ''}${r.watchOnly ? ' · 감시만(행동 0)' : ''}`);
   if (r.kpi === 'missing') parts.push('KPI 없음');
   if (r.outcomeFailed) parts.push(`결과 계약 실패 ${r.outcomeFailed}`);
   if (r.overlaps.length) parts.push(`겹침 ${r.overlaps.map(o => o.split(':')[0]).join(',')}`);
@@ -134,7 +141,7 @@ export function supLine(r: SupRow): string | null {
 export function supProposals(rows: readonly SupRow[], max: number): string[] {
   const out: string[] = [];
   for (const r of rows.filter(x => x.stalled)) out.push(`${r.label} 멈춤 ${dur(r.tickAgeMin)} — 트리거 재발사는 AUD 사다리가 했다 · OP 결정: L0 재기동 확인 또는 수준 off`);
-  for (const r of rows.filter(x => x.kpi === 'breach' && !x.stalled).sort((a, b) => Number(b.watchOnly) - Number(a.watchOnly) || (b.breachMin ?? 0) - (a.breachMin ?? 0)))
+  for (const r of rows.filter(x => hasKpiBreach(x.kpi, x.breachMin) && !x.stalled).sort((a, b) => Number(b.watchOnly) - Number(a.watchOnly) || (b.breachMin ?? 0) - (a.breachMin ?? 0)))
     out.push(r.watchOnly ? `${r.label} 감시만 — KPI 위반 ${dur(r.breachMin)} · 행동 0 · OP 결정: 행동권(rights.actions) 추가 또는 KPI 목표 재설정` : `${r.label} KPI 위반 ${dur(r.breachMin)} — 행동 중 · OP 결정: KPI 목표·기한 재검토`);
   for (const r of rows.filter(x => x.outcomeFailed > 0)) out.push(`${r.label} 결과 계약 실패 ${r.outcomeFailed} — 계약 기한(within_min) 재검토 또는 행동 수정 (kit/outcome-check contracts.yaml)`);
   for (const o of [...new Set(rows.flatMap(r => r.overlaps))]) out.push(`겹침 ${o.split(':')[0]} — ${(o.split(':')[1] ?? '').split('·').join('·')} 가 함께 진다 · OP 결정: 주인 하나로`);
@@ -167,7 +174,7 @@ const KPI_KO = { ok: '충족', breach: '위반', unknown: '모름', missing: 'KP
 /** The page (markdown · SCQA). Pure. */
 export function renderSupPage(p: SupReportPolicy, i: SupPageInput): string {
   const bad = i.rows.filter(r => r.state !== '정상');
-  const n = { kpi: i.rows.filter(r => r.kpi === 'breach').length, watch: i.rows.filter(r => r.watchOnly).length, stall: i.rows.filter(r => r.stalled).length,
+  const n = { kpi: i.rows.filter(r => hasKpiBreach(r.kpi, r.breachMin)).length, watch: i.rows.filter(r => r.watchOnly).length, stall: i.rows.filter(r => r.stalled).length,
     fail: i.rows.reduce((a, r) => a + r.outcomeFailed, 0), overlap: new Set(i.rows.flatMap(r => r.overlaps)).size };
   const table = i.rows.map(r => `| ${r.label} | ${r.tickAgeMin === null ? '—' : dur(r.tickAgeMin)}${r.stalled ? ' ⛔' : ''} | ${KPI_KO[r.kpi]}${r.breachMin !== null ? ` ${dur(r.breachMin)}` : ''} | ${r.watchOnly ? '예' : '—'} | ${r.outcomeFailed || '—'} | ${r.overlaps.length ? r.overlaps.map(o => o.split(':')[0]).join(', ') : '—'} | ${r.state} |`);
   return [

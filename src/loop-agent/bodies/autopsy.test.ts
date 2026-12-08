@@ -202,7 +202,7 @@ describe('HAND-RAISE-ZERO-BY-DESIGN: resolved hand-raise 5-class autopsy + upstr
       at: iso(T0 - i * 600_000),
       cls: null,
       text: 'resolve in judging.yaml restrictions',
-      handRaise: { cell: `CELL-${i}`, reasons: ['rule-conflict'], answerText: 'resolve in judging.yaml restrictions' },
+      handRaise: { cell: `CELL-${i}`, reasons: ['rule-conflict'], answerText: 'resolve in judging.yaml restrictions', refs: [`pr:${i}`] },
     }));
     const rows: AutopsyRow[] = [];
     const cells: CellRow[] = [];
@@ -223,5 +223,9 @@ describe('HAND-RAISE-ZERO-BY-DESIGN: resolved hand-raise 5-class autopsy + upstr
     expect(opened[0]!.id).toBe('AUTOPSY-HAND-RULE-CONFLICT');
     expect(opened[0]!.title).toContain('judging.yaml restrictions');
     expect(opened[0]!.body).toContain('graphs/policies/judging.yaml');
+    expect(opened[0]!.body).toContain('과거 실패 커밋');
+    expect(opened[0]!.body).toContain('재생 영수');
+    expect(opened[0]!.body).toContain('pr:1');
+    expect(rows.find(row => row.id === 'hand:rule:1')?.refs).toEqual(['pr:1']);
   });
 });

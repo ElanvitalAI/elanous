@@ -1,6 +1,6 @@
 // DESKTOP-ELAN-STAGE — the page helpers of the chat's Elan stage. Literal expectations (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { nodeKindWord, organForChat, organMoves, stageKey, stageMotion, tileElapsed, tileStatusWord } from './elan-stage-client';
+import { nodeKindWord, organForChat, organMoves, stageOrganToFollow, stageKey, stageMotion, tileElapsed, tileStatusWord } from './elan-stage-client';
 import type { OrganSummary } from './work-canvas';
 
 const organ = (over: Partial<OrganSummary>): OrganSummary => ({ organ: 'o', title: null, project: 'p', gen: 1, lastSeq: 1, lastAt: '2026-12-04T00:00:00.000Z', dissolved: false, ...over });
@@ -63,5 +63,18 @@ describe('organ starts and ends on the list (DESKTOP-SIDE-PANEL-WORK)', () => {
     expect([end.started, end.dissolved]).toEqual([[], ['old', 'a']]);
     const again = organMoves(end.seen, [organ({ organ: 'a', gen: 2 })]);
     expect([again.started, again.dissolved]).toEqual([['a'], []]);
+  });
+});
+
+describe('stageOrganToFollow (BRILS-REHEARSAL-1208 D5)', () => {
+  const o = (organ: string, lastAt: string, dissolved = false, project = 'p') => ({ organ, title: null, project, gen: 1, lastSeq: 1, lastAt, dissolved });
+  test('moves to a newer run, stays on the newest, never falls back to an older live one', () => {
+    const old = o('old', '2026-12-08T03:11:00Z');
+    const fresh = o('new', '2026-12-08T03:16:00Z');
+    const done = o('new', '2026-12-08T03:20:00Z', true);
+    expect(stageOrganToFollow([old], 'p', null)?.organ).toBe('old');
+    expect(stageOrganToFollow([fresh, old], 'p', { organ: 'old', lastAt: old.lastAt })?.organ).toBe('new');
+    expect(stageOrganToFollow([fresh, old], 'p', { organ: 'new', lastAt: fresh.lastAt })?.organ).toBe('new');
+    expect(stageOrganToFollow([done, old], 'p', { organ: 'new', lastAt: fresh.lastAt })).toBe(null);
   });
 });

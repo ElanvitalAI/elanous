@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HEMATOPOIESIS-PARSE": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELAN-HSC-POOL-2",
+      "reason": "parseAndValidateHematopoiesisPolicy passes valid YAML and fails closed when any required key is missing."
+    }
+  }
+}

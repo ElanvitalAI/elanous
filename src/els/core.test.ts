@@ -877,3 +877,48 @@ test('LOOP-TAB-TALK — status names who wrote last: the owner attach (personInp
   expect(await keys()).toEqual([5_000, null]);
   expect(core.personInput('pdeadbeef', 'x').exitCode).toBe(1);
 });
+
+test('submitExisting writes nothing on every refusal and says so (wrote:false)', async () => {
+  const { core, ptys } = owner();
+  core.start();
+  const pane = paneOf(core.newPane({ ws: 'HQ', cwd: '/work', command: ['claude'] }));
+  const wake = 'mail check';
+  const refusals: Array<[string, string]> = [
+    ['draft changed when re-read under the lock', '❯ mail check please'],
+    ['an empty prompt (the turn started and ended)', '❯ '],
+    ['a busy pane', 'Turn running · esc to interrupt\n❯ mail check'],
+    ['a multi-line draft whose first row matches', `❯ ${wake}\n  and also this human line\n${'─'.repeat(20)}\n  ? for shortcuts`],
+    ['a prompt longer than 512', `❯ ${'x'.repeat(600)}`],
+    ['an HITL approval panel', `❯ ${wake}\nEnter default N\ny approve\nEsc deny`],
+  ];
+  for (const [why, screen] of refusals) {
+    ptys[0]!.setScreen(screen);
+    const result = await core.submitExisting(pane, wake);
+    expect({ why, exitCode: result.exitCode, wrote: result.wrote }).toEqual({ why, exitCode: 1, wrote: false });
+    expect(result.message).toContain('not sent');
+  }
+  for (const bad of ['', 'x'.repeat(513), 'a\nb', 'a\rb', 'a\x1bb', 'a\x00b']) {
+    const result = await core.submitExisting(pane, bad);
+    expect({ bad, exitCode: result.exitCode, wrote: result.wrote }).toEqual({ bad, exitCode: 2, wrote: false });
+  }
+  expect(ptys[0]!.writes).toEqual([]);
+});
+
+test('submitExisting refuses a PTY without complete writes, and a framed single-line wake gets exactly one Enter', async () => {
+  const { core, ptys } = owner();
+  core.start();
+  const pane = paneOf(core.newPane({ ws: 'HQ', cwd: '/work', command: ['claude'] }));
+  const writeAll = ptys[0]!.pty.writeAll;
+  (ptys[0]!.pty as { writeAll?: unknown }).writeAll = undefined;
+  ptys[0]!.setScreen('❯ mail check');
+  const noWrite = await core.submitExisting(pane, 'mail check');
+  expect(noWrite).toMatchObject({ exitCode: 1, wrote: false });
+  expect(ptys[0]!.writes).toEqual([]);
+  (ptys[0]!.pty as { writeAll?: unknown }).writeAll = writeAll;
+  ptys[0]!.setScreen(`${'─'.repeat(20)}\n❯ mail check\n${'─'.repeat(20)}\n  ? for shortcuts`);
+  const sent = core.submitExisting(pane, 'mail check');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ptys[0]!.writes).toEqual(['\r']);
+  ptys[0]!.setScreen('• Working (1s • esc to interrupt)');
+  expect(await sent).toMatchObject({ exitCode: 0, wrote: true });
+});

@@ -1,0 +1,12 @@
+version: 1
+free_mail_domains:
+  [gmail.com, googlemail.com, naver.com, daum.net, hanmail.net, kakao.com,
+   outlook.com, hotmail.com, live.com, msn.com, yahoo.com, yahoo.co.kr, yahoo.co.jp,
+   icloud.com, me.com, mac.com, aol.com, proton.me, protonmail.com, nate.com, ymail.com]
+internal_jargon: [desired, HITL, gate, 엘란, 칸, 착지]
+kpis:
+  inquiry_to_draft_min: { at_most: 60 }
+  crown_edit_count: { trend: decreasing }
+  win_rate: { window: quarter }
+  pdf_qc_first_pass: { measure: ratio }
+  privacy_leak: { at_most: 0 }

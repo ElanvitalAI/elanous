@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-CUSTOMER-NAME-HOLD
+    module: src/ux-sim/sim-world/land/land-customer-name-hold.ts

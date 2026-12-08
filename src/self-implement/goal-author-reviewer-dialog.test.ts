@@ -5,6 +5,9 @@ import {
 } from './goal-author.js';
 import type { LLMMessage } from '../llm.js';
 import { supervisorReauthorRequestObservations, type SupervisorDecision } from '../self-dev/run-supervisor.js';
+import { goalContractFixture } from './goal-author-test-fixtures.js';
+
+const contract = goalContractFixture('The reviewer dialogue applies grounded fixes in both rounds.', 'src/self-implement/goal-author-reviewer-dialog.test.ts');
 
 const firstFix = 'The result has a measurable criterion and an observable source.';
 const secondFix = 'The result has a named owner and a time bound.';
@@ -21,6 +24,8 @@ const goalDocument = (): string => [
   'Original ask (verbatim, unmodified):', '```text', '대상 경로: src/self-implement/goal-author.ts', `${firstFix} ${secondFix}`, '```',
   '',
   '## ACCEPTANCE CRITERIA', '- The result has a measurable criterion.',
+  '',
+  contract,
   '',
   '## REQUIRED EVIDENCE', '- [requested] focused test output',
   '',

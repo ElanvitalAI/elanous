@@ -11,13 +11,36 @@ import {
   adoptCalibration, appendRow, measuredOf, requestRecovery, resolveRecovery, cosTick, liveActive, liveAgentDefs, liveCaps, liveFastFromPhase, livePhasePolicy, liveTargetsInForce, liveVerdicts, phaseLedgerPath, phaseTickBegin,
   readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
 } from './live.js';
-import { calibrate } from './calibrate.js';
+import { calibrate, capacityBottleneck, suppressedByRecentReject } from './calibrate.js';
 import { routeCalibration } from './delegate.js';
 import { liveFastWindow } from '../stage-slots/live.js';
 
 const T0 = Date.parse('2026-12-01T12:00:00.000Z');
 const MIN = 60_000; // 출처: 내부 문서 `OP-PHASE` §5 (one minute in ms · unit)
 const iso = (min: number): string => new Date(T0 + min * MIN).toISOString(); // 출처: 내부 문서 `OP-PHASE` §6
+
+test('failed subscriber capacity overrides on-target; zero denominator, age-only and missing keys retain their bounds', () => {
+  const policy = livePhasePolicy();
+  const sub = { actor: 'REVIEW-LOOP', agentId: 'review-loop', knobs: {}, capacity: {} };
+  const cap = (executed: number, failed: number, age: number): PhaseRow => ({ v: 1, id: 'cap', type: 'capacity', at: iso(0), by: 'REVIEW-LOOP', why: '', actor: 'REVIEW-LOOP', phase: 'NORMAL', fields: { executed, failed, queue_age_min: age }, knobs: {} });
+  expect(capacityBottleneck([cap(7, 7, 397)], [sub], policy, { 'REVIEW-LOOP': { scale_queue_age_target_min: 10 } })).toEqual({ stage: 'review', owner: 'REVIEW-LOOP', from: 'capacity REVIEW-LOOP failed 7/7' });
+  const { active } = liveActive(root, T0);
+  const defs = liveAgentDefs(policy);
+  const out = calibrate({ policy, active, rows: [cap(7, 7, 397)], subs: defs.subs, bases: defs.bases, verdicts: [{ at: iso(0), verdict: 'on-target', lands: 10, greens: 5 }], now: new Date(T0), sources: { verdicts: 'v', ledger: 'l' }, sim: () => ({ lands: 10, greens: 5, util: { judge: 0.8 }, readyEmpty: 0 }) });
+  expect(out.row.bottleneck).toEqual({ stage: 'review', owner: 'REVIEW-LOOP', from: 'capacity REVIEW-LOOP failed 7/7' });
+  expect(capacityBottleneck([cap(0, 0, 0)], [sub], policy, { 'REVIEW-LOOP': { scale_queue_age_target_min: 10 } })).toBeNull();
+  expect(capacityBottleneck([cap(0, 0, 397)], [sub], policy, { 'REVIEW-LOOP': { scale_queue_age_target_min: 10 } })).toEqual({ stage: 'review', owner: 'REVIEW-LOOP', from: 'capacity REVIEW-LOOP queue_age 397m/10m' });
+  expect(capacityBottleneck([cap(7, 7, 397)], [sub], { ...policy, calibration: { ...policy.calibration, capacityFailRatio: undefined, queueAgeXTarget: undefined } }, { 'REVIEW-LOOP': { scale_queue_age_target_min: 10 } })).toBeNull();
+});
+
+test('same diff rejected two hours ago stays suppressed at +3%, but +30% reopens it', () => {
+  const policy = livePhasePolicy();
+  const sig = 'NORMAL|BRD.evidence_cmd_share=0.8';
+  const rec: PhaseRow = { v: 1, id: 'old', type: 'calibration', at: iso(0), by: 'COS', why: '', decision: 'recommended', phase: 'NORMAL', diff: { BRD: { evidence_cmd_share: { from: 0.7, to: 0.8 } } } };
+  const reject: PhaseRow = { v: 1, id: 'reject', type: 'calibration', at: iso(1), by: 'OP', why: '', decision: 'refused', phase: 'NORMAL', of: 'old' };
+  expect(suppressedByRecentReject([rec, reject], sig, { current: 10.3, at: () => 10 }, new Date(T0 + 121 * MIN), policy)).toBe(true);
+  expect(suppressedByRecentReject([rec, reject], sig, { current: 13, at: () => 10 }, new Date(T0 + 121 * MIN), policy)).toBe(false);
+});
 let root = '';
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'op-phase-')); setTestStateRoot(root); });
 afterEach(() => { setTestStateRoot(null); rmSync(root, { recursive: true, force: true }); });

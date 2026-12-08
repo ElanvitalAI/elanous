@@ -98,7 +98,7 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
   const result = await tickLand(d);
   expect(guards).toBe(2);
   expect(result.decisions[0]?.why).toContain('re-judge: context changed');
-});
+}, 20_000); // 출처: #43886 pregate msb1 — three live tickLand passes (fake gh · receipt verify) measured 4.9–5.04 s at load ~20; the 5 s default flaked at base a7e914 too
 
 describe('land command PATH (11-26: launchd python3 = system 3.9 → land-name-diff-check TypeError → every live land STOP)', () => {
   test('existing package-manager bin dirs go first, no duplicates, the rest keeps its order', () => {

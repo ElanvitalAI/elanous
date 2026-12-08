@@ -53,7 +53,7 @@ describe('remote land checks', () => {
   });
   test('policy requires timeout_sec and loads the repository policy', () => {
     expect(() => parseLandChecksPolicy('schema: 1\nssh_connect_timeout_sec: 10\ncopy_timeout_sec: 60\n')).toThrow('timeout_sec');
-    expect(loadLandChecksPolicy()).toEqual({ sourceDirs: ['source/elanous-agent', 'source/elanous-ready'], sshConnectTimeoutSec: 10, copyTimeoutSec: 60, timeoutSec: { tsc: 900, isolation: 900 }, slots: { memReserveGb: 16, memGb: { tsc: 9, isolation: 3 }, waitSec: 120, pollSec: 15 } });
+    expect(loadLandChecksPolicy()).toEqual({ sourceDirs: ['source/elanous-agent', 'source/elanous-ready'], sshConnectTimeoutSec: 10, copyTimeoutSec: 60, timeoutSec: { tsc: 900, isolation: 900 }, slots: { memReserveGb: 16, memGb: { tsc: 9, isolation: 3 }, waitSec: 120, pollSec: 15, probeCacheSec: 60 } });
     expect(() => parseLandChecksPolicy('schema: 1\nssh_connect_timeout_sec: 10\ncopy_timeout_sec: 60\ntimeout_sec: {tsc: 900, isolation: 900}\n')).toThrow('slots');
     expect(() => parseLandChecksPolicy('schema: 1\nssh_connect_timeout_sec: 10\ncopy_timeout_sec: 60\ntimeout_sec: {tsc: -1, isolation: 1}\n')).toThrow('timeout_sec.tsc');
   });

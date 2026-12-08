@@ -81,6 +81,7 @@ export function runCommandLine(input: HostScheduleRunInput, deps: { env?: NodeJS
     const out: Buffer[] = []; const err: Buffer[] = [];
     let timedOut = false; let settled = false;
     let hard: ReturnType<typeof setTimeout> | undefined;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const finish = (r: Omit<HostScheduleRunResult, 'durationMs' | 'stdoutTail' | 'stderrTail' | 'timedOut'>) => {
       if (settled) return; settled = true;
       clearTimeout(deadline);
@@ -91,7 +92,7 @@ export function runCommandLine(input: HostScheduleRunInput, deps: { env?: NodeJS
     try { child = spawn('/bin/sh', ['-c', input.command], { cwd: input.cwd ?? homedir(), env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { finish({ outcome: 'error', exitCode: null, signal: null, error: e instanceof Error ? e.message : String(e) }); return; }
     const group = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
-    const deadline = setTimeout(() => {
+    deadline = setTimeout(() => {
       timedOut = true; group('SIGTERM');
       hard = setTimeout(() => group('SIGKILL'), deps.graceMs ?? KILL_GRACE_MS);
       hard.unref?.();
@@ -102,7 +103,8 @@ export function runCommandLine(input: HostScheduleRunInput, deps: { env?: NodeJS
     child.on('close', (code, signal) => {
       if (hard && !timedOut) clearTimeout(hard);
       if (timedOut) { finish({ outcome: 'error', exitCode: code, signal, error: `timed out after ${input.timeoutSec}s` }); return; }
-      finish({ outcome: code === 0 ? 'ok' : 'fail', exitCode: code, signal });
+      finish({ outcome: code === 0 ? 'ok' : 'fail', exitCode: code, signal,
+        ...(code === 0 ? {} : { error: signal ? `terminated by ${signal}` : `command exited with code ${code}` }) });
     });
   });
 }

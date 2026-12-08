@@ -332,7 +332,20 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   const graphNow = currentElanGraph(world.packRoot, t.id, baseWorkflow);
   const wf = parseElanWorkflow(graphNow.text);
   if (!wf.graph) return { refused: `Elan workflow v${graphNow.version}: ${wf.errors.join('; ')}` };
-  const graph = wf.graph;
+  // Apply the world's policy to this run. Never persist it into the shared template graph.
+  const workflow = wf.graph;
+  let pushApprovalNode: string | null = null;
+  if (world.pushApprovalRequired && workflow.nodes.some(n => n.recipe === 'handler:elan-work' || n.recipe === 'handler:elan-graph')) {
+    pushApprovalNode = 'ask-push';
+    while (workflow.nodes.some(n => n.nodeId === pushApprovalNode)) pushApprovalNode += '-world';
+    deps.log('elan.workflow.push-approval', { template: t.id, world: world.name, node: pushApprovalNode, before: workflow.entryNode });
+  }
+  const graph: typeof workflow = pushApprovalNode ? {
+    ...workflow,
+    entryNode: pushApprovalNode,
+    nodes: [{ nodeId: pushApprovalNode, kind: 'gate', recipe: 'handler:elan-approval', maxVisits: 1, input: { card: 'Approve pushes for this run' } }, ...workflow.nodes],
+    edges: [{ from: pushApprovalNode, on: 'outcome', map: { ok: workflow.entryNode } }, ...workflow.edges],
+  } : workflow;
   const ladder = spec.organs.ladder.filter(r => world.organs.includes(r));
   if (!ladder.length) return { refused: `world ${world.name} offers none of the ladder rungs (${spec.organs.ladder.join(' · ')})` };
 
@@ -373,7 +386,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       recordFailure(why);
       clearInterval(beat); return { refused: why };
     }
-    const v = validateElanWorkdirContract(workdir, { scope: 'run', policy: deps.workdir.policy });
+    const v = validateElanWorkdirContract(workdir, { scope: elanRunScope(spec.organs.deliverable), policy: deps.workdir.policy });
     if (!v.ok) {
       const why = elanWorkdirRefusalLine(v);
       deps.log('elan.workdir.refused', { elan: id, reasons: v.reasons });
@@ -699,6 +712,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
 
     // ── run: the pack workflow ──
     stage = 'run';
+    let pushApprovalStopped = false;
     if (missingPlaces.length) {
       reason = `unobservable: world locations ${missingPlaces.join(' · ')}`;
     } else if (!waitingForLease && missing.length) {
@@ -719,7 +733,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
           const card: ElanApprovalCard = { elan: id, template: t.id, node: node, card: approvalCardOf(n) ?? node };
           const answer = deps.approval ? await deps.approval.ask(card) : null;
           deps.log('elan.approval', { elan: id, node, card: card.card, answer });
-          if (answer === 'approved' || answer === 'rejected') hints.push({ kind: 'approval', from: 'approval-port', text: `${card.card}: ${answer}` });
+          if (node === pushApprovalNode) pushApprovalStopped = answer !== 'approved';
+          else if (answer === 'approved' || answer === 'rejected') hints.push({ kind: 'approval', from: 'approval-port', text: `${card.card}: ${answer}` });
           if (answer === 'approved') outcome = 'ok';
           else if (answer === 'rejected') { reason = `rejected: ${card.card}`; outcome = 'fail'; }
           else { needsApproval.push(card.card); signal('proposal', `${card.card} — approval card`, true); reason = `needs approval: ${card.card}`; break; }
@@ -768,7 +783,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
 
     // ── supervise the graph: a version on trial is judged by this run · a failed run may grow the graph (L2 · receipt) ──
     const graphChanges: { applied: boolean; receipt?: ElanGraphReceipt; why?: string }[] = [];
-    const wasStopped = reason.startsWith('stopped:') || missingPlaces.length > 0 || waitingForLease;
+    const wasStopped = reason.startsWith('stopped:') || missingPlaces.length > 0 || waitingForLease || pushApprovalStopped;
     if (graphNow.onTrial && !wasStopped) {
       if (verdict === 'done') markElanGraphHelped(world.packRoot, t.id, graphNow.version, deps.now());
       else {
@@ -812,10 +827,10 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     if (deps.remote) await syncRemote();
     const remote = deps.remote?.status();
     const warm = verdict === 'done' && residue.length === 0 && spec.pool.maxWarm > 0;
-    const blocked = transientBlocked || (waitingForLease && residue.length === 0);
+    const blocked = transientBlocked || ((waitingForLease || (pushApprovalStopped && needsApproval.length > 0)) && residue.length === 0);
     ledger.update(id, deps.holder, { lastTickAt: deps.now().toISOString(), steps, weight, reason, outcome: blocked ? 'blocked' : null });
     ledger.end(id, deps.holder, verdict, reason, warm ? spec.pool.warmTtlMin : null, spec.pool.maxWarm);
-    if (verdict === 'failed' && !blocked) recordFailure(reason);
+    if (verdict === 'failed' && !blocked && !pushApprovalStopped) recordFailure(reason);
     stage = 'dormant';
     const result: ElanResult = {
       id, template: t.id, generation: gen, warm: claim.warm, verdict, ...(blocked ? { outcome: 'blocked' as const } : {}), reason, weight, weights,
@@ -850,4 +865,13 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     stop(r) { stopReason = r; },
     progress: () => ({ weight, steps, ticks, stage }),
   };
+}
+
+/** INQUIRY-PLAIN-FOLDER (12-08 brils rehearsal: the inquiry-proposal research Elan was refused 14x «missing-repo» in a user
+ *  project folder with no git): the run-level workdir scope. Only a code Elan needs the source repo at run level, because its
+ *  work organs check out a worktree. A document · data · media Elan never does: its work organs (handler:elan-work) grow plain
+ *  child-harness bodies (deliverable_runtime -> work-graph -> done = envelope · ELAN-BODY-NO-GIT-WORKDIR) and a graph body runs
+ *  in its own dir. A repo in the world is still accepted: plain-run only drops the requirement. */
+export function elanRunScope(deliverable: string | undefined): 'run' | 'plain-run' {
+  return (deliverable ?? 'code') === 'code' ? 'run' : 'plain-run';
 }

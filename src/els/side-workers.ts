@@ -14,10 +14,12 @@ import type { WorkerRow } from '../nexus/worker-registry/types.js';
 export interface SideWorkersPolicy {
   /** A done/failed worker row leaves the side list this long after it finished (its registry record stays). */
   readonly finishedGraceMs: number;
+  /** ELS-SIDEBAR-HUMAN-FIRST: the whole worker section starts as ONE folded summary line («40 tasks · 1 running»). */
+  readonly workersCollapsedByDefault: boolean;
 }
 
 /** Fallback only when graphs/policies/els-side-workers.yaml is absent or invalid — the YAML is the source. */
-const fallbackSideWorkersPolicy: SideWorkersPolicy = { finishedGraceMs: 5 * 60_000 };
+const fallbackSideWorkersPolicy: SideWorkersPolicy = { finishedGraceMs: 5 * 60_000, workersCollapsedByDefault: true };
 
 export const sideWorkersPolicyPath = (repoRoot = resolve(import.meta.dir, '../..')): string =>
   join(repoRoot, 'graphs', 'policies', 'els-side-workers.yaml');
@@ -25,9 +27,11 @@ export const sideWorkersPolicyPath = (repoRoot = resolve(import.meta.dir, '../..
 export function loadSideWorkersPolicy(path = sideWorkersPolicyPath()): SideWorkersPolicy {
   try {
     if (existsSync(path)) {
-      const parsed = parseYaml(readFileSync(path, 'utf8')) as { finished_grace_minutes?: unknown } | null;
+      const parsed = parseYaml(readFileSync(path, 'utf8')) as { finished_grace_minutes?: unknown; workers_collapsed_by_default?: unknown } | null;
       const minutes = parsed?.finished_grace_minutes;
-      if (typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 0) return { finishedGraceMs: Math.round(minutes * 60_000) };
+      const collapsed = parsed?.workers_collapsed_by_default;
+      const graceMs = typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes * 60_000) : fallbackSideWorkersPolicy.finishedGraceMs;
+      return { finishedGraceMs: graceMs, workersCollapsedByDefault: typeof collapsed === 'boolean' ? collapsed : true };
     }
   } catch { /* fallback stands */ }
   return fallbackSideWorkersPolicy;
@@ -116,6 +120,8 @@ export function finishedPastGrace(state: string, finishedAtMs: number | undefine
 
 /** The fold key of one worker group (the attach view's group folds — same toggle as a space group). */
 export const workerGroupKey = (group: string): string => `workers:${group}`;
+/** ELS-SIDEBAR-HUMAN-FIRST: the fold key of the WHOLE worker section («40 tasks · 1 running» one line, folded by default). */
+export const WORKER_SECTION_KEY = 'workers-section';
 /** Worker groups start folded: one line per parent until the person opens it. */
 export const WORKER_GROUP_FOLDED_BY_DEFAULT = true;
 /** The heading of rows that have no parent and no owner. */
@@ -146,5 +152,19 @@ export function workerGroupSummary(members: readonly WorkerGroupMember[]): strin
   return `${parts.main}${parts.running}`;
 }
 
-/** Group display name: the parent id as written (UPPERCASE for display only), «OTHER» for none. */
-export const workerGroupName = (group: string): string => group.trim() ? group.trim().toLocaleUpperCase() : UNPARENTED_GROUP;
+/**
+ * ELS-SIDEBAR-HUMAN-FIRST: the ONE folded line for the whole worker section — «40 tasks · 1 running» — counts the rows the
+ * section holds (not the groups): the person asked «do all of these need to show?» and the answer is one line until they open it.
+ */
+export function workerSectionSummary(members: readonly WorkerGroupMember[]): string {
+  const n = members.length;
+  const running = members.filter((m) => m.state === 'working').length;
+  return `${n} ${n === 1 ? 'task' : 'tasks'}${running > 0 ? ` · ${running} running` : ''}`;
+}
+
+/**
+ * Group display name — ELS-SIDEBAR-HUMAN-FIRST: the server's `groupLabel` (the parent's goal · «OP 서브에이전트» · a short id) first;
+ * without one the parent id as written (UPPERCASE for display only), «OTHER» for none.
+ */
+export const workerGroupName = (group: string, label?: string): string =>
+  (label ?? '').trim() ? label!.trim() : group.trim() ? group.trim().toLocaleUpperCase() : UNPARENTED_GROUP;

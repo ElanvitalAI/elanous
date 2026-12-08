@@ -15,11 +15,19 @@ export interface FreshnessPolicy {
    *  the train composes main ⊕ car itself, pre-tsc checks that merge, and the same receipt (same head · same own diff) stands ·
    *  `divert` = the old repair-lane diversion. A conflict always diverts (the smart-merge repair lane). */
   staleAction: 'refresh' | 'divert';
+  /** STALE-KEEPER (SMART-RECEIPT §4.6 a · 대표 12-08 16:4x «헤드는 언제든 낡는다»): freshness = main commits since the car's base that
+   *  touched the car's OWN files — not the whole behind count (400 behind with 0 touches is fresh). A car past this many touching
+   *  commits is stale (`behind` → refresh / pre-tsc) · at or under = fresh whatever its behind / age · absent (`touch_commits` omitted)
+   *  or an unmeasured touch count (files unknown) = the old behind / age axis. */
+  touchCommits?: number;
 }
 
 export interface LandTrainPolicy {
   freshness: FreshnessPolicy;
-  train: { maxCars: number; targetGreen: number; receiptMaxAgeMin: number };
+  /** TRAIN-BATCH-COMPOSE (12-08 18:55 실측: 12h compose 137 중 1칸 96 · 70%): `minCars` = when at least `minCarsBacklog` free cars wait,
+   *  a train takes up to this many cars even past Π p < targetGreen (prefix isolation lands the longest GREEN prefix of a red train) ·
+   *  `soloBelow` = a car whose own p is below this never shares a train · absent = 1 / Infinity / 0 (the old Π-only rule). */
+  train: { maxCars: number; targetGreen: number; receiptMaxAgeMin: number; minCars?: number; minCarsBacklog?: number; soloBelow?: number };
   risk: { baseGreen: number; floor: number; ceil: number; per100ChangedLines: number; hubTouch: number; perPriorRefusal: number; perPathRefusal: number; hubPaths: string[]; hubSuffixes: string[] };
   /** TRAIN-BUNDLE-FIRST: `prefix` = a red train of ≥ prefixMinCars checks its prefixes N/2, N/4 … 1 at once on pool hosts and lands
    *  the longest GREEN prefix · `split` = the v1 eject / halves search only. */
@@ -33,12 +41,17 @@ export interface LandTrainPolicy {
     unmeasuredKeepBundle?: number;
     /** a solo car re-checked after a red (classify-red retry · «cannot tell» hold) runs on the next pool hosts, not the ones that failed it */
     recheckNextHosts?: boolean };
+  /** TRAIN-VERIFY-RECEIPT-TRANSIENT: a receipt re-verify whose PR / head read failed (transient) is read again this many times, this
+   *  many seconds apart, before the car goes back · absent = 0 (the old one-read rule). */
+  verify?: { readRetries: number; readRetrySec: number };
   /** TRAIN-BUNDLE-FIRST KPI (fed kpi line): cars per landing train ≥ this is the target. */
   kpi?: { carsPerLandingMin: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { workers: number; window: number; idleSec: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold' };
+  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold' };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
-  classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number }; hub: { maxCars: number; pattern: RegExp } };
+  classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number; /** TRAIN-BATCH-COMPOSE: a scene-led train takes
+   *  a normal car and becomes a normal train (normal cap · isolation on) instead of deferring it (`class`) · absent = false */ ridesWithNormal?: boolean };
+    hub: { maxCars: number; pattern: RegExp } };
 }
 
 export type CarClass = 'scene' | 'normal' | 'hub';
@@ -60,13 +73,15 @@ const regex = (v: unknown, at: string): RegExp => {
   try { return new RegExp(v); } catch { throw new Error(`land-train policy: ${at} is not a valid regular expression`); }
 };
 
-export interface FreshnessFacts { base: string; behind: number; ageH: number; conflict: boolean }
+export interface FreshnessFacts { base: string; behind: number; ageH: number; conflict: boolean; /** STALE-KEEPER: main commits base..main touching the car's own files · absent = unmeasured */ touched?: number }
 export type FreshnessReason = 'behind' | 'age' | 'conflict' | 'pretsc-red';
-export interface StaleDivert { pr: number; head: string; behind: number; ageH: number; why: FreshnessReason; detail: string }
+export interface StaleDivert { pr: number; head: string; departedAt?: number; behind: number; ageH: number; touched?: number; why: FreshnessReason; detail: string }
 
 export function staleReason(facts: FreshnessFacts, policy: FreshnessPolicy): FreshnessReason | null {
   // Conflicts always go to the repair lane and never count as car refusals.
   if (facts.conflict) return 'conflict';
+  // STALE-KEEPER: the touch axis decides when it is measured — main moving elsewhere does not age a car.
+  if (policy.touchCommits !== undefined && facts.touched !== undefined) return facts.touched > policy.touchCommits ? 'behind' : null;
   if (facts.behind > policy.maxBehind) return 'behind';
   if (facts.behind > 0 && facts.ageH > policy.maxBaseAgeH) return 'age';
   return null;
@@ -102,8 +117,12 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       pretscHosts: f.pretsc_hosts.trim(),
       pretscTimeoutSec: Math.floor(bounded(f.pretsc_timeout_sec, 'pretsc_timeout_sec', 1)),
       staleAction: staleAction(f.stale_action),
+      ...(f.touch_commits === undefined ? {} : { touchCommits: Math.floor(bounded(f.touch_commits, 'touch_commits')) }),
     },
-    train: { maxCars: need(d.train?.max_cars, 'train.max_cars', 1), targetGreen: need(d.train?.target_green, 'train.target_green'), receiptMaxAgeMin: need(d.train?.receipt_max_age_min, 'train.receipt_max_age_min', 1) },
+    train: { maxCars: need(d.train?.max_cars, 'train.max_cars', 1), targetGreen: need(d.train?.target_green, 'train.target_green'), receiptMaxAgeMin: need(d.train?.receipt_max_age_min, 'train.receipt_max_age_min', 1),
+      ...(d.train?.min_cars === undefined ? {} : { minCars: need(d.train.min_cars, 'train.min_cars', 1) }),
+      ...(d.train?.min_cars_backlog === undefined ? {} : { minCarsBacklog: need(d.train.min_cars_backlog, 'train.min_cars_backlog', 1) }),
+      ...(d.train?.solo_below === undefined ? {} : { soloBelow: need(d.train.solo_below, 'train.solo_below') }) },
     risk: {
       baseGreen: need(d.risk?.base_green, 'risk.base_green'), floor: need(d.risk?.floor, 'risk.floor'), ceil: need(d.risk?.ceil, 'risk.ceil'),
       per100ChangedLines: need(d.risk?.per_100_changed_lines, 'risk.per_100_changed_lines'), hubTouch: need(d.risk?.hub_touch, 'risk.hub_touch'),
@@ -114,6 +133,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       prefixMinCars: d.isolate?.prefix_min_cars === undefined ? 3 : need(d.isolate?.prefix_min_cars, 'isolate.prefix_min_cars', 2) },
     intake: { workers: need(d.intake?.workers, 'intake.workers', 1), window: need(d.intake?.window, 'intake.window', 1), idleSec: need(d.intake?.idle_sec, 'intake.idle_sec', 1),
       holdBackoffSec: need(d.intake?.hold_backoff_sec, 'intake.hold_backoff_sec', 1), cardAfterHolds: need(d.intake?.card_after_holds, 'intake.card_after_holds', 1),
+      ...(d.intake?.green_readmit_cap === undefined ? {} : { greenReadmitCap: need(d.intake.green_readmit_cap, 'intake.green_readmit_cap', 1) }),
       repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0),
       repairBody: repairBody(d.intake?.repair_body) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
@@ -123,20 +143,30 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       hostRedStreak: d.check?.host_red_streak === undefined ? 0 : need(d.check?.host_red_streak, 'check.host_red_streak'),
       unmeasuredKeepBundle: d.check?.unmeasured_keep_bundle === undefined ? 0 : need(d.check?.unmeasured_keep_bundle, 'check.unmeasured_keep_bundle'),
       recheckNextHosts: d.check?.recheck_next_hosts === true },
+    ...(d.verify === undefined ? {} : { verify: { readRetries: need(d.verify?.read_retries, 'verify.read_retries'), readRetrySec: need(d.verify?.read_retry_sec, 'verify.read_retry_sec') } }),
     // no target in the policy = no target named (the fed kpi line prints «?»), never an invented 1
     ...(d.kpi?.cars_per_landing_min === undefined ? {} : { kpi: { carsPerLandingMin: need(d.kpi?.cars_per_landing_min, 'kpi.cars_per_landing_min', 1) } }),
     classes: {
       scene: { maxCars: need(d.classes?.scene?.max_cars, 'classes.scene.max_cars', 1), pattern: regex(d.classes?.scene?.pattern, 'classes.scene.pattern'), skipIsolation: d.classes?.scene?.skip_isolation === true,
-        baseGreen: need(d.classes?.scene?.base_green, 'classes.scene.base_green') },
+        baseGreen: need(d.classes?.scene?.base_green, 'classes.scene.base_green'), ridesWithNormal: d.classes?.scene?.rides_with_normal === true },
       hub: { maxCars: need(d.classes?.hub?.max_cars, 'classes.hub.max_cars', 1), pattern: regex(d.classes?.hub?.pattern, 'classes.hub.pattern') },
     },
   };
+  if ((p.train.soloBelow ?? 0) > 1) throw new Error('land-train policy: train.solo_below must be within [0,1]');
   if (p.train.targetGreen > 1 || p.risk.floor > p.risk.ceil || p.risk.ceil > 1) throw new Error('land-train policy: probabilities must be within [0,1] and floor ≤ ceil');
-  if (![p.train.maxCars, p.isolate.maxEjects, p.isolate.prefixMinCars ?? 3, p.check.hostRedStreak ?? 0, p.check.unmeasuredKeepBundle ?? 0, p.classes.scene.maxCars, p.classes.hub.maxCars].every(Number.isInteger)) throw new Error('land-train policy: max_cars and max_ejects are integers');
+  if (![p.train.maxCars, p.train.minCars ?? 1, p.train.minCarsBacklog ?? 1, p.isolate.maxEjects, p.isolate.prefixMinCars ?? 3, p.check.hostRedStreak ?? 0, p.check.unmeasuredKeepBundle ?? 0, p.verify?.readRetries ?? 0, p.classes.scene.maxCars, p.classes.hub.maxCars].every(Number.isInteger)) throw new Error('land-train policy: max_cars and max_ejects are integers');
   return p;
 }
 
 /** One GREEN PR waiting to land. `receipt` = its admission ticket (same-head pregate GREEN dir). */
+interface TrainOwnDiff { readonly mergeBase: string; readonly changedLines: number }
+
+export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
+  | { readonly lane: 'board' | 'review'; readonly receipt: string; readonly ownDiff: TrainOwnDiff; readonly reviewCleared: boolean }
+  | { readonly lane: 'receipt' | 'repair' | 'unreadable' | 'conflict' | 'held'; readonly receipt: string | null;
+      readonly ownDiff: TrainOwnDiff | null; readonly why: string }
+);
+
 export interface Car {
   pr: number;
   head: string;
@@ -145,6 +175,7 @@ export interface Car {
   changedLines: number;
   priorRefusals: number;
   receipt: string;
+  boarding?: TrainBoardingEnvelope;
   /** v2 predictor: autopsied refusals on this car's most-refused path (train predictor ledger) · absent = 0. */
   pathRefusals?: number;
   /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: intake found no clearing review of this head (land-review-hold.yaml) — the review node runs one. */
@@ -192,8 +223,12 @@ export type Deferred = { pr: number; reason: 'overlap' | 'files-unknown' | 'size
 /**
  * The next train from the queue (queue order = landing order). planTrain (src/self-implement/merge-train.ts) drops cars whose
  * files overlap a car already aboard (and unmeasured cars unless first); the first car's class sets the train's class and size
- * cap (scene 12 · normal 8 · hub 1 — policy classes); a scene train takes only scene cars, a hub car never joins a train; then the
- * adaptive size keeps cars in order while the product of their p stays ≥ target_green. The first car always rides.
+ * cap (scene 12 · normal 8 · hub 1 — policy classes); a scene train takes only scene cars (or, with classes.scene.rides_with_normal,
+ * becomes a normal train when a normal car joins), a hub car never joins a train; then the adaptive size keeps cars in order while
+ * the product of their p stays ≥ target_green. The first car always rides.
+ * TRAIN-BATCH-COMPOSE (12-08): with ≥ train.min_cars_backlog free cars waiting, the first train.min_cars cars (capped by the class
+ * cap) ride whatever Π p says — a car below train.solo_below never shares a train, either way. A red train is still isolated
+ * (prefix search · owner eject · culprit), so the floor trades a few extra isolation checks for not checking one car at a time.
  */
 export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { train: Car[]; deferred: Deferred[]; pGreen: number; cls: CarClass | null } {
   const byPr = new Map(queue.map((c) => [c.pr, c]));
@@ -216,15 +251,29 @@ export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { 
   let pGreen = 1;
   let cls: CarClass | null = null;
   let cap = 0;
+  const soloBelow = policy.train.soloBelow ?? 0;
+  // the floor counts the cars that could board at all (not deferred by overlap · not hub · not risky alone)
+  const boardable = planned.batch.filter((c) => { const car = byPr.get(c.number)!; return carClass(car, policy) !== 'hub' && carRisk(car, policy) >= soloBelow; }).length;
+  const floor = boardable >= (policy.train.minCarsBacklog ?? Infinity) ? (policy.train.minCars ?? 1) : 1;
+  let solo = false;
   for (const c of planned.batch) {
     const car = byPr.get(c.number)!;
     // a stacked child whose parent is in this queue rides only if its parent rides (its parent-file exemption depends on it)
     if (car.stackParent !== undefined && byPr.has(car.stackParent) && !train.some((t) => t.pr === car.stackParent)) { deferred.push({ pr: car.pr, reason: 'stack', with: [car.stackParent] }); continue; }
     const p = carRisk(car, policy);
     const k = carClass(car, policy);
-    if (train.length === 0) { cls = k; cap = classMaxCars(k, policy); train.push(car); pGreen *= p; continue; }
-    if (k === 'hub' || (cls === 'scene' && k !== 'scene') || cls === 'hub') { deferred.push({ pr: car.pr, reason: 'class' }); continue; }
-    if (train.length >= cap || pGreen * p < policy.train.targetGreen) { deferred.push({ pr: car.pr, reason: 'size' }); continue; }
+    if (train.length === 0) { cls = k; cap = classMaxCars(k, policy); solo = p < soloBelow; train.push(car); pGreen *= p; continue; }
+    if (k === 'hub' || cls === 'hub') { deferred.push({ pr: car.pr, reason: 'class' }); continue; }
+    // a scene train that takes a normal car is a normal train: the normal cap holds and the isolation stage comes back — the class
+    // and cap change only once the car actually boards (a deferred normal car leaves a scene train its scene cap)
+    let nextCls: CarClass | null = cls; let nextCap: number = cap;
+    if (cls === 'scene' && k !== 'scene') {
+      if (!policy.classes.scene.ridesWithNormal || train.length >= classMaxCars('normal', policy)) { deferred.push({ pr: car.pr, reason: 'class' }); continue; }
+      nextCls = 'normal'; nextCap = classMaxCars('normal', policy);
+    }
+    const underFloor = train.length < Math.min(floor, nextCap) && !solo && p >= soloBelow;
+    if (train.length >= nextCap || solo || p < soloBelow || (pGreen * p < policy.train.targetGreen && !underFloor)) { deferred.push({ pr: car.pr, reason: 'size' }); continue; }
+    cls = nextCls; cap = nextCap;
     train.push(car); pGreen *= p;
   }
   return { train, deferred, pGreen: Math.round(pGreen * 1000) / 1000, cls };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "survival-backup/LIVE-BACKUP": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "hq-survival-backup.sh resolves standby peer and tiered backup paths from the guardian graph resolver while pruning critpath-prepared and untagged paths."
+    }
+  }
+}

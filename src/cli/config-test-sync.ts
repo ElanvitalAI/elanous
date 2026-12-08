@@ -200,9 +200,12 @@ export function syncTestConfig(testDir: string, srcDir: string = prodConfigDir()
   // A clean machine may not have made its first user-config write yet. The
   // isolated test universe still needs a test-safe config, so materialize the
   // same empty baseline that the normal config reader uses for a missing file.
-  const raw = existsSync(srcPath)
-    ? JSON.parse(readFileSync(srcPath, 'utf-8')) as Record<string, unknown>
-    : {};
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = JSON.parse(readFileSync(srcPath, 'utf-8')) as Record<string, unknown>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const transformed = buildTestSafeRawConfig(raw); // 운영 비밀을 제거한 뒤에만 사본을 저장한다.
   // No real test-channel token is safe to inherit from the operating config.
   // Explicit fake credentials may be installed directly in the test universe.

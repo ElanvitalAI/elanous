@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/HOST-SCHEDULE-FAIL-VISIBLE": {
+      "expect": "green",
+      "reason": "A real failing shell payload in a legacy generated graph records failed launches, retries, leaves the stamp absent, and sends one GUARDIAN exception.",
+      "greenSince": "2026-12-08 HOST-SCHEDULE-FAIL-VISIBLE"
+    }
+  }
+}

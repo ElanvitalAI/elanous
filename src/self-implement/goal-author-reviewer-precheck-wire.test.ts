@@ -20,6 +20,9 @@ import {
   _setSelfImplementGoalAuthorForTesting,
   selfImplementRuntime,
 } from './self-implement-runtime.js';
+import { goalContractFixture } from './goal-author-test-fixtures.js';
+
+const contract = goalContractFixture('The author applies grounded reviewer fixes.', 'src/self-implement/goal-author-reviewer-precheck-wire.test.ts');
 
 const goalDocument = (criterion = 'The result has a measurable criterion.') => [
   'Reviewable goal',
@@ -33,6 +36,8 @@ const goalDocument = (criterion = 'The result has a measurable criterion.') => [
   'Original ask (verbatim, unmodified):', '```text', '대상 경로: src/self-implement/goal-author.ts', 'The result has a measurable criterion and an observable source.', '```',
   '',
   '## ACCEPTANCE CRITERIA', `- ${criterion}`,
+  '',
+  contract,
   '',
   '## REQUIRED EVIDENCE', '- [requested] focused test output',
   '',
@@ -89,7 +94,7 @@ describe('AUTHOR-REVIEWER-PRECHECK-WIRE', () => {
       slugFn: async () => 'reviewer-precheck-fixture',
     };
     try {
-      const off = await writeAuthoredGoal('대상 경로: src/example.ts\n판정선: 결과에 관측 가능한 증거가 있다.', cwd, {
+      const off = await writeAuthoredGoal(`대상 경로: src/example.ts\n판정선: 결과에 관측 가능한 증거가 있다.\n\n${contract}`, cwd, {
         ...writerDeps,
         reviewerPrecheckEnabled: false,
         reviewerPrecheck: async () => { calls += 1; return precheckResult(goalDocument()); },
@@ -98,7 +103,7 @@ describe('AUTHOR-REVIEWER-PRECHECK-WIRE', () => {
       expect(off.authored.reviewerPrecheck).toBeUndefined();
       const askExcerpt = '판정선: 결과에 관측 가능한 증거가 있다.';
       expect(off.authored.document.split(`\n- [requested] ${askExcerpt}`).length - 1).toBe(0);
-      const on = await writeAuthoredGoal('대상 경로: src/example.ts\n판정선: 결과에 관측 가능한 증거가 있다.', cwd, {
+      const on = await writeAuthoredGoal(`대상 경로: src/example.ts\n판정선: 결과에 관측 가능한 증거가 있다.\n\n${contract}`, cwd, {
         ...writerDeps,
         goalTitle: 'Second reviewable goal',
         reviewerPrecheckEnabled: true,
@@ -268,7 +273,7 @@ describe('AUTHOR-REVIEWER-PRECHECK-WIRE', () => {
     const writes: Array<Awaited<ReturnType<typeof writeAuthoredGoal>>> = [];
     const reviewerCalls: string[] = [];
     const author = async (ask: string, _requestedCwd: string, deps: Partial<import('./goal-author.js').GoalAuthorDeps> = {}) => {
-      const result = await writeAuthoredGoal(ask, cwd, {
+      const result = await writeAuthoredGoal(`${ask}\n\n${contract}`, cwd, {
         ground: async () => ({ grounded: false, context: '', files: [], persistentEvidence: [], codeFacts: [], skillFacts: [], memoryFacts: [], documentFacts: [], refFacts: [], ptyFacts: [] }),
         enhance: async (original) => ({ original, checklist: [], verbatimPreserved: true }),
         authorGrade: { grade: 'lite', source: 'flag' },

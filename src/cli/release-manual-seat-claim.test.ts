@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { Command } from 'commander';
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -85,7 +86,7 @@ test('release checklist claim refuses a foreign open PR before writing and permi
     registerReleaseCommands(command, {}, {}, {}, {}, {}, {}, undefined, {
       listOpenPullRequests: () => openPullRequests,
     });
-    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' });
+    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' });
   };
   try {
     await run('add', 'CELL-OWNER', 'manual seat owner guard', '--owner', 'TC');
@@ -135,7 +136,7 @@ test('release checklist claim accepts manual seats, wildcard buckets, and legacy
   const run = async (...args: string[]) => {
     const command = new Command();
     registerReleaseCommands(command, {}, {}, {}, {}, {}, {}, undefined, { listOpenPullRequests: () => [] });
-    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' });
+    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' });
   };
   const previousTrack = process.env.ELANOUS_TRACK;
   process.env.ELANOUS_TRACK = 'OP';
@@ -185,7 +186,7 @@ test('incident simulation: only the current cell owner may delegate and only OP 
     process.env.ELANOUS_TRACK = seat;
     const command = new Command();
     registerReleaseCommands(command, {}, {}, {}, {}, {}, {}, undefined, { listOpenPullRequests: () => [] });
-    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' });
+    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' });
   };
   try {
     await runAs('TC', 'add', 'C1', 'owned cell', '--owner', 'TC');
@@ -231,7 +232,7 @@ test('claim rejects invalid actor and changing away from an active PR owner with
     process.env.ELANOUS_TRACK = actor;
     const command = new Command();
     registerReleaseCommands(command, {}, {}, {}, {}, {}, {}, undefined, { listOpenPullRequests: () => openPullRequests });
-    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' });
+    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', ...withChecklistProof(args)], { from: 'user' });
   };
   try {
     await run('TC', 'add', 'CONSISTENCY', 'synthetic claim', '--owner', 'TC');
@@ -265,7 +266,7 @@ test('claim JSON, fresh list JSON, and persisted owner agree after allowed reass
   const run = async (...args: string[]) => {
     const command = new Command();
     registerReleaseCommands(command, {}, {}, {}, {}, {}, {}, undefined, { listOpenPullRequests: () => [] });
-    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', '--json', ...args], { from: 'user' });
+    await command.parseAsync(['release', 'checklist', '--version', '9.9.9', '--json', ...withChecklistProof(args)], { from: 'user' });
     return JSON.parse(output.pop()!);
   };
   try {

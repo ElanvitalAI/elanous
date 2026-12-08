@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-GH-AUTH": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Capsule checkout and main fetch use SSH for GitHub, including lazy blob retrieval."
+    }
+  }
+}

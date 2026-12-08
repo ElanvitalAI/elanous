@@ -1,0 +1,64 @@
+# HETERO-M3-COMPOSITION-1: implement, review, verify, supervise, and record one receipt.
+# Input: ask, context.workdir, context.focused_test, context.receipt_ledger.
+graph_id: hetero-union
+version: 1
+entry_node: make
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: make
+    kind: agent
+    recipe: 'handler:body'
+    max_visits: 1
+    input: { body: codex, kind: code, allow_fallback: false }
+  - node_id: review
+    kind: decision
+    recipe: 'handler:body'
+    max_visits: 3
+    input: { body: claude-acp, kind: code, allow_fallback: false, verdict: true, handoff_from: '$make.result.handoff' }
+  - node_id: verify
+    kind: gate
+    recipe: 'handler:body'
+    max_visits: 1
+    input: { body: child-harness, kind: code, allow_fallback: false, focused_test: true, handoff_from: '$make.result.handoff' }
+  - node_id: supervise
+    kind: decision
+    recipe: 'handler:body'
+    max_visits: 1
+    input: { body: elanous, kind: code, allow_fallback: false, verdict: true, handoff_from: '$make.result.handoff', supervision_from: ['$review.result', '$verify.result'] }
+  - node_id: aggregate
+    kind: subgraph
+    call: aggregate@1
+    recipe: none
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input:
+      context:
+        body_receipt: '$make.result'
+        units: []
+        aggregate:
+          merge: [files, evidence]
+          checks:
+            - { check: all-parts-done, onFail: needs-human }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: receipt
+    kind: kit:receipt
+    recipe: none
+    max_visits: 1
+    input:
+      action: append
+      ledgerPath: '$input.context.receipt_ledger'
+      status: PASS
+      details:
+        make: '$make.result'
+        review: '$review.result'
+        verify: '$verify.result'
+        supervise: '$supervise.result'
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: make, on: outcome, map: { done: review, failed: failed, fail: failed } }
+  - { from: review, on: outcome, map: { PASS: verify, FAIL: failed, failed: failed, fail: failed } }
+  - { from: verify, on: outcome, map: { PASS: supervise, FAIL: failed, failed: failed, fail: failed } }
+  - { from: supervise, on: outcome, map: { PASS: aggregate, FAIL: failed, failed: failed, fail: failed } }
+  - { from: aggregate, on: outcome, map: { done: receipt, conflict: failed, needs-human: failed } }
+  - { from: receipt, on: outcome, map: { ok: done, fail: failed } }

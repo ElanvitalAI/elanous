@@ -10,6 +10,7 @@ import { agentSpendLabel, safeAgentSummary, toolActivityTarget, toolResultFailed
 import { getPlanState } from '../code-edit/plan-tool.js';
 import { planWireFromState } from '../code-edit/plan-wire.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
+import { guardSeatToolRoster } from './seat-tool-roster.js';
 // Sticky-session REPL — multi-turn CLI conversation in one process.
 //
 // `elanous repl` keeps the boot cost (LLM SDK init, session load, debug
@@ -810,12 +811,18 @@ export function buildReplTools(options: {
   // APP-BUILD-DECLINE-NO-BYPASS-DEPLOY: after a declined app_build, shell deploy/host exposure in the same request is refused.
   const declineGuard = (require('../plugins/core/app-build-decline-guard.js') as typeof import('../plugins/core/app-build-decline-guard.js'))
     .createAppBuildDeclineTurnGuard(() => options.getRequestId?.());
+  const seat = options.nextTui
+    ? options.seatMemoryContext?.seat ?? detectSeatTui(getSessionCwd())?.seat
+    : undefined;
+  const readSpecs = seat ? guardSeatToolRoster(specs, restored => {
+    debug.log('repl.tool-roster', 'core-tools-restored', { seat, sessionId: options.sessionId, restored });
+  }) : () => specs;
   const dispatch = async (name: string, args: Record<string, unknown>, dctx?: { signal?: AbortSignal }): Promise<unknown> => {
     const callSignal = combineSignals(options.getSignal?.(), dctx?.signal);
     try {
       const bypassRefusal = declineGuard.refuse(name, args);
       if (bypassRefusal) return bypassRefusal;
-      if (isToolSearchCall(name)) return routeToolSearch(args, specs, { surface: 'tui-next', requireQueryCoverage: name === CAPABILITY_SEARCH_NAME });
+      if (isToolSearchCall(name)) return routeToolSearch(args, readSpecs(), { surface: 'tui-next', requireQueryCoverage: name === CAPABILITY_SEARCH_NAME });
       // DISPATCH-REGISTRY-ONE — every REPL tool call enters through the registry door (one audit line per call): the
       // REPL's own table first, then mail tools and the session runtime (Agent and the native families) as the fallback.
       const { dispatchThroughToolDoor } = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
@@ -902,7 +909,7 @@ export function buildReplTools(options: {
       return { error: `dispatch failed: ${msg}` };
     }
   };
-  return { specs, dispatch };
+  return { get specs() { return readSpecs(); }, dispatch };
 }
 
 function buildAgentSystemPrompt(
@@ -1806,7 +1813,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
     },
     memberBoardSession: opts.memberBoardSession }) : undefined;
   const tools = baseTools && backgroundBridge ? {
-    ...baseTools,
+    get specs() { return baseTools.specs; },
     dispatch: async (name: string, args: Record<string, unknown>) => {
       const result = await baseTools.dispatch(name, args);
       backgroundBridge.observeToolResult(name, args, result);

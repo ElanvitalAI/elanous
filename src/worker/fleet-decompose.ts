@@ -15,6 +15,7 @@
 //          판단 근거 = fleet-decompose.yaml bounds ⊕ the route decision node's rules ⊕ the outcomes ledger ·
 //          수복과 인계 = a rejected plan is planned again with the reasons · exhausted → 대표 decision card · a sub-cell that fails
 //          twice blocks the parent with the autopsy (who failed · how often · last words), never a silent partial.
+import { contractFromGoal, type GoalContract } from '../kit/goal-contract/index.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -198,6 +199,7 @@ export function parseCellText(goalText: string, policy: FleetDecomposePolicy): P
 export interface DecomposeGoal {
   readonly id: string;
   readonly goal: string;
+  readonly contract?: unknown;
   readonly cellId?: string;
   /** Set on a sub-cell — never sized or split again. */
   readonly parent?: string;
@@ -264,16 +266,39 @@ export function sizeGoal(input: {
 
 export interface GoalOutcomeRow { readonly cell: string; readonly state: string; readonly summary: string; readonly at: string; readonly pr?: number | null; readonly parent?: string }
 
-/** The child's required LAST line `CHILD_RESULT <ID> pr=<n> …` → n. null = no PR: the last non-empty line is not a CHILD_RESULT
- *  line · it names another cell than `cellId` (when given) · pr is 0 / none. A CHILD_RESULT quoted mid-text never counts
- *  (false-OK — the LIVE-OUTCOME-DONE-WHEN class). */
+/** The PR named by the graph engine's own end line (src/worker/child-harness-graph.ts graphEndLine — the batch envelope summary
+ *  since the capsule runs runGraph): `graph pr-opened · engine graph · run … · pr https://…/pull/<n>[ · detail]` → n. Only an
+ *  engine-written line counts — the first segment must be `graph pr-opened|merged` and the second `engine …`; the first
+ *  `pr <url>` segment wins (a detail echo after it never does). FLEET-DECOMPOSE-GRAPH-PR (12-07 night batch A: 6 sub-cell
+ *  tries opened PRs — one merged — yet each was counted failed, retried into a duplicate PR, and blocked its parent). */
+export function graphEndPr(summary: string): number | null {
+  const line = summary.split('\n').map((l) => l.trim()).find((l) => /^graph \S+ · engine /.test(l)) ?? '';
+  const seg = line.split(' · ');
+  if (!/^graph (?:pr-opened|merged)$/.test(seg[0] ?? '') || !/^engine \S+$/.test(seg[1] ?? '')) return null;
+  const pr = seg.slice(2).map((s) => /^pr https?:\/\/\S+\/pull\/(\d+)$/.exec(s)).find((m) => m !== null);
+  const n = pr ? Number(pr[1]) : 0;
+  return n > 0 ? n : null;
+}
+
+/** The child's required LAST line `CHILD_RESULT <ID> pr=<n> …` → n, or the graph engine's end line (graphEndPr). null = no PR:
+ *  the last non-empty line is not a CHILD_RESULT line · it names another cell than `cellId` (when given) · pr is 0 / none.
+ *  A CHILD_RESULT quoted mid-text never counts (false-OK — the LIVE-OUTCOME-DONE-WHEN class). The engine line carries no cell
+ *  id: it is the envelope of the one goal the caller launched, written by the runner, not by the model. */
 export function childResultPr(summary: string, cellId?: string): number | null {
+  const graph = graphEndPr(summary);
+  if (graph !== null) return graph;
   const last = (summary.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '').replace(/^`+|`+$/g, '');
   const m = /^CHILD_RESULT\s+(\S+)\s+pr=#?(\d+)\b/.exec(last);
   if (!m) return null;
   if (cellId !== undefined && m[1]!.replace(/#\d+$/, '').toUpperCase() !== cellId.trim().toUpperCase()) return null;
   const n = Number(m[2]);
   return n > 0 ? n : null;
+}
+
+/** One sub-cell try's verdict from its batch envelope: done ⊕ a PR (CHILD_RESULT or the graph engine's end line) = ok. */
+export function subCellVerdict(state: string | undefined, summary: string, subId: string): { ok: boolean; pr: number | null } {
+  const pr = childResultPr(summary, subId);
+  return { ok: state === 'done' && pr !== null, pr };
 }
 
 /** The ledger state of one finished envelope: a «done» child that named no PR ended interim (nothing to land). */
@@ -336,6 +361,8 @@ export interface SubCell {
   readonly dependsOn: readonly string[];
   /** One SimKit line: `eln sim new <world>/<SCENE-ID> --cell <id> --title "…"`. */
   readonly sim: string;
+  readonly coreId?: string;
+  readonly edgeIds?: readonly string[];
 }
 
 export interface DecomposePlan { readonly subcells: readonly SubCell[] }
@@ -361,6 +388,8 @@ export function parsePlanText(text: string): DecomposePlan | { error: string } {
       files: asStrings(o.files),
       doneWhen: typeof o.done_when === 'string' ? o.done_when.trim() : typeof o.doneWhen === 'string' ? o.doneWhen.trim() : '',
       dependsOn: asStrings(o.depends_on ?? o.dependsOn),
+      ...(typeof o.core_id === 'string' ? { coreId: o.core_id } : {}),
+      ...(Array.isArray(o.edge_ids) ? { edgeIds: asStrings(o.edge_ids) } : {}),
       sim: typeof o.sim === 'string' ? o.sim.trim() : '',
     };
   });
@@ -403,12 +432,20 @@ function ordered(subs: readonly SubCell[], a: string, b: string): boolean {
   return false;
 }
 
+export function subcellContract(parent: GoalContract, sub: SubCell): GoalContract | undefined {
+  const core = parent.core.find(row => row.id === sub.coreId);
+  const edgeIds = sub.edgeIds ?? [];
+  const edges = parent.edges.filter(row => edgeIds.includes(row.id));
+  if (!core || edges.length !== edgeIds.length) return undefined;
+  return { ...parent, core: [core], edges, ...(!edges.length ? { edges_none_reason: 'No parent edge applies to this sub-cell' } : {}) };
+}
+
 export interface PlanVerdict { readonly ok: boolean; readonly reasons: readonly string[]; readonly order: readonly string[] }
 
 /** Reject: bad ids · too few / too many sub-cells · a sub-cell with no file or more than max files · more than one done-when ·
  *  no sim line · unknown depends_on · a cycle · two sub-cells writing one file with no order between them · identical file sets. */
 export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
-  pathState: (path: string) => 'file' | 'dir' | 'missing' = () => 'file', declared: readonly string[] = []): PlanVerdict {
+  pathState: (path: string) => 'file' | 'dir' | 'missing' = () => 'file', declared: readonly string[] = [], contract?: GoalContract): PlanVerdict {
   // FLEET-BATCH-NO-REFUSE: the goal's own listed files (and their directories) may be new — never «does not exist»
   const dirOf = (f: string): string => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '.');
   const declaredDirs = new Set(declared.map(dirOf));
@@ -431,9 +468,14 @@ export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
     }
     if (!s.doneWhen) reasons.push(`${s.id}: no done-when`);
     else if (countDoneWhenClauses(s.doneWhen) > 1) reasons.push(`${s.id}: more than one done-when clause`);
+    if (contract && !subcellContract(contract, s)) reasons.push(`${s.id}: choose one parent core_id and valid parent edge_ids`);
     if (!s.sim.startsWith('eln sim new ')) reasons.push(`${s.id}: no sim line («eln sim new <world>/<SCENE-ID> …»)`);
     for (const d of s.dependsOn) if (!ids.includes(d)) reasons.push(`${s.id}: depends_on unknown ${d}`);
     if (s.dependsOn.includes(s.id)) reasons.push(`${s.id}: depends on itself`);
+  }
+  if (contract) {
+    for (const row of contract.core) if (!subs.some(s => s.coreId === row.id)) reasons.push(`No sub-cell covers core ${row.id}`);
+    for (const row of contract.edges) if (!subs.some(s => s.edgeIds?.includes(row.id))) reasons.push(`No sub-cell covers edge ${row.id}`);
   }
   const order = topoOrder(subs.map((s) => ({ ...s, dependsOn: s.dependsOn.filter((d) => ids.includes(d)) })));
   if (!order) reasons.push(`cycle in depends_on: ${cycleOf(subs).join(' → ')}`);
@@ -599,7 +641,9 @@ export function decomposePrompt(goal: DecomposeGoal, size: SizeVerdict, policy: 
     'each has one SimKit line `eln sim new <world>/<SCENE-ID> --cell <SUB-ID> --title "<what the scene proves>"` ·',
     `ids = <PARENT-ID>-<N> upper-kebab. Answer ONLY a JSON object: {"subcells":[{"id","title","files":[],"done_when","depends_on":[],"sim"}]}.`,
   ].join('\n');
+  const contract = contractFromGoal(goal);
   const user = [
+    ...('value' in contract ? ['Name one parent core_id and relevant parent edge_ids on each subcell.', JSON.stringify(contract.value)] : []),
     `Parent cell id: ${goal.cellId ?? goal.id}`,
     `Size: ${size.reasons.join(' · ') || 'small'} · files named: ${size.files.join(', ') || 'none'}`,
     ...(candidates.length ? ['Repo files that match the cell (pick sub-cell files from these, or a NEW file inside one of their directories):', ...candidates.map((f) => `- ${f}`)] : []),

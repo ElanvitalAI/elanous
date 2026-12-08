@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
 import { REVIEW_BRAIN_ENV, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
-import { loadReviewMixPolicy, type Reviewer } from '../kit/review-mix/index.js';
+import { loadReviewMixPolicy, REVIEWERS, type Reviewer } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
 import { liveReviewFailureBlocks } from '../kit/review-mix/live.js';
 import { redactSecretText } from '../debug/log.js';
@@ -15,10 +15,15 @@ import type { BrainChoice } from '../kit/brain-door/door.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
 
 export const REVIEW_PLACED_ENV = 'ELANOUS_REVIEW_PLACED';
+const LOCAL_SLOT_REVIEWERS: readonly Reviewer[] = REVIEWERS;
 export const EX_TEMPFAIL = 75;
 
 export interface ReviewPlacementPolicy {
+  /** claude-acp local slots on the HQ (kept for older readers — `localSlots['claude-acp']` is the same number). */
   readonly acpLocalSlots?: number;
+  /** REVIEW-TERRA-LOCAL-SLOT: per reviewer, the bounded local lane on the HQ (review_cap 0) — a reviewer whose only usable
+   *  account lives on the HQ (12-09: codex team · third re-logged on mshq only, every review host holds the spent default). */
+  readonly localSlots?: Readonly<Partial<Record<Reviewer, number>>>;
   readonly remoteEntry: string; readonly remoteConfigDir: string; readonly remoteCwd: string;
   readonly sshConnectTimeoutSec: number; readonly hostsTriedMax: number; readonly waitPollSec: number; readonly waitMaxMin: number;
 }
@@ -32,10 +37,17 @@ const str = (v: unknown, at: string): string => { if (typeof v !== 'string' || !
 export function parseReviewPlacementPolicy(doc: unknown): ReviewPlacementPolicy {
   const p = ((doc ?? {}) as Record<string, unknown>).placement as Record<string, unknown> | undefined;
   if (!p || typeof p !== 'object') throw new Error('review-host-caps: placement block is required');
-  const slots = (p.acp_local_slots as { 'claude-acp'?: unknown } | undefined)?.['claude-acp'] ?? 0;
-  if (typeof slots !== 'number' || !Number.isSafeInteger(slots) || slots < 0) throw new Error('review-host-caps: acp_local_slots.claude-acp must be a nonnegative integer');
+  const raw = (p.acp_local_slots ?? {}) as Record<string, unknown>;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('review-host-caps: acp_local_slots must be a map reviewer → slots');
+  const localSlots: Partial<Record<Reviewer, number>> = {};
+  for (const [reviewer, n] of Object.entries(raw)) {
+    if (!LOCAL_SLOT_REVIEWERS.includes(reviewer as Reviewer)) throw new Error(`review-host-caps: acp_local_slots.${reviewer} is not a reviewer (${LOCAL_SLOT_REVIEWERS.join(' · ')})`);
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new Error(`review-host-caps: acp_local_slots.${reviewer} must be a nonnegative integer`);
+    localSlots[reviewer as Reviewer] = n;
+  }
+  const slots = localSlots['claude-acp'] ?? 0;
   return {
-    acpLocalSlots: slots,
+    acpLocalSlots: slots, localSlots,
     remoteEntry: str(p.remote_entry, 'remote_entry'), remoteConfigDir: str(p.remote_config_dir, 'remote_config_dir'), remoteCwd: `$HOME/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`, // the host's HQ bare repo (the `eln hq seat` layout)
     sshConnectTimeoutSec: num(p.ssh_connect_timeout_sec, 'ssh_connect_timeout_sec', 1), hostsTriedMax: num(p.hosts_tried_max, 'hosts_tried_max', 1),
     waitPollSec: num(p.wait_poll_sec, 'wait_poll_sec', 1), waitMaxMin: num(p.wait_max_min, 'wait_max_min', 0),
@@ -124,7 +136,7 @@ export interface PlacementRunDeps {
   readonly reviewerBlocked?: (reviewer: Reviewer) => boolean;
   readonly isHq?: () => boolean;
   readonly brainChoices?: () => (host: string, reviewer: Reviewer) => BrainChoice;
-  readonly claimLocalAcp?: (slots: number) => (() => void) | null;
+  readonly claimLocalAcp?: (slots: number, reviewer?: Reviewer) => (() => void) | null;
   readonly localFiles: (prs: readonly number[]) => Buffer | null;   // tar of the PR's local saved reviews (null = none)
   readonly takeFiles: (tar: Buffer) => void;                        // unpack remote saved reviews here (newer wins)
   readonly hosts: () => { localCap: number | null; hosts: readonly PlacementHost[] };
@@ -261,11 +273,14 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         ...(decision ? { decision: { primary: decision.primary, fingerprint: decision.fingerprint } } : {}) } : undefined;
     };
     const localBrain = brainOn(i.localHost);
-    const acpException = facts.localCap === 0 && reviewer === 'claude-acp' && d.isHq?.();
+    // REVIEW-TERRA-LOCAL-SLOT: the bounded HQ lane is per reviewer (review-host-caps.yaml placement.acp_local_slots) — claude-acp
+    // since #43687 · terra since 12-09 (the codex accounts with room were signed in on the HQ only).
+    const localSlots = reviewer ? i.policy.localSlots?.[reviewer] ?? (reviewer === 'claude-acp' ? i.policy.acpLocalSlots ?? 0 : 0) : 0;
+    const acpException = facts.localCap === 0 && localSlots > 0 && d.isHq?.();
     if (acpException && localBrain && i.runLocal) {
-      const release = d.claimLocalAcp?.(i.policy.acpLocalSlots ?? 0);
+      const release = d.claimLocalAcp?.(localSlots, reviewer);
       if (release) {
-        d.log('decision', { kind: 'local', host: i.localHost, reviewer, account: localBrain.account, why: 'local ACP slot', prs });
+        d.log('decision', { kind: 'local', host: i.localHost, reviewer, account: localBrain.account, why: `local ${reviewer} slot`, prs });
         try {
           const code = await runLocal(localBrain);
           if (code === null) continue;
@@ -334,7 +349,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       }
     }
     let why = placed.kind === 'remote' ? [...refusals, ...placed.excluded].join(' · ') : placed.why;
-    if (acpException && localBrain) why += ` · ${i.localHost}: no local ACP slot`;
+    if (acpException && localBrain) why += ` · ${i.localHost}: no local ${reviewer} slot`;
     if (decision) placementFailures.push(`${reviewer}: ${why}`);
     if (reviewer === 'claude-acp') {
       const host = placed.kind === 'remote' ? placed.hosts[0] : i.localHost;
@@ -391,11 +406,11 @@ export function placedReviewsByHost(psText?: string): Map<string, number> {
 }
 
 /** Hold the first free slot for the lifetime of the existing ACP review. Kernel locks also release on process exit. */
-export function claimLocalReviewAcpSlot(stateRoot: string, slots: number): (() => void) | null {
+export function claimLocalReviewAcpSlot(stateRoot: string, slots: number, reviewer: Reviewer = 'claude-acp'): (() => void) | null {
   const { join } = require('node:path') as typeof import('node:path');
   const { tryAdvisoryFileLock } = require('../storage/advisory-file-lock.js') as typeof import('../storage/advisory-file-lock.js');
   for (let slot = 0; slot < slots; slot++) {
-    const release = tryAdvisoryFileLock(join(stateRoot, 'review-acp-slots', `claude-acp-${slot}.lock`));
+    const release = tryAdvisoryFileLock(join(stateRoot, 'review-acp-slots', `${reviewer}-${slot}.lock`));
     if (release) return release;
   }
   return null;
@@ -434,7 +449,7 @@ export function livePlacementDeps(stateRoot: string): PlacementRunDeps & { local
         if (io) recordReviewResult(io, { pr, head, actor, via: 'self-review', reviewer, reviewed: false, verdict: null, failed: true, overload: OVERLOAD_RE.test(failureReason), failureReason });
       } catch { /* The fallback can still run if the ledger is unavailable. */ }
     },
-    claimLocalAcp: (slots) => claimLocalReviewAcpSlot(stateRoot, slots),
+    claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(stateRoot, slots, reviewer),
     ssh: (host, command, o) => {
       const r = spawnSync('ssh', ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${policy.sshConnectTimeoutSec}`, host, command],
         { input: o.input, stdio: [o.input ? 'pipe' : 'ignore', o.capture || o.input ? 'pipe' : 'inherit', o.input || (o.capture && !o.reviewOutput) ? 'ignore' : 'inherit'], maxBuffer: 64 * 1024 * 1024 });

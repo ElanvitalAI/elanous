@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/ALL-ELANOUS-DIFF-LIVE-EVENT-MEASURES": {
+      "expect": "green",
+      "greenSince": "2026-12-07T23:09:00.000Z",
+      "reason": "ALL-ELANOUS-DIFF-LIVE-1: measuresFromRunEvents derives all seven measures from run receipt events (synthetic run literal, obs=want both for receipt-led and receipt-less runs)."
+    }
+  }
+}

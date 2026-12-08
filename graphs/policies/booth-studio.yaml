@@ -69,3 +69,9 @@ export:
   height_px: 1080
   # {w} {d} = booth size in metres · {stamp} = local time YYYYMMDD-HHMM.
   file_name: booth-{w}x{d}m-{stamp}.png
+  # «Export views» renders these camera presets one after another (same size) — {view} = the preset name.
+  views: [corner, front, top]
+  view_file_name: booth-{w}x{d}m-{stamp}-{view}.png
+  # Exports are saved straight into this folder under the person's Downloads (no save dialog per picture · a taken
+  # name gets « (2)», « (3)» …). Windows: %USERPROFILE%\Downloads\Booth Studio · macOS: ~/Downloads/Booth Studio.
+  save_folder: Booth Studio

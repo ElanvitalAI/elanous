@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-AGENT-DROPDOWN": {
+      "expect": "green",
+      "reason": "The New terminal menu lists every agent with its icon and key before the daemon answers; a pick makes exactly one new pane already started with that agent; 1–5 pick, ⏎ takes the last pick, a not-installed agent never starts; a split's new pane shows the icon tiles at once.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

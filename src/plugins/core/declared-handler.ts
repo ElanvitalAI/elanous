@@ -25,12 +25,12 @@ function declaredHandler(manifestPath: string, handlerName: string): HandlerDecl
 }
 
 /** Load one manifest-declared plugin function; core knows the handler key, never a feature module path. */
-export async function loadDeclaredPluginHandler<T extends (...args: never[]) => unknown>(pluginsRoot: string, handlerName: string): Promise<T | null> {
+export async function loadDeclaredPluginHandler<T extends (...args: never[]) => unknown>(pluginsRoot: string, handlerName: string, plugin?: string): Promise<T | null> {
   if (!existsSync(pluginsRoot)) return null;
   const candidates: Array<{ path: string; exportName: string }> = [];
   const root = realpathSync(pluginsRoot);
   for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || (plugin && entry.name !== plugin)) continue;
     const pluginDir = join(root, entry.name);
     const manifestPath = join(pluginDir, 'plugin.yaml');
     if (!existsSync(manifestPath)) continue;

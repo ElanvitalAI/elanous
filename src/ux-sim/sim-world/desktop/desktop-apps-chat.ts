@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const memory = new Map<string, string>();
     const storage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); }, removeItem: (k: string) => { memory.delete(k); } };
-    createAppCatalogStore(instanceRoot).publishToSpace({ space: 'kd-class', spaceName: 'KD class', manifest: PHOTO_BOOTH });
+    createAppCatalogStore(instanceRoot).addShared({ via: { code: 'ELN-KDCL-ASS2', name: 'KD class' }, relay: 'https://relay.test', manifest: PHOTO_BOOTH });
 
     // 1 · the model calls app_card({ name: 'Photo Booth' }) → the chat runtime makes the blocks.
     const answer = dispatchAppCard({ name: 'Photo Booth' }, instanceRoot);

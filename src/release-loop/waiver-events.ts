@@ -25,6 +25,7 @@ export interface WaiverEvent extends WaiverEventInput {
   expiredBy?: WaiverEventExpiry;
   expiredAt?: number;
   consumedAt?: number;
+  reason?: 'recovered';
   promotedAt?: number;
 }
 
@@ -70,6 +71,8 @@ function validEvent(event: WaiverEvent): boolean {
     && (event.kind !== 'review-cap' || event.maxUses === 1)
     && (event.expiredBy === undefined || ['head-changed', 'used', 'timeout', 'release-ended'].includes(event.expiredBy))
     && (event.expiredAt === undefined || Number.isSafeInteger(event.expiredAt))
+    && (event.reason === undefined || (event.reason === 'recovered' && event.kind === 'review-cap'
+      && event.mode === 'operational' && event.expiredBy === 'used'))
     && (event.consumedAt === undefined || Number.isSafeInteger(event.consumedAt))
     && (event.promotedAt === undefined || Number.isSafeInteger(event.promotedAt))
     && (event.uses === 0 ? event.consumedAt === undefined : event.consumedAt !== undefined)
@@ -136,7 +139,9 @@ function validateTransition(previous: WaiverEvent | undefined, next: WaiverEvent
     if (next.uses !== 0 || next.expiredBy || next.consumedAt || next.expiredAt || next.promotedAt) throw new Error('invalid initial waiver event');
     return;
   }
-  if (!sameGrant(previous, next) || previous.expiredBy) throw new Error('invalid waiver event transition');
+  const recoveredExpiry = next.reason === 'recovered' && previous.uses === 0
+    && (previous.expiredBy === 'timeout' || previous.expiredBy === 'head-changed');
+  if (!sameGrant(previous, next) || (previous.expiredBy && !recoveredExpiry)) throw new Error('invalid waiver event transition');
   if (previous.mode === 'shadow' && next.mode === 'operational') {
     if (next.promotedAt === undefined || next.promotedAt < previous.issuedAt || next.promotedAt >= previous.expiresAt
       || next.uses !== 0 || next.expiredBy) throw new Error('invalid waiver promotion');

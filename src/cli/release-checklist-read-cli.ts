@@ -17,12 +17,18 @@ import { readRemoteChecklist, requestChecklistClaim } from './release-checklist-
 import { writeStdoutJson } from './stdout-json.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
 import { dispatchEvidenceRun, evidenceRunPlan, evidenceTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
-import { HQ_REPO_DIR } from '../release-loop/green-triage.js';
+import { evidencePrRefs, HQ_REPO_DIR } from '../release-loop/green-triage.js';
 import { resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { boardVersion } from '../release-loop/board-version.js';
 import { installedBuildSha } from '../fed-observe/sources-live.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
+import { simE4Receipt, SIM_E4_PREFIX } from '../kit/requirement-judge/sim-evidence.js';
+import { liveDeskStore } from '../kit/gate-desk/live.js';
+import type { Job } from '../kit/gate-desk/index.js';
+import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
+import { bindingOf, liveBindingContext, type BindingContext, type PrMetaIn } from '../land-graph/pr-binding.js';
+import type { PrCellBinding } from '../land-graph/cell-link.js';
 
 export { evidenceRunEnv, parseEvidenceRunCommand, runInIsolatedUniverse, type EvidenceSpawn } from '../release-loop/checklist-evidence-run.js';
 
@@ -81,7 +87,17 @@ export async function checklistOutput(v: string, codenames: Record<string, strin
 /** `version` scopes the item lookup; the default collector only needs that resolved item. */
 export type ChecklistEvidenceReader = (item: ReturnType<typeof listChecklist>['items'][number], version: string) => readonly ChecklistEvidenceStage[];
 
-const defaultChecklistEvidenceReader: ChecklistEvidenceReader = (item) => collectChecklistEvidenceStages(item);
+const bindingContexts = new Map<string, BindingContext>();
+const defaultChecklistEvidenceReader: ChecklistEvidenceReader = (item, version) =>
+  collectChecklistEvidenceStages(item, evidenceCommand, defaultEvidenceHosts, {
+    version, job: key => liveDeskStore(effectiveInstanceRoot()).read(key),
+    // the PR's own binding to cells, read the same way the judge butler reads it (src/land-graph/pr-binding.ts)
+    binding: (pr, meta) => {
+      let ctx = bindingContexts.get(version);
+      if (!ctx) { ctx = liveBindingContext(effectiveInstanceRoot(), listChecklist(version).items); bindingContexts.set(version, ctx); }
+      return bindingOf(pr, meta, ctx);
+    },
+  });
 
 export type ChecklistEvidenceCommandRunner = (command: string, args: string[], timeout?: number) => { status: number | null; stdout: string; stderr: string; error?: string };
 const evidenceCommand: ChecklistEvidenceCommandRunner = (command, args, timeout = 20_000) => {
@@ -190,7 +206,10 @@ export function checklistEvidencePrRefs(evidence: string): { prRefs: string[]; s
   return { prRefs, shaBoundPrRefs };
 }
 
-export function collectChecklistEvidenceStages(item: ReturnType<typeof listChecklist>['items'][number], run: ChecklistEvidenceCommandRunner = evidenceCommand, hosts: ChecklistEvidenceHosts = defaultEvidenceHosts): ChecklistEvidenceStage[] {
+export function collectChecklistEvidenceStages(item: ReturnType<typeof listChecklist>['items'][number], run: ChecklistEvidenceCommandRunner = evidenceCommand, hosts: ChecklistEvidenceHosts = defaultEvidenceHosts,
+  sim?: { version: string; job: (key: string) => Job | null;
+    /** The PR's binding to cells (absent or null = unbound → the receipt is not observed). */
+    binding?: (pr: number, meta: PrMetaIn) => PrCellBinding | null }): ChecklistEvidenceStage[] {
   const measuredAt = new Date().toISOString();
   const evidence = item.evidence ?? '';
   const { prRefs, shaBoundPrRefs } = checklistEvidencePrRefs(evidence);
@@ -275,7 +294,29 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
   const verificationCommand = checklistEvidenceCommand(item.title)
     ?? /(?:완료 경계 증거 명령|증거 명령|verification command)\s*[:=]\s*([^\r\n]+)/iu.exec(`${item.title}\n${evidence}`)?.[1]?.trim() ?? null;
   const e4: ChecklistEvidenceStage = { id: 'E4', state: 'missing', source: null, measuredAt, verificationCommand, reason: '근거에 runId·missionId·taskId 중 하나와 event·원문 검증 명령이 모두 필요하다' };
-  if (runId && event && verificationCommand) {
+  const e4PrRefs = sim && evidence.includes(SIM_E4_PREFIX) ? evidencePrRefs(evidence) : [];
+  if (sim) for (const line of evidence.split(/\r?\n/u)) {
+    if (!line.startsWith(SIM_E4_PREFIX)) continue;
+    const match = /^(sim-scene-[a-f0-9]{16})\/\d+ · .* · pr=(\d+) · head=([a-f0-9]{40}) · /u.exec(line.slice(SIM_E4_PREFIX.length));
+    if (!match || !e4PrRefs.includes(Number(match[2]))) continue;
+    const [, key, pr, head] = match;
+    const job = sim.job(key!);
+    if (!job || simE4Receipt(job, { cell: item.id, version: sim.version, pr: Number(pr), head: head! }) !== line) continue;
+    const prView = run('eln', ['gh', 'pr', 'view', pr!, '--json', 'state,headRefOid,title,body,headRefName']);
+    const record = prView.status === 0 ? evidenceJson(prView.stdout) : null;
+    if (record?.state !== 'MERGED' || record.headRefOid !== head) continue;
+    // re-verify against the CURRENT cell: its criterion must still name this scene and the PR must still be bound to it
+    const str = (v: unknown): string | undefined => typeof v === 'string' ? v : undefined;
+    const binding = sim.binding?.(Number(pr), { title: str(record.title), body: str(record.body) ?? null, headRef: str(record.headRefName) ?? null }) ?? null;
+    const cellIn = { id: item.id, status: item.status, evidence, ...(item.doneCriterion ? { doneCriterion: item.doneCriterion } : {}) };
+    const facts = new Map([[Number(pr), { pr: Number(pr), merged: true, landedHead: head!, ledgerHead: head!, receipt: null, files: [], securityFindings: [], binding }]]);
+    if (!linkedSimEvidence(cellIn, sim.version, facts, [job]).includes(line)) continue;
+    e4.state = 'observed';
+    e4.source = `Gate Desk ${job.key}/${job.attempt}`;
+    e4.reason = `Passing simulation on merged PR #${pr} at ${head} for ${item.id}`;
+    break;
+  }
+  if (e4.state !== 'observed' && runId && event && verificationCommand) {
     // CHECKLIST-JUDGE-MULTI-PR-AND-E4-LINES(2026-11-20): 근거 줄마다 (식별자·event·그 줄의 ISO 시각) 짝을 만들고, 어느 짝이든 로그에서 실물이 잡히면 인정한다.
     // 줄에 event 가 없으면 근거 전체의 첫 event 를 쓴다(기존 판정의 상위 집합). 시각 없는 줄은 건너뛴다 — 시각 있는 짝이 하나도 없으면 기존처럼 unmeasurable.
     const pairs: { id: string; field: 'runId' | 'missionId' | 'taskId'; event: string; at: number; host: string | null }[] = [];

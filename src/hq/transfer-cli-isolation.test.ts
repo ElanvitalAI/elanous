@@ -1,3 +1,4 @@
+import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -33,3 +34,5 @@ test('CLI planned partial promote uses local halt despite gcp1 self SSH publicke
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 65_000);
+
+testSystemUnitRetirement();

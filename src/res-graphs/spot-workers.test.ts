@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, nodeWatch, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 
 const dirs: string[] = [];
@@ -17,7 +17,7 @@ const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.off
 
 test('policy: the checked-in file parses · a missing number throws (never launches on a guess)', () => {
   const p = loadSpotPolicy();
-  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([16, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
+  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
   expect(() => parseSpotPolicy(POLICY.replace('  horizon_h: 4', '  horizon_h: four'))).toThrow('budget.horizon_h must be a non-negative number');
   expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: azure, market: spot'))).toThrow('provider must be aws|gcp');
 });
@@ -376,6 +376,50 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test('SPOT-GATE-MIRROR: catch-up prepares the remote pregate mirror (bare · HEAD=main) · a bad path is refused', () => {
+  const p = loadSpotPolicy();
+  expect(catchupArg(p, null, '~/mirror/elanous-agent.git')).toEqual({ aptPackages: ['ripgrep'], gateMirror: '~/mirror/elanous-agent.git' });
+  const home = mkdtempSync(join(tmpdir(), 'spot-gm-'));
+  try {
+    const bin = join(home, '.bun', 'bin'); spawnSync('mkdir', ['-p', bin]);
+    const remoteHome = join(home, 'remote');
+    // fake ssh: runs the remote command locally with HOME = a scratch «remote» home (the mirror step is real git)
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then echo "0.4.8-dev.0 x ${'a'.repeat(40)}"; elif [[ $cmd == "unshare -rn true"* ]]; then true; else mkdir -p "${remoteHome}"; HOME="${remoteHome}" bash -c "$cmd"; fi\n`);
+    spawnSync('chmod', ['+x', join(bin, 'ssh')]);
+    const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+    const r = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ gateMirror: '~/mirror/elanous-agent.git' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect([r.status, r.stderr.trim()]).toEqual([0, '']);
+    const mirror = join(remoteHome, 'mirror', 'elanous-agent.git');
+    expect(spawnSync('git', ['--git-dir', mirror, 'symbolic-ref', 'HEAD'], { encoding: 'utf8' }).stdout.trim()).toBe('refs/heads/main');
+    expect(spawnSync('git', ['--git-dir', mirror, 'rev-parse', '--is-bare-repository'], { encoding: 'utf8' }).stdout.trim()).toBe('true');
+    const again = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ gateMirror: '~/mirror/elanous-agent.git' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(again.status).toBe(0);   // idempotent
+    const bad = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ gateMirror: '~/x; rm -rf ~' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(bad.status).toBe(2);
+    // review #43972 must-fix 2: an existing NON-bare repository at the path is refused before anything is written (its HEAD stays)
+    const work = join(remoteHome, 'work');
+    spawnSync('git', ['init', '-q', '-b', 'dev', work]);
+    const nonBare = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ gateMirror: '~/work' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect(nonBare.status).toBe(1);
+    expect(spawnSync('git', ['-C', work, 'symbolic-ref', 'HEAD'], { encoding: 'utf8' }).stdout.trim()).toBe('refs/heads/dev');
+    // an existing bare mirror whose HEAD is not main is set to main (Terra #43972 r2) — its objects and refs are kept
+    const blob = spawnSync('git', ['--git-dir', mirror, 'hash-object', '-w', '--stdin'], { input: 'kept', encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['--git-dir', mirror, 'update-ref', 'refs/keep/blob', blob]);
+    spawnSync('git', ['--git-dir', mirror, 'symbolic-ref', 'HEAD', 'refs/heads/keep']);
+    expect(spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ gateMirror: '~/mirror/elanous-agent.git' })], { encoding: 'utf8', env: { ...process.env, HOME: home } }).status).toBe(0);
+    expect(spawnSync('git', ['--git-dir', mirror, 'symbolic-ref', 'HEAD'], { encoding: 'utf8' }).stdout.trim()).toBe('refs/heads/main');
+    expect(spawnSync('git', ['--git-dir', mirror, 'rev-parse', 'refs/keep/blob'], { encoding: 'utf8' }).stdout.trim()).toBe(blob);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('SPOT-GATE-MIRROR: an unreadable gate-remote config fails the catch-up step — never a silent skip (review #43972 must-fix 1)', async () => {
+  const calls: string[] = [];
+  const d = { policy: loadSpotPolicy(), gateMirror: () => { throw new Error('config.json: bad gateRemote'); },
+    spot: (step: string) => { calls.push(step); return { status: 0, stdout: '{}', stderr: '' }; } } as unknown as SpotDeps;
+  const r = await catchupStep(d, 'spot-aws-x');
+  expect([r.status, r.stderr, calls]).toEqual([1, 'gate mirror config unreadable: config.json: bad gateRemote', []]);
+});
+
 test('BURST-UNTIL: the pace horizon ends at the burst window (a runtime fact file), then falls back to month end', () => {
   const p = loadSpotPolicy();
   expect(p.budget.burstFile).toBe('burst.json');
@@ -443,4 +487,89 @@ test('watch starts eight probes concurrently and records the unanswered worker b
   expect(started).toHaveLength(8);
   expect(result).toMatchObject({ outcome: 'quiet', skipped: ['spot-0'] });
   expect(JSON.parse(readFileSync(join(root, 'spot-workers', 'watch-last.json'), 'utf8')).skipped).toEqual(['spot-0']);
+});
+
+test('SPOT-WATCH-RECLAIM-TIME-1 baseline: 13:17 reclaim observed at 16:30 blocks 16:48 spot offers on origin/main', async () => {
+  const root = tmp();
+  const basePolicy = loadSpotPolicy();
+  const policy = { ...basePolicy, watch: { ...basePolicy.watch, concurrency: 4, deadlineS: 1, writeReserveS: 0.2 } };
+  const reclaimedAt = '2026-12-08T13:17:00.000Z';
+  const observedAt = new Date('2026-12-08T16:30:00.000Z');
+  const offerCheckAt = new Date('2026-12-08T16:48:00.000Z');
+  const launchedAt = '2026-12-08T12:00:00.000Z';
+  // origin/main 441b6e6c5d7b3ea32ca3def0983b035fe3ef6138: spot-workers.ts matches this checkout byte-for-byte.
+  // Replacing the ranked market assertion below with toContain('spot'), then running
+  // bun test src/res-graphs/spot-workers.test.ts -t 'SPOT-WATCH-RECLAIM-TIME-1 baseline'
+  // exited 1 with:
+  // error: expect(received).toContain(expected)
+  // Expected to contain: "spot"
+  // Received: [ "on-demand" ]
+  // 0 pass; 33 filtered out; 1 fail. The green characterization below records a bug, not a fix.
+  // The simulated cloud reports only terminal state, not a reclaim timestamp.
+  expect([(observedAt.getTime() - Date.parse(reclaimedAt)) / 60_000, (offerCheckAt.getTime() - observedAt.getTime()) / 60_000]).toEqual([193, 18]);
+
+  saveFleet({ root, now: observedAt }, {
+    ...emptyFleet(),
+    workers: [
+      { ...worker('spot-a', 'ready', launchedAt), offerId: 'aws-spot-r8g-2xl-a', zone: 'ap-northeast-2a' },
+      { ...worker('spot-b', 'ready', launchedAt), offerId: 'aws-spot-r8g-2xl-b', zone: 'ap-northeast-2b' },
+    ],
+  });
+
+  const spotAsync: NonNullable<SpotDeps['spotAsync']> = async (step) => {
+    if (step === 'notice') return { status: 1, stdout: '', stderr: '' };
+    if (step === 'cloud') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({ state: observedAt.getTime() >= Date.parse(reclaimedAt) ? 'terminated' : 'running', reason: 'Server.SpotInstanceTermination' }),
+        stderr: '',
+      };
+    }
+    return { status: 1, stdout: '', stderr: '' };
+  };
+
+  const watchResult = await nodeWatch({
+    root,
+    now: observedAt,
+    policy,
+    spotAsync,
+    facts: { register() {}, retire() {} },
+    meter() {},
+  } as unknown as SpotDeps);
+
+  expect((watchResult.gone as string[]).slice().sort()).toEqual(['spot-a', 'spot-b']);
+  const fleet = loadFleet(root);
+  // origin/main nodeWatch stamps noticeAt/preemptions[].at with d.now (16:30) rather than reclaimedAt (13:17).
+  expect(fleet.preemptions.map(p => [p.host, p.at]).sort()).toEqual([
+    ['spot-a', '2026-12-08T16:30:00.000Z'],
+    ['spot-b', '2026-12-08T16:30:00.000Z'],
+  ]);
+
+  const hold = massHold(fleet, policy, offerCheckAt);
+  expect(hold).toBe('mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z');
+
+  const ranked = rankOffers(r8gOnly(basePolicy), {
+    prices: { 'aws-spot-r8g-2xl-a': 0.2, 'aws-spot-r8g-2xl-b': 0.2, 'aws-spot-r8g-2xl-c': 0.2 },
+    onDemand: { 'r8g.2xlarge': 0.56848 },
+    hold,
+    spentUsd: 0,
+  });
+  expect(ranked.usable.map(u => u.offer.market)).toEqual(['on-demand']);
+  expect(ranked.skipped.filter(s => s.why === hold)).toHaveLength(5);
+  const actualReclaimFleet = { ...fleet, preemptions: fleet.preemptions.map(p => ({ ...p, at: reclaimedAt })) };
+  const actualReclaimHold = massHold(actualReclaimFleet, policy, offerCheckAt);
+  expect(actualReclaimHold).toBeNull();
+  const withoutHold = rankOffers(r8gOnly(basePolicy), {
+    prices: { 'aws-spot-r8g-2xl-a': 0.2, 'aws-spot-r8g-2xl-b': 0.2, 'aws-spot-r8g-2xl-c': 0.2 },
+    onDemand: { 'r8g.2xlarge': 0.56848 }, hold: actualReclaimHold, spentUsd: 0,
+  });
+  expect(withoutHold.usable.map(u => u.offer.id)).toEqual([
+    'aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b', 'aws-od-r8g-2xl-b',
+  ]);
+  console.log('SPOT-WATCH-RECLAIM-TIME-1', JSON.stringify({
+    reclaimedAt, observedAt: observedAt.toISOString(), offerCheckAt: offerCheckAt.toISOString(),
+    recordedAt: fleet.preemptions.map(p => p.at), hold,
+    usable: ranked.usable.map(u => u.offer.id),
+    counterfactualHold: actualReclaimHold, counterfactualUsable: withoutHold.usable.map(u => u.offer.id),
+  }));
 });

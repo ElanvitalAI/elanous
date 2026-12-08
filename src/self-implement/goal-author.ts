@@ -70,7 +70,8 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 export { selectRelevantAuthoringLessons } from './knowhow-pack.js';
 export { formatSubmittedAt } from './goal-author-identity.js';
 import { hasUnmetRequirementOutsidePreservationClause } from './goal-author-preservation-obligation.js';
-import { lintPrinciples, loadPrinciplesPolicy, principleFindingLine } from '../kit/principles-lint/index.js';
+import { contractDocumentBlock, contractFromDocument } from '../kit/goal-contract/index.js';
+import { lintStage, principleFindingLine } from '../kit/principles-lint/index.js';
 export { hasUnmetRequirementOutsidePreservationClause } from './goal-author-preservation-obligation.js';
 export { classifyGoalCommandExecution } from './goal-command-execution.js';
 export type { GoalCommandExecutionKind, GoalCommandExecutionResult, GoalCommandExecutionClassification } from './goal-command-execution.js';
@@ -2326,6 +2327,11 @@ export interface GoalFileLintResult extends Array<GoalFileLintFinding> {
   readonly artifactLaunchDeclarationClassification?: ArtifactLaunchDeclarationClassification;
 }
 
+function goalContractSection(ask: string): string[] {
+  const result = contractFromDocument(ask);
+  return 'value' in result ? [contractDocumentBlock(result.value), ''] : [];
+}
+
 export function lintGoalFile(document: string, branch: string, deps: GoalFileLintDeps = {}): GoalFileLintResult {
   const findings: GoalFileLintFinding[] = [];
   const ask = verbatimOriginalAsk(document) ?? '';
@@ -2338,7 +2344,7 @@ export function lintGoalFile(document: string, branch: string, deps: GoalFileLin
     .filter((item): item is string => item !== undefined && isTracedPathExclusionDescription(item)).length;
   const selfQuestionSubjectViolations = detectSelfQuestionSubjectViolations(document);
   const launchDeclarationClassification = artifactLaunchDeclarationClassification(document);
-  const headings = canonicalBlocks(document);
+  const headings = canonicalBlocks(document).filter((heading) => heading !== '## CONTRACT');
   const goalType = parseGoalType(document);
   if (goalType === null) {
     findings.push(canonicalStructureFinding('invalid-goal-type', 'ERROR', `GoalType must be one of: ${GOAL_TYPES.join(', ')}`));
@@ -2390,7 +2396,9 @@ export function lintGoalFile(document: string, branch: string, deps: GoalFileLin
   }
   // PRINCIPLES-LINT goal stage — the one principles checker on the REQUIRED EVIDENCE tags (structure, never the prose)
   const evidenceTags = listItems.map((line) => REQUIRED_EVIDENCE_ENTRY.exec(line)?.[1]?.trim() ?? '').filter(Boolean);
-  for (const finding of lintPrinciples('goal', { subject: 'goal', id: parseGoalId(document) ?? '(goal)', evidenceTags }, loadPrinciplesPolicy(), { now: new Date() })) {
+  const principles = lintStage('goal', { subject: 'goal', id: parseGoalId(document) ?? '(goal)', evidenceTags, contract: contractFromDocument(document), goalText: document, repoRoot: process.cwd() });
+  for (const line of principles.lines.slice(0, principles.policyProblems.length)) findings.push({ level: 'ERROR', tag: 'principles', message: line });
+  for (const finding of principles.findings) {
     findings.push({ level: finding.level === 'refuse' ? 'ERROR' : 'WARN', tag: 'principles', message: principleFindingLine(finding) });
   }
   for (const finding of askSectionCountLintFindings(document)) findings.push(finding);
@@ -6784,6 +6792,7 @@ async function authorGoalWithSupersededRootIntent(
       ...enhancement.checklist.map(requestedCriterionLine),
       ...explicitGoalDoneBoundaryLines(ask, deps.repositoryRoot ?? process.cwd()),
       '',
+      ...goalContractSection(ask),
       '## REQUIRED EVIDENCE',
       '- [requested] Verify the decision signal and the verbatim ask.',
       '',
@@ -6871,25 +6880,9 @@ async function authorGoalWithSupersededRootIntent(
     const goalType = parseGoalType(doc);
     if (goalType === null) throw new Error(`goal author refused a document with an invalid GoalType; expected one of: ${GOAL_TYPES.join(', ')}`);
     const requiredBlocks = requiredBlocksForGoalType(goalType);
-    // ⛔ 코드펜스 안은 문서 구조가 아니다 — 원문에 `## ` 줄이 있어도 블록이 아니다.
-    //   (리뷰 실측: 이걸 안 빼면 원문이 `## ` 를 품는 순간 저작이 거부돼 verbatim 계약이 깨진다)
-    // ⛔ CommonMark: **여는 울타리보다 짧은 백틱 줄은 닫지 못한다.** 길이를 무시하고 토글하면
-    //   원문 안의 짧은 ``` 가 문서 펜스를 조기에 닫고 그 뒤가 구조로 오독된다(실측).
-    let openFence = 0;
-    let openMarker = '';
-    const headings = doc.split('\n').filter((line) => {
-      const run = /^ {0,3}([`~]{3,})\s*$/.exec(line);
-      if (run) {
-        // ⛔ 마커까지 본다 — `~~~` 는 백틱 펜스를 닫지 못한다(CommonMark). 마커를 무시하면
-        //   서로 다른 펜스를 닫힘으로 오인해 **그 뒤의 진짜 다섯째 블록을 숨긴다**(조용한 오통과).
-        const marker = run[1][0];
-        if (openFence === 0) { openFence = run[1].length; openMarker = marker; return false; }
-        if (marker === openMarker && run[1].length >= openFence) { openFence = 0; openMarker = ''; }
-        return false;
-      }
-      return openFence === 0 && /^#{2}(?:[ \t]|$)/.test(line);
-    });
-    const normalizedHeadings = headings.map((heading) => heading.replace(/[ \t]+/g, ' ').trim());
+    const normalizedHeadings = canonicalBlocks(doc)
+      .filter((heading) => heading !== '## CONTRACT')
+      .map((heading) => heading.replace(/[ \t]+/g, ' '));
     const canonicalHeadings = canonicalGoalHeadings(requiredBlocks, resolvedSteps !== undefined);
     if (artifactLaunchDeclaration.length) canonicalHeadings.push(`## ${ARTIFACT_LAUNCH_SECTION}`);
     // ⛔ 검증 시나리오는 «항상» 실린다 — 기동 선언이 없어도 사유와 함께 미측정으로 싣는다(RFC §4b).
@@ -7275,6 +7268,7 @@ async function authorGoalWithSupersededRootIntent(
     ...preservationAmbiguityNotice(ambiguities),
     ...preservationAmbiguityClarification(clarificationQuestions, clarificationResponses),
     '',
+    ...goalContractSection(ask),
     '## REQUIRED EVIDENCE',
     ...requiredEvidence(criteria, facts ? implementationCandidates(facts) : [], authorRunId, deps.repositoryRoot),
     '',

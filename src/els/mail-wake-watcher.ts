@@ -28,7 +28,7 @@ const REARM_MS = 15_000;
 const RECEIPTS_MAX_BYTES = 256 * 1024;
 
 /** The server seams this watcher needs (createElsCore satisfies them; tests pass a fake). */
-export type MailWakeCore = Pick<ElsCore, 'seatBindings' | 'status' | 'sendVerified' | 'onOutput'>;
+export type MailWakeCore = Pick<ElsCore, 'seatBindings' | 'status' | 'sendVerified' | 'submitExisting' | 'onOutput'>;
 
 export interface MailWakeUnread {
   count: number;
@@ -276,19 +276,37 @@ export function startMailWakeWatcher(core: MailWakeCore, deps: MailWakeDeps = {}
           // 먼저 세운 구독이 잡아 후속 확인 회차를 연다(추가 원장·출력이 없어도 미읽음을 다시 본다).
           armBusyWait(binding.pane);
           const status = await core.status(binding.pane);
-          let view: { state?: string; inputEmpty?: boolean | 'unknown'; waitsFor?: string };
+          let view: { state?: string; inputEmpty?: boolean | 'unknown'; inputText?: string; inputTextTruncated?: boolean; waitsFor?: string };
           try { view = JSON.parse(status.message); } catch { continue; }
           // 턴 중이면 대기 — 위에서 세운 구독 그대로 idle 전환(턴 종료 출력) 이벤트에 같은 watcher 로 다시 본다.
           // STUCK-HAND-DETECTION: a blocked hand (✋ · ended on a question) with an empty prompt is the one an answer must reach
-          if ((view.state !== 'idle' && !(view.state === 'blocked' && view.waitsFor !== 'approval')) || view.inputEmpty !== true) { continue; }
+          if (view.state !== 'idle' && !(view.state === 'blocked' && view.waitsFor !== 'approval')) continue;
+          const line = wakeLine(binding.seat);
+          const existing = view.state === 'idle' && view.inputTextTruncated !== true && view.inputText === line;
+          if (view.inputEmpty !== true && !existing) continue;
           disarmBusyWait(binding.pane);
           if (stopped) return;
-          const line = wakeLine(binding.seat);
-          const sent = await core.sendVerified(binding.pane, line, true);
-          if (sent.exitCode === 0 && sent.message.includes('turn started')) {
+          const sent = existing ? undefined : await core.sendVerified(binding.pane, line, true);
+          if (sent?.exitCode === 0) {
+            // exit 0 = the line and Enter reached the PTY. A plain-mode pane (no bracketed paste) cannot confirm the turn start;
+            // it is still one delivered knock for this batch, so the episode is recorded and the next sweep does not knock again.
+            const started = sent.message.includes('turn started');
             episodes.set(binding.pane, { seat: binding.seat, generation: binding.generation, maxId });
-            receipt({ pane: binding.pane, seat: binding.seat, unread, maxId, result: 'turn-started', line });
-          } else {
+            receipt({ pane: binding.pane, seat: binding.seat, unread, maxId, result: started ? 'turn-started' : 'sent-unverified',
+              reason: started ? undefined : sent.message, line });
+          } else if (existing || sent?.message.includes('submitted; turn start not observed')) {
+            if (!existing) await new Promise<void>(resolve => setTimeout(resolve, MAIL_WAKE_DEBOUNCE_MS));
+            if (stopped) return;
+            // The core re-reads the prompt under its per-pane input lock before sending Enter.
+            const retry = await core.submitExisting(binding.pane, line);
+            const success = retry.exitCode === 0 && retry.message.includes('turn started');
+            // wrote:false = the core refused before writing (the turn started late, the prompt emptied, a human edited it):
+            // no Enter went out, so this is not an unsubmitted wake. Only an Enter that started no turn is «unsubmitted».
+            const result = success ? 'resubmitted' : retry.wrote === false ? 'not-needed' : 'unsubmitted';
+            episodes.set(binding.pane, { seat: binding.seat, generation: binding.generation, maxId });
+            receipt({ pane: binding.pane, seat: binding.seat, unread, maxId, result, reason: success ? undefined : retry.message, line });
+            if (result === 'unsubmitted') log(`els: mail wake unsubmitted for ${binding.seat} (${binding.pane}): ${retry.message.slice(0, 160)}`);
+          } else if (sent) {
             log(`els: mail wake not sent to ${binding.seat} (${binding.pane}): ${sent.message.slice(0, 160)}`);
           }
         } catch (error) {

@@ -105,3 +105,11 @@ export function legacyReviewSecurity(j: Record<string, unknown>): string[] {
   }
   return sec;
 }
+
+/** SEC4-REVIEW-PATH-ONLY (#43886 r3): the COUNTED security-4 findings of a legacy review file, or undefined when the count is unknown.
+ *  An absent `securityFindings` is the writer's empty list (0 — see above); a present but non-array value (null · string · object)
+ *  is a malformed file whose count nobody measured — unknown, never 0. Both the land reader and the admission index read it here. */
+export function legacyReviewSecurityCount(j: Record<string, unknown>): number | undefined {
+  if (j.securityFindings !== undefined && !Array.isArray(j.securityFindings)) return undefined;
+  return legacyReviewSecurity(j).length;
+}

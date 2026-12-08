@@ -15,11 +15,12 @@ const redReason = 'Product Telegram does not relay ordinary OP-room updates into
 const channels = [
   { name: 'main', botToken: '101:sim', chatId: 41, interactive: true, roles: ['default'] },
   { name: 'op-room', botToken: '202:sim', chatId: -10042, interactive: true, roles: ['qa'] },
+  { name: 'op-room', botToken: '303:sim', chatId: -10042, interactive: true, roles: ['qa'] },
 ];
 const telegramLabel = 'com.elanous.telegram';
 const legacyLabel = 'ai.elanous.tg-op-bot';
 
-async function exchange(root: string, round: number) {
+export async function exchange(root: string, round: number) {
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, 'config.json'), JSON.stringify({
     version: 1, telegram: { enabled: true, poller: 'standalone', allowedUsers: [7], channels },
@@ -34,7 +35,7 @@ async function exchange(root: string, round: number) {
   const pending = new Map(channels.map(({ botToken, chatId }, index) => [botToken, {
     update_id: round * 10 + index,
     message: {
-      message_id: round * 10 + index,
+      message_id: round * 10 + (index === 0 ? 0 : 1),
       date: 1796000000,
       from: { id: 7, first_name: 'Operator', is_bot: false },
       chat: { id: chatId, type: index === 0 ? 'private' : 'supergroup' },
@@ -88,7 +89,7 @@ async function exchange(root: string, round: number) {
       }),
     });
     try {
-      for (let i = 0; i < 200 && sent.length < 2; i++) await Bun.sleep(10);
+      for (let i = 0; i < 200 && sent.length < 3; i++) await Bun.sleep(10);
     } finally {
       await Promise.all(pollers.map(({ handle }) => handle.stop()));
     }
@@ -121,6 +122,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ]);
     const controller: HqServiceController = {
       isLoaded: (host, label) => devices.get(host)!.has(label),
+      retireLegacyTelegram: host => {
+        devices.get(host)!.delete(legacyLabel);
+        return { ok: true, detail: 'disabled and stopped' };
+      },
       bootstrap: (host, label) => {
         devices.get(host)!.add(label);
         return { ok: true, detail: 'Started' };
@@ -151,23 +156,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const lifecycle = [first, cold, restarted, stopped, moved].map(result =>
       result.items.find(item => item.label === telegramLabel)?.action);
     const localPaths = unit?.content.includes(join(newHome, 'bin', 'elanous.mjs')) === true
-      && !unit.content.includes(oldHome) && !unit.content.includes('/Users/');
+      && !unit.content.includes(oldHome) && !unit.content.replaceAll(newHome, '').includes('/Users/');
     const legacyRunning = [...devices.values()].some(services => services.has(legacyLabel));
     ctx.recorder.event('telegram.independent-verdict', {
       restart, relocated, lifecycle, localPaths, legacyRunning,
     });
 
     const same = (actual: unknown, expected: unknown) => JSON.stringify(actual) === JSON.stringify(expected);
-    if (!same(initial.received, ['101:41:10', '202:-10042:11'])
-      || !same(initial.sent, ['101:41', '202:-10042'])) {
-      return { ok: false, diff: 'Expected independent send and receive receipts from bots 101 and 202.' };
+    if (!same(initial.received, ['101:41:10', '202:-10042:11', '303:-10042:12'])
+      || !same(initial.sent, ['101:41', '202:-10042', '303:-10042'])) {
+      return { ok: false, diff: 'Expected independent send and receive receipts from bots 101, 202 and 303.' };
     }
     if (!same(lifecycle, ['bootstrap', 'bootout', 'bootstrap', 'bootout', 'bootstrap'])
-      || !localPaths || !same(restart.received, ['101:41:20', '202:-10042:21'])
-      || !same(relocated.received, ['101:41:30', '202:-10042:31'])
-      || !same(restart.sent, ['101:41', '202:-10042'])
-      || !same(relocated.sent, ['101:41', '202:-10042'])) {
-      return { ok: false, diff: 'Expected both product bots to resume on restart and relocation using the new HQ paths.' };
+      || !localPaths || !same(restart.received, ['101:41:20', '202:-10042:21', '303:-10042:22'])
+      || !same(relocated.received, ['101:41:30', '202:-10042:31', '303:-10042:32'])
+      || !same(restart.sent, ['101:41', '202:-10042', '303:-10042'])
+      || !same(relocated.sent, ['101:41', '202:-10042', '303:-10042'])) {
+      return { ok: false, diff: 'Expected product bots to resume on restart and relocation using the new HQ paths.' };
     }
     if (!same([initial.mail, restart.mail, relocated.mail], [['OP'], ['OP'], ['OP']]) || legacyRunning) {
       return { ok: false, reason: redReason, diff: `Expected one OP mailbox receipt per phase and a retired legacy service. Observed mail counts ${initial.mail.length}/${restart.mail.length}/${relocated.mail.length}, legacy running=${legacyRunning}.` };

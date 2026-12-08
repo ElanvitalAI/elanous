@@ -961,10 +961,20 @@
       "greenSince": "2026-11-30 NO-AUTO-PAPER-CELLS (this PR)",
       "reason": "cited must gap on a security-4 / data-loss / money path → fix: one comment «같은 PR 안 수리 요청 (<class> 실결함)» ⊕ one cell line · the same gap on an ordinary path → rejected, comment only · 0 cells (5 seeds · legacy+graph)"
     },
+    "supervisors/GOAL-CONTRACT-EXTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-07 GOAL-LINT-NODE",
+      "reason": "Contract extraction and legacy promotion"
+    },
+    "supervisors/GOAL-CONTRACT-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-07 GOAL-LINT-NODE",
+      "reason": "Real cell and mission CLI refusals, historical goal fixtures and the review round model"
+    },
     "supervisors/PRINCIPLES-DOOR": {
       "expect": "green",
       "greenSince": "2026-11-30 PRINCIPLES-LINT (this PR)",
-      "reason": "cell door = the one principles checker (graphs/policies/principles-lint.yaml): a live-wait add (dispatchKind measure · no E4) is refused and nothing is written · the same cell with a synthetic E4 (universe test · command) is stored with its proof · an expired exception row refuses · the real dev-review pre-impl writes no cell and no line (#40918) · a generator edge FU straight at the store is refused at the door (5 seeds · legacy = store · graph = release checklist CLI)"
+      "reason": "cell door = the one principles checker (graphs/policies/principles-lint.yaml): a live-wait add (dispatchKind measure · no E4) is refused and nothing is written · the same cell with a synthetic E4 (universe test · command) is stored with its proof · an expired exception row refuses · the real dev-review pre-impl writes no cell and no line (#40918) · a generator edge FU straight at the store is refused at the door · a hand's new cell without doneProof is refused · a done-when set on an existing proof-less cell warns while the shipped «기존 칸 doneProof 이관» row is open (refuses after it) (5 seeds · legacy = store · graph = release checklist CLI)"
     },
     "supervisors/SUP-WORK-BLOCK-CLOCK": {
       "expect": "green",

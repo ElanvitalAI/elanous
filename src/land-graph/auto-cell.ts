@@ -121,6 +121,8 @@ export function planAutoCell(pr: PrInfo, items: readonly Pick<ChecklistItem, 'id
   return {
     kind: 'register', idFrom, ownerFrom: owner.from, fallbackId: suffixed(id), ...(sameShape ? { sameShape } : {}),
     input: { id, title: pr.title.trim() || `PR #${pr.number}`, owner: owner.seat, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
-      doneCriterion: `#${pr.number} merged to main · same-head receipt + focused exit 0 (판정 집사)`, source: `PR #${pr.number}` },
+      doneCriterion: `#${pr.number} merged to main · same-head receipt + focused exit 0 (판정 집사)`,
+      doneProof: { universe: 'ops-synthetic', command: `gh pr view ${pr.number} --json state,mergeCommit` },
+      source: `PR #${pr.number}` },
   };
 }

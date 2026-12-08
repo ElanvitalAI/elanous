@@ -3,7 +3,7 @@
   "entries": {
     "desktop/BOOTH-STUDIO-M1": {
       "expect": "green",
-      "reason": "Booth Studio opens as one sandboxed desktop window; the default booth is 3 × 3 m with 2.5 m walls; a photo goes on the back wall and is swapped, a logo goes on the name board; resizing keeps the pictures and clamps out-of-range sizes; unusable files are refused without changing the booth; the PNG export is named booth-<w>x<d>m-<stamp>.png at 1920 × 1080.",
+      "reason": "Booth Studio opens as one sandboxed desktop window; the default booth is 3 × 3 m with 2.5 m walls; a photo goes on the back wall and is swapped, a logo goes on the name board; resizing keeps the pictures and clamps out-of-range sizes; unusable files are refused without changing the booth; the PNG export is named booth-<w>x<d>m-<stamp>.png at 1920 × 1080; «Export views» saves corner · front · top PNGs into Downloads/Booth Studio without a dialog.",
       "greenSince": "2026-12-06"
     }
   }

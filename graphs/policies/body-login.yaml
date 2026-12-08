@@ -96,6 +96,13 @@ local_hosts: [local, '$hq']
 
 # Browser buttons the approval step may press (in this order of preference) — consent / authorize pages only.
 browser:
+  # BROWSER-OAUTH-ADAPTER (대표 12-06 20:2x) — tried in this order: the Elanous desktop's own browser (hidden tab · the person's
+  # sign-ins · desktop_browser_oauth) · Aside · the sign-in link to the person in one line. «unavailable» passes to the next.
+  order: [desktop, aside, human]
+  # The desktop browser presses buttons only on these pages (plus every body's auth_hosts) — any other page is the person's.
+  auto_hosts: [accounts.google.com, accounts.youtube.com]
+  # While the person finishes a page in the Elanous browser, its callback is read every this many seconds (within browser_sec).
+  poll_sec: 3
   driver: aside
   agent_label: claude-code
   approve_buttons: ['Continue with Google', 'Google 계정으로 계속하기', 'Continue', 'Allow', 'Authorize', 'Approve', 'Sign in', '계속', '허용', '승인', '로그인']
@@ -113,6 +120,8 @@ registry:
 remedies:
   gatekeeper: '[body login] {host} {body}: macOS Gatekeeper is holding the first launch of {detail} (brew cask copy · quarantine not approved) — one of: approve it on {host} (System Settings → Privacy & Security → «Open Anyway»), or install the vendor build there: `ssh {host} ''curl -fsSL https://antigravity.google/cli/install.sh | bash''` (~/.local/bin/agy). Then rerun `eln body login {host} {body}`.'
   launch-timeout: '[body login] {host} {body}: `{detail}` did not answer within the launch timeout — a held first launch (Gatekeeper) or a first-run prompt on {host}''s screen. Approve it on {host}, or for agy install the vendor build: `ssh {host} ''curl -fsSL https://antigravity.google/cli/install.sh | bash''`. Then rerun.'
-  browser-human: '[body login] {host} {body}: the sign-in page needs you — {detail}. Finish it in Aside, then rerun `eln body login {host} {body}`.'
+  browser-human: '[body login] {host} {body}: the sign-in page needs you — {detail}. Finish it in the browser that asked (the Elanous browser or Aside), then rerun `eln body login {host} {body}`.'
   account-ambiguous: '[body login] {host} {body}: the account chooser does not offer exactly one «{detail}» — which account? Rerun with --account <email>.'
+  desktop-continue: '[sign in] {host}: the sign-in needs you — {detail}. Open the Elanous browser and finish it there (it is one of your tabs); the sign-in carries on by itself.'
+  open-url: '[sign in] {host}: open this link in your browser and approve it — {detail}'
   aside-unavailable: '[body login] {host} {body}: Aside is not reachable ({detail}) — start Aside (signed in to Google) on this machine, then rerun `eln body login {host} {body}`.'

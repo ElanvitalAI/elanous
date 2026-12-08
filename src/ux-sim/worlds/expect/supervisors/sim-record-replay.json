@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIM-RECORD-REPLAY-ORPHAN-CHROME": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-RECORD-REPLAY",
+      "reason": "Records de-identified runtime incident windows with 0 secrets/PII (DLP verified), reuses device-fidelity response shape checks, and replays the checked-in orphan headless-chrome incident scene PASS across 5 seeds x legacy+graph"
+    }
+  }
+}

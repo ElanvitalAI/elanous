@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELN-TUI-TYPING-LATENCY
+    module: src/ux-sim/sim-world/ops/eln-tui-typing-latency.ts

@@ -113,8 +113,8 @@
     },
     "graph/LA3S-LLM": {
       "expect": "green",
-      "greenSince": "LOOP-AGENT-V3-SMART (this PR)",
-      "reason": "ambiguous plan: router answers a candidate → judgedBy llm; absent → router-unavailable · throws → llm-error · garbage → llm-invalid · budget spent → over-budget — all keep the deterministic top"
+      "greenSince": "JEV-SITE-LOOP-SMART-JUDGE (this PR)",
+      "reason": "ambiguous plan: Jev loop-agent.smart-judge adopts p≥threshold (judgedBy jev, even for cap-0 agents) · below threshold → jev-below-threshold · error → jev-unavailable (with jev.decide log); security-4 candidates bypass Jev and keep LLM router fallbacks"
     },
     "graph/LA3S-POLICY": {
       "expect": "green",

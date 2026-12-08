@@ -7,12 +7,13 @@
  * Writes: <stateRoot>/land-graph/repair-lane.jsonl (one row per repair) · repair-lane.json (the board) · one info line to the
  * writer seat per repair push · rework cases (kit/incident · domain `repair-lane` · writer seat → no writer → DSP).
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { appendRepairRow, boardOf, excludedHeads, inParallel, readRepairRows, readRepairWake, repairedWaiting, selectTargets, writeRepairBoard, type RepairBoard, type RepairOutcome, type RepairPolicy, type RepairRow, type Target, type TargetClass, type TriageRow } from '../kit/smart-merge/repair-lane.js';
 import type { PrRefResolveResult } from '../kit/smart-merge/pr-ref-resolve.js';
 import { raise as raiseIncident, readIncidents, resolve as resolveIncident } from '../kit/incident/index.js';
 import { landHome, readLedger, type PrInfo } from './land-graph.js';
+import { fileQueueStore, landTrainQueuePath, reconcileRepairQueue, type QueueStore, type RepairQueueUpdate } from './train/queue.js';
 import { coordinatorOf, landKitPolicy, reconcileIncidents, resolveOwner, type IncidentPolicy, type Refusal } from './refusal-incident.js';
 
 export const REPAIR_DOMAIN = 'repair-lane';
@@ -34,6 +35,8 @@ export interface RepairRunDeps {
   landCap?(): number | null;
   /** SMART-MERGE-SNAPSHOT-MISS: fallback branch/head lookup via `git ls-remote` when an open PR lacks `headRef` in snapshot. */
   resolveMissingBranch?(pr: PrInfo): PrRefResolveResult;
+  /** Optional queue store override (tests/sims); defaults to `<stateRoot>/land-graph/train/hq-lane.queue` when present. */
+  queue?: Pick<QueueStore, 'read' | 'take' | 'requeue'> & { transact?: (update: (before: string) => string | undefined) => boolean };
   post(to: string, body: string, opts?: { kind: 'request' | 'event'; deadlineAt?: string; correlationId: string; threadRef?: string }): void;
   synthetic?: boolean;
 }
@@ -54,6 +57,42 @@ export function readTriageRows(stateRoot: string, maxLines = 2000): TriageRow[] 
     try { const r = JSON.parse(l) as TriageRow; if (typeof r.pr === 'number' && typeof r.head === 'string') last.set(r.pr, { pr: r.pr, head: r.head, cls: String(r.cls ?? ''), why: String(r.why ?? '') }); } catch { /* a torn line */ }
   }
   return [...last.values()];
+}
+
+/**
+ * Memoize `rev-list --count <head>..origin/main` per `(main, head)` across repair ticks; invalidated automatically
+ * whenever `main` advances so repeated idle/same-main ticks avoid redundant `git rev-list` spawns.
+ */
+export function cachedBehindByMain(stateRoot: string, main: string, measure: (head: string) => number | null): { behind: (head: string) => number | null; flush: () => void } {
+  const path = join(landHome(stateRoot), 'repair-behind-cache.json');
+  let counts: Record<string, number> = {};
+  if (main) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8')) as { main?: unknown; counts?: Record<string, unknown> };
+      if (parsed.main === main && parsed.counts && typeof parsed.counts === 'object') {
+        for (const [k, v] of Object.entries(parsed.counts)) if (typeof v === 'number' && Number.isFinite(v)) counts[k] = v;
+      }
+    } catch { /* cold or corrupt cache */ }
+  }
+  let dirty = false;
+  return {
+    behind: (head: string) => {
+      if (main && Object.prototype.hasOwnProperty.call(counts, head)) return counts[head]!;
+      const n = measure(head);
+      if (main && n !== null && Number.isFinite(n)) { counts[head] = n; dirty = true; }
+      return n;
+    },
+    flush: () => {
+      if (!dirty || !main) return;
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        const tmp = `${path}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify({ main, counts }));
+        renameSync(tmp, path);
+        dirty = false;
+      } catch { /* non-fatal cache write */ }
+    },
+  };
 }
 
 /** The writer seat of a PR for the repair lane: PR body / branch rule / cell → that seat · nobody → the policy fallback (DSP). */
@@ -122,6 +161,22 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   // ⑤ rework cases: every open PR whose CURRENT head the lane judged semantic (one case per PR · the ladder and clock of kit/incident).
   let cases: RepairRunResult['cases'] = null;
   const ex = excludedHeads(rows, d.policy);
+  // REPAIR-LANE-DIVERT-NOT-LOST: update `parked: repair-lane` lines in the train queue with `repaired` new heads or `unrepairable` reasons.
+  const queueUpdates: RepairQueueUpdate[] = [];
+  for (const o of outcomes) {
+    if (o.result === 'repaired' && o.newHead) queueUpdates.push({ pr: o.pr, kind: 'repaired', oldHead: o.head, newHead: o.newHead, why: o.why });
+  }
+  for (const p of open) {
+    const e = ex.get(`${p.number}@${p.head}`);
+    if (e?.state === 'unrepairable') queueUpdates.push({ pr: p.number, kind: 'unrepairable', head: p.head, why: e.why });
+  }
+  if (queueUpdates.length) {
+    try {
+      const qPath = landTrainQueuePath(d.stateRoot);
+      const q = d.queue ?? (!d.synthetic && existsSync(qPath) ? fileQueueStore(qPath) : null);
+      if (q) reconcileRepairQueue(q, queueUpdates);
+    } catch { /* fail-soft: repair ledger + board remain authoritative */ }
+  }
   if (d.incident && !d.synthetic) {
     const refusals: Refusal[] = []; const blocked = new Set<number>();
     for (const p of open) {

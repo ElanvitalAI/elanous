@@ -220,6 +220,20 @@ export function longestPhaseOf(p: { longest?: string; decideMs?: number; landMs?
   return typeof ms === 'number' && Number.isFinite(ms) ? { name: p.longest, min: Math.round(ms / 6000) / 10 } : null;
 }
 
+/** Current conflict decisions for open PR heads; missing or corrupt ledger is unknown, not zero. */
+export function readConflictBacklog(stateRoot: string, openHeads: ReadonlyMap<number, string> | null): number | null {
+  if (!openHeads) return null;
+  try {
+    const latest = new Map<number, LandRow>();
+    for (const line of readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line) as LandRow;
+      if (!row.synthetic && row.event === 'decision' && typeof row.pr === 'number' && openHeads.get(row.pr) === row.head) latest.set(row.pr, row);
+    }
+    return [...latest.values()].filter(row => row.action === 'skip' && row.cls === 'merge-conflict').length;
+  } catch { return null; }
+}
+
 /** Land-graph readings from its ledger: graph lands/h · churn refusals (2 h) · PRs waiting for a receipt · tick spacing. */
 export function readLandLedger(
   stateRoot: string, nowMs: number, openHeads: ReadonlyMap<number, string> | null, allOpenHeads = openHeads,

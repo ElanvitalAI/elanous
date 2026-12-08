@@ -134,3 +134,13 @@ export function resolveSessionProjectKnowledge(sessionId: string | undefined, us
     return undefined;
   }
 }
+
+/**
+ * BRILS-REHEARSAL-1208 — how a prompt turn enters web research. A project-bound turn (desktop `/app/chat?project=`) answers
+ * from the project first: its passages are already in the prompt, so the default research route (a question-plan call, then
+ * a fan-out of research agents) only slowed an easy in-project answer to 55 s on minih. Same entry as the member web chat
+ * (WEBCHAT-ORDINARY-SKIP-GROUNDING): research on request — the web tools stay with the model.
+ */
+export function promptResearchEntry(o: { webChatMember: boolean; projectBound: boolean }): 'on-request' | undefined {
+  return o.webChatMember || o.projectBound ? 'on-request' : undefined;
+}

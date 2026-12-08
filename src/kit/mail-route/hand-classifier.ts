@@ -108,3 +108,114 @@ export async function classifyHandLine(text: string, opts: HandClassifierOptions
 export async function cheapHandClassifier(text: string, opts: HandClassifierOptions = {}): Promise<HandRoot | null> {
   return (await classifyHandLine(text, opts)).root;
 }
+
+export interface ReferencedMail {
+  readonly id: number;
+  readonly from: string;
+  readonly to?: string;
+  readonly kind?: string | null;
+  readonly intent?: string | null;
+  readonly replyTo?: number | null;
+  readonly body?: string | null;
+  readonly refs?: readonly string[] | null;
+}
+
+export type ReferencedMailLookup = (id: number) => ReferencedMail | null;
+
+const ACK_BODY_PATTERN = /^(?:acknowledged|ack|received|noted|받음|접수|확인|묶음)\b/iu;
+
+/** Extracts referenced message IDs from body (`#123`, excluding `PR #123`) and refs (`msg:123` / `mail:123`). */
+export function extractReferencedMailIds(body: string, refs?: readonly string[] | null): number[] {
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  const add = (raw: string | undefined) => {
+    const n = raw ? Number.parseInt(raw, 10) : Number.NaN;
+    if (Number.isSafeInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      ids.push(n);
+    }
+  };
+  for (const ref of refs ?? []) {
+    const m = /^(?:msg|mail):(\d+)$/iu.exec(ref.trim());
+    if (m) add(m[1]);
+  }
+  // Ignore PR references such as `PR #40931` or `PR#40931`.
+  const withoutPrRefs = body.replace(/\bPR\s*#\d+\b/giu, ' ');
+  for (const m of withoutPrRefs.matchAll(/(?<![A-Za-z0-9_])#(\d+)\b/gu)) {
+    add(m[1]);
+  }
+  return ids;
+}
+
+function safeLookup(lookup: ReferencedMailLookup, id: number): ReferencedMail | null {
+  try {
+    return lookup(id) ?? null;
+  } catch (err) {
+    note('msg.hand-owner-lookup', { id, error: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
+}
+
+function followOriginalRoot(start: ReferencedMail, lookup: ReferencedMailLookup): ReferencedMail {
+  let cur = start;
+  const visited = new Set<number>([cur.id]);
+  for (let depth = 0; depth < 8 && typeof cur.replyTo === 'number'; depth++) {
+    if (visited.has(cur.replyTo)) break;
+    visited.add(cur.replyTo);
+    const parent = safeLookup(lookup, cur.replyTo);
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur;
+}
+
+function isAcknowledgmentLike(msg: ReferencedMail, knownIds: ReadonlySet<number>): boolean {
+  if (typeof msg.replyTo === 'number') return true;
+  if (msg.kind === 'reply') return true;
+  const body = (msg.body ?? '').trim();
+  if (ACK_BODY_PATTERN.test(body)) return true;
+  const nestedIds = extractReferencedMailIds(body, msg.refs);
+  return nestedIds.some((id) => id !== msg.id && knownIds.has(id));
+}
+
+/**
+ * Resolves the accountable decision-maker (`from` seat) for a `HUMAN_DECISION` ✋ from the
+ * original restriction/decision message it references, skipping intermediary acknowledgments.
+ * Returns null if no original sender can be resolved cleanly (fail-open to normal routing).
+ */
+export function resolveHumanDecisionOwner(input: {
+  readonly body: string;
+  readonly refs?: readonly string[] | null;
+  readonly askingSeat?: string | null;
+  readonly messageById?: ReferencedMailLookup | null;
+}): string | null {
+  const lookup = input.messageById;
+  if (!lookup) return null;
+  const ids = extractReferencedMailIds(input.body, input.refs);
+  if (!ids.length) return null;
+
+  const resolved: ReferencedMail[] = [];
+  const seen = new Set<number>();
+  for (const id of ids) {
+    const direct = safeLookup(lookup, id);
+    if (!direct) continue;
+    const root = followOriginalRoot(direct, lookup);
+    if (!seen.has(root.id)) {
+      seen.add(root.id);
+      resolved.push(root);
+    }
+  }
+  if (!resolved.length) return null;
+
+  const knownIds = new Set(resolved.map((m) => m.id));
+  const asking = (input.askingSeat ?? '').trim().toUpperCase();
+  const candidates = resolved.filter((m) => {
+    const sender = m.from.trim().toUpperCase();
+    return Boolean(sender) && sender !== asking && /^[A-Z][A-Z0-9_-]{0,63}$/u.test(sender);
+  });
+  if (!candidates.length) return null;
+
+  const originals = candidates.filter((m) => !isAcknowledgmentLike(m, knownIds));
+  const chosen = (originals.length ? originals : candidates).sort((a, b) => a.id - b.id)[0]!;
+  return chosen.from.trim().toUpperCase();
+}

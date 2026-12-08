@@ -48,6 +48,8 @@ export class DesktopPaneEventStore {
     if (!record) { record = { event: null, released: false, children: new Map() }; this.panes.set(frame.pane, record); }
     const e = frame.event;
     if (e.kind === 'state') {
+      // Every state frame goes on: the actor register coalesces repeats and refreshes the heartbeat on its own clock (#43722).
+      void import('./pane-world-actor.js').then(m => m.heartbeatDesktopPaneQuietly(frame.pane!, e)).catch(() => { /* best-effort */ });
       record.released = false;
       record.event = { state: e.state, ...(e.code ? { code: e.code } : {}), ...(e.reason ? { reason: e.reason } : {}), ...((e.message ?? e.detail) ? { message: e.message ?? e.detail } : {}), at: frame.at };
     } else if (e.kind === 'release') {

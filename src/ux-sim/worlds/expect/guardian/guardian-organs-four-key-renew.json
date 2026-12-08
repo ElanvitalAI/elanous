@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-ORGANS-FOUR-KEY-RENEW": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Expired CLI-owned credentials trigger CLI self-refresh and emit a key-renew action record and fire-receipt within one tick while never_auto human logins refuse."
+    }
+  }
+}

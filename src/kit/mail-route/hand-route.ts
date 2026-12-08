@@ -15,6 +15,7 @@
 // 세 얼굴: 관측 = refs `hand-root:<root>` ⊕ `hand-routed-from:<address>` ⊕ `hand-ask:` on the row ⊕ the caller's log ·
 // 판단 근거 = {@link resolveHandRoot} (by = cause | reason | classifier | none) ⊕ hand-routes.yaml · 수복과 인계 = the receiver
 // answers or the hand ladder climbs from it exactly as before (GUARDIAN / JUDGE-BUTLER / TC → their parent → OP → CEO card).
+import { resolveHumanDecisionOwner, type ReferencedMailLookup } from './hand-classifier.js';
 import { readHandRoutes, type HandOwnerSpec, type HandRoot, type HandRoutesTable } from './hand-routes.js';
 
 export type { HandRoot } from './hand-routes.js';
@@ -49,6 +50,8 @@ export interface HandRouteOptions {
   readonly parentOf?: ((seat: string) => string | null) | null;
   /** DSP-DISPATCHER — is `seat` a shared-pool hand (seat-roles kind hand · pool · no scope)? Default = the shipped seat roles. */
   readonly isPoolHand?: ((seat: string) => boolean) | null;
+  /** Optional message-by-id lookup for resolving the original decision-maker on `HUMAN_DECISION` blocks. */
+  readonly messageById?: ReferencedMailLookup | null;
 }
 
 /** The shipped seat roles' answer (kit/seat-area): kind hand ⊕ pool ⊕ no scope = the shared HND pool. Never throws. */
@@ -224,6 +227,27 @@ export async function routeHandMail(m: HandMailInput, classify?: HandRootClassif
   const cell = value('cell:') ?? claimed;
   const input = { seat: m.from, defaultTo: to, reason: value('reason:') ?? null, cause: value('cause:') ?? null, detail: m.body, cell };
   const ropts = { ...opts, table };
+  if ((input.reason ?? '').trim().toUpperCase() === 'HUMAN_DECISION' && !input.cause && table.relievedRungs.has(to)) {
+    const decisionOwner = resolveHumanDecisionOwner({
+      body: m.body,
+      refs,
+      askingSeat: m.from,
+      messageById: opts?.messageById,
+    });
+    if (decisionOwner) {
+      const isCell = opts?.cellOwnerOf ? (id: string) => opts.cellOwnerOf!(id) !== null : null;
+      const ask = handAskRef('design-decision', handAskCell({ seat: m.from, cell: value('cell:') ?? null, claimed, detail: m.body, isCell }));
+      if (decisionOwner === to) return { to, root: 'design-decision', rerouted: false, refs: [...refs, ask], body: m.body, note: '' };
+      return {
+        to: decisionOwner,
+        root: 'design-decision',
+        rerouted: true,
+        refs: [...refs, 'hand-root:design-decision', `hand-routed-from:${to}`, ask],
+        body: m.body,
+        note: `✋ design-decision → ${decisionOwner} (original decision sender) instead of ${to}`,
+      };
+    }
+  }
   const classification = table.relievedRungs.has(to) ? await resolveHandRoot(input, classify, ropts) : classifyHandBlock(input, ropts);
   const r = routeHandBlock(input, classification, ropts);
   const isCell = opts?.cellOwnerOf ? (id: string) => opts.cellOwnerOf!(id) !== null : null;

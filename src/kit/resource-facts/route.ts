@@ -54,6 +54,50 @@ export function reachableForSweep(hosts: readonly string[], probes: ReadonlyArra
 
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }
 
+/** `user@HOST` and case variants name the same host fact. */
+function findHost(target: string, facts: ResourceFacts): HostFact | undefined {
+  const host = target.slice(target.lastIndexOf('@') + 1).toLowerCase();
+  return facts.hosts.find(f => f.host.toLowerCase() === host);
+}
+
+/** RESERVED-HOST (M4 R1): why this host takes no new work (any purpose) · null = not held. Existing work is left alone —
+ *  callers that admit new work (capsule · gate · pool · spot start) ask this once before they place. */
+export function newWorkHold(target: string, facts: ResourceFacts = resourceFacts()): string | null {
+  const f = findHost(target, facts);
+  return f && f.health === 'reserved' ? `reserved${f.note ? ` (${f.note})` : ''}` : null;
+}
+
+/** SPOT-BOOT-REPO-MISSING-QUARANTINE: placement lanes that must not see a spot before its boot push probe passes. */
+const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'tsc']);
+export const REPO_MISSING_QUARANTINE_AFTER = 2;
+
+/** Pure: only a spot with a recorded repository failure leaves placement.
+ *  Permanent hosts and an absent or unfinished probe keep their existing admission. */
+export function bootPushBlocks(f: Pick<HostFact, 'host' | 'preemptible' | 'bootPush' | 'repoMissingStreak'>): string | null {
+  const spot = f.preemptible === true || f.host.startsWith('spot-');
+  if (!spot) return null;
+  if ((f.repoMissingStreak ?? 0) > 0 || f.bootPush === 'missing') return 'repository does not exist';
+  return null;
+}
+
+/** Pure: N consecutive repository-missing failures quarantine the host (`off`) and ask GUARDIAN for a replacement. */
+export function repoMissingQuarantine(streak: number, after = REPO_MISSING_QUARANTINE_AFTER): { state: 'off'; replace: true } | null {
+  return streak > 0 && streak >= after ? { state: 'off', replace: true } : null;
+}
+
+export interface RepoMissingQuarantineRecord { readonly host: string; readonly state: 'off'; readonly replace: true; readonly reason: string }
+
+/** Pure: hosts whose recorded streak reached N. The caller writes one `off` row each; this never touches a ledger. */
+export function repoMissingQuarantineRecords(
+  hosts: readonly Pick<HostFact, 'host' | 'repoMissingStreak'>[],
+  after = REPO_MISSING_QUARANTINE_AFTER,
+): RepoMissingQuarantineRecord[] {
+  return hosts.flatMap(h => {
+    const q = repoMissingQuarantine(h.repoMissingStreak ?? 0, after);
+    return q ? [{ host: h.host, ...q, reason: 'repository does not exist' }] : [];
+  });
+}
+
 /** Pure: is this host routable for the purpose, and why not. */
 export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema()): Eligibility {
   const role = PURPOSE_ROLE[purpose];
@@ -68,6 +112,7 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   else if (!f.roles.includes(role)) return no(`no role ${role}`);
   if (f.health === 'unhealthy') return no(`unhealthy${f.note ? ` (${f.note})` : ''}`);
   if (f.health === 'reserved') return no(`reserved${f.note ? ` (${f.note})` : ''}`);
+  if (BOOT_GATED.has(purpose)) { const boot = bootPushBlocks(f); if (boot) return no(boot); }
   // A paid VM is routed only once OP/RES approved it in the registry or policy — no caller flag bypasses that.
   if (f.paid && !f.paidApproved) return no('paid VM not approved');
   return { host: f.host, ok: true, why: `role ${role} · ${f.health} · ${f.source}`, fact: f };
@@ -115,12 +160,12 @@ export const WORKER_ROLES: readonly HostRole[] = ['gate', 'test', 'hand', 'revie
 export function workerHosts(opts: { facts?: ResourceFacts } = {}): string[] {
   const facts = opts.facts ?? resourceFacts();
   return facts.hosts.filter(f => !f.hq && f.health === 'healthy' && (!f.paid || f.paidApproved)
-    && f.roles.some(r => WORKER_ROLES.includes(r))).map(f => f.host);
+    && !bootPushBlocks(f) && f.roles.some(r => WORKER_ROLES.includes(r))).map(f => f.host);
 }
 
 /** Pure: may this host be used for the purpose (e.g. a `--host` the caller was given)? */
 export function hostAllowed(host: string, purpose: RoutePurpose, facts: ResourceFacts = resourceFacts()): Eligibility | null {
-  const f = facts.hosts.find(h => h.host.toLowerCase() === host.toLowerCase());
+  const f = findHost(host, facts);
   return f ? eligibility(f, purpose) : null;
 }
 

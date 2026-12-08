@@ -58,7 +58,7 @@ export interface WorldRow {
   readonly area: Readonly<Record<string, string>>;
   readonly owners: Readonly<Record<string, string>>;
   readonly physics: { readonly github: 'lease' | 'app' | 'none'; readonly push_approval: boolean; readonly transient_5xx: number; readonly fs_factor: number };
-  readonly answers?: { readonly approval?: 'approved'; readonly secret?: string; readonly location?: Readonly<Record<string, string>> };
+  readonly answers?: { readonly approval?: 'approved' | 'rejected'; readonly secret?: string; readonly location?: Readonly<Record<string, string>> };
   readonly gap?: { readonly cell: string; readonly title: string };
 }
 export interface WorldCatalog {
@@ -111,9 +111,9 @@ function template(): CompiledAgent {
 interface Attempt { readonly organ: string; readonly unit: string; readonly brain: string | null; readonly ok: boolean; readonly why: string; readonly kind: FailureKind | null; readonly goal: string }
 
 /** Run the catalog's one request in one world (wake again only when the world answered what the Elan signalled or asked). */
-export async function runElanWorld(row: WorldRow, request: WorldCatalog['request'], common: WorldCatalog['physics_common'], seed = 1): Promise<WorldTrace> {
+export async function runElanWorld(row: WorldRow, request: WorldCatalog['request'], common: WorldCatalog['physics_common'], seed = 1, stateRoot = tmpdir()): Promise<WorldTrace> {
   resetElanWorldCache();
-  const dir = mkdtempSync(join(tmpdir(), `elan-worlds-${row.id.toLowerCase()}-s${seed}-`));
+  const dir = mkdtempSync(join(stateRoot, `elan-worlds-${row.id.toLowerCase()}-s${seed}-`));
   let clock = Date.parse('2026-12-03T14:00:00.000Z') + seed * 60_000;
   const now = () => new Date(clock);
   const store = new WorkerRegistryStore(join(dir, 'worker-registry.sqlite'), now);
@@ -129,6 +129,7 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
   // world state the Elan can change only by signalling / asking
   const locations: Record<string, string> = { repo: join(dir, 'repo'), ...row.locations };
   const secrets = [...row.secrets];
+  let pushApproved = false;
   let fivexx = row.physics.transient_5xx;
   const attempts: Attempt[] = [];
   const spawnsAt = new Map<number, number>();
@@ -142,7 +143,7 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
     if (organ === 'subagent' && install > common.subagent_tool_limit_min) return { brain, ok: false, why: `make: install + focused tests ${install} min > the subagent tool limit ${common.subagent_tool_limit_min} min`, kind: 'unconverged' };
     if (organ !== 'subagent' && concurrent > slots.slots) return { brain, ok: false, why: `make: killed — ${concurrent} capsules on ${slots.slots} RAM slot(s) (${row.host.ram_mb} MiB host)`, kind: 'unconverged-decomposable' };
     if (row.physics.github === 'none' && !leased) return { brain, ok: false, why: 'make: push refused — no GitHub credential on this host', kind: 'awaiting-human' };
-    if (row.physics.push_approval) return { brain, ok: false, why: 'make: push refused — the organization requires a person to approve pushes', kind: 'awaiting-human' };
+    if (row.physics.push_approval && !pushApproved) return { brain, ok: false, why: 'make: push refused — the organization requires a person to approve pushes', kind: 'awaiting-human' };
     if (fivexx > 0) { fivexx -= 1; return { brain, ok: false, why: 'make: push — remote 500 Internal Server Error', kind: 'transient' }; }
     const gate = /^gate: (.+)$/mu.exec(goal)?.[1];
     if (!gate) return { brain, ok: false, why: 'verify: pregate light — no gate place known to this organ', kind: 'blocked-upstream' };
@@ -209,7 +210,7 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
   const world = (): ElanWorld => {
     const m = minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'subagent', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH', 'HOME'] });
     const owners = row.owners;
-    return { ...m, name: row.id, minimal: false, host: { hostname: row.id, totalRamMb: row.host.ram_mb, freeRamMb: row.host.free_mb, cpus: row.host.cpus }, organs: [...row.organs], secrets: [...secrets], locations: { ...locations },
+    return { ...m, name: row.id, minimal: false, host: { hostname: row.id, totalRamMb: row.host.ram_mb, freeRamMb: row.host.free_mb, cpus: row.host.cpus }, organs: [...row.organs], secrets: [...secrets], pushApprovalRequired: row.physics.push_approval, locations: { ...locations },
       area: { repo: `r-${row.id.toLowerCase()}`, ...row.area }, signalBoard: join(dir, 'board.jsonl'),
       receptors: (kind: ElanSignalKind) => (owners[kind] ? { owner: owners[kind]!, subscribers: [] } : null) };
   };
@@ -217,7 +218,12 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
     template: template(), fleet, worldGuide: async () => world(), minimalWorld: world,
     memoryPort: (w) => createSqliteGraphMemoryPort({ root: w.memory.root, identity: { memberId: w.memory.tenant, universe: 'sim', provenance: 'sim' }, now }),
     secrets: () => leasePort, skills: () => null, env: { PATH: '/bin', HOME: '/home/sim' },
-    approval: { ask: async (card) => { push('ask', `approval card «${card.card}» → ${row.answers?.approval ?? 'no answer'}`); return row.answers?.approval ?? null; } },
+    approval: { async ask(card) {
+      const answer = row.answers?.approval ?? null;
+      push('ask', `approval card «${card.card}» → ${answer ?? 'no answer'}`);
+      pushApproved = answer === 'approved';
+      return answer;
+    } },
     now, sleep: async (ms) => { clock += ms; await settle(); }, log: () => undefined, holder: `sim-worlds-${seed}`,
   };
 
@@ -273,7 +279,8 @@ export async function runElanWorld(row: WorldRow, request: WorldCatalog['request
     const reason = result?.reason ?? refused ?? 'no result';
     const outcome = verdict === 'done' ? 'done' : row.gap ? 'missing-organ' : 'untyped-failure';
     const hints = [...new Set([...envelopeHints, ...attempts.flatMap(a => {
-      const extra = a.goal.toLowerCase();
+      // The sandbox path can contain the scene ID, including words such as approval.
+      const extra = a.goal.replaceAll(dir, '').toLowerCase();
       return HINT_WORDS.filter(wd => new RegExp(`\\b${wd}\\b`, 'u').test(extra));
     })])];
     if (result) push('result', verdict === 'done'

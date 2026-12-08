@@ -155,7 +155,10 @@ export async function placeCards(card: TaskCard, split: FlowSplit, deps: FlowDep
         const decision = (deps.place ?? placeCell)(input, placement);
         record = { decision };
         placements.push(decision);
-        if (dryRun) preview.get(decision.version)?.items.push({ ...input, status: 'yellow', updatedAt: new Date().toISOString(), updatedBy: 'flow' });
+        if (dryRun) {
+          const { accelerator, ...rest } = input;
+          preview.get(decision.version)?.items.push({ ...rest, ...(accelerator === true ? { accelerator: true as const } : {}), status: 'yellow', updatedAt: new Date().toISOString(), updatedBy: 'flow' });
+        }
         log('placed', { cardId: card.id, id: cell.id, version: decision.version, dryRun });
       } catch (error) {
         if (!(error instanceof CliUserError) || !error.message.includes('배치할 판이 없다')) throw error;

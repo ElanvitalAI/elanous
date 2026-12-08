@@ -29,9 +29,9 @@ import { debugLog } from '@/lib/debug';
 import { onStageLink, postStageLink, stageWorkUrl, type StageLink } from '@/lib/stage-link';
 import { OrganStageSelection } from './OrganRunCard';
 import { useIsDesktopApp } from './use-stage-link';
-import { elapsedLabel } from '@/lib/work-canvas';
+import { elapsedLabel, type OrganSummary } from '@/lib/work-canvas';
 import {
-  nodeKindWord, organForChat, organMoves, readStageEffects, stageApi, stageKey, stageMotion, STAGE_EFFECTS_EVENT, tileElapsed, tileStatusWord,
+  nodeKindWord, organMoves, readStageEffects, stageApi, stageKey, stageOrganToFollow, stageMotion, STAGE_EFFECTS_EVENT, tileElapsed, tileStatusWord,
 } from '@/lib/elan-stage-client';
 import { createStageFx, ctr, edge, interactionPath, type FxLayout, type FxPoint, type FxRect, type StageFx } from '@/lib/elan-stage-fx';
 import {
@@ -58,6 +58,7 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
       let first = true;
       let closed: { organ: string; after: number; state: StageState } | null = null;
       let seen: Map<string, boolean> | null = null;
+      let closedAt: string | null = null;
       // A failed read waits feed.retryMs before the next one (the daemon restarting · the network gone) — never a tight loop.
       const pause = () => new Promise<void>((done) => { const t = setTimeout(done, policy.feed.retryMs); ac.signal.addEventListener('abort', () => { clearTimeout(t); done(); }); });
       while (!ac.signal.aborted) {
@@ -79,7 +80,7 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
           if (moves.started.length || moves.dissolved.length) debugLog('desktop.stage', { started: moves.started, dissolved: moves.dissolved });
         }
         const target = selected ? list.organs.find(o => o.organ === selected) : null;
-        const organ = selected && !target?.dissolved ? target : organForChat(list.organs, project);
+        const organ: OrganSummary | null | undefined = selected && !target?.dissolved ? target : stageOrganToFollow(list.organs, project, closed ? { organ: closed.organ, lastAt: closedAt } : null);
         // An organ already running when the chat opened is caught up without replaying its old movements.
         const catchUp = first;
         first = false;
@@ -124,8 +125,19 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
           }
           // A dissolved organ answers at once (done): read the lines its runner still appends (memory.saved) until a page is empty.
           if (read.done && !read.events.length) break;
+          // BRILS-REHEARSAL-1208 D5 — an organ that never dissolves (its runner died) must not hold the stage: a newer run of
+          // this project takes it (the person's own pick stays). Checked on a quiet page (no new lines for one long-poll), so a
+          // working organ costs no extra read.
+          if (!selected && !read.done && !read.events.length) {
+            try {
+              const now = await stageApi.organs(client, null, ac.signal);
+              const newer = stageOrganToFollow(now.organs, project, { organ: organ.organ, lastAt: organ.lastAt });
+              if (newer && newer.organ !== organ.organ) { version = null; break; }
+            } catch { /* the next page re-checks */ }
+          }
         }
         closed = { organ: organ.organ, after, state };
+        closedAt = organ.lastAt;
       }
     })().catch((e) => { if (!ac.signal.aborted) { setFeed((f) => ({ ...f, stale: true })); debugLog('desktop.stage', { error: e instanceof Error ? e.message : String(e) }); } });
     return () => ac.abort();
@@ -356,6 +368,9 @@ export function WireLayer({ wires, rects, state, policy }: { wires: readonly Sta
 export function ElanStage({ project, children }: { project: string | null; children: ReactNode }) {
   const desktop = useIsDesktopApp();
   const [selection, setSelection] = useState<{ project: string | null; stageRef: string } | null>(null);
+  // BRILS 예행 4 — the «Organ dissolved» summary sat over the top of the conversation for every later answer; the owner closes
+  // it (the run card in the conversation and the Work shelf keep the artifacts). Closed per organ — a new run shows its own.
+  const [closedSummary, setClosedSummary] = useState<string | null>(null);
   const feed = useStageFeed(project, desktop ? desktopOrganLink : null, selection?.project === project ? selection.stageRef : null);
   const { state, policy, animateFrom, lastLineAt, stale } = feed;
   const reduceMotion = usePrefersReducedMotion();
@@ -549,9 +564,11 @@ export function ElanStage({ project, children }: { project: string | null; child
     return (
       <OrganStageSelection.Provider value={openRun}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {state.phase === 'dissolved' && state.organ && (
+        {state.phase === 'dissolved' && state.organ && closedSummary !== state.organ && (
           <div data-elanous-stage-summary className="mx-4 mt-3 shrink-0 rounded-lg border border-border bg-card px-3 py-2 text-sm">
-            <div className="flex items-center gap-2"><StatusDot status="ok" label="Done" /><b>Organ dissolved</b><span className="truncate text-muted-foreground">{state.summary ?? ''}</span></div>
+            <div className="flex items-center gap-2"><StatusDot status="ok" label="Done" /><b>Organ dissolved</b><span className="min-w-0 flex-1 truncate text-muted-foreground">{state.summary ?? ''}</span>
+              <button type="button" data-elanous-stage-summary-close aria-label="Close the organ summary" title="Close"
+                className="shrink-0 rounded px-1.5 text-muted-foreground hover:bg-muted" onClick={() => setClosedSummary(state.organ)}>×</button></div>
             <p className="mt-1 text-xs text-muted-foreground">
               {state.artifacts.length} artifact{state.artifacts.length === 1 ? '' : 's'} on the{' '}
               <Link href={`/work?organ=${encodeURIComponent(state.organ)}`} className="underline">Work shelf</Link>

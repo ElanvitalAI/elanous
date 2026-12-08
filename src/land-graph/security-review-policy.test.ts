@@ -24,15 +24,15 @@ const yamlWith = (o: { mode?: string; whileV?: string; end?: string | null; line
 describe('security-review policy · parse', () => {
   test('the shipped file parses as advisory with the receipt line and the post-land block', () => {
     const p = loadSecurityReviewPolicy();
-    expect([p.invalid, p.mode, p.while, p.receiptLine]).toEqual([null, 'advisory', 'hq-temporary', 'security-review: skipped (temp-HQ policy)']);
+    expect([p.invalid, p.mode, p.while, p.receiptLine]).toEqual([null, 'advisory', 'always', 'security-review: skipped (temp-HQ policy)']);
     expect(p.postLand).toEqual({ scope: 'security-4', readbackMaxH: 48, cc: 'OP' });
-    expect(Number.isFinite(Date.parse(p.until ?? ''))).toBe(true);
+    expect(p.until).toBe('2027-03-31T00:00:00+09:00');
   });
   test('missing / empty / garbage / unknown mode → blocking with a reason', () => {
     expect(parseSecurityReviewPolicy(null).mode).toBe('blocking');
     expect(parseSecurityReviewPolicy('').invalid).toBe('policy file missing or empty');
     expect(parseSecurityReviewPolicy('- a\n- b').invalid).toBe('policy is not a mapping');
-    expect(parseSecurityReviewPolicy(yamlWith({ mode: 'off' })).invalid).toBe('mode "off" is not blocking|advisory');
+    expect(parseSecurityReviewPolicy(yamlWith({ mode: 'off' })).invalid).toBe('mode "off" is not blocking|advisory|post-land');
     expect(parseSecurityReviewPolicy(yamlWith({ whileV: 'sometimes' })).invalid).toBe('while "sometimes" is not hq-temporary|always');
     expect(parseSecurityReviewPolicy(yamlWith({ line: null })).invalid).toBe('advisory needs a receipt_line');
   });
@@ -50,6 +50,13 @@ describe('security-review policy · state', () => {
     const s = securityReviewState(p, { now: NOW, hqTemporary: true });
     expect([s.advisory, s.receiptLine]).toEqual([true, 'security-review: skipped (temp-HQ policy)']);
     expect(s.why.startsWith('security-review advisory until ')).toBe(true);
+  });
+  test('post-land and legacy advisory both work with while always and a local HQ', () => {
+    for (const mode of ['post-land', 'advisory']) {
+      const policy = parseSecurityReviewPolicy(yamlWith({ mode, whileV: 'always' }));
+      expect(policy.mode).toBe('advisory');
+      expect(securityReviewState(policy, { now: NOW, hqTemporary: false }).advisory).toBe(true);
+    }
   });
   test('HQ back on an office host, or unknown → blocking (the gate returns by itself)', () => {
     expect(securityReviewState(p, { now: NOW, hqTemporary: false })).toEqual({ advisory: false, why: 'security-review blocking (HQ is not a temporary cloud HQ)', receiptLine: 'security-review: skipped (temp-HQ policy)' });
@@ -81,7 +88,9 @@ describe('decide · security-4 under the switch', () => {
   const off = { advisory: false, why: 'security-review blocking (HQ is not a temporary cloud HQ)', receiptLine: 'security-review: skipped (temp-HQ policy)' };
 
   test('advisory: no review on file → land, the why carries the receipt line', () => {
-    const d = decide(facts({ securityReview: on }));
+    const policy = loadSecurityReviewPolicy();
+    const securityReview = securityReviewState(policy, { now: new Date('2026-12-07T12:48:00Z'), hqTemporary: false });
+    const d = decide(facts({ securityReview }));
     expect(d.action).toBe('land');
     expect(d.why).toContain('security-review: skipped (temp-HQ policy)');
     expect(d.why).toContain('security-4 auth:src/oauth/refresh.ts · terra none');
@@ -112,7 +121,7 @@ describe('planPostLandReviews', () => {
   const nowMs = Date.parse('2026-12-03T12:00:00Z');
   test('a landed row with the line and no queue row → queue once', () => {
     const rows = [r({ event: 'landed', why: `x · ${line} (y)` }), r({ event: 'landed', pr: 50002, why: 'plain land' })];
-    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 })).toEqual({ queue: [{ pr: 50001, head: H }], verdicts: [] });
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 })).toEqual({ queue: [{ pr: 50001, head: H }], pending: 0, verdicts: [] });
     const queued = [...rows, r({ event: 'post-land-review', why: 'queued rv-1 · scope security-4' })];
     expect(planPostLandReviews(queued, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([]);
   });
@@ -120,12 +129,12 @@ describe('planPostLandReviews', () => {
     const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queue failed — retried next tick' })];
     expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([{ pr: 50001, head: H }]);
   });
-  test('readback: security finding → defect · other verdict → clear · nothing past the window → overdue (once)', () => {
+  test('readback: security finding → security FU · other verdict → clear · nothing past the window → overdue (once)', () => {
     const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queued rv-1' })];
-    const defect = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'FAIL', securityFindings: ['secret-leak:token printed'] }) });
-    expect(defect.verdicts).toEqual([{ pr: 50001, head: H, kind: 'defect', detail: 'FAIL: secret-leak:token printed' }]);
+    const securityFu = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'FAIL', securityFindings: ['secret-leak:token printed'] }) });
+    expect(securityFu.verdicts).toEqual([{ pr: 50001, head: H, kind: 'security-fu', score: 1 }]);
     const clear = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'WARN', securityFindings: [] }) });
-    expect(clear.verdicts).toEqual([{ pr: 50001, head: H, kind: 'clear', detail: 'verdict warn · security finding 0' }]);
+    expect(clear.verdicts).toEqual([{ pr: 50001, head: H, kind: 'clear', detail: 'verdict warn · score 0' }]);
     expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => null }).verdicts).toEqual([]);
     const late = Date.parse('2026-12-05T11:00:00Z');
     expect(planPostLandReviews(rows, { receiptLine: line, nowMs: late, readbackMaxH: 48, terra: () => null }).verdicts.map(v => v.kind)).toEqual(['overdue']);

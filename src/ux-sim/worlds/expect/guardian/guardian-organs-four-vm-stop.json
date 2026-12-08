@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-ORGANS-FOUR-VM-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-08 GUARDIAN-ORGANS-FOUR-1",
+      "reason": "Draining lease with running cloud VM records vm-stop and lease-close within one tick with separate outcomes."
+    }
+  }
+}

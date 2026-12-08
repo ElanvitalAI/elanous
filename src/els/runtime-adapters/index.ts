@@ -11,7 +11,7 @@ import { shellAdapter } from './shell.js';
 import type { RuntimeAdapter, RuntimeId, ScreenRules } from './types.js';
 
 export type { AgentStatus, InputOp, PaneRef, RuntimeAdapter, RuntimeCapabilities, RuntimeId, ScreenRules } from './types.js';
-export { executableOf, lastPromptText, promptRow, quotePath, shellQuote, statusFromScreen } from './common.js';
+export { executableOf, lastPromptText, promptContinues, promptRow, quotePath, shellQuote, statusFromScreen } from './common.js';
 
 /** Detection order: the agents first, the shell last (a fallback, never a guess past the executable). */
 export const ADAPTERS: readonly RuntimeAdapter[] = [elnAdapter, claudeAdapter, codexAdapter, grokAdapter, shellAdapter];

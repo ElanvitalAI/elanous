@@ -44,6 +44,14 @@ import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js'
 
 export const REVIEW_LOOP_KIND = 'review-loop.observe';
 
+/** Retry classification shared by the review KPI and the situation ledger reader. */
+export function classifyReviewRetry(count: number, lastFailure: string | undefined, trainAskedAt: string | undefined, now: Date, policy: { retryMax: number; retryExpireMin: number }): boolean {
+  const failedAt = Date.parse(lastFailure ?? '');
+  return count > policy.retryMax && Number.isFinite(failedAt)
+    && !(Date.parse(trainAskedAt ?? '') > failedAt)
+    && now.getTime() - failedAt < policy.retryExpireMin * 60_000;
+}
+
 export interface ReviewLoopDeps {
   sameIdentity?(pr: number, oldHead: string, newHead: string, verdict?: string, repo?: string): boolean;
   identityKey?(pr: number, head: string, repo?: string): string | null;
@@ -162,7 +170,17 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     authorFamiliesOf = families;
     steps = plan.steps;
     const running = [...runStates.values()].filter(s => s === 'running').length;
-    st.kpi = { review_waiting: plan.waiting + unread.length + badResult.length, running, cap: free === null ? null : free + running };
+    const deadWaits = waits.filter(w => {
+      const k = runKey(w.pr, w.head, deps.identityKey?.(w.pr, w.head, w.trainRepo));
+      return classifyReviewRetry(st.retries[k] ?? 0, st.retryFailedAt?.[k], w.trainAskedAt, ctx.now, policy);
+    });
+    const deadWaiting = deadWaits.filter(w => {
+      const k = runKey(w.pr, w.head, deps.identityKey?.(w.pr, w.head, w.trainRepo));
+      return unread.includes(w.pr) || badResult.includes(w) || plan.held.some(h => h.target === k) || overCapWaits.some(x => x.pr === w.pr && x.head === w.head);
+    }).length;
+    const reviewWaiting = plan.waiting + unread.length + badResult.length - deadWaiting;
+    const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, running, cap: free === null ? null : free + running };
+    st.kpi = kpi;
     for (const inc of plan.incidents) st.incidents.push(inc.key.replace(/^review-loop:no-result:/u, ''));
     const resetKeys = new Set(plan.retryResets.map(reset => reset.target));
     for (const target of resetKeys) {
@@ -187,9 +205,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       ...badResult.map(w => ({ id: runKey(w.pr, w.head), kind: 'hold', summary: `리뷰 결과 읽기 실패 → 정리·재리뷰 보류` })),
     ];
     return {
-      kpi: plan.waiting + unread.length + badResult.length, subjects,
+      kpi: reviewWaiting, subjects,
       facts: [
-        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${plan.waiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${reviewWaiting} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         ...(queueUnreadable ? ['착지 열차 큐를 읽지 못했다 — 이번 틱은 기존 리뷰 대기 순서를 사용'] : []),
         ...plan.lines.slice(0, 8),
       ],
@@ -309,7 +327,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           try {
             const rio = liveReviewIo(env.stateRoot);
             // REVIEW-REFUSAL-NOT-REVIEWER: a refusal is the PR's state — the row carries `refused` and the failure streak skips it
-            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: routed?.reviewer ?? run.reviewer, reviewed: false, verdict: null, failed: true, ...(routed?.fallback ? { reason: `fallback: ${routed.fallback}` } : {}), failureReason: cause ? `${s.state}: ${cause}` : s.state, ...(refused ? { refused } : {}) }, ctx.now);
+            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: routed?.reviewer ?? run.reviewer, reviewed: false, verdict: null, failed: !refused, ...(routed?.fallback ? { reason: `fallback: ${routed.fallback}` } : {}), failureReason: cause ? `${s.state}: ${cause}` : s.state, ...(refused ? { refused } : {}) }, ctx.now);
           } catch { /* fail-soft */ }
           const fullNext = (st.fullNext ?? []).filter(k => k !== target);
           st.fullNext = (refusalWantsFull(refused) && !run.full ? [...fullNext, target] : fullNext).slice(-200);

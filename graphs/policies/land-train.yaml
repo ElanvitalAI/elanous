@@ -14,6 +14,22 @@ train:
   max_cars: 8                   # normal-class train size cap (a car past this waits for the next train)
   target_green: 0.8             # Π p(car) of a train stays ≥ this (adaptive size · low-risk PRs ride long trains)
   receipt_max_age_min: 90       # op-direct-land-v2 honours a batch receipt this long (TRAIN-LIGHT 11-23)
+  # TRAIN-BATCH-COMPOSE (12-08 18:55 KST 실측 · 열차 원장 12h): compose 137 중 1칸 96(70%) · 착지 115/12h 인데 pregate GREEN 은
+  # 24–43/30분. 막은 규칙 셋 — ① Π p ≥ target_green: 거절 1번 · 경로 거절 2번이면 p≈0.84 → 0.98 차와도 0.82 → 둘이 한계 · body 가
+  # 예측기(경로 거절)를 얹어 다시 나눠 한 런 안에서 1칸 열차가 줄줄이(08:07 4대 → 2·1·1) ② 장면 차가 앞이면 보통 차 전부 class 연기
+  # (pick 270회/12h) ③ 허브 차 단독(유지). 바닥: 함께 탈 수 있는 차가 min_cars_backlog 대 이상이면 앞 min_cars 대는 Π 와 무관하게
+  # 탄다(pick 과 body 가 같은 바닥이라 body 가 다시 쪼개지 않는다) — 빨강은 기존 격리(prefix 병렬 · 소유 파일 eject · culprit)가
+  # 가른다 · solo_below 미만 차는 늘 혼자 · 감독 knob(max_cars 반감)이 바닥보다 우선. 없음 = 옛 규칙(Π 만).
+  min_cars: 6
+  min_cars_backlog: 2
+  solo_below: 0.75
+
+# TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST 실측 · train.jsonl): GREEN 7칸 열차(#44054 외 6)가 착지 직전 재검증에서 20초 안에
+# 7대 모두 «Pull request commit could not be verified»(PR·head 읽기 실패 = 일시 장애) → 통째 reboard-wait · 착지 0(12h 8건 전부 이 꼴).
+# 읽기 실패는 차의 사실이 아니다 — 이 횟수·간격으로 다시 읽고 나서야 돌려보낸다(머리가 실제로 바뀐 경우·영수 없음은 즉시).
+verify:
+  read_retries: 3
+  read_retry_sec: 10
 
 # 12-07 실측에서 낡은 차량의 타입 오류와 병합 충돌이 탑승 뒤 드러나, 합성 전에 신선도를 확인한다.
 freshness:
@@ -21,11 +37,21 @@ freshness:
   max_base_age_h: 6
   pretsc_behind: 30
   pretsc_hosts: ''
-  pretsc_timeout_sec: 300
+  # PRETSC-TIMEOUT-MEASURED (대표 12-08 12:0x «과부하 분산»): 300 s cut the tail of real runs, not stuck ones. train.jsonl 12-07~08
+  # (stale-refresh → tsc shard-attempt): msb1 green 108 · p50 132 s · tail 299–411 s · unmeasured 7 — all at 300–302 s (rc=124 ·
+  # empty output: the train killed the runner, whose own bound is tsc 900 s ⊕ slot wait 120 s). Every one held a ready car a tick
+  # and re-ran the same tsc. 600 s = above the measured tail, under the runner's bound (the runner still answers first when stuck).
+  # Each tsc attempt row now carries `sec` (wall time) so this value is re-read from the ledger, not guessed.
+  pretsc_timeout_sec: 600
   # TRAIN-BEHIND-REFRESH (SMART-RECEIPT §4.6 · 12-07 18:38 1h 이탈 26 중 behind 10 · age 4): refresh = a car only behind / old (no
   # conflict) rides — the train merges main ⊕ car, pre-tsc checks it, the same head's receipt stands (no author main merge · no new
   # head · no re-pregate / re-review). Pre-tsc red → pretsc-red divert (a real semantic conflict). divert = the old diversion.
   stale_action: refresh
+  # STALE-KEEPER (SMART-RECEIPT §4.6 a · 대표 12-08 16:4x «고속 개발이라 헤드는 언제든 낡는다»): freshness = main commits since the car's
+  # base that touched the car's OWN files, not the whole behind count (#43325 245 behind · touch 0 = fresh). touched > this = stale
+  # (refresh: pre-tsc the merge) · ≤ this = fresh whatever behind / age (no pre-tsc · the combined check still merges main ⊕ car).
+  # A car whose files are unknown (unmeasured touch) falls back to max_behind / max_base_age_h / pretsc_behind above.
+  touch_commits: 0
 
 # p(car green) — a prior from the car's own facts. Numbers only; the land ledger's measured train green rate replaces base_green in v2.
 risk:
@@ -91,6 +117,8 @@ intake:
   # new head (12-04 08:5x: #42405 requeued 30× in 15 min). A transport hold is not a human reason: card only after this many in a row.
   hold_backoff_sec: 600
   card_after_holds: 3
+  # TRAIN-MANAGER · fresh GREEN re-admissions after a train departure before an owner card.
+  green_readmit_cap: 3
   # A needs-merge park (the car conflicts with main) goes to the smart-merge graph (graphs/land/smart-merge.yaml · verified merge ·
   # plain push · changed-file tsc ⊕ focused on capacity-ranked remote hosts, never HQ); its new head comes back through unpark when
   # the smart-merge receipt (verify green) follows a same-head GREEN receipt of the old head. This many smart-merge runs at once.
@@ -107,6 +135,7 @@ classes:
     max_cars: 12
     skip_isolation: true
     base_green: 0.995           # p prior of a scene car (it cannot break other files) · .995^12 = .94 ≥ target_green
+    rides_with_normal: true     # TRAIN-BATCH-COMPOSE: a scene-led train takes a normal car and becomes a normal train (cap 8 · isolation on)
     pattern: '(\.test\.ts|\.md|\.scene\.(ya?ml|json|ts))$|/scenes?/|/sims?(-[^/]*)?/|^(sim|tests?)/|^src/ux-sim/'
   hub:
     # a hub change rides alone (runner · LLM core · user config · the land graph itself · plus risk.hub_paths / hub_suffixes)

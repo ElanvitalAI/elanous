@@ -7,6 +7,7 @@
 // 이 모듈은 장치별 live stop 핸들과 완료 구독자만 들고, list()/size()/state/badge/watch 는
 // 전부 WorkerRegistryStore 에서 직접 읽고 쓴다(읽기·쓰기 실패 시 fail-closed).
 
+import { debug } from '../debug/log.js';
 import { workerStateBadge, type WorkerBadgeProjection } from '../nexus/worker-registry/els-report.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { BindingKind, WorkerKind, WorkerRole, WorkerRow, WorkerWatchEvent } from '../nexus/worker-registry/types.js';
@@ -90,6 +91,11 @@ export interface UnifiedWorkerRegistryOpts {
   readonly store?: WorkerRegistryStore;
   /** 미등록 호스트를 원장에 자동 upsert 할지 여부(내부 기본 store 는 true, 외부 store 는 기본 false). */
   readonly autoRegisterHosts?: boolean;
+  /**
+   * 완료 알림 전달 실패 관측(WORKER-UNIFY-DONE-NOTIFY 실패 경로) — 구독자가 던지면 사건 흐름은 이어가고
+   * 그 구독자 몫의 미도착을 여기로 한 번 알린다. 기본 = debug `worker.completion` delivery-failed(warn).
+   */
+  readonly onDeliveryFailure?: (event: WorkerCompletionEvent, error: unknown) => void;
 }
 
 const SOURCE_TO_NEXUS_KIND: Readonly<Record<WorkerSourceKind, WorkerKind>> = {
@@ -171,6 +177,9 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
   const ownsStore = !opts.store;
   const store = opts.store ?? new WorkerRegistryStore(':memory:', now);
   const autoRegisterHosts = opts.autoRegisterHosts ?? ownsStore;
+  const onDeliveryFailure = opts.onDeliveryFailure ?? ((event: WorkerCompletionEvent, error: unknown): void => {
+    debug.log('worker.completion', 'delivery-failed', { ...event, error: String(error).slice(0, 160) }, { level: 'warn' });
+  });
 
   // Live adapter callbacks only — zero independent worker state or row map.
   const stopHandles = new Map<string, (reason?: string) => void>();
@@ -181,9 +190,21 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
   const emit = (workerId: string, kind: WorkerSourceKind, outcome: WorkerCompletionOutcome, reason: string | null): void => {
     const event: WorkerCompletionEvent = { workerId, kind, outcome, reason, at: now().toISOString() };
     for (const cb of subs) {
-      try { cb(event); } catch { /* 한 구독자가 사건 흐름을 끊지 않는다 */ }
+      try { cb(event); } catch (error) {
+        // 한 구독자가 사건 흐름을 끊지 않는다 — 대신 미도착을 기록한다(조용한 유실 금지).
+        try { onDeliveryFailure(event, error); } catch { /* 관측 실패는 흐름을 끊지 않는다 */ }
+      }
     }
   };
+
+  const suppressed = new Set<string>();
+  const unsubscribeStore = store.subscribe((event) => {
+    if (event.type !== 'state' || (event.toState !== 'done' && event.toState !== 'failed') ||
+        event.fromState === 'done' || event.fromState === 'failed' ||
+        ownedIds.has(event.workerId) || suppressed.has(event.workerId)) return;
+    const row = store.getWorker(event.workerId);
+    if (row) emit(event.workerId, sourceKindForRow(row), event.toState, null);
+  });
 
   return {
     register(worker) {
@@ -205,10 +226,10 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
         isolation: worker.kind === 'cli' ? JSON.stringify({ ...worker.place, sourceKind: 'cli' }) : encodePlace(worker.place),
         paneId: worker.kind === 'eln' || worker.kind === 'cli' ? worker.id : undefined,
       });
+      ownedIds.add(worker.id);
       if (worker.state !== 'working') {
         store.setActualState(worker.id, worker.state);
       }
-      ownedIds.add(worker.id);
       stopHandles.set(worker.id, (reason) => worker.stop(reason));
       const sub = worker.onCompletion((outcome, reason) => {
         const terminalState: WorkerState = outcome === 'done' ? 'done' : 'failed';
@@ -233,8 +254,13 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
       const row = store.getWorker(id);
       if (!row) return false;
       const stopFn = stopHandles.get(id);
-      if (stopFn) stopFn(reason);
-      store.setActualState(id, 'failed');
+      suppressed.add(id);
+      try {
+        if (stopFn) stopFn(reason);
+        store.setActualState(id, 'failed');
+      } finally {
+        suppressed.delete(id);
+      }
       emit(id, sourceKindForRow(row), 'stopped', reason ?? null);
       return true;
     },
@@ -262,6 +288,7 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
     },
 
     dispose() {
+      unsubscribeStore();
       for (const disposeSub of completionDisposers.values()) {
         try { disposeSub(); } catch { /* ignore */ }
       }

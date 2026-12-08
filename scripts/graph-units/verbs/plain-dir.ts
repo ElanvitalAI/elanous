@@ -106,6 +106,91 @@ export function writeDocEnvelopes(input: { workdir: string; artifactsDir: string
   return ids;
 }
 
+// WORKGRAPH-ENVELOPE-PART-CONTRACT (12-08 brils rehearsal: the research body wrote good notes but only its generic envelope
+// `verb-make-doc.doc-*` with facts {bytes}; the department contract asked for `research.notes` with company_name · source_count, so
+// the reviewer sent it back three times and the department failed). The organ appends one contract line to every part's goal
+// (kit/elan-organ/live.ts partContract): «deliver: elan-artifact@1 envelope(s) <id> (facts: a, b) · <id2> — optional — each
+// artifact file …». The maker now writes each contract part as <id>.md ending with one facts line, and hands over an envelope with
+// that id and those facts (read from the document itself). verify's gate checks the handed-over contract envelopes and names the
+// exact missing part or fact. No contract line = the generic envelopes only (unchanged).
+export type DeliverPart = { readonly id: string; readonly facts: readonly string[]; readonly optional: boolean };
+const DELIVER = /deliver: elan-artifact@1 envelope\(s\) (.+?) — each artifact file/u;
+const FACTS_LINE = /<!--\s*elan-facts\s+(\{[\s\S]*?\})\s*-->/u;
+
+/** The department contract in a goal (empty = no contract line). */
+export function parseDeliverContract(text: string): DeliverPart[] {
+  const m = DELIVER.exec(text);
+  if (!m) return [];
+  const parts: DeliverPart[] = [];
+  for (const raw of m[1]!.split(' · ')) {
+    const optional = /\s—\s*optional\s*$/u.test(raw);
+    const seg = raw.replace(/\s—\s*optional\s*$/u, '').trim();
+    const fm = /^([A-Za-z0-9_.-]+)(?:\s+\(facts:\s*([^)]*)\))?$/u.exec(seg);
+    if (!fm) continue;
+    parts.push({ id: fm[1]!, facts: fm[2] ? fm[2].split(',').map((f) => f.trim()).filter(Boolean) : [], optional });
+  }
+  return parts;
+}
+
+/** The facts a document states about itself: its last `<!-- elan-facts {json} -->` line (null = none or not JSON). */
+export function readDocFacts(text: string): Record<string, unknown> | null {
+  const all = [...text.matchAll(new RegExp(FACTS_LINE.source, 'gu'))];
+  const last = all.at(-1)?.[1];
+  if (!last) return null;
+  try { const j = JSON.parse(last) as unknown; return j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { return null; }
+}
+
+/** The document that carries a part: `<id>.md` (or another doc extension) · else the only document when the contract has one required part. */
+export function docForPart(part: DeliverPart, docs: readonly string[], required: number): string | null {
+  const named = docs.find((d) => basename(d).replace(/\.[^.]+$/u, '') === part.id);
+  if (named) return named;
+  return !part.optional && required === 1 && docs.length === 1 ? docs[0]! : null;
+}
+
+/** One envelope per contract part found, id = the part id, facts = the declared facts the document states (bytes always). */
+export function writeContractEnvelopes(input: { workdir: string; artifactsDir: string; docs: readonly string[]; parts: readonly DeliverPart[]; graphId: string; nodeId: string }): string[] {
+  mkdirSync(input.artifactsDir, { recursive: true });
+  const required = input.parts.filter((p) => !p.optional).length;
+  const files: string[] = [];
+  for (const part of input.parts) {
+    const doc = docForPart(part, input.docs, required);
+    if (!doc) continue;
+    const from = join(input.workdir, doc);
+    const stated = readDocFacts(readFileSync(from, 'utf8')) ?? {};
+    const facts: Record<string, unknown> = { bytes: statSync(from).size };
+    for (const f of part.facts) if (Object.hasOwn(stated, f)) facts[f] = stated[f];
+    const name = `${part.id}.artifact.json`;
+    writeFileSync(join(input.artifactsDir, name), `${JSON.stringify({
+      apiVersion: 'elanous/elan-artifact@1', id: part.id, kind: 'doc', title: basename(doc), path: doc,
+      producedBy: { elan: input.graphId, template: `${input.graphId}@1`, role: input.nodeId }, version: 1, facts,
+    }, null, 2)}\n`);
+    files.push(name);
+  }
+  return files;
+}
+
+/** What the handed-over contract envelopes still lack (empty = the contract is met). */
+export function contractGaps(parts: readonly DeliverPart[], read: (file: string) => string | null): string[] {
+  const gaps: string[] = [];
+  for (const part of parts) {
+    if (part.optional) continue;
+    const raw = read(`${part.id}.artifact.json`);
+    if (raw === null) { gaps.push(`contract part ${part.id}: no ${part.id}.md handed over — write the deliverable as ${part.id}.md`); continue; }
+    let facts: Record<string, unknown> = {};
+    try { facts = (JSON.parse(raw) as { facts?: Record<string, unknown> }).facts ?? {}; } catch { gaps.push(`contract part ${part.id}: its envelope is not JSON`); continue; }
+    const missing = part.facts.filter((f) => !Object.hasOwn(facts, f) || facts[f] === null || facts[f] === '');
+    if (missing.length) gaps.push(`contract part ${part.id}: facts missing ${missing.join(', ')} — end ${part.id}.md with one line <!-- elan-facts {${missing.map((f) => `"${f}": …`).join(', ')}} --> holding values read from the document`);
+  }
+  return gaps;
+}
+
+function contractLines(parts: readonly DeliverPart[]): string[] {
+  if (!parts.length) return [];
+  return ['', '## Deliverables (department contract)',
+    ...parts.map((p) => `- ${p.id}.md${p.optional ? ' (optional)' : ''}${p.facts.length ? ` — end it with one line <!-- elan-facts {${p.facts.map((f) => `"${f}": <value read from this document>`).join(', ')}} -->` : ''}`),
+    'Numbers in the facts line are JSON numbers; text is a JSON string. Use only values the document itself states.'];
+}
+
 const MAKE_LINES = [
   'Work in the current folder. It is a plain folder, not a git repository: do not run git, do not commit, do not open a pull request.',
   'Write the deliverable as Markdown file(s) in this folder and finish when they meet the request.',
@@ -122,7 +207,7 @@ function mustFixOf(ctx: Pick<PlainContext, 'outputs'>): string[] {
 /** The maker's prompt: the goal (with its prior), the latest verifier must-fix list on a rework, and the plain-folder rules. */
 export function plainMakePrompt(feature: string, ctx: Pick<PlainContext, 'outputs'>): string {
   const fix = mustFixOf(ctx);
-  return [feature, ...(fix.length ? ['', '## Must fix (from the verifier)', ...fix.map((f) => `- ${f}`)] : []), '', ...MAKE_LINES].join('\n');
+  return [feature, ...contractLines(parseDeliverContract(feature)), ...(fix.length ? ['', '## Must fix (from the verifier)', ...fix.map((f) => `- ${f}`)] : []), '', ...MAKE_LINES].join('\n');
 }
 
 /**
@@ -168,13 +253,17 @@ export async function plainDraft(ctx: PlainContext, feature: string, deps: { bra
   try {
     const provenance = { docs, graphId: ctx.graphId, nodeId: ctx.nodeId };
     const envelopes = writeDocEnvelopes({ ...provenance, workdir, artifactsDir: sourceDir });
+    const parts = parseDeliverContract(feature);
+    for (const d of docs) { const to = join(sourceDir, d); if (!existsSync(to)) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(join(workdir, d), to); } }
+    const contractFiles = writeContractEnvelopes({ ...provenance, parts, workdir, artifactsDir: sourceDir });
     mkdirSync(artifactsDir, { recursive: true });
     // Each invocation of the make-doc unit has a distinct run ID, including visits after rework.
     const invocation = createHash('sha256').update(ctx.runId).digest('hex');
-    const h = writeHandoffManifest(c, { artifactsDir, node: `${ctx.nodeId}-${invocation}`, body: PLAIN_MAKER_BODY, sourceDir, files: docs });
+    const h = writeHandoffManifest(c, { artifactsDir, node: `${ctx.nodeId}-${invocation}`, body: PLAIN_MAKER_BODY, sourceDir, files: [...docs, ...contractFiles] });
     if (!h.ok) return { outcome: 'failed', result: h.refusals.join('; '), evidence: { ...base, envelopes, handoff: null } };
     writeDocEnvelopes({ ...provenance, workdir: sourceDir, artifactsDir });
-    return { outcome: 'done', result: turn.reply, evidence: { ...base, envelopes, handoff: h.manifestPath,
+    writeContractEnvelopes({ ...provenance, parts, workdir: sourceDir, artifactsDir });
+    return { outcome: 'done', result: turn.reply, evidence: { ...base, envelopes, 'contract-envelopes': contractFiles, handoff: h.manifestPath,
       handoff_ref: { artifactsDir, manifestPath: h.manifestPath, manifestSha256: h.manifestSha256 } satisfies HandoffReference } };
   } finally {
     rmSync(sourceDir, { recursive: true, force: true });
@@ -195,7 +284,17 @@ export function plainGate(ctx: Pick<PlainContext, 'input' | 'outputs'>, contract
     return { outcome: c.salvage.partialOutcome, passed: false, 'gate-log': line, 'must-fix': [line], handoff: null };
   }
   const r = checkPlainHandoff(c, ctx, manifest);
-  if (r.verified) return { outcome: 'pass', passed: true, 'gate-log': `handoff ready ${manifest}`, handoff: manifest };
+  if (r.verified) {
+    const intent = str(ctx.outputs.prepare?.['review-intent']) ?? str(ctx.input.ask) ?? '';
+    const gaps = contractGaps(parseDeliverContract(intent), (f) => {
+      if (!r.verified!.manifest.files.some((x) => x.path === f)) return null;
+      const b = r.verified!.readFile(f);
+      return b === null || b === undefined ? null : b.toString();
+    });
+    // a contract gap is a defect of this draft (like a failed review): fail → the repair loop gets the exact gaps as must-fix
+    if (gaps.length) return { outcome: 'fail', passed: false, 'gate-log': `handoff ready but the contract is not met: ${gaps.join('; ')}`, 'must-fix': gaps, handoff: manifest };
+    return { outcome: 'pass', passed: true, 'gate-log': `handoff ready ${manifest}`, handoff: manifest };
+  }
   return { outcome: r.outcome, passed: false, 'gate-log': `handoff ${r.outcome}: ${r.reasons.join('; ')}`, 'must-fix': r.reasons, handoff: manifest };
 }
 

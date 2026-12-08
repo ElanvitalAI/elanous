@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-LINUX-PANE-TOKEN-PROOF-2": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELS-LINUX-PANE-TOKEN-PROOF-2",
+      "reason": "Reused Linux PID with shifted /proc start time is rejected (start-mismatch) by proveLinuxPaneTokenWrite and live startElsServer pane writes for both direct holder and descendant PIDs."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-OPEN-SITE-SIDE-BROWSER": {
+      "expect": "green",
+      "greenSince": "2026-12-07 DESKTOP-OPEN-SITE-SIDE-BROWSER",
+      "reason": "A person's «open/show this site» line opens the side browser; lookups stay research and unseen."
+    }
+  }
+}

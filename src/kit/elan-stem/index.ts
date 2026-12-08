@@ -143,6 +143,8 @@ export function planHematopoiesis(i: PlanInput): PoolPlan {
   const spawn: { lineage: string; n: number }[] = [];
   const shrink: string[] = [];
   const placeClass = i.placeClass ?? p.hosts[0] ?? '';
+  let hostRoom = Math.max(0, i.hostRoom ?? Number.POSITIVE_INFINITY);
+  let budgetRoom = Math.max(0, i.budgetRoom ?? Number.POSITIVE_INFINITY);
   for (const [name, decl] of Object.entries(p.lineages)) {
     const mine = usable.filter((c) => c.lineage === name);
     const busy = mine.filter((c) => c.jobs > 0).length;
@@ -150,8 +152,10 @@ export function planHematopoiesis(i: PlanInput): PoolPlan {
     const requests = Math.max(requestsFor(decl.weights, i.signals), jobDemand);
     const t = lineageTarget({
       min: decl.min, max: decl.max, requests, idleMinutes, idleZeroMinutes: p.idleZeroMinutes, count: mine.length, busy,
-      hostRoom: i.hostRoom ?? Number.POSITIVE_INFINITY, budgetRoom: i.budgetRoom ?? Number.POSITIVE_INFINITY, eligible: eligibleClass(placeClass),
+      hostRoom, budgetRoom, eligible: eligibleClass(placeClass),
     });
+    hostRoom -= t.grow;
+    budgetRoom -= t.grow;
     targets[name] = t.target;
     if (t.grow) spawn.push({ lineage: name, n: t.grow });
     if (t.cool) shrink.push(...mine.filter((c) => c.jobs === 0).slice(0, t.cool).map((c) => c.id));
@@ -178,6 +182,83 @@ export function planHematopoiesis(i: PlanInput): PoolPlan {
     seen.set(k, (seen.get(k) ?? 0) + 1);
   }
   return { targets, spawn, shrink, differentiate, refuse, waiting };
+}
+
+export interface CytokineObservation {
+  readonly nowMs: number;
+  readonly lastDemandMs: number | null;
+  readonly zeroSinceMs?: number | null;
+  readonly signals: Readonly<Record<string, number>>;
+  readonly cells: readonly StemCell[];
+  readonly hostRoom: number;
+  readonly budgetRoom: number;
+}
+
+export interface CytokineTickPorts {
+  readonly root: string;
+  readonly observe: (input?: unknown) => Promise<CytokineObservation>;
+  readonly apply: (plan: PoolPlan, lastDemandMs: number, zeroSinceMs: number | null) => Promise<void>;
+  readonly event?: { readonly eventId: string; readonly type: string; readonly dedupeKey: string; readonly at: string; readonly payload: Readonly<Record<string, unknown>> };
+}
+
+/** Run one declared supervisor graph against the caller's observation and execution ports. */
+export async function runCytokineTick(ports: CytokineTickPorts): Promise<{ readonly path: readonly string[] }> {
+  const { fileURLToPath } = await import('node:url');
+  const { runGraph } = await import('../../graph-runner/runner.js');
+  const policy = loadStemPolicy();
+  let observed: CytokineObservation | undefined;
+  let plan: PoolPlan | undefined;
+  let lastDemandMs: number | undefined;
+  let zeroSinceMs: number | null = null;
+  const ok = () => ({ ok: true, outcome: 'ok' });
+  const fail = (error: string) => ({ ok: false, outcome: 'fail', error });
+  const handlers = {
+    'cytokine-observe': async (context: import('../../graph-runner/in-process-registry.js').InProcessHandlerContext) => {
+      observed = await ports.observe(context.graphInput ?? context.input);
+      const values = [observed.nowMs, observed.hostRoom, observed.budgetRoom, ...Object.values(observed.signals)];
+      if (values.some(v => !Number.isFinite(v) || v < 0) || !Number.isSafeInteger(observed.hostRoom) || !Number.isSafeInteger(observed.budgetRoom) ||
+          new Set(observed.cells.map(cell => cell.id)).size !== observed.cells.length ||
+          observed.cells.some(cell => !cell.id || !policy.lineages[cell.lineage] || !Number.isSafeInteger(cell.jobs) || cell.jobs < 0) ||
+          (observed.lastDemandMs !== null && (!Number.isFinite(observed.lastDemandMs) || observed.lastDemandMs > observed.nowMs || observed.lastDemandMs < 0)) ||
+          (observed.zeroSinceMs != null && (!Number.isFinite(observed.zeroSinceMs) || observed.zeroSinceMs > observed.nowMs || observed.zeroSinceMs < 0 || (observed.lastDemandMs !== null && observed.zeroSinceMs < observed.lastDemandMs)))) return fail('invalid cytokine observation');
+      const hasDemand = Object.values(observed.signals).some(v => v > 0);
+      lastDemandMs = hasDemand ? observed.nowMs : observed.lastDemandMs ?? observed.nowMs;
+      zeroSinceMs = hasDemand ? null : observed.zeroSinceMs ?? observed.nowMs;
+      return ok();
+    },
+    'cytokine-judge': () => {
+      if (!observed || lastDemandMs === undefined) return fail('missing observation');
+      plan = planHematopoiesis({ policy, ...observed, lastDemandMs: zeroSinceMs ?? observed.nowMs, jobs: [], history: [] });
+      return ok();
+    },
+    'cytokine-gate': () => {
+      if (!observed || !plan) return fail('missing plan');
+      const growth = plan.spawn.reduce((sum, item) => sum + item.n, 0);
+      if (growth > observed.hostRoom || growth > observed.budgetRoom || plan.spawn.some(item => !Number.isSafeInteger(item.n) || item.n < 0) ||
+          plan.shrink.some(id => !observed!.cells.some(cell => cell.id === id && cell.jobs === 0))) return fail('pool limits or execution conditions failed');
+      return ok();
+    },
+    'cytokine-apply': async () => {
+      if (!plan || lastDemandMs === undefined) return fail('missing approved plan');
+      await ports.apply(plan, lastDemandMs, zeroSinceMs);
+      return ok();
+    },
+  };
+  const graphPath = fileURLToPath(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url));
+  let run: Awaited<ReturnType<typeof runGraph>>;
+  if (ports.event) {
+    const { dispatchDeclaredGraphExternalEvent } = await import('../../graph-runner/graph-events.js');
+    const result = await dispatchDeclaredGraphExternalEvent(graphPath, ports.event, {
+      registryRoot: ports.root, stateRoot: ports.root, runRoot: ports.root,
+      graphRunOptions: { quiet: true, deps: { root: ports.root, inProcessHandlers: handlers } },
+    });
+    if (result.disposition !== 'started' || !result.state) throw new Error(`cytokine event not started: ${result.disposition}`);
+    run = result.state;
+  } else {
+    run = await runGraph(graphPath, { quiet: true, input: {}, deps: { root: ports.root, inProcessHandlers: handlers } });
+  }
+  if (run.status !== 'done' || run.path.at(-1) !== 'done') throw new Error(`cytokine graph failed: ${run.status} ${run.path.join(' → ')}`);
+  return { path: run.path };
 }
 
 // ── the train's needs-merge repair edge (intake.repair_body) ──────────────────────────────────────────────────────────────

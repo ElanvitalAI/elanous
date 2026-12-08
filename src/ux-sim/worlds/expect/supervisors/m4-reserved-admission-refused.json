@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/M4-RESERVED-ADMISSION-REFUSED": {
+      "expect": "green",
+      "reason": "Held hosts (resource-facts reserved health or ledger hostHolds) make both launch and launchMission return notStarted with a reason.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

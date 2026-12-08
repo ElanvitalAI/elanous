@@ -26,12 +26,12 @@ describe('chat auto-compact policy', () => {
     expect(() => parseChatAutoCompactPolicy(valid.replace('preserveLastN: 4', 'preserveLastN: 4.5'))).toThrow('preserveLastN must be an integer');
   });
 
-  test('preserves the existing config defaults and explicit preferences', () => {
-    const policy = loadChatAutoCompactPolicy();
+  test('uses policy values even when legacy config includes numeric overrides', () => {
+    const policy = { preserveFirstN: 1, preserveLastN: 4, triggerRatio: 0.85 };
     const defaults = parseChatConfig({}).autoCompact;
     expect({ preserveFirstN: defaults.preserveFirstN, preserveLastN: defaults.preserveLastN, triggerRatio: defaults.triggerRatio }).toEqual(policy);
     const preferences = parseChatConfig({ autoCompact: { preserveFirstN: 3, preserveLastN: 7, triggerRatio: 0.7 } }).autoCompact;
-    expect({ preserveFirstN: preferences.preserveFirstN, preserveLastN: preferences.preserveLastN, triggerRatio: preferences.triggerRatio }).toEqual({ preserveFirstN: 3, preserveLastN: 7, triggerRatio: 0.7 });
+    expect({ preserveFirstN: preferences.preserveFirstN, preserveLastN: preferences.preserveLastN, triggerRatio: preferences.triggerRatio }).toEqual(policy);
   });
 
   test('rejects malformed and unsupported policies', () => {

@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "Parent universe, config directory and tree SHA are preserved and invalid envelopes rejected.",
       "greenSince": "2026-12-04"
+    },
+    "harness/GATE-HOST-PREGATE": {
+      "expect": "green",
+      "reason": "The co-located remote-spawn regression test passes and the changed-file typecheck is clean through the real gate-host pregate path (CHILD-HARNESS-BATCH-REMOTE-SPAWN-5-1).",
+      "greenSince": "2026-12-07"
     }
   }
 }

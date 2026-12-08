@@ -410,7 +410,8 @@ export function createFederation(deps: FederationDeps) {
             ? `els close: ${known.name} panes are read and input only — close them where they live`
             : `els close: host ${address.host} is not registered in els/hosts.json` };
         }
-        return deps.askLocal({ op: 'close', pane: ref });
+        const request = { op: 'close', pane: ref, origin: 'cli' } as const;
+        return deps.askLocal(request);
       }
       const route = routeFor(remote.host);
       if (!route) return { exitCode: 1, message: `els close: ${remote.host.name} route ${hostRoute(remote.host)} is not available in this build` };

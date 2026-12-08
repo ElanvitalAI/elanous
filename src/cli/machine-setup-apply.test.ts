@@ -131,7 +131,18 @@ test('real capture-to-plan-to-apply preserves exact tap identities for present a
   mkdirSync(bin);
   mkdirSync(home);
   const brew = join(bin, 'brew');
-  writeFileSync(brew, '#!/bin/sh\ncase "$*" in\n  "list --formula --full-name --versions") if [ -f "$HOME/include-packer" ]; then printf "hashicorp/tap/packer 1.14.0\\n"; fi; exit 0 ;;\n  "list --cask --full-name --versions") exit 0 ;;\n  tap) printf "hashicorp/tap\\n" ;;\nesac\n');
+  writeFileSync(brew, `#!/bin/sh
+case "$*" in
+  "info --json=v2 --installed")
+    if [ -f "$HOME/include-packer" ]; then
+      printf '%s\\n' '{"formulae":[{"full_name":"hashicorp/tap/packer","installed":[{"version":"1.14.0"}]}],"casks":[]}'
+    else
+      printf '%s\\n' '{"formulae":[],"casks":[]}'
+    fi ;;
+  tap) printf 'hashicorp/tap\\n' ;;
+  *) exit 1 ;;
+esac
+`);
   chmodSync(brew, 0o755);
   try {
     writeFileSync(join(home, 'include-packer'), 'yes');

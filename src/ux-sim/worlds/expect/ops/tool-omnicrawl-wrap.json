@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TOOL-OMNICRAWL-WRAP": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "omni-crawl runs through the real skill-tool wrapper and the four privacy-denied inputs are refused with exact reasons before probe, secret lookup or any output artifact."
+    }
+  }
+}

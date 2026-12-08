@@ -2101,6 +2101,8 @@ export interface NexusHttpServerOpts {
   appPreviewUserSlug?: string;
   /** DESKTOP-APPS-FIND-RUN — instance root of the desktop «Apps» catalogue (app-catalog/); default = the effective instance root. */
   appCatalogRoot?: string;
+  /** DESKTOP-APPS-FIND-RUN PR2 — how a redeem reaches the sharer's relay (sims hand it the relay; default = fetch · this install). */
+  appCatalogDeps?: import("../apps/app-catalog.js").AppCatalogRouteDeps;
   /** P-2D.2 — runtime mutable ref for the dev-proxy upstream.
    *  Replaced the static `devProxy: {upstream}` option so admin
    *  HTTP calls (`POST /v1/nexus/admin/pwa-dev-proxy`) can flip the
@@ -3034,7 +3036,7 @@ export async function routeRequest(
   if (isAppCatalogPath(requestPath)) {
     if (!opts.metaApi || !checkAuth(req, opts.metaApi))
       return jsonResponse({ error: "unauthorized" }, 401);
-    return handleAppCatalog(req, opts.appCatalogRoot ?? effectiveInstanceRoot());
+    return handleAppCatalog(req, opts.appCatalogRoot ?? effectiveInstanceRoot(), opts.appCatalogDeps);
   }
   if (requestPath === "/v1/apps") {
     if (req.method !== "GET")

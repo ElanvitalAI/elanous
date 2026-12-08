@@ -27,7 +27,8 @@ describe('loop activity CLI', () => {
     const activity = command().commands.find(item => item.name() === 'loop')?.commands.find(item => item.name() === 'activity');
     expect(activity).toBeDefined();
     expect(command().commands.find(item => item.name() === 'loop')!.commands.map(item => item.name())).toEqual([
-      'body', 'agent', 'list', 'activity', 'status', 'start', 'stop', 'cron', 'run', 'package', 'trigger', 'index', 'owners', 'view', 'butler', 'demote', 'promote', 'guardian',
+      'body', 'agent', 'homeostasis', 'list', 'activity', 'status', 'start', 'stop', 'cron', 'run', 'package', 'trigger', 'index', 'owners', 'view', 'dump', 'probe',
+      'butler', 'demote', 'promote', 'guardian', 'templates',
     ]);
     expect(activity!.helpInformation()).toContain('--since <duration-or-date>');
     expect(activity!.helpInformation()).toContain('24h');

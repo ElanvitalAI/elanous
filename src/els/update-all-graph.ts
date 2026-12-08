@@ -230,13 +230,17 @@ async function batonStep(w: UpdateWave, p: UpdateAllGraphPorts): Promise<StepRes
   } catch (error) { return { outcome: 'ok', detail: `baton check failed: ${error instanceof Error ? error.message : String(error)} (server probe returns it)` }; }
 }
 
+function hasFailedRows(rows: readonly UpdateResultRow[]): boolean {
+  return rows.some(row => row.result === 'failed'
+    || (row.tab.endsWith(':*') && row.result !== 'updated' && row.result !== 'skipped'));
+}
+
 function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   const ownerOf = p.ownerOf ?? updateAllIncidentOwner;
   const now = p.now();
   const waiting = Object.keys(w.waits).length;
   const lines: string[] = [];
-  const failedRows = w.rows.some(row => row.result === 'failed')
-    || w.rows.some(row => row.tab.endsWith(':*') && row.result !== 'updated' && row.result !== 'skipped');
+  const failedRows = hasFailedRows(w.rows);
   // A run that cannot say how many seats it asked never reports success (12-01 «unknown number of seats» with rc 0) — unless a
   // failed remote host already explains it (that host is its own incident).
   if (w.requested === null && w.rows.length && !w.reason && !failedRows) w.reason = 'target-count-unknown';
@@ -288,7 +292,10 @@ export function renderUpdateAllWave(w: UpdateWave | null, actorOutcome: StepResu
   const stderr = w.install ? `${updateInstallProgress(w.install as 'updated', w.requested ?? undefined)}\n` : '';
   const stdout = `${w.reason ? `els update-all: ${updateAllReasonText(w.reason, w.sender, cwd)}\n` : ''}${updateSummary(w.rows)}\n${updateResultsTable(w.rows)}\n`
     + (waiting.length ? `Carried to the next tick: ${waiting.length} seat(s) at their turn boundary (${waiting.map(([seat]) => seat).join(', ')}) — graph els-update-all resumes them\n` : '');
-  return { stdout, stderr, rc: w.rc ?? 1 };
+  // Older completed waves can record rc 1 for a turn-boundary carry after a successful install.
+  const carriedOnly = w.rc === 1 && w.phase === 'waiting' && !w.lock && waiting.length > 0 && !w.reason
+    && (w.install === 'updated' || w.install === 'already up to date (skipped)') && !hasFailedRows(w.rows);
+  return { stdout, stderr, rc: carriedOnly ? 0 : (w.rc ?? 1) };
 }
 
 /** Rows a sim or test expects for a host — re-exported for the node entry's progress lines. */

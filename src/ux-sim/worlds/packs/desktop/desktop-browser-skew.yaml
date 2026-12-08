@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-BROWSER-SKEW
+    module: src/ux-sim/sim-world/desktop/desktop-browser-skew.ts

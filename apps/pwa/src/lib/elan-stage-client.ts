@@ -25,6 +25,20 @@ export function organForChat(organs: readonly OrganSummary[], project: string | 
 }
 
 /**
+ * BRILS-REHEARSAL-1208 D5 — the organ the chat stage follows when the person picked none: the newest live organ of the
+ * project, but never one OLDER than the organ already shown. An earlier run whose runner died (nexus restart, owner never
+ * answered) stays «live» in the store; without this rule the stage kept tailing it while the new run worked, and fell back
+ * to it once the new run dissolved. `shown` = the organ on stage now (live or just dissolved) · null = nothing yet.
+ */
+export function stageOrganToFollow(organs: readonly OrganSummary[], project: string | null | undefined, shown: { organ: string; lastAt: string | null } | null): OrganSummary | null {
+  const next = organForChat(organs, project);
+  if (!next || !shown || next.organ === shown.organ) return next;
+  const shownStart = organs.find((o) => o.organ === shown.organ)?.lastAt ?? shown.lastAt ?? '';
+  // a different organ wins only when it moved after the shown one did (a newer run) — an older «live» one is the past
+  return (next.lastAt ?? '') > shownStart ? next : null;
+}
+
+/**
  * DESKTOP-SIDE-PANEL-WORK — organ starts and ends seen on the organs list (the real organ-event@1 store), for the desktop's side
  * panel. `seen` = organ → dissolved on the last read (null = the first read: everything already there is the past, not a start).
  * started = an organ that appears not dissolved, or comes back from dissolved (a new gen) · dissolved = one seen live, now ended.

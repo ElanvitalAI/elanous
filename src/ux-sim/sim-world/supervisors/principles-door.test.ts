@@ -21,10 +21,12 @@ for (const engine of ['legacy', 'graph'] as const) {
     } as unknown as SimWorldScenarioContext;
     expect(simWorldScenarios.map((s) => s.id)).toEqual(['PRINCIPLES-DOOR']);
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-    const rows = (events.find((e) => e.kind === 'principles-door')?.data as { rows: Array<{ seed: number; d1: string; d2: string; d3: string; d4: { fuCells: number; edgeLines: number } }> }).rows;
-    expect(rows.map((r) => [r.seed, r.d1, r.d2, r.d3, r.d4.fuCells, r.d4.edgeLines])).toEqual([
-      [1, 'refused', 'test', 'refuse', 0, 0], [2, 'refused', 'test', 'refuse', 0, 0], [3, 'refused', 'test', 'refuse', 0, 0],
-      [4, 'refused', 'test', 'refuse', 0, 0], [5, 'refused', 'test', 'refuse', 0, 0],
+    const rows = (events.find((e) => e.kind === 'principles-door')?.data as { rows: Array<{ seed: number; d1: string; d2: string; d3: string; d4: { fuCells: number; edgeLines: number }; d5: { add: string; set: string } }> }).rows;
+    expect(rows.map((r) => [r.seed, r.d1, r.d2, r.d3, r.d4.fuCells, r.d4.edgeLines, r.d5.add])).toEqual([
+      [1, 'refused', 'test', 'refuse', 0, 0, 'refused'], [2, 'refused', 'test', 'refuse', 0, 0, 'refused'], [3, 'refused', 'test', 'refuse', 0, 0, 'refused'],
+      [4, 'refused', 'test', 'refuse', 0, 0, 'refused'], [5, 'refused', 'test', 'refuse', 0, 0, 'refused'],
     ]);
+    // the existing-cell set warns while the shipped «기존 칸 doneProof 이관» row is open, refuses after it (the scene checks the row)
+    expect(new Set(rows.map((r) => r.d5.set)).size).toBe(1);
   });
 }

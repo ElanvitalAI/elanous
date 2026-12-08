@@ -13,30 +13,38 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import type { ContractResult } from '../goal-contract/index.js';
+import { checkCoreEdgeProof } from './core-edge-proof.js';
 
-export type PrincipleStage = 'goal' | 'claim' | 'post-impl' | 'round' | 'split' | 'cell-door';
+export type PrincipleStage = 'goal' | 'claim' | 'post-impl' | 'round' | 'split' | 'cell-door' | 'cell-add' | 'cell-set' | 'launch';
 export type PrincipleLevel = 'refuse' | 'warn';
-export type PrincipleCheck = 'live-wait-done' | 'auto-paper-cell' | 'owner-valid';
-const STAGES: readonly PrincipleStage[] = ['goal', 'claim', 'post-impl', 'round', 'split', 'cell-door'];
-const CHECKS: readonly PrincipleCheck[] = ['live-wait-done', 'auto-paper-cell', 'owner-valid'];
+export type PrincipleCheck = 'live-wait-done' | 'auto-paper-cell' | 'owner-valid' | 'done-proof-required' | 'core-edge-proof';
+// cell-door = every cell write · cell-add = a new cell only · cell-set = a change of an existing cell (set · retitle)
+const STAGES: readonly PrincipleStage[] = ['goal', 'claim', 'post-impl', 'round', 'split', 'cell-door', 'cell-add', 'cell-set', 'launch'];
+const CHECKS: readonly PrincipleCheck[] = ['live-wait-done', 'auto-paper-cell', 'owner-valid', 'done-proof-required', 'core-edge-proof'];
 
 /** How a cell proves done in a synthetic universe (E4): which universe and the one command that runs it. */
 export interface DoneProof { readonly universe: string; readonly command: string }
 /** Who is writing the cell. A generator names itself and what the cell is for; absent = a hand at the CLI. */
 export type CellOrigin =
-  | { readonly by: 'hand' }
+  | { readonly by: 'hand'; readonly via?: string }
   | { readonly by: 'generator'; readonly generator: string; readonly purpose: 'work' | 'edge-fu' | 'e4-paper' };
 
-export interface CellSubject {
+interface ContractContext { readonly goalText?: string; readonly repoRoot?: string }
+
+export interface CellSubject extends ContractContext {
   readonly subject: 'cell';
   readonly id: string;
   readonly owner?: string;
   readonly kind?: string;
   readonly dispatchKind?: string;
   readonly doneProof?: DoneProof;
+  readonly doneCriterion?: string;
+  readonly contract?: unknown;
+  readonly existingCard?: boolean;
   readonly origin?: CellOrigin;
 }
-export interface GoalSubject { readonly subject: 'goal'; readonly id: string; readonly evidenceTags: readonly string[] }
+export interface GoalSubject extends ContractContext { readonly subject: 'goal'; readonly id: string; readonly evidenceTags: readonly string[]; readonly contract?: ContractResult }
 export type PrincipleSubject = CellSubject | GoalSubject;
 
 export interface PrincipleRule {
@@ -49,7 +57,9 @@ export interface PrincipleRule {
   readonly params: Readonly<Record<string, readonly string[]>>;
   readonly scalars?: Readonly<Record<string, string | number>>;
 }
-export interface PrincipleException { readonly rule: string; readonly subject: string; readonly reason: string; readonly expires: string }
+/** subject = cell/goal id · generator id · hand path (`via`) · `*` (every subject) · stage = only at that stage · effect warn = the
+ *  finding stays a warning until `expires` (a time-boxed migration), otherwise the row silences it. Expired = refuse. */
+export interface PrincipleException { readonly rule: string; readonly subject: string; readonly reason: string; readonly expires: string; readonly stage?: PrincipleStage; readonly effect?: 'warn' }
 export interface PrinciplesPolicy { readonly rules: readonly PrincipleRule[]; readonly exceptions: readonly PrincipleException[]; readonly problems: readonly string[] }
 
 export interface PrincipleFinding {
@@ -77,6 +87,7 @@ export function parsePrinciplesPolicy(raw: unknown): PrinciplesPolicy {
   const problems: string[] = [];
   const o = isRecord(raw) ? raw : {};
   const rules: PrincipleRule[] = [];
+  if (!isRecord(o.baseline) || Object.keys(o.baseline).length === 0) problems.push('baseline must be a non-empty map');
   for (const [name, value] of Object.entries(isRecord(o.baseline) ? o.baseline : {})) {
     if (!isRecord(value)) { problems.push(`baseline.${name}: not a map`); continue; }
     const check = typeof value.check === 'string' ? value.check : undefined;
@@ -109,7 +120,10 @@ export function parsePrinciplesPolicy(raw: unknown): PrinciplesPolicy {
     const reason = typeof r.reason === 'string' ? r.reason.trim() : '';
     const expires = typeof r.expires === 'string' ? r.expires.trim() : r.expires instanceof Date ? r.expires.toISOString().slice(0, 10) : '';
     if (!rule || !subject || !reason || !DATE.test(expires)) { problems.push(`exceptions[${i}]: needs rule · subject · reason · expires YYYY-MM-DD`); return; }
-    exceptions.push({ rule, subject, reason, expires });
+    const stage = typeof r.stage === 'string' ? r.stage.trim() : undefined;
+    if (stage !== undefined && !STAGES.includes(stage as PrincipleStage)) { problems.push(`exceptions[${i}]: unknown stage ${stage}`); return; }
+    if (r.effect !== undefined && r.effect !== 'warn') { problems.push(`exceptions[${i}]: effect is warn or absent`); return; }
+    exceptions.push({ rule, subject, reason, expires, ...(stage ? { stage: stage as PrincipleStage } : {}), ...(r.effect === 'warn' ? { effect: 'warn' as const } : {}) });
   });
   return { rules, exceptions, problems };
 }
@@ -165,6 +179,11 @@ function checkOne(rule: PrincipleRule, subject: PrincipleSubject, ctx: Principle
     if (!(rule.params.paper_purposes ?? []).includes(subject.origin.purpose)) return null;
     return `생성기 ${subject.origin.generator} 가 ${subject.origin.purpose} 칸을 만든다 — 서류 칸 자동 생성 금지`;
   }
+  if (rule.check === 'done-proof-required') {
+    // a declared writer (a hand at the CLI · an agent tool · a generator) — store calls without an origin are test/sim drivers
+    if (subject.subject !== 'cell' || !subject.origin || subject.doneProof) return null;
+    return '완료 증명(doneProof{universe, command})이 없다 — 새 칸은 완료를 재는 우주와 명령 한 줄을 갖는다';
+  }
   if (rule.check === 'owner-valid') {
     if (subject.subject !== 'cell' || !subject.owner || !ctx.ownerAnswer) return null;
     const seat = subject.owner.split('/')[0]!.trim().toUpperCase();
@@ -175,13 +194,15 @@ function checkOne(rule: PrincipleRule, subject: PrincipleSubject, ctx: Principle
   return null;
 }
 
-/** The subject key an exception row names: the cell/goal id, or the generator id for a generator's paper cell. */
-const exceptionSubjects = (rule: PrincipleRule, subject: PrincipleSubject): string[] =>
-  rule.check === 'auto-paper-cell' && subject.subject === 'cell' && subject.origin?.by === 'generator'
-    ? [subject.origin.generator, subject.id] : [subject.id];
+/** The subject keys an exception row may name: the cell/goal id, the writer (generator id · hand `via`), or `*`. */
+const exceptionSubjects = (subject: PrincipleSubject): string[] => {
+  const origin = subject.subject === 'cell' ? subject.origin : undefined;
+  const writer = origin?.by === 'generator' ? origin.generator : origin?.by === 'hand' ? origin.via : undefined;
+  return ['*', subject.id, ...(writer ? [writer] : [])];
+};
 
 /**
- * Judge one subject at one stage against the whole baseline bundle. Pure (policy ⊕ ctx in).
+ * Judge one subject at one stage against the whole baseline bundle, checking proof references without executing them.
  * An unexpired exception row silences its finding; an expired row turns it into a refusal naming the expiry.
  */
 export function lintPrinciples(stage: PrincipleStage, subject: PrincipleSubject, policy: PrinciplesPolicy, ctx: PrinciplesContext): PrincipleFinding[] {
@@ -190,11 +211,22 @@ export function lintPrinciples(stage: PrincipleStage, subject: PrincipleSubject,
   for (const rule of policy.rules) {
     const level = rule.stages[stage];
     if (!level || !rule.check) continue;
-    const message = checkOne(rule, subject, ctx);
+    const contract = rule.check === 'core-edge-proof' ? checkCoreEdgeProof(stage, subject) : undefined;
+    if (contract?.suggestions?.length) out.push({
+      rule: rule.name, stage, subject: subject.id, level: 'warn',
+      message: `Consider lifecycle edges: ${contract.suggestions.join(', ')}`, fix: 'Record relevant cases in edges',
+    });
+    const message = contract?.error ?? checkOne(rule, subject, ctx);
     if (!message) continue;
-    const keys = exceptionSubjects(rule, subject);
-    const row = policy.exceptions.find((e) => e.rule === rule.name && keys.includes(e.subject));
-    if (row && row.expires >= today) continue;
+    const keys = exceptionSubjects(subject);
+    const rows = policy.exceptions.filter((e) => e.rule === rule.name && keys.includes(e.subject) && (!e.stage || e.stage === stage));
+    const live = rows.find((e) => e.expires >= today);
+    if (live && !live.effect) continue;
+    if (live?.effect === 'warn') {
+      out.push({ rule: rule.name, stage, subject: subject.id, level: 'warn', message: `${message} · 한시 경고 ~${live.expires} (${live.reason})`, fix: rule.fix });
+      continue;
+    }
+    const row = rows[0];
     out.push({
       rule: rule.name, stage, subject: subject.id,
       level: row ? 'refuse' : level,
@@ -288,4 +320,13 @@ export function principlesSplitCriteria(policy: PrinciplesPolicy = loadPrinciple
 /** The rule names of the bundle with their stages — for `--list`-style displays and the map. */
 export function principlesBundle(policy: PrinciplesPolicy): Array<{ rule: string; check: string; stages: string; enforcedBy?: string }> {
   return policy.rules.map((r) => ({ rule: r.name, check: r.check ?? '-', stages: STAGES.filter((s) => r.stages[s]).map((s) => `${s}:${r.stages[s]}`).join(' ') || '-', ...(r.enforcedBy ? { enforcedBy: r.enforcedBy } : {}) }));
+}
+
+/**
+ * The doneProof of a cell a loop agent opens for a recurring failure class (OP 11-30 · autopsy first): the class's 24 h
+ * recurrence read by that agent's own memory command — the cell closes when the class stops appearing on the operating ledger.
+ */
+export function ledgerRecurrenceProof(agent: string, cls: string): DoneProof {
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  return { universe: 'ops-synthetic', command: `eln loop agent ${agent} memory --grep ${q(cls)} --since 24h` };
 }

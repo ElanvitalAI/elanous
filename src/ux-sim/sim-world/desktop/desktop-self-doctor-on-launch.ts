@@ -3,17 +3,21 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-SELF-DOCTOR-ON-LAUNCH-3',
-  title: 'Desktop diagnostics wake the daemon on demand and show fresh results',
+  title: 'Desktop diagnostics expose one-click daemon wake & quarantine removal and surface repair or refresh failures',
   async run({ recorder }) {
-    for (const action of ['Continue', 'Wake daemon']) {
+    for (const mode of ['Continue', 'Wake daemon', 'Remove quarantine', 'repair-failure', 'refresh-failure'] as const) {
       const events: string[] = [];
-      let daemonUp = false;
+      let repaired = false;
       let result: string | undefined;
+      let checkCount = 0;
+      const action = mode === 'repair-failure' ? 'Remove quarantine' : mode === 'refresh-failure' ? 'Wake daemon' : mode;
       await showStartupDoctorWarning(
-        false, 'Daemon: offline',
+        false, 'Daemon: offline · Quarantine: present',
         async (args) => {
+          checkCount++;
           events.push(args.join(' '));
-          return { code: daemonUp ? 0 : 1, stdout: JSON.stringify({ ok: daemonUp }) };
+          if (mode === 'refresh-failure' && checkCount > 1) throw new Error('doctor recheck failed');
+          return { code: repaired ? 0 : 1, stdout: JSON.stringify({ ok: repaired }) };
         },
         () => {},
         async ({ buttons }) => {
@@ -24,20 +28,39 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         {
           wake: async () => {
             events.push('wake');
-            daemonUp = true;
+            repaired = true;
             return 'The daemon is responding.';
           },
           showResult: async (detail) => { result = detail; },
         },
+        {
+          remove: async () => {
+            events.push('remove-quarantine');
+            if (mode === 'repair-failure') throw new Error('xattr failed');
+            repaired = true;
+            return 'Quarantine attribute removed.';
+          },
+          showResult: async (detail) => { result = detail; },
+        },
       );
-      recorder.event('desktop.startup-repair', { action, events, result });
+      recorder.event('desktop.startup-repair', { mode, action, events, result });
       const expected = ['doctor --json', 'open diagnostics', action];
       if (action === 'Wake daemon') expected.push('wake', 'doctor --json');
+      if (action === 'Remove quarantine') expected.push('remove-quarantine', 'doctor --json');
       if (events.join('\n') !== expected.join('\n')) {
-        return { ok: false, diff: `Unexpected diagnostic events: ${events.join(', ')}` };
+        return { ok: false, diff: `Unexpected diagnostic events for ${mode}: ${events.join(', ')}` };
       }
-      if (action === 'Wake daemon' ? !result?.includes('{"ok":true}') : result !== undefined) {
-        return { ok: false, diff: `Unexpected diagnostic result: ${result}` };
+      if (mode === 'Continue' && result !== undefined) {
+        return { ok: false, diff: `Continue performed unexpected result refresh: ${result}` };
+      }
+      if ((mode === 'Wake daemon' || mode === 'Remove quarantine') && !result?.includes('{"ok":true}')) {
+        return { ok: false, diff: `Missing healthy refreshed report for ${mode}: ${result}` };
+      }
+      if (mode === 'repair-failure' && (!result?.includes('Quarantine removal failed: xattr failed') || !result?.includes('{"ok":false}'))) {
+        return { ok: false, diff: `Missing repair failure in report: ${result}` };
+      }
+      if (mode === 'refresh-failure' && !result?.includes('Local doctor unavailable: doctor recheck failed')) {
+        return { ok: false, diff: `Missing refresh failure in report: ${result}` };
       }
     }
     return { ok: true };

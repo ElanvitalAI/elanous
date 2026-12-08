@@ -259,6 +259,50 @@ export function simTestsInReceipt(files: readonly string[] | null, focused: read
 
 export interface SimSummaryIn { readonly runId: string; readonly summary: Pick<SimWorldSummary, 'scenarios'> & Partial<SimWorldSummary> }
 
+export const SIM_E4_PREFIX = 'E4 sim receipt — ';
+
+/** Render only the desk's successful, pinned execution. Checklist text is a pointer to this record. */
+export function simE4Receipt(job: import('../gate-desk/index.js').Job, scope: { cell: string; version: string; pr: number; head: string }): string | null {
+  const { cell, version, pr, head } = scope;
+  const { world, scene } = job.params;
+  if (job.kind !== 'sim-scene' || job.by !== 'JUDGE-BUTLER' || job.status !== 'done' || job.result?.rc !== 0 ||
+      !/^[a-f0-9]{40}$/u.test(head) || job.result.simHead !== head ||
+      job.params.cell !== cell || job.params.version !== version || job.params.pr !== String(pr) || job.params.head !== head ||
+      !/^sim-scene-[a-f0-9]{16}$/u.test(job.key) || !Number.isSafeInteger(job.attempt) || job.attempt < 1 ||
+      ![cell, version, world, scene].every(s => typeof s === 'string' && /^[\w.-]+$/u.test(s))) return null;
+  return `${SIM_E4_PREFIX}${job.key}/${job.attempt} · 칸 ${cell} · 판 ${version} · pr=${pr} · head=${head} · ${world}/${scene} · rc 0`;
+}
+
+/** Parse one rendered E4 receipt line back into its scope · a malformed (damaged, truncated, hand-written) line is null. */
+export function parseSimE4Receipt(line: string): { key: string; attempt: number; cell: string; version: string; pr: number; head: string; world: string; scene: string } | null {
+  const m = /^E4 sim receipt — (sim-scene-[a-f0-9]{16})\/(\d+) · 칸 ([\w.-]+) · 판 ([\w.-]+) · pr=(\d+) · head=([a-f0-9]{40}) · ([\w.-]+)\/([\w.-]+) · rc 0$/u.exec(line.trim());
+  if (!m) return null;
+  const attempt = Number(m[2]); const pr = Number(m[5]);
+  if (!Number.isSafeInteger(attempt) || attempt < 1 || !Number.isSafeInteger(pr)) return null;
+  return { key: m[1]!, attempt, cell: m[3]!, version: m[4]!, pr, head: m[6]!, world: m[7]!, scene: m[8]! };
+}
+
+/** True only when every required scene has a well-formed receipt line scoped to THIS cell, version and the PR's current landed head
+ *  — a mere SIM_E4_PREFIX, a damaged line, another cell/version, or an old head does not count (the green re-run goes ahead). */
+export function currentSimE4Receipts(evidence: string, scope: { cell: string; version: string; prs: readonly { pr: number; head: string }[]; scenes: readonly { world: string; scene: string }[] }): boolean {
+  if (!scope.scenes.length) return false;
+  const rs = evidence.split(/\r?\n/u).map(parseSimE4Receipt).filter((r): r is NonNullable<typeof r> => !!r &&
+    r.cell === scope.cell && r.version === scope.version && scope.prs.some(p => p.pr === r.pr && p.head === r.head));
+  return scope.scenes.every(s => rs.some(r => r.world === s.world && r.scene === s.scene));
+}
+
+/** Validate a fresh seed returned by the desk runner on its explicitly pinned checkout. */
+export function passingSimSeed(text: string | undefined, expected: { runId: string; head: string; scene: string; world: string; seed: number }, policy: SimEvidencePolicy): boolean {
+  if (!text) return false;
+  try {
+    const s = JSON.parse(text) as SimWorldSummary;
+    return s.schema === 'sim-world.summary/1' && s.ok === true && s.runId === expected.runId &&
+      s.sourceHead === expected.head && s.seed === expected.seed && s.scenarios.length === policy.engines.length &&
+      policy.engines.every(engine => s.scenarios.some(r => r.engine === engine && r.world === expected.world &&
+        r.scenario === expected.scene && r.seed === expected.seed && policy.passVerdicts.includes(r.verdict)));
+  } catch { return false; }
+}
+
 /** JUDGE-MAIN-RED-NOT-BLOCKING: the main commit (12 hex) a main baseline run id names (`main_red.baseline_run_id`) · null = not one. */
 export function mainBaselineHead(runId: string, policy: Pick<SimEvidencePolicy, 'mainRed'> = loadSimEvidencePolicy()): string | null {
   const [pre, post] = policy.mainRed.baselineRunId.split('{head12}') as [string, string | undefined];

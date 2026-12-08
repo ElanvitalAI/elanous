@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-run-placement/HQ-CAP-REMOTE": {
+      "expect": "green",
+      "reason": "LOOP-RUN-REMOTE-WORKER ③: bursts obey the YAML cap, dead PIDs leave capacity, and deferred windows resume without spending an attempt.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

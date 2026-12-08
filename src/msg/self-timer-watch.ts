@@ -24,7 +24,10 @@ import { WAKEUP_MIN_DELAY_MS } from '../skills/tools/schedule-wakeup.js';
 import { COMMITMENT_TERMINAL, CommitmentLedger, defaultCommitmentRoot, type CommitmentEntry } from '../commitment/ledger.js';
 import { canonicalSeatId } from './msg-store.js';
 import { MSG_WAIT_DEFAULT_WITHIN_MS, MSG_WAIT_RETRY_GRACE_MS } from './msg-wait-contract.js';
-import { findPregateReceipt, pregateGreenDir } from '../commitment/pregate-receipt-dir.js';
+import {
+  evaluatePregateReceipts, extractPregateLaneHost, isLedgerHostReachable, pregateGreenDir, resolveWatchResourceLedgerPath,
+  type PregateReceiptEvalResult, type PregateReceiptRejectReason,
+} from '../commitment/pregate-receipt-dir.js';
 import { boardVersion } from '../release-loop/board-version.js';
 
 // ── 상수(NUMGUARD — 출처 주석 필수) ─────────────────────────────────────────────────────
@@ -66,6 +69,7 @@ export type WaitCondition =
   // COND-WATCH(11-25 · MAIL-HANDLING-DESIGN-1125 ⑤) — outcomes read from the ledgers, not from a reply.
   | { kind: 'pregate-receipt'; pr: number; head?: string }
   | { kind: 'cell-status'; cell: string; status?: 'green' | 'yellow' | 'red' | 'done'; owner?: string }
+  | { kind: 'kpi'; metric: string; maximum: number }
   | { kind: 'seat-idle'; seat: string }
   | { kind: 'mail-from'; seat: string };
 
@@ -133,6 +137,12 @@ export function parseWaitCondition(raw: string, cwd: string = process.cwd()): Wa
       if (!CELL_STATUSES.has(want.toLowerCase())) throw new Error(`cell-status wants green|yellow|red|done or owner=<seat>: ${raw}`);
       return { kind: 'cell-status', cell, status: want.toLowerCase() as 'green' | 'yellow' | 'red' | 'done' };
     }
+    case 'kpi': {
+      const match = /^([A-Za-z][A-Za-z0-9_.-]*)\s*<=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.exec(value);
+      const maximum = Number(match?.[2]);
+      if (!match || !Number.isFinite(maximum)) throw new Error(`KPI condition must be kpi:<metric><=<finite number>: ${raw}`);
+      return { kind: 'kpi', metric: match[1]!, maximum };
+    }
     case 'seat-idle': return { kind: 'seat-idle', seat: seatToken(value, 'seat') };
     case 'mail-from': return { kind: 'mail-from', seat: seatToken(value, 'seat') };
     default: throw new Error(`unknown condition kind: ${kind}`);
@@ -149,13 +159,14 @@ export function formatWaitCondition(c: WaitCondition): string {
     case 'file': return `file:${c.path}`;
     case 'pregate-receipt': return `pregate-receipt:${c.pr}${c.head ? `@${c.head}` : ''}`;
     case 'cell-status': return `cell-status:${c.cell}=${c.owner ? `owner=${c.owner}` : c.status}`;
+    case 'kpi': return `kpi:${c.metric}<=${c.maximum}`;
     case 'seat-idle': return `seat-idle:${c.seat}`;
     case 'mail-from': return `mail-from:${c.seat}`;
   }
 }
 
 /** Kinds a sender states as the awaited OUTCOME (a ledger watch) — the rest are timers or reply-waits. */
-export const WATCH_KINDS: ReadonlySet<WaitCondition['kind']> = new Set(['pr-merged', 'review', 'file', 'pregate-receipt', 'cell-status', 'seat-idle', 'mail-from']);
+export const WATCH_KINDS: ReadonlySet<WaitCondition['kind']> = new Set(['pr-merged', 'review', 'file', 'pregate-receipt', 'cell-status', 'seat-idle', 'mail-from', 'kpi']);
 
 // ── 깨우개 저장소 ────────────────────────────────────────────────────────────────────
 
@@ -203,7 +214,14 @@ export class WakerHorizonError extends Error {
 export type SelfTimerEmit = (category: string, event: string, data: Record<string, unknown>) => void;
 
 /** 조건 탐침 — 기본은 gh · 리뷰 결과 파일 · 우편 저장소 · 파일 시스템. 시험은 가짜를 넣는다. */
+export interface KpiObservation {
+  value: number;
+  observedAt: string;
+  source: string;
+}
+
 export interface WaitProbes {
+  kpiValue?(metric: string): Promise<KpiObservation | null>;
   prMerged(pr: number): Promise<boolean>;
   /** sinceIso 뒤에 도착한 리뷰 결과가 있나. */
   reviewArrived(pr: number, sinceIso: string): Promise<boolean>;
@@ -211,7 +229,8 @@ export interface WaitProbes {
   fileExists(path: string): Promise<boolean>;
   // COND-WATCH probes — each returns the evidence line when the condition holds, null when not yet. Optional so older
   // fakes still type-check; a missing probe is a probe error (the waker stays pending and expires loudly).
-  pregateReceipt?(pr: number, head: string | undefined): Promise<string | null>;
+  pregateReceipt?(pr: number, head: string | undefined, sinceIso?: string, hostReachable?: (host: string) => Promise<boolean> | boolean): Promise<string | PregateReceiptEvalResult | null>;
+  hostReachable?(host: string): Promise<boolean>;
   cellStatus?(cell: string): Promise<{ status: string; owner?: string } | null>;
   seatIdle?(seat: string): Promise<boolean>;
   /** Any mail from `from` to `to` stored at or after sinceIso — the mail id, or null. */
@@ -393,7 +412,7 @@ export function armWaker(input: ArmWakerInput, deps: SelfTimerDeps = {}): ArmWak
     deadlineAt: new Date(armed.getTime() + (parsed.kind === 'time' ? parsed.ms : withinMs)).toISOString(),
     ...(parsed.kind === 'time' ? { fireAt: new Date(armed.getTime() + parsed.ms).toISOString() } : {}),
     status: 'armed', checks: 0,
-    ...(input.autoClose ? { autoClose: true as const } : {}),
+    ...(input.autoClose || parsed.kind === 'kpi' ? { autoClose: true as const } : {}),
     ...(input.causeRef && /^causeRef:\S+$/.test(input.causeRef) ? { causeRef: input.causeRef } : {}),
   };
   writeWakers(r.root, seat, [...wakers, waker]);
@@ -423,7 +442,7 @@ function needProbe<T>(probe: T | undefined, kind: string): T {
 }
 
 /** One measurement: met ⊕ the evidence line a watch closes its commitment with. */
-async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise<{ met: boolean; evidence: string }> {
+async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise<{ met: boolean; evidence: string; reason?: PregateReceiptRejectReason }> {
   const c = parseWaitCondition(waker.condition);
   const yes = (met: boolean, evidence: string) => ({ met, evidence });
   switch (c.kind) {
@@ -433,8 +452,18 @@ async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise
     case 'mail-reply': return yes(await r.probes.mailReplied(c.message), `reply to mail #${c.message}`);
     case 'file': return yes(await r.probes.fileExists(c.path), `file exists ${c.path}`);
     case 'pregate-receipt': {
-      const line = await needProbe(r.probes.pregateReceipt, c.kind).call(r.probes, c.pr, c.head);
-      return yes(line !== null, line ?? '');
+      const result = await needProbe(r.probes.pregateReceipt, c.kind).call(r.probes, c.pr, c.head, waker.armedAt, r.probes.hostReachable);
+      if (result === null) return yes(false, '');
+      if (typeof result === 'string') {
+        if (r.probes.hostReachable) {
+          const host = extractPregateLaneHost(result);
+          if (host !== null && !(await r.probes.hostReachable(host))) {
+            return { met: false, reason: 'host-unreachable', evidence: `host-unreachable: ${result} host ${host} is unreachable in resource ledger` };
+          }
+        }
+        return yes(true, result);
+      }
+      return result.met ? yes(true, result.evidence) : { met: false, evidence: result.evidence, ...(result.reason ? { reason: result.reason } : {}) };
     }
     case 'cell-status': {
       const cell = await needProbe(r.probes.cellStatus, c.kind).call(r.probes, c.cell);
@@ -443,6 +472,15 @@ async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise
         ? (cell.owner ?? '').toUpperCase().split('/')[0] === c.owner
         : cell.status === c.status || (c.status === 'green' && cell.status === 'done');
       return yes(met, `cell ${c.cell} status=${cell.status}${cell.owner ? ` owner=${cell.owner}` : ''}`);
+    }
+    case 'kpi': {
+      const sample = await needProbe(r.probes.kpiValue, c.kind).call(r.probes, c.metric);
+      const observed = Date.parse(sample?.observedAt ?? '');
+      if (!sample || !Number.isFinite(sample.value) || !Number.isFinite(observed) ||
+          observed < Date.parse(waker.armedAt) || observed > Math.min(now.getTime(), Date.parse(waker.deadlineAt))) {
+        throw new Error(`No measured KPI ${c.metric} within the wait window`);
+      }
+      return yes(sample.value <= c.maximum, `KPI ${c.metric} = ${sample.value} (target <= ${c.maximum}; ${sample.source}, ${sample.observedAt})`);
     }
     case 'seat-idle': return yes(await needProbe(r.probes.seatIdle, c.kind).call(r.probes, c.seat), `seat ${c.seat} idle`);
     case 'mail-from': {
@@ -456,15 +494,18 @@ async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise
  * OP-CLOSE-ON-OUTCOME — measure a done-when predicate once, from facts (the same probes a watch uses).
  * `met` true/false with the evidence line, or `missing` with why the facts could not be read (never a guess).
  */
-export type PredicateResult = { kind: 'met'; evidence: string } | { kind: 'not-met'; evidence: string } | { kind: 'missing'; reason: string };
+export type PredicateResult =
+  | { kind: 'met'; evidence: string }
+  | { kind: 'not-met'; evidence: string; reason?: PregateReceiptRejectReason }
+  | { kind: 'missing'; reason: string };
 export async function measurePredicate(condition: string, input: { seat: string; sinceIso: string }, deps: SelfTimerDeps = {}): Promise<PredicateResult> {
   const r = resolveDeps(deps);
   const now = r.now();
   const probeWaker: WakerRecord = { id: 'predicate', seat: canonicalSeatId(input.seat), commitmentId: 'predicate', condition,
     armedAt: input.sinceIso, deadlineAt: now.toISOString(), status: 'armed', checks: 0 };
   try {
-    const { met, evidence } = await conditionMet(r, probeWaker, now);
-    return met ? { kind: 'met', evidence } : { kind: 'not-met', evidence: evidence || `${condition} does not hold` };
+    const { met, evidence, reason } = await conditionMet(r, probeWaker, now);
+    return met ? { kind: 'met', evidence } : { kind: 'not-met', evidence: evidence || `${condition} does not hold`, ...(reason ? { reason } : {}) };
   } catch (error) {
     return { kind: 'missing', reason: String(error instanceof Error ? error.message : error).slice(0, 200) };
   }
@@ -536,9 +577,10 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
   const now = r.now();
   let met = false;
   let evidence = '';
+  let reason: PregateReceiptRejectReason | undefined;
   let probeFailed: string | undefined;
   try {
-    ({ met, evidence } = await conditionMet(r, current, now));
+    ({ met, evidence, reason } = await conditionMet(r, current, now));
   } catch (error) {
     probeFailed = String(error instanceof Error ? error.message : error).slice(0, 200);
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: String(error).slice(0, 200) });
@@ -601,11 +643,11 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
         r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: `wait-contract: ${String(error).slice(0, 180)}` });
       }
     }
-    const expiring = updateWaker(r, s, id, { ...checked, status: 'expired', closedAt: now.toISOString() });
+    const expiring = updateWaker(r, s, id, { ...checked, ...(reason && evidence ? { evidence } : {}), status: 'expired', closedAt: now.toISOString() });
     // OP-CLOSE-ON-OUTCOME — the check-at wake carries the predicate result from facts (and the assignee's pane when known).
     const predicateCond = commitment?.doneWhen ?? (cond.kind === 'time' || cond.kind === 'mail-reply' ? undefined : current.condition);
     const predicate = predicateCond === undefined ? undefined
-      : predicateCond === current.condition ? formatPredicateLine(predicateCond, evidence ? { kind: 'not-met', evidence } : probeFailed ? { kind: 'missing', reason: probeFailed } : { kind: 'not-met', evidence: `${predicateCond} does not hold` })
+      : predicateCond === current.condition ? formatPredicateLine(predicateCond, evidence ? { kind: 'not-met', evidence, ...(reason ? { reason } : {}) } : probeFailed ? { kind: 'missing', reason: probeFailed } : { kind: 'not-met', evidence: `${predicateCond} does not hold` })
         : formatPredicateLine(predicateCond, await measurePredicate(predicateCond, { seat: s, sinceIso: current.armedAt }, shared(deps, r)));
     let pane: string | undefined;
     if (commitment?.assignee && r.probes.seatPane) {
@@ -617,7 +659,7 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     if (current.autoClose) r.emit(COMMITMENT_WATCH_CATEGORY, COMMITMENT_WATCH_EVENTS.expired, { kind: parseWaitCondition(current.condition).kind, seat: s, wakerId: id, commitmentId: current.commitmentId });
     return { outcome: 'expired', waker };
   }
-  return { outcome: 'pending', waker: updateWaker(r, s, id, checked) };
+  return { outcome: 'pending', waker: updateWaker(r, s, id, { ...checked, evidence: reason && evidence ? evidence : undefined }) };
 }
 
 /** 일정 틱용 — 자리(없으면 전 자리)의 armed 깨우개를 한 번씩 잰다. 루프 없음 · 바로 끝난다. */
@@ -653,9 +695,11 @@ export async function retireStaleWaker(seat: string, id: string, deps: SelfTimer
   const now = r.now();
   let kind: WaitCondition['kind'] | null = null;
   try { kind = parseWaitCondition(current.condition).kind; } catch { kind = null; }
+  let rejectionReason: PregateReceiptRejectReason | undefined;
+  let rejectionEvidence = '';
   if (current.autoClose && kind !== null && STALE_MEASURED_KINDS.has(kind)) {
     let met = false; let evidence = '';
-    try { ({ met, evidence } = await conditionMet(r, current, now)); }
+    try { ({ met, evidence, reason: rejectionReason } = await conditionMet(r, current, now)); rejectionEvidence = evidence; }
     catch (error) {
       r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: `stale: ${String(error).slice(0, 180)}` });
       if (kind === 'pr-merged') {
@@ -677,9 +721,15 @@ export async function retireStaleWaker(seat: string, id: string, deps: SelfTimer
       return { outcome: 'stale-satisfied', waker };
     }
   }
-  const reason = `stale: horizon ${current.deadlineAt} passed unmeasured (no watcher) — retired at ${now.toISOString()} without a wake`;
-  const waker = updateWaker(r, s, id, { status: 'cancelled', closedAt: now.toISOString(), cancelReason: reason });
-  r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.cancelled, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, reason: 'stale' });
+  const baseReason = `stale: horizon ${current.deadlineAt} passed unmeasured (no watcher) — retired at ${now.toISOString()} without a wake`;
+  const reason = rejectionReason && rejectionEvidence ? `${baseReason} · ${rejectionEvidence}` : baseReason;
+  const waker = updateWaker(r, s, id, {
+    status: 'cancelled',
+    closedAt: now.toISOString(),
+    cancelReason: reason,
+    ...(rejectionReason && rejectionEvidence ? { evidence: rejectionEvidence } : {}),
+  });
+  r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.cancelled, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, reason: rejectionReason ?? 'stale' });
   return { outcome: 'stale-cancelled', waker };
 }
 
@@ -821,8 +871,12 @@ export function reviewResultFileArrived(dir: string, pr: number, sinceIso: strin
   return false;
 }
 
-export function defaultWaitProbes(): WaitProbes {
+export function defaultWaitProbes(stateRoot?: string): WaitProbes {
   return {
+    async kpiValue(metric) {
+      const { readKpiObservation } = await import('./wait-kpi-observation.js');
+      return readKpiObservation(metric, stateRoot);
+    },
     async prMerged(pr) {
       const { resolveDevRepoRoot } = await import('../loops/throughput-controller-live.js');
       const cwd = resolveDevRepoRoot();
@@ -858,10 +912,21 @@ export function defaultWaitProbes(): WaitProbes {
       } finally { store.close(); }
     },
     async fileExists(path) { return existsSync(path); },
-    async pregateReceipt(pr, head) {
+    async hostReachable(host) {
+      return isLedgerHostReachable(host, resolveWatchResourceLedgerPath(stateRoot));
+    },
+    async pregateReceipt(pr, head, sinceIso, hostReachable) {
       const dir = pregateGreenDir();
-      const lane = findPregateReceipt(dir, pr, head);
-      return lane === null ? null : `receipt ${join(dir, lane)}`;
+      const ledgerPath = resolveWatchResourceLedgerPath(stateRoot);
+      const res = await evaluatePregateReceipts({
+        dir,
+        pr,
+        head,
+        ...(sinceIso !== undefined ? { sinceIso } : {}),
+        isHostReachable: (host) => (hostReachable ? hostReachable(host) : isLedgerHostReachable(host, ledgerPath)),
+      });
+      if (res.met) return res.evidence;
+      return res.reason ? res : null;
     },
     async cellStatus(cell) {
       const { listChecklist } = await import('../release-loop/checklist.js');

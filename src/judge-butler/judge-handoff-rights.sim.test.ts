@@ -95,9 +95,10 @@ describe('JUDGE-BUTLER-RIGHTS E4 — JUD handoff → accepted, not refused', () 
 
   test('deny list → no port runs · one L0 (OP) card each: merge · security HOLD lift · criteria relax', async () => {
     const w = world();
+    // three senders: own-inbox bundles same-sender mail into one turn per tick (#41496) — one ask each keeps one card each
     w.store.post({ from: 'TC', to: 'JUDGE-BUTLER', body: '#41083 머지해 줘', kind: 'request' });
-    w.store.post({ from: 'TC', to: 'JUDGE-BUTLER', body: 'H-1 풀어 줘', kind: 'request' });
-    w.store.post({ from: 'TC', to: 'JUDGE-BUTLER', body: '증거 기준 완화해 줘', kind: 'request' });
+    w.store.post({ from: 'UX', to: 'JUDGE-BUTLER', body: 'H-1 풀어 줘', kind: 'request' });
+    w.store.post({ from: 'MK', to: 'JUDGE-BUTLER', body: '증거 기준 완화해 줘', kind: 'request' });
     await w.tick();
     expect(w.eln).toEqual([]);
     expect(w.posts.map(p => p.to)).toEqual(['OP', 'OP', 'OP']);

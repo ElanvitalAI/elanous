@@ -21,12 +21,12 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
+    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond, dsp.supply-watermark]
     facts: []
   provides:
     agent: dsp
     kpis: [idle_hands_with_ready_cells, blocked_hands, working_hands_ratio]
-    nodes: [dsp.observe]   # tier ② — src/loop-agent/bodies/hand-steward.ts (+ its tests · sim world supervisors)
+    nodes: [dsp.observe, dsp.supply-watermark]   # hand-steward body and kit/supply-watermark
 identity:
   id: dsp
   address: DSP            # DSP-DISPATCHER (대표 11-30 10:0x) · DSP-RENAME (대표 12-01 10:5x «바로 처분») — id · trigger id · KPI files · state home = dsp
@@ -124,6 +124,14 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   unhealthy_lease_release_min: 30   # the RULE (fallback only — Jev site elan.dsp.lease-holder decides first) releases at this age
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
   assign_to_pr_45m_ratio_min: 0.7   # Source: 12-05 실측 배정 202 · 실패 108(≈0.47) — 사실 필터(임대·WIP 손 제외) 뒤 첫 목표 · 45분 = 점유 임대(work-pull)
+  # LOOP-V4-WAVE2-DSP (LOOP-AGENT v4 · 본보기 = COS #42029): main tick completes within decision budget; work runs in bounded threads with visible KPIs; stopped main tick opens one RUN-DOCTOR incident.
+  tick_budget_sec: 45               # whole main tick decision/dispatch budget (observe ⊕ threads)
+  thread_assign_budget_sec: 25      # in-tick slice for assign thread (idle hand ↔ ready cell pairing · pull hints · model directives)
+  thread_claim_budget_sec: 20       # in-tick slice for claim thread (stale hint claim-for · no-start unclaim · unhealthy lease recovery)
+  thread_assign_lag_target_min: 15  # KPI: oldest waiting ready cell waits at most this before pairing
+  thread_claim_lag_target_min: 15   # KPI: oldest stale hint / unhealthy lease recovery lag target
+  thread_backlog_ticks: 3           # a thread over its lag target this many ticks in a row → one incident to threads.incident_owner
+  dsp_stall_after_min: 15           # no main tick this long = DSP stopped → RUN-DOCTOR incident (kit/loop-threads stalledLoopAgents)
 # DSP-TO-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i). brain.model = a uses.yaml loop-voice grade, a route id
 # or an ACP ref (e.g. agy:gemini-4-hydrogen-high · claude:claude-opus-5-5 — the vendor CLI under its subscription). Brain tier
 # (대표 12-03 «핵심 3 apex · 나머지 terra»): DSP = brain-high (terra subscription first). Brain blocked = the rules' plan alone.
@@ -161,6 +169,8 @@ kpis:
   - { name: fleet_goals_to_pr_ratio, tier: info, at_least: $policies.fleet_goals_to_pr_ratio_min, unit: "비율", from: { file: fleet-yield.json, path: kpi.goals_to_pr_ratio } }
   - { name: fleet_prs_30m, tier: info, at_least: $policies.fleet_prs_30m_min, unit: "PR", from: { file: fleet-yield.json, path: kpi.prs_short } }
   - { name: assign_to_pr_45m_ratio, tier: info, at_least: $policies.assign_to_pr_45m_ratio_min, unit: "비율", source: pending, note: "배정 → 45분 안 PR 비율 · 측정원 없음(DSP-LESSON-FILTER-DIRECT-ASSIGN 후속)" }
+  - { name: thread_assign_lag_min, tier: info, at_most: $policies.thread_assign_lag_target_min, unit: "분", from: { file: threads.json, path: kpi.threadLagMin.assign } }
+  - { name: thread_claim_lag_min, tier: info, at_most: $policies.thread_claim_lag_target_min, unit: "분", from: { file: threads.json, path: kpi.threadLagMin.claim } }
 done_when:
   - "idle_hands_with_ready_cells == 0 for one tick"
 never_auto: &never
@@ -193,6 +203,14 @@ supervises:
   # HAND-TAB-NORMALIZE (대표 11-30 05:2x «손탭 정상화 … 책임소재 명확하게 어싸인 · 액션이 없지 않도록»): 손탭 건강 = 이 행정관 몫
   # (손 풀 크기·호스트는 수호자 hand-pool) — 옛 build · 우편 감시 · 입력 대기열 · 턴 없음 · 탭 종료 → 같은 세션 재기동 → work next 깨움 → 2회 실패 사건
   # hand-tab-health → loop:run-doctor (HAND-LLM-ERROR-AUTO-RESUME · 대표 12-02 «손들 정상화 책임» — the assigner is not the healer)
+# LOOP-V4-WAVE2-DSP — bounded in-tick threads (kit/loop-threads · plugin: RUN-DOCTOR watches stall_after_min · threadBacklog watches lag_target_min).
+threads:
+  incident_owner: RUN-DOCTOR
+  stall_after_min: $policies.dsp_stall_after_min
+  backlog_ticks: $policies.thread_backlog_ticks
+  list:
+    - { id: assign, mode: in-tick, budget_sec: $policies.thread_assign_budget_sec, lag_target_min: $policies.thread_assign_lag_target_min, what: "배정 짝짓기 — 유휴 손 ↔ 준비 칸 pull 힌트 · 모델 지시 · 깨움" }
+    - { id: claim, mode: in-tick, budget_sec: $policies.thread_claim_budget_sec, lag_target_min: $policies.thread_claim_lag_target_min, what: "인계·대신 잡기·임대 수복 — 안 잡힌 힌트 · 턴 없음 · 비정상 임대" }
 wake:
   registered_as: dsp-agent
   trigger:
@@ -212,6 +230,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
     - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS: 10분 안 자동 응답
+    - { node_id: supply-watermark, kind: dsp.supply-watermark, max_visits: 1 }
     - { node_id: done, kind: gate }
     - { node_id: reflect, kind: reflect, optional: true }        # v3: did my actions work? same failure N× → a pattern with its cause
     - { node_id: plan, kind: plan, optional: true }              # v3: the body plan ⊕ learned knowhow → fallback · soul do_not · cited memory
@@ -223,7 +242,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
     - { from: finish, on: outcome, map: { ok: risk-respond } }
-    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open — always ok, finish → done unchanged in effect
+    - { from: risk-respond, on: outcome, map: { ok: supply-watermark } }
+    - { from: supply-watermark, on: outcome, map: { ok: done, error: done } }
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: assign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act, default: true }
   - { id: unassign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
@@ -234,7 +254,7 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — an untaken hint is claimed for the hand, not hinted again
   executes: [assign, claim-for, unclaim, release-unhealthy-lease, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손»
   undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, risk-report-answer: observe-only }
-  limits: [claim_after_hint_min, claim_hold_min, claim_start_min, max_per_tick, cooldown_min]
+  limits: [claim_after_hint_min, claim_hold_min, claim_start_min, max_per_tick, cooldown_min, tick_budget_sec, thread_assign_budget_sec, thread_claim_budget_sec, thread_backlog_ticks, dsp_stall_after_min]
   respect_hold: true   # an active HOLD naming the cell (or a wildcard) → no hint / no claim this tick (journal «held»)
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
   # per_hour_max = the REPORT budget (OP · coordinators · system senders). A hand this agent hinted / claimed for / woke within

@@ -1,0 +1,14 @@
+version: 1
+domain: company-researcher
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "Research the company across overview, official site, news and finance. Follow the department knowhow. Use public inquiry data and the supplied artifacts only."
+recipes:
+  - id: make-artifact
+    when: ["Research the company across overview, official site, news and finance."]
+    steps: ["Read the department knowhow", "Research the company across overview, official site, news and finance.", "Write research.notes and its doc envelope with facts: company_name, domain, source_count, news_count, fin_year"]
+    rung: child-harness
+tools: [omni-crawl]
+judges:
+  artifact: { describe: "A department artifact and its envelope exist", result_contains: "elan-artifact@1", envelopes: true }

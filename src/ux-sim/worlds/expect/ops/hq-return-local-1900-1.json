@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-RETURN-LOCAL-1900-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08 HQ-RETURN-LOCAL-1900-1",
+      "reason": "Fake-universe tailscale status lists both local HQ and build hosts online and records probe results in res-ops ledger."
+    }
+  }
+}

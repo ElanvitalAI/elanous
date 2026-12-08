@@ -11,7 +11,8 @@
 // by `git gc` still resolve.
 
 import { readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { gitAt } from './smart-run.js';
+import { join, resolve } from 'node:path';
 import type { GitHeadInfo } from './types.js';
 import type { LocatedGit } from './locate.js';
 
@@ -86,4 +87,21 @@ export function resolveRefSha(located: Pick<LocatedGit, 'commonGitDir'>, refPath
     }
   } catch { /* no packed-refs */ }
   return null;
+}
+
+/** The real common git dir of a repo directory: `<repo>/.git` for a normal checkout, the
+ *  main `.git` for a linked worktree, the directory itself for a bare repo. Asks git once
+ *  (`rev-parse --git-common-dir`) so the shape of the repo never matters; null when the
+ *  directory is not a git repo. */
+export function commonGitDirOf(repoDir: string): string | null {
+  const r = gitAt(repoDir, { timeoutMs: 10_000 })(['rev-parse', '--git-common-dir']);
+  const out = r.status === 0 ? r.stdout.trim() : '';
+  return out ? resolve(repoDir, out) : null;
+}
+
+/** Resolve a ref of the repo at `repoDir` (normal · worktree · bare) through its real common
+ *  git dir: loose ref first, then packed-refs. */
+export function resolveRepoRefSha(repoDir: string, refPath: string): string | null {
+  const commonGitDir = commonGitDirOf(repoDir);
+  return commonGitDir ? resolveRefSha({ commonGitDir }, refPath) : null;
 }

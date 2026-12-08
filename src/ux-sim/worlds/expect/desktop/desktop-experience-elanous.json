@@ -5,6 +5,11 @@
       "expect": "red",
       "reason": "The mounted Project page does not display task state or update it when external work changes.",
       "redReason": "project space does not display live task state changes"
+    },
+    "desktop/SIMKIT-DESIGN-WORLD-BASELINE": {
+      "expect": "green",
+      "reason": "The missing design/DESIGN-PICK-TO-LAYER expectation in the real world table is judged unlisted (failure), never pass.",
+      "greenSince": "2026-12-08"
     }
   }
 }

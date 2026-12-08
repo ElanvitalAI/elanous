@@ -1,5 +1,26 @@
-import { expect, test } from 'bun:test';
-import { trainIdentityPorts } from './land-train-cli.js';
+import { expect, spyOn, test } from 'bun:test';
+import { Command } from 'commander';
+import { registerLandTrainCommand, trainIdentityPorts } from './land-train-cli.js';
+
+test('live land train plan delegates to the extracted command and keeps invalid PR handling', async () => {
+  const land = new Command('land');
+  registerLandTrainCommand(land);
+  const train = land.commands.find(command => command.name() === 'train');
+  const plan = train?.commands.find(command => command.name() === 'plan');
+  expect(plan?.options.some(option => option.long === '--json')).toBe(true);
+  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'serve', 'run']);
+
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  const previousExitCode = process.exitCode;
+  try {
+    await land.parseAsync(['train', 'plan', 'not-a-pr'], { from: 'user' });
+    expect(error).toHaveBeenCalledWith('land train plan: PR numbers required (eln land train run 123 456 …)');
+    expect(process.exitCode).toBe(1);
+  } finally {
+    error.mockRestore();
+    process.exitCode = previousExitCode ?? 0;
+  }
+});
 
 test('serve identity ports use the train checkout and propagate unreadable results', () => {
   const calls: unknown[][] = [];

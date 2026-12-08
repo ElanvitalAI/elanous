@@ -169,7 +169,7 @@ export function selfHealCellId(signature: string): string {
 
 /** 칸 초안 문면 — 붙여 넣으면 그대로 실행될 한 줄. 이 모듈은 이 문면을 «출력»만 한다(실행 금지). */
 export function promotionDraft(cellId: string, nextVersion: string, repeats: number, signature: string, reason: string, lastAt: string): string {
-  return `ELANOUS_TRACK=OP eln release checklist add ${cellId} --version ${nextVersion}`
+  return `ELANOUS_TRACK=OP eln release checklist add ${cellId} --version ${nextVersion} --proof-universe test --proof-command '<완료를 재는 한 줄>'`
     + ` — 근거: ELN-OP-SELF-HEAL-1123 2층 «같은 꼴 ${repeats}회 = 결함 승격» · 서명 ${signature}`
     + ` · 사유 ${reason || '(없음)'} · 마지막 관측 ${lastAt}`;
 }

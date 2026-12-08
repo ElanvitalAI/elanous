@@ -39,7 +39,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const scene = (mode: typeof initial) => ({ ...desktopModeView(mode), project, conversation });
     const actual = {
       startupRoute: menu.defaultRoute,
-      entries: menu.rail.filter((entry) => ['/chat', '/term'].includes(entry.route)).map((entry) => entry.label),
+      // DESKTOP-BROWSER-RAIL (#43071) added a rail ACTION whose route is /chat — a main-area
+      // cell opener, not a screen. The scene snapshots rail screens (Chat · Terminal), so
+      // action entries are excluded from `entries` while startupRoute still compares /chat.
+      entries: menu.rail.filter((entry) => ['/chat', '/term'].includes(entry.route) && !('action' in entry)).map((entry) => entry.label),
       initial: scene(initial),
       passive: scene(passive),
       passiveTiles: desktopSpaceCells(passive, agentPty.cells).map((cell) => cell.kind),

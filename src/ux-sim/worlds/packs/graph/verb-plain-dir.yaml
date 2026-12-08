@@ -7,3 +7,7 @@ scenarios:
     module: src/ux-sim/sim-world/graph/verb-plain-dir.ts
   - id: VERB-PLAIN-DIR-CHANGED
     module: src/ux-sim/sim-world/graph/verb-plain-dir.ts
+  - id: VERB-PLAIN-DIR-CONTRACT
+    module: src/ux-sim/sim-world/graph/verb-plain-dir.ts
+  - id: VERB-PLAIN-DIR-CONTRACT-MISSING
+    module: src/ux-sim/sim-world/graph/verb-plain-dir.ts

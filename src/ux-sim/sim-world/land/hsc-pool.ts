@@ -2,7 +2,7 @@
 // repair wrapper run; only the cold smart-merge child (a process on a host) is the external boundary stubbed here.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadStemPolicy, planHematopoiesis, stemRepair, type StemCell } from '../../../kit/elan-stem/index.js';
+import { loadStemPolicy, planHematopoiesis, runCytokineTick, stemRepair, type StemCell } from '../../../kit/elan-stem/index.js';
 import type { SimWorldScenario } from '../types.js';
 
 const NOW = Date.UTC(2026, 11, 7, 10, 30);
@@ -10,7 +10,74 @@ const cell = (id: string, lineage = 'stem', hostClass = 'fleet'): StemCell => ({
 // 12-07: #43325 245 behind · #43512 242 behind · one text conflict (needs-merge)
 const CARS = [{ pr: 43325, head: 'a'.repeat(40) }, { pr: 43512, head: 'b'.repeat(40) }, { pr: 43690, head: 'c'.repeat(40) }];
 
+const pool6Ids = ['ELAN-HSC-POOL-6', 'ELAN-HSC-POOL-6-EDGE', 'ELAN-HSC-POOL-6-EVENT'] as const;
+const pool6Scenarios: SimWorldScenario[] = pool6Ids.map(id => ({
+  id,
+  title: `Cytokine supervisor: ${id}`,
+  async run(ctx) {
+    const expectations = JSON.parse(readFileSync(new URL('../../worlds/expect/land/hsc-pool.json', import.meta.url), 'utf8')) as { entries: Record<string, { values: Record<string, number> }> };
+    const want = expectations.entries[`land/${id}`]!.values;
+    let cells = [cell('0')];
+    let lastDemandMs: number | null = null;
+    let zeroSinceMs: number | null = null;
+    let serial = 1;
+    const tick = async (nowMs: number, demand: number, hostRoom = 19, budgetRoom = 19, browserDemand = 0) => {
+      const eventId = `demand-${nowMs}`;
+      const result = await runCytokineTick({ root: ctx.universeRoot,
+        ...(id === 'ELAN-HSC-POOL-6-EVENT' ? { event: { eventId, dedupeKey: eventId, type: 'cytokine.demand', at: new Date(nowMs).toISOString(), payload: { nowMs, demand } } } : {}),
+        observe: async input => {
+          const event = id === 'ELAN-HSC-POOL-6-EVENT' ? input as { nowMs: number; demand: number } : { nowMs, demand };
+          return { nowMs: event.nowMs, lastDemandMs, zeroSinceMs, signals: { needs_merge: event.demand, browser_requests: browserDemand }, cells: [...cells], hostRoom, budgetRoom };
+        },
+        apply: async (plan, last, zeroSince) => {
+          lastDemandMs = last;
+          zeroSinceMs = zeroSince;
+          for (const item of plan.spawn) for (let n = 0; n < item.n; n++) cells.push(cell(String(serial++), item.lineage));
+          cells = cells.filter(c => !plan.shrink.includes(c.id));
+        },
+      });
+      if (result.path.join(',') !== 'observe,judge,gate,apply,done') throw new Error(`unexpected path: ${result.path.join(',')}`);
+      return cells.length;
+    };
+    const initial = cells.length;
+    let got: Record<string, number>;
+    if (id === 'ELAN-HSC-POOL-6-EDGE') {
+      const host_capped = await tick(0, 20, 2, 19);
+      cells = [cell('0')]; lastDemandMs = null;
+      const budget_capped = await tick(0, 20, 19, 3);
+      cells = [cell('0')]; lastDemandMs = null;
+      const shared_host_capped = await tick(0, 2, 2, 19, 2);
+      const shared_host_browser = cells.filter(c => c.lineage === 'browser').length;
+      cells = [cell('0')]; lastDemandMs = null;
+      const shared_budget_capped = await tick(0, 2, 19, 2, 2);
+      const shared_budget_browser = cells.filter(c => c.lineage === 'browser').length;
+      got = { initial, host_capped, budget_capped, shared_host_capped, shared_host_browser, shared_budget_capped, shared_budget_browser };
+    } else if (id === 'ELAN-HSC-POOL-6-EVENT') {
+      const interval = 3 * 60_000;
+      let growth = initial;
+      let demand_events = 0;
+      for (let n = 1; n <= 20; n++) { growth = await tick((n - 1) * interval, n); demand_events++; }
+      const lastDemand = 19 * interval;
+      await tick(lastDemand + 1, 0);
+      const before_idle = await tick(lastDemand + 30 * 60_000, 0);
+      const after_idle = await tick(lastDemand + 30 * 60_000 + 1, 0);
+      got = { initial, growth, before_idle, after_idle, demand_events };
+    } else {
+      const growth = await tick(0, 20);
+      await tick(1_740_000, 0);
+      await tick(1_740_001, 20);
+      await tick(1_740_002, 0);
+      const before_idle = await tick(3_540_001, 0);
+      const after_idle = await tick(3_540_002, 0);
+      got = { initial, growth, before_idle, after_idle };
+    }
+    ctx.recorder.event('hsc-pool-6', { id, got, want });
+    return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: `want ${JSON.stringify(want)} got ${JSON.stringify(got)}` };
+  },
+}));
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  ...pool6Scenarios,
   {
     id: 'HSC-POOL-PLAN',
     title: 'Three needs-merge cars → stem target 3 · three smart-merge differentiations · no HQ cell · the repair edge records and falls back cold',

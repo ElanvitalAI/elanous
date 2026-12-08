@@ -18,7 +18,10 @@ export function registerJobCommands(program: Command): void {
   job.command('submit').description('Submit a job (idempotent by launchKey — the same request returns the same job) · returns at once')
     .requiredOption('--kind <kind>').requiredOption('--by <address>').option('--param <name=value>', 'job parameter (repeat)', (v: string, acc: string[]) => [...acc, v], [] as string[]).option('--json')
     .action((o: { kind: string; by: string; param: string[]; json?: boolean }) => {
-      const r = submit(liveDeskStore(effectiveInstanceRoot()), loadJobKinds(), { kind: o.kind, by: o.by, params: params(o.param) }, Date.now());
+      const input = params(o.param);
+      // Version-scoped sim jobs can become checklist evidence. Only the butler submits them after resolving the landing and cell.
+      if (o.kind === 'sim-scene' && Object.hasOwn(input, 'version')) throw new Error('version-scoped sim-scene jobs are submitted by the judge-butler');
+      const r = submit(liveDeskStore(effectiveInstanceRoot()), loadJobKinds(), { kind: o.kind, by: o.by, params: input }, Date.now());
       out(o.json, { ...r.job, reused: r.reused, requeued: r.requeued }, () => `${r.reused ? 'reused' : r.requeued ? 'requeued' : 'queued'} ${line(r.job)}`);
     });
   job.command('status [key]').description('One job, or every job (filter --by)').option('--by <address>').option('--json')

@@ -16,6 +16,8 @@ import { debug } from '../debug/log.js';
 import type { DecisionEntry, DecisionLedger, RaiseInput } from '../decisions/decision-ledger.js';
 import type { OrganEvent } from './organ-event.js';
 import type { OrganEventStore } from './organ-event-store.js';
+import type { ErrandAction, ErrandVerdict } from '../kit/errand-autonomy/index.js';
+import { gateErrandAction, loadErrandPolicy } from '../kit/errand-autonomy/index.js';
 
 export const HITL_TIERS = ['auto', 'delegated', 'first_class'] as const;
 export type HitlTier = (typeof HITL_TIERS)[number];
@@ -231,4 +233,47 @@ export function syncAskAnswers(deps: SyncDeps): { replied: number } {
     for (const l of lines) debug.log('work.hitl', 'replied', { organ: organ.organ, node: l.node, decision: l.decisionId, choice: l.choice });
   }
   return { replied };
+}
+
+/** One decision id per errand action; only a timely human approval releases the waiting action. */
+export async function gateErrandWithCard(
+  action: ErrandAction & { id: string; title: string },
+  deps: { ledger: Pick<DecisionLedger, 'raiseOnce' | 'show'>; policy?: ReturnType<typeof loadErrandPolicy>; now?: () => Date; wait?: (ms: number) => Promise<void> },
+): Promise<{ verdict: ErrandVerdict; allowed: boolean; decisionId?: string; reason?: string }> {
+  const policy = deps.policy === undefined ? loadErrandPolicy() : deps.policy;
+  const verdict = gateErrandAction(action, policy);
+  debug.log('errand-autonomy', 'gate', { dial: action.dial ?? policy?.defaultDial ?? 'ask', kind: action.actionKind, verdict });
+  if (verdict === 'proceed') return { verdict, allowed: true };
+  const now = deps.now ?? (() => new Date());
+  const dueMin = hitlPolicy().ask.dueMin[verdict === 'card' ? 'first_class' : 'delegated'];
+  if (!dueMin) return { verdict, allowed: false, reason: 'card-policy-failed' };
+  const dueAt = new Date(now().getTime() + dueMin * 60_000).toISOString();
+  const ref = `errand-action:${action.id}`;
+  const category = verdict === 'card' || !policy || !action.reversible ? 'irreversible' : 'other';
+  let entry: DecisionEntry;
+  try {
+    entry = deps.ledger.raiseOnce({
+      title: action.title,
+      category,
+      scqa: { s: `The errand is ready to ${action.actionKind}.`, c: 'The action is waiting for your decision.', q: 'Should it continue?', a: 'Approve to continue or stop the action.' },
+      options: [{ key: 'a', label: 'Approve', consequence: 'Continue this action' }, { key: 'b', label: 'Stop', consequence: 'Do not perform this action' }],
+      recommendation: { option: 'b', why: 'Wait for explicit approval' },
+      raisedBy: { agent: 'errand-autonomy' }, refs: [ref, tierRef(verdict === 'card' ? 'first_class' : 'delegated')], dueAt,
+    }, ref);
+  } catch (error) {
+    debug.log('errand-autonomy', 'card-failed', { id: action.id, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    return { verdict, allowed: false, reason: 'card-failed' };
+  }
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (;;) {
+    const current = deps.ledger.show(entry.id);
+    const deadline = Date.parse(current.dueAt ?? dueAt);
+    if (now().getTime() >= deadline) return { verdict, allowed: false, decisionId: entry.id, reason: 'expired' };
+    if (current.status !== 'open') {
+      const allowed = current.status === 'decided' && current.choice === 'a' && current.decidedBy?.kind === 'human'
+        && !!current.decidedAt && Date.parse(current.decidedAt) < deadline;
+      return { verdict, allowed, decisionId: entry.id, ...(allowed ? {} : { reason: 'rejected' }) };
+    }
+    await wait(Math.min(1000, Math.max(1, deadline - now().getTime())));
+  }
 }

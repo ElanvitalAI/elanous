@@ -183,11 +183,25 @@ function markCellCreated(path: string, testId: string): void {
   finally { db.close(); }
 }
 
-function ensureChecklistCell(input: { version: string; id: string; title: string; owner: string }): boolean {
+function ensureChecklistCell(input: { version: string; id: string; title: string; owner: string; testId?: string }): boolean {
   if (checklistHistory(input.id).length) return false;
   if (listChecklist(input.version).items.some((item) => item.id === input.id)) return false;
+  const testTarget = input.testId?.split(' > ')[0]?.trim();
+  const doneProof = { universe: 'test', command: testTarget ? `bun test ${testTarget}` : `eln work who ${input.id}` };
   try {
-    addItem(input.version, { id: input.id, title: input.title, owner: input.owner, priority: 'P1', dispatchKind: 'code', origin: { by: 'generator', generator: 'gate-timeout', purpose: 'work' } });
+    addItem(input.version, {
+      id: input.id, title: input.title, owner: input.owner, priority: 'P1', dispatchKind: 'code', doneProof,
+      // a new code cell carries goal-contract@1 (cell door core-edge-proof): one core = the gate measures the test again. The proof is
+      // the synthetic `bun test <path>` run (policy prefix), not a file lookup — the generator runs from the installed tree, not the repo.
+      ...(testTarget ? { contract: {
+        contract: 'goal-contract@1' as const,
+        core: [{ id: 'C1', claim: `${input.testId} is measured within the gate timeout again`, security4: 'none' as const,
+          proof: { kind: 'synthetic' as const, ref: doneProof.command, command: doneProof.command, status: 'exists' as const } }],
+        edges: [],
+        edges_none_reason: 'The owner sets the repair and re-measure boundary; the generator records only the measured test',
+      } } : {}),
+      origin: { by: 'generator', generator: 'gate-timeout', purpose: 'work' },
+    });
     return true;
   } catch (error) {
     // A concurrent gate may have created this deterministic id after the read above.
@@ -237,7 +251,7 @@ export function recordGateTimeoutOwnerCells(input: {
   for (const cell of ledger.pending) {
     const title = `대상 경로: ${cell.testId.split(' > ')[0]}\n같은 시험 ${cell.testId}의 게이트 기준선 측정 불가가 ${cell.threshold}회 연속이다 — 소유자가 수리·재측정 경계를 정한다.`;
     try {
-      const created = (deps.ensureCell ?? ensureChecklistCell)({ version: cell.version, id: cell.cellId, title, owner });
+      const created = (deps.ensureCell ?? ensureChecklistCell)({ version: cell.version, id: cell.cellId, title, owner, testId: cell.testId });
       if (created) createdThisCall.add(cell.testId);
       markCellCreated(ledgerPath, cell.testId);
     } catch (error) {

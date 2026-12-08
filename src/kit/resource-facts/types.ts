@@ -51,6 +51,11 @@ export interface HostFact {
   readonly registryHealth?: string;
   /** GUARDIAN-only registry fields (heartbeat · sanitize · golden image · capacity) — absent until GUARDIAN writes them. */
   readonly guardian?: Readonly<Record<string, unknown>>;
+  /** SPOT-BOOT-REPO-MISSING-QUARANTINE: one boot-time repository push probe. `missing` means the remote answered
+   *  `repository does not exist`; absent means the probe has not run. A missing probe is not a placement candidate. */
+  readonly bootPush?: 'ok' | 'missing' | 'unprobed';
+  /** Consecutive `repository does not exist` push failures observed for this host. */
+  readonly repoMissingStreak?: number;
 }
 
 export interface LlmAccountFact {
@@ -148,7 +153,7 @@ export interface ResourceFacts {
 /** The policy file (under state) — every field optional; a missing field falls through to the code default. */
 export interface PolicyFile {
   readonly warmPoolQuotas?: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;
-  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'preemptible' | 'tags' | 'state'>>>>;
+  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'preemptible' | 'tags' | 'state' | 'registryHealth'>>>>;
   readonly accountNames?: Readonly<Record<string, readonly string[]>>;
   readonly review?: Partial<ReviewPolicy>;
   /** Routes / uses replace same-named defaults; alarmTo replaces the default. */

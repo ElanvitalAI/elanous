@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GREEN-TO-QUEUE-INTAKE": {
+      "expect": "green",
+      "reason": "Fresh GREEN receipts enter through the queue flock, with bounded re-admission after stale diversion.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

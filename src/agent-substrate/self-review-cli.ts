@@ -18,11 +18,13 @@ import { addsRecipeScene, coreProofSettled, edgeRecipes, legacyReviewSecurity, o
 // index.ts 의 액션은 옵션 파싱과 실제 의존 배선만 남는다(얇은 껍데기).
 
 import type { PlacedReviewBrain } from './review-brain-placement.js';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { classificationAudit, isUncategorizedSecurityHold } from './security-hold-policy.js';
 import { requestSecurityClassification } from './security-classification-request.js';
+import { acquireLockAsync } from '../storage/file-lock.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendWaiverEvent, appendWaiverEvents, consumeWaiverEvent, evaluateWaiverEvent, expireWaiverEvent, issueOpWaiverEvent, issueReviewCapEvent, readWaiverEvents } from '../release-loop/waiver-events.js';
 import { tierModel } from '../llm/model-defaults.js';
@@ -912,7 +914,7 @@ export function identityCarriedReview(pr: string, currentHead: string, deps: Pic
 }
 
 /** Keep PR first-parent segments while excluding only merges whose second parent is on the PR base branch. */
-function deltaDiffWithoutMainMerges(
+export function deltaDiffWithoutMainMerges(
   pr: string,
   reviewedHead: string,
   currentHead: string,
@@ -963,6 +965,16 @@ function deltaDiffWithoutMainMerges(
     const resolution = git(['show', '--remerge-diff', '--format=', '--no-ext-diff', '--no-color', merge], 30_000);
     if (resolution.status !== 0) return { error: 'main-merge-resolution-unknown' };
     if (resolution.stdout.trim()) return { error: 'main-merge-has-resolution-changes' };
+    // Even an empty remerge diff is not proof that a synthetic merge has the
+    // ordinary merge tree (notably for commit-tree merges of ancestor parents).
+    const expected = mergeTree(args => git(args, 30_000), firstParent!, secondParent!, [], []);
+    const expectedTree = expected.stdout.trim().split(/\s+/)[0]?.toLowerCase();
+    const actual = git(['rev-parse', '--verify', `${merge}^{tree}`]);
+    const actualTree = actual.stdout.trim().toLowerCase();
+    if (expected.status !== 0 || !SHA40.test(expectedTree ?? '') || actual.status !== 0 || !SHA40.test(actualTree)) {
+      return { error: 'main-merge-tree-unavailable' };
+    }
+    if (expectedTree !== actualTree) return { error: 'main-merge-tree-mismatch' };
     const beforeMerge = git(['diff', '--no-ext-diff', '--no-color', '--no-renames', '--binary', `${cursor}..${firstParent}`], 30_000);
     if (beforeMerge.status !== 0) return { error: 'main-merge-pr-segment-unavailable' };
     if (beforeMerge.stdout) segments.push(beforeMerge.stdout);
@@ -1123,6 +1135,13 @@ export function classifyMainMergeOnlyCapExemptHead(
   const actualTree = git(['rev-parse', `${head.toLowerCase()}^{tree}`], 10_000);
   if (!expectedTree || actualTree.status !== 0 || actualTree.stdout.trim().toLowerCase() !== expectedTree.toLowerCase()) return undefined;
   return head.toLowerCase();
+}
+
+/** Read the same saved rounds counted by the review door. An existing verdict on the fifth head needs no sixth round. */
+export function greenIntakeReviewOverCap(pr: number, head: string, root: string): boolean {
+  const evidence = savedReviewEvidence(String(pr), root);
+  const previousReviewCount = evidence.heads.length + evidence.unreadableFiles.length;
+  return previousReviewCount > REVIEW_CAP_R5_LIMIT || (previousReviewCount === REVIEW_CAP_R5_LIMIT && !evidence.heads.includes(head));
 }
 
 function savedReviewEvidence(
@@ -1290,42 +1309,51 @@ function normalizeReviewPrArg(input: string, deps: SelfReviewCliDeps): string | 
   } catch { return null; }
 }
 
-function readCapOverride(pr: string): { head: string; reason: string } | undefined {
+function readCapOverride(pr: string, path = join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}.json`)): { head: string; reason: string } | undefined {
   try {
-    const value = JSON.parse(readFileSync(join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}.json`), 'utf8')) as Record<string, unknown>;
+    const value = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
     if (String(value.pr) !== pr || typeof value.head !== 'string' || !COMMIT_OID.test(value.head)
       || typeof value.reason !== 'string' || !value.reason.trim()) return undefined;
     return { head: value.head.toLowerCase(), reason: value.reason };
   } catch { return undefined; }
 }
 
-function claimCapOverride(pr: string, head: string, reason: string, now: number): boolean {
-  const dir = join(effectiveInstanceRoot(), 'review-results');
-  try {
-    mkdirSync(dir, { recursive: true });
-    const normalizedHead = head.toLowerCase();
-    const authorizationPath = join(dir, `cap-override-${pr}.json`);
-    // The first over-cap review creates the durable, PR-scoped authorization record atomically.
-    writeFileSync(authorizationPath, JSON.stringify({ pr, head: normalizedHead, reason, claimedAt: now, use: 'initial-authorization' }) + '\n', { flag: 'wx' });
-    return true;
-  } catch {
-    // An OP authorization applies to later heads of this PR while the allowlist remains active.
-    // Keep the initial claim immutable, and atomically record each additional head separately so
-    // retries of the same head cannot spend the grant twice.
-    try {
-      const authorization = JSON.parse(readFileSync(join(dir, `cap-override-${pr}.json`), 'utf8')) as Record<string, unknown>;
-      const authorizedHead = authorization.head;
-      if (String(authorization.pr) !== pr || typeof authorization.reason !== 'string' || !authorization.reason.trim()
-        || authorization.reason !== reason
-        || typeof authorizedHead !== 'string' || !COMMIT_OID.test(authorizedHead)
-        || authorizedHead.toLowerCase() === head.toLowerCase()) return false;
-      const normalizedHead = head.toLowerCase();
-      writeFileSync(join(dir, `cap-override-${pr}-head-${normalizedHead}.json`), JSON.stringify({
-        pr, head: normalizedHead, reason, claimedAt: now, use: 'subsequent-head', authorizationHead: authorizedHead.toLowerCase(),
-      }) + '\n', { flag: 'wx' });
-      return true;
-    } catch { return false; }
-  }
+/** Why an over-cap (extra) review was refused — surfaced in text, --json and the doctor ledger (TC msg 330991). */
+export type CapRefusalReason =
+  | 'head-unpinnable' | 'claim-unavailable' | 'same-head-spent' | 'not-allowlisted' | 'reason-required'
+  | 'authorization-changed' | 'claim-unreadable' | 'cap-ledger-write-failed';
+
+/** Result fields for a cap refusal: the sub-reason, the saved verdict that spent the head, and a requested-vs-granted reason mismatch. */
+function capRefusalFields(capRefusalReason: CapRefusalReason, context: {
+  existingResult?: string | undefined; requestedReason?: string | undefined; authorizationReason?: string | undefined;
+}): Record<string, unknown> {
+  const mismatch = Boolean(context.requestedReason && context.authorizationReason && context.requestedReason !== context.authorizationReason);
+  return {
+    refusal: capRefusalReason === 'cap-ledger-write-failed' ? capRefusalReason : 'cap-refused',
+    capRefusalReason,
+    failureReason: `cap-refused:${capRefusalReason}${mismatch ? '+reason-mismatch' : ''}`,
+    ...(context.existingResult ? { existingResult: context.existingResult } : {}),
+    ...(mismatch ? { capReasonMismatch: { requested: context.requestedReason, authorized: context.authorizationReason } } : {}),
+  };
+}
+
+/** One human line naming the refusal sub-reason (never «사유 미상»). */
+function capRefusalLine(pr: string, fields: Record<string, unknown>, detail: string): string {
+  const mismatch = fields.capReasonMismatch ? ' · reason-mismatch(요청 사유 ≠ 승인 사유)' : '';
+  const existing = typeof fields.existingResult === 'string' ? ` · 기존 결과 ${fields.existingResult}` : '';
+  return `PR ${pr}: 상한 예외 리뷰 거부 [${String(fields.capRefusalReason)}]${mismatch} — ${detail}${existing}`;
+}
+
+interface ReviewCapAttempt {
+  finish?: () => void;
+  markSaved?: () => void;
+}
+
+function finishReviewCapAttempt(attempt: ReviewCapAttempt): void {
+  const finish = attempt.finish;
+  delete attempt.finish;
+  delete attempt.markSaved;
+  finish?.();
 }
 
 /** OP's review over-cap allowlist (traffic.json reviewOverCapAllow) · null = missing, unreadable or malformed (never a grant). */
@@ -1389,10 +1417,13 @@ export async function applyJudSignOutbox(rows: readonly JudSignOutboxRow[], o: {
   return out;
 }
 
-/** Persist the OP allowlist grant and spend its one review-cap use at the pinned PR head. */
-function recordReviewCapWaiverEvents(pr: string, head: string, reason: string, now: number, claimPath: string): Array<Record<string, unknown>> {
+/** Record the OP allowlist grant and prepare its consumption after the verdict is saved. */
+function prepareReviewCapWaiverEvents(
+  pr: string, head: string, reason: string, requestedReason: string | undefined, now: number, claimPath: string,
+): { observations: Array<Record<string, unknown>>; consume: () => void } {
   const target = `pr:${pr}`;
   const evidence = [`traffic-allowlist:${pr}`, `review-cap-claim:${claimPath}`, `reason:${reason}`];
+  if (requestedReason && requestedReason !== reason) evidence.push(`retry-reason:${requestedReason}`);
   const path = join(reviewLedgerRoot(), 'review-results', 'waiver-events.jsonl'); // REVIEW-REMOTE-OUTBOX
   const observations: Array<Record<string, unknown>> = [];
   const pendingEvents: Array<ReturnType<typeof issueOpWaiverEvent>> = [];
@@ -1412,10 +1443,69 @@ function recordReviewCapWaiverEvents(pr: string, head: string, reason: string, n
     const consumed = consumeWaiverEvent(event, context);
     observations.push({ eventId: event.eventId, kind: event.kind, target: event.target,
       head: event.head, mode: event.mode, decision });
-    pendingEvents.push(...(active ? [consumed] : [event, consumed]));
+    if (!active) appendWaiverEvent(path, event);
+    pendingEvents.push(consumed);
   }
-  appendWaiverEvents(path, pendingEvents);
-  return observations;
+  return { observations, consume: () => {
+    const recorded = new Set(readWaiverEvents(path).filter((event) => event.uses > 0).map((event) => event.eventId));
+    appendWaiverEvents(path, pendingEvents.filter((event) => !recorded.has(event.eventId)));
+  } };
+}
+
+function reviewCapGrants(dir: string, pr: string, head: string) {
+  return readWaiverEvents(join(dir, 'waiver-events.jsonl')).filter((event) => event.kind === 'review-cap'
+    && event.target === `pr:${pr}` && event.head === head && event.mode === 'operational');
+}
+
+/** A saved verdict and its original claim prove use even if the grant has since expired. */
+async function reconcileSavedReviewCapUse(
+  pr: string, head: string, deps: SelfReviewCliDeps,
+): Promise<Record<string, unknown> | undefined> {
+  if (!COMMIT_OID.test(head)) return;
+  head = head.toLowerCase();
+  const dir = join(effectiveInstanceRoot(), 'review-results');
+  const path = join(dir, `pr-${pr}-${head.slice(0, 12)}.json`);
+  const initialClaim = join(dir, `cap-override-${pr}.json`);
+  const subsequentClaim = join(dir, `cap-override-${pr}-head-${head}.json`);
+  if (!existsSync(path) || (!existsSync(initialClaim) && !existsSync(subsequentClaim))) return;
+  const lease = await acquireLockAsync(join(dir, `cap-override-${pr}.lock`), { breakDeadHolder: true });
+  try {
+    const claim = readCapOverride(pr)?.head === head ? initialClaim : subsequentClaim;
+    if (readCapOverride(pr, claim)?.head !== head || !existsSync(path)) return;
+    const result = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+    if (String(result?.pr) !== pr || result?.reviewed !== true || result.stale === true
+      || result.headCommit !== head || result.currentHeadCommit !== head) return;
+    const ledger = join(dir, 'waiver-events.jsonl');
+    const grants = reviewCapGrants(dir, pr, head);
+    if (grants.some((event) => event.uses > 0)) return;
+    const grant = grants.filter((event) => event.evidence.includes(`review-cap-claim:${claim}`)).reduce<(typeof grants)[number] | undefined>(
+      (latest, event) => !latest || event.issuedAt >= latest.issuedAt ? event : latest, undefined,
+    );
+    if (!grant) return;
+    const { expiredBy, expiredAt, ...issued } = grant;
+    appendWaiverEvent(ledger, {
+      ...consumeWaiverEvent(issued, { target: grant.target, head, now: grant.issuedAt }),
+      reason: 'recovered',
+    });
+    deps.log('review.cap-consumption-recovered', { pr, head, eventId: grant.eventId });
+    return result;
+  } finally {
+    lease.release();
+  }
+}
+
+async function savedReviewCapOutcome(pr: string, head: string, opts: SelfReviewCliOpts, deps: SelfReviewCliDeps): Promise<SelfReviewCliOutcome | undefined> {
+  try {
+    const recovered = await reconcileSavedReviewCapUse(pr, head, deps);
+    if (recovered) {
+      if (!opts.json) deps.print(`\n━━ PR ${pr} (${String(recovered.model ?? 'saved review')}) ━━\n${deps.renderReview(recovered as unknown as ReviewResult)}\nRecorded authorization use for the saved review.`);
+      return { results: [recovered], failed: 0 };
+    }
+  } catch (cause) {
+    const error = `PR ${pr}: The review was saved, but its authorization use could not be recorded (${String(cause)}).`;
+    deps.error(error);
+    return { results: [{ pr, headCommit: head, reviewed: false, refusal: 'cap-ledger-write-failed', error }], failed: 1 };
+  }
 }
 
 interface GhResult {
@@ -2640,7 +2730,7 @@ export async function persistReviewedResult(input: {
   } catch { /* the forecast never changes the saved verdict */ }
   // Preserve the completion time shared with stdout and included in signed verdicts.
   output.at ??= new Date().toISOString();
-  writeFileSync(canonicalResultPath, selfReviewJsonLine([output]));
+  writeReviewArtifact(canonicalResultPath, selfReviewJsonLine([output]));
   try {
     // r17 — JUD-C #128647: must-fix 개수만 세지 않고 실제 항목(문자열만)을 요약자 입력에 전달한다.
     if (lessonSignal && Array.isArray(output.mustFix) && output.mustFix.length > 0) {
@@ -2648,6 +2738,16 @@ export async function persistReviewedResult(input: {
       await emitReviewMustFixSignal(lessonOptions ?? {}, pr, pinnedHead, mustFix);
     }
   } catch { /* lesson emission cannot break review persistence */ }
+}
+
+function writeReviewArtifact(path: string, contents: string): void {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, contents, { flag: 'wx' });
+    renameSync(temporary, path);
+  } finally {
+    try { unlinkSync(temporary); } catch { /* already renamed or never created */ }
+  }
 }
 
 function normalizeSavedReviewMustFix(result: Record<string, unknown>): { result: Record<string, unknown>; count: number } {
@@ -2731,6 +2831,7 @@ export async function runSelfReviewCliCommand(
   deps: SelfReviewCliDeps,
 ): Promise<SelfReviewCliOutcome> {
   const pins: ReviewWorktree[] = [];
+  const capAttempt: ReviewCapAttempt = {};
   try {
     // REVIEW-MIX-CLAUDE-ACP-HALF (대표 11-30): no explicit mix → the ONE policy (graphs/policies/review-mix.yaml) decides the
     // reviewer per PR. An explicit `reviewerMix` object keeps the legacy sol/claude/glm lanes (tests); null disables the mix.
@@ -2756,6 +2857,7 @@ export async function runSelfReviewCliCommand(
       const results: Array<Record<string, unknown>> = [];
       let failed = 0;
       for (const arg of prArgs) {
+        finishReviewCapAttempt(capAttempt);
         const pr = normalizeReviewPrArg(arg, deps);
         const decision = pr && policyMix && !placed ? decide(pr) : null;
         if (decision) deps.log('review.mix-decision', { pr, line: decision.line, reviewer: decision.reviewer, primary: decision.primary,
@@ -2768,7 +2870,7 @@ export async function runSelfReviewCliCommand(
         }
         const lanes: ReviewLane[] = !pr ? [] : placed ? [placed.reviewer] : decision ? [...decision.order] : reviewerMix ? reviewLaneOrder(pr, reviewerMix) : [];
         if (!pr || lanes.length === 0) {
-          const outcome = await runSelfReviewCliCommandPinned([arg], { ...opts, reviewerMix: undefined }, deps, pins);
+          const outcome = await runSelfReviewCliCommandPinned([arg], { ...opts, reviewerMix: undefined }, deps, pins, capAttempt);
           results.push(...outcome.results);
           failed += outcome.failed;
           continue;
@@ -2793,18 +2895,26 @@ export async function runSelfReviewCliCommand(
         let attemptedLane: ReviewLane | undefined;
         let completedWithError = false;
         const pinnedHead = initialHead.value;
+        const savedCapOutcome = await savedReviewCapOutcome(pr, pinnedHead, opts, deps);
+        if (savedCapOutcome) {
+          results.push(...savedCapOutcome.results);
+          failed += savedCapOutcome.failed;
+          continue;
+        }
         const priorEvidence = savedReviewEvidence(pr);
         const capWasActive = priorEvidence.heads.length + priorEvidence.unreadableFiles.length >= REVIEW_CAP_R5_LIMIT;
         const canonicalResultPath = join(effectiveInstanceRoot(), 'review-results', `pr-${pr}-${pinnedHead.slice(0, 12)}.json`);
         if (capWasActive && existsSync(canonicalResultPath)
           && !isReplaceableErrorArtifact(canonicalResultPath, pr, pinnedHead)) {
-          const message = `PR ${pr}: 동일 head 리뷰 결과가 이미 저장되어 있습니다: ${canonicalResultPath}`;
-          results.push({ pr, reviewed: false, refusal: 'cap-refused', existingResult: canonicalResultPath, headCommit: pinnedHead });
+          const refusalFields = capRefusalFields('same-head-spent', { existingResult: canonicalResultPath,
+            requestedReason: opts.overCapReason?.trim(), authorizationReason: readCapOverride(pr)?.reason });
+          const message = capRefusalLine(pr, refusalFields, '동일 head 리뷰 결과가 이미 저장되어 있습니다.');
+          deps.observeDoctorReview?.('cap-refused', { pr, head: pinnedHead, reason: 'same-head-spent', ...refusalFields }, { level: 'warn' });
+          results.push({ pr, reviewed: false, ...refusalFields, error: message, headCommit: pinnedHead });
           deps.error(message);
           failed += 1;
           continue;
         }
-        let capClaimed = false;
         let pendingFallback: { from: ReviewLane; reason: string } | undefined;
         // REVIEW-NATIVE-ACP-CHANNELS: each policy reviewer expands into its channels (try order from the policy). The second
         //   channel is the SAME subscription — tried right after the first fails, before the next reviewer. Legacy lanes: one.
@@ -2825,7 +2935,7 @@ export async function runSelfReviewCliCommand(
           }
           const laneOpts: SelfReviewCliOpts = {
             ...opts, reviewerMix: undefined, reviewerMixPrimaryLane: lanes[0], reviewerMixAttemptLane: lane,
-            reviewerMixExpectedHead: pinnedHead, reviewerMixCapClaimed: capClaimed,
+            reviewerMixExpectedHead: pinnedHead, reviewerMixCapClaimed: Boolean(capAttempt.finish),
             disableClaudeGlmFallback: true, json: true,
             ...(channel ? { reviewChannel: channel } : {}),
             ...(lane === 'claude' ? { acp: true, acpBackend: 'claude', model: undefined } :
@@ -2838,17 +2948,13 @@ export async function runSelfReviewCliCommand(
           let reviewerStarted = false;
           const laneDeps: SelfReviewCliDeps = { ...deps,
             reviewPullRequest: (input, llm) => { reviewerStarted = true; return deps.reviewPullRequest(input, llm); },
-            observeDoctorReview: (event, data, options) => {
-              if (event === 'cap-override') capClaimed = true;
-              deps.observeDoctorReview?.(event, data, options);
-            },
           };
           // A non-default Claude account home rides the ACP child's env for this lane only (sequential lanes · restored after).
           const laneEnv = lane === 'claude-acp' && decision ? decision.env : {};
           const savedEnv = Object.fromEntries(Object.keys(laneEnv).map(k => [k, process.env[k]]));
           Object.assign(process.env, laneEnv);
           try {
-            const outcome = await runSelfReviewCliCommandPinned([arg], laneOpts, laneDeps, pins);
+            const outcome = await runSelfReviewCliCommandPinned([arg], laneOpts, laneDeps, pins, capAttempt);
             last = outcome.results[0];
             completedWithError = last?.reviewed === true && outcome.failed > 0;
           } catch (error) {
@@ -2915,6 +3021,7 @@ export async function runSelfReviewCliCommand(
               await persistReviewedResult({ enriched, pinnedHead, pr, canonicalResultPath, normalized,
                 ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
               if (placed) recordSavedReviewStage(pr, pinnedHead, placed.reviewer, normalized.result, placed.fallback);
+              capAttempt.markSaved?.();
               const classificationStatus = requestSavedClassification({ path: canonicalResultPath, pr, head: pinnedHead,
                 result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
                 currentHead: () => { const current = prHeadCommit(pr, deps); return current.state === 'known' ? current.value : undefined; } });
@@ -2922,20 +3029,7 @@ export async function runSelfReviewCliCommand(
             } catch (error) {
               failed += 1;
               deps.error(`PR ${pr}: 리뷰 결과 저장 실패 (${canonicalResultPath}): ${error instanceof Error ? error.message : String(error)}`);
-              if (capWasActive) {
-                const authorization = readCapOverride(pr);
-                const claimPath = authorization?.head === pinnedHead.toLowerCase()
-                  ? join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}.json`)
-                  : join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}-head-${pinnedHead.toLowerCase()}.json`);
-                try { unlinkSync(claimPath); } catch { /* already absent or owned by another lane */ }
-              }
             }
-          } else if (capWasActive && !completed && capClaimed) {
-            const authorization = readCapOverride(pr);
-            const claimPath = authorization?.head === pinnedHead.toLowerCase()
-              ? join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}.json`)
-              : join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}-head-${pinnedHead.toLowerCase()}.json`);
-            try { unlinkSync(claimPath); } catch { /* already absent or owned by another lane */ }
           }
           if (!opts.json) deps.print(`\n━━ PR ${pr} (${String(enriched.model ?? 'review failed')}) ━━\n${deps.renderReview(enriched as unknown as ReviewResult)}`);
         }
@@ -2943,8 +3037,9 @@ export async function runSelfReviewCliCommand(
       }
       return { results, failed };
     }
-    return await runSelfReviewCliCommandPinned(prArgs, placementReviewOpts(opts, Number(prArgs[0]?.match(/\d+\/?$/u)?.[0]?.replace('/', ''))), deps, pins);
+    return await runSelfReviewCliCommandPinned(prArgs, placementReviewOpts(opts, Number(prArgs[0]?.match(/\d+\/?$/u)?.[0]?.replace('/', ''))), deps, pins, capAttempt);
   } finally {
+    finishReviewCapAttempt(capAttempt);
     for (const pin of pins) pin.remove();
   }
 }
@@ -2954,6 +3049,7 @@ async function runSelfReviewCliCommandPinned(
   opts: SelfReviewCliOpts,
   deps: SelfReviewCliDeps,
   pins: ReviewWorktree[],
+  capAttempt: ReviewCapAttempt,
 ): Promise<SelfReviewCliOutcome> {
   // 관측 sink는 모든 종료 경로보다 먼저 등록해 거부도 운영 로그에 남긴다.
   await deps.registerSink('self-review');
@@ -3115,6 +3211,7 @@ async function runSelfReviewCliCommandPinned(
   // preflight and the OP manual-allowance loop must not count it.
   const mainMergeOnlyCapExemptHead = classifyMainMergeOnlyCapExemptHead;
   for (const pr of normalizedPrArgs as string[]) {
+    if (!opts.reviewerMixPrimaryLane) finishReviewCapAttempt(capAttempt);
     const savedEvidence = savedReviewEvidence(pr, undefined, (file) => {
       deps.observeDoctorReview?.('saved-result-unreadable', { pr, file }, { level: 'warn' });
     });
@@ -3126,6 +3223,14 @@ async function runSelfReviewCliCommandPinned(
     const capPreflightHead = savedEvidence.records.length > 0 ? prHeadCommit(pr, deps).value.toLowerCase() : undefined;
     const capPolicyHead = capPreflightHead ?? (previousRoundCount >= REVIEW_CAP_R5_LIMIT
       ? prHeadCommit(pr, deps).value.toLowerCase() : 'unpinned');
+    if (capPreflightHead && !opts.reviewerMixPrimaryLane) {
+      const savedCapOutcome = await savedReviewCapOutcome(pr, capPreflightHead, opts, deps);
+      if (savedCapOutcome) {
+        results.push(...savedCapOutcome.results);
+        failed += savedCapOutcome.failed;
+        continue;
+      }
+    }
     const capPreflightAnchors = savedEvidence.records.length > 0 ? prCompareAnchors(pr, deps) : {};
     const capExemptHead = savedEvidence.records.length > 0 && !opts.reviewerMixPrimaryLane && !opts.reviewerMixCapClaimed
       ? mainMergeOnlyCapExemptHead(savedEvidence.records, capPreflightHead, capPreflightAnchors.baseRefName, capPreflightAnchors.baseOid, deps.git)
@@ -3334,7 +3439,12 @@ async function runSelfReviewCliCommandPinned(
         else deps.print(`\n━━ PR ${pr} (${String(deltaBase.result.model ?? 'saved review')}) ━━\n${deps.renderReview(reused as unknown as ReviewResult)}\n판정 재사용: ${deltaBase.headCommit}`);
         continue;
       }
-      if (NEEDS_CLEAN_BRANCH_DELTA_REFUSALS.has(diffResult.error)) {
+      if (NEEDS_CLEAN_BRANCH_DELTA_REFUSALS.has(diffResult.error)
+        || diffResult.error === 'main-merge-resolution-unknown'
+        || diffResult.error === 'main-merge-tree-mismatch'
+        || diffResult.error === 'main-merge-tree-unavailable'
+        || diffResult.error === 'delta-diff-unavailable'
+        || diffResult.error === 'delta-base-invalid') {
         // ⭐ REVIEW-ACCEPT-MERGE-MAIN (0.3.38 P0 · land policy «merge main into the PR branch»):
         //    a merge with hand-resolved content no longer refuses (was A204 needs-clean-branch).
         //    Review the PR's own change instead = merge-base(base, head)..head — main-side
@@ -3358,6 +3468,7 @@ async function runSelfReviewCliCommandPinned(
         }
         deps.log('review.merge-base-review', { pr, head: read.headCommit, cause: refusedDelta,
           mergeBase: anchor.mergeBase, result: 'admitted' }, { level: 'info' });
+        deps.info(`PR ${pr}: 델타를 안전하게 고정할 수 없어 (${refusedDelta}) 전체 PR 변경으로 리뷰합니다.`);
         mergeBaseReview = { reviewedDiff: 'merge-base', mergeBase: anchor.mergeBase, mergeBaseReason: refusedDelta };
         deltaHeal = { cause: refusedDelta, prescription: 'merge-base-review' };
         deltaBase = undefined;
@@ -3446,21 +3557,15 @@ async function runSelfReviewCliCommandPinned(
     const canonicalResultPath = COMMIT_OID.test(diffRead.headCommit)
       ? join(effectiveInstanceRoot(), 'review-results', `pr-${pr}-${diffRead.headCommit.slice(0, 12)}.json`)
       : undefined;
-    let claimedCapPath: string | undefined;
-    const releaseCapClaim = (): void => {
-      if (!claimedCapPath || opts.reviewerMixPrimaryLane) return;
-      try {
-        unlinkSync(claimedCapPath);
-        claimedCapPath = undefined;
-      } catch (error) {
-        deps.error(`PR ${pr}: 상한 예외 사용 기록 롤백 실패 (${claimedCapPath}): ${error instanceof Error ? error.message : String(error)}`);
-      }
-    };
-    if (shouldPersistCapResult && canonicalResultPath && existsSync(canonicalResultPath)
+    if ((shouldPersistCapResult || loopWaiverClaimRequired) && canonicalResultPath && existsSync(canonicalResultPath)
       && !isReplaceableErrorArtifact(canonicalResultPath, pr, diffRead.headCommit)) {
-      const message = `PR ${pr}: 동일 head 리뷰 결과가 이미 저장되어 있습니다: ${canonicalResultPath}`;
+      const refusalFields = capRefusalFields('same-head-spent', { existingResult: canonicalResultPath,
+        requestedReason: reason, authorizationReason: authorization?.reason });
+      const message = capRefusalLine(pr, refusalFields, '동일 head 리뷰 결과가 이미 저장되어 있습니다.');
+      deps.observeDoctorReview?.('cap-refused', { pr, head: diffRead.headCommit, previousRoundCount, round: previousRoundCount + 1,
+        reason: 'same-head-spent', ...refusalFields }, { level: 'warn' });
       deps.error(message);
-      results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit, existingResult: canonicalResultPath });
+      results.push({ pr, error: message, reviewed: false, ...refusalFields, previousRoundCount, headCommit: diffRead.headCommit });
       failed += 1;
       continue;
     }
@@ -3474,34 +3579,14 @@ async function runSelfReviewCliCommandPinned(
       failed += 1;
       continue;
     }
-    if (previousRoundCount >= REVIEW_CAP_R5_LIMIT && authorization && diffRead.headCommit.toLowerCase() === authorization.head
-      && !opts.reviewerMixCapClaimed) {
-      const resultExists = canonicalResultPath && existsSync(canonicalResultPath);
-      const message = resultExists
-        ? `PR ${pr}: 동일 head 리뷰 결과가 이미 저장되어 있습니다: ${canonicalResultPath}`
-        : `PR ${pr}: 동일 head는 이미 승인 소모 기록이 있습니다. 결과 파일을 찾을 수 없어 재리뷰하지 않습니다.`;
-      deps.observeDoctorReview?.('cap-refused', { pr, head: diffRead.headCommit, previousRoundCount, round: previousRoundCount + 1, reason: 'same-head-already-used' }, { level: 'warn' });
-      deps.error(message);
-      if (opts.json || opts.save !== undefined || resultExists) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit, ...(resultExists ? { existingResult: canonicalResultPath } : {}) });
-      failed += 1;
-      continue;
-    }
-    if (previousRoundCount >= REVIEW_CAP_R5_LIMIT && authorization && reason && reason !== authorization.reason) {
-      const message = `PR ${pr}: 기존 PR 승인의 사유와 일치하지 않습니다.`;
-      deps.observeDoctorReview?.('cap-refused', { pr, head: diffRead.headCommit, previousRoundCount, round: previousRoundCount + 1, reason: 'authorization-reason-mismatch' }, { level: 'warn' });
-      deps.error(message);
-      if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
-      failed += 1;
-      continue;
-    }
     let mergeOnlyDeltaRange: { base: string; head: string } | undefined;
-    if (previousRoundCount >= REVIEW_CAP_R5_LIMIT && authorization && !opts.reviewerMixCapClaimed) {
+    if (authorization && authorization.head !== diffRead.headCommit.toLowerCase() && !opts.reviewerMixCapClaimed) {
       const git = deps.git;
       if (!git || diffRead.source !== 'sha-pinned' || diffRead.headCommitState !== 'known'
         || diffRead.currentHeadCommitState !== 'known' || diffRead.stale || diffRead.diff.status !== 0) {
         const message = `PR ${pr}: 후속 head의 merge-only 여부를 확인할 수 없어 상한 예외 리뷰를 거부합니다.`;
         deps.error(message);
-        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
+        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, ...capRefusalFields('head-unpinnable', {}), previousRoundCount, headCommit: diffRead.headCommit });
         failed += 1;
         continue;
       }
@@ -3530,7 +3615,7 @@ async function runSelfReviewCliCommandPinned(
         || !COMMIT_OID.test(deltaHead) || classificationBase === diffRead.headCommit.toLowerCase()) {
         const message = `PR ${pr}: 후속 head ancestry 또는 parent 정보를 확인할 수 없어 상한 예외 리뷰를 거부합니다.`;
         deps.error(message);
-        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
+        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, ...capRefusalFields('head-unpinnable', {}), previousRoundCount, headCommit: diffRead.headCommit });
         failed += 1;
         continue;
       }
@@ -3551,41 +3636,12 @@ async function runSelfReviewCliCommandPinned(
         if (commits.status !== 0) {
           const message = `PR ${pr}: 후속 head의 PR 변경 여부를 확인할 수 없어 상한 예외 리뷰를 거부합니다.`;
           deps.error(message);
-          if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
+          if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, ...capRefusalFields('head-unpinnable', {}), previousRoundCount, headCommit: diffRead.headCommit });
           failed += 1;
           continue;
         }
         if (commits.stdout.trim() === '') mergeOnlyDeltaRange = { base: classificationBase, head: diffRead.headCommit.toLowerCase() };
       }
-    } else if ((previousRoundCount >= REVIEW_CAP_R5_LIMIT || loopWaiverClaimRequired)
-      && reason && !opts.reviewerMixCapClaimed) {
-      // Claim only the exact SHA-pinned diff that the reviewer will see; never spend an OP
-      // authorization on a separately read head that may move before readDiffAtHead.
-      const claimable = diffRead.source === 'sha-pinned' && diffRead.headCommitState === 'known'
-        && diffRead.currentHeadCommitState === 'known' && !diffRead.stale && diffRead.diff.status === 0;
-      if (!claimable || !claimCapOverride(pr, diffRead.headCommit, reason, deps.now())) {
-        const message = `PR ${pr}: r5 상한 예외를 청구하지 못했습니다(정확 head 고정 실패 또는 이미 사용).`;
-        deps.observeDoctorReview?.('cap-refused', { pr, head: diffRead.headCommit, previousRoundCount, round: previousRoundCount + 1, reason: claimable ? 'already-claimed' : 'head-unpinnable' }, { level: 'warn' });
-        deps.error(message);
-        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
-        failed += 1;
-        continue;
-      }
-      claimedCapPath = join(effectiveInstanceRoot(), 'review-results', authorization
-        ? `cap-override-${pr}-head-${diffRead.headCommit.toLowerCase()}.json`
-        : `cap-override-${pr}.json`);
-      let capWaiverObservations: Array<Record<string, unknown>>;
-      try { capWaiverObservations = recordReviewCapWaiverEvents(pr, diffRead.headCommit, reason, deps.now(), claimedCapPath); }
-      catch (error) {
-        releaseCapClaim();
-        const message = `PR ${pr}: 면제 사건 원장에 상한 허용을 기록하지 못했습니다 (${error instanceof Error ? error.message : String(error)}).`;
-        deps.error(message);
-        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-ledger-write-failed', headCommit: diffRead.headCommit });
-        failed += 1;
-        continue;
-      }
-      deps.observeDoctorReview?.('waiver-event', { pr, head: diffRead.headCommit, observations: capWaiverObservations }, { level: 'info' });
-      deps.observeDoctorReview?.('cap-override', { pr, head: diffRead.headCommit, previousRoundCount, round: previousRoundCount + 1, reason }, { level: 'warn' });
     }
     if (mergeOnlyDeltaRange) {
       const deltaArgs = ['diff', '--no-ext-diff', `${mergeOnlyDeltaRange.base}...${mergeOnlyDeltaRange.head}`];
@@ -3599,36 +3655,112 @@ async function runSelfReviewCliCommandPinned(
       if (!delta || delta.status !== 0) {
         const message = `PR ${pr}: merge-only 후속 head의 delta diff를 고정할 수 없습니다.`;
         deps.error(message);
-        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
-        releaseCapClaim();
-        failed += 1;
+        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, ...capRefusalFields('head-unpinnable', {}), previousRoundCount, headCommit: diffRead.headCommit });
+          failed += 1;
         continue;
       }
       diffRead.diff = delta;
       diffRead.baseCommit = mergeOnlyDeltaRange.base;
     }
-    if (previousRoundCount >= REVIEW_CAP_R5_LIMIT && authorization && !opts.reviewerMixCapClaimed
-      && !claimCapOverride(pr, diffRead.headCommit, authorization.reason, deps.now())) {
-      const message = `PR ${pr}: 후속 head 승인 사용 기록을 남기지 못했습니다.`;
-      deps.error(message);
-      if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-refused', previousRoundCount, headCommit: diffRead.headCommit });
-      failed += 1;
-      continue;
-    }
-    if (previousRoundCount >= REVIEW_CAP_R5_LIMIT && authorization && !opts.reviewerMixCapClaimed) {
-      claimedCapPath = join(effectiveInstanceRoot(), 'review-results', `cap-override-${pr}-head-${diffRead.headCommit.toLowerCase()}.json`);
-      let capWaiverObservations: Array<Record<string, unknown>>;
-      try { capWaiverObservations = recordReviewCapWaiverEvents(pr, diffRead.headCommit, authorization.reason, deps.now(), claimedCapPath); }
-      catch (error) {
-        releaseCapClaim();
-        const message = `PR ${pr}: 면제 사건 원장에 상한 허용을 기록하지 못했습니다 (${error instanceof Error ? error.message : String(error)}).`;
+    const needsCapClaim = !opts.reviewerMixCapClaimed
+      && (loopWaiverClaimRequired || (previousRoundCount >= REVIEW_CAP_R5_LIMIT && Boolean(authorization || reason)));
+    if (needsCapClaim) {
+      const head = diffRead.headCommit.toLowerCase();
+      const dir = join(effectiveInstanceRoot(), 'review-results');
+      let refusalReason: CapRefusalReason = 'head-unpinnable';
+      let refusalAuthorizationReason: string | undefined = authorization?.reason;
+      try {
+        if (!canonicalResultPath || diffRead.source !== 'sha-pinned' || diffRead.headCommitState !== 'known'
+          || diffRead.currentHeadCommitState !== 'known' || diffRead.stale || diffRead.diff.status !== 0) {
+          throw new Error('The pull request head could not be pinned.');
+        }
+        refusalReason = 'claim-unavailable';
+        mkdirSync(dir, { recursive: true });
+        const lease = await acquireLockAsync(join(dir, `cap-override-${pr}.lock`), { breakDeadHolder: true });
+        let claimPath: string | undefined;
+        let saved = false;
+        capAttempt.finish = () => {
+          try {
+            if (claimPath && !saved && lease.stillHeld()) {
+              unlinkSync(claimPath);
+              deps.log('review.cap-claim-rolled-back', { pr, head });
+            }
+          } catch (error) {
+            deps.error(`PR ${pr}: Could not roll back the extra review claim (${String(error)}).`);
+          } finally {
+            lease.release();
+          }
+        };
+
+        const currentAuthorization = readCapOverride(pr);
+        refusalAuthorizationReason = currentAuthorization?.reason ?? refusalAuthorizationReason;
+        const sameHead = currentAuthorization?.head === head;
+        const claimReason = currentAuthorization?.reason ?? reason;
+        if ((currentAuthorization && previousHeads.includes(head))
+          || (existsSync(canonicalResultPath) && !isReplaceableErrorArtifact(canonicalResultPath, pr, diffRead.headCommit))) {
+          refusalReason = 'same-head-spent';
+          throw new Error(`A review result already exists for this head.`);
+        }
+        if (!opAllowsReviewOverCap(pr)) {
+          refusalReason = 'not-allowlisted';
+          throw new Error('An extra review requires operator approval and a reason.');
+        }
+        if (!claimReason || (sameHead && !reason)) {
+          refusalReason = 'reason-required';
+          throw new Error('An extra review requires operator approval and a reason.');
+        }
+        if (currentAuthorization?.head !== authorization?.head && currentAuthorization?.head !== head) {
+          refusalReason = 'authorization-changed';
+          throw new Error('The extra review authorization changed. Please retry.');
+        }
+        const subsequent = currentAuthorization && !sameHead;
+        const path = join(dir, subsequent ? `cap-override-${pr}-head-${head}.json` : `cap-override-${pr}.json`);
+        if (sameHead || (subsequent && existsSync(path))) {
+          refusalReason = 'cap-ledger-write-failed';
+          if (reviewCapGrants(dir, pr, head).some((event) => event.uses > 0)) {
+            refusalReason = 'same-head-spent';
+            throw new Error('Authorization use has already been recorded for this head.');
+          }
+          deps.log('review.cap-claim-reused', { pr, head });
+        } else {
+          const claim = JSON.stringify({ pr, head, reason: claimReason, claimedAt: deps.now(),
+            ...(subsequent ? { use: 'subsequent-head', authorizationHead: currentAuthorization.head }
+              : { use: 'initial-authorization' }) }) + '\n';
+          if (existsSync(path)) {
+            refusalReason = 'claim-unreadable';
+            throw new Error('The extra review authorization could not be read.');
+          }
+          writeReviewArtifact(path, claim);
+        }
+        claimPath = path;
+        if (reason && reason !== claimReason) {
+          deps.log('review.cap-authorization-reason-mismatch', { pr, head, action: 'reused' }, { level: 'info' });
+        }
+        refusalReason = 'cap-ledger-write-failed';
+        const waiver = prepareReviewCapWaiverEvents(pr, head, claimReason, reason, deps.now(), path);
+        capAttempt.markSaved = () => {
+          saved = true;
+          try {
+            waiver.consume();
+          } catch (error) {
+            throw new Error(`The review was saved, but its authorization use could not be recorded (${String(error)}).`);
+          }
+        };
+        deps.observeDoctorReview?.('waiver-event', { pr, head, observations: waiver.observations }, { level: 'info' });
+        deps.observeDoctorReview?.('cap-override', { pr, head, previousRoundCount, round: previousRoundCount + 1, reason: claimReason }, { level: 'warn' });
+      } catch (error) {
+        finishReviewCapAttempt(capAttempt);
+        const refusalFields = capRefusalFields(refusalReason, {
+          existingResult: refusalReason === 'same-head-spent' && canonicalResultPath && existsSync(canonicalResultPath) ? canonicalResultPath : undefined,
+          requestedReason: reason, authorizationReason: refusalAuthorizationReason });
+        const message = capRefusalLine(pr, refusalFields, error instanceof Error ? error.message : String(error));
+        deps.observeDoctorReview?.('cap-refused', { pr, head, previousRoundCount, round: previousRoundCount + 1, reason: refusalReason, ...refusalFields }, { level: 'warn' });
         deps.error(message);
-        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'cap-ledger-write-failed', headCommit: diffRead.headCommit });
+        if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false,
+          ...refusalFields, previousRoundCount, headCommit: diffRead.headCommit });
         failed += 1;
         continue;
       }
-      deps.observeDoctorReview?.('waiver-event', { pr, head: diffRead.headCommit, observations: capWaiverObservations }, { level: 'info' });
-      deps.observeDoctorReview?.('cap-override', { pr, head: diffRead.headCommit, previousRoundCount, round: previousRoundCount + 1, reason: authorization.reason }, { level: 'warn' });
     }
     const localHeadComparison = compareLocalHead(pr, { value: diffRead.headCommit, state: diffRead.headCommitState }, deps);
     const { diff } = diffRead;
@@ -3782,7 +3914,6 @@ async function runSelfReviewCliCommandPinned(
         }
       }
       if (!opts.json) deps.error(`PR ${pr}: ${err}\n${reviewerContextStatus}`);
-      releaseCapClaim();
       failed += 1;
       continue;
     }
@@ -3847,7 +3978,6 @@ async function runSelfReviewCliCommandPinned(
       };
       if (opts.json || opts.save !== undefined) results.push(refused);
       if (!opts.json) deps.print(`\n━━ PR ${pr} (${primaryModel}) ━━\n${renderStaleRefusal(diffRead)}\n${reviewerContextStatus}`);
-      releaseCapClaim();
       continue;
     }
     // ⭐ 머지된 PR 만 머지 커밋 detached worktree 에서 리뷰한다 — main 최신이 아니라 그 PR 이 머지된 시점의 코드를 본다.
@@ -4058,7 +4188,7 @@ async function runSelfReviewCliCommandPinned(
       // An OP-authorized cap review must produce its real verdict even if the
       // stale-reopen streak remains over threshold. The one-use claim prevents
       // another same-head attempt; preserve the loop state for observability.
-      const capReviewClaimed = Boolean(claimedCapPath) || opts.reviewerMixCapClaimed === true;
+      const capReviewClaimed = Boolean(capAttempt.finish);
       const postReviewLoopPolicy = decideReviewCapPolicy({ pr, head: diffRead.headCommit, previousReviewCount: previousRoundCount,
       opAllowlisted: opAllowed, overCapReason: reason,
         priorAuthorization: authorization !== undefined && opAllowed,
@@ -4265,7 +4395,6 @@ async function runSelfReviewCliCommandPinned(
       const reviewError = { reviewErrorCode: 'acp-review-failed' as const, reviewErrorBackend: canonicalizeBackendId(acpBackend) };
       if (opts.json || opts.save !== undefined) results.push({ pr, model: primaryModel, error: err, ...review, verdict: null, ...reviewError, ...reviewProvenance, ...respondedOutput, ...reviewerSelection, ...reviewCwdOutput, ...provenance, ...contextOutput });
       if (!opts.json) deps.error(`PR ${pr}: ${err} [${reviewError.reviewErrorCode}: ${safeLogText(review.failureReason || 'reviewed=false', 400)}]\n${renderProvenance(diffRead)}\n${reviewerContextStatus}`);
-      releaseCapClaim();
       failed += 1;
       continue;
     }
@@ -4361,12 +4490,14 @@ async function runSelfReviewCliCommandPinned(
           canonicalResultPath: path, normalized,
           ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
         recordSavedReviewStage(pr, diffRead.headCommit, placedBrain?.reviewer ?? selectedModel, normalized.result, placedBrain?.fallback);
+        capAttempt.markSaved?.();
         const classificationStatus = requestSavedClassification({ path, pr, head: diffRead.headCommit,
           result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
           currentHead: () => { const current = prHeadCommit(pr, deps); return current.state === 'known' ? current.value : undefined; } });
         if (opts.classificationFrom || opts.classificationTo) deps.log('review.classification-request', { pr, head: diffRead.headCommit, status: classificationStatus });
         if (normalized.count > 0 && opts.save === undefined) deps.log('mustfix-normalized', { pr, head: diffRead.headCommit, count: normalized.count });
       } catch (error) {
+        if (capAttempt.markSaved) failed += 1;
         deps.error(`PR ${pr}: 리뷰 결과 저장 실패 (${path}): ${error instanceof Error ? error.message : String(error)}`);
       }
     }
@@ -4431,8 +4562,7 @@ async function runSelfReviewCliCommandPinned(
       if (!landingGateAdmitted || review.reviewed !== true || reviewInvalid || !canonicalResultPath
         || diffRead.headCommitState !== 'known' || diffRead.currentHeadCommitState !== 'known'
         || diffRead.currentHeadCommit !== diffRead.headCommit || !COMMIT_OID.test(diffRead.headCommit)) {
-        releaseCapClaim();
-        deps.error(`PR ${pr}: 상한 예외 리뷰 결과가 저장 가능한 상태가 아니어서 승인 사용 기록을 되돌렸습니다.`);
+        deps.error(`PR ${pr}: The extra review produced no result that could be saved.`);
       } else {
         const rawResult = results.at(-1);
         // r25 — JUD-C #129044: 상한 예외 경로의 같은 패턴 — 가드 뒤 버려지는 폴백은 빈 객체로 타입을 맞춘다.
@@ -4445,9 +4575,9 @@ async function runSelfReviewCliCommandPinned(
           await persistReviewedResult({ enriched: rawResult, pinnedHead: diffRead.headCommit, pr,
             canonicalResultPath, normalized,
             ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
+          capAttempt.markSaved?.();
           if (normalized.count > 0) deps.log('mustfix-normalized', { pr, head: diffRead.headCommit, count: normalized.count });
         } catch (error) {
-          releaseCapClaim();
           failed += 1;
           deps.error(`PR ${pr}: 상한 예외 리뷰 결과 저장 실패${canonicalResultPath ? ` (${canonicalResultPath})` : ''}: ${error instanceof Error ? error.message : String(error)}`);
         }

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: LLM-POLICY-POD-SNAPSHOT
+    module: src/ux-sim/sim-world/guardian/llm-policy-pod-snapshot.ts

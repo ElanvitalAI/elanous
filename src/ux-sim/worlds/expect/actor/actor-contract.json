@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "actor/ACTOR-CONTRACT": {
+      "expect": "green",
+      "reason": "Synthetic ACP tiles create owned pane rows, close once across exit and destroy, publish deduplicated state heartbeats, and remain usable when registration fails. World judgment flags an observed legacy tile without a declaration.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

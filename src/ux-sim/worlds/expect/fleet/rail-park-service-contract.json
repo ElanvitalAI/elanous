@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RAIL-PARK-SERVICE-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "RAIL-PARK-SERVICE-ADAPTERS-1: terminal, resume and requeue receipts preserve durable work identity and reconcile idempotently after reload."
+    }
+  }
+}

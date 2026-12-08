@@ -16,3 +16,10 @@ test('a tool result yields cards for path fields and lone URIs, not for log line
   expect(mcpResultPdfs({ summary: 'Rendered 1 page to /tmp/out/weekly.pdf', file: { path: '/tmp/out/weekly.pdf', pageCount: 1 } }))
     .toEqual([{ href: '/tmp/out/weekly.pdf', pages: 1 }]);
 });
+
+test('a decision without a recommendation in its source still renders, with the recommendation skipped', async () => {
+  const { parseDecisionJson } = await import('./rich-widgets');
+  const card = parseDecisionJson(JSON.stringify({ id: 'AI-B', title: 'AI-B GPU budget', background: ['GPU 140%'], options: [{ id: 'a', label: 'Approve' }, { id: 'b', label: 'Hold' }], recommendation: null, deadline: '2026-12-09T18:00:00+09:00' }));
+  expect(card?.recommendation).toEqual({ skipped: true, reason: 'No recommendation in the source' });
+  expect(parseDecisionJson(JSON.stringify({ title: 'x', background: [], options: [{ id: 'a', label: 'A' }], recommendation: { option: 'z', why: 'no such option' }, deadline: '2026-12-09T18:00:00+09:00' }))).toBeNull();
+});

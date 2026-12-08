@@ -33,10 +33,9 @@ import {
   flattenLlmContent,
 } from '../acp/content-blocks.js';
 import { debug } from '../debug/log.js';
-import { streamLLM, type LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { resolveAutoRoute, lookupLlmTierSpec, logRouterDecision } from '../model-tier/index.js';
-import type { LlmRunner } from '../model-tier/preset-suggest-llm.js';
+import { resolveAutoRoute, logRouterDecision } from '../model-tier/index.js';
 import type {
   AcpPromptResult,
   AcpUpdateCallback,
@@ -248,27 +247,9 @@ export class ElanousBuiltinTurnRunner implements LlmTurnRunner {
       if (!ar?.enabled) return undefined;
       const provider = cfg.llm.provider;
 
-      // Hybrid escalation: when enabled, the classifier runs on the
-      // provider's BUDGET-tier model so the routing decision itself is
-      // cheap (a small model deciding whether the real turn needs a big
-      // one). Heuristic-only otherwise — zero extra LLM cost.
-      let runLlm: LlmRunner | undefined;
-      if (ar.useClassifierLlm) {
-        const cheap = lookupLlmTierSpec(provider, 'budget').model;
-        runLlm = async (msgs) => {
-          let full = '';
-          await streamLLM(
-            msgs.map((m) => ({ role: m.role, content: m.content })) as LLMMessage[],
-            (_delta, all) => { full = all; },
-            { model: cheap },
-          );
-          return full;
-        };
-      }
-
       const route = await resolveAutoRoute(
         { text: userText, kind: 'task', toolCount: this.options.tools.length },
-        { provider, runLlm },
+        { provider, useJev: ar.useClassifierLlm === true },
         { enabled: true, applyNuance: ar.applyNuance === true },
       );
       if (!route) return undefined;
@@ -287,6 +268,7 @@ export class ElanousBuiltinTurnRunner implements LlmTurnRunner {
           tier: route.tier,
           model: route.model,
           source: route.source,
+          confidence: route.confidence,
           rationale: route.rationale,
         });
       }

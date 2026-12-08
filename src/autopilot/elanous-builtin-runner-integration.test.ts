@@ -19,7 +19,7 @@
 // behavior (per-test 다른 onText/onToolCall 의 시퀀스) 는 mock state
 // (`__mockRunCoreTurn`) 통해 inject.
 
-import { describe, test, expect, beforeEach, mock } from 'bun:test';
+import { describe, test, expect, beforeEach, mock, spyOn } from 'bun:test';
 import type { CoreTurnContext, CoreTurnResult, CoreTurnStopReason } from '../core-turn/types.js';
 import type { LLMMessage } from '../llm.js';
 import type { ContentBlock, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
@@ -416,6 +416,26 @@ describe('ElanousBuiltinTurnRunner — integration (mocked runCoreTurn)', () => 
     ], () => {});
 
     expect(mockState.lastCtx?.userText).toBeUndefined();
+  });
+
+  test('an explicit model bypasses automatic routing for ambiguous text', async () => {
+    const runner = new ElanousBuiltinTurnRunner({
+      sessionId: 'sid-int-pinned',
+      tools: [],
+      dispatchTool: noopDispatch(),
+      modelOverride: 'claude-opus-4-7',
+    });
+    const autoRoute = spyOn(
+      runner as unknown as { resolveAutoRouteModel(text: string): Promise<string | undefined> },
+      'resolveAutoRouteModel',
+    );
+    try {
+      await runner.prompt([{ type: 'text', text: 'Could you help put together an agenda for the team offsite next month?' }], () => {});
+      expect(autoRoute).not.toHaveBeenCalled();
+      expect(mockState.lastCtx?.modelOverride).toBe('claude-opus-4-7');
+    } finally {
+      autoRoute.mockRestore();
+    }
   });
 
   test('modelOverride + maxToolTurns 가 forward', async () => {

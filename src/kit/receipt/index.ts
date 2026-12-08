@@ -155,8 +155,7 @@ export function listPregateReceiptDirs(pr: number, lane: PregateLane, seatState:
 }
 
 /** Index all receipt directory paths in one lane by PR number (one readdir per call). */
-export function indexPregateReceiptDirs(seatState: string, lane: PregateLane): Map<number, string[]> {
-  const root = pregateLaneDir(lane, seatState);
+export function indexPregateReceiptDirs(seatState: string, lane: PregateLane, root = pregateLaneDir(lane, seatState)): Map<number, string[]> {
   const out = new Map<number, string[]>();
   if (!existsSync(root)) return out;
   for (const name of readdirSync(root)) {
@@ -175,15 +174,20 @@ export function indexPregateReceiptDirs(seatState: string, lane: PregateLane): M
  * This index is still one readdir per lane while the lane is unchanged (a tick reads it once), and it reads the lane again as soon
  * as the lane directory changed (a receipt dir was added, renamed or removed) — one stat per lookup.
  */
-export function freshPregateReceiptIndex(seatState: () => string, o: { stamp?: (dir: string) => number | null } = {}): (pr: number, lane?: PregateLane) => string[] {
+export function freshPregateReceiptIndex(seatState: () => string, o: {
+  stamp?: (dir: string) => number | null;
+  /** A lane root other than `<seat-state>/RES/evidence/<lane>` (undefined = that default). */
+  root?: (lane: PregateLane, seatState: string) => string | undefined;
+} = {}): (pr: number, lane?: PregateLane) => string[] {
   const stamp = o.stamp ?? ((dir: string) => { try { return statSync(dir).mtimeMs; } catch { return null; } });
   const memo = new Map<PregateLane, { root: string; at: number | null; index: Map<number, string[]> }>();
   return (pr, lane = 'PREGATE-GREEN') => {
-    const root = pregateLaneDir(lane, seatState());
+    const state = seatState();
+    const root = o.root?.(lane, state) ?? pregateLaneDir(lane, state);
     const at = stamp(root);
     let m = memo.get(lane);
     if (!m || m.root !== root || m.at !== at || at === null) {
-      m = { root, at, index: indexPregateReceiptDirs(seatState(), lane) };
+      m = { root, at, index: indexPregateReceiptDirs(state, lane, root) };
       memo.set(lane, m);
     }
     return m.index.get(pr) ?? [];

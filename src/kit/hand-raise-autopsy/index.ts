@@ -16,6 +16,7 @@ export interface HandRaiseEvidence {
   readonly rootCause?: HandRaiseRootCause;
   readonly hand?: string;
   readonly answeredBy?: string;
+  readonly refs?: readonly string[];
 }
 
 export interface HandRaiseRootCauseRule {

@@ -8,10 +8,10 @@ import { DESKTOP_APPS } from '@/lib/apps-client';
 import { AppsView } from './AppsView';
 
 const card = { id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor · KD class', description: 'Take a photo.', verified: true,
-  source: 'space', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: '1.0.0|https://photo-booth--kd.elanous.app/|camera' };
+  source: 'shared', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: '1.0.0|https://photo-booth--kd.elanous.app/|camera' };
 const rows = [
   { id: 'mine', label: 'My apps', empty: 'No apps yet.', apps: [] },
-  { id: 'space', label: 'From your space', empty: 'Nothing yet.', apps: [card] },
+  { id: 'shared', label: 'Shared with you', empty: 'Nothing yet.', apps: [card] },
   { id: 'market', label: 'Marketplace', empty: 'None.', apps: [] },
 ];
 const originals = { window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement, Node: globalThis.Node, Event: globalThis.Event,
@@ -52,7 +52,7 @@ test('three rows from one search · Run asks the one line first · Allow opens t
   const daemon = { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: '', setSessionId: () => {} };
   await act(async () => root.render(createElement(DaemonContext.Provider, { value: daemon }, createElement(AppsView, { go: (u: string) => went.push(u) }))));
   await tick();
-  expect([...host.querySelectorAll('[data-elanous-apps-row] h2')].map((h) => h.textContent)).toEqual(['My apps', 'From your space', 'Marketplace']);
+  expect([...host.querySelectorAll('[data-elanous-apps-row] h2')].map((h) => h.textContent)).toEqual(['My apps', 'Shared with you', 'Marketplace']);
   expect(host.querySelector('input[type=search]')?.getAttribute('placeholder')).toBe(DESKTOP_APPS.searchPlaceholder);
   const text = host.querySelector('[data-elanous-app-card="photo-booth"]')?.textContent ?? '';
   for (const piece of ['Photo Booth', 'Instructor · KD class', 'Take a photo.', 'Verified', 'Run']) expect(text).toContain(piece);

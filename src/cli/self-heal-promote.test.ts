@@ -66,7 +66,7 @@ describe('self observe — 2층 인지(반복 꼴 → 결함 승격 후보)', ()
   test('칸 초안 문면: ELANOUS_TRACK=OP eln release checklist add <칸이름> --version <다음판> — 붙여 넣을 한 줄', () => {
     const draft = promotionDraft('ELN-OP-SELF-AB12CD34', '9.9.99', 2, 'sig|x', '사유', '2026-11-23T09:40:00.000Z');
     expect(draft).toBe(
-      'ELANOUS_TRACK=OP eln release checklist add ELN-OP-SELF-AB12CD34 --version 9.9.99'
+      'ELANOUS_TRACK=OP eln release checklist add ELN-OP-SELF-AB12CD34 --version 9.9.99 --proof-universe test --proof-command \'<완료를 재는 한 줄>\''
       + ' — 근거: ELN-OP-SELF-HEAL-1123 2층 «같은 꼴 2회 = 결함 승격» · 서명 sig|x'
       + ' · 사유 사유 · 마지막 관측 2026-11-23T09:40:00.000Z',
     );

@@ -1,0 +1,20 @@
+graph_id: weekly-rnd-package
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+entry_node: compute
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: compute, kind: gate, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
+  - { node_id: render-pdf, kind: gate, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
+  - { node_id: ko-book, kind: gate, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
+  - { node_id: autopsy, kind: observe, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: compute, on: outcome, map: { ok: render-pdf, fail: autopsy } }
+  - { from: render-pdf, on: outcome, map: { ok: ko-book, fail: autopsy } }
+  - { from: ko-book, on: outcome, map: { ok: verify, fail: autopsy } }
+  - { from: verify, on: outcome, map: { ok: done, fail: autopsy } }
+  - { from: autopsy, on: outcome, map: { fail: failed } }

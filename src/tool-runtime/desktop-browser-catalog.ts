@@ -23,6 +23,8 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_import_session',
   // ELANOUS-BROWSER-OTP-AUTOFILL (0.4.6)
   'desktop_browser_fill_otp',
+  // BROWSER-OAUTH-ADAPTER (0.4.7)
+  'desktop_browser_oauth',
 ] as const;
 
 export type DesktopBrowserToolName = (typeof DESKTOP_BROWSER_TOOL_NAMES)[number];

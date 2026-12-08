@@ -1,0 +1,5 @@
+schema: 1
+world: actor
+scenarios:
+  - id: ACTOR-CONTRACT
+    module: src/ux-sim/sim-world/actor/actor-contract.ts

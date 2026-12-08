@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-REPAIR-40558-AUDIT
+    module: src/ux-sim/sim-world/land/land-repair-40558-audit.ts

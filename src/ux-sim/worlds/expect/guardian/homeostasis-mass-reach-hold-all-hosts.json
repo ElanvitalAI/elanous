@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOMEOSTASIS-MASS-REACH-HOLD-ALL-HOSTS": {
+      "expect": "green",
+      "reason": "A fleet-wide reach failure preserves placement and logs an observer fault. A successful reach probe clears a reach hold with unknown disk.",
+      "greenSince": "2026-12-08 HOMEOSTASIS-MASS-REACH-HOLD-ALL-HOSTS"
+    }
+  }
+}

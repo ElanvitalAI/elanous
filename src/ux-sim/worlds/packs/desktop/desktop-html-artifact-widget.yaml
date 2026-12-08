@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-HTML-ARTIFACT-WIDGET
+    module: src/ux-sim/sim-world/desktop/desktop-html-artifact-widget.ts

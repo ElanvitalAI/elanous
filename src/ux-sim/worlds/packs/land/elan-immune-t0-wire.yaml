@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: ELAN-IMMUNE-T0-WIRE
+    module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts
+  - id: ELAN-IMMUNE-T0-WIRE-EDGE
+    module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts
+  - id: ELAN-IMMUNE-T0-WIRE-EVENT
+    module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts

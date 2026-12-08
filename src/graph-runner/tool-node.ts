@@ -42,6 +42,7 @@ export interface GraphToolMcpInvocation {
 export type GraphToolFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export interface GraphToolNodeDeps {
+  readonly receiptRollupAfterArchive?: (day: string) => void;
   readonly fetch?: GraphToolFetch;
   readonly runBash?: WorkflowDeps['runBash'];
   readonly runSkill?: WorkflowDeps['runSkill'];
@@ -66,6 +67,7 @@ export interface ExecuteGraphToolNodeInput {
   readonly nodeSecrets: Readonly<Record<string, string>>;
   readonly declaredCredentialEnvNames?: Iterable<string>;
   readonly root: string;
+  readonly stateRoot?: string;
   readonly artifactsDir: string;
   readonly signal?: AbortSignal;
   readonly onSecretValues?: (values: readonly string[]) => void;
@@ -537,6 +539,8 @@ export async function executeGraphToolNode(input: ExecuteGraphToolNodeInput): Pr
         ...(entry.run.kit.action ? { action: entry.run.kit.action } : {}),
         inputs,
         root,
+        stateRoot: input.stateRoot,
+        receiptRollupAfterArchive: deps?.receiptRollupAfterArchive,
         artifactsDir,
       }));
     }

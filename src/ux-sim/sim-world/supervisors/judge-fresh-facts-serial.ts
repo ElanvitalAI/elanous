@@ -59,6 +59,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           });
           if (!('envelope' in measured)) throw new Error('Worker envelope missing');
           const path = writeEnvelope(home, measured.envelope);
+          store.write({ ...job, status: 'done', host: 'sim-worker', result: { rc: 0 } });
           const corrupt = mode === 'reject' && rejects[pr - 41001];
           if (corrupt) writeFileSync(path, JSON.stringify({ ...measured.envelope, ...corrupt }));
         }

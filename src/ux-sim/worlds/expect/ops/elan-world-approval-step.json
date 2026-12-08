@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-WORLD-APPROVAL-STEP": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "One world approval precedes all push work; missing and rejected answers start no work."
+    }
+  }
+}

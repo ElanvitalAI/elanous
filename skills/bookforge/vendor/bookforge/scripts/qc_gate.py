@@ -31,7 +31,8 @@ Gates (pagination.md §7):
 Writes <book_dir>/gate-report.json. On PASS copies draft/book.pdf -> final/<slug>.pdf.
 Exit 0 = PASS, 1 = FAIL. (G6 visual judgement is the agent's job on the contact sheet.)
 """
-import json, math, re, shutil, sys, unicodedata
+import json
+import re, math, re, shutil, sys, unicodedata
 from collections import Counter
 from numbers import Real
 from pathlib import Path
@@ -665,6 +666,15 @@ def g3_collide_page(recs):
     return hits
 
 
+def _is_colophon_text(text, title):
+    """The colophon line the styles print: «<title> · <author> · <date> 발행» — the title opens the line and «발행» closes it.
+    A short last body page that merely mentions 발행 (e.g. «발행 일정») stays a body page."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    title = (title or "").strip()
+    return bool(title) and len(lines) <= 4 and any(
+        l.startswith(title) and re.search(r"·\s*발행$|\s발행$", l) for l in lines)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit("usage: python3 scripts/qc_gate.py <book_dir> [--strict-pages]")
@@ -971,8 +981,13 @@ def main():
         for p in g14[axis]["problems"]:
             fails.append(f"G14-{axis}: {p}")
     report["warns"] += g14["D"].get("warns", []) + g14["E"].get("warns", [])
+    # 판권면 = 브랜드 문구(«bookforge … 조판») 또는 «<책 제목> · … 발행» 판권 줄로 된 마지막 면. 엘라누스 래퍼
+    # (render_manuscript.py)는 사용자 문서에서 bookforge 크레디트를 지운다 — 브랜드 문구만 보면 판권면을
+    # 본문 끝 면으로 오인해 실제 마지막 본문 면이 중간면 G7-MID로 떨어진다(12-08 주간 R&D 한국어 PDF).
     colophon_pages = {i + 1 for i, t in enumerate(page_texts)
-                      if "bookforge" in t and "조판" in t and i + 1 >= (ch_starts[-1] if ch_starts else 1)}
+                      if i + 1 >= (ch_starts[-1] if ch_starts else 1) and (
+                          ("bookforge" in t and "조판" in t)
+                          or (i + 1 == n and _is_colophon_text(t, book.get("title", ""))))}
     fullbleed = {p["page"] for p in pages
                  if p["imgarea"] >= 0.60 or p.get("vecarea", 0) >= 0.60}
     # float 밀림 면제(구조 파생): 다음 면 첫 블록(통짜 표·그림)이 이 면 잔여 공간보다 크면
