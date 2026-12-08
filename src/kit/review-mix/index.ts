@@ -321,7 +321,7 @@ export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer:
   for (const r of REVIEWERS) {
     // REVIEW-REFUSAL-NOT-REVIEWER: a refused PR (delta-base-invalid · waiver-needed) says nothing about the reviewer — neither a
     // failure nor a success; it never enters the streak (12-06 16:2x: terra ⊕ claude-acp out 60 min on refusals alone).
-    const mine = results.filter((x) => x.reviewer === r && x.refused !== true).sort((a, b) => a.at - b.at).slice(-streak.runs);
+    const mine = results.filter((x) => (x.reviewer === r || (r === 'terra' && x.reviewer.startsWith('gpt-') && x.reviewer.endsWith('-terra'))) && x.refused !== true).sort((a, b) => a.at - b.at).slice(-streak.runs);
     if (mine.length < streak.runs || !mine.every((x) => x.failed && !x.overload)) continue;
     const last = mine[mine.length - 1]!.at;
     if (now - last < streak.blockMin * 60_000) out[r] = `${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;

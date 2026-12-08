@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evaluateVmStartEligibility, projectHostReadiness, readHostReadiness } from './host-readiness.js';
+import * as hostReadiness from './host-readiness.js';
 import { collectHostReadinessTick } from './host-readiness-collector.js';
 import { readResourceLedger, recordHostReadinessHeartbeat, type HostReadinessHeartbeat } from './resource-ledger.js';
 
@@ -30,6 +31,35 @@ test('VM start preserves existing eligibility without prohibitions', () => {
     .toEqual({ eligible: true });
   expect(evaluateVmStartEligibility({ eligible: false, keepOff: false, keepOn: true, state: 'active' }))
     .toEqual({ eligible: false, reason: 'ineligible' });
+});
+
+const vmStartEligible = hostReadiness.vmStartEligible;
+const startHost = { roles: ['gate'] as const, paid: true, paidApproved: true, hq: false, state: 'active' as const };
+
+test('denies VM start when keep-off is set', () => {
+  expect(vmStartEligible({ ...startHost, keepOff: true }, 'gate')).toBe(false);
+});
+
+test('denies VM start when retired', () => {
+  expect(vmStartEligible({ ...startHost, state: 'retired' }, 'gate')).toBe(false);
+  expect(vmStartEligible({ ...startHost, state: 'retired', keepOn: true }, 'gate')).toBe(false);
+});
+
+test('denies VM start when keep-on and keep-off are both set', () => {
+  expect(vmStartEligible({ ...startHost, keepOn: true, keepOff: true }, 'gate')).toBe(false);
+});
+
+test('allows an eligible VM, including with keep-on', () => {
+  expect(vmStartEligible(startHost, 'gate')).toBe(true);
+  expect(vmStartEligible({ ...startHost, keepOn: true }, 'gate')).toBe(true);
+});
+
+test('preserves the existing role, paid approval and HQ start restrictions', () => {
+  expect(vmStartEligible({ ...startHost, paid: false }, 'gate')).toBe(false);
+  expect(vmStartEligible({ ...startHost, paidApproved: false }, 'gate')).toBe(false);
+  expect(vmStartEligible({ ...startHost, hq: true }, 'gate')).toBe(false);
+  expect(vmStartEligible(startHost, 'test')).toBe(false);
+  expect(vmStartEligible({ ...startHost, state: 'removed' }, 'gate')).toBe(false);
 });
 
 // Source: BRIEF-LOCAL-FIRST-PLACEMENT-1111.md, rubric v1; samples span the four host grades and stale heartbeat boundary.

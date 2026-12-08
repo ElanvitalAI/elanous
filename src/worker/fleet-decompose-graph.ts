@@ -8,6 +8,7 @@
 //   fan-out      flow: map-reduce@1 core (runMapReduceMap · one shard per lane · reduce aggregate = aggregate@1 checks · decide)
 //   final-verify check: ports.verifyParent — the parent's done-when / sim scene
 //   design-card  human: ports.raiseCard · block: ports.markBlocked (the autopsy)
+import { contractFromGoal } from '../kit/goal-contract/index.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerRegistry } from '../graph-runner/in-process-registry.js';
 import {
   cellPart, decomposePrompt, newLaneMemo, parseCellText, scoutCandidates, parsePlanText, planLanes, runLane, sizeGoal, verifyPlan, GOAL_DECOMPOSE_GRAPH_PATH,
@@ -62,7 +63,7 @@ function goalOf(ctx: InProcessHandlerContext): DecomposeGoal {
   const g = isObj(input) && isObj(input.goal) ? input.goal : null;
   if (!g || typeof g.goal !== 'string' || typeof g.id !== 'string') throw new Error('goal-decompose: input.goal {id, goal} is required');
   return {
-    id: g.id, goal: g.goal,
+    id: g.id, goal: g.goal, contract: g.contract,
     ...(typeof g.cellId === 'string' && g.cellId.trim() ? { cellId: g.cellId.trim() } : {}),
     ...(typeof g.parent === 'string' && g.parent.trim() ? { parent: g.parent.trim() } : {}),
     ...(Array.isArray(g.files) ? { files: g.files.filter((f): f is string => typeof f === 'string') } : {}),
@@ -125,7 +126,9 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
   const verify: InProcessHandler = (ctx) => {
     const plan = planOf(ctx) ?? { subcells: [] };
     const parseError = resultOf(ctx.outputs.decompose)?.parseError;
-    const v = verifyPlan(plan, policy, ports.pathState, goalOf(ctx).files ?? []);
+    const goal = goalOf(ctx);
+    const contract = contractFromGoal(goal);
+    const v = verifyPlan(plan, policy, ports.pathState, goal.files ?? [], 'value' in contract ? contract.value : undefined);
     const reasons = typeof parseError === 'string' ? [parseError, ...v.reasons] : [...v.reasons];
     if (reasons.length === 0) return { ok: true, outcome: 'ok', result: { ok: true, reasons: [], order: v.order, replans }, evidence: { handler: 'fleet-decompose-verify' } };
     if (replans >= policy.plan.maxReplans) return { ok: true, outcome: 'exhausted', result: { ok: false, reasons, order: [], replans }, evidence: { handler: 'fleet-decompose-verify', reasons } };

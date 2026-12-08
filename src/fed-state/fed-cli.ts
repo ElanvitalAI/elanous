@@ -75,12 +75,15 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const stalledLine = idle ? `stalled holders: ${idle.stalledHolders.length}${idle.stalledHolders.length ? ` (${idle.stalledHolders.map(h => h.seat).join(',')})` : ''}` : 'stalled holders: UNMEASURED';
   // TRAIN-BUNDLE-FIRST (대표 12-07 11:0x): cars per landing train ⊕ one-car share of the land train run ledger (green checks · window).
   const bundle = trainBundleLine(now, k.hours);
-  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, ...(bundle ? { landTrain: bundle.kpi } : {}), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), noPaneLine, stalledLine, ...(bundle ? [bundle.line] : []), ...(note ? [note] : [])].join('\n'));
+  const { savedSupplyWatermark } = await import('../kit/supply-watermark/kpi.js');
+  const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+  const supplyWatermark = savedSupplyWatermark(effectiveInstanceRoot());
+  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), noPaneLine, stalledLine, supplyWatermark, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
   return 0;
 }
 
 /** TRAIN-BUNDLE-FIRST: the «land train» KPI line from the tail of `<instance>/land-graph/train.jsonl` (null = no ledger / unreadable). */
-export function trainBundleLine(now: Date, hours: number, file?: string): { line: string; kpi: ReturnType<typeof import('../land-graph/train/plan.js').trainBundleKpi> & { target: number | null; partial: boolean } } | null {
+export function trainBundleLine(now: Date, hours: number, file?: string): { line: string; kpi: ReturnType<typeof import('../land-graph/train/plan.js').trainBundleKpi> & { target: number | null; partial: boolean }; upgradeGap: { handoffs: number; gapSec: number; partial: boolean } | null; upgradeGapLine: string } | null {
   try {
     const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
     const plan = require('../land-graph/train/plan.js') as typeof import('../land-graph/train/plan.js');
@@ -91,7 +94,7 @@ export function trainBundleLine(now: Date, hours: number, file?: string): { line
     const fd = openSync(path, 'r');
     let text = ''; let truncated = false;
     try { const size = fstatSync(fd).size; const len = Math.min(size, 4 * 1024 * 1024); truncated = len < size; const buf = Buffer.alloc(len); readSync(fd, buf, 0, len, size - len); text = buf.toString('utf8'); } finally { closeSync(fd); }
-    const rows = text.split('\n').flatMap((l) => { if (!l.includes('"train.check"') && !l.includes('"train.landed"')) return []; try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
+    const rows = text.split('\n').flatMap((l) => { if (!l.includes('"train.check"') && !l.includes('"train.landed"') && !l.includes('"train.upgrade-handoff"')) return []; try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
     // #43689 review: a tail that starts inside the window covers only part of it — say so (never a whole-window number)
     const sinceMs = now.getTime() - hours * 3_600_000;
     const firstAt = rows.length ? Date.parse(String(rows[0]!.at ?? '')) : NaN;
@@ -100,7 +103,13 @@ export function trainBundleLine(now: Date, hours: number, file?: string): { line
     const target = (() => { try { return plan.parseLandTrainPolicy(readFileSync(process.env.ELANOUS_LAND_TRAIN_POLICY ?? join(import.meta.dir, '../../graphs/policies/land-train.yaml'), 'utf8')).kpi?.carsPerLandingMin ?? null; } catch { return null; } })();
     const kpi = { ...plan.trainBundleKpi(rows, sinceMs), target, partial };
     const line = `land train: cars/landing train ${kpi.carsPerLanding ?? '-'} (target ≥ ${target ?? '?'}) · one-car trains ${kpi.soloShare === null ? '-' : `${Math.round(kpi.soloShare * 100)}%`} · landing trains ${kpi.landingTrains} · checks ${kpi.checks}${partial ? ' (partial window · ledger tail 4 MB)' : ''}`;
-    return { line, kpi };
+    const gaps = rows.filter(r => r.event === 'train.upgrade-handoff' && Date.parse(String(r.at)) >= sinceMs &&
+      Date.parse(String(r.at)) <= now.getTime() && typeof r.gapSec === 'number' && Number.isFinite(r.gapSec) && r.gapSec >= 0);
+    const upgradeGap = gaps.length ? { handoffs: gaps.length, gapSec: gaps.reduce((sum, r) => sum + Number(r.gapSec), 0), partial } : null;
+    const upgradeGapLine = upgradeGap
+      ? `upgrade gap: ${upgradeGap.gapSec.toFixed(3)} s / ${upgradeGap.handoffs} handoffs${partial ? ' (partial window)' : ''}`
+      : 'upgrade gap: UNMEASURED (no handoffs observed)';
+    return { line, kpi, upgradeGap, upgradeGapLine };
   } catch { return null; }
 }
 

@@ -44,7 +44,13 @@ test('Linux machine capture reads Homebrew formulae when brew exists on PATH', (
   mkdirSync(home);
   try {
     const brew = join(bin, 'brew');
-    writeFileSync(brew, '#!/bin/sh\ncase "$*" in tap) printf "custom/repo\\n" ;; *--cask*) printf "vendor/tools/sample-cask 1.2.3\\n" ;; *) printf "vendor/tools/sample-formula 1.2.3\\n" ;; esac\n');
+    writeFileSync(brew, `#!/bin/sh
+case "$*" in
+  tap) printf 'custom/repo\\n' ;;
+  'info --json=v2 --installed') printf '%s\\n' '{"formulae":[{"full_name":"vendor/tools/sample-formula","installed":[{"version":"1.2.3"}]}],"casks":[{"full_token":"vendor/tools/sample-cask","installed":"1.2.3"}]}' ;;
+  *) exit 1 ;;
+esac
+`);
     chmodSync(brew, 0o755);
     const profile = captureMachineProfile({ platform: 'linux', architecture: 'x64', home, path: bin });
     expect(profile.packages.manager).toBe('homebrew');
@@ -114,4 +120,19 @@ test('Linux machine capture rejects external symlinks, oversized dotfiles, and F
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test('brew command failure is not reported as unavailable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'machine-capture-failure-'));
+  try {
+    const brew = join(root, 'brew');
+    writeFileSync(brew, '#!/bin/sh\nprintf "broken\\n" >&2\nexit 1\n');
+    chmodSync(brew, 0o755);
+    const profile = captureMachineProfile({ platform: 'linux', home: root, path: root });
+    expect(profile.packages.status).toBe('failed');
+    expect(profile.packages.formulaeFailureClass).toBe('command-failed');
+    expect(profile.packages.casksFailureClass).toBe('command-failed');
+    expect(profile.packages.tapsFailureClass).toBe('command-failed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

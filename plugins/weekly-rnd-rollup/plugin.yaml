@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/plugin/v2
+id: weekly-rnd-rollup
+name: Weekly R&D rollup organ
+version: 0.1.0
+description: Three R&D divisions, one checked rollup and one owner sign-off
+organ: graphs/loop-agents/_organs/weekly-rnd-rollup/organ.yaml
+trust: builtin
+capabilities: [proc:elanous]
+skills:
+  - { id: weekly-rnd-rollup, path: skills/weekly-rnd-rollup }
+handlers:
+  weekly-rnd-package: { module: handlers/weekly-rnd-package.ts, export: run, skill: weekly-rnd-rollup }

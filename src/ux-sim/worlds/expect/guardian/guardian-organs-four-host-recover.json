@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-ORGANS-FOUR-HOST-RECOVER": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Unresponsive hosts trigger host-recover and emit both an action record and fire-receipt within one tick while never_auto and HQ hosts refuse."
+    }
+  }
+}

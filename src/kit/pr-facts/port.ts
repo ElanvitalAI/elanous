@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { SHA40 } from '../smart-merge/delta.js';
 import { launchKey, submit, type DeskStore, type JobKinds } from '../gate-desk/index.js';
 import type { CellIn, PrFacts } from '../../judge-butler/done-when.js';
@@ -11,27 +13,111 @@ export function createPrFactsPort(d: {
   by: string;
   prefetchMax: number;
   log: (outcome: string, row: { pr: number; head: string; old: string | null }) => void;
+  /** Test seam: the atomic key-list write (temp + rename). */
+  writeKeys?: (file: string, text: string) => void;
 }): NonNullable<CollectorDeps['envelope']> {
   let prefetched = 0;
+  // PR-FACTS-SUPERSEDE (12-08 17:1x live: 2003 queued for 278 PRs — the key carries the main ref, so every main move queued one more
+  // job per open PR and the old ones never left · input-flood clamp on the test lane): a fresh submit for a PR cancels that PR's
+  // still-queued jobs of older inputs. Queued only — running / done jobs keep the desk's own rules.
+  // Every port shares ONE per-PR key list in the desk (`pr-facts-by-pr/<pr>.keys`, rewritten under the desk lock
+  // `pr-facts-pr-<pr>`), so a submit sees the keys other ports added. A key whose cancel failed stays on the list and is retried
+  // by the next submit for that PR. The first submit for a PR without a list seeds it from one desk scan (cached per port,
+  // set only after the whole scan succeeded).
+  let queuedByPr: Map<string, string[]> | null = null;
+  const mine = new Map<string, Set<string>>();
+  const seed = (store: DeskStore, pr: string): string[] => {
+    if (!queuedByPr) {
+      const scanned = new Map<string, string[]>();
+      for (const j of store.list()) if (j.kind === 'pr-facts' && j.status === 'queued' && typeof j.params.pr === 'string') {
+        const keys = scanned.get(j.params.pr) ?? []; keys.push(j.key); scanned.set(j.params.pr, keys);
+      }
+      queuedByPr = scanned;
+    }
+    return queuedByPr.get(pr) ?? [];
+  };
+  // Queued → cancelled under the job's own lock: a job the desk launched after the scan (running) is left to the desk.
+  const cancelIfQueued = (store: DeskStore, key: string, nowMs: number): void => store.withLock(key, () => {
+    const cur = store.read(key);
+    if (cur?.status !== 'queued') return;
+    const at = new Date(nowMs).toISOString();
+    store.write({ ...cur, status: 'cancelled', updatedAt: at, endedAt: at });
+    store.event({ ev: 'cancelled', key, why: 'pr-facts-superseded' });
+  });
+  const listFile = (store: DeskStore, pr: string): string => join(store.root, 'pr-facts-by-pr', `${pr}.keys`);
+  const readList = (store: DeskStore, pr: string): string[] => {
+    const file = listFile(store, pr);
+    // no list yet: the desk scan (cached per port) ⊕ every key this port itself reserved for the PR
+    return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [...seed(store, pr), ...(mine.get(pr) ?? [])];
+  };
+  const writeList = (store: DeskStore, pr: string, keys: readonly string[]): void => {
+    const file = listFile(store, pr);
+    mkdirSync(join(store.root, 'pr-facts-by-pr'), { recursive: true });
+    (d.writeKeys ?? ((path: string, text: string) => {
+      const temp = `${path}.${process.pid}.tmp`;
+      writeFileSync(temp, text);
+      renameSync(temp, path);
+    }))(file, [...new Set(keys)].join('\n') + '\n');
+  };
+  /** Called inside the per-PR lock (see the port body): cancel every listed key but `keep`; keys whose cancel failed stay listed. */
+  const supersede = (store: DeskStore, pr: string, listed: readonly string[], keep: string, nowMs: number): void => {
+    const left: string[] = [];
+    for (const key of new Set(listed)) {
+      if (key === keep) continue;
+      try { cancelIfQueued(store, key, nowMs); } catch { left.push(key); }
+    }
+    writeList(store, pr, [...left, keep]);
+  };
   return (pr, head, old, prefetch) => {
     const current = d.inputs();
     if (!current || !SHA40.test(current.build) || !SHA40.test(head) || (old && !SHA40.test(old))) return undefined;
     const result = readVerifiedEnvelope(d.home, { ...current, pr, head, old });
-    d.log(result.status === 'reject' ? `reject:${result.why}` : result.status, { pr, head, old });
-    if (result.status === 'hit') return result.envelope.result;
+    if (result.status === 'hit') {
+      try {
+        const { store, kinds } = d.desk();
+        const kind = kinds.kinds.get('pr-facts');
+        const key = kind && launchKey(kind, prFactsJobParams({ ...current, pr, head, old }));
+        const job = key && store.read(key);
+        if (job && job.key === result.envelope.jobKey && job.kind === 'pr-facts' && job.status === 'done' &&
+            job.result?.rc === 0 && job.attempt === result.envelope.attempt && job.host === result.envelope.host) {
+          d.log('hit', { pr, head, old });
+          return result.envelope.result;
+        }
+      } catch { /* An unavailable ledger cannot establish the current generation. */ }
+      d.log('reject:generation', { pr, head, old });
+    } else {
+      d.log(result.status === 'reject' ? `reject:${result.why}` : result.status, { pr, head, old });
+    }
     if (prefetch && prefetched >= d.prefetchMax) return undefined;
     try {
       const { store, kinds } = d.desk();
       const kind = kinds.kinds.get('pr-facts');
       if (!kind) return undefined;
       const params = prFactsJobParams({ ...current, pr, head, old });
-      const existing = store.read(launchKey(kind, params));
-      // A corrupt/deleted result gets one repair offer. Running and failed jobs belong to the desk's retry policy.
-      const regate = 'envelope-repair';
-      if (!existing || (existing.status === 'done' && existing.params.regate !== regate)) {
-        if (prefetch) prefetched++;
-        submit(store, kinds, { kind: kind.id, by: d.by, params: existing ? { ...params, regate } : params }, Date.now());
-      }
+      const key = launchKey(kind, params);
+      // One serialized step per PR across every port and process: read · submit · supersede under the desk lock of this PR, so
+      // no other submit for the PR can land between this submit and its supersede.
+      store.withLock(`pr-facts-pr-${pr}`, () => {
+        const existing = store.read(key);
+        // A corrupt/deleted result gets one repair offer. Running and failed jobs belong to the desk's retry policy.
+        const regate = 'envelope-repair';
+        const now = Date.now();
+        // A cancelled job (superseded by another input that has since gone back) is submitted again — the desk requeues it.
+        if (!existing || existing.status === 'cancelled' || (existing.status === 'done' && existing.params.regate !== regate)) {
+          // The key is put on the PR's list BEFORE the submit: a list write that fails stops here (nothing queued unlisted),
+          // and once listed, a later failure leaves it on the list for the next submit to cancel.
+          const listed = readList(store, String(pr));
+          writeList(store, String(pr), [...listed, key]);
+          mine.set(String(pr), new Set([...(mine.get(String(pr)) ?? []), key]));
+          if (prefetch) prefetched++;
+          const out = submit(store, kinds, { kind: kind.id, by: d.by, params: existing?.status === 'done' ? { ...params, regate } : params }, now);
+          supersede(store, String(pr), listed, out.job.key, now);
+        } else if (existing.status === 'queued') {
+          // Already queued (listed by the reserve above): supersede again — idempotent — so older inputs' cancels catch up.
+          const listed = readList(store, String(pr));
+          supersede(store, String(pr), listed, key, now);
+        }
+      });
     } catch { /* desk failure cannot prevent the local read */ }
     return undefined;
   };

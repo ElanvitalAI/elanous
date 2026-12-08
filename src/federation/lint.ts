@@ -21,6 +21,15 @@ export interface LintInput {
 }
 export interface LintFinding { readonly level: 'error' | 'warning'; readonly code: string; readonly message: string }
 
+export function lintRemoteHostInventory(config: WorkspaceConfig, selfHost: string, registry: import('../els/hosts.js').HostRegistry): LintFinding[] {
+  const self = selfHost.trim().toLowerCase();
+  const expected = Object.entries(config.hosts).filter(([name, host]) => name.toLowerCase() !== self && host.ssh.toLowerCase() !== self).map(([name]) => name.toLowerCase()).sort();
+  const actual = registry.hosts.map(host => host.name.toLowerCase()).sort();
+  const problems = [registry.problem, ...registry.rejected].filter(Boolean);
+  if (problems.length || JSON.stringify(expected) !== JSON.stringify(actual)) return [{ level: 'error', code: 'remote-host-inventory', message: `els hosts.json differs from federation.yaml: expected [${expected.join(', ')}], actual [${actual.join(', ')}]${problems.length ? `; ${problems.join('; ')}` : ''}` }];
+  return [];
+}
+
 export function lintFederationDrift(i: LintInput): LintFinding[] {
   const out: LintFinding[] = [];
   const err = (code: string, message: string) => out.push({ level: 'error', code, message });

@@ -371,6 +371,7 @@ export function parsePaneRows(listJson: string): PaneRow[] {
         ...(typeof cap.parentPane === 'string' && cap.parentPane ? { parentPane: cap.parentPane } : {}),
         ...(typeof cap.cwd === 'string' && cap.cwd ? { cwd: cap.cwd } : {}),
         ...(typeof cap.group === 'string' ? { capsuleGroup: cap.group } : {}),
+        ...(typeof cap.groupLabel === 'string' && cap.groupLabel ? { capsuleGroupLabel: cap.groupLabel } : {}),
         ...(typeof cap.fanout === 'string' && cap.fanout ? { capsuleFanout: cap.fanout } : {}),
       });
     }

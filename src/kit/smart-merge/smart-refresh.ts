@@ -22,7 +22,7 @@
  * and again right before the push; a force-pushed or moved branch → head-moved) · a closed PR → closed · any git failure
  * before the push → error with nothing pushed. The worktree is always removed.
  */
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitAt, isAncestor, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
@@ -146,6 +146,32 @@ export function acquirePrLock(dir: string, pr: number, nowMs = Date.now()): (() 
   return null;
 }
 export const lockHolder = (dir: string, pr: number): string | null => { try { return readFileSync(join(dir, `pr-${pr}.lock`), 'utf8').trim(); } catch { return null; } };
+
+/**
+ * Remove leaked `git-smart-<pr>-*` temp worktree directories left behind by killed/timed-out repairs when no active
+ * `pr-<pr>.lock` holds that PR, then run `git worktree prune` if any directory was removed.
+ */
+export function sweepStaleSmartDirs(o: { tmpRoot?: string; lockDir?: string; repo?: GitRun; nowMs?: number } = {}): { removed: number } {
+  const tmpRoot = o.tmpRoot ?? tmpdir();
+  const lockDir = o.lockDir ?? join(tmpdir(), 'git-smart-locks');
+  const nowMs = o.nowMs ?? Date.now();
+  let entries: string[];
+  try { entries = readdirSync(tmpRoot); } catch { return { removed: 0 }; }
+  let removed = 0;
+  for (const name of entries) {
+    const m = /^git-smart-(\d+)-/u.exec(name);
+    if (!m) continue;
+    const lockPath = join(lockDir, `pr-${m[1]}.lock`);
+    let locked = false;
+    if (existsSync(lockPath)) {
+      try { locked = nowMs - statSync(lockPath).mtimeMs <= LOCK_STALE_MS; } catch { locked = false; }
+    }
+    if (locked) continue;
+    try { rmSync(join(tmpRoot, name), { recursive: true, force: true }); removed++; } catch { /* ignore */ }
+  }
+  if (removed > 0 && o.repo) o.repo(['worktree', 'prune']);
+  return { removed };
+}
 
 const sha = (r: { status: number | null; stdout: string }): string | null => { const s = r.stdout.trim().toLowerCase(); return r.status === 0 && SHA40.test(s) ? s : null; };
 

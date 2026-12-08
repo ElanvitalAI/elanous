@@ -87,6 +87,19 @@ export function resolvePython(deps: PythonDeps = {}): PythonResolution | null {
     const managed = managedPythonCandidate(managedPythonRoot(env, home), deps.readdir ?? ((p) => readdirSync(p)), exists);
     if (managed) return { path: managed, source: 'managed' };
   }
+  // Homebrew installs versioned binaries even when its unversioned python3 is absent from PATH.
+  if ((deps.platform ?? process.platform) === 'darwin') {
+    const bin = '/opt/homebrew/bin';
+    let names: string[] = [];
+    try { names = (deps.readdir ?? readdirSync)(bin) as string[]; } catch { /* Homebrew is optional. */ }
+    const versions = names.map((name) => /^python3\.(\d+)$/.exec(name))
+      .filter((match): match is RegExpExecArray => match !== null && Number(match[1]) >= 11)
+      .sort((a, b) => Number(b[1]) - Number(a[1]));
+    for (const match of versions) {
+      const candidate = join(bin, match[0]);
+      if (usable(candidate)) return { path: candidate, source: 'path' };
+    }
+  }
   for (const dir of (env.PATH ?? '').split(windows ? ';' : delimiter).filter(Boolean)) {
     const candidate = windows ? win32.join(dir, 'python.exe') : join(dir, 'python3');
     if (!usable(candidate)) continue;

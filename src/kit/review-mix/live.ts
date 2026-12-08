@@ -39,7 +39,7 @@ export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPoli
 }
 
 /** The `self review` refusal classes (PR state, not reviewer health) as they appear in a pre-`refused` row's failureReason. */
-const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid)\b/u;
+const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid|delta-diff-over-budget|main-merge-unknown|main-merge-resolution-unknown)\b/u;
 
 /** The lowest level across codex accounts (= is there any codex account with room); null = no decision available. */
 export function liveCodexLevel(): CodexLevel | null {

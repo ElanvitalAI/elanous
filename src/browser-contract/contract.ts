@@ -215,6 +215,9 @@ export class BrowserContract {
 
     const tried: Tried[] = [];
     for (const bodyId of candidates) {
+      if (needId === 'apart' && this.policy.bodies[bodyId]?.session === 'human') {
+        return fail('isolation-conflict', 'This page uses the person’s browser; apart work cannot use that session. Open a separate page instead.');
+      }
       if (!this.supports(bodyId, action)) { tried.push({ body: bodyId, code: 'missing-feature', detail: `${this.policy.bodies[bodyId]!.label} cannot ${action}` }); continue; }
       const ready = await this.ready(bodyId);
       if (!ready.ok) { tried.push({ body: bodyId, code: ready.code, detail: ready.detail }); continue; }

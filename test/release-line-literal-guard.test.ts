@@ -10,11 +10,14 @@ import { parseAllDocuments } from 'yaml';
  *   YAML/JSON (graphs/ · packs/) = `{board.current}` · `{board.working}` · `{board.next:N}` · `{board.released}` 토큰
  *   코드 (src/ · scripts/)       = `boardVersion()` · `activeBoardVersion()` · `releaseLine()` · `nextReleaseAfter()`
  * 판 번호 리터럴(0.3.x · 0.4.x)이 값으로 들어간 소비자 파일이 생기면 실패한다. 숫자 상한이 아니라 정합성 규칙이다:
+ * 값 안에 박힌 판 번호도 같다(공백 없는 경로·id — `fleet-goals-0.4.7` · 12-06 pipeline-check 가 이 틈으로 0.4.7 에 묶였다).
  * 허용 = 아래 표(이유 필수) — 지난 판을 일부러 고정한 것(c)과 역사·시뮬 고정값(b)만. 주석·시험·fixtures 는 보지 않는다.
  */
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BOARD = /^0\.[34]\.\d+$/u;
-const QUOTED_BOARD = /(['"`])0\.[34]\.\d+\1/u;
+/** A board inside a whitespace-free value — a path or id (`{seatState}/OP/fleet-goals-0.4.7` · `release/0.4.6`). Prose (with spaces) is history, not a value. */
+const EMBEDDED_BOARD = /^\S*(?<![\d.])0\.[34]\.\d+(?![\d.])\S*$/u;
+const QUOTED_BOARD = /(['"`])[^\s'"`]*(?<![\d.])0\.[34]\.\d+(?![\d.])[^\s'"`]*\1/u;
 
 /** (b) history / sim fixture · (c) pinned on purpose. Every row says why it is not «the current board». */
 const ALLOW: Record<string, string> = {
@@ -25,8 +28,10 @@ const ALLOW: Record<string, string> = {
   'src/a2a/agent-card.ts': 'c · A2A protocolVersion (an external protocol, not a board)',
   'src/graph-runner/release-pwa-known-issue.ts': 'c · the one-off 0.3.15 PWA waiver, keyed to that run on purpose',
   'src/graph-runner/runner.ts': 'c · the same 0.3.15 PWA waiver guard',
+  'src/graph-runner/release-known-issue-waiver.ts': 'c · the same 0.3.15 waiver — its gate-log path',
   'scripts/release-loop/publish-node.ts': 'c · the same 0.3.15 T6 PWA waiver',
   'scripts/release-loop/node-verdict.ts': 'c · the same 0.3.15 waiver verdict',
+  'src/release/public-launch-gate.ts': 'c · threshold — clean-Mac runtime evidence is required from 0.4.7 on (a fixed past board, not the current one)',
   // (b) history / sim / eval fixtures
   'src/judge-butler/sim.ts': 'b · sim world fixture board',
   'src/seat-memory/context-memory-upgrade-eval.ts': 'b · eval fixture snapshot',
@@ -35,6 +40,7 @@ const ALLOW: Record<string, string> = {
   'src/seat-loop/op-behavior-sim.ts': 'b · sim scenario fixture board',
   'src/graph-view/sim-scripts.ts': 'b · sim script fixture title',
   'src/tui/widgets/scenes/fixtures.ts': 'b · TUI scene fixture',
+  'src/kit/homeostasis/scenes.ts': 'b · daily-regression scene playbook text (release/0.4.6 push door) — scenario fixture',
   'src/kit/jud-kingdom-day/index.ts': 'b · the sim day view (runSimScene path) — fixture board',
   'scripts/experiments/run-shell-script-trial.ts': 'b · a past experiment stamped with its release',
 };
@@ -56,7 +62,7 @@ function yamlHits(path: string): string[] {
   try { docs = path.endsWith('.json') ? [JSON.parse(text)] : parseAllDocuments(text).map((d) => d.toJS()); } catch { return []; }
   const hits: string[] = [];
   const walk = (v: unknown, at: string): void => {
-    if (typeof v === 'string') { if (BOARD.test(v.trim())) hits.push(`${at} = ${v}`); }
+    if (typeof v === 'string') { const t = v.trim(); if (BOARD.test(t) || EMBEDDED_BOARD.test(t)) hits.push(`${at} = ${v}`); }
     else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${at}[${i}]`));
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, at ? `${at}.${k}` : k);
   };

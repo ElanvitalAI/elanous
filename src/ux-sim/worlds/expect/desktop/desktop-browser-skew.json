@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-SKEW": {
+      "expect": "green",
+      "greenSince": "2026-12-07 DESKTOP-BROWSER-SKEW",
+      "reason": "Terminal-mode Browser opens the browser on a desktop app older than the web app."
+    }
+  }
+}

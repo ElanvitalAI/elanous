@@ -65,3 +65,22 @@ export function settleRailBrowser(state: CellState, awaitingFocus: boolean): { r
   if (!cell || cell.poppedOut) return { state, awaitingFocus };
   return { state: focusCell(state, BROWSER_CELL_ID), awaitingFocus: false };
 }
+
+/**
+ * DESKTOP-BROWSER-SKEW (대표 12-07 23:4x minih: Terminal mode «Browser» did nothing — the right column kept chat + an empty
+ * side strip). The web app comes from the daemon and can be newer than the desktop app: the installed desktop
+ * (0.4.8-dev.0, built before #43071) has no cells wire, so «elanous-cells open browser» went nowhere. A desktop main that
+ * speaks the wire answers the page's «hello» with an `elanous:cells-native` event (RightPanel.pushCells); without that
+ * answer the page uses the older desktop's own line — the chat browser widget's «expand», which opens its side browser.
+ */
+export const OLD_DESKTOP_BROWSER_LINE = 'elanous-browser-widget {"kind":"expand"}';
+
+/**
+ * The console lines that open the browser. Main answered the hello → the cells wire alone. No answer (yet) → the cells line
+ * AND the older desktop's line: an older main ignores the first and opens its side browser on the second; a current main
+ * whose answer is still in flight opens the browser in its cell on the first, and the second only shows that same browser
+ * (expandFromWidget leaves the host as it is) — so the click is never dead and never lands in the wrong place.
+ */
+export function browserOpenConsoleLines(mainSpeaksCells: boolean): readonly string[] {
+  return mainSpeaksCells ? ['elanous-cells open browser'] : ['elanous-cells open browser', OLD_DESKTOP_BROWSER_LINE];
+}

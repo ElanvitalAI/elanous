@@ -164,6 +164,9 @@ export interface OrganTickDeps {
   assign?(need: OrganNeed): string | null | { readonly wait: string } | Promise<string | null | { readonly wait: string }>;
   /** The captain's closed choice (kit/elan-resident elanDecide in live use · scripted in sims). Absent = the rule. */
   decide?(input: ElanDecisionInput): Promise<ElanDecision>;
+  /** The live driver's reason the package is not delivered (card refused · no answer · stop) — an all-done dissolve says it instead
+   *  of «goal met». Absent = nothing withheld. */
+  readonly undelivered?: string;
 }
 
 /** What the organ asks the assignment door for — a need, never a body kind. */
@@ -259,7 +262,6 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     Object.assign(st, dormantState(spec.id), { phase: 'active', generation: gen, formedAt: nowIso, lastProgressAt: nowIso, lastTickAt: nowIso });
     delete st.stoppingReason;
     delete st.stoppingSince;
-    if (facts.liveUnits) st.liveUnits = clone(facts.liveUnits);
     st.channel = { name: `organ.${spec.id}.g${gen}`, topics: [...spec.signals.topics], subscribers: [...spec.signals.subscribers], signals: 0 };
     mv({ kind: 'convene', by: 'convener', units: inWindow.map(u => u.id), why: `${inWindow.length} units in ${spec.form.windowMin}m ≥ ${spec.form.unitsAtLeast}` });
     mv({ kind: 'open-channel', by: 'convener', why: `${st.channel.name} · topics ${st.channel.topics.length} · subscribers ${st.channel.subscribers.join(',')}` });
@@ -268,6 +270,8 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   } else {
     for (const u of inWindow) if (!st.units[u.id]) st.units[u.id] = { done: false, slot: null, files: [...(u.files ?? [])], everSplit: false, ...(u.role ? { role: u.role } : {}) };
   }
+
+  if (facts.liveUnits) st.liveUnits = clone(facts.liveUnits);
 
   // ── units the source no longer lists are done ──
   const open = new Set(facts.pending.map(u => u.id));
@@ -390,6 +394,11 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     (st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) > spec.dissolve.idleMin * MIN_MS);
   splitting: for (const member of taskRolesOf(spec)) {
     if (expired) break splitting;
+    const prerequisitesMet = (member.after ?? []).every(role => {
+      const upstream = Object.entries(st.units).filter(([id]) => roleOf(id) === role);
+      return upstream.length > 0 && upstream.every(([, u]) => u.done);
+    });
+    if (!prerequisitesMet) continue;
     const mine = loose.filter(id => roleOf(id) === member.role);
     if (!mine.length) continue;
     const lanes = hotFileLanes(mine.map(id => ({ id, goal: id, files: st.units[id]!.files })));
@@ -457,7 +466,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   const left = Object.entries(st.units).filter(([, u]) => !u.done).map(([id]) => id);
   let reason: string | null = null;
   if (st.stoppingReason) reason = st.stoppingReason;
-  else if (!left.length && !running().length && spec.dissolve.whenAllDone) reason = 'goal met — every unit done';
+  else if (!left.length && !running().length && spec.dissolve.whenAllDone) reason = deps.undelivered ? `package not delivered — ${deps.undelivered}` : 'goal met — every unit done';
   else if (left.length && !running().length && st.runsUsed >= spec.budget.elanRunsMax && spec.dissolve.onBudgetExhausted) {
     const choices = { 'dissolve-keep-memory': 'dissolve now, keep the memory, leave the units to the next formation', 'ask-owner': 'stay formed and ask the owner', 'extend-budget': 'launch more task Elans past the budget' };
     const input: ElanDecisionInput = { site: 'elan.organ.budget-out', choices, classes: { 'extend-budget': ['paid'] }, fenceAnswer: 'ask-owner',

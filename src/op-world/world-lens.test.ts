@@ -212,6 +212,8 @@ describe('OP-HELPERS-STABILIZE — «조력자 건강» line (helpers from the p
     expect(triggerHelperHealth(spec({ trigger: 't' }), [], NOW)).toEqual({ id: 'x', ok: false, why: 'never fired' });
     expect(triggerHelperHealth(spec({ trigger: 't' }), [f(5, 'running'), f(30, 'exception', 'graph   read failed')], NOW))
       .toEqual({ id: 'x', ok: false, why: 'exception 03:30Z graph read failed' });
+    expect(triggerHelperHealth(spec({ trigger: 't' }), [f(4, 'memo-skipped'), f(30, 'exception')], NOW))
+      .toEqual({ id: 'x', ok: true, why: 'memo-skipped 4m ago' });
     expect(triggerHelperHealth(spec({ trigger: 't' }), [f(61, 'done')], NOW)).toEqual({ id: 'x', ok: false, why: 'stale 1h01m' });
     expect(triggerHelperHealth(spec({ trigger: 't' }), [f(4, 'dispatched'), f(64, 'done')], NOW)).toEqual({ id: 'x', ok: true, why: 'dispatched 4m ago' });
   });

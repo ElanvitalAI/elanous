@@ -1465,10 +1465,23 @@ export async function reviewPullRequest(
   }
 }
 
+/** REVIEW-REFUSAL-REASON-VISIBLE (12-08 #44178): a review the CLI refused before it ran carries its reason in `error` and its
+ *  codes in `deltaRefusal` / `refusal`, not `failureReason` — the text line names them instead of «미상». */
+function refusalReasonText(r: ReviewResult): string {
+  const extra = r as ReviewResult & { error?: unknown; refusal?: unknown; deltaRefusal?: unknown };
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const reason = text(r.failureReason);
+  if (reason) return reason;
+  const codes = [text(extra.deltaRefusal), text(extra.refusal)].filter(Boolean).filter((c, i, a) => a.indexOf(c) === i);
+  const error = text(extra.error);
+  if (error) return codes.length ? `[${codes.join(' · ')}] ${error}` : error;
+  return codes.length ? codes.join(' · ') : '미상';
+}
+
 /** 리뷰 결과를 PR 코멘트/알림/CLI 용 markdown 으로 렌더. */
 export function renderReview(r: ReviewResult): string {
   // A review that never ran must not read as PASS anywhere it is rendered (PR body, comments, CLI) — 10-05 #23942·#24151.
-  if (r.reviewed === false) return `⚠️ 자율 PR 리뷰: 리뷰 안 돎 — 사유 ${r.failureReason?.trim() || '미상'} (통과 판정 아님)`;
+  if (r.reviewed === false) return `⚠️ 자율 PR 리뷰: 리뷰 안 돎 — 사유 ${refusalReasonText(r)} (통과 판정 아님)`;
   const icon = r.verdict === 'pass' ? '✅' : r.verdict === 'warn' ? '⚠️' : '⛔';
   const head = `${icon} 자율 PR 리뷰: ${r.verdict.toUpperCase()}`;
   const parts = [head];

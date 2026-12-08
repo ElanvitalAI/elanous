@@ -1,4 +1,4 @@
-// TEMP-HQ-SECURITY-ADVISORY (대표 12-03 20:4x «임시 본부 동안은 보안 리뷰는 스킵하는 것이 어떨까요?» · OP 동의)
+// SEC4-POST-LAND-A — the time-boxed security review switch for shared admission and land graph decide().
 //
 // S: the land graph waited every security-4 path PR for a reviewer PASS/WARN (`wait review-required · terra none`); with the HQ
 //    on a cloud host the reviewers are scarce and those PRs parked for hours.
@@ -50,8 +50,8 @@ export function parseSecurityReviewPolicy(text: string | null): SecurityReviewPo
     raw = p as Record<string, unknown>;
   } catch (e) { return blockingPolicy(`policy unparsable: ${e instanceof Error ? e.message : String(e)}`.slice(0, 160)); }
   const receiptLine = str(raw.receipt_line) ?? '';
-  const mode = raw.mode === 'advisory' ? 'advisory' : raw.mode === 'blocking' ? 'blocking' : null;
-  if (!mode) return blockingPolicy(`mode ${JSON.stringify(raw.mode)} is not blocking|advisory`, receiptLine);
+  const mode = (raw.mode === 'advisory' || raw.mode === 'post-land') ? 'advisory' : raw.mode === 'blocking' ? 'blocking' : null;
+  if (!mode) return blockingPolicy(`mode ${JSON.stringify(raw.mode)} is not blocking|advisory|post-land`, receiptLine);
   const whileV = raw.while === 'always' ? 'always' : raw.while === 'hq-temporary' || raw.while === undefined ? 'hq-temporary' : null;
   if (!whileV) return blockingPolicy(`while ${JSON.stringify(raw.while)} is not hq-temporary|always`, receiptLine);
   const pl = raw.post_land_review && typeof raw.post_land_review === 'object' ? raw.post_land_review as Record<string, unknown> : {};
@@ -96,7 +96,9 @@ export function loadSecurityReviewPolicy(path = SECURITY_REVIEW_POLICY_FILE): Se
 /** Live: the state for this tick (resource facts unreadable → HQ unknown → blocking under hq-temporary). */
 export function liveSecurityReviewState(now: Date, policy: SecurityReviewPolicy = loadSecurityReviewPolicy()): SecurityReviewState {
   let hqTemporary: boolean | null = null;
-  try { hqTemporary = hqIsTemporary(resourceFacts()); } catch { hqTemporary = null; }
+  if (policy.mode === 'advisory' && policy.while === 'hq-temporary') {
+    try { hqTemporary = hqIsTemporary(resourceFacts()); } catch { hqTemporary = null; }
+  }
   return securityReviewState(policy, { now, hqTemporary });
 }
 

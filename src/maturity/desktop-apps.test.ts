@@ -14,7 +14,7 @@ const entry = (over: Record<string, unknown>, extra: Partial<CatalogEntry> = {})
 
 describe('desktop-apps policy', () => {
   test('the shipped pack reads: three rows in order, 3 pins', () => {
-    expect(POLICY.rows.map((r) => r.id)).toEqual(['mine', 'space', 'market']);
+    expect(POLICY.rows.map((r) => r.id)).toEqual(['mine', 'shared', 'market']);
     expect(POLICY.recentMax).toBe(3);
   });
   test('a pack missing a row names its field', () => {
@@ -60,18 +60,18 @@ describe('manifest', () => {
 });
 
 describe('catalogRows', () => {
-  const space = { id: 'kd-class', name: 'KD class' };
-  test('installed only in My apps · space hides the market copy · one query over all three', () => {
+  const via = { code: 'ELN-KDCL-ASS2', name: 'KD class' };
+  test('installed only in My apps · shared hides the market copy · one query over all three', () => {
     const rows = catalogRows(POLICY, {
       installed: [{ id: 'timer', from: 'market', manifest: entry({ id: 'timer', name: 'Timer', permissions: [] }).manifest, verified: true, lastRunAt: '2026-12-06T09:00:00Z' }],
-      space: [entry({}, { space })],
+      shared: [entry({}, { via })],
       market: [entry({ publisher: 'Other' }), entry({ id: 'timer', name: 'Timer' }), entry({ id: 'notes', name: 'Notes', description: 'Write notes.' })],
       query: '',
     });
-    expect(rows.map((r) => [r.id, r.apps.map((a) => a.id)])).toEqual([['mine', ['timer']], ['space', ['photo-booth']], ['market', ['notes']]]);
+    expect(rows.map((r) => [r.id, r.apps.map((a) => a.id)])).toEqual([['mine', ['timer']], ['shared', ['photo-booth']], ['market', ['notes']]]);
     expect(rows[1]!.apps[0]!.publisher).toBe('Instructor · KD class');
     expect(rows[0]!.apps[0]!.needsConsent).toBe(false);
-    const q = catalogRows(POLICY, { installed: [], space: [entry({}, { space })], market: [entry({ id: 'notes', name: 'Notes', description: 'Write notes.' })], query: 'PHOTO' });
+    const q = catalogRows(POLICY, { installed: [], shared: [entry({}, { via })], market: [entry({ id: 'notes', name: 'Notes', description: 'Write notes.' })], query: 'PHOTO' });
     expect(q.map((r) => r.apps.length)).toEqual([0, 1, 0]);
   });
 });

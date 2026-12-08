@@ -33,6 +33,7 @@ import { HitlNotifier } from '@/components/hitl/HitlNotifier';
 import { TopBar, useTopBarWakeLock } from './TopBar';
 import { CompactTopBar } from './CompactTopBar';
 import { MobileBottomTabs } from './MobileBottomTabs';
+import { showMobileBottomTabs } from './mobile-tabs-rule';
 import { useCompactMode } from '@/lib/compact-mode';
 import type { ShellActivitySnapshot } from './activity-snapshot';
 import { useShellActivity } from './use-shell-activity';
@@ -144,7 +145,7 @@ export function AppShell({
           <main className="flex-1 overflow-auto min-w-0">{children}</main>
         </div>
         {!bareWebChat && <InstallBanner />}
-        {compact && !bareWebChat && <MobileBottomTabs />}
+        {showMobileBottomTabs({ compact, bareWebChat, userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent ?? '' }) && <MobileBottomTabs />}
       </div>
   );
 }

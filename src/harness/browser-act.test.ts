@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { performBrowserAction, type BrowserActionDeps, type BrowserActionRequest } from './browser-act.js';
+import { executeClick, performBrowserAction, type BrowserActionDeps, type BrowserActionRequest } from './browser-act.js';
 import type { CdpClient, CdpEventListener } from '../browser-cdp/client.js';
+import { simWorldScenarios } from '../ux-sim/sim-world/desktop/relay-drive.js';
 
 type LifecycleListener = (event: { method: string; params: Record<string, unknown> }) => void;
 
@@ -95,7 +96,51 @@ function runArmedAction(request: BrowserActionRequest, deps: BrowserActionDeps =
   return performBrowserAction(request, { loadWaitTimeoutMs: 40, ...deps });
 }
 
+test('signed-in browser_act relay drives the shared tab only after one-time approval', async () => {
+  const universeRoot = await mkdtemp(join(tmpdir(), 'browser-act-relay-'));
+  const events: unknown[] = [];
+  try {
+    const outcome = await simWorldScenarios[0]!.run({
+      universeRoot, recorder: { event: (_name: string, event: unknown) => events.push(event) },
+    } as never);
+    expect(outcome).toEqual({ ok: true });
+    for (const name of [
+      'signed-in operation waits on a card for the shared tab',
+      'no CDP before consent',
+      'approved snapshot drives only the shared tab',
+      'approval cannot be reused',
+    ]) expect(events).toContainEqual({ name, pass: true });
+  } finally {
+    await rm(universeRoot, { recursive: true, force: true });
+  }
+}, 30_000);
+
 describe('performBrowserAction', () => {
+  test('a trust errand cannot bypass the existing navigation-only refusal for submit', async () => {
+    const clicks: Array<{ x: number; y: number }> = [];
+    let cards = 0;
+    const client = fakeClient({ closeCalls: { value: 0 }, expressions: [], clickKind: 'submit', clicks });
+    await expect(executeClick(client, '#submit', 'navigation-only', 'https://shop.test/cart', undefined, undefined,
+      { dial: 'trust', actionKind: 'click' }, { raiseOnce: () => { cards++; throw new Error('unexpected card'); }, show: () => { throw new Error('unexpected show'); } }))
+      .rejects.toThrow('browser action refused (submit)');
+    expect(clicks).toHaveLength(0);
+    expect(cards).toBe(0);
+  });
+
+  test('a payment button declared as click still raises a card before clicking', async () => {
+    const clicks: Array<{ x: number; y: number }> = [];
+    let cards = 0;
+    const client = fakeClient({ closeCalls: { value: 0 }, expressions: [], clicks,
+      evaluationValue: { x: 120, y: 80, kind: 'submit', text: 'Pay', href: null } });
+    const ledger = {
+      raiseOnce: () => { cards++; throw new Error('card observed'); },
+      show: () => { throw new Error('unexpected show'); },
+    };
+    await expect(executeClick(client, '#pay', 'any', 'https://shop.test/cart', undefined, undefined,
+      { dial: 'trust', actionKind: 'click' }, ledger)).rejects.toThrow('browser action stopped (card-failed)');
+    expect(cards).toBe(1);
+    expect(clicks).toHaveLength(0);
+  });
   test('human-armed request accepts only the matching lifecycle load, validates the hit target, and records coordinates before tab cleanup', async () => {
     const closeCalls = { value: 0 };
     const expressions: string[] = [];

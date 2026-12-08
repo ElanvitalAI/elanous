@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
@@ -315,7 +315,7 @@ export const jobFile = (stateRoot: string, key: string): string => join(phaseJob
 
 /** Why COS should calibrate now · null = not due. */
 export function calibrationDue(rows: readonly PhaseRow[], active: ActivePhase, policy: PhasePolicy, measured: Measured, now: number): string | null {
-  const last = [...rows].reverse().find((r): r is CalibrationRow => r.type === 'calibration' && r.decision === 'recommended');
+  const last = lastCompletedCalibration(rows);
   if (!last) return '첫 보정';
   const lastDesired = rows.filter(r => r.type === 'desired').at(-1);
   if (lastDesired && lastDesired.at > last.at && !(lastDesired as DesiredRow).calibration) return `국면 바뀜 ${lastDesired.at.slice(11, 16)}Z`;
@@ -350,6 +350,14 @@ export function cosTick(stateRoot: string, now: Date, deps: CosTickDeps = {}): C
     if (stateOf(key) !== 'done') continue;
     try {
       const rec = JSON.parse(readFileSync(jobFile(stateRoot, key), 'utf8')) as { row: CalibrationRow; table: string };
+      if (rec.row.decision === 'suppressed') {
+        appendRow(stateRoot, rec.row);
+        const at = now.toISOString();
+        appendRow(stateRoot, { v: 1, id: rowId('job', at, key.slice(0, 6)), type: 'job', at, by: policy.calibrator, why: `suppressed ${rec.row.id}`, kind: 'phase-dryrun', launchKey: key, state: 'collected', of: rec.row.id, receipt: jobFile(stateRoot, key) });
+        lines.push(`보정 ${rec.row.id} → suppressed(rejected-recently)`);
+        collected.push(rec.row.id);
+        continue;
+      }
       // COS-CALIBRATE-AUTO-ADOPT ①: route at collection — delegate (adoptAt = now + reject window) · op (one decision card) · noop
       const route = routeCalibration(rec.row, readRows(stateRoot), policy, active, baselineKpi(liveVerdicts(stateRoot), policy, now.getTime()), now.getTime());
       const adoptAt = route.kind === 'delegate' ? new Date(now.getTime() + policy.delegation.rejectWindowMin * MIN).toISOString() : null;

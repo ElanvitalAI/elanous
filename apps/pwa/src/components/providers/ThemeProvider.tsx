@@ -64,6 +64,11 @@ export function resolveThemeAttribute(theme: ThemeName, dark = prefersDark()): s
   return theme;
 }
 
+export interface ThemeScope {
+  kind: 'user' | 'project' | 'organization';
+  id: string;
+}
+
 interface ThemeContextValue {
   theme: ThemeName;
   setTheme: (next: ThemeName) => void;
@@ -72,25 +77,36 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-export function ThemeProvider({ children }: { children: React.ReactNode }) {
+export function ThemeProvider({ children, scope }: { children: React.ReactNode; scope?: ThemeScope }) {
   const client = useOptionalNexusClient();
   const [theme, setThemeState] = useState<ThemeName>(DEFAULT_THEME);
   const daemonThemeGeneration = useRef(0);
+  const scopeKind = scope?.kind;
+  const scopeId = scope?.id;
+  const storageKey = scopeKind && scopeId ? `${STORAGE_KEY}.${scopeKind}.${encodeURIComponent(scopeId)}` : STORAGE_KEY;
 
   const applyTheme = useCallback((next: ThemeName): void => {
     setThemeState(next);
     if (typeof window !== 'undefined') {
       document.documentElement.dataset.theme = resolveThemeAttribute(next);
+      if (scopeKind && scopeId && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('design.theme.applied', {
+          detail: { theme: next, scope: { kind: scopeKind, id: scopeId } },
+        }));
+      }
     }
-  }, []);
+  }, [scopeKind, scopeId]);
 
   useEffect(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+    daemonThemeGeneration.current += 1;
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
+    const fallback = storageKey !== STORAGE_KEY && typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
     // A saved legacy default was the daemon's default, not a choice — the brand theme replaces it.
-    const next = isThemeName(saved) && saved !== LEGACY_DEFAULT ? saved : DEFAULT_THEME;
+    const choice = isThemeName(saved) && saved !== LEGACY_DEFAULT ? saved : fallback;
+    const next = isThemeName(choice) && choice !== LEGACY_DEFAULT ? choice : DEFAULT_THEME;
     applyTheme(next);
     debugLog('webterm.provider.theme.init', { theme: next });
-  }, [applyTheme]);
+  }, [applyTheme, storageKey]);
 
   // `elanous` follows the OS: repaint when the system switches between light and dark.
   useEffect(() => {
@@ -102,7 +118,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [theme]);
 
   useEffect(() => {
-    if (!client) return;
+    if (!client || storageKey !== STORAGE_KEY) return;
     // A brand theme (or no choice yet) is local to this app — only an explicit registry choice follows the shared switch.
     const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
     if (!isRegistryTheme(saved) || saved === LEGACY_DEFAULT) return;
@@ -121,18 +137,18 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [applyTheme, client]);
+  }, [applyTheme, client, storageKey]);
 
   const setTheme = useCallback((next: ThemeName): void => {
     if (!isThemeName(next)) return;
     daemonThemeGeneration.current += 1;
     applyTheme(next);
     if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, next);
+      localStorage.setItem(storageKey, next);
     }
     debugLog('webterm.provider.theme.set', { theme: next });
-    if (isRegistryTheme(next)) void client?.putSwitch(SWITCH_ID, { value: next }).catch(() => undefined);
-  }, [applyTheme, client]);
+    if (storageKey === STORAGE_KEY && isRegistryTheme(next)) void client?.putSwitch(SWITCH_ID, { value: next }).catch(() => undefined);
+  }, [applyTheme, client, storageKey]);
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme, themes: PWA_THEMES }}>

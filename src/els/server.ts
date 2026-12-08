@@ -21,6 +21,8 @@ import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { elsHostName, elsSocketPath, elsSocketPathProblem, elsSocketTaken, elsToolSocketPath, type ElsRequest } from './protocol.js';
 import { stateDirSourceForChild } from '../instance/state-dir-source.js';
+import { dispatchRecordPtyOutput, dispatchStopPtyRecording } from '../capture/pty-recording.js';
+import { getRecordingStore } from '../capture/recording-store.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { declaredFederationSeats } from '../msg/seat-mail-trust.js';
 import { loadFederationLadder } from '../msg/hand-raise-ladder.js';
@@ -39,7 +41,8 @@ import { ActorBindings } from './actor-binding.js';
 import { BatonLease, type BatonActor, type BatonAlert } from './baton.js';
 import { BatonWatch } from './baton-watch.js';
 import { readUnreadCount } from '../msg/msg-store.js';
-import { checkUniqueSeat, createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
+import { checkUniqueSeat } from './pane-seat-identity.js';
+import { createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
 import { createUnifiedWorkerRegistry, type UnifiedWorkerRegistry } from './worker-registry.js';
 import { createLiveElsWorkerReporter, livePaneFacts } from './worker-ledger-live.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
@@ -50,10 +53,10 @@ import {
   type ShellRegistry,
   type ShellWorkerSessionBridge,
 } from '../shell-runner/index.js';
-import { elsJournalPath, loadJournal, saveJournal } from './journal.js';
+import { elsJournalPath, findWorkspace, loadJournal, saveJournal } from './journal.js';
 import { LAYOUT_OPS, recordLayout } from './layout-audit.js';
 import { warmLoginEnv } from './login-env-handoff.js';
-import { holderPty, consumeScreenSnapshot, reattachHolder, restoreScreenFromSnapshot, sweepOrphanHolderResidue } from './holder.js';
+import { holderPty, consumeScreenSnapshot, holderStillLive, reattachHolder, restoreScreenFromSnapshot, sweepOrphanHolderResidue } from './holder.js';
 import { doPolicy, startElsHttp, type ElsHttpBind } from './http.js';
 import { startStallAlert, type StallAlert, type StallAlertDeps } from './stall-alert.js';
 import { noteLocalViewer, dropLocalViewer, noteResize, setResizeLog, claimSizeOwner, localResizeAllowed, isSizeOwner } from './local-viewer-size.js';
@@ -585,8 +588,6 @@ function recordingFor(core: ElsCore, ref: string): LiveRecording | undefined {
 
 /** Server close: every recording still running is stopped (its handle ends) and its store entry removed, not just its tap released. */
 function disposeRecordings(core: ElsCore): void {
-  const { dispatchStopPtyRecording } = require('../capture/pty-recording.js') as typeof import('../capture/pty-recording.js');
-  const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
   const store = getRecordingStore();
   for (const live of recordings.get(core)?.values() ?? []) {
     try { live.dispose(); } catch { /* a tap that is already gone */ }
@@ -598,8 +599,6 @@ function disposeRecordings(core: ElsCore): void {
 
 /** `els record` start (also the side shell's `record start`): tap the pane's PTY output into a new asciicast recorder. */
 function startPaneRecording(core: ElsCore, stateRoot: string, paneId: string, ref: string): ElsResult {
-  const { dispatchRecordPtyOutput, dispatchStopPtyRecording } = require('../capture/pty-recording.js') as typeof import('../capture/pty-recording.js');
-  const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
   const store = getRecordingStore();
   const size = core.paneSize(paneId);
   const out = dispatchRecordPtyOutput({ source: { paneId }, cols: size.cols, rows: size.rows }, store);
@@ -621,8 +620,6 @@ function startPaneRecording(core: ElsCore, stateRoot: string, paneId: string, re
 /** `els record` stop (also the side shell's `record stop`): end the recording and keep the .cast (`clean` = the side shell's
  *  secret redaction before it is written). */
 function stopPaneRecording(core: ElsCore, stateRoot: string, live: LiveRecording, clean: (cast: string) => string = (cast) => cast): ElsResult {
-  const { dispatchStopPtyRecording } = require('../capture/pty-recording.js') as typeof import('../capture/pty-recording.js');
-  const { getRecordingStore } = require('../capture/recording-store.js') as typeof import('../capture/recording-store.js');
   const store = getRecordingStore();
   live.dispose();
   recordings.get(core)?.delete(live.paneId);
@@ -1238,6 +1235,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     if (sized.exitCode === 0) { noteResize(core, paneId, { cols: request.cols, rows: request.rows }, 'viewer:local'); noteLocalViewer(core, paneId, socket, { cols: request.cols, rows: request.rows }); childTabsOf.get(core)?.redraw(paneId); }
     if (sized.exitCode !== 0 && sized.exitCode !== 1) { socket.end(`${JSON.stringify({ type: 'end', exitCode: sized.exitCode, message: sized.message })}\n`); return; }
   }
+  if (humanApprovalKeys) childTabsOf.get(core)?.viewed(paneId);
   attachState.sockets.add(socket);
   const detachLoopView = attachState.loopViews?.attach(paneId);
   // Only the full, authenticated human view represents selection; one-pane
@@ -1719,6 +1717,34 @@ function tabOwnedBySeat(journal: ReturnType<typeof loadJournal>, tabId: string, 
   return panes.length > 0 && panes.every(pane => pane.ownerSeat === seat);
 }
 
+type CloseRequest = Extract<ElsRequest, { op: 'close' | 'close-tab' | 'close-workspace' }>;
+const isCloseRequest = (request: ElsRequest): request is CloseRequest =>
+  request.op === 'close' || request.op === 'close-tab' || request.op === 'close-workspace';
+
+function closeAuditTarget(stateRoot: string, request: CloseRequest, core: ElsCore | undefined) {
+  const journal = loadJournal(elsJournalPath(stateRoot));
+  if (request.op === 'close') {
+    const pane = typeof request.pane === 'string' ? request.pane : '';
+    const id = pane ? core?.paneExists(pane) ?? pane : '';
+    const row = journal.panes.find(p => p.id === id);
+    const tab = journal.tabs.find(t => t.id === row?.tabId);
+    return { pane: id, tab: tab?.id, label: tab?.label ?? '', workspace: journal.workspaces.find(w => w.id === tab?.workspaceId)?.name };
+  }
+  if (request.op === 'close-tab') {
+    const tab = typeof request.tab === 'string' ? request.tab : '';
+    const row = journal.tabs.find(t => t.id === tab);
+    const paneIds = journal.panes.filter(p => p.tabId === row?.id).map(p => p.id);
+    return { tab, label: row?.label ?? '', workspace: journal.workspaces.find(w => w.id === row?.workspaceId)?.name,
+      panes: paneIds.length, paneIds };
+  }
+  const ref = typeof request.ws === 'string' ? request.ws : '';
+  const workspace = findWorkspace(journal, ref);
+  const tabs = journal.tabs.filter(t => t.workspaceId === workspace?.id).map(t => ({
+    tab: t.id, label: t.label, paneIds: journal.panes.filter(p => p.tabId === t.id).map(p => p.id),
+  }));
+  return { workspace: workspace?.name ?? ref, panes: tabs.reduce((count, tab) => count + tab.paneIds.length, 0), tabs };
+}
+
 export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Socket, stateRoot: string, externalLookup: SeatLookup, guardRef: { current: RequestGuard | undefined }, sendAuditDir: string = dirname(elsSocketPath(stateRoot)), attachState: AttachState = { sockets: new Set<Socket>(), stopping: false }, toolDoor = false, runtimeRegistry?: SeatRuntimeRegistry, injectedSeatLookup = false, actorBindings?: ActorBindings, adoptNonce?: () => string | undefined, adoptSecret?: (pane: string) => string | undefined, serverIdentity?: { readonly pid: number; readonly start: string }, masterPeer: MasterPeerVerifier = (peerPid, expectStart) => claudeOpMasterPeer({ pid: peerPid, expectStart, stateRoot }), peerCredDeps?: ElsPeerCredDeps): void {
   // Capture before any credential syscall; sampling afterward permits a newly reused PID.
   const readPeerPid = peerCredDeps?.peerPid ?? peerPid;
@@ -1865,7 +1891,41 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
   let attachLine: ((line: string) => void) | undefined;
   const earlyLines: string[] = [];
   let earlyChars = 0;
+  // Capture targets before dispatch removes them and write the outcome at the socket reply boundary.
+  let closeRequest: CloseRequest | undefined;
+  let closeTarget: ReturnType<typeof closeAuditTarget> | undefined;
+  let closeRole: ServerRole | undefined;
+  let closeCore: ElsCore | undefined;
+  const snapshotClose = (request: CloseRequest, core: ElsCore | undefined) => {
+    try { return closeAuditTarget(stateRoot, request, core); }
+    catch { return undefined; } // An unreadable journal cannot prevent the request or its audit.
+  };
+  const recordClose = (result: ElsResult): void => {
+    const request = closeRequest;
+    if (!request) return;
+    closeRequest = undefined;
+    const caller = closeRole ?? role;
+    const identity = closeAuditActor(caller);
+    const metadata = request as CloseRequest & { origin?: unknown; reason?: unknown };
+    const origin = metadata.origin === 'cli' || metadata.origin === 'desktop' ? metadata.origin : 'socket';
+    const target = closeTarget ?? snapshotClose(request, closeCore);
+    controlAudit(sendAuditDir, {
+      event: 'els.close', op: request.op, action: request.op, ...identity, origin,
+      ...(identity.actor !== 'unknown' && isActingSeat(sendAuditDir, identity.actor) ? { actingOp: true } : {}),
+      ...(request.op === 'close' && typeof request.pane === 'string' ? { pane: request.pane } : {}),
+      ...(request.op === 'close-tab' && typeof request.tab === 'string' ? { tab: request.tab } : {}),
+      ...(request.op === 'close-workspace' && typeof request.ws === 'string' ? { workspace: request.ws } : {}),
+      label: '', ...target, confirmed: request.confirmed === true,
+      peerPid: pid ?? 'unknown', ...(claimedPid !== undefined ? { claimedPid } : {}),
+      result: result.exitCode === 0 ? 'ok' : 'refused',
+      ...(result.exitCode !== 0 ? { reason: result.message } : {}),
+      ...(typeof metadata.reason === 'string' && metadata.reason.trim() ? {
+        reason: metadata.reason, ...(result.exitCode !== 0 ? { refusal: result.message } : {}),
+      } : {}),
+    });
+  };
   const answer = (result: ElsResult): void => {
+    recordClose(result);
     if (closed || ending || socket.destroyed) return;
     ending = true;
     deferredLines.length = 0;
@@ -1892,6 +1952,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       return;
     }
     const effectiveRole = issued?.role ?? role;
+    if (isCloseRequest(request)) closeRole = effectiveRole;
     // Registered runtime descendants follow tool policy even through the human socket.
     // Classify by OS ancestry, not the optional token, which only grants authority.
     const effectiveToolDoor = toolDoor || issued !== undefined
@@ -2037,7 +2098,10 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       return;
     }
     void ready
-      .then((core) => core ? dispatch(core, request, spawnParent, stateRoot, uid, pid, seatLookup, baseline, firstSeat, sendAuditDir, effectiveToolDoor, false, paneSeat, role.kind === 'hand' || (role.kind === 'op' && !isServerOwnerRole(role)) ? role.pane : undefined, (denied, reason) => guard?.audit(denied, effectiveRole, reason, pid, claimedPid), claimedPid, issued?.current, issued && (effectiveRole.kind === 'hand' || effectiveRole.kind === 'peer' ? effectiveRole.seat : effectiveRole.kind === 'op' ? 'OP' : undefined), guard ? r => guard.authorize(effectiveRole, r) : undefined) : { exitCode: 1, message: 'els: the server is stopping' } as ElsResult)
+      .then((core) => {
+        if (isCloseRequest(request)) closeTarget = snapshotClose(request, core);
+        return core ? dispatch(core, request, spawnParent, stateRoot, uid, pid, seatLookup, baseline, firstSeat, sendAuditDir, effectiveToolDoor, false, paneSeat, role.kind === 'hand' || (role.kind === 'op' && !isServerOwnerRole(role)) ? role.pane : undefined, (denied, reason) => guard?.audit(denied, effectiveRole, reason, pid, claimedPid), claimedPid, issued?.current, issued && (effectiveRole.kind === 'hand' || effectiveRole.kind === 'peer' ? effectiveRole.seat : effectiveRole.kind === 'op' ? 'OP' : undefined), guard ? r => guard.authorize(effectiveRole, r) : undefined) : { exitCode: 1, message: 'els: the server is stopping' } as ElsResult;
+      })
       .catch((error: unknown): ElsResult => ({ exitCode: 1, message: `els: ${error instanceof Error ? error.message : String(error)}` }))
       // ORG-CHANGE-ALWAYS-TO-OP (대표 11-30 «배치도 그렇고요 els»): one layout-audit line per successful layout request — who
       // moved / opened / closed what (ids only · fail-soft · src/els/layout-audit.ts)
@@ -2053,7 +2117,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       .then(answer);
   };
   const handleLine = (line: string): void => {
-    if (closed || ending || socket.destroyed) return;
+    if (closed || ending || socket.destroyed || (handled && closeRequest)) return;
     if (line.length > MAX_REQUEST_CHARS) { answer({ exitCode: 2, message: 'els: request too large' }); return; }
     if (authPending) {
       deferredChars += line.length + 1; // Include newlines, so even empty lines consume the budget.
@@ -2073,6 +2137,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     catch { handled = true; answer({ exitCode: 2, message: 'els: malformed request' }); return; }
     // Valid JSON that is not an object (null, 7, "x", [..]) has no `.op`: refuse this connection, never throw in the owner.
     if (!isRequestObject(request)) { handled = true; answer({ exitCode: 2, message: 'els: malformed request' }); return; }
+    if (isCloseRequest(request)) closeRequest = request;
     // CLAUDE-OP-PROXY-IDENTITY — `proxyConfirmed` is set only here, from the kernel peer's ancestry (never a client field):
     // the verified CEO-proxy session closes a tab no seat owns without a person's prompt. The audit row ⊕ OP notice are
     // written by the close-tab authorization only when this flag is what allowed the close (recordProxyAction).
@@ -2378,6 +2443,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       // caller as a principal («토큰 역할 ∨ peer seat», peer 판정 함수 결과, 자기신고 0). The role door
       // waits for the peer lookup to settle; the control 문 still makes the final adjudication.
       void Promise.all([roleReady, ready]).then(async ([, core]) => {
+        if (closeRequest) closeCore = core;
         // `new` needs no peer authority (spawn stays open, JUD #39060 main behavior) — skip the lookup
         // so its count stays literal for the doors that do need it (op-input-socket: lookups === 2).
         if ((role.kind === 'outsider' || (role.kind === 'owner' && request.op !== 'seat-set' && request.op !== 'popup-terminal')) && pid !== undefined && request.op !== 'new') {
@@ -2396,7 +2462,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
             // TRUST-RELAX: the operator fallback already presented its token (it could not be proven) — not asked again.
             const ancestor = core && role.kind === 'outsider' && !operatorFallback && pid !== undefined ? await resolveAncestorPane(pid, baseline, core.shellPids(), { identity: readProcessIdentity }) : undefined;
             if (ancestor) {
-              guard.audit(request, role, `els pane process (pane ${ancestor.pane}) without pane token`, pid, claimedPid);
+              if (!closeRequest) guard.audit(request, role, `els pane process (pane ${ancestor.pane}) without pane token`, pid, claimedPid);
               answer({ exitCode: 1, message: `els: ${request.op} denied — caller is an els pane process (pane ${ancestor.pane}); present the pane token` });
               return;
             }
@@ -2419,7 +2485,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         }
         const fallbackRefusal = operatorFallback && !isClaudeOpMaster ? operatorFallbackRefusal(request.op) : undefined;
         if (fallbackRefusal) {
-          auditOperator(sendAuditDir, { op: request.op, uid, pid, result: 'refused: operator fallback' });
+          if (!closeRequest) auditOperator(sendAuditDir, { op: request.op, uid, pid, result: 'refused: operator fallback' });
           answer({ exitCode: 1, message: fallbackRefusal });
           return;
         }
@@ -2433,19 +2499,20 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         }
         const issued = verifiedActor(pid, baseline);
         const authorizationRole = issued?.role ?? role;
+        if (closeRequest) closeRole = authorizationRole;
         if (issued && !issued.current()) {
-          guard.audit(request, authorizationRole, 'els: denied — actor binding is stale', pid, claimedPid);
+          if (!closeRequest) guard.audit(request, authorizationRole, 'els: denied — actor binding is stale', pid, claimedPid);
           answer({ exitCode: 1, message: 'els: denied — actor binding is stale' });
           return;
         }
         const verdict = guard.authorize(authorizationRole, request);
         if (!verdict.allow) {
-          guard.audit(request, authorizationRole, verdict.reason ?? 'denied', pid, claimedPid);
+          if (!closeRequest) guard.audit(request, authorizationRole, verdict.reason ?? 'denied', pid, claimedPid);
           answer({ exitCode: 1, message: verdict.reason ?? 'els: denied' });
           return;
         }
         serveTail(verdict.verifiedRequest ?? request, guard, issued);
-      });
+      }).catch((error: unknown) => answer({ exitCode: 1, message: `els: ${error instanceof Error ? error.message : String(error)}` }));
       return;
     }
     handled = true;
@@ -2467,7 +2534,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
 
 /** Pane PTYs live in outside holder processes (D1a): src/els/holder.ts holderPty is the default spawn; the
  *  registry-owned registryPty of the old contract is gone — a server stop now releases the panes instead of killing them. */
-import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV, authorizeRequest, carryServerOwner, closeTabAuditLine, coordinatorAuthority, coordinatorGrant, coordinatorTabScope, type CoordinatorGrant, type FederationJournal, denialAuditLine, hqObserver, hqReadObserver, hqTypingRequest, isMutating, isServerOwnerRole, PaneRegistry, resolveTabCloseScope, rulesLoader, spawnParentOf, type ServerRole, type SpawnParent } from './server-auth.js';
+import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV, authorizeRequest, carryServerOwner, closeAuditActor, coordinatorAuthority, coordinatorGrant, coordinatorTabScope, type CoordinatorGrant, type FederationJournal, denialAuditLine, hqObserver, hqReadObserver, hqTypingRequest, isMutating, isServerOwnerRole, PaneRegistry, resolveTabCloseScope, rulesLoader, spawnParentOf, type ServerRole, type SpawnParent } from './server-auth.js';
 import { archiveExitedPane } from './exited-archive.js';
 
 // The map is populated only after this server owns both sockets; snapshots never confer authority.
@@ -2607,7 +2674,7 @@ export interface ElsServerOptions {
   readonly sidechatStream?: SidechatStream;
   /** ELS-FILES-SSH: how the file browser reaches a remote host (tests/sim inject a fake; default = the person's ssh, BatchMode). */
   readonly filesRemoteRun?: RemoteRunner;
-  readonly childTabs?: Pick<ChildTabsDeps, 'tabAfterMs' | 'closeDelayMs' | 'tickMs' | 'paneSize' | 'colorMode'>;
+  readonly childTabs?: Pick<ChildTabsDeps, 'tabAfterMs' | 'closeDelayMs' | 'failedCloseDelayMs' | 'tickMs' | 'paneSize' | 'colorMode'>;
   /** Isolated Telegram transport for a product ELS boot test. */
   readonly ceoFetchImpl?: typeof fetch;
   /** Synthetic CEO SLA clock for an isolated product ELS boot test. */
@@ -2803,9 +2870,10 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     },
   } : {};
   const core: ElsCore = createElsCore({ ...releaseHook, ...ledgerDeps, ...(options.now ? { now: options.now } : {}), workerRegistry, ...(options.workerRegistryMirror ? { workerRegistryMirror: options.workerRegistryMirror } : {}), ...(options.onPodStop ? { onPodStop: options.onPodStop } : {}),
-    onVirtualClosed: (paneId) => { capsulesOf.get(core)?.onVirtualPaneClosed(paneId); },
+    onVirtualClosed: (paneId) => { childTabsOf.get(core)?.closed(paneId); capsulesOf.get(core)?.onVirtualPaneClosed(paneId); },
     load: () => loadJournal(journalPath), save: (journal) => saveJournal(journalPath, journal),
     archiveExited: (pane) => { archiveExitedPane(stateRoot, pane); },
+    holderStillLive: (paneId) => holderStillLive(stateRoot, paneId),
     // D1a: pane PTYs live in outside holders — the default, no option flag. A restart adopts them back (reattachHolder).
     // JUD #39096/#39053: registerSpawn 발급 pane 토큰·부모 역할 기록을 홀더 스폰 위에 얹는다.
     // OP #104178 ① — the parent role comes in as a direct argument (JUD #39071), so the token is
@@ -3020,13 +3088,6 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       if (request.op === 'close-tab') {
         const scope = resolveTabCloseScope(JSON.parse(core.list().message), paneRegistry.entries(), request.tab);
         const verdict = authorizeRequest(role, request, scope?.workspace, loadRules(), scope, acting, granted);
-        // ELS-OP-CLOSE-TAB: every allowed tab close leaves one `els.close` line — who, which tab, how many panes, and
-        // whether a person confirmed it (a coordinator close without a person is the routine path, still on record).
-        if (verdict.allow && scope) {
-          try {
-            appendAuditLine(join(elsDir, 'control-audit.jsonl'), `${JSON.stringify(closeTabAuditLine(role, scope, request.confirmed === true, acting))}\n`, { mode: 0o600 });
-          } catch { /* the door must not break on audit IO */ }
-        }
         // CLAUDE-OP-PROXY-IDENTITY ⊕ ELS-CLAUDE-OP-PANE-PROOF — the proxy/master server-set confirmation decided this close
         // (an allowed, unowned, non-OP tab, no person's yes): one proxy audit row ⊕ OP notice. Accepts disk grant (in stateRoot
         // or default proxyStateRoot) OR verified Claude OP master peer (recognised session / control-allow CLAUDE-OP principal).

@@ -1,0 +1,7 @@
+# Minutes without a state heartbeat before the world ledger can judge an actor stale.
+stall_after_min: 15
+# Coalesce rapid state changes to one heartbeat per actor in this interval.
+min_heartbeat_gap_sec: 1
+wake: on-demand
+# A live actor repeating the same state still refreshes its heartbeat after this many minutes (capped at half of stall_after_min).
+heartbeat_refresh_min: 5

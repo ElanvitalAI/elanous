@@ -158,7 +158,7 @@ def render_existing(project, request, engine, result):
 
         def exclude_work_files(directory, _names):
             if Path(directory) == project:
-                return {stage_root.name, ".bookforge-render.lock", "final", "gate-report.json"}
+                return {stage_root.name, ".bookforge-render.lock", "draft", "final", "gate-report.json"}
             return set()
 
         shutil.copytree(project, staged, ignore=exclude_work_files)
@@ -178,6 +178,11 @@ def render_existing(project, request, engine, result):
         try:
             render_book(staged, engine, staged_result)
         finally:
+            draft = staged / "draft" / "book.pdf"
+            if not staged_result["ok"] and draft.is_file():
+                retained = project / "draft" / draft.name
+                retained.parent.mkdir(exist_ok=True)
+                draft.replace(retained)
             report = staged / "gate-report.json"
             result["gate_report"] = None
             result["qc_pass"] = staged_result["qc_pass"]

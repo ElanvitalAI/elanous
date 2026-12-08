@@ -9,7 +9,7 @@ const loops = [...projectGraphLoopViews(APP_BUILD_SIM_EVENTS).values()];
 describe('graph element', () => {
   test('is registered and validates props', () => {
     expect(ELEMENTS.graph?.kind).toBe('graph');
-    expect(graphProps(undefined)).toEqual({ cursor: 0, nowMs: undefined, loops: undefined });
+    expect(graphProps(undefined)).toEqual({ cursor: 0, selectedNode: 0, nowMs: undefined, loops: undefined, nodes: undefined, openTerminal: false, templates: undefined, startedTemplate: undefined });
     expect(graphProps('x')).toBeUndefined();
     expect(graphProps({ cursor: -1 })?.cursor).toBe(0);
   });
@@ -27,5 +27,29 @@ describe('graph element', () => {
   });
   test('hydrate on a missing root yields no loops', () => {
     expect(hydrateGraph({ cursor: 3 }, '/nonexistent-graph-root', 1).loops).toEqual([]);
+  });
+
+  test('shows the work flow, a blocked node, its worker terminal, and a started template', () => {
+    const scene = {
+      cursor: 0,
+      selectedNode: 2,
+      nodes: [
+        { id: 'implement' as const, label: 'implementation', status: 'done' as const },
+        { id: 'review' as const, label: 'review', status: 'done' as const },
+        { id: 'judgment' as const, label: 'judgment', status: 'blocked' as const, workerTerminal: 'pty:judgment-worker' },
+        { id: 'landing' as const, label: 'landing', status: 'queued' as const },
+      ],
+      templates: [{ id: 'implement-loop', title: 'Implement loop' }],
+    };
+    const selected = graphKey(scene, 'enter');
+    expect(selected).not.toBe('pass');
+    const started = graphKey(selected as typeof scene, 't');
+    expect(started).not.toBe('pass');
+    const screen = renderGraph(started as typeof scene, { w: 120, h: 16 }).join('\n');
+    expect(screen).toContain('implement → review → judgment → landing');
+    expect(screen).toContain('✗ BLOCKED judgment');
+    expect(screen).toContain('blocked node: judgment');
+    expect(screen).toContain('worker terminal: pty:judgment-worker');
+    expect(screen).toContain('template started: Implement loop (implement-loop)');
   });
 });

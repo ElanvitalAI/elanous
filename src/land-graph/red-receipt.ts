@@ -68,7 +68,7 @@ export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
   if (failed.length > 0 && measuredFailures.length === 0) {
     return { kind: 'infra-only', tscTimeout: false, focusedRed: false, other: [] };
   }
-  if (measuredFailures.length > 0 && measuredFailures.every(s => s.name === MERGE_MAIN_STEP)) {
+  if (measuredFailures.length > 0 && measuredFailures.every(s => s.name === MERGE_MAIN_STEP && s.exit === 1)) {
     return { kind: 'merge-conflict', tscTimeout: false, focusedRed: false, other: [] };
   }
   const tscTimeout = measuredFailures.some(s => s.name === TSC_STEP && s.exit === TIMEOUT_EXIT);

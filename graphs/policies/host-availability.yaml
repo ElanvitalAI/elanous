@@ -5,6 +5,16 @@
 # Manual `health: reserved` in the policy file stays for real reservations (maintenance · release) — not for «offline».
 schema: 1
 
+# RESERVED-HOST (M4 R1 · 대표 12-08 12:4x «mbpo = 데스크톱 실기·촬영 기기 · 배치 대상 아님»): a reservation row takes a host out of
+# every new assignment while [starts_at, expires_at) is active (expires_at null = until removed). Existing work is never killed.
+# Reader: src/kit/resource-facts/availability.ts activeReservations → resource facts health «reserved» → route eligibility · newWorkHold.
+reservations:
+  - host: mbpo
+    reason: desktop device test and capture
+    device: capture
+    starts_at: '2026-12-08T12:40:00+09:00'
+    expires_at: null
+
 availability:
   # Silence this long before a host is out — one network blip never drops a host; a dark office is out within this window.
   unreachable_after_min: 10

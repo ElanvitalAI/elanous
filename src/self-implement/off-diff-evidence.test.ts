@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { authoredSignalExecution, goalDeclaresNoWiring, settleUncoveredEvidence, MAX_OFF_DIFF_EVIDENCE_RESULT_CHARS, MAX_HARVESTED_EVIDENCE_CHARS, authorLimitationCountFromGoal, harvestEvidenceLines, harvestedEvidenceObservation, buildImplementReport, requiredEvidenceFromGoal, renderRequiredEvidencePrompt, runRequiredEvidenceChecks, coverRequiredEvidence, parseOffDiffEvidence, OFF_DIFF_EVIDENCE_PROMPT, tailWithOmissionMarker } from './off-diff-evidence.js';
+import { authoredSignalExecution, goalDeclaresNoWiring, settleUncoveredEvidence, MAX_OFF_DIFF_EVIDENCE_RESULT_CHARS, MAX_HARVESTED_EVIDENCE_CHARS, authorLimitationCountFromGoal, harvestEvidenceLines, harvestedEvidenceObservation, buildImplementReport, requiredEvidenceFromGoal, renderRequiredEvidencePrompt, runRequiredEvidenceChecks, coverRequiredEvidence, measuresFromRunEvents, parseOffDiffEvidence, OFF_DIFF_EVIDENCE_PROMPT, tailWithOmissionMarker } from './off-diff-evidence.js';
 import { buildReviewIntent } from '../agent-substrate/review-intent.js';
 import { featurePrompt } from './seams.js';
 
@@ -133,6 +133,81 @@ describe('parseOffDiffEvidence', () => {
   test('EVIDENCE 줄이 없으면 전부 0 이다', () => {
     const r = parseOffDiffEvidence('그냥 요약\nGOAL-COMPLETE');
     expect(r).toEqual({ items: [], discardedMissingVerify: 0, discardedEmptyClaim: 0, missingResult: 0, orphanResult: 0, truncatedResult: 0, anchoredEvidence: 0 });
+  });
+});
+
+// ★ ALL-ELANOUS-DIFF-LIVE-1 — 런의 이벤트 원장이 일곱 측정치의 원천이어야 한다(done-when).
+//    파서는 문자열 요약을 먹지만, 완료선은 *\"produced from the run's events\"* 다 — receipt 이벤트의
+//    summary 가 그 다리다. 합성 이벤트로 일곱 측정치 전부를 단언한다.
+describe('measuresFromRunEvents', () => {
+  /** 합성 이벤트 조립 — 런이 실제로 남기는 모양(goal → plan → receipt 들 → done)을 흉내 낸다. */
+  const synth = (summaries: string[]) => [
+    { type: 'goal', goal: '합성 골', workdir: '/tmp', git: true, mode: 'synthetic' },
+    { type: 'plan', round: 1, parts: [] },
+    ...summaries.map((summary) => ({ type: 'receipt', receipt: { summary } })),
+    { type: 'done', verdict: 'done', rounds: 1, turns: 3, humanAsks: 0, artifacts: [], reason: 'synthetic' },
+  ] as const;
+
+  test('⭐ 일곱 측정치가 이벤트에서 그대로 나온다 — receipt 요약이 원천', () => {
+    const events = synth([
+      // 파트 1 — 정상 쌍 하나(claim·verify·result 전부)
+      ['EVIDENCE: 격리 시험 통과 || bun test focused.test.ts', 'RESULT: 12 pass, 0 fail'].join('\n'),
+      // 파트 2 — verify 없는 줄 · 상한 초과 result 짝 · 짝 없는(고아) result
+      ['EVIDENCE: 확인 방법 없는 주장', 'EVIDENCE: 진짜 주장 || real-command', `RESULT: ${'x'.repeat(MAX_OFF_DIFF_EVIDENCE_RESULT_CHARS + 1)}`, 'RESULT: 고아 결과'].join('\n'),
+    ]);
+    const r = measuresFromRunEvents(events);
+
+    // ① items — 파트 1의 정상 항목 + 파트 2의 (짝이 들어 절단된) 진짜 주장
+    expect(r.items).toHaveLength(2);
+    expect(r.items[0]).toEqual({
+      claim: '격리 시험 통과',
+      verify: 'bun test focused.test.ts',
+      result: '12 pass, 0 fail',
+    });
+    expect(r.items[1]?.claim).toBe('진짜 주장');
+    expect(r.items[1]?.result).toContain('[RESULT truncated:');
+    // ② discardedMissingVerify — verify 없는 줄 1
+    expect(r.discardedMissingVerify).toBe(1);
+    // ③ discardedEmptyClaim — claim 비인 줄 0
+    expect(r.discardedEmptyClaim).toBe(0);
+    // ④ missingResult — result 줄 없는 EVIDENCE 1(첫째)
+    expect(r.missingResult).toBe(1);
+    // ⑤ orphanResult — EVIDENCE 바로 뒤가 아닌 RESULT 1(마지막 줄)
+    expect(r.orphanResult).toBe(1);
+    // ⑥ anchoredEvidence — 앵커에 걸린 EVIDENCE 줄 수 3
+    expect(r.anchoredEvidence).toBe(3);
+    // ⑦ truncatedResult — 상한 초과 절단 1
+    expect(r.truncatedResult).toBe(1);
+  });
+
+  test('receipt 없는 이벤트에서는 전부 0 이다 — 다른 이벤트로 발명하지 않는다', () => {
+    const events = [
+      { type: 'goal', goal: '합성 골', workdir: '/tmp', git: true, mode: 'synthetic' },
+      { type: 'pane-message', part: 'p1', body: 'elanous', direction: 'from', kind: 'progress', text: 'EVIDENCE: 화면 글은 영수가 아니다 || fake' },
+      { type: 'done', verdict: 'done', rounds: 1, turns: 3, humanAsks: 0, artifacts: [], reason: 'synthetic' },
+    ] as const;
+    const r = measuresFromRunEvents(events);
+    expect(r).toEqual({ items: [], discardedMissingVerify: 0, discardedEmptyClaim: 0, missingResult: 0, orphanResult: 0, truncatedResult: 0, anchoredEvidence: 0 });
+  });
+
+  test('seq 순서를 보존한다 — receipt 요약은 이어붙임 순서 그대로 파서에 도달한다', () => {
+    const events = synth([
+      'EVIDENCE: 첫 판정 시도 || cmd-a',
+      'EVIDENCE: 최신 판정 || cmd-b\nRESULT: 3 pass, 0 fail',
+    ]);
+    const r = measuresFromRunEvents(events);
+    // 두 receipt 가 순서대로 이어지므로 두 아이템 모두 살고, 첫째만 result 가 없다.
+    expect(r.items).toEqual([
+      { claim: '첫 판정 시도', verify: 'cmd-a' },
+      { claim: '최신 판정', verify: 'cmd-b', result: '3 pass, 0 fail' },
+    ]);
+    expect(r.missingResult).toBe(1);
+  });
+
+  test('빈 receipt 요약은 파서에 빈 줄로만 도달해 측정치를 오르게 하지 않는다', () => {
+    const r = measuresFromRunEvents(synth(['', 'EVIDENCE: 유효 || cmd\nRESULT: 1 pass']));
+    expect(r.items).toEqual([{ claim: '유효', verify: 'cmd', result: '1 pass' }]);
+    expect(r.anchoredEvidence).toBe(1);
   });
 });
 

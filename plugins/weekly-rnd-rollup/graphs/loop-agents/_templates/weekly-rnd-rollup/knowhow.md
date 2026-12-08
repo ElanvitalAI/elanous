@@ -1,0 +1,1 @@
+Use the staged graph to read project workbooks and publish evidence. Report missing workbooks. The report writer renders its Markdown through Bookforge and records the tool error if the optional PDF stays pending.

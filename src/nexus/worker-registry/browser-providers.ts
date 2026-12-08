@@ -40,9 +40,11 @@ const DRIVER_KINDS: readonly BrowserDriverKind[] = ['desktop-bridge', 'ego-brows
 export interface BrowserProviderDecl {
   readonly id: string;
   readonly label: string;
+  readonly tier?: number;
   readonly driver: BrowserDriverKind;
   readonly runtime: 'local' | 'cloud';
   readonly session: 'machine' | 'human' | 'remote';
+  readonly capabilities?: readonly string[];
   readonly command?: string;
   readonly profileEnv?: string;
   readonly accountEnv?: string;
@@ -51,6 +53,7 @@ export interface BrowserProviderDecl {
 }
 
 export interface BrowserWorkerPolicy {
+  readonly tiers?: Readonly<Record<number, string>>;
   readonly localOrder: readonly string[];
   readonly providers: Readonly<Record<string, BrowserProviderDecl>>;
   readonly overflowReasons: readonly string[];
@@ -69,20 +72,58 @@ function num(v: unknown, path: string): number {
 }
 function optStr(v: unknown): string | undefined { return typeof v === 'string' && v.trim() ? v.trim() : undefined; }
 
+function parseCapabilities(v: unknown, path: string): readonly string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new Error(`browser-workers policy: ${path} must be a list of capability names`);
+  return v.map((item) => {
+    const cap = optStr(item);
+    if (!cap) throw new Error(`browser-workers policy: ${path} must contain non-empty strings`);
+    return cap;
+  });
+}
+
+function parseTierNumber(v: unknown, path: string): number | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v <= 0) {
+    throw new Error(`browser-workers policy: ${path} must be a positive integer`);
+  }
+  return v;
+}
+
+function parseTiersMap(raw: unknown): Readonly<Record<number, string>> {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('browser-workers policy: tiers must be a mapping');
+  }
+  const out: Record<number, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const idx = Number(k);
+    if (!Number.isSafeInteger(idx) || idx <= 0) throw new Error(`browser-workers policy: tiers key ${k} must be a positive integer`);
+    const name = optStr(v);
+    if (!name) throw new Error(`browser-workers policy: tiers.${k} must be a non-empty string`);
+    out[idx] = name;
+  }
+  return out;
+}
+
 /** Parse graphs/policies/browser-workers.yaml. A malformed file throws (the worker refuses and says why). */
 export function parseBrowserWorkerPolicy(raw: unknown = policyPack): BrowserWorkerPolicy {
   const p = (raw ?? {}) as Record<string, any>;
+  const tiers = parseTiersMap(p.tiers);
   const providers: Record<string, BrowserProviderDecl> = {};
   for (const [id, d] of Object.entries((p.providers ?? {}) as Record<string, any>)) {
     if (!DRIVER_KINDS.includes(d?.driver)) throw new Error(`browser-workers policy: providers.${id}.driver must be one of ${DRIVER_KINDS.join(' · ')}`);
     if (d.runtime !== 'local' && d.runtime !== 'cloud') throw new Error(`browser-workers policy: providers.${id}.runtime must be local or cloud`);
     if (!['machine', 'human', 'remote'].includes(d.session)) throw new Error(`browser-workers policy: providers.${id}.session must be machine · human · remote`);
+    const tier = parseTierNumber(d.tier, `providers.${id}.tier`);
     providers[id] = {
       id,
       label: optStr(d.label) ?? id,
+      ...(tier !== undefined ? { tier } : {}),
       driver: d.driver,
       runtime: d.runtime,
       session: d.session,
+      capabilities: parseCapabilities(d.capabilities, `providers.${id}.capabilities`),
       command: optStr(d.command),
       profileEnv: optStr(d.profile_env),
       accountEnv: optStr(d.account_env),
@@ -96,6 +137,7 @@ export function parseBrowserWorkerPolicy(raw: unknown = policyPack): BrowserWork
     if (providers[id]!.runtime !== 'local') throw new Error(`browser-workers policy: local_order provider ${id} is not local`);
   }
   return {
+    tiers,
     localOrder,
     providers,
     overflowReasons: Array.isArray(p.overflow?.reasons) ? p.overflow.reasons.map(String) : [],

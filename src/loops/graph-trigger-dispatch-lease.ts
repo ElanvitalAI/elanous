@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { applyRegistryPragmas } from './trigger-tick-guard.js';
 
 export interface GraphTriggerDispatchLeaseInput {
   triggerId: string;
@@ -126,7 +127,7 @@ export function isGraphTriggerDispatchLeaseOwnerActive(registryRoot: string, own
 function openGraphTriggerDispatchLeaseDb(registryRoot: string): Database {
   mkdirSync(registryRoot, { recursive: true });
   const db = new Database(join(registryRoot, 'graph-trigger-registry.db'));
-  db.exec('PRAGMA busy_timeout = 5000'); // Source: app-db bounded SQLite lock wait used by shared application state.
+  applyRegistryPragmas(db); // TRIGGER-TICK-LOCK-SPIRAL: same WAL ⊕ bounded wait as the registry connection
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_dispatch_leases (
     trigger_id TEXT NOT NULL,
     dedupe_key TEXT NOT NULL,

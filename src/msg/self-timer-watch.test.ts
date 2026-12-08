@@ -6,9 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommitmentLedger } from '../commitment/ledger.js';
 import {
+  recordHostReadinessHeartbeat, recordWorldEvents, resetResourceLedgerCache, resourceLedgerPath,
+} from '../resource-ledger/resource-ledger.js';
+import {
   SELF_TIMER_BACKOFF_FACTOR, SELF_TIMER_EVENTS, SELF_TIMER_MAX_HORIZON_MS, SELF_TIMER_POLL_MAX_MS, SELF_TIMER_POLL_MIN_MS,
-  armWaker, evaluateWaker, formatWaitCondition, listWakers, nextBackoff, parseDuration, parseWaitCondition,
-  reviewResultFileArrived, tickWakers, watchWaker, parentAliveProbe, WakerBindingError, WakerHorizonError, type SelfTimerDeps, type WaitProbes,
+  armWaker, defaultWaitProbes, evaluateWaker, formatWaitCondition, listWakers, measurePredicate, nextBackoff,
+  parseDuration, parseWaitCondition, retireStaleWaker, reviewResultFileArrived, tickWakers, watchWaker, parentAliveProbe,
+  WakerBindingError, WakerHorizonError, type SelfTimerDeps, type WaitProbes,
 } from './self-timer-watch.js';
 
 const roots: string[] = [];
@@ -269,5 +273,201 @@ describe('RAIL30 ⑥ — a blocking watch follows its parent', () => {
     expect(probe()).toBe(true);
     ppid = 1;
     expect(probe()).toBe(false);
+  });
+});
+
+test('WATCH-KPI-METRIC-COND parses and preserves the outcome threshold', () => {
+  const condition = 'kpi:idle_hands_with_ready_cells<=0';
+  const parsed = parseWaitCondition(condition);
+  expect(parsed).toEqual({ kind: 'kpi', metric: 'idle_hands_with_ready_cells', maximum: 0 });
+  expect(formatWaitCondition(parsed)).toBe(condition);
+  expect(formatWaitCondition(parseWaitCondition('kpi:latency <= -1.5e-2'))).toBe('kpi:latency<=-0.015');
+  for (const invalid of ['kpi:idle>0', 'kpi:idle<=', 'kpi:idle<=NaN', 'kpi:idle<=1e999']) {
+    expect(() => parseWaitCondition(invalid)).toThrow('KPI condition must be');
+  }
+});
+
+describe('WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2: pregate-receipt freshness and host reachability', () => {
+  const MIN_MS = 60_000;
+  const HOUR_MS = 60 * MIN_MS;
+
+  function writeReceipt(greenDir: string, pr: number, head12: string, host: string, finishedAtMs: number): string {
+    const laneDir = join(greenDir, `${pr}-${head12}-${host}`);
+    mkdirSync(laneDir, { recursive: true });
+    const receiptPath = join(laneDir, 'receipt.json');
+    writeFileSync(
+      receiptPath,
+      JSON.stringify({ pr, head: head12.repeat(3).slice(0, 40), host, finishedAt: new Date(finishedAtMs).toISOString() }),
+    );
+    const t = new Date(finishedAtMs);
+    utimesSync(receiptPath, t, t);
+    utimesSync(laneDir, t, t);
+    return laneDir;
+  }
+
+  test('acceptance matrix: stale-receipt and host-unreachable stay open while fresh reachable satisfies', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'watch-pregate-matrix-'));
+    roots.push(root);
+    const greenDir = join(root, 'PREGATE-GREEN');
+    mkdirSync(greenDir, { recursive: true });
+    const prevGreenEnv = process.env.ELANOUS_PREGATE_GREEN_DIR;
+    process.env.ELANOUS_PREGATE_GREEN_DIR = greenDir;
+    try {
+      const armedAtMs = Date.parse('2026-12-08T12:00:00.000Z');
+      let nowMs = armedAtMs;
+      let seq = 0;
+      const notices: { seat: string; body: string }[] = [];
+      const ledger = new CommitmentLedger({ root: join(root, 'commitments'), now: () => new Date(nowMs), newId: () => `c-${++seq}` });
+      const ledgerFile = resourceLedgerPath(root);
+      recordWorldEvents([
+        {
+          event: 'world-sweep',
+          at: new Date(armedAtMs - 10 * MIN_MS).toISOString(),
+          by: 'loop:guardian',
+          scope: 'sim-host-down',
+          ok: false,
+          error: 'ssh connect timeout',
+          appeared: [],
+          gone: [],
+          beats: {},
+          counts: {},
+        },
+        {
+          event: 'world-sweep',
+          at: new Date(armedAtMs - 5 * MIN_MS).toISOString(),
+          by: 'loop:guardian',
+          scope: 'sim-host-up',
+          ok: true,
+          appeared: [],
+          gone: [],
+          beats: {},
+          counts: {},
+        },
+      ], ledgerFile);
+      recordHostReadinessHeartbeat({
+        host: 'sim-host-hb-down',
+        at: new Date(armedAtMs - 2 * MIN_MS).toISOString(),
+        sshAvailable: false,
+        maintenance: false,
+        gateProtected: false,
+        tools: {},
+      }, ledgerFile);
+      resetResourceLedgerCache();
+
+      const deps: SelfTimerDeps = {
+        root: join(root, 'wakers'),
+        ledger,
+        now: () => new Date(nowMs),
+        probes: defaultWaitProbes(root),
+        newId: () => `w-${++seq}`,
+        postNotice: async (seat, body) => { notices.push({ seat, body }); return notices.length; },
+      };
+
+      const staleEntry = ledger.add({ seat: 'TC', sessionId: 's-stale', text: 'stale receipt PR', evidence: 'req' }).entry;
+      const unreachEntry = ledger.add({ seat: 'TC', sessionId: 's-unreach', text: 'unreachable sweep host PR', evidence: 'req' }).entry;
+      const hbUnreachEntry = ledger.add({ seat: 'TC', sessionId: 's-hb', text: 'unreachable heartbeat host PR', evidence: 'req' }).entry;
+      const exactEntry = ledger.add({ seat: 'TC', sessionId: 's-exact', text: 'exact armedAt reachable PR', evidence: 'req' }).entry;
+
+      const staleWaker = armWaker({ seat: 'TC', commitmentId: staleEntry.id, condition: 'pregate-receipt:43001', autoClose: true }, deps).waker;
+      const unreachWaker = armWaker({ seat: 'TC', commitmentId: unreachEntry.id, condition: 'pregate-receipt:43002', autoClose: true }, deps).waker;
+      const hbUnreachWaker = armWaker({ seat: 'TC', commitmentId: hbUnreachEntry.id, condition: 'pregate-receipt:43003', autoClose: true }, deps).waker;
+      const exactWaker = armWaker({ seat: 'TC', commitmentId: exactEntry.id, condition: 'pregate-receipt:43004', autoClose: true }, deps).waker;
+
+      // 1) Receipt 1h older than watch creation (even on a reachable host) -> stale-receipt.
+      writeReceipt(greenDir, 43001, 'aaaaaaaaaaaa', 'sim-host-up', armedAtMs - HOUR_MS);
+      // 2) Fresh receipt on a host whose latest world-sweep failed -> host-unreachable.
+      writeReceipt(greenDir, 43002, 'bbbbbbbbbbbb', 'sim-host-down', armedAtMs + MIN_MS);
+      // 3) Fresh receipt on a host whose readiness heartbeat has sshAvailable=false -> host-unreachable.
+      writeReceipt(greenDir, 43003, 'cccccccccccc', 'sim-host-hb-down', armedAtMs + MIN_MS);
+      // 4) Fresh receipt at watch creation (armedAt) on a reachable host -> satisfied.
+      const exactLane = writeReceipt(greenDir, 43004, 'dddddddddddd', 'sim-host-up', armedAtMs);
+
+      nowMs = armedAtMs + 2 * MIN_MS;
+
+      const stalePred = await measurePredicate('pregate-receipt:43001', { seat: 'TC', sinceIso: staleWaker.armedAt }, deps);
+      expect(stalePred).toEqual({ kind: 'not-met', reason: 'stale-receipt', evidence: expect.stringContaining('stale-receipt') });
+
+      const unreachPred = await measurePredicate('pregate-receipt:43002', { seat: 'TC', sinceIso: unreachWaker.armedAt }, deps);
+      expect(unreachPred).toEqual({ kind: 'not-met', reason: 'host-unreachable', evidence: expect.stringContaining('host-unreachable') });
+
+      const hbPred = await measurePredicate('pregate-receipt:43003', { seat: 'TC', sinceIso: hbUnreachWaker.armedAt }, deps);
+      expect(hbPred).toEqual({ kind: 'not-met', reason: 'host-unreachable', evidence: expect.stringContaining('host-unreachable') });
+
+      const exactPred = await measurePredicate('pregate-receipt:43004', { seat: 'TC', sinceIso: exactWaker.armedAt }, deps);
+      expect(exactPred).toEqual({ kind: 'met', evidence: `receipt ${exactLane}` });
+
+      expect((await evaluateWaker('TC', staleWaker.id, deps)).outcome).toBe('pending');
+      expect((await evaluateWaker('TC', unreachWaker.id, deps)).outcome).toBe('pending');
+      expect((await evaluateWaker('TC', hbUnreachWaker.id, deps)).outcome).toBe('pending');
+      expect((await evaluateWaker('TC', exactWaker.id, deps)).outcome).toBe('fired');
+
+      // Rejected commitments stay open; only exact/fresh reachable commitment closes done with 1 notice.
+      expect(ledger.get('TC', staleEntry.id)!.status).toBe('open');
+      expect(ledger.get('TC', unreachEntry.id)!.status).toBe('open');
+      expect(ledger.get('TC', hbUnreachEntry.id)!.status).toBe('open');
+      expect(ledger.get('TC', exactEntry.id)!.status).toBe('done');
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.body).toContain('43004');
+
+      // Stale backlog retirement never falsely closes rejected commitments either.
+      nowMs = Date.parse(staleWaker.deadlineAt) + HOUR_MS;
+      const staleRetire = await retireStaleWaker('TC', staleWaker.id, deps);
+      const unreachRetire = await retireStaleWaker('TC', unreachWaker.id, deps);
+      expect(staleRetire.outcome).toBe('stale-cancelled');
+      expect(staleRetire.waker.evidence).toContain('stale-receipt');
+      expect(unreachRetire.outcome).toBe('stale-cancelled');
+      expect(unreachRetire.waker.evidence).toContain('host-unreachable');
+      expect(ledger.get('TC', staleEntry.id)!.status).toBe('open');
+      expect(ledger.get('TC', unreachEntry.id)!.status).toBe('open');
+    } finally {
+      resetResourceLedgerCache();
+      if (prevGreenEnv === undefined) delete process.env.ELANOUS_PREGATE_GREEN_DIR;
+      else process.env.ELANOUS_PREGATE_GREEN_DIR = prevGreenEnv;
+    }
+  });
+
+  test('newer fresh reachable receipt satisfies watch even when an older or unreachable receipt exists', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'watch-pregate-multi-'));
+    roots.push(root);
+    const greenDir = join(root, 'PREGATE-GREEN');
+    mkdirSync(greenDir, { recursive: true });
+    const prevGreenEnv = process.env.ELANOUS_PREGATE_GREEN_DIR;
+    process.env.ELANOUS_PREGATE_GREEN_DIR = greenDir;
+    try {
+      const armedAtMs = Date.parse('2026-12-08T13:00:00.000Z');
+      const nowMs = armedAtMs + 5 * MIN_MS;
+      const ledgerFile = resourceLedgerPath(root);
+      recordWorldEvents([
+        {
+          event: 'world-actor',
+          at: new Date(armedAtMs - MIN_MS).toISOString(),
+          by: 'loop:guardian',
+          actor: { id: 'host:sim-host-off', kind: 'host', host: 'sim-host-off', registered: true, declaredState: 'off', mode: 'owner' },
+        },
+        {
+          event: 'world-actor',
+          at: new Date(armedAtMs - MIN_MS).toISOString(),
+          by: 'loop:guardian',
+          actor: { id: 'host:sim-host-live', kind: 'host', host: 'sim-host-live', registered: true, declaredState: 'live', mode: 'owner', meta: { health: 'healthy' } },
+        },
+      ], ledgerFile);
+      resetResourceLedgerCache();
+
+      // Write both an older receipt on a live host AND a fresh receipt on an off host AND a fresh receipt on a live host.
+      writeReceipt(greenDir, 43010, '111111111111', 'sim-host-live', armedAtMs - HOUR_MS);
+      writeReceipt(greenDir, 43010, 'ffffff111111', 'sim-host-off', armedAtMs + MIN_MS);
+      const validLane = writeReceipt(greenDir, 43010, '222222222222', 'sim-host-live', armedAtMs + 2 * MIN_MS);
+
+      const result = await measurePredicate(
+        'pregate-receipt:43010',
+        { seat: 'TC', sinceIso: new Date(armedAtMs).toISOString() },
+        { now: () => new Date(nowMs), probes: defaultWaitProbes(root) },
+      );
+      expect(result).toEqual({ kind: 'met', evidence: `receipt ${validLane}` });
+    } finally {
+      resetResourceLedgerCache();
+      if (prevGreenEnv === undefined) delete process.env.ELANOUS_PREGATE_GREEN_DIR;
+      else process.env.ELANOUS_PREGATE_GREEN_DIR = prevGreenEnv;
+    }
   });
 });

@@ -385,3 +385,31 @@ export function paneInputBytes(input: PaneInput, runtime: OverviewPane['runtime'
   if (runtime !== 'eln') return null;
   return input.kind === 'approve' ? 'y' : '\u001b';
 }
+
+// ── DESKTOP-FIRST-SCREEN-2 (대표 12-06 16:4x «t3 · orca · paseo 첫 진입 화면과 대조해 최적으로») ─────────────────────────────
+
+/** The project «What do you want to do?» starts in by default: the most recent card's project (t3code opens its draft in the
+ *  most recent project); none → no project (the home folder). */
+export function recentProjectId(cards: readonly Pick<ContinueCard, 'projectId' | 'at'>[]): string | null {
+  // The newest card by time (the waiting-first order of the cards is not «most recent»); its project, or none.
+  let newest: Pick<ContinueCard, 'projectId' | 'at'> | null = null;
+  for (const card of cards) if (!newest || card.at > newest.at) newest = card;
+  return newest?.projectId ?? null;
+}
+
+/** The agent the line may start: one the daemon says is not installed falls back to Elanous (a chat — it needs no CLI). */
+export function askLauncherFor(picked: string, installed: (id: string) => boolean | undefined, fallback: string): string {
+  return picked !== fallback && installed(picked) === false ? fallback : picked;
+}
+
+/** 1–9 open the matching card (a number badge on each card) — only digits 1–9, only cards that exist. */
+export function cardForDigit<C>(cards: readonly C[], key: string): C | null {
+  if (!/^[1-9]$/.test(key)) return null;
+  return cards[Number(key) - 1] ?? null;
+}
+
+/** The Needs you strip already shows every waiting pane with its reply box: the cards below leave those out (no double row). */
+export function cardsBesideStrip(cards: readonly ContinueCard[], strip: readonly Pick<OverviewPane, 'terminalId'>[]): ContinueCard[] {
+  const inStrip = new Set(strip.map((p) => p.terminalId));
+  return cards.filter((c) => !(c.kind === 'pane' && inStrip.has(c.id)));
+}

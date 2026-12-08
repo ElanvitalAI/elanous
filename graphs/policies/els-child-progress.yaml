@@ -1,0 +1,4 @@
+# Send the latest sample at most twice per second per active child.
+# Completion flushes a pending sample within the same limit before sending the end request.
+interval_ms: 500
+max_line_length: 200

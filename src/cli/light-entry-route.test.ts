@@ -111,7 +111,7 @@ exit 0
       cwd: process.cwd(), encoding: 'utf8', timeout: 20000, env,
     });
     expect(selectLightCliRoute(['release', 'checklist', 'evidence', 'EVIDENCE-PROBE', '--version', '0.2.37', '--json'])).toBeUndefined();
-    const add = run(['add', 'EVIDENCE-PROBE', 'evidence reader probe', '--version', '0.2.37']);
+    const add = run(['add', 'EVIDENCE-PROBE', 'evidence reader probe', '--version', '0.2.37', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts']);
     expect(add.status, `${add.stdout}\n${add.stderr}`).toBe(0);
     expect(run(['set', 'EVIDENCE-PROBE', '--evidence', '#123 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--version', '0.2.37']).status).toBe(0);
     const result = run(['evidence', 'EVIDENCE-PROBE', '--version', '0.2.37', '--json']);
@@ -162,7 +162,7 @@ exit 0
     tempDirs.push(root);
     const seed = (id: string, owner: string) => spawnSync('bun', [
       'bin/elanous.mjs', `--test=${root}`, `--config-dir=${root}`, 'release', 'checklist', 'add', id, '운영 칸',
-      '--kind', 'ops', '--owner', owner, '--version', '9.9.9',
+      '--kind', 'ops', '--owner', owner, '--version', '9.9.9', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts',
     ], { cwd: process.cwd(), encoding: 'utf8', timeout: 20000, env: entrypointEnv });
     expect(seed('OPC-ONLY', 'OPC').status).toBe(0);
     expect(seed('MK-ONLY', 'MK').status).toBe(0);

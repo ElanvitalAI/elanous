@@ -582,7 +582,7 @@ export function recordReviewResult(
       securityFindings,
       ...proof,
       overload: input.overload === true,
-      failed: input.failed === true || !input.reviewed,
+      failed: !input.refused && (input.failed === true || !input.reviewed),
       ...(input.failureReason ? { failureReason: input.failureReason } : {}),
       ...(input.refused ? { refused: input.refused } : {}),
       slotToken: null,

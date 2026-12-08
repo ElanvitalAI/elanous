@@ -1,0 +1,5 @@
+schema: 1
+world: train-manager
+scenarios:
+  - id: NO-PROGRESS-DETECTOR
+    module: src/ux-sim/sim-world/train-manager/no-progress-detector.ts

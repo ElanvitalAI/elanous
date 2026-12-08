@@ -21,3 +21,11 @@ ttl_ms:
   churn_top: 600000
   # the flight of one missing-sha batch (the commit times themselves are immutable and kept in commit-time.tsv).
   commit_time_flight: 60000
+
+# Capsule estimator: MiB, nearest-rank p90 over the latest valid measurements.
+# The default matches worker-fleet batch.capsule_rss_mb; bounds are estimator policy, not measured facts.
+capsule_rss:
+  recent_count: 100
+  default_mb: 450
+  min_mb: 100
+  max_mb: 4096

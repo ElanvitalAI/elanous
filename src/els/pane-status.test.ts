@@ -24,8 +24,27 @@ describe('els status <pane> — from the PTY the server owns', () => {
   test('idle with a half-typed line: idle · input has text · no tool', () => {
     const screen = ['✻ Worked for 12s', '────────────────', '❯ fix the flaky test', 'idle · Model openai-codex/gpt-5'].join('\n');
     const status = paneStatus({ pane: 'p-2', alive: true, exited: false, screen, lastOutputAt: now - 90_000, now });
-    expect(status).toMatchObject({ state: 'idle', inputEmpty: false, tool: null, lastOutputAgoSec: 90 });
+    expect(status).toMatchObject({ state: 'idle', inputEmpty: false, inputText: 'fix the flaky test', tool: null, lastOutputAgoSec: 90 });
     expect(formatPaneStatus(status)).toBe('p-2 idle · input has text · last output 90s ago');
+  });
+
+  test('a long prompt is marked truncated so a matching suffix cannot be submitted as an exact line', () => {
+    const line = 'human draft '.repeat(60) + 'Check unread seat mail and act on it.';
+    const status = paneStatus({ pane: 'p-long', alive: true, exited: false, screen: `❯ ${line}`, lastOutputAt: now, now });
+    expect(status.inputEmpty).toBe(false);
+    expect(status.inputText?.length).toBe(512);
+    expect(status.inputTextTruncated).toBe(true);
+  });
+
+  test('a multi-line draft whose first row is on the prompt line is marked truncated; footer rows under the rule are not input', () => {
+    const rule = '─'.repeat(20);
+    const multi = paneStatus({ pane: 'p-multi', alive: true, exited: false, now, lastOutputAt: now,
+      screen: [rule, '❯ Check unread seat mail and act on it.', '  and this human line', rule, '  ? for shortcuts'].join('\n') });
+    expect(multi).toMatchObject({ state: 'idle', inputText: 'Check unread seat mail and act on it.', inputTextTruncated: true });
+    const single = paneStatus({ pane: 'p-single', alive: true, exited: false, now, lastOutputAt: now,
+      screen: [rule, '❯ Check unread seat mail and act on it.', rule, '  ? for shortcuts'].join('\n') });
+    expect(single.inputText).toBe('Check unread seat mail and act on it.');
+    expect(single.inputTextTruncated).toBeUndefined();
   });
 
   test('what it cannot tell is unknown with a reason — never a guess', () => {

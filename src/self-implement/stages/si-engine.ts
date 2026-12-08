@@ -10,6 +10,8 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { graphContractValueMatches } from '../../graph-runner/capabilities.js';
+import { classifyFailureHandler } from '../../graph-runner/classify-failure-handler.js';
 import { runGraph } from '../../graph-runner/runner.js';
 import type { InProcessHandlerRegistry, InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
@@ -83,6 +85,20 @@ export function freeGraphRunId(base: string, stateRoot: string): string {
   }
 }
 
+const AUTOPSY_ARTIFACT_SCHEMA = {
+  type: 'object',
+  required: ['outcome', 'result', 'evidence'],
+  properties: {
+    outcome: { enum: ['recover', 're-author', 'split', 'land-repair', 'needs-human', 'no-action'] },
+    result: { type: 'object', required: ['route'], properties: { route: { type: 'string' } } },
+    evidence: { type: 'object', required: ['handler'], properties: { handler: { enum: ['classify-failure'] } } },
+  },
+};
+
+function isAutopsyArtifact(value: unknown): value is { outcome: string; result: { route: string } } {
+  return graphContractValueMatches(AUTOPSY_ARTIFACT_SCHEMA, value);
+}
+
 async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
   const stateRoot = input.graphStateRoot ?? effectiveInstanceRoot();
   const graphRunId = freeGraphRunId(safeGraphRunId(input.runId), stateRoot);
@@ -93,6 +109,7 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
   let mainSyncRan = false;
   let hasCaughtError = false;
   let caughtError: unknown;
+  let handoff: string | undefined;
 
   const ensureLand = (): SiLandPhase => {
     if (!landPhase) landPhase = input.enterLandPhase();
@@ -180,6 +197,45 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
       return { ok: false, outcome };
     }),
 
+    'si-gate-stop': () => guardStep(async () => {
+      const failure = landPhase?.getLandResult() ?? input.getIterationResult();
+      return {
+        ok: true,
+        outcome: 'continue',
+        result: {
+          ask: 'Classify the terminal self-implement gate failure.',
+          run: failure?.detail?.trim()
+            ? { status: 'failed', stage: 'gate-failed', error: { message: failure.detail } }
+            : null,
+        },
+      };
+    }),
+    'classify-failure': classifyFailureHandler,
+    'si-verify-autopsy': ({ outputs }) => {
+      const artifact = outputs.autopsy;
+      const valid = isAutopsyArtifact(artifact) && artifact.result.route === artifact.outcome;
+      const reason = !valid ? 'Autopsy artifact is missing or violates its contract.'
+        : artifact.outcome === 'needs-human' || artifact.outcome === 'no-action'
+          ? 'Autopsy did not identify a recovery action.'
+          : undefined;
+      return {
+        ok: valid,
+        outcome: reason ? 'needs-human' : 'stop',
+        result: { reason },
+        evidence: { artifact: 'autopsy', valid },
+        ...(!valid && reason ? { error: reason } : {}),
+      };
+    },
+    'si-ask-for-help': ({ outputs }) => {
+      const verification = outputs.verify as { result?: { reason?: string } } | undefined;
+      handoff = verification?.result?.reason ?? 'The pipeline could not determine a safe recovery action.';
+      return {
+        ok: true,
+        outcome: 'continue',
+        result: { ask: 'Review the gate failure and provide a recovery action.', reason: handoff },
+      };
+    },
+
     'si-open-pr': () => guardStep(async () => {
       const land = ensureLand();
       if (!mainSyncRan) {
@@ -219,10 +275,15 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
       `self-implement graph driver ended without a result (status=${graphState.status}, path=${graphState.path.join('->')})`,
     );
   }
-  return { ...finalResult, engine: 'graph', graphRunId: graphState.runId };
+  return {
+    ...finalResult,
+    ...(handoff ? { detail: [finalResult.detail, `Human input required. ${handoff}`].filter(Boolean).join(' ') } : {}),
+    engine: 'graph',
+    graphRunId: graphState.runId,
+  };
 }
 
-/** Drive the 8-node self-implement pipeline through `runGraph(si-pipeline)` (the only engine since 2c). */
+/** Drive the self-implement pipeline through `runGraph(si-pipeline)` (the only engine since 2c). */
 export async function driveSiPipeline(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
   return runGraphDriver(input);
 }

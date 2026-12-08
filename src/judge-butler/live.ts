@@ -1,5 +1,6 @@
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
-import { readSimSummaries, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { readSimSummaries, SIM_E4_PREFIX, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import type { Job } from '../kit/gate-desk/index.js';
 // 판정 집사 — live I/O: the view from the real ledgers, the ports onto the real doors, the mail voice inbox, the configured LLM.
 // Every reader fails open into «unknown» (never «0»): an unknown PR fact keeps the cell unsigned, it never signs it.
 import { spawnSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { carryProofAt, landedIn, ownChangeLines, prDelta, receiptDeltaFacts } from '../kit/smart-merge/delta.js';
-import { resolveRefSha } from '../git-fs/read-head.js';
+import { resolveRepoRefSha } from '../git-fs/read-head.js';
 import { prFactsPolicyHash } from '../kit/pr-facts/envelope.js';
 import { createFreshFacts, createPrFactsPort } from '../kit/pr-facts/port.js';
 import { receiptDeltaVerdict } from '../kit/pr-facts/worker.js';
@@ -26,6 +27,7 @@ import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.j
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
 import { inJudgeDomain } from './body.js';
 import { collectPrFacts, type CollectorDeps } from './collector.js';
+import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { GREEN_RULES } from './done-when.js';
 import type { CellIn } from './done-when.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
@@ -63,7 +65,6 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   // JUDGE-GREEN-PR-BINDING: the cells each merged PR's own post-merge sweep bound it to (cell-link.jsonl) ⊕ the cells' evidence
   // trail (features.sqlite) — the same live context green-triage builds (src/land-graph/pr-binding.ts · read once per wake)
   const binding = (require('../land-graph/pr-binding.js') as typeof import('../land-graph/pr-binding.js')).liveBindingContext(stateRoot, items);
-  const prs = cells.filter(c => c.status === 'yellow').flatMap(c => evidencePrRefs(c.evidence ?? '')).filter(pr => triage.merged.has(pr));
   const codeRoot = join(import.meta.dir, '..', '..');
   const build = installedBuildSha(codeRoot);
   const policyHash = (() => { try { return prFactsPolicyHash(codeRoot); } catch { return null; } })();
@@ -74,7 +75,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   const envelope = createPrFactsPort({
     home: butlerHome(stateRoot),
     inputs: () => {
-      const main = resolveRefSha({ commonGitDir: HQ_REPO_DIR }, 'refs/remotes/origin/main');
+      const main = resolveRepoRefSha(HQ_REPO_DIR, 'refs/remotes/origin/main');
       return build && policyHash && main ? { build, policyHash, main } : null;
     },
     desk: () => ({ store: deskStore, kinds: deskKinds() }),
@@ -85,6 +86,16 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       catch { /* observation only */ }
     },
   });
+  const simJobs = new Map<string, Job[]>();
+  for (const job of deskStore.list()) {
+    const cell = job.params.cell;
+    if (job.kind !== 'sim-scene' || job.by !== BUTLER_SEAT || job.params.version !== version || !cell || !job.result?.simHead || job.result.rc !== 0 || job.status !== 'done') continue;
+    const jobs = simJobs.get(cell) ?? [];
+    jobs.push(job);
+    simJobs.set(cell, jobs);
+  }
+  const prs = cells.filter(c => c.status === 'yellow' || (simJobs.has(c.id) && c.evidence?.includes(SIM_E4_PREFIX)))
+    .flatMap(c => evidencePrRefs(c.evidence ?? '')).filter(pr => triage.merged.has(pr));
   const collectorDeps: CollectorDeps = {
     envelope, merged: triage.merged, landedHead: pr => landed.get(pr) ?? null, cacheDir: butlerHome(stateRoot),
     cells: items, pipelineCells: binding.pipeline!, ...(binding.trail ? { trail: binding.trail } : {}), metaFetchPerTick: GREEN_RULES.prMetaFetchPerTick,
@@ -137,7 +148,14 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   })).filter(inJudgeDomain);
   let restrictionSnapshot: RestrictionSnapshot | null = null;
   try { restrictionSnapshot = loadRestrictionSnapshot(join(import.meta.dir, '../../graphs/policies/judging.yaml')); } catch { /* unknown is fail-closed for signing */ }
-  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build, cells, prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
+  const freshFacts = createFreshFacts(collectorDeps, cell => evidencePrRefs(cell.evidence ?? ''));
+  const withSimE4 = (cell: CellIn, facts: () => ReturnType<typeof freshFacts>): CellIn => {
+    const jobs = simJobs.get(cell.id);
+    if (!jobs || !cell.evidence?.includes(SIM_E4_PREFIX)) return cell;
+    const verifiedSimE4 = linkedSimEvidence(cell, version, facts(), jobs).find(l => cell.evidence!.split('\n').includes(l));
+    return verifiedSimE4 ? { ...cell, verifiedSimE4 } : cell;
+  };
+  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build, cells: cells.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
   const memory = fileMemory(stateRoot);
   const post = (key: string, to: string, body: string, kind = 'request'): number | null => {
     const w = appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, body, kind, intent: kind === 'status' || kind === 'info' ? 'info' : 'decision', refs: [key] }));
@@ -147,8 +165,16 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     memory, merged: new Set(triage.merged.keys()),
     sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
-    freshFacts: createFreshFacts(collectorDeps, cell => evidencePrRefs(cell.evidence ?? '')),
-    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; return { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; },
+    freshFacts,
+    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; const c = { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; return withSimE4(c, () => freshFacts(c)); },
+    simLinks: {
+      cells: () => [...simJobs.keys()],
+      // every required scene's receipt is linked (one per tick) — null once all desk-backed lines are on the cell
+      line: (cell, facts) => { const have = new Set((cell.evidence ?? '').split(/\r?\n/u)); return linkedSimEvidence(cell, version, facts, simJobs.get(cell.id) ?? []).find(l => !have.has(l)) ?? null; },
+      lines: (cell, facts) => linkedSimEvidence(cell, version, facts, simJobs.get(cell.id) ?? []),
+      append: (cell, line) => setItemIfSnapshot(version, cell.id, { evidence: `${cell.evidence}\n${line}` }, BUTLER_SEAT,
+        { title: cell.title ?? '', status: cell.status as ChecklistItem['status'], evidence: cell.evidence, doneCriterion: cell.doneCriterion }),
+    },
     leaseOf: (cell) => leaseSeatFor(cell),
     judgeCriterion: input => classifyBoardRequirements(input),
     decomposeCriterion: (cellId, criterion) => decomposeDoneCriterion(cellId, criterion),

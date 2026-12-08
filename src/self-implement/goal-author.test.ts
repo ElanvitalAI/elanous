@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { draftMissingGoalDoneBoundary, explicitGoalDoneBoundaryLines, inspectGoalDoneBoundary, matchingPathCount, normalizeGoalDoneBoundaryDocument, selectGoalMockStage, validateGoalDoneEvidenceCommand, authorVerificationPlan, readVerificationMenuDocs, verificationBehaviour, operationalInputDeclared, VERIFICATION_PLAN_HEADING } from './goal-author.js';
 import { loadMockScenarioCatalog } from '../ux-sim/mock-scenario-catalog.js';
+import { runCallerWorktreeGuardCheck } from '../ux-sim/sim-world/self-implement/pregate-author-tree-caller-only-caller-scope.js';
 import { existsSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +20,17 @@ import { requestTestScenario, type TestScenarioLaunchInput } from './test-scenar
 import { parseGoalAuthorClarifications, parseGoalAuthorParent, parseGoalDocumentClarifications, serializeGoalAuthorClarification } from './goal-author-clarification.js';
 import type { IntakeClarification } from '../autopilot/mission-intake-clarify.js';
 import type { SkillIndexEntry } from '../skills/index.js';
+
+import { goalContractFixture } from './goal-author-test-fixtures.js';
+
+const LINT_TEST_CONTRACT = goalContractFixture('Goal lint reports the expected findings.', 'src/self-implement/goal-author.test.ts');
+
+const MISSING_GOAL_CONTRACT_FINDING = {
+  level: 'ERROR',
+  tag: 'principles',
+  message: expect.stringMatching(/^principles-lint core-edge-proof @goal · .+: Add one ## CONTRACT section with fenced YAML → /),
+
+} as unknown as ReturnType<typeof lintGoalFile>[number]; // asymmetric message matcher inside a typed finding
 
 const ask = 'Preserve this exact ask: <&> keep every character.';
 const IMPLEMENT_PRESERVATION_REFERENCE = '- Checkable preservation criterion: Current-state observation from grounding is listed in the traced-path section; if it conflicts with this goal\'s requested criteria, the requested criteria take priority.';
@@ -606,7 +618,7 @@ describe('goal author grade', () => {
   });
 
   test('same ask: lite omits three phases and retains falsifiable signal and pointers; default full runs them', async () => {
-    const sentence = '대상 경로: src/example.ts · 체크리스트 칸 AUTHOR-LITE2. 판정선(반증): output contains signal.';
+    const sentence = `대상 경로: src/example.ts · 체크리스트 칸 AUTHOR-LITE2. 판정선(반증): output contains signal.\n\n${LINT_TEST_CONTRACT}`;
     const run = async (grade?: 'lite' | 'full') => {
       const progress: Array<{ phase: string; event: string }> = [];
       const ground = mock(async () => facts);
@@ -656,7 +668,8 @@ describe('goal author grade', () => {
     expect(lite.authored.document).toContain('output contains signal');
     expect(lite.authored.document).toContain('src/example.ts');
     expect(lite.authored.document).toContain('AUTHOR-LITE2');
-    expect(lite.authored.document).toContain(`\`\`\`\n${sentence}\n\`\`\``);
+    expect(verbatimOriginalAsk(lite.authored.document)).toBe(sentence);
+    expect(lintGoalFile(full.authored.document, 'main').filter((finding) => finding.level === 'ERROR')).toEqual([]);
     expect(full.authored.document).toContain('## PROBLEM');
   });
 
@@ -2269,6 +2282,7 @@ console.log(result.authored.document);`;
       });
       expect(lintGoalFile(authored.document, 'main')).not.toContainEqual(expect.objectContaining({ tag: 'evidence-section' }));
       expect(Array.from(lintGoalFile(authored.document, 'main'))).toEqual([
+        MISSING_GOAL_CONTRACT_FINDING,
         {
           level: 'WARN',
           tag: 'boundary-size',
@@ -2290,7 +2304,7 @@ console.log(result.authored.document);`;
   });
 
   test('appends exported and safely quoted consumer commands for sibling tests while preserving unsupported output and lint findings', async () => {
-    const expectedLintFindings = [{
+    const expectedLintFindings = [MISSING_GOAL_CONTRACT_FINDING, {
       level: 'WARN' as const,
       tag: 'boundary-size' as const,
       message: '## SCOPE BOUNDARY contains unselected scope-boundary candidates; select decisions before evaluating boundary size',
@@ -3369,7 +3383,7 @@ console.log(result.authored.document);`;
     expect(parseArtifactLaunchDeclaration(document)).toBeNull();
     expect(inspectArtifactLaunchDeclaration(document)).toEqual({ declared: false, extracted: false });
     expect(establishedProcessing).toEqual({
-      lint: [] as unknown as ReturnType<typeof lintGoalFile>,
+      lint: [MISSING_GOAL_CONTRACT_FINDING] as unknown as typeof establishedProcessing.lint,
       requiredSections: [
         ['PROBLEM', 'content\n'],
         ['WHAT TO BUILD', 'content\n'],
@@ -7269,6 +7283,7 @@ ${report}`);
       '## 검증 시나리오', '## L. 라이브', '## 결과 보고 양식',
     ]);
     expect(Array.from(lintGoalFile(authored.document, 'main'))).toEqual([
+      MISSING_GOAL_CONTRACT_FINDING,
       {
         level: 'WARN',
         tag: 'boundary-size',
@@ -10042,7 +10057,7 @@ describe('lintGoalFile · blanket invariant clauses', () => {
   const canonicalDocument = (ask: string) => [
     '## PROBLEM', 'x', '',
     '## WHAT TO BUILD', 'Original ask (verbatim, unmodified):', '````', ask, '````', '',
-    '## ACCEPTANCE CRITERIA', 'x', '', '## REQUIRED EVIDENCE', '- [t] proof', '',
+    LINT_TEST_CONTRACT, '', '## ACCEPTANCE CRITERIA', 'x', '', '## REQUIRED EVIDENCE', '- [t] proof', '',
     '## TRACED PATHS', 'x', '', '## SCOPE BOUNDARY', 'x', '', '## 답하지 못하는 것', '- 없다.', '',
     '## 불변식', 'x', '', '## 판정 신호', 'x', '',
   ].join('\n');
@@ -10090,7 +10105,7 @@ describe('lintGoalFile · authored ask section counts', () => {
   const canonicalDocument = (lineEnding: string, askLines: readonly string[]) => [
     '## PROBLEM', 'x', '',
     '## WHAT TO BUILD', 'Original ask (verbatim, unmodified):', '````', ...askLines, '````', '',
-    '## ACCEPTANCE CRITERIA', 'x', '', '## REQUIRED EVIDENCE', '- [t] proof', '',
+    ...LINT_TEST_CONTRACT.split('\n'), '', '## ACCEPTANCE CRITERIA', 'x', '', '## REQUIRED EVIDENCE', '- [t] proof', '',
     '## TRACED PATHS', 'x', '', '## SCOPE BOUNDARY', '- Boundary decision: first', '',
     '## 답하지 못하는 것', '- 없다.', '', '## 불변식', 'x', '', '## 판정 신호', 'x', '',
   ].join(lineEnding);
@@ -12021,7 +12036,7 @@ describe('SELF-REVIEW-PRELAUNCH: 발사 전 self-review 페이즈', () => {
       const second = selfReviewItems(capture.events, 2);
       expect(second).toContainEqual(expect.objectContaining({ check: 'ask-scope', verdict: 'pass' }));
       expect(second).toContainEqual(expect.objectContaining({ check: 'future-assumption', verdict: 'pass' }));
-      expect(lintGoalFile(authored.document, 'main').filter((finding) => finding.level === 'ERROR')).toEqual([]);
+      expect(lintGoalFile(authored.document, 'main').filter((finding) => finding.level === 'ERROR')).toEqual([MISSING_GOAL_CONTRACT_FINDING]);
     } finally {
       capture.restore();
     }
@@ -12080,5 +12095,16 @@ describe('SELF-REVIEW-PRELAUNCH: 발사 전 self-review 페이즈', () => {
     } finally {
       unknownCapture.restore();
     }
+  });
+});
+
+describe('PREGATE-AUTHOR-TREE-CALLER-ONLY-1 · caller-only AUTHOR_TREE_DIRTY guard', () => {
+  test('clean caller with a dirty same-PR sibling proceeds while a dirty caller receives AUTHOR_TREE_DIRTY', () => {
+    const pregateScript = join(import.meta.dir, '../../seat-state/RES/tools/pregate.py');
+    const pregateSource = readFileSync(pregateScript, 'utf8');
+    expect(pregateSource).toContain('def dirty_caller_worktree(pr_branch):');
+    expect(pregateSource).not.toContain("['git', '-C', _repo, 'worktree', 'list'");
+    const result = runCallerWorktreeGuardCheck();
+    expect(result.status).toBe(0);
   });
 });

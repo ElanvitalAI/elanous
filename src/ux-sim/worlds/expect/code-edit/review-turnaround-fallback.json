@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "code-edit/REVIEW-TURNAROUND-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-08 (REVIEW-TURNAROUND-1)",
+      "reason": "Both delta-diff-unavailable and delta-base-invalid automatically invoke the real --full fallback through review-loop without observe-only switches."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/ELAN-IMMUNE-T0-WIRE": {
+      "expect": "green",
+      "reason": "The guardian patrol restores one lost car with its original evidence and a verified requeue receipt.",
+      "greenSince": "2026-12-08"
+    },
+    "land/ELAN-IMMUNE-T0-WIRE-EDGE": {
+      "expect": "green",
+      "reason": "The guardian patrol refuses an in-flight candidate and performs no treatment.",
+      "greenSince": "2026-12-08"
+    },
+    "land/ELAN-IMMUNE-T0-WIRE-EVENT": {
+      "expect": "green",
+      "reason": "A test-universe train completion followed by queue loss is recovered by the guardian patrol.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

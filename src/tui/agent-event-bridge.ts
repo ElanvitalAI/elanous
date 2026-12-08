@@ -1,6 +1,6 @@
 // ELN-AGENT-EVENT-PROTOCOL — the TUI's turn/state signal → agent events (what a frame such as els reads).
 // Push only: the sink is injected and structural, so this file knows neither the wire nor els (guarded by
-// src/els/boundary.test.ts). Without a sink (no ELANOUS_EVENT_SOCKET) every call is a no-op.
+// src/els/boundary.test.ts). The socket and terminal sinks are independent.
 // SEAT-STATE-ENUM: a block or an approval prompt is reported as a code (BLOCKED + one BlockReason, WAITING_APPROVAL),
 // never as the sentence the person reads — the wording can change, the code does not.
 import { randomUUID } from 'node:crypto';
@@ -36,14 +36,56 @@ const LEGACY: Record<SeatState, 'working' | 'idle' | 'blocked' | 'waiting-input'
   WORKING: 'working', STALLED: 'working', IDLE: 'idle', WAITING_REPLY: 'idle', EXITED: 'idle', WAITING_APPROVAL: 'waiting-input', BLOCKED: 'blocked',
 };
 
-export function createAgentEventBridge(sink: AgentEventSink | undefined, newId: () => string = () => randomUUID().slice(0, 12)): AgentEventBridge {
+/** OSC 7501 Program Status Protocol. Send only fixed status fields to the PTY. */
+export function createTerminalAgentStatus(output: { isTTY?: boolean; write(frame: string): unknown }): AgentEventSink & {
+  open(): void;
+  close(): void;
+} {
+  let active = false;
+  const write = (fields: string): void => {
+    if (!output.isTTY) return;
+    try { output.write(`\x1b]7501;${fields}\x1b\\`); } catch { /* terminal output cannot change the turn */ }
+  };
+  const state: AgentEventSink['state'] = (status) => {
+    if (!active) return;
+    write(status === 'waiting-input' ? 'state=blocked:kind=question:app=eln' : `state=${status}:app=eln`);
+  };
+  return {
+    open() { active = true; state('idle'); },
+    close() {
+      if (!active) return;
+      active = false;
+      write('state=clear');
+    },
+    state,
+    seatState({ state: status }) {
+      if (status === 'WAITING_APPROVAL') {
+        if (active) write('state=blocked:kind=permission:app=eln');
+      } else state(LEGACY[status]);
+    },
+    turn() {},
+    notice() {},
+  };
+}
+
+export function createAgentEventBridge(
+  sink: AgentEventSink | undefined,
+  newId: () => string = () => randomUUID().slice(0, 12),
+  terminal?: AgentEventSink,
+): AgentEventBridge {
   let turnId: string | null = null;
   let pendingBlock: { reason: BlockReason; detail?: string } | null = null;
   // SIDETAB-TWO-MARKS: «a person is needed» is a latch, not an edge. A later turn of the seat's own (mail wake, watchdog) must not
   // turn the published state back to IDLE — only a person resumes it (resume()). Without this the block was overwritten by `idle`.
   let latched: { reason: BlockReason; detail?: string } | null = null;
   let latchedAt = 0;
-  const guard = (fn: (s: AgentEventSink) => void): void => { if (sink) { try { fn(sink); } catch { /* observation must not change the turn */ } } };
+  const sinks = [sink, terminal];
+  const guard = (fn: (s: AgentEventSink) => void): void => {
+    for (const target of sinks) {
+      if (!target) continue;
+      try { fn(target); } catch { /* one sink cannot change the turn or suppress another sink */ }
+    }
+  };
   const report = (s: AgentEventSink, input: { state: SeatState; reason?: BlockReason; detail?: string }): void => {
     if (s.seatState) s.seatState(input); else s.state(LEGACY[input.state]);
   };

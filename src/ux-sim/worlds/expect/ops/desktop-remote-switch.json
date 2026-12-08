@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESKTOP-REMOTE-SWITCH": {
+      "expect": "green",
+      "reason": "Concurrent desktop clients share one resident terminal, then reconnect to its viewport and send input to the same PTY.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

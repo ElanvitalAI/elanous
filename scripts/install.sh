@@ -611,13 +611,29 @@ else
   # those two hooks to $REPO_ROOT, packs, then puts package.json back.
   PACK_JSON="$REPO_ROOT/package.json"
   PACK_SAVED="$TMP/package.json.saved"
+  PACKED_REVISION="$REPO_ROOT/src/version/packed-revision.json"
   cp "$PACK_JSON" "$PACK_SAVED"
-  bun -e 'const {readFileSync,writeFileSync}=require("node:fs"); const [file,root]=process.argv.slice(1); const pkg=JSON.parse(readFileSync(file,"utf8")); const prefix=root.endsWith("/") ? root : root + "/"; for (const name of ["prepack","postpack"]) { const hook=pkg.scripts?.[name]; if (typeof hook==="string") pkg.scripts[name]=hook.split("./").join(prefix); } writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");' "$PACK_JSON" "$REPO_ROOT"
+  # 🩸 12-07 INSTALLER-PREPACK-RESTORE: bun pm pack 이 prepack 뒤에 실패하면 postpack 은
+  # 달리지 않는다(실측: 포함 파일 EACCES → rc1 · postpack 0회) — prepack 이 쓴
+  # src/version/packed-revision.json 이 체크아웃에 untracked 로 남아 레일 self-update 를
+  # "checkout contains untracked files" 로 막는다. 치환(bun -e)이 실패해도 set -e 가 cp 복구
+  # 전에 죽여 package.json 을 치환된 채 남긴다. ⇒ 치환부터 원복까지 한 set +e 구간으로 묶고,
+  # pack 성패와 무관하게 원복(package.json 복구 + 잔여물 제거)이 먼저 일어난다.
   set +e
-  (cd "$REPO_ROOT" && bun pm pack --destination "$TMP" >/dev/null)
-  PACK_RC=$?
-  set -e
+  bun -e 'const {readFileSync,writeFileSync}=require("node:fs"); const [file,root]=process.argv.slice(1); const pkg=JSON.parse(readFileSync(file,"utf8")); const prefix=root.endsWith("/") ? root : root + "/"; for (const name of ["prepack","postpack"]) { const hook=pkg.scripts?.[name]; if (typeof hook==="string") pkg.scripts[name]=hook.split("./").join(prefix); } writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");' "$PACK_JSON" "$REPO_ROOT"
+  SUBST_RC=$?
+  if [ "$SUBST_RC" -eq 0 ]; then
+    (cd "$REPO_ROOT" && bun pm pack --destination "$TMP" >/dev/null)
+    PACK_RC=$?
+  else
+    PACK_RC="$SUBST_RC"
+    echo "⛔ package.json prepack/postpack 치환 실패" >&2
+  fi
+  # 원복은 pack 결과를 기다리지 않는다 — 실패한 pack 의 잔여물(packed-revision.json)도
+  # postpack 대신 여기서 지운다. 성공 경로는 postpack 이 이미 지웠으므로 no-op 다.
   cp "$PACK_SAVED" "$PACK_JSON"
+  rm -f "$PACKED_REVISION"
+  set -e
   [ "$PACK_RC" -eq 0 ] || { echo "⛔ package tarball was not created" >&2; exit "$PACK_RC"; }
   TARBALL="$(find "$TMP" -maxdepth 1 -type f -name '*.tgz' -print -quit)"
   [ -n "$TARBALL" ] || { echo "⛔ package tarball was not created" >&2; exit 1; }

@@ -1,0 +1,5 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: REMOTE-SPAWN-CONTRACT
+    module: src/ux-sim/sim-world/gate-host/remote-spawn-contract.ts

@@ -9,7 +9,7 @@ import { fileAgentMemory } from '../memory.js';
 import { tickAgent, type AgentPorts } from '../runtime.js';
 import { withPolicies } from '../policy-context.js';
 import type { LandPolicy } from '../../land-graph/lane-order.js';
-import { createBody, type TrainManagerDeps } from './train-manager.js';
+import { createBody, liveDeps, type TrainManagerDeps } from './train-manager.js';
 import { liveTrainStall, requestTrainRestart, trainStallPaths } from '../../kit/train-stall/live.js';
 
 // The body delegates to the land-steward train manager (decision 11-27): lanes come from land-steward `lanes()`, the order
@@ -107,6 +107,63 @@ describe('HOMEOSTASIS-MEASURE-TO-ACTION-1: a 20-minute stall is checked, then re
     await tickAgent(h.card, h.body, h.ports, T0);
     expect(reqRows()).toBe(1);
     expect(w.mails.every(m => !m.body.includes('restart'))).toBe(true);
+  });
+
+  test('liveDeps connects actual queue, event, and restart paths while restart eligibility stays fail-closed', async () => {
+    const prevQueue = process.env.LAND_TRAIN_QUEUE;
+    const prevLock = process.env.LAND_TRAIN_QUEUE_LOCK;
+    delete process.env.LAND_TRAIN_QUEUE;
+    delete process.env.LAND_TRAIN_QUEUE_LOCK;
+    try {
+      const root = mkdtempSync(join(tmpdir(), 'tm-live-stall-'));
+      mkdirSync(join(root, 'land-graph', 'train'), { recursive: true });
+      const paths = trainStallPaths(root, {} as NodeJS.ProcessEnv);
+      const ago = (min: number): string => new Date(T0.getTime() - min * 60_000).toISOString();
+      const w = world();
+      const live = liveDeps(root);
+      w.deps.trainStall = live.trainStall;
+      w.deps.restartTrain = live.restartTrain;
+      const h = harness(w);
+      const observeLive = () => withPolicies(h.card.policies, async () =>
+        h.body.observe({ now: T0, card: h.card } as Parameters<typeof h.body.observe>[0]));
+      const reqRows = (): Array<{ at: string; event: string }> =>
+        readFileSync(paths.trainLedger, 'utf8').trim().split('\n').filter(Boolean)
+          .map(l => JSON.parse(l) as { at: string; event: string })
+          .filter(r => r.event === 'train.stall-restart-request');
+
+      writeFileSync(paths.queue, '40501|a\n');
+      writeFileSync(paths.trainLedger, JSON.stringify({ at: ago(25), event: 'train.serve-done' }) + '\n');
+      // 1. missing elapsed-time evidence (no progress row) → defers restart
+      await observeLive();
+      expect(reqRows()).toHaveLength(0);
+
+      // 2. unreadable serve timestamp → blocks restart
+      writeFileSync(paths.ledger, JSON.stringify({ at: ago(22), pr: 1, head: 'a', mode: 'live', event: 'landing' }) + '\n');
+      writeFileSync(paths.trainLedger, JSON.stringify({ at: 'not-a-date', event: 'train.serve-done' }) + '\n');
+      await observeLive();
+      expect(reqRows()).toHaveLength(0);
+
+      // 3. recent serve movement even when inFlight is false → blocks restart
+      writeFileSync(paths.trainLedger, JSON.stringify({ at: ago(3), event: 'train.serve-done' }) + '\n');
+      expect(live.trainStall?.(T0)?.serve).toMatchObject({ event: 'train.serve-done', inFlight: false });
+      await observeLive();
+      expect(reqRows()).toHaveLength(0);
+
+      // 4. demonstrably stalled train → restart-eligible via liveDeps request row at T0, no mail
+      writeFileSync(paths.trainLedger, JSON.stringify({ at: ago(21), event: 'train.serve-done' }) + '\n');
+      const obs = await observeLive();
+      const facts = obs.facts ?? [];
+      expect(facts.some(f => f.startsWith('queue-lock '))).toBe(true);
+      expect(facts.some(f => f.startsWith('serve-event '))).toBe(true);
+      expect(facts.some(f => f.startsWith('restart '))).toBe(true);
+      expect(reqRows()).toMatchObject([{ at: T0.toISOString(), event: 'train.stall-restart-request' }]);
+      await tickAgent(h.card, h.body, h.ports, T0);
+      expect(reqRows()).toHaveLength(1);
+      expect(w.mails.every(m => !m.body.includes('restart'))).toBe(true);
+    } finally {
+      if (prevQueue !== undefined) process.env.LAND_TRAIN_QUEUE = prevQueue;
+      if (prevLock !== undefined) process.env.LAND_TRAIN_QUEUE_LOCK = prevLock;
+    }
   });
 });
 

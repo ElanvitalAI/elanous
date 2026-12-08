@@ -91,6 +91,18 @@ describe('ELAN-TREG-GUARD synthetic scenes', () => {
     }
   });
 
+  test('uses policy exceptions without allowing kill actions to be exempted', () => {
+    const base = policy as Record<string, unknown>;
+    const action = 'reload-skill';
+    const treatment = { ...requeue, action };
+    const ctx = { ...context, action: { id: action, destructive: false } };
+    expect(checkTreatment(treatment, { ...ctx, policy: { ...base, non_kill_actions: [] } }).reason)
+      .toBe('kill-requires-exact-pid');
+    expect(checkTreatment(treatment, { ...ctx, policy: { ...base, non_kill_actions: ['reload-skill'] } }).allow).toBe(true);
+    expect(checkTreatment(requeue, { ...context, policy: { ...base, non_kill_actions: ['worker-autokill'] } }).reason)
+      .toBe('invalid-policy');
+  });
+
   test('refuses missing or invalid parsed policies even when the tick limit would fire', () => {
     for (const yaml of [
       '',

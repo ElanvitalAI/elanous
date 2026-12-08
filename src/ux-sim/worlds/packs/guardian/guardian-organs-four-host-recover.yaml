@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-ORGANS-FOUR-HOST-RECOVER
+    module: src/ux-sim/sim-world/guardian/guardian-organs-four-host-recover.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-STAGE-FOLLOWS-NEWEST-RUN": {
+      "expect": "green",
+      "reason": "The chat stage moves to a newer run of its project while it follows an older one, stays on the newest, and after that run dissolves never falls back to an older run still marked live.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

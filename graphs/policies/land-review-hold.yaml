@@ -18,11 +18,22 @@ version: 1
 
 require_review:
   # Pregate receipt `security.status` values that ask for a review before landing.
-  pregate_status: [REVIEW_REQUIRED]
+  # SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x «보안 4종 리뷰 판정 — 왜 두는가 · 훨씬 간소화 · 전체 진행의 발목만 잡고 있다» ·
+  # «사후 리뷰로 모두 바꿔 달라» · 원칙 = 효율 > 보안 우려): 21:48 the train held 20 of 20 queued PRs on «security-4 review gave
+  # no verdict» and NONE of them touched a security-4 path — every hold came from this heuristic receipt trigger (added-line
+  # candidates), while ~54 % of the review runs it asked for ended without a verdict (waiver-needed · no-verdict-line · stalled ·
+  # host busy · ACP session expired). Empty = the heuristic receipt status no longer asks for a pre-land review; only a real
+  # security-4 path contact (below) does. Next slice (goal SEC4-POST-LAND-REVIEW): the path contact moves to post-land review too.
+  pregate_status: []
   # Heuristic candidates (added lines) the receipt must list for the status to bind · 0 = every REVIEW_REQUIRED receipt.
   min_candidates: 1
   # A security-4 path contact (graphs/policies/security4-paths.yaml) always needs the review, whatever the receipt says.
   security4_path_contact: true
+  # TRAIN-LANES ① (대표 12-07 21:0x «큰 돌 때문에 작은 돌이 막히지 않도록» · #43837 docs-only parked 1h on «security-4 review gave no
+  # verdict»): a PR whose every changed path starts with one of these prefixes and touches no security-4 path is security-4
+  # not-applicable — the receipt heuristic above does not bind it (an unreadable receipt still fails closed; a FAIL on file still
+  # blocks). Same docs-only judgement as LANE-TRIAGE §3.2 express (every path under docs/).
+  heuristic_exempt_prefixes: [docs/]
 
 # Review verdicts (lower-case) that clear a head · and the ones that block it.
 clear_verdicts: [pass, warn]
@@ -35,6 +46,17 @@ fail_blocks_head: true
 # review ledger as FU · the admission line says «non-blocking · must N → FU»). Blocks remain: a FAIL with ≥1 security-4 finding,
 # a FAIL whose finding count is unknown (fail closed), no review / a review that failed (review-required).
 fail_blocks_security_only: true
+# REVIEW-LEGACY-SEC-COUNT (12-06 17:5x · #43028·#42986·#43045 held under the line above): the legacy projection file
+# review-results/pr-N-<head>.json carries no securityFindings, so its FAIL read «unknown» and blocked although the ledger row of the
+# same review counted 0. A projection takes the count of the ONE ledger row of the same head ⊕ verdict ⊕ reviewer ⊕ must count
+# written within this many minutes (the same review · measured 8 ms–58 s apart) · 2+ candidates = ambiguous → unknown.
+# With a ledger row for the same head but no unique pair, an omitted count stays unknown.
+legacy_pair_min: 2
+# SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x «같은 head 의 어떤 리뷰 결과든 PASS/WARN 이면 clear»): 21:5x the train intake skipped
+# #43881 «review pass by gemini-acp — blocks» and #43845/#43851 «review warn — blocks»: a classified review (#43779 core/edge proof)
+# counted as FAIL until its core scene proof settled, whatever its verdict. false = a PASS/WARN with 0 security-4 findings clears ·
+# its unsettled core proof stays on the review ledger as FU (a FAIL still needs the settled proof).
+proof_blocks_clear_verdict: false
 
 # LAND-SMART-RECEIPT-PATCHID (대표 12-05 11:46 «스마트 영수증 바로»): every land receipt keys on the PR-own diff, not the head sha.
 # Reader: src/kit/receipt-identity (one kit · land graph decide · train intake/review · pregate GREEN reuse · `eln self review`).

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TA-LAND-LAND-TSC-TIMEOUT": {
+      "expect": "green",
+      "reason": "Landing preflight distinguishes unreadable capacity from saturated slots, retries a timeout on the next host, and stops on a measured type error.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

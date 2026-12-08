@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-INDEX-F491F6": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The synthetic seven-day receipt records Nexus index overlap falling from 9.00 to 6.00 after Telegram poller boot moves to its own module."
+    }
+  }
+}

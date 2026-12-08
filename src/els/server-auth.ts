@@ -514,12 +514,17 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   return { allow: false, reason: `els: ${request.op} denied — no rule grants ${action} to this pane${guidance}` };
 }
 
-/** ELS-OP-CLOSE-TAB: the `els.close` record for an allowed tab close — caller, tab label, pane count, confirmation. */
+/** Use the same verified principal for every close outcome. */
+export function closeAuditActor(role: ServerRole): { actor: string; principal: string } {
+  const actor = role.kind === 'op' ? 'OP' : role.kind === 'peer' || role.kind === 'hand' ? role.seat : 'unknown';
+  const principal = role.kind === 'outsider' || role.kind === 'owner' ? `els-socket:${role.kind}`
+    : role.kind === 'peer' ? `local:${role.uid}(${actor})` : `els-pane:${role.pane}(${actor})`;
+  return { actor: actor || 'unknown', principal };
+}
+
+/** Existing authorization-only close-tab formatter, for consumers of the legacy record shape. */
 export function closeTabAuditLine(role: ServerRole, scope: TabCloseScope, confirmed: boolean, acting = false): Record<string, unknown> {
-  const caller = role.kind === 'outsider' || role.kind === 'owner' ? `els-socket:${role.kind}`
-    : role.kind === 'peer' ? `local:${role.uid}(${role.seat})`
-      : role.kind === 'op' ? `els-pane:${role.pane}(OP)` : `els-pane:${role.pane}(${role.seat})`;
-  return { ts: new Date().toISOString(), event: 'els.close', principal: caller, ...(acting ? { actingOp: true } : {}),
+  return { ts: new Date().toISOString(), event: 'els.close', principal: closeAuditActor(role).principal, ...(acting ? { actingOp: true } : {}),
     workspace: scope.workspace, tab: scope.tabId, label: scope.label ?? '', panes: scope.paneCount ?? scope.ownerSeats.length,
     action: 'close-tab', result: 'allowed', confirmed };
 }

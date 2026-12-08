@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-CUSTOMER-NAME-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "A name only in a branch commit message lands and main's train-written squash message carries no name; a named PR title or added line is held «customer-name» (name never echoed); a new commit dropping the line lands; without a list nothing is held."
+    }
+  }
+}

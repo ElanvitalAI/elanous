@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCodexFetcher } from './fetchers/codex.js';
-import { createQuotaSignalDecisionReader, readQuotaSignalSnapshot } from './codex-reset-credit-state.js';
+import { createQuotaSignalDecisionReader, readQuotaSignalSnapshot, writeQuotaSignal } from './codex-reset-credit-state.js';
 
 describe('Codex usage to window account signal', () => {
   test('a fake app-server response persists the limiting brand window for the measured home', async () => {
@@ -52,7 +52,29 @@ describe('Codex usage to window account signal', () => {
       const signal = readdirSync(join(root, 'budget')).find((name) => name.startsWith('codex-quota-signal-'));
       expect(signal).toBeDefined();
       writeFileSync(join(root, 'budget', signal!), '{broken');
-      expect(() => readQuotaSignalSnapshot(Date.now(), '/synthetic/account-a', { root })).toThrow();
+      expect(() => readQuotaSignalSnapshot(Date.now(), '/synthetic/account-a', { root })).toThrow('codex quota signal file corrupt');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('clamps a 30-second skew and re-observes a rejected one-hour skew on the next decision', () => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-window-skew-'));
+    try {
+      const home = join(root, 'account');
+      const now = Date.parse('2026-12-07T12:00:00Z');
+      writeQuotaSignal(undefined, 66, home, { root });
+      const dir = join(root, 'budget');
+      const file = join(dir, readdirSync(dir).find(name => name.startsWith('codex-quota-signal-'))!);
+      const state = JSON.parse(readFileSync(file, 'utf8'));
+      const setTime = (observedAt: string) => writeFileSync(file, JSON.stringify({ ...state, observedAt }));
+      const decision = () => createQuotaSignalDecisionReader(now, (at, path) => readQuotaSignalSnapshot(at, path, { root }));
+
+      setTime('2026-12-07T12:00:30Z');
+      expect(readQuotaSignalSnapshot(now, home, { root })).toEqual({ observedAtMs: now, fresh: true, usedPercent: 66 });
+      setTime('2026-12-07T13:00:00Z');
+      expect(() => readQuotaSignalSnapshot(now, home, { root })).toThrow('codex quota signal observation invalid');
+      expect(decision()(home)).toEqual({ fresh: false });
+      setTime('2026-12-07T12:00:00Z');
+      expect(decision()(home)).toEqual({ observedAtMs: now, fresh: true, usedPercent: 66 });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

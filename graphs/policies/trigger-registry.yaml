@@ -15,6 +15,9 @@ defaults:
   cutover_after: 0
   # A due window older than this is not fired (restart catch-up fires only the latest window).
   stale_after_min: 30
+run_concurrency:
+  # Limit detached run-launch processes sharing this host registry. Full windows retry on the next tick.
+  hq_max: 12
 # TRIGGER-TICK-NONBLOCKING (대표 12-01): the tick launches each run as a detached process and never waits for it. A run still
 # going after its timeout is stopped (its exact process group, start time re-checked) and the window records an exception
 # card to the trigger owner. Source: 12-01 20:4x the land graph ran 9 min+ inside the tick and froze every other trigger.
@@ -32,6 +35,37 @@ run_timeout:
   # A launch whose graph file is missing right now (a rail swap of the install) is deferred, not failed: the window is retried
   # this many seconds later without spending an attempt.
   defer_sec: 30
+# TRIGGER-TICK-LOCK-SPIRAL (대표 12-08 · 09:04~16:xx KST five-hour stop): the registry db was a 250 MB rollback-journal file with
+# no retention; overlapping crontab ticks (*/2, no single-flight) and run-launch children held read locks, every write waited
+# busy_timeout and threw «database is locked», a fire claimed before the dispatch binding was left `running` with no run id,
+# and the next tick walked those orphans too (1,890 rows) — slower ticks, more overlap, every tick failed for five hours.
+tick_guard:
+  # Every connection to graph-trigger-registry.db: WAL (readers never block the writer) ⊕ this bounded lock wait.
+  busy_timeout_ms: 5000
+  # A full-pass tick holds an exclusive lock on loops/trigger-tick.lock.sqlite (released by the kernel when it dies). A second
+  # tick while the holder is alive and younger than this skips (one loop-log line «skipped: overlap»). Older = the antigen
+  # loops.trigger-tick.stale (immune.yaml) — first aid stops that exact PID (start time ⊕ command re-checked) and the new tick
+  # takes the lock only once the kernel released it.
+  lock_stale_sec: 600
+  # The stale holder's stop: SIGTERM, wait this long, then SIGKILL of the same verified pid (12-08: a tick blocked inside
+  # SQLite's busy loop never ran its SIGTERM handler).
+  stop_grace_sec: 3
+  # Terminal fire rows, closed launches and their dispatch bindings older than this are pruned after a full pass
+  # (the newest row of every trigger is always kept). Readers: memo streak (last k launches) · KPI windows (≤ 24 h).
+  retention_keep_days: 7
+  # Rows deleted per table per tick (each batch is one short transaction; the backlog drains over a few ticks).
+  retention_batch_rows: 5000
+# TRIGGER-ROW-ISOLATE (대표 12-08 장치 ①): one slow trigger must not hold the whole tick. 12-08 HQ measured 164 rows in 41 s,
+# `idle-with-work-wake` alone 32.6 s (a synchronous fed-kpi probe — a timer cannot interrupt it, a process boundary can).
+row_isolate:
+  # A full pass's slowest row over this gets a strike (one per tick).
+  row_budget_sec: 10
+  # Strikes in a row → the row runs in its own detached `eln loop trigger tick --only <id>` from the next full pass.
+  quarantine_after: 2
+  # Own-process runs under the budget in a row → back in the full pass.
+  release_after: 3
+  # An own-process pass still alive past this is stopped (exact pid ⊕ start · process group); the next full pass starts a new one.
+  child_timeout_sec: 300
 # Post-install verification on macOS. Inspect jobs configured for the installing user and system-wide jobs.
 install_verification:
   launchd_home_directories: [Library/LaunchAgents]
@@ -43,8 +77,10 @@ install_verification:
 memo:
   enabled: true
   k: 2
+  # The effective cap may be lower to leave room for the next cron window or condition tick.
   max_skip_min: 20
   # Predicate edges carry new work even when the recipe always reports the same result.
   skip_condition_fires: false
   ignore_fields: [at, runId, window, durationMs, ageMs, startedAt, endedAt, pid]
-  exempt: ['cron-loop-guardian-deadman*', 'hq-unhealthy*', '*rail*', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
+  # Bypasses include event predicates, manual fires, retries, explicit wake signals, and graph mtime or pinned path changes.
+  exempt: ['cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']

@@ -1,0 +1,9 @@
+# DESKTOP-ERRAND-AUTONOMY-DIAL — one table for the dial and irreversible action kinds.
+version: 1
+default_dial: normal
+dials:
+  ask: { label: Ask me first, reversible: ask-first, irreversible: ask-first }
+  normal: { label: Only the last button is mine, reversible: proceed, irreversible: card }
+  trust: { label: Do it and tell me, reversible: proceed, irreversible: proceed }
+irreversible_action_kinds: [pay, send, publish, call]
+irreversible_override: card

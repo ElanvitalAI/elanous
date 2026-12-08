@@ -1,0 +1,5 @@
+schema: 1
+world: memory
+scenarios:
+  - id: MEMORY-DB-FOLLOWS-CONFIG-DIR
+    module: src/ux-sim/sim-world/memory/memory-db-follows-config-dir.ts

@@ -268,6 +268,8 @@ scenarios:
   - { id: NAPC-JUDGE-REJECTED, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
   - { id: NAPC-GEN-CAPS, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
   - { id: NAPC-REVIEW-SECURITY, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
+  - { id: GOAL-CONTRACT-EXTRACT, module: src/ux-sim/sim-world/supervisors/goal-contract-extract.ts }
+  - { id: GOAL-CONTRACT-DOOR, module: src/ux-sim/sim-world/supervisors/goal-contract-door.ts }
   - { id: PRINCIPLES-DOOR, module: src/ux-sim/sim-world/supervisors/principles-door.ts }
   - { id: SUP-WORK-BLOCK-CLOCK, module: src/ux-sim/sim-world/supervisors/work-block-clock.ts }
   - { id: SUP-BLOCK-CHURN-AT-DOOR, module: src/ux-sim/sim-world/supervisors/block-churn.ts }

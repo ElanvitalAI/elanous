@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DOCS-SEC4-NOT-APPLICABLE": {
+      "expect": "green",
+      "reason": "A docs-only PR with a heuristic REVIEW_REQUIRED receipt is admitted without a security-4 review; any security-4 path, an unreadable receipt, a FAIL on the head or a source change still waits.",
+      "greenSince": "0.4.8 TRAIN-LANES"
+    }
+  }
+}

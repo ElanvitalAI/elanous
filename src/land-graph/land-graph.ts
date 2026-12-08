@@ -39,6 +39,8 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { appendSecurityFu, DEFAULT_SECURITY_FU_POLICY, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview } from './post-land-security-fu.js';
+import { reviewSubject } from '../kit/stage-ledger/review.js';
 import { skippedReview, type SecurityReviewState } from './security-review-policy.js';
 import type { ReviewAdmission } from './review-hold.js';
 import { loadNoSpinPolicy, type NoSpinPolicy } from './no-spin/policy.js';
@@ -227,7 +229,7 @@ export interface Decision { action: Action; cls?: RefusalClass; why: string; lan
 export interface Card { to: string[]; body: string }
 
 /** Terra finding categories that bind (memory rule 11-25: only security-4 bind; other findings → FU). */
-export { legacyReviewSecurity, SECURITY4 } from '../kit/review-loop/proof.js';
+export { legacyReviewSecurity, legacyReviewSecurityCount, SECURITY4 } from '../kit/review-loop/proof.js';
 
 /** Security-4 paths: ONE shared table with the judge-butler's green function (GREEN-DEFINITION-ONE · src/judge-butler/done-when.ts) —
  *  executable code only (tests · fixtures · docs never count) and the land path's authority boundary only. */
@@ -522,8 +524,8 @@ export interface LedgerRow {
   at: string; pr: number; head: string; mode: Mode;
   event: 'decision' | 'landing' | 'landed' | 'noticed' | 'refused' | 'card' | 'stall' | 'aging' | 'aging-draft-intent' | 'aging-draft-failed' | 'smart-merge'
     /** TEMP-HQ-SECURITY-ADVISORY: a landed head whose security review was skipped — `why` = `queued <id>` | `queue failed …`. */
-    | 'post-land-review'
-    /** TEMP-HQ-SECURITY-ADVISORY: its readback closed — `why` = `defect …` (revert card sent) | `clear …` | `overdue …` (card · still read back). */
+    | 'post-land-review' | 'post-land-review-intent' | 'post-land-review-recovered'
+    /** TEMP-HQ-SECURITY-ADVISORY: its readback closed — `why` = `security-fu score …` | `clear …` | `overdue …` (card · still read back). */
     | 'post-land-reviewed'
     /** LAND-SMART-RECEIPT-PATCHID: a receipt of `from_head` (review clear / fail · waiver · pregate GREEN) stands for `head` —
      *  same PR-own diff identity (kit/receipt-identity) · `receipt.unmeasured` = the identity could not be read (fail closed). */
@@ -624,6 +626,8 @@ export function acquireLock(stateRoot: string, nowMs = Date.now(), isAlive: (pid
 // ── Tick ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface LandDeps {
+  /** CUSTOMER-NAME-SCRUB: the out-of-git customer-name check on a car (null = clean · else the hold reason). */
+  nameGuard?(pr: PrInfo): string | null;
   finisherDesk?: FinisherDesk;
   now(): Date;
   stateRoot: string;
@@ -643,7 +647,7 @@ export interface LandDeps {
   /** TEMP-HQ-SECURITY-ADVISORY: the security-review switch (graphs/policies/security-review.yaml) for this tick · absent = blocking. */
   securityReview?(now: Date): SecurityReviewState;
   /** TEMP-HQ-SECURITY-ADVISORY: queue a security-only review of a landed head (the ONE review ledger · scope) → its id · null = the
-   *  door failed (retried next tick) · absent = no queue (the readback still cards a defect a review finds on its own). */
+   *  door failed or absent (the unqueued review remains pending). */
   postLandReview?(pr: number, head: string, scope: string): string | null;
   /** TEMP-HQ-SECURITY-ADVISORY: readback knobs of the post-land review (security-review.yaml post_land_review). */
   postLandPolicy?: { scope: string; readbackMaxH: number | null; cc: string | null; receiptLine: string };
@@ -947,42 +951,49 @@ export function stickyRefusal(rows: readonly LedgerRow[], pr: number, head: stri
   return { ...(refusals.length ? { rejudged: refusals[refusals.length - 1] } : {}), ...(gateFix ? { gateFix } : {}) };
 }
 
-/** TEMP-HQ-SECURITY-ADVISORY — the post-land review plan of one tick (pure).
- *  queue    = live landed rows that carry the skip line and have no `queued` post-land-review row yet (a failed queue retries).
- *  verdicts = queued heads with no closing row: a review on file with a security-4 finding → defect (revert card) · any other
- *             verdict on file → clear (the review is security-only; functional findings stay FU) · none on file past
- *             `readbackMaxH` → overdue (one card · the readback keeps going). */
+/** Plan review requests and readbacks for the live heads that landed with a skip receipt. */
 export interface PostLandPlan {
   queue: Array<{ pr: number; head: string }>;
-  verdicts: Array<{ pr: number; head: string; kind: 'defect' | 'clear' | 'overdue'; detail: string }>;
+  pending: number;
+  verdicts: Array<{ pr: number; head: string } & (
+    { kind: 'security-fu'; score: number } | { kind: 'clear' | 'overdue'; detail: string }
+  )>;
 }
-export function planPostLandReviews(rows: readonly LedgerRow[], o: { receiptLine: string; terra?: (pr: number, head: string) => TerraReview | null; nowMs: number; readbackMaxH: number | null }): PostLandPlan {
-  const plan: PostLandPlan = { queue: [], verdicts: [] };
+export function planPostLandReviews(rows: readonly LedgerRow[], o: {
+  receiptLine: string;
+  terra?: (pr: number, head: string) => TerraReview | null;
+  nowMs: number;
+  readbackMaxH: number | null;
+  scoring?: Pick<ReturnType<typeof loadSecurityFuPolicy>, 'weights' | 'threshold'>;
+}): PostLandPlan {
+  const plan: PostLandPlan = { queue: [], pending: 0, verdicts: [] };
   if (!o.receiptLine) return plan;
   const key = (pr: number, head: string) => `${pr}@${head}`;
   const queued = new Map<string, LedgerRow>();
   const closed = new Set<string>();
   const overdueCarded = new Set<string>();
   for (const r of rows) {
-    if (r.event === 'post-land-review' && (r.why ?? '').startsWith('queued')) queued.set(key(r.pr, r.head), r);
+    if (r.event === 'post-land-review' && (r.why ?? '').startsWith('queued ') && !(r.why ?? '').startsWith('queued none ')) queued.set(key(r.pr, r.head), r);
     if (r.event === 'post-land-reviewed') (r.why ?? '').startsWith('overdue') ? overdueCarded.add(key(r.pr, r.head)) : closed.add(key(r.pr, r.head));
   }
   const seen = new Set<string>();
   for (const r of rows) {
-    if (r.event !== 'landed' || r.mode !== 'live' || !skippedReview(r.why, o.receiptLine)) continue;
+    if ((r.event !== 'landed' && r.event !== 'post-land-review-recovered') || r.mode !== 'live' || !skippedReview(r.why, o.receiptLine)) continue;
     const k = key(r.pr, r.head);
     if (seen.has(k) || queued.has(k) || closed.has(k)) continue;
     seen.add(k); plan.queue.push({ pr: r.pr, head: r.head });
   }
   for (const [k, q] of queued) {
     if (closed.has(k)) continue;
+    plan.pending++;
     let t: TerraReview | null = null;
     try { t = o.terra ? o.terra(q.pr, q.head) : null; } catch { t = null; }
     if (t) {
-      const sec = t.securityFindings.filter(Boolean);
-      plan.verdicts.push(sec.length
-        ? { pr: q.pr, head: q.head, kind: 'defect', detail: `${t.verdict}: ${sec.join(', ')}`.slice(0, 200) }
-        : { pr: q.pr, head: q.head, kind: 'clear', detail: `verdict ${t.verdict.toLowerCase()} · security finding 0` });
+      const scoring = o.scoring ?? DEFAULT_SECURITY_FU_POLICY;
+      const score = scorePostLandReview(t, scoring.weights);
+      plan.verdicts.push(score > 0 && score >= scoring.threshold
+        ? { pr: q.pr, head: q.head, kind: 'security-fu', score }
+        : { pr: q.pr, head: q.head, kind: 'clear', detail: `verdict ${t.verdict.toLowerCase()} · score ${score}` });
       continue;
     }
     const age = o.nowMs - Date.parse(q.at);
@@ -991,6 +1002,12 @@ export function planPostLandReviews(rows: readonly LedgerRow[], o: { receiptLine
     }
   }
   return plan;
+}
+
+export function postLandSecurityStatus(stateRoot: string, receiptLine: string): string {
+  const plan = planPostLandReviews(readLedger(stateRoot).filter(r => !r.synthetic), { receiptLine, nowMs: 0, readbackMaxH: null });
+  const queue = readSecurityFuQueue(stateRoot);
+  return `사후 보안 리뷰 대기 ${plan.pending + plan.queue.length} · 보안 FU 대기 ${queue.length} · 최고 점수 ${queue[0]?.score ?? 0}`;
 }
 
 function lastFor(rows: LedgerRow[], pr: number, head: string, event: LedgerRow['event']): LedgerRow | undefined {
@@ -1011,9 +1028,12 @@ function incidentFreezeVeto(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<
 }
 
 /** The JUD veto on a PR: a holds.json mark by the veto owner, a JUD HOLD verdict, or an active incident land freeze. */
-export function vetoFor(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<LandDeps, 'stateRoot' | 'cellLink'>>, holds: Record<string, { reason: string; by: string }>, pr: PrInfo): string | null {
+export function vetoFor(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<LandDeps, 'stateRoot' | 'cellLink' | 'nameGuard'>>, holds: Record<string, { reason: string; by: string }>, pr: PrInfo): string | null {
   const own = holdVerdict(holds[String(pr.number)], d.org).block;
   if (own) return own;
+  // CUSTOMER-NAME-SCRUB: a car whose squash message · title · added lines name a customer waits (kit/customer-name-guard)
+  const named = (() => { try { return d.nameGuard?.(pr) ?? null; } catch { return null; } })();
+  if (named) return named;
   const incident = incidentFreezeVeto(d, pr);
   if (incident) return incident;
   const jud = (() => { try { return d.judHold?.(pr.number, pr.head) ?? null; } catch { return null; } })();
@@ -1156,13 +1176,19 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
 
     // Resume (live): landing without landed → resolve from the PR state; landed without noticed → notice.
     if (d.mode === 'live') {
-      for (const r of rows.filter(x => x.event === 'landing' && x.mode === 'live')) {
-        if (lastFor(rows, r.pr, r.head, 'landed') || lastFor(rows, r.pr, r.head, 'refused')) continue;
+      for (const r of rows.filter(x => (x.event === 'landing' || x.event === 'post-land-review-intent') && x.mode === 'live')) {
+        const reviewIntent = r.event === 'post-land-review-intent';
+        const landed = lastFor(rows, r.pr, r.head, 'landed');
+        if (reviewIntent) {
+          const receiptLine = d.postLandPolicy?.receiptLine;
+          if ((receiptLine && skippedReview(landed?.why, receiptLine)) || lastFor(rows, r.pr, r.head, 'post-land-review-recovered')) continue;
+        } else if (landed || lastFor(rows, r.pr, r.head, 'refused')) continue;
         const p = await d.prNow(r.pr).catch(() => null);
-        if (p?.state === 'MERGED') {
+        if (p?.state === 'MERGED' && (!reviewIntent || p.head === r.head)) {
           const doneAt = p.mergedAt && Number.isFinite(Date.parse(p.mergedAt)) ? p.mergedAt : d.now().toISOString();
-          row({ pr: r.pr, head: r.head, event: 'landed', why: 'resumed: merged before crash', doneAt });
-          out.landed.push(r.pr);
+          const event = reviewIntent && landed ? 'post-land-review-recovered' : 'landed';
+          row({ pr: r.pr, head: r.head, event, why: reviewIntent ? r.why : 'resumed: merged before crash', doneAt });
+          if (event === 'landed') out.landed.push(r.pr);
         }
       }
       for (const r of rows.filter(x => x.event === 'landed' && x.mode === 'live')) {
@@ -1174,20 +1200,30 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       // Runs whatever the switch is now (a land of the advisory period is still owed its review after the period ends).
       if (d.postLandPolicy?.receiptLine) {
         const pl = d.postLandPolicy;
-        const plan = planPostLandReviews(rows, { receiptLine: pl.receiptLine, ...(d.terra ? { terra: d.terra } : {}), nowMs: now.getTime(), readbackMaxH: pl.readbackMaxH });
+        const scoring = loadSecurityFuPolicy();
+        const plan = planPostLandReviews(rows, { scoring, receiptLine: pl.receiptLine, ...(d.terra ? { terra: d.terra } : {}), nowMs: now.getTime(), readbackMaxH: pl.readbackMaxH });
         for (const q of plan.queue) {
           let id: string | null = null; let err = '';
           if (d.postLandReview && !d.dry) { try { id = d.postLandReview(q.pr, q.head, pl.scope); } catch (e) { err = e instanceof Error ? e.message : String(e); } }
-          row({ pr: q.pr, head: q.head, event: 'post-land-review', why: id ? `queued ${id} · scope ${pl.scope}` : d.postLandReview ? `queue failed${err ? ` (${err.slice(0, 120)})` : ''} — retried next tick` : 'queued none (no review door) · scope ' + pl.scope });
+          row({ pr: q.pr, head: q.head, event: 'post-land-review', why: id ? `queued ${id} · scope ${pl.scope}` : d.postLandReview ? `queue failed${err ? ` (${err.slice(0, 120)})` : ''} — retried next tick` : 'queue failed (no review door) · scope ' + pl.scope });
         }
         for (const v of plan.verdicts) {
-          if (v.kind !== 'clear') {
-            const p = v.kind === 'defect' ? await d.prNow(v.pr).catch(() => null) : null;
-            const to = [...new Set([...(p?.author ? [p.author] : []), ...(pl.cc ? [pl.cc] : [])])];
-            const body = v.kind === 'defect'
-              ? `[land-graph · post-land security] #${v.pr} @${v.head.slice(0, 12)} landed with ${pl.receiptLine}; its post-land review found a security-4 defect: ${v.detail} — open a revert PR of the merge (or a fix PR) now`
-              : `[land-graph · post-land security] #${v.pr} @${v.head.slice(0, 12)} landed with ${pl.receiptLine}; ${v.detail} — run \`elanous self review ${v.pr}\` or free a reviewer`;
-            if (!d.dry && d.mode === 'live') for (const t of to) d.post(t, body);
+          if (v.kind === 'security-fu') {
+            if (!d.dry) {
+              const p = await d.prNow(v.pr).catch(() => null);
+              if (!p?.author) continue; // Keep the readback pending until its owner can be resolved.
+              appendSecurityFu(d.stateRoot, {
+                at, pr: v.pr, head: v.head, score: v.score, findingsRef: reviewSubject(v.pr, v.head),
+                owner: p.author, cc: 'OP', state: 'open',
+              }, scoring.ledger);
+            }
+            row({ pr: v.pr, head: v.head, event: 'post-land-reviewed', why: `security-fu score ${v.score}` });
+            continue;
+          }
+          if (v.kind === 'overdue') {
+            const to = pl.cc ? [pl.cc] : [];
+            const body = `[land-graph · post-land security] #${v.pr} @${v.head.slice(0, 12)} landed with ${pl.receiptLine}; ${v.detail} — run \`elanous self review ${v.pr}\` or free a reviewer`;
+            if (d.mode === 'live' && !d.dry) for (const t of to) d.post(t, body);
             row({ pr: v.pr, head: v.head, event: 'card', to, body });
           }
           row({ pr: v.pr, head: v.head, event: 'post-land-reviewed', why: `${v.kind} · ${v.detail}` });

@@ -246,26 +246,8 @@ export function parseChatConfig(raw: unknown): ChatConfig {
         ),
       },
       autoCompact: {
-        enabled: typeof chatAutoCompact.enabled === 'boolean' ? chatAutoCompact.enabled : CHAT_DEFAULTS.autoCompact.enabled,
-        triggerRatio: clampNum(
-          chatAutoCompact.triggerRatio,
-          CHAT_DEFAULTS.autoCompact.triggerRatio,
-          0.5,
-          0.99,
-        ),
-        preserveLastN: clampNum(
-          chatAutoCompact.preserveLastN,
-          CHAT_DEFAULTS.autoCompact.preserveLastN,
-          0,
-          100,
-        ),
-        preserveFirstN: clampNum(
-          chatAutoCompact.preserveFirstN,
-          CHAT_DEFAULTS.autoCompact.preserveFirstN,
-          0,
-          100,
-        ),
-        partial: typeof chatAutoCompact.partial === 'boolean' ? chatAutoCompact.partial : CHAT_DEFAULTS.autoCompact.partial,
+        // Legacy files may still include the retired runtime tuning keys.
+        ...CHAT_DEFAULTS.autoCompact,
         workingBudgetTokens: positiveIntOr(
           chatAutoCompact.workingBudgetTokens,
           CHAT_DEFAULTS.autoCompact.workingBudgetTokens,

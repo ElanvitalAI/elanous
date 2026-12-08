@@ -46,7 +46,10 @@ export interface HqServiceController {
   bootstrap(host: string, label: string, plistPath: string): { ok: boolean; detail: string };
   bootout(host: string, label: string): { ok: boolean; detail: string };
   plistExists?(host: string, label: string): boolean;
+  retireLegacyTelegram?(host: string): { ok: boolean; detail: string };
 }
+
+const legacyTelegramLabel = 'ai.elanous.tg-op-bot';
 
 export function defaultServicePlistPath(label: string): string {
   return `$HOME/Library/LaunchAgents/${label}.plist`;
@@ -75,6 +78,14 @@ export function sshServiceController(run: SshRunner = defaultSshRunner): HqServi
   const unit = (label: string) => `"$HOME/.config/systemd/user/${label}.service"`;
   const active = (label: string) => `systemctl --user is-active --quiet "${label}.service"`;
   return {
+    retireLegacyTelegram(host) {
+      const label = legacyTelegramLabel;
+      const r = run(host, osSwitch(
+        `state=$(systemctl --user is-enabled "${label}.service"); rc=$?; case "$rc:$state" in 0:enabled|0:enabled-runtime|0:static|0:alias|0:generated|0:transient|0:linked|0:linked-runtime|1:disabled|1:masked|1:masked-runtime|1:indirect) ;; *) echo "legacy enablement query failed: $rc:$state" >&2; exit 1 ;; esac; systemctl --user mask --now "${label}.service" || exit $?; state=$(systemctl --user is-enabled "${label}.service"); rc=$?; if [ "$rc:$state" != 1:masked ]; then echo "legacy mask verification failed: $rc:$state" >&2; exit 1; fi`,
+        `if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then launchctl bootout "gui/$(id -u)/${label}" || exit $?; fi; launchctl disable "gui/$(id -u)/${label}"`,
+      ));
+      return { ok: r.status === 0, detail: (r.stderr || r.stdout).trim() || (r.status === 0 ? 'retired' : `exit=${r.status}`) };
+    },
     isLoaded(host, label) {
       assertLabel(label);
       const r = run(host, osSwitch(
@@ -145,9 +156,27 @@ export function reconcileHqLeaseServices(input: ReconcileHqLeaseServicesInput): 
   const items: HqServiceReconcileItem[] = [];
   let abortedStart = false;
 
+  if (services.includes('com.elanous.telegram')) {
+    try {
+      const loaded = input.controller.isLoaded(input.host, legacyTelegramLabel);
+      const retired = input.controller.retireLegacyTelegram?.(input.host)
+        ?? { ok: false, detail: 'legacy retirement unavailable' };
+      if (loaded || !retired.ok) items.push({ label: legacyTelegramLabel, desired: 'stopped', action: loaded ? 'bootout' : 'noop', ...retired });
+      if (!retired.ok) abortedStart = true;
+    } catch (error) {
+      items.push({ label: legacyTelegramLabel, desired: 'stopped', action: 'noop', ok: false, detail: error instanceof Error ? error.message : String(error) });
+      abortedStart = true;
+    }
+  }
+
   for (const label of ordered) {
     if (holdsLease && abortedStart) {
-      items.push({ label, desired, action: 'noop', ok: false, detail: 'skipped: prerequisite service bootstrap failed' });
+      if (label === 'com.elanous.telegram' && input.controller.isLoaded(input.host, label)) {
+        const stopped = input.controller.bootout(input.host, label);
+        items.push({ label, desired: 'stopped', action: 'bootout', ok: false, detail: `prerequisite failed; product stop: ${stopped.detail}` });
+      } else {
+        items.push({ label, desired, action: 'noop', ok: false, detail: 'skipped: prerequisite service bootstrap failed' });
+      }
       continue;
     }
     let loaded = false;

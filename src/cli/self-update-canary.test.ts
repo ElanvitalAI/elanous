@@ -81,6 +81,10 @@ function setup() {
       const entry = join(root, 'versions', name, 'node_modules', 'elanous', 'bin');
       mkdirSync(entry, { recursive: true });
       if (!fail) writeFileSync(join(entry, 'elanous.mjs'), 'entry');
+      // #42220 이후 dev 레일은 설치된 판의 apps/pwa/out/index.html 이 없으면 거절한다 — 스텁 설치기도 정식 설치기 계약을 지킨다(#42220 devDeps packagePwa:'real' 선례).
+      const pwaOut = join(root, 'versions', name, 'node_modules', 'elanous', 'apps', 'pwa', 'out');
+      mkdirSync(pwaOut, { recursive: true });
+      writeFileSync(join(pwaOut, 'index.html'), '<html>packaged</html>');
       rmSync(join(root, 'current'));
       symlinkSync(`versions/${name}`, join(root, 'current'));
       if (fail) return { status: 1, stderr: 'injected after current moved' };
@@ -298,6 +302,9 @@ test('rollback dry-run leaves the installed version and state untouched', async 
     const name = `0.2.17-dev.${next}`;
     mkdirSync(join(f.root, 'versions', name, 'node_modules', 'elanous', 'bin'), { recursive: true });
     writeFileSync(join(f.root, 'versions', name, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), 'entry');
+    // 설치된 판의 PWA(자기 out) — #42220 dev 레일 게이트 계약: ensureDevInstallPwa가 present 로 본다.
+    mkdirSync(join(f.root, 'versions', name, 'node_modules', 'elanous', 'apps', 'pwa', 'out'), { recursive: true });
+    writeFileSync(join(f.root, 'versions', name, 'node_modules', 'elanous', 'apps', 'pwa', 'out', 'index.html'), '<html>packaged</html>');
     rmSync(join(f.root, 'current'));
     symlinkSync(`versions/${name}`, join(f.root, 'current'));
     writeFileSync(join(f.root, 'install.json'), JSON.stringify({ version: '0.2.17', versionDir: `versions/${name}`, commit: next, previous: 'versions/0.2.16-aaaaaaaaaaaa' }));

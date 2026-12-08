@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: HOT-FILE-SPLIT-CORE-EBB0DC
+    module: src/ux-sim/sim-world/els/els-core-hot-split.ts

@@ -1,0 +1,25 @@
+# TRAIN-RATCHET-BEFORE-BOARD (OP 12-08 · owner TRAIN-MANAGER) — the light pregate (gate-desk kind pregate-light) runs the always-ratchets
+# suite too.
+# S: 12-08 HQ train.jsonl 12h — 67 red train checks, ALL on the ratchet shard (numeric-bound growth · refactor-radius · new files
+#    the ratchet baselines do not know). The cars boarded on a light GREEN that never ran a ratchet (diff-check · focused ·
+#    changed-tsc only); each red then cost recheck ⊕ classify-red HOLD ⊕ re-board (#44158 red 3× on the same ratchet row, 08:22 ·
+#    08:30 · 09:56Z) and taught the host-failing knob that minih was a bad host.
+# C: no literal test list in code (정본 하나) · the train's own ratchet shard stays (it checks main ⊕ car — this one checks the PR).
+# Q: which ratchet tests, how long may they take?
+# A: the same list the train's ratchet shard runs (seat-state OP/tools/enqueue-ratchet-remote.sh), run with ELANOUS_GATE_BASE_SHA =
+#    the PR's merge base; a red = failure `ratchet` (PREGATE-RED · never boards). Cost (train ratchet shard 12-08 2h · 54 runs:
+#    p50 221 s · p90 379 s incl. bundle copy ⊕ bun install — the pregate checkout is already installed, so ≤ that).
+#    A listed test the checkout lacks = RED ratchet-missing (on_missing: fail) — never a GREEN that skipped a ratchet the train runs.
+#    No ratchet block = the old three steps.
+schema: 1
+ratchet:
+  timeout_sec: 300
+  on_missing: fail              # a listed test absent from the PR head (an older base) = PREGATE-RED ratchet-missing — the train would run it · record = run the rest
+  tests:
+    - test/rules-contract.test.ts
+    - src/self-implement/l8-merge-queue.test.ts
+    - scripts/ratchets/*.test.ts
+    - src/instance/*ratchet*.test.ts
+    - src/self-implement/graph-engine-map.test.ts
+    - src/self-implement/elanous-tui-spawn-identity.test.ts
+    - apps/pwa/src/components/shell/sidebar-nav-items.test.ts

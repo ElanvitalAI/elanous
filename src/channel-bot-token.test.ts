@@ -10,7 +10,7 @@ import { defaultTelegramOrigin } from './autopilot/mission-origin.js';
 import { createNexusTelegramTriggerBot } from './nexus/api/telegram-trigger-bot.js';
 import { resolveReportTarget } from './telegram-report.js';
 import { startTelegramPollers, setTelegramPollLockForTesting } from './telegram-run.js';
-import { wireNexusTelegramQaPollers } from './nexus/index.js';
+import { wireNexusTelegramQaPollers } from './nexus/boot/telegram-pollers.js';
 import { getUserConfig, resetUserConfig, saveUserConfig } from './user-config.js';
 import type { UserConfig } from './user-config/types.js';
 

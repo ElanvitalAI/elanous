@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, type execSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readMergeBaseDiagnostics, type TscRun } from './ci-typecheck-changed.js';
@@ -63,6 +63,119 @@ afterEach(() => {
 });
 
 describe('tsc baseline cache', () => {
+  test('computeBaselineCacheKey is stable across equivalent worktree paths', () => {
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const command = (root: string) => `/usr/local/bin/bun ${root}/node_modules/@typescript/native-preview/bin/tsgo --noEmit -p ${root}/tsconfig.gate.json`;
+    const first = computeBaselineCacheKey('HEAD', command(repo), repo, options);
+    const second = computeBaselineCacheKey('HEAD', command(cacheDir), cacheDir, options);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(second).toBe(first);
+  });
+
+  test('real worktrees share a base key while config content and compiler version split it', () => {
+    const other = join(cacheDir, 'other-worktree');
+    git(['worktree', 'add', '-q', '--detach', other, 'HEAD']);
+    const command = (root: string) => `/usr/bin/bun ${root}/node_modules/typescript/bin/tsc --noEmit -p ${root}/tsconfig.json`;
+    const options = { tscVersion: () => '5.9.3' };
+    const first = computeBaselineCacheKey('HEAD', command(repo), repo, options);
+    const second = computeBaselineCacheKey('HEAD', command(other), other, options);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(second).toBe(first);
+    expect(computeBaselineCacheKey('HEAD', command(other), other, { tscVersion: () => '5.9.4' })).not.toBe(first);
+    const changedConfig = computeBaselineCacheKey('HEAD', command(other), other, {
+      ...options,
+      git: (args, cwd) => args[0] === 'show' && args[1]?.endsWith(':tsconfig.json')
+        ? Buffer.from('{"strict":true}\n')
+        : execFileSync('git', args, { cwd }),
+    });
+    expect(changedConfig).toMatch(/^[0-9a-f]{64}$/);
+    expect(changedConfig).not.toBe(first);
+  });
+
+  test('normalizes runtime and both overlapping worktree roots while preserving command semantics', () => {
+    const real = realpathSync(repo);
+    const alias = join(real, 'alias');
+    symlinkSync(real, alias);
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const key = (command: string, cwd = alias) => computeBaselineCacheKey('HEAD', command, cwd, options);
+    const compiler = 'node_modules/@typescript/native-preview/bin/tsgo';
+    const baseline = key(`'/one/bin/bun' '${alias}/${compiler}' --noEmit -p ${real}/tsconfig.gate.json`);
+    expect(baseline).toMatch(/^[0-9a-f]{64}$/);
+    expect(key(`'/other/bin/node' '${real}/${compiler}' --noEmit -p ${alias}/tsconfig.gate.json`)).toBe(baseline);
+    expect(key(`'/other/bin/node' '${real}/${compiler}' --noEmit -p ${alias}/tsconfig.json`)).not.toBe(baseline);
+    expect(key(`'/other/bin/node' '${real}/node_modules/typescript/bin/tsc' --noEmit -p ${alias}/tsconfig.gate.json`)).not.toBe(baseline);
+    expect(key(`'/other/bin/node' '${real}/${compiler}' --pretty -p ${alias}/tsconfig.gate.json`)).not.toBe(baseline);
+  });
+
+  test('does not normalize external paths sharing a worktree prefix', () => {
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const key = (root: string, config: string) => computeBaselineCacheKey('HEAD', `/usr/bin/bun ${root}/tsgo -p '${config}'`, root, options);
+    expect(key('/tmp/a', '/external/space /tmp/a/tsconfig.json')).not.toBe(key('/tmp/b', '/external/space /tmp/b/tsconfig.json'));
+    expect(key('/tmp/a', '/tmp/a/config space/tsconfig.json')).toBe(key('/tmp/b', '/tmp/b/config space/tsconfig.json'));
+    const escaped = (root: string, config: string) => computeBaselineCacheKey('HEAD', `/usr/bin/bun ${root}/tsgo -p ${config}`, root, options);
+    expect(escaped('/tmp/a', '/external/space\\ /tmp/a/tsconfig.json')).not.toBe(escaped('/tmp/b', '/external/space\\ /tmp/b/tsconfig.json'));
+    expect(escaped('/tmp/a', '/tmp/a/config\\ space/tsconfig.json')).toBe(escaped('/tmp/b', '/tmp/b/config\\ space/tsconfig.json'));
+    expect(key('/tmp/a', '/tmp/a-extra/tsconfig.json')).not.toBe(key('/tmp/b', '/tmp/b-extra/tsconfig.json'));
+    expect(key('/tmp/a', '/tmp/a')).toBe(key('/tmp/b', '/tmp/b'));
+    expect(key('/tmp/a', '/tmp/a/tsconfig.json')).toBe(key('/tmp/b', '/tmp/b/tsconfig.json'));
+    expect(key('/tmp/a', '/tmp/a/../a-extra/tsconfig.json')).not.toBe(key('/tmp/b', '/tmp/b/../b-extra/tsconfig.json'));
+  });
+
+  test('NBSP inside an external path is not a shell word boundary', () => {
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const key = (root: string) => computeBaselineCacheKey('HEAD', `/usr/bin/bun ${root}/tsgo -p /external/space ${root}/tsconfig.json`, root, options);
+    expect(key('/tmp/a')).not.toBe(key('/tmp/b'));
+  });
+
+  test('a backslash inside double quotes decodes once — distinct configs keep distinct keys', () => {
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const root = '/tmp/a';
+    const single = computeBaselineCacheKey('HEAD', `/usr/bin/bun ${root}/tsgo -p "${root}/config\\name.json"`, root, options);
+    const double = computeBaselineCacheKey('HEAD', `/usr/bin/bun ${root}/tsgo -p '${root}/config\\\\name.json'`, root, options);
+    const same = computeBaselineCacheKey('HEAD', `/usr/bin/bun ${root}/tsgo -p '${root}/config\\name.json'`, root, options);
+    expect(single).not.toBe(double);
+    expect(single).toBe(same);
+  });
+
+  test('shell line continuation differs from a quoted literal newline', () => {
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const root = '/tmp/a';
+    const continued = `/usr/bin/bun ${root}/tsgo -p ${root}/config\\
+name.json`;
+    const literal = `/usr/bin/bun ${root}/tsgo -p '${root}/config
+name.json'`;
+    const key = (command: string) => computeBaselineCacheKey('HEAD', command, root, options);
+    expect(key(continued)).not.toBe(key(literal));
+    expect(key(continued)).toBe(key(`/usr/bin/bun ${root}/tsgo -p ${root}/configname.json`));
+    const doubleQuoted = `/usr/bin/bun ${root}/tsgo -p "${root}/config\\
+name.json"`;
+    expect(key(doubleQuoted)).toBe(key(continued));
+  });
+
   test('second promotion on the same base sha is a cache hit with zero worktree/tsc runs', () => {
     const counter = { runs: 0 };
     const lines: string[] = [];
@@ -224,3 +337,20 @@ describe('tsc baseline cache', () => {
     expect(lookupBaselineCache('key-0', { dir: cacheDir })).toEqual({ result: 'miss' });
   });
 });
+
+  test('PWA dependency marker is a single quoted word so worktree paths still fold', () => {
+    // readMergeBaseDiagnostics 는 pwaCheck 명령에 마커를 붙인 cacheCommand 로 키를 계산한다.
+    // 마커가 인용되지 않으면 normalizeCommand 가 반정(원문 반환)해서 트리 경로가 키에 남는다 —
+    // 운영에서 같은 base·다른 worktree 의 hit 가 0 이었던 원인(7716… vs ab62… 실측 2026-12-08).
+    const options = {
+      git: (args: string[]) => Buffer.from(args[0] === 'rev-parse' ? 'a'.repeat(40) : 'same config'),
+      readInstallFile: () => Buffer.from('same install'),
+      tscVersion: () => '5.0.0',
+    };
+    const marker = "'[with PWA dependencies]'";
+    const command = (root: string) => `'/usr/bin/bun' '${root}/node_modules/@typescript/native-preview/bin/tsgo' --noEmit -p ${root}/apps/pwa/tsconfig.json`;
+    const first = computeBaselineCacheKey('HEAD', `${command(repo)} ${marker}`, repo, options);
+    const second = computeBaselineCacheKey('HEAD', `${command(cacheDir)} ${marker}`, cacheDir, options);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(second).toBe(first);
+  });

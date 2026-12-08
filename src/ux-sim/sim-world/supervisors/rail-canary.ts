@@ -23,8 +23,9 @@
 //                       rollback 0 · re-read once per tick · one OP card «측정 불가 — 부하?» with the load line when the window closes
 //   SUP-CANARY-TIMEOUT-RETRY: the first read of every tick times out, the re-read measures 8 → ok · no card · no rollback
 //   SUP-CANARY-DROP:    a measured drop 8 → 3 panes (−62% > 50%) → rollback 1 at +6 (a measured regression still rolls back)
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { loadCard } from '../../../loop-agent/card.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { readJournal } from '../../../loop-agent/journal.js';
@@ -47,6 +48,7 @@ const SEATS = ['OP', 'JUD', 'TC', 'HAND-A', 'HAND-B', 'HAND-C', 'MK', 'UX'];
 
 /** A host: install.json ⊕ an els server that answers with the build it was last restarted with ⊕ the other probe sources. */
 function world(ctx: SimWorldScenarioContext, o: { badBuilds: readonly string[]; flapBuilds?: readonly string[]; ghPct?: (min: number) => number; hold?: (min: number) => string | null;
+  recoveryPolicyPath?: URL;
   timeoutBuilds?: readonly string[]; timeoutFirstReadBuilds?: readonly string[]; dropBuilds?: readonly string[];
   /** RAIL-CANARY-ATTRIBUTION: the land graph stops progressing at this minute (null = always fresh) · builds whose guardian lint
    *  is refused · builds whose els server answers seat=null until the canary's restart door restarts it */
@@ -61,6 +63,7 @@ function world(ctx: SimWorldScenarioContext, o: { badBuilds: readonly string[]; 
   const handsOf = (build: string) => (o.badBuilds.includes(build) ? 0 : SEATS.length);
   const res = (code: number, stdout = '', stderr = ''): RunResult => ({ code, stdout, stderr, timedOut: false });
   const deps: CanaryDeps = {
+    recoveryPolicyPath: o.recoveryPolicyPath,
     pack: () => parseCanaryPack(readFileSync(join(REPO, 'graphs', 'policies', 'rail-canary.yaml'), 'utf8')).pack!,
     installRecord: () => ({ ...install }),
     run(argv) {
@@ -125,16 +128,17 @@ async function regress(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   const r1 = await w.tick(1);                          // els still the old server → probes pass
   w.elsRefresh();                                      // +3: the rail restarts els on B → every pane seat=null
   const r2 = await w.tick(6);                          // confirmed → the restart rung (els on B is still B — the build is bad)
+  const waiting = await w.tick(9);                     // still red within the settle period → no action
   const r3 = await w.tick(11);                         // restart_settle_min 5 passed, still red → rollback
   const r4 = await w.tick(16);                         // verify on A
   const s = w.state();
   const card = w.mails.find(m => m.key === `rail-canary:rollback:${sha12(B)}`);
-  const obs = { acted: [acted(r1), acted(r2), acted(r3), acted(r4)], installed: sha12(w.install.commit), doors: w.doors, rollbacks: s.rollbacks.map(r => `${r.from}>${r.to}:${r.probes.join('+')}:${r.minutes}:${r.verdict}`),
+  const obs = { acted: [acted(r1), acted(r2), acted(waiting), acted(r3), acted(r4)], installed: sha12(w.install.commit), doors: w.doors, rollbacks: s.rollbacks.map(r => `${r.from}>${r.to}:${r.probes.join('+')}:${r.minutes}:${r.verdict}`),
     swapToRollbackMin: s.rollbacks[0] ? Math.round((Date.parse(s.rollbacks[0].at) - T0) / MIN) : null, cardTo: card?.to ?? null,
     card: card ? ['#40735', 'seat-panes', '8→0', 'eln self-update --rollback', '재기동: els ok · nexus ok', '귀속: 교체 14:00Z 전 이전 빌드에서 통과 · 교체 뒤 시작한 실패 · 재기동(14:06Z) 뒤 재탐침에도 빨강'].map(x => card.body.includes(x)) : null,
     kpi: [r2.kpi, r3.kpi, r4.kpi], mails: w.mails.length, bad: s.bad };
   ctx.recorder.event('sup:canary-regress', obs);
-  const want = { acted: [[], [`restart:RAIL-RESTART@${sha12(B)}`], [`rollback:RAIL@${sha12(B)}`], []], installed: sha12(A),
+  const want = { acted: [[], [`restart:RAIL-RESTART@${sha12(B)}`], [], [`rollback:RAIL@${sha12(B)}`], []], installed: sha12(A),
     doors: ['dev.elanous.els@6', 'com.elanous.nexus@6', 'rollback@11', 'dev.elanous.els@11', 'com.elanous.nexus@11'],
     rollbacks: [`${sha12(B)}>${sha12(A)}:seat-panes+fed-hands:5:fixed`], swapToRollbackMin: 11, cardTo: 'OP', card: [true, true, true, true, true, true], kpi: [0, 5, 0], mails: 1, bad: [sha12(B)] };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('regress-rollback', obs);
@@ -309,7 +313,38 @@ async function badTarget(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   return { ok: true };
 }
 
+async function waitBeforeRestart(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  mkdirSync(ctx.universeRoot, { recursive: true });
+  const recoveryPolicyPath = pathToFileURL(join(ctx.universeRoot, 'canary-recovery.yaml'));
+  writeFileSync(recoveryPolicyPath, `decision:
+  mode: rule
+  choices: [restart, wait, rollback]
+  rules:
+    - { when: 'restarted == false', choice: wait, rationale: 'Wait for the next probe before restarting' }
+    - { when: 'settle_remaining_ms > 0', choice: wait, rationale: 'The restart is still settling' }
+    - { when: 'settle_remaining_ms <= 0', choice: rollback, rationale: 'The probe failed after settling' }
+`);
+  const w = world(ctx, { badBuilds: [B], recoveryPolicyPath });
+  await w.tick(-10); await w.tick(-5);
+  w.rail(B, 0); w.elsRefresh();
+  const reports = [await w.tick(6), await w.tick(11)];
+  const s = w.state();
+  const obs = {
+    errors: reports.map(r => r.error ?? null), planned: reports.map(r => r.planned), acted: reports.flatMap(acted),
+    doors: w.doors, mails: w.mails.length, installed: sha12(w.install.commit), regressed: s.regressed,
+    restarted: Object.keys(s.restarted ?? {}), rollbacks: s.rollbacks.length,
+  };
+  ctx.recorder.event('sup:canary-wait-before-restart', obs);
+  const want = {
+    errors: [null, null], planned: [0, 0], acted: [], doors: [], mails: 0, installed: sha12(B),
+    regressed: ['seat-panes', 'fed-hands'], restarted: [], rollbacks: 0,
+  };
+  if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('wait-before-restart', obs);
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: 'SUP-CANARY-WAIT-BEFORE-RESTART', title: 'rail-canary: YAML wait on a confirmed regression before any restart', run: waitBeforeRestart },
   { id: 'SUP-CANARY-REGRESS', title: 'rail-canary (canary.check kind): #40735-shaped build (els seat=null from +3) → restart rung at +6 → still red → rollback at +11 · one OP card naming #40735 with the attribution line · verify fixed at +16', run: regress },
   { id: 'SUP-CANARY-HEALTHY', title: 'rail-canary: healthy swap ticked +1…+36 → no rollback · no card · window closed after +30', run: healthy },
   { id: 'SUP-CANARY-FLAP', title: 'rail-canary: a probe that recovers on the confirm re-read → no rollback · a real regression → one rollback · the same build re-installed and regressing → no second rollback, one limit card', run: flap },

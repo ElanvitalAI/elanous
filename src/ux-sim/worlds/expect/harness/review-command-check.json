@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/REVIEW-COMMAND-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ELAN-ELAN-SCALE-CAPSULE-TASK-52-CAPSULE-REVIEW-LOOP-CAP-10143-SECURITY--1",
+      "reason": "The review-loop goal specifies the requested one-time command eln self review 43188 --json (cell ELAN-ELAN-SCALE-CAPSULE-TASK-52-CAPSULE-REVIEW-LOOP-CAP-10143-SECURITY--1)."
+    }
+  }
+}

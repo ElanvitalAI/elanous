@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Off-HQ writes leave both ledgers unchanged. Holder, override, and missing lease follow the shared fence."
+    }
+  }
+}

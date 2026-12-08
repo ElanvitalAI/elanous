@@ -25,14 +25,18 @@
 //          a hint the hand has not taken in claim_after_hint_min → claim-for: the steward claims that cell FOR the hand through
 //          the same `eln work next` door (writer/owner lease · work-pull writer.lease_min) and wakes it once — never a second
 //          hint. Undo = unclaim (compare-and-set back) · the lease also lapses by itself. A HOLD over the cell → no claim.
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { queueAgeMinutes } from '../../kit/stage-slots/index.js';
 import { RECIPE_DOOR_LINE } from '../../kit/recipe-book/index.js';
 import { filterByActivePool, type ActivePoolPolicy } from '../../kit/resource-facts/llm-pack.js';
 import { areaCellOf, pickByArea } from '../../kit/seat-area/index.js';
 import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
-import type { AgentCard } from '../card.js';
+import { readLoopThreads, threadBacklog, type LoopThreadsDecl, type ThreadStat } from '../../kit/loop-threads/index.js';
+import { cardsRoot, type AgentCard } from '../card.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
+import { fileAgentMemory } from '../memory.js';
 import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
 import { blockedHandsIncidents, type StuckHandsTally } from '../../kit/stuck-hands/index.js';
@@ -86,6 +90,8 @@ export interface Hint { readonly seat: string; readonly until: string }
 export interface DspDeps {
   /** Federation hand pool (null = unreadable). */
   readHands(now: Date): Promise<readonly Hand[] | null> | readonly Hand[] | null;
+  /** Reason the read-only work-next door cannot dispatch to this hand, or null if its WIP slot is free. */
+  dispatchBlock?(seat: string, now: Date, fresh?: boolean): string | null;
   /** The current release's cells (null = unreadable). */
   readCells(): { readonly version: string; readonly cells: readonly Cell[] } | null;
   /** Live (unexpired) pull hints by cell (null = unreadable → treated as none). */
@@ -137,6 +143,10 @@ export interface DspDeps {
   /** ELAN-INTELLIGENCE-CONTRACT (b) — a decision point (kit/elan-resident/decide elanDecide: fences → Jev → rule fallback).
    *  Absent = the rule alone (recorded as rule-fallback · «no decide port»). */
   decide?(input: ElanDecisionInput): Promise<ElanDecision>;
+  /** LOOP-V4-WAVE2-DSP: wall/sim clock in ms for tick and thread budget enforcement (defaults to Date.now). */
+  clock?(): number;
+  /** LOOP-V4-WAVE2-DSP: this agent's `threads:` declaration (kit/loop-threads · absent = read agent.yaml). */
+  threads?(): LoopThreadsDecl | null;
 }
 
 /** What readStuck hands the body (kit/stuck-hands). */
@@ -196,15 +206,79 @@ export const parseTarget = (t: string): { cell: string; seat: string } | null =>
  *  receipt a steward mail expects: the recipient saw it. Deadline = kit/incident policy `readback.deadline_min.mail-seen`. */
 const mailSeenReadback = (seat: string, mailId: number | string) => ({ action: 'mail-seen', target: seat.toUpperCase(), ref: `mail:${mailId}` });
 
+function legacyLessonExcludedSeats(text: string): string[] {
+  const mentions = [...text.matchAll(/(?<![A-Z0-9._-])(HAND-[A-Z0-9]+(?:[._-][A-Z0-9]+)*)(?=\s|[（(]|$)/giu)];
+  return mentions.flatMap((mention, index) => {
+    // Keep a restriction in the same clause and attach it to the nearest preceding hand.
+    const clause = text.slice(mention.index + mention[0].length, mentions[index + 1]?.index)
+      .split(/[\n\r;!?。]|(?<!\.)\.(?!\.)/u, 1)[0] ?? '';
+    return /(?:배정\s*제외|\bclaim-for\s+금지|제한)(?=$|[\s·,，)）])|^\s+excluded from (?:assignment|dispatch)\b/iu.test(clause)
+      ? [mention[1]!]
+      : [];
+  });
+}
+
 export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot, env.card)): AgentBody {
   let lastHands: readonly Hand[] = []; let lastCells: readonly Cell[] = []; let lastHints: Record<string, Hint> = {}; let lastVersion = '';
-  let lastPool: ActivePoolPolicy | null = null;
+  const memory = env.card?.id ? fileAgentMemory(env.stateRoot, env.card.id, env.card.supervisor) : null;
+  let lastEligible: readonly Hand[] = [];
+  const lessonBlocks = (): Map<string, string> => {
+    const excluded = new Map<string, string>();
+    if (!memory) return excluded;
+    for (const lesson of memory.lessons()) {
+      if (lesson.status !== 'active') continue;
+      for (const seat of lesson.excludeSeats ?? legacyLessonExcludedSeats(lesson.text)) {
+        excluded.set(seat.toUpperCase(), `Excluded by lesson ${lesson.id}`);
+      }
+    }
+    return excluded;
+  };
+  const doorBlock = (seat: string, now: Date, fresh = false): string | null => {
+    try { return deps.dispatchBlock?.(seat, now, fresh) ?? null; }
+    catch { return 'Work-next facts unavailable'; }
+  };
+  const recheck = (seat: string, now: Date): string | null =>
+    lessonBlocks().get(seat) ?? doorBlock(seat, now, true);
   let lastExcluded = new Map<string, string>();
   let lastStale: Array<{ cell: Cell; hand: Hand; ageMin: number }> = [];
   let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
   let lastHold: RecoveryHold | null = null;
   let lastStuck: StuckRead | null = null;
   let lastRelease: Array<UnhealthyLease & { readonly decision: ElanDecision }> = [];
+  type DspThreadId = 'assign' | 'claim';
+  const clock = (): number => deps.clock?.() ?? Date.now();
+  const readPolicy = (key: string): number | null => {
+    try { const v = pn(key); return typeof v === 'number' && Number.isFinite(v) ? v : null; }
+    catch { return null; }
+  };
+  let tickStartMs = clock();
+  let tickBudgetSec: number | null = null;
+  let tickDecl: LoopThreadsDecl | null = null;
+  let threadCounters: Record<DspThreadId, { usedMs: number; done: number; deferred: number; lagMin: number | null; budgetSec: number }> = {
+    assign: { usedMs: 0, done: 0, deferred: 0, lagMin: null, budgetSec: 0 },
+    claim: { usedMs: 0, done: 0, deferred: 0, lagMin: null, budgetSec: 0 },
+  };
+  let lastThreadOver: Record<string, number> = {};
+  const budgetLeftMs = (threadId: DspThreadId): number => {
+    const tickLeft = tickBudgetSec !== null && tickBudgetSec > 0 ? tickBudgetSec * 1000 - (clock() - tickStartMs) : Number.POSITIVE_INFINITY;
+    const threadSpecBudget = threadCounters[threadId].budgetSec;
+    const threadLeft = threadSpecBudget > 0 ? threadSpecBudget * 1000 - threadCounters[threadId].usedMs : Number.POSITIVE_INFINITY;
+    return Math.min(tickLeft, threadLeft);
+  };
+  const runThreaded = async (threadId: DspThreadId, targetName: string, work: () => Promise<ActionResult> | ActionResult): Promise<ActionResult> => {
+    if (budgetLeftMs(threadId) <= 0) {
+      threadCounters[threadId].deferred += 1;
+      return { ok: false, deferred: true, line: `${targetName}: ${threadId} 쓰레드/틱 예산 소진 — 다음 틱으로 미룸` };
+    }
+    const t0 = clock();
+    try {
+      const res = await work();
+      if (!res.deferred) threadCounters[threadId].done += 1;
+      return res;
+    } finally {
+      threadCounters[threadId].usedMs += Math.max(0, clock() - t0);
+    }
+  };
   const heldWhy = (c: Cell): string | null => recoveryCovers(lastHold, c.id, c.openPrs ?? []);
   const stuckOf = async (now: Date, afterMin: number | null, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
     if (!deps.readStuck) return [];
@@ -221,13 +295,25 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   };
   return {
     async observe(ctx): Promise<Observation> {
+      tickStartMs = clock();
+      tickBudgetSec = ctx.state ? readPolicy('tick_budget_sec') : null;
+      tickDecl = ctx.state
+        ? (deps.threads ? deps.threads() : (() => { try { return readLoopThreads(env.card.id, cardsRoot()); } catch { return null; } })())
+        : null;
+      const specBudget = (id: DspThreadId): number =>
+        tickDecl?.threads.find(t => t.id === id)?.budgetSec ?? (ctx.state ? (readPolicy(`thread_${id}_budget_sec`) ?? 0) : 0);
+      threadCounters = {
+        assign: { usedMs: 0, done: 0, deferred: 0, lagMin: null, budgetSec: specBudget('assign') },
+        claim: { usedMs: 0, done: 0, deferred: 0, lagMin: null, budgetSec: specBudget('claim') },
+      };
+      lastThreadOver = {};
       const nowMs = ctx.now.getTime();
       const hands = await deps.readHands(ctx.now);
       const board = deps.readCells();
       const hints = deps.readHints(ctx.now) ?? {};
       const activePool = deps.readActivePool ? (() => { try { return deps.readActivePool!(); } catch { return null; } })() : null;
       lastHands = hands ?? []; lastCells = board?.cells ?? []; lastHints = hints; lastVersion = board?.version ?? '';
-      lastPool = activePool;
+      lastEligible = []; lastExcluded = new Map(); lastStale = []; lastNoStart = [];
       lastHold = deps.readRecovery ? (() => { try { return deps.readRecovery!(ctx.now); } catch { return null; } })() : null;
       const facts: string[] = [];
       lastStuck = null; lastRelease = [];
@@ -240,11 +326,21 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const hintedSeats = new Set(Object.values(hints).map(h => h.seat.toUpperCase()));
       const closed = new Set(board.cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
       const claimed = deps.claimFor ? claimedSeats(ctx.state.acted, nowMs, pn('claim_hold_min')) : new Set<string>();
-      const idle = poolFilter.eligible.filter(h => h.state === 'idle' && !h.judge && !h.cell && !claimed.has(h.seat.toUpperCase()));
+      for (const [seat, reason] of lessonBlocks()) lastExcluded.set(seat, reason);
+      const idle = poolFilter.eligible.filter(h => h.state === 'idle' && !h.judge && !h.cell && !claimed.has(h.seat.toUpperCase())).filter(h => {
+        const seat = h.seat.toUpperCase();
+        const reason = lastExcluded.get(seat) ?? doorBlock(seat, ctx.now);
+        if (reason) {
+          lastExcluded.set(seat, reason);
+          facts.push(`Dispatch skipped ${seat}: ${reason}`);
+        }
+        return !reason;
+      });
+      lastEligible = idle;
       if (poolFilter.excluded.length) {
         facts.push(`활성 풀 제외 ${poolFilter.excluded.length}(${poolFilter.excluded.slice(0, 6).map((e) => e.seat).join('·')})`);
       }
-      lastStale = !deps.claimFor ? [] : staleHints(hints, ctx.state.acted, hands, board.cells, nowMs, pn('claim_after_hint_min')).filter(x => !heldWhy(x.cell));
+      lastStale = !deps.claimFor ? [] : staleHints(hints, ctx.state.acted, idle, board.cells, nowMs, pn('claim_after_hint_min')).filter(x => !heldWhy(x.cell));
       if (lastHold) { const n = board.cells.filter(c => isReady(c, closed) && heldWhy(c)).length; facts.push(`수습 국면 — 원인 ${lastHold.cause}(주인 ${lastHold.owner}) 의 준비 칸 ${n} 배정 중지`); }
       lastNoStart = !deps.claimFor ? [] : claimedWithoutTurn(ctx.state.acted, hands, nowMs, pn('claim_start_min'), pn('claim_hold_min'));
       const idleFree = idle.filter(h => !hintedSeats.has(h.seat.toUpperCase()));
@@ -253,8 +349,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const idleMin = Math.round(idle.reduce((s, h) => s + (h.since ? Math.max(0, nowMs - h.since) / 60_000 : 0), 0));
       const held = ready.filter(c => c.coordinatorHeld).length;
       const judgeLane = board.cells.filter(c => c.status === 'yellow' && c.lane === 'judge').length;
-      if (deps.recordDemand) {
-        const marks = ctx.state ? (ctx.state.marks ??= {}) : {};
+      if (ctx.state) {
+        const marks = (ctx.state.marks ??= {});
         const prefix = 'impl-ready:';
         const stillReady = new Set(readyFree.map(c => `${prefix}${board.version}/${c.id}`));
         for (const key of Object.keys(marks)) {
@@ -262,8 +358,13 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         }
         // The board provides readiness, but no transition timestamp. Measure from first observation.
         const waitMinutes = [...stillReady].flatMap(key => queueAgeMinutes(nowMs, marks[key] ??= ctx.now.toISOString()));
-        try { deps.recordDemand({ ready: ready.length, idle: idle.length, hands: hands.filter(h => h.state !== 'no-pane' && !h.judge).length, waitMinutes }); }
-        catch { /* a signal never blocks the tick */ }
+        threadCounters.assign.lagMin = waitMinutes.length ? Math.round(Math.max(0, ...waitMinutes) * 10) / 10 : 0;
+        if (deps.recordDemand) {
+          try { deps.recordDemand({ ready: ready.length, idle: idle.length, hands: hands.filter(h => h.state !== 'no-pane' && !h.judge).length, waitMinutes }); }
+          catch { /* a signal never blocks the tick */ }
+        }
+      } else {
+        threadCounters.assign.lagMin = readyFree.length === 0 ? 0 : null;
       }
       facts.push(`판 ${board.version} · 놀고 있는 손 ${idle.length}(힌트 대기 ${idle.length - idleFree.length}) · 준비 칸 ${ready.length}(조율자 보유 ${held} · 힌트 ${ready.length - readyFree.length}) · 유휴 손-분 ${idleMin}${judgeLane ? ` · 판정 줄(a) ${judgeLane} 제외(JUD)` : ''}`);
       // «일하는 손 비율» (대표 CROWN-20261203-1700 · A = DSP · C = RUN-DOCTOR · GUARDIAN) — the census over every worker that can
@@ -303,7 +404,27 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       // blocked_hands · target 0) · past blocked_hands_incident_min → one incident per awaited owner (the ledger raises its card)
       // · a fuel-exhausted provider on a hand screen → the guardian's incident fuel-exhausted:<host>:<provider>.
       const stuckIncidents = await stuckOf(ctx.now, ctx.state ? (() => { try { return pn('blocked_hands_incident_min'); } catch { return null; } })() : null, facts);
-      const all = [...incidents, ...stuckIncidents];
+      const claimAges = [...lastStale.map(x => x.ageMin), ...lastNoStart.map(x => x.ageMin), ...lastRelease.map(x => x.ageMin)];
+      threadCounters.claim.lagMin = claimAges.length ? Math.round(Math.max(0, ...claimAges) * 10) / 10 : 0;
+      const threadBacklogIncidents: Array<{ key: string; owner: string; detail: string; severity?: string; refs?: readonly string[] }> = [];
+      if (ctx.state && tickDecl) {
+        const stateMarks = (ctx.state.marks ??= {});
+        const prevOver: Record<string, number> = {};
+        for (const spec of tickDecl.threads) {
+          const parsed = Number.parseInt(stateMarks[`thread-over:${spec.id}`] ?? '0', 10);
+          if (Number.isFinite(parsed) && parsed > 0) prevOver[spec.id] = parsed;
+        }
+        const prelimStats: ThreadStat[] = [
+          { id: 'assign', usedSec: 0, budgetSec: threadCounters.assign.budgetSec, lagMin: threadCounters.assign.lagMin, done: 0, deferred: 0 },
+          { id: 'claim', usedSec: 0, budgetSec: threadCounters.claim.budgetSec, lagMin: threadCounters.claim.lagMin, done: 0, deferred: 0 },
+        ];
+        const backlog = threadBacklog(env.card.id, tickDecl, prelimStats, prevOver);
+        lastThreadOver = backlog.next;
+        for (const [k, count] of Object.entries(backlog.next)) stateMarks[`thread-over:${k}`] = String(count);
+        threadBacklogIncidents.push(...backlog.incidents);
+        facts.push(`쓰레드 · assign 지연 ${threadCounters.assign.lagMin ?? '?'}분 · claim 지연 ${threadCounters.claim.lagMin ?? '?'}분${backlog.over.length ? ` · 목표 넘김 ${backlog.over.join(',')}` : ''}`);
+      }
+      const all = [...incidents, ...stuckIncidents, ...threadBacklogIncidents];
       const unobserved = hands.filter(h => h.unobserved);
       if (unobserved.length) facts.push(`원장에 있으나 관측 못 한 손 ${unobserved.length}(${[...new Set(unobserved.map(h => h.host ?? '?'))].join('·')} 패널 목록 없음) — 쉬는 손으로 세지 않음`);
       // ELAN-INTELLIGENCE-CONTRACT organ release-unhealthy-lease: a hand holding a cell (WIP 1) that is erroring or has no turn for
@@ -331,7 +452,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       }
       if (!unhealthy.length) declined['release-unhealthy-lease'] = policies ? `no lease holder erroring or stale ≥ ${policies.stale}m` : 'no policy context (bare observe)';
       // declines with reasons (the contract: a breached KPI's organ acts or says why — never silence)
-      const pairsNow = pairsFitting(idle.filter(h => !claimed.has(h.seat.toUpperCase())), board.cells.filter(c => !heldWhy(c)), hints, deps.seatFit ? (seat, c) => deps.seatFit!(seat, c) : undefined);
+      const pairsNow = pairsFitting(idle, board.cells.filter(c => !heldWhy(c)), hints, deps.seatFit ? (seat, c) => deps.seatFit!(seat, c) : undefined);
       if (!pairsNow.length) declined.assign = idleFree.length === 0 ? `every idle hand already hinted (${idle.length - idleFree.length}) — hints not taken yet` : readyFree.length === 0 ? 'every ready cell already hinted' : 'no idle hand fits a ready cell (area)';
       if (!lastStale.length) declined['claim-for'] = deps.claimFor ? `no hint untaken ≥ claim_after_hint_min` : 'no claim door in this world';
       if (!lastNoStart.length) declined.unclaim = 'no claimed-for cell without a turn';
@@ -353,21 +474,48 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const obs: ElanObservation = { kpi: demand, subjects, facts, ...(all.length ? { incidents: all } : {}), ...(elan ? { elan } : {}) };
       return obs;
     },
-    plan(_obs, ctx): PlannedAction[] {
+    plan(): PlannedAction[] {
       // an untaken hint → claim it for the hand (never a second hint); the other idle hands get their first hint
       const sick = lastRelease.map(u => ({ action: 'release-unhealthy-lease', target: target(u.item, u.seat), why: `${u.seat} ${u.state} ${Math.round(u.ageMin)}분 — 임대 풀고 건강한 손에 (${u.decision.path})` }));
       const release = lastNoStart.map(({ cell, seat, ageMin }) => ({ action: 'unclaim', target: target(cell, seat), why: `${seat} 가 대신 잡은 ${cell} 를 ${Math.round(ageMin)}분 시작 안 함 — 풀어서 다음 손` }));
       const claim = lastStale.map(({ cell, hand, ageMin }) => ({ action: 'claim-for', target: target(cell.id, hand.seat), why: `${hand.seat} 가 ${cell.id} 힌트를 ${Math.round(ageMin)}분 안 잡음 — 대신 잡고 깨움` }));
-      const claimed = deps.claimFor ? claimedSeats(ctx.state.acted, ctx.now.getTime(), pn('claim_hold_min')) : new Set<string>();
-      const poolEligible = filterByActivePool(lastHands, lastHints, lastPool).eligible;
-      const hands = poolEligible.filter(h => !claimed.has(h.seat.toUpperCase()));
       const fit = deps.seatFit ? (seat: string, cell: Cell) => deps.seatFit!(seat, cell) : undefined;
       const cells = lastHold ? lastCells.filter(c => !heldWhy(c)) : lastCells; // OP-PHASE RECOVERY: the cause's cells wait
-      return [...sick, ...release, ...claim, ...pairsFitting(hands, cells, lastHints, fit).map(({ hand, cell }) => {
+      return [...sick, ...release, ...claim, ...pairsFitting(lastEligible, cells, lastHints, fit).map(({ hand, cell }) => {
         const f = fit?.(hand.seat, cell);
         return { action: 'assign', target: target(cell.id, hand.seat),
           why: `${hand.seat} idle · ${cell.id} ${cell.priority ?? '-'} 준비(${cell.coordinatorHeld ? `조율자 ${cell.owner} 보유` : '주인 없음'} · 선행 닫힘)${f?.ok ? ` · area match: ${f.rule}` : ''}` };
       })];
+    },
+    onTickEnd(ctx) {
+      if (!tickDecl && tickBudgetSec === null) return;
+      const usedSec = Math.round(Math.max(0, clock() - tickStartMs) / 100) / 10;
+      const stats: ThreadStat[] = (['assign', 'claim'] as const).map((id) => ({
+        id,
+        usedSec: Math.round(threadCounters[id].usedMs / 100) / 10,
+        budgetSec: threadCounters[id].budgetSec,
+        lagMin: threadCounters[id].lagMin,
+        done: threadCounters[id].done,
+        deferred: threadCounters[id].deferred,
+      }));
+      const totalDeferred = threadCounters.assign.deferred + threadCounters.claim.deferred;
+      const row = {
+        at: ctx.now.toISOString(),
+        kpi: {
+          tickBudgetSec,
+          tickUsedSec: usedSec,
+          threadLagMin: { assign: threadCounters.assign.lagMin, claim: threadCounters.claim.lagMin },
+        },
+        budget: { limitSec: tickBudgetSec, usedSec, deferred: totalDeferred },
+        threads: stats.map(t => ({ ...t, over: lastThreadOver[t.id] ?? 0 })),
+      };
+      try {
+        if (!memory) return;
+        mkdirSync(memory.root, { recursive: true });
+        const filePath = join(memory.root, 'threads.json');
+        writeFileSync(`${filePath}.tmp`, `${JSON.stringify(row)}\n`);
+        renameSync(`${filePath}.tmp`, filePath);
+      } catch { /* thread telemetry never fails the tick */ }
     },
     readback(rb) {
       if (rb.action !== 'mail-seen' || !deps.mailSeen) return null;
@@ -380,12 +528,12 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         async run(t, ctx): Promise<ActionResult> {
           const p = parseTarget(t);
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
-          const hand = lastHands.find(h => h.seat.toUpperCase() === p.seat);
+          const hand = lastEligible.find(h => h.seat.toUpperCase() === p.seat);
           const cell = lastCells.find(c => c.id === p.cell);
           const closed = new Set(lastCells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
-          if (!hand || hand.state !== 'idle' || hand.judge || hand.cell) return { ok: false, line: `${p.seat}: 지금 놀고 있는 구현 손이 아니다` };
           const excludedWhy = lastExcluded.get(p.seat);
           if (excludedWhy) return { ok: false, line: `${p.seat}: ${excludedWhy}` };
+          if (!hand) return { ok: false, line: `${p.seat}: No eligible idle hand` };
           if (!cell || !isReady(cell, closed)) return { ok: false, line: `${p.cell}: 준비 칸(주인 없음 · 조율자 보유)이 아니다` };
           if (lastHints[cell.id]) return { ok: false, line: `${p.cell}: 이미 ${lastHints[cell.id]!.seat} 에 힌트` };
           const held = heldWhy(cell);
@@ -393,17 +541,20 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           // SEAT-AREA-GUARD — a coordinator (MK · UX) only gets cells inside its areas; a non-pool seat none.
           let area = '';
           try { const f = deps.seatFit?.(p.seat, cell); if (f && !f.ok) return { ok: false, line: `${p.cell}: ${f.reason}` }; if (f?.ok) area = ` · area match: ${f.rule}`; } catch { /* guard unavailable — the pre-policy hint */ }
-          const lease = await withHandActionLease(env.stateRoot, p.seat, ctx.now, async (): Promise<ActionResult> => {
-            deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
-            const model = deps.modelFor(p.seat, cell, ctx.now);
-            // This is a pull request, not an ownership claim. Give the recipient a concrete response deadline.
-            const due = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
-            const id = deps.post(`dsp:${cell.id}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
-              `[${ctx.card.address} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line} · ${RECIPE_DOOR_LINE}`);
-            const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
-            return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
-              ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
-          });
+          const lease = await withHandActionLease(env.stateRoot, p.seat, ctx.now, () =>
+            runThreaded('assign', t, async (): Promise<ActionResult> => {
+              const blocked = recheck(p.seat, ctx.now);
+              if (blocked) return { ok: false, line: `${p.seat}: ${blocked}` };
+              deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
+              const model = deps.modelFor(p.seat, cell, ctx.now);
+              // This is a pull request, not an ownership claim. Give the recipient a concrete response deadline.
+              const due = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
+              const id = deps.post(`dsp:${cell.id}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
+                `[${ctx.card.address} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line} · ${RECIPE_DOOR_LINE}`);
+              const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
+              return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
+                ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+            }));
           return lease.acquired ? lease.value : { ok: false, line: lease.reason };
         },
       },
@@ -415,24 +566,29 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           const st = lastStale.find(x => x.cell.id === p.cell && x.hand.seat.toUpperCase() === p.seat);
           if (!st) return { ok: false, line: `${t}: 안 잡힌 힌트가 아니다(손이 움직였거나 칸이 준비 아님)` };
           if (!deps.claimFor) return { ok: false, line: `${t}: 대신 잡기 문 없음` };
-          const c = deps.claimFor(p.seat, ctx.now);
-          if (!c.ok) return { ok: false, line: `${t}: 대신 잡기 실패 — ${c.line}` };
-          deps.unhint(p.cell); // the hint did its job (or another cell was first for the hand) — never re-hinted
-          const id = deps.post(`dsp-claim:${c.cell}:${p.seat}`, p.seat,
-            `[${ctx.card.address} · 대신 잡음] ${c.cell} 를 네 이름으로 잡았다(${lastVersion} · 힌트 ${Math.round(st.ageMin)}분 무응답 · 임대 ${pn('claim_hold_min')}분 — 진행 신호가 없으면 보드로 돌아간다). 지금 시작: eln release checklist evidence ${c.cell} --json · 못 하면 eln work block ${c.cell} · ${RECIPE_DOOR_LINE}`);
-          const woke = id !== null ? await (deps.wakeClaimed ?? deps.wake)(p.seat, c.cell, id) : 'mail deduped · no wake';
-          return { ok: true, line: `${c.cell} → ${p.seat} 대신 잡음(${c.line})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${c.cell}`, undo: `unclaim ${target(c.cell, p.seat)}`,
-            before: `hint ${p.cell}@${p.seat} ${Math.round(st.ageMin)}분 무응답`, after: `claimed ${c.cell} by ${p.seat}`,
-            ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+          return runThreaded('claim', t, async (): Promise<ActionResult> => {
+            const blocked = recheck(p.seat, ctx.now);
+            if (blocked) return { ok: false, line: `${p.seat}: ${blocked}` };
+            const c = deps.claimFor!(p.seat, ctx.now);
+            if (!c.ok) return { ok: false, line: `${t}: 대신 잡기 실패 — ${c.line}` };
+            deps.unhint(p.cell); // the hint did its job (or another cell was first for the hand) — never re-hinted
+            const id = deps.post(`dsp-claim:${c.cell}:${p.seat}`, p.seat,
+              `[${ctx.card.address} · 대신 잡음] ${c.cell} 를 네 이름으로 잡았다(${lastVersion} · 힌트 ${Math.round(st.ageMin)}분 무응답 · 임대 ${pn('claim_hold_min')}분 — 진행 신호가 없으면 보드로 돌아간다). 지금 시작: eln release checklist evidence ${c.cell} --json · 못 하면 eln work block ${c.cell} · ${RECIPE_DOOR_LINE}`);
+            const woke = id !== null ? await (deps.wakeClaimed ?? deps.wake)(p.seat, c.cell, id) : 'mail deduped · no wake';
+            return { ok: true, line: `${c.cell} → ${p.seat} 대신 잡음(${c.line})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${c.cell}`, undo: `unclaim ${target(c.cell, p.seat)}`,
+              before: `hint ${p.cell}@${p.seat} ${Math.round(st.ageMin)}분 무응답`, after: `claimed ${c.cell} by ${p.seat}`,
+              ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+          });
         },
       },
       unclaim: {
         describe: 'claim-for 의 되돌림 — 그 손이 아직 그 칸의 writer/주인이면 비운다(compare-and-set · 이미 진행 중이면 안 건드림)',
-        run(t): ActionResult {
+        async run(t): Promise<ActionResult> {
           const p = parseTarget(t);
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
-          return deps.unclaim?.(p.cell, p.seat) ? { ok: true, line: `${p.cell} 를 ${p.seat} 에게서 비움`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
-            : { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜)` };
+          return runThreaded('claim', t, () =>
+            deps.unclaim?.(p.cell, p.seat) ? { ok: true, line: `${p.cell} 를 ${p.seat} 에게서 비움`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
+              : { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜)` });
         },
       },
       'release-unhealthy-lease': {
@@ -442,18 +598,27 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
           const u = lastRelease.find(x => x.item === p.cell && x.seat === p.seat);
           if (!u) return { ok: false, line: `${t}: 이번 틱에 풀기로 정한 임대가 아니다` };
-          if (!deps.unclaim?.(p.cell, p.seat)) return { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜) 또는 풀기 문 없음` };
-          const hinted = new Set(Object.values(lastHints).map(h => h.seat.toUpperCase()));
-          const cell = lastCells.find(c => c.id === p.cell);
-          const next = lastHands.filter(h => h.state === 'idle' && !h.judge && !h.cell && h.seat.toUpperCase() !== p.seat && !hinted.has(h.seat.toUpperCase())
-            && (!cell || !deps.seatFit || deps.seatFit(h.seat, cell).ok))
-            .sort((a, b) => (a.since ?? Number.MAX_SAFE_INTEGER) - (b.since ?? Number.MAX_SAFE_INTEGER))[0];
-          if (!next) return { ok: true, line: `${p.cell} 임대 풀림(${p.seat} ${u.state}) · 지금 건강한 쉬는 손 없음 — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: `lease ${p.cell}@${p.seat}`, after: `released ${p.cell}` };
-          deps.hint(p.cell, next.seat, ctx.card.address, ctx.now);
-          const id = deps.post(`dsp-retarget:${p.cell}:${next.seat}`, next.seat, `[${ctx.card.address} · 임대 재배정] ${p.cell} — ${p.seat} 가 ${u.state}(${u.why.slice(0, 80)})라 풀어서 너에게 건다. 지금 시작: eln work next · ${RECIPE_DOOR_LINE}`);
-          const woke = id !== null ? await deps.wake(next.seat, p.cell, id) : 'mail deduped · no wake';
-          return { ok: true, line: `${p.cell} ${p.seat}(${u.state}) → ${next.seat} 재배정 · 우편 #${id ?? '-'} · ${woke}`, ref: `cell:${p.cell}`, undo: `claim-for ${target(p.cell, p.seat)}`,
-            before: `lease ${p.cell}@${p.seat} ${u.state}`, after: `hint ${p.cell}@${next.seat.toUpperCase()}`, ...(id !== null ? { readback: mailSeenReadback(next.seat, id) } : {}) };
+          return runThreaded('claim', t, async (): Promise<ActionResult> => {
+            if (!deps.unclaim?.(p.cell, p.seat)) return { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜) 또는 풀기 문 없음` };
+            const hinted = new Set(Object.values(lastHints).map(h => h.seat.toUpperCase()));
+            const cell = lastCells.find(c => c.id === p.cell);
+            const next = lastEligible.filter(h => h.seat.toUpperCase() !== p.seat && !hinted.has(h.seat.toUpperCase())
+              && !recheck(h.seat.toUpperCase(), ctx.now)
+              && (!cell || !deps.seatFit || deps.seatFit(h.seat, cell).ok))
+              .sort((a, b) => (a.since ?? Number.MAX_SAFE_INTEGER) - (b.since ?? Number.MAX_SAFE_INTEGER))[0];
+            if (!next) return { ok: true, line: `${p.cell} 임대 풀림(${p.seat} ${u.state}) · 지금 건강한 쉬는 손 없음 — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: `lease ${p.cell}@${p.seat}`, after: `released ${p.cell}` };
+            const lease = await withHandActionLease(env.stateRoot, next.seat, ctx.now, async (): Promise<ActionResult> => {
+              const blocked = recheck(next.seat.toUpperCase(), ctx.now);
+              if (blocked) return { ok: true, line: `${p.cell} 임대 풀림(${p.seat} ${u.state}) · ${next.seat} 가려짐(${blocked}) — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: `lease ${p.cell}@${p.seat}`, after: `released ${p.cell}` };
+              deps.hint(p.cell, next.seat, ctx.card.address, ctx.now);
+              const id = deps.post(`dsp-retarget:${p.cell}:${next.seat}`, next.seat, `[${ctx.card.address} · 임대 재배정] ${p.cell} — ${p.seat} 가 ${u.state}(${u.why.slice(0, 80)})라 풀어서 너에게 건다. 지금 시작: eln work next · ${RECIPE_DOOR_LINE}`);
+              const woke = id !== null ? await deps.wake(next.seat, p.cell, id) : 'mail deduped · no wake';
+              return { ok: true, line: `${p.cell} ${p.seat}(${u.state}) → ${next.seat} 재배정 · 우편 #${id ?? '-'} · ${woke}`, ref: `cell:${p.cell}`, undo: `claim-for ${target(p.cell, p.seat)}`,
+                before: `lease ${p.cell}@${p.seat} ${u.state}`, after: `hint ${p.cell}@${next.seat.toUpperCase()}`, ...(id !== null ? { readback: mailSeenReadback(next.seat, id) } : {}) };
+            });
+            return lease.acquired ? lease.value
+              : { ok: true, line: `${p.cell} 임대 풀림(${p.seat} ${u.state}) · ${next.seat} ${lease.reason} — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: `lease ${p.cell}@${p.seat}`, after: `released ${p.cell}` };
+          });
         },
       },
       unassign: {
@@ -504,7 +669,15 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
     }
     return census.c;
   };
+  let workNextSnapshot: { at: Date; ctx: ReturnType<typeof import('../../kit/work-pull/board-walk-live.js').liveWorkNextContext> } | undefined;
   return {
+    dispatchBlock(seat, now, fresh) {
+      const { liveWorkNext, liveWorkNextContext } = require('../../kit/work-pull/board-walk-live.js') as typeof import('../../kit/work-pull/board-walk-live.js');
+      if (!fresh && workNextSnapshot?.at !== now) workNextSnapshot = { at: now, ctx: liveWorkNextContext(now.getTime()) };
+      const ctx = fresh ? liveWorkNextContext(now.getTime()) : workNextSnapshot!.ctx;
+      const result = liveWorkNext(seat, { peek: true, ctx });
+      return result.code === 4 ? result.line : null;
+    },
     readRecovery(now) {
       return (require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js')).liveRecoveryHold(undefined, now.getTime());
     },

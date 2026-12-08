@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "seat-mail/WATCH-KPI-METRIC-COND": {
+      "expect": "green",
+      "reason": "A synthetic DSP tick at the target closes the requirement wait commitment with measured evidence",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

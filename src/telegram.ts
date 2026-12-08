@@ -176,6 +176,8 @@ export interface TelegramBotOpts {
   allowedUsers: number[];
   /** Where to deliver cron/push output. Optional. */
   homeChannel?: number;
+  /** Configured OP rooms served by this bot token. */
+  opRoomChatIds?: number[];
   /** Message handler. Return a string to reply, or void to stay silent.
    *  When called from a real user turn, a `streamer` arg is provided so
    *  the handler can emit partial output as tokens arrive. */
@@ -329,6 +331,7 @@ export class TelegramBot {
   private readonly token: string;
   readonly botId: string;
   private readonly allowedUsers: Set<number>;
+  private readonly opRoomChatIds: Set<number>;
   private readonly onMessage: TelegramBotOpts['onMessage'];
   private readonly onForumText: TelegramBotOpts['onForumText'];
   private readonly briefLedger: BriefItemsLedger | undefined;
@@ -416,6 +419,7 @@ export class TelegramBot {
     // + unique per bot; used to scope telegram sessions per channel.
     this.botId = opts.token.split(':')[0] || opts.token;
     this.allowedUsers = new Set(opts.allowedUsers);
+    this.opRoomChatIds = new Set(opts.opRoomChatIds ?? []);
     this.onMessage = opts.onMessage;
     this.onForumText = opts.onForumText;
     this.briefLedger = opts.onForumText ? undefined : opts.briefLedger ?? (opts.nowImpl === undefined && opts.fetchImpl === undefined ? new BriefItemsLedger() : undefined);
@@ -1333,6 +1337,15 @@ export class TelegramBot {
           conflictBackoffMs = 5_000;
         }
         for (const u of updates) {
+          const roomMessage = u.message;
+          if (roomMessage && isValidTelegramMessageId(roomMessage.message_id) && this.opRoomChatIds.has(roomMessage.chat.id) && roomMessage.from &&
+              !roomMessage.from.is_bot && this.isOwnerAllowed(roomMessage.from.id) && roomMessage.text?.trim()) {
+            const store = openMsgStore();
+            try {
+              store.appendWithProvenance({ from: 'TELEGRAM', to: 'OP', kind: 'question', body: roomMessage.text },
+                `telegram-op-room:${roomMessage.chat.id}:${roomMessage.message_id}`);
+            } finally { store.close(); }
+          }
           if (u.update_id >= this.offset) this.offset = u.update_id + 1;
           // T2-P6 — callback_query updates have no `message` — route
           // to subscribers before falling through to the message
@@ -3165,6 +3178,7 @@ export function botFromConfig(opts: BotFromConfigOpts): TelegramBot {
     token: botToken,
     allowedUsers: tg.allowedUsers,
     homeChannel: tg.homeChannel,
+    opRoomChatIds: (tg.channels ?? []).filter(channel => channel.name === 'op-room' && channel.botToken === botToken).map(channel => channel.chatId),
     onMessage: handler,
     fetchImpl: opts.fetchImpl,
     log: opts.log,

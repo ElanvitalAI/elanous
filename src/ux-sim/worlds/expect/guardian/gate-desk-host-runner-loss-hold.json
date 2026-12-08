@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GATE-DESK-HOST-RUNNER-LOSS-HOLD": {
+      "expect": "green",
+      "reason": "A burst of runner deaths holds the affected pregate host.",
+      "greenSince": "2026-12-08 GATE-DESK-HOST-RUNNER-LOSS-HOLD simulation"
+    }
+  }
+}

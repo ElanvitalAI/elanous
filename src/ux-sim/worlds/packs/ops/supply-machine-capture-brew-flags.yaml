@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: MACHINE-CAPTURE-BREW-FLAGS-CORE
+    module: src/ux-sim/sim-world/ops/supply-machine-capture-brew-flags.ts
+  - id: MACHINE-CAPTURE-BREW-FLAGS-EDGE
+    module: src/ux-sim/sim-world/ops/supply-machine-capture-brew-flags.ts

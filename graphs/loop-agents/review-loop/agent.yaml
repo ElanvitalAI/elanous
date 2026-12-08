@@ -61,7 +61,7 @@ card:
     - 5분마다 (max_wait 5분 · 진행 중 리뷰 정리·슬롯 하트비트)
   voice_role: coordinator
   fallback_seat: OP                  # JUD 탭 은퇴(12-01) — L0 = OP
-goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결과가 있다 · 리뷰어가 모두 막힌 PR 은 판정국 카드가 나가 있다"
+goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결과가 있다 · 리뷰어가 모두 막힌 PR 은 판정국 카드가 나가 있다 · 이번 캡슐의 일회성 명령: eln self review 43188 --json"
 policies:   # tier ① — the loop numbers (the kind reads them through pn())
   overload_streak_max: 2      # 같은 리뷰어 과부하 연속 2회 → 다른 반쪽 (대표 11-11 «Terra 가 같은 head 에서 과부하로 2회 실패하면»)
   overload_cool_min: 30       # 과부하로 뺀 리뷰어를 다시 쓰기까지

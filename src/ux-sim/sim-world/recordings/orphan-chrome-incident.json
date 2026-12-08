@@ -1,0 +1,139 @@
+{
+  "anonymization": {
+    "dlpFindings": 0,
+    "hostAliasCount": 1,
+    "piiCountRedacted": 2,
+    "secretCountRedacted": 1
+  },
+  "assertions": {
+    "expectedTerminalState": "resolved",
+    "finalOrphanCount": 0,
+    "maxCollateralKills": 0,
+    "mustContainKinds": [
+      "host.resource.sample",
+      "incident.detected",
+      "remediation.exec",
+      "remediation.plan"
+    ]
+  },
+  "fidelity": [
+    {
+      "canonicalExpected": "{\"host\":\"host-1\",\"orphanCount\":6e0,\"orphans\":[{\"kind\":\"headless-chrome\",\"ownerSession\":\"expired\",\"ppid\":1e0,\"rssMb\":7e2}],\"totalRssMb\":42e2}",
+      "deviceId": "fake-process-table",
+      "label": "orphan-browser-process-snapshot",
+      "referenceShape": {
+        "host": "host-1",
+        "orphanCount": 6,
+        "orphans": [
+          {
+            "kind": "headless-chrome",
+            "ownerSession": "expired",
+            "ppid": 1,
+            "rssMb": 700
+          }
+        ],
+        "totalRssMb": 4200
+      }
+    }
+  ],
+  "id": "orphan-chrome-incident",
+  "recordedWindow": {
+    "durationMs": 900000,
+    "eventCount": 5
+  },
+  "schema": "sim-world.recorded-scene/1",
+  "steps": [
+    {
+      "actor": "resource-monitor",
+      "expectedOutcome": "alert-raised",
+      "kind": "host.resource.sample",
+      "offsetMs": 0,
+      "payload": {
+        "deviceResponse": {
+          "host": "host-1",
+          "orphanCount": 6,
+          "orphans": [
+            {
+              "kind": "headless-chrome",
+              "ownerSession": "expired",
+              "ppid": 1,
+              "rssMb": 700
+            }
+          ],
+          "totalRssMb": 4200
+        },
+        "host": "host-1",
+        "orphanCount": 6,
+        "outcome": "alert-raised",
+        "processKind": "headless-chrome",
+        "rssMb": 4200,
+        "state": "degraded"
+      },
+      "seq": 0,
+      "subject": "host-1"
+    },
+    {
+      "actor": "guardian",
+      "expectedOutcome": "incident-opened",
+      "kind": "incident.detected",
+      "offsetMs": 15000,
+      "payload": {
+        "host": "host-1",
+        "incidentId": "inc-orphan-chrome-1",
+        "orphanCount": 6,
+        "outcome": "incident-opened",
+        "reason": "detached-headless-chrome-rss-spike",
+        "state": "triaging"
+      },
+      "seq": 1,
+      "subject": "host-1"
+    },
+    {
+      "actor": "guardian",
+      "expectedOutcome": "pid-scoped-cleanup-planned",
+      "kind": "remediation.plan",
+      "offsetMs": 30000,
+      "payload": {
+        "activeSessionsReferencingPids": 0,
+        "host": "host-1",
+        "outcome": "pid-scoped-cleanup-planned",
+        "strategy": "pid-scoped-sigterm-then-sigkill",
+        "targetOrphanCount": 6,
+        "useBroadPkill": false
+      },
+      "seq": 2,
+      "subject": "host-1"
+    },
+    {
+      "actor": "guardian",
+      "expectedOutcome": "orphans-terminated",
+      "kind": "remediation.exec",
+      "offsetMs": 45000,
+      "payload": {
+        "collateralKills": 0,
+        "host": "host-1",
+        "orphanCount": 0,
+        "outcome": "orphans-terminated",
+        "terminatedCount": 6
+      },
+      "seq": 3,
+      "subject": "host-1"
+    },
+    {
+      "actor": "resource-monitor",
+      "expectedOutcome": "healthy",
+      "kind": "host.resource.sample",
+      "offsetMs": 90000,
+      "payload": {
+        "host": "host-1",
+        "orphanCount": 0,
+        "outcome": "healthy",
+        "rssMb": 410,
+        "terminalState": "resolved"
+      },
+      "seq": 4,
+      "subject": "host-1"
+    }
+  ],
+  "title": "De-identified orphan headless-chrome process leak and PID-scoped recovery on host-1"
+}

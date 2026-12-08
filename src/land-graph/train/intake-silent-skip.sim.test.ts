@@ -50,7 +50,7 @@ test('#43711 unsettled p0 hub boards alone ahead of settled normal cars', async 
   expect(s.reviewSettled(hub.pr, hub.head)).toBe(false);
   expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([hub]);
   expect(s.events).toEqual([{ event: 'train.intake-skip', skipped: normals.map(({ pr }) =>
-    expect.objectContaining({ pr, reason: 'class' })) }]);
+    expect.objectContaining({ pr, reason: 'class' })) }, { event: 'train.take', prs: [hub.pr] }]);
 });
 
 test('settled reorder within p0 logs an omitted car with no review row', async () => {
@@ -62,7 +62,7 @@ test('settled reorder within p0 logs an omitted car with no review row', async (
   expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([settled]);
   expect(s.events).toEqual([{ event: 'train.intake-skip', skipped: [
     expect.objectContaining({ pr: missing.pr, reason: 'class', pushedBack: true }),
-  ] }]);
+  ] }, { event: 'train.take', prs: [settled.pr] }]);
 });
 
 test('busy files, stack-parent wait and resolver skips share one row per pick', async () => {

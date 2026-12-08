@@ -102,6 +102,7 @@ export const BUILTIN_KIT_KINDS: readonly Readonly<{
   { kind: 'kit:trigger-lock', kit: 'trigger-lock', description: 'Acquire/verify exclusive O_EXCL PID-fenced tick lock via src/kit/tick-lock (in-process, no shell)' },
   { kind: 'kit:secret-lease', kit: 'secret-lease', description: 'Evaluate host-lease policy and credential refresh metadata via src/kit/guard + src/kit/credential-keeper (no token values exposed)' },
   { kind: 'kit:brain-supply', kit: 'brain-supply', description: 'Probe brain sign-in/health on this host and the world hosts and survey which (host, role) has a brain now via src/kit/brain-door (in-process, no shell)' },
+  { kind: 'kit:git-ref-hygiene', kit: 'git-ref-hygiene', description: 'Converge managed Git refs on the registered fleet and record ref counts and fetch time' },
   { kind: 'kit:phase-guard', kit: 'phase-guard', description: 'Read or publish world.phase ledger fact and enforce graph phase-guard with logs.db audit (in-process, no shell)' },
 ];
 

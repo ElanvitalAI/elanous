@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOST-GONE-REGATE-FALLBACK": {
+      "expect": "green",
+      "reason": "A focused receipt on a stopped host is assigned a live pregate host and re-gated instead of waiting focused-unreadable host-unavailable forever.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

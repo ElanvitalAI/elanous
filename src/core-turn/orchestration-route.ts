@@ -9,11 +9,16 @@
 //      identifier-shaped name («use desktop_browser_open …»). The research route answered that line from web search
 //      («미확인: I have not opened your desktop browser pane») with the tool in the pool. Asking for a tool by name is
 //      the person's own routing; the ordinary tool loop keeps the web tools for anything it also needs to look up.
+//   ⑤ DESKTOP-OPEN-SITE-SIDE-BROWSER (대표 12-07 22:2x): desktop_browser_open is in the live pool and the line asks to open/show
+//      a site («apple.com 사이트 열어줘» · «open apple.com» · «애플 홈페이지 보여줘» — browser-open-intent.ts). The research
+//      route answered it with search links and never opened the page.
+
+import { isBrowserOpenRequest } from './browser-open-intent.js';
 
 /** Tools that hand work to other agents. The verdict only counts the ones actually in the turn's pool. */
 export const ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set(['ElsControl', 'Agent']);
 
-export type OrchestrationSkipReason = 'orchestration-tool-named' | 'coordinator-orchestrates' | 'delegated-worker' | 'pool-tool-named';
+export type OrchestrationSkipReason = 'orchestration-tool-named' | 'coordinator-orchestrates' | 'delegated-worker' | 'pool-tool-named' | 'browser-open-request';
 
 /** A tool name that cannot be an ordinary word in a sentence: it has an underscore (desktop_browser_open) or two or more
  *  capitalised humps (WebSearch). One-word names (Read · Edit · Bash · Plan · Agent) do not count — «Read this and plan»
@@ -47,6 +52,7 @@ export function orchestrationSkipReason(
   if (pool.some((name) => words.has(name))) return 'orchestration-tool-named';
   if (pool.length > 0 && seat && coordinatorSeats.has(seat.toUpperCase())) return 'coordinator-orchestrates';
   if (toolNames.some((name) => isIdentifierShapedToolName(name) && words.has(name))) return 'pool-tool-named';
+  if (toolNames.includes('desktop_browser_open') && isBrowserOpenRequest(userText)) return 'browser-open-request';
   return null;
 }
 

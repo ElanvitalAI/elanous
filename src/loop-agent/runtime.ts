@@ -33,6 +33,8 @@ export interface Observation {
   readonly kpi: number | null;
   readonly subjects: readonly Subject[];
   readonly facts: readonly string[];
+  /** One observation line appended to the tick KPI summary. */
+  readonly summary?: string;
   /** Outcome patterns seen this tick (e.g. `tsc-timeout@msb1`) — 3× in a week → candidate lesson. */
   readonly patterns?: readonly { readonly key: string; readonly lesson: string }[];
   /** Faults the body names this tick → kit/incident raise by the shell (key = the fault · owner = one seat). */
@@ -44,6 +46,8 @@ export interface Observation {
 export interface PlannedAction { readonly action: string; readonly target: string; readonly why: string }
 export interface ActionResult {
   readonly ok: boolean; readonly line: string; readonly ref?: string; readonly undo?: string; readonly before?: string; readonly after?: string;
+  /** LOOP-AGENT-V4: deferred inside the tick due to decision/thread budget — recorded without advancing failStreak or acted. */
+  readonly deferred?: boolean;
   /** LOOP-AGENT-V3-CLOSED-LOOP: the receipt this action expects (assign → claimed · wake → turn opened · request → reply/ack).
    *  Registered in kit/incident when the runtime has the `incidents` port; the body's `readback` probe answers it on later ticks. */
   readonly readback?: { readonly action: string; readonly target?: string; readonly ref?: string; readonly deadlineMin?: number; readonly owner?: string; readonly severity?: string };
@@ -60,10 +64,16 @@ export interface AgentBody {
   observe(ctx: BodyCtx): Promise<Observation> | Observation;
   plan(obs: Observation, ctx: BodyCtx): readonly PlannedAction[];
   readonly actions: Readonly<Record<string, ActionDef>>;
+  /** Whether planning may substitute a learned fallback on this target. */
+  canSubstitute?(action: string, target: string, ctx: BodyCtx): boolean;
+  /** Owner handoff when every candidate was excluded by the body. */
+  planHandoff?(ctx: BodyCtx): { readonly key: string; readonly detail: string } | null;
   /** Actions whose planner and executor enforce a separate slot budget. Card rights still apply. */
   readonly slotLimitedActions?: ReadonlySet<string>;
   /** Observe actual tick outcomes after the rights gate, including shadow and deferred actions. */
   onTickEnd?(ctx: BodyCtx, acted: readonly string[]): void;
+  /** A policy exclusion keeps a historical readback out of this tick without changing its ledger state. */
+  skipReadback?(rb: Readback): boolean;
   /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
   readback?(rb: import('../kit/incident/index.js').Readback, ctx: BodyCtx & { readonly obs: Observation }): boolean | null;
   /** BRD-LOOP-AGENT (대표 12-01 «실행에 제약이 없도록»): a declared rights table (kit/agent-rights) the voice may pick from — its
@@ -214,7 +224,7 @@ export function isParked(state: AgentState, key: string, now: Date): boolean {
 }
 
 /** Run one action through the rights gate (closed set ⊕ policy-narrowed ⊕ cooldown) and record it. */
-export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPorts, ctx: BodyCtx, obs: Observation, pa: PlannedAction, by: string, opts: { ignoreCooldown?: boolean } = {}): Promise<{ status: 'acted' | 'refused' | 'failed' | 'cooldown' | 'parked' | 'held'; line: string; ref?: string; readback?: ActionResult['readback']; journal?: JournalRow }> {
+export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPorts, ctx: BodyCtx, obs: Observation, pa: PlannedAction, by: string, opts: { ignoreCooldown?: boolean } = {}): Promise<{ status: 'acted' | 'refused' | 'failed' | 'cooldown' | 'parked' | 'held' | 'deferred'; line: string; ref?: string; readback?: ActionResult['readback']; journal?: JournalRow }> {
   const mem = ports.memory; const at = ctx.now.toISOString();
   const def = body.actions[pa.action];
   if (!def || !card.rights.actions.includes(pa.action)) {
@@ -245,6 +255,10 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
   let r: ActionResult;
   try { r = await def.run(pa.target, { ...ctx, obs, by }); }
   catch (e) { r = { ok: false, line: `${key} 실패 — ${e instanceof Error ? e.message : String(e)}` }; }
+  if (r.deferred) {
+    mem.appendCase({ at, kind: 'act-deferred', subject: key, why: `${r.line} · 이유: ${pa.why}`, decidedBy: by, supervisedBy: card.supervisor });
+    return { status: 'deferred', line: r.line };
+  }
   ctx.state.acted[key] = at;
   if (r.ok) delete streaks[key];
   else {
@@ -323,7 +337,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     if (r.lvl === 'off') return 'off';
     // first journal start: today's earlier act* cases become journal rows once — before this tick adds its own
     try { backfillTodayFromCases(mem.root, card.id, now); } catch { /* fail-soft */ }
-    const rc = recall(mem, `${card.goal} ${card.subject} ${card.kpi.name}`, now, { budget: 3_000, mark: false });
+    const rc = recall(mem, `${card.goal} ${card.subject} ${card.kpi.name}`, now, { budget: 3_000, mark: false, recentKnowhow: card.id === 'train-manager' });
     r.ctx = { now, card, state, recall: rc, level: r.lvl };
     try { r.obs = await r.body.observe(r.ctx); }
     catch (e) {
@@ -345,6 +359,18 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     // A planned action outside the card's rights (not granted yet · narrowed by policy) is recorded as «planned», not refused —
     // once per target per cooldown — so a body can carry an action its L0 has not switched on.
     const planned = r.lvl === 'shadow' ? [] : r.smart ? smartPlan(r, r.body.plan(obs, ctx)) : r.body.plan(obs, ctx);
+    const handoff = r.lvl !== 'shadow' && !planned.length ? r.body.planHandoff?.(ctx) : null;
+    if (handoff) {
+      try {
+        const id = ports.post(`${card.id}:${handoff.key}:${at.slice(0, 10)}`, card.supervisor, handoff.detail, 'request');
+        if (id !== null) {
+          r.escalated = true;
+          mem.appendCase({ at, kind: 'escalate', subject: handoff.key, why: handoff.detail, refs: [`msg:${id}`], decidedBy: card.address, supervisedBy: card.supervisor });
+        }
+      } catch (error) {
+        mem.appendCase({ at, kind: 'escalate', subject: handoff.key, why: `Warning: owner card delivery failed (${String(error)})`, decidedBy: card.address, supervisedBy: card.supervisor });
+      }
+    }
     for (const pa of planned.filter(p => !card.rights.actions.includes(p.action))) {
       const key = `planned:${pa.action}:${pa.target}`; const last = state.acted[key];
       if (last && now.getTime() - Date.parse(last) < card.rights.cooldownMin * 60_000) continue;
@@ -373,7 +399,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
         if (res.readback) { expectReadback(ports.incidents, card, pa, res.readback, res.ref, now); if (res.readback.action !== pa.action && hasContract(pa.action)) expectContract(ports.incidents, card, pa, res.ref, now); }
         else expectContract(ports.incidents, card, pa, res.ref, now);
       }
-      if (res.status === 'cooldown' || res.status === 'parked' || res.status === 'held') r.deferred.push(res.line); // the line names the key and why («a:b: 60분 쿨다운 안 (마지막 21:28Z)»)
+      if (res.status === 'cooldown' || res.status === 'parked' || res.status === 'held' || res.status === 'deferred') r.deferred.push(res.line); // the line names the key and why («a:b: 60분 쿨다운 안 (마지막 21:28Z)»)
       else (res.status === 'acted' ? r.acted : res.status === 'failed' ? r.failed : r.refused).push(`${pa.action}:${pa.target}`);
       // v3 (LOOP-AGENT-V3-SMART-2): every decided action is an outcome row the reflection reads — a failure carries its cause
       if (r.smart && (res.status === 'acted' || res.status === 'failed')) r.smartRows.push({ at, intent: shellIntent(obs.subjects.find(x => x.id === pa.target)?.kind), action: pa.action, to: 'self', key: `${pa.action}:${pa.target}:${at}`,
@@ -485,7 +511,7 @@ async function closedLoop(r: TickRun, obs: Observation, ctx: BodyCtx): Promise<v
   try {
     const probe = (rb: Readback): boolean | null => (r.body.readback ? r.body.readback(rb, { ...ctx, obs }) : null);
     // contract rows (rb.expect) by the generic probe · body-declared rows by the body's own
-    const chk = await checkAgentOutcomes(io, card.address, now, ports.outcomes ?? null, probe);
+    const chk = await checkAgentOutcomes(io, card.address, now, ports.outcomes ?? null, probe, rb => !r.body.skipReadback?.(rb));
     const retried: string[] = [];
     for (const rb of chk.retry) {
       if (!rb.act) continue;
@@ -511,7 +537,7 @@ function smartPlan(r: TickRun, planned: readonly PlannedAction[]): PlannedAction
     const sp = shellPlan({ cfg: r.smart!.cfg, lessons: store.lessons(), knowhowId,
       planned: planned.map(p => ({ ...p, kind: shellIntent(subjects.find(x => x.id === p.target)?.kind) })),
       human: humanMemory({ learnedText, lessons: mem.lessons(), self: r.card.address }),
-      failedOn: (a, t) => (r.state.failStreak?.[`${a}:${t}`]?.n ?? 0) > 0 });
+      failedOn: (a, t) => (r.state.failStreak?.[`${a}:${t}`]?.n ?? 0) > 0 || r.body.canSubstitute?.(a, t, r.ctx!) === false });
     r.planOut = sp;
     for (const l of sp.lines) if (l.from || l.refused) mem.appendCase({ at: r.at, kind: 'plan', subject: `${l.from ?? l.action}:${l.target}`, why: `${l.refused ? 'refused' : `→ ${l.action}`} · ${l.why}`.slice(0, 400), refs: [...l.cites].slice(0, 4), decidedBy: r.card.address, supervisedBy: r.card.supervisor });
     return sp.lines.filter(l => !l.refused).map(l => ({ action: l.action, target: l.target, why: l.why }));
@@ -591,7 +617,8 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     if (r.lvl === 'off') return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false };
     if (r.err !== null) return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false, error: r.err, ...(r.subjectLost ? { subjectLost: true } : {}) };
     const kpi = r.obs?.kpi ?? null;
-    return { ...base, kpi, kpiOk: r.ok, kpiLine: kpiLine(card.kpi, kpi), subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
+    const line = kpiLine(card.kpi, kpi);
+    return { ...base, kpi, kpiOk: r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
       breach: r.breach, escalated: r.escalated, ...(r.subjectLost ? { subjectLost: true } : {}),
       ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}) };
   });

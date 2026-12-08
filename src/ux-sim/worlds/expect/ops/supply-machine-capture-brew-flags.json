@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MACHINE-CAPTURE-BREW-FLAGS-CORE": {
+      "expect": "green",
+      "reason": "Capture installed full names and versions through the production path.",
+      "greenSince": "2026-12-08"
+    },
+    "ops/MACHINE-CAPTURE-BREW-FLAGS-EDGE": {
+      "expect": "green",
+      "reason": "Missing Homebrew does not prevent the other machine capture fields.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

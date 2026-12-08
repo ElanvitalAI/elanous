@@ -67,8 +67,13 @@ const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T',
 /** Pure: a failure text → hold class ⊕ reset time (policy patterns first, then the router classifier). */
 export function classifyBrainError(text: string, policy: BrainDoorPolicy, now: Date): { class: HoldClass; resetAt: string | null } {
   let cls: HoldClass | null = null;
+  if (policy.patterns.unknown?.some(r => r.test(text))) return { class: 'unknown', resetAt: null };
   for (const [c, res] of Object.entries(policy.patterns) as [HoldClass, RegExp[]][]) if (res.some(r => r.test(text))) { cls = c; break; }
-  if (!cls) cls = classifyFailure(text) as HoldClass;
+  if (!cls) {
+    const fallback = classifyFailure(text);
+    // The router also recognizes generic quota vocabulary. Account holds require the policy's evidence patterns.
+    cls = fallback === 'quota' ? 'unknown' : fallback;
+  }
   // «not signed in» is a sign-in fault (host-scoped auth), even though the router reads it as auth too
   if (cls === 'unusable' && /not signed in|sign[ -]?in required|not logged in/iu.test(text)) cls = 'auth';
   const reset = cls === 'quota' || cls === 'overload' ? parseResetAt(text, now) ?? null : null;
@@ -94,7 +99,12 @@ export function holdOf(book: BrainBook, policy: BrainDoorPolicy, host: string, p
   const fails = [
     ...local.flatMap(c => c.failures.filter(f => policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f, okAt: Math.max(localOk, f.class === 'auth' || f.class === 'expired' ? localSignedInAt : -Infinity), scope: host }))),
     ...anyHost.flatMap(c => c.failures.filter(f => !policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f, okAt: anyOk, scope: 'account' }))),
-  ].sort((a, b) => Date.parse(b.f.at) - Date.parse(a.f.at));
+  ].filter(({ f }) => {
+    // Older ledger rows may already have recorded an observation error as quota.
+    if (policy.holdMin[f.class as HoldClass] === 0) return false;
+    const error = f.error;
+    return !(f.class === 'quota' && error && policy.patterns.unknown?.some(r => r.test(error)));
+  }).sort((a, b) => Date.parse(b.f.at) - Date.parse(a.f.at));
   for (const { f, okAt, scope } of fails) {
     const at = Date.parse(f.at);
     if (!(at > okAt)) continue;

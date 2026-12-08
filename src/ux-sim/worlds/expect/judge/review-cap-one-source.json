@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CAP-ONE-SOURCE": {
+      "expect": "green",
+      "greenSince": "REVIEW-CAP-ONE-SOURCE",
+      "reason": "Real review loop follows guardian capacity and YAML fallback."
+    }
+  }
+}

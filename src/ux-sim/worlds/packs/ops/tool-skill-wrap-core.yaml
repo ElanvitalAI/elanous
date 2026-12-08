@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TOOL-SKILL-WRAP-CORE
+    module: src/ux-sim/sim-world/ops/tool-skill-wrap-core.ts

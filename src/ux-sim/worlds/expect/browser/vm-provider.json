@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/VM-PROVIDER": {
+      "expect": "green",
+      "reason": "browser-workers policy declares tiers 1..5 and the vm provider with isolated-screen capability, routing vm tasks directly without paid cloud overflow.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

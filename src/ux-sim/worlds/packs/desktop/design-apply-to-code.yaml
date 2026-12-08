@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-APPLY-TO-CODE-RULE
+    module: src/ux-sim/sim-world/desktop/design-apply-to-code.ts
+  - id: DESIGN-APPLY-TO-CODE-UNMATCHED
+    module: src/ux-sim/sim-world/desktop/design-apply-to-code.ts
+  - id: DESIGN-APPLY-TO-CODE-UNSAFE
+    module: src/ux-sim/sim-world/desktop/design-apply-to-code.ts
+  - id: DESIGN-APPLY-TO-CODE-EVENT
+    module: src/ux-sim/sim-world/desktop/design-apply-to-code.ts

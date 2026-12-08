@@ -9,24 +9,26 @@
 //   card        `eln decisions raise` (a 대표 decision card with the cell's open questions)
 //   block       `eln release checklist set <PARENT> --disposition block` ⊕ `skip-note` (the autopsy, appended — never overwrites evidence)
 // The eln argv is the batch's own (workdir contract eln.argv) so a tree universe never calls the installed eln.
+import { contractFromGoal } from '../kit/goal-contract/index.js';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import type { DecomposeCard, FleetDecomposePorts } from './fleet-decompose-graph.js';
 import {
-  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subcellGoalText,
+  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subCellVerdict, subcellContract, subcellGoalText,
   type DecomposeGoal, type DecomposePlan, type FleetDecomposePolicy, type GoalOutcomeRow, type SubCell,
 } from './fleet-decompose.js';
 
 const graphs = new Map<string, import('../kit/tsc-radius/graph.js').ImportGraph>();
 
 /** A stopped batch (SIGINT → abort) stops its nested sub-cell batches the same way (SIGINT: their capsules are stopped and cleaned). */
-function run(argv: readonly string[], cwd: string, timeoutMs = 0, signal?: AbortSignal): Promise<{ ok: boolean; out: string }> {
+function run(argv: readonly string[], cwd: string, timeoutMs = 0, signal?: AbortSignal, stdin?: string): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
-    execFile(argv[0]!, argv.slice(1), { cwd, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
+    const child = execFile(argv[0]!, argv.slice(1), { cwd, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
       resolve({ ok: !err, out: `${String(stdout)}${stderr ? `\n${String(stderr)}` : ''}`.trim() });
     });
+    if (stdin !== undefined) child.stdin?.on('error', () => {}).end(stdin);
   });
 }
 
@@ -107,16 +109,16 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
   const eln = (args: readonly string[], timeoutMs = 0) => run([...o.eln, ...args], repo, timeoutMs, o.signal);
   // board · decision writes belong to the HQ (a worker host's ledger CLI is fenced, exit 4): when this host may not write, the same
   // command runs on the lease holder over ssh with its installed eln (12-04 live: 6/6 «원장 쓰기는 지금 본부로 보내라» on gcp4).
-  const ledger = async (args: readonly string[]): Promise<{ ok: boolean; out: string }> => {
+  const ledger = async (args: readonly string[], stdin?: string): Promise<{ ok: boolean; out: string }> => {
     let holder: string | null = null;
     try {
       const { hqFenceDecision } = await import('../hq/hq.js');
       const d = hqFenceDecision('ledger-cli');
       holder = !d.run && d.reason !== 'no-lease' && d.holder ? d.holder : null;
     } catch { holder = null; }
-    if (!holder) return eln(args);
+    if (!holder) return run([...o.eln, ...args], repo, 0, o.signal, stdin);
     const q = (a: string): string => `'${a.replaceAll("'", `'\\''`)}'`;
-    return run(['ssh', '-o', 'BatchMode=yes', holder, ['eln', ...args].map(q).join(' ')], repo, 0, o.signal);
+    return run(['ssh', '-o', 'BatchMode=yes', holder, ['eln', ...args].map(q).join(' ')], repo, 0, o.signal, stdin);
   };
   const ls = await run(['git', 'ls-files', '--', ...policy.scout.roots], repo);
   const scoutFiles = ls.ok ? ls.out.split('\n').filter((f) => f.trim()) : [];
@@ -147,10 +149,13 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       return (await llm.complete(system, user)).text;
     },
     register: async (sub: SubCell, parent: DecomposeGoal) => {
+      const source = contractFromGoal(parent);
+      const contract = 'value' in source ? subcellContract(source.value, sub) : undefined;
+      if (!contract) return { ok: false, detail: 'Sub-cell is missing its parent contract selection' };
       const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
         '--source', `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`,
         '--body', `sub-cell of ${parent.cellId ?? parent.id} · files ${sub.files.join(', ')} · sim: ${sub.sim}`,
-        ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : [])]);
+        ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract));
       // a rerun finds its row already on the board — that row is registered
       return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '' };
     },
@@ -158,7 +163,9 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       const dir = mkdtempSync(join(tmpdir(), 'decompose-sub-'));
       try {
         const file = join(dir, 'goals.json');
-        writeFileSync(file, JSON.stringify([{ id: `${sub.id}#${attempt}`, goal: subcellGoalText(parent, sub, plan), files: sub.files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
+        const source = contractFromGoal(parent);
+        const contract = 'value' in source ? subcellContract(source.value, sub) : undefined;
+        writeFileSync(file, JSON.stringify([{ contract, id: `${sub.id}#${attempt}`, goal: subcellGoalText(parent, sub, plan), files: sub.files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
         const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000; // not-policy: minutes → ms
         let r: { ok: boolean; out: string };
         let env: { state?: string; summary?: string } | undefined;
@@ -176,8 +183,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
           await new Promise<void>((res) => setTimeout(res, policy.fanOut.noSlotWaitSec * 1000)); // not-policy: s → ms
         }
         const summary = env?.summary ?? r.out.slice(-600);
-        const pr = childResultPr(summary, sub.id);
-        return { ok: env?.state === 'done' && pr !== null, pr, summary };
+        return { ...subCellVerdict(env?.state, summary, sub.id), summary };
         } finally { claim.release(); }
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },

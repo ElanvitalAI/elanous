@@ -1,0 +1,44 @@
+apiVersion: elanous/loop-agent@3
+authority: supervisor
+manifest:
+  name: schema-probe
+  version: 0.0.1
+  description: "A definition that the installed linter accepts. It does not start an agent."
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [gate]
+    facts: []
+  provides:
+    agent: schema-probe
+    kpis: [probe_ok]
+    nodes: []
+identity:
+  id: schema-probe
+  address: SCHEMA-PROBE
+  rank: worker
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+goal: "Show a definition that passes lint"
+policies:
+  heartbeat_every_min: 60
+kpis:
+  - { name: probe_ok, at_least: 1, unit: "count" }
+done_when:
+  - "lint exits 0"
+never_auto: []
+wake:
+  trigger:
+    cron: "0 * * * *"
+body:
+  entry_node: done
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: done, kind: gate }
+soul:
+  purpose: "probe"
+  values: ["do not ship"]
+  do_not: ["start"]
+  voice: "one line"
+  serves: ["docs-check"]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SILENCE-WATCH-SKIP-CAPSULE-ADDR": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Seven requests to a declared windowless address cause no bounce or incident in three ticks. Covers a real reader-less seat, mixed-case capsule addresses, and policy fallback for malformed YAML or a missing skip_recipients key."
+    }
+  }
+}

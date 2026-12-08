@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-MAIN-BOOTS-UNDER-NODE
+    module: src/ux-sim/sim-world/desktop/desktop-main-boots-under-node.ts

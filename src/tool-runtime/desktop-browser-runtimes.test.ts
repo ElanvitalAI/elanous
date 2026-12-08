@@ -74,7 +74,7 @@ describe('desktop_browser_* tools', () => {
       'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot',
       'desktop_browser_click', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
       'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential',
-      'desktop_browser_import_session', 'desktop_browser_fill_otp',
+      'desktop_browser_import_session', 'desktop_browser_fill_otp', 'desktop_browser_oauth',
     ]);
     for (const r of DESKTOP_BROWSER_RUNTIMES) {
       expect(r.spec.name).toBe(r.id);

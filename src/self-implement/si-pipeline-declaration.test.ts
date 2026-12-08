@@ -26,9 +26,15 @@ describe('self-implement pipeline declaration', () => {
       const edge = graph.edges.find(e => e.from === id);
       expect(edge?.on).toBe('outcome');
       const map = edge?.map ?? {};
-      for (const stage of TERMINAL_STAGES_BY_NODE[id]) expect(map[stage]).toBe(stage);
+      for (const stage of TERMINAL_STAGES_BY_NODE[id]) {
+        expect(map[stage]).toBe(stage === 'gate-failed' ? 'gate-stop' : stage);
+      }
       const stages = new Set<string>(TERMINAL_STAGES_BY_NODE[id]);
-      const flow = Object.entries(map).filter(([outcome]) => !stages.has(outcome)).map(([, dest]) => dest);
+      const flow = Object.entries(map).filter(([outcome]) => !stages.has(outcome)).map(([outcome, dest]) => {
+        if (outcome !== 'rework') return dest;
+        expect(dest).toBe('decide-recovery');
+        return graph.edges.find(candidate => candidate.from === dest)?.map.rework;
+      });
       expect(flow.sort()).toEqual([...PIPELINE_EDGES_BY_NODE[id]].sort());
       expect(graph.nodes.find(n => n.node_id === id)?.recipe).toBe(`handler:si-${id}`);
     }

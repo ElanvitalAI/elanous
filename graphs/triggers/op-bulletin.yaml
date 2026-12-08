@@ -9,7 +9,7 @@ loop:
   root: 조율자
   managed_by: trigger-registry
   description: >-
-    Condition-driven federal bulletin: fires when landed count, idle seats, or raised hands changed since the last
+    Condition-driven federal bulletin: fires when landed count or raised hands changed since the last
     bulletin (at most every 15 min), or after 30 min regardless. The graph writes the bulletin itself (no LLM): the facts
     go to seat-state/OPS/BULLETIN-NOW.md (the previous one is appended to the day's BULLETIN-LOG), a kind-bulletin mail
     goes to every coordinator (no expiry · read on the receiver's next idle), and ONE internal OP turn (retro-turn
@@ -18,7 +18,7 @@ loop:
   owner: OP
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [landed-count, idle-seats, hands-up-count] }
+      predicate: { kind: state-changed, parts: [landed-count, hands-up-count] }
       cooldown_min: 15
       max_wait_min: 30
       on_max_wait: fire

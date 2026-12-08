@@ -47,7 +47,7 @@ export interface TrainManagerDeps {
    *  Absent = this world has no landing train to watch. */
   trainStall?(now: Date): { lastProgress: StallProgress | null; queued: number; queueLock: QueueLockCheck | null; serve: ServeEventCheck | null } | null;
   /** Restart the stalled serve loop. The body records the receipt; this must not send mail. */
-  restartTrain?(): StallProgress | null;
+  restartTrain?(now?: Date): StallProgress | null;
 }
 
 // ④ only what smart-merge could not merge counts (a refusal handed to the refresh is a step · land-graph isChurnRow).
@@ -126,7 +126,7 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
       try {
         const stall = deps.trainStall?.(ctx.now) ?? null;
         if (stall && deps.restartTrain) {
-          stallReceipts = recoverStalledTrain({ ...stall, now: ctx.now, stallMin: pn('stall_min'), restart: () => deps.restartTrain!() }).receipts;
+          stallReceipts = recoverStalledTrain({ ...stall, now: ctx.now, stallMin: pn('stall_min'), restart: () => deps.restartTrain!(ctx.now) }).receipts;
         }
       } catch { stallReceipts = []; }
       const earlyTriggers = lastOverlap && opsPol ? earlyIntegrationPlan(lastOverlap.map, opsPol) : [];
@@ -228,7 +228,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard): TrainManagerDeps 
     releasePin(file, nowMs) { return (require('../../kit/lane-pins/index.js') as typeof import('../../kit/lane-pins/index.js')).releaseRuntimePin(stateRoot, file, nowMs); },
     // HOMEOSTASIS-MEASURE-TO-ACTION-1: the real queue · lock · ledgers; restart = a request row (kit/train-stall/live.ts — never a kickstart)
     trainStall() { try { return (require('../../kit/train-stall/live.js') as typeof import('../../kit/train-stall/live.js')).liveTrainStall(stateRoot); } catch { return null; } },
-    restartTrain() { return (require('../../kit/train-stall/live.js') as typeof import('../../kit/train-stall/live.js')).requestTrainRestart(stateRoot, new Date()); },
+    restartTrain(now = new Date()) { return (require('../../kit/train-stall/live.js') as typeof import('../../kit/train-stall/live.js')).requestTrainRestart(stateRoot, now); },
     overlap(nowMs) {
       try {
         const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');

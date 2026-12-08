@@ -22,6 +22,24 @@ describe('resolvePython — order ELANOUS_PYTHON > elanous venv > pyenv > PATH',
   });
 });
 
+describe('macOS Homebrew python discovery', () => {
+  test('venv base selects the highest supported version over system python', () => {
+    const files = new Set(['/opt/homebrew/bin/python3.9', '/opt/homebrew/bin/python3.11', '/opt/homebrew/bin/python3.14', '/usr/bin/python3']);
+    const deps = { platform: 'darwin' as const, home, declared: null, env: { PATH: '/usr/bin' },
+      exists: (p: string) => files.has(p), readdir: (p: string) => p === '/opt/homebrew/bin' ? ['python3.9', 'python3.11', 'python3.14'] : [] };
+    expect(venvBasePython(deps)).toEqual({ path: '/opt/homebrew/bin/python3.14', source: 'path' });
+    files.delete('/opt/homebrew/bin/python3.14');
+    expect(venvBasePython(deps)?.path).toBe('/opt/homebrew/bin/python3.11');
+    files.delete('/opt/homebrew/bin/python3.11');
+    expect(venvBasePython(deps)?.path).toBe('/usr/bin/python3');
+  });
+  test('explicit interpreter remains preferred', () => {
+    expect(venvBasePython({ platform: 'darwin', home, declared: null, env: { ELANOUS_PYTHON: '/custom/python' },
+      exists: (p) => p === '/custom/python' || p === '/opt/homebrew/bin/python3.14', readdir: () => ['python3.14'] }))
+      .toEqual({ path: '/custom/python', source: 'env' });
+  });
+});
+
 describe('Windows python discovery', () => {
   const uv = 'C:\\Users\\u\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\python.exe';
   const stub = 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe';

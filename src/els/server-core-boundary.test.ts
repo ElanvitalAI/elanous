@@ -39,6 +39,24 @@ test('src/els/server.ts has zero runtime imports into eln core segments (ELS-ELN
   expect(coreHits).toEqual([]);
 });
 
+test('src/els/server.ts recording operations use static imports — zero runtime requires of capture (ELS-ELN-BOUNDARY-BASELINE-ZERO-2)', () => {
+  const source = readFileSync(join(REPO_ROOT, 'src', 'els', 'server.ts'), 'utf8');
+  // ELS-ELN-BOUNDARY-BASELINE-ZERO-2: the recording operations (start/stop/dispose)
+  // used to lazily `require('../capture/…')` at runtime. They now import the
+  // capture dispatchers statically; this ratchet keeps them from coming back.
+  const recordingRequires = scanImports(source)
+    .filter((entry) => entry.kind === 'require' && entry.spec.includes('../capture/pty-recording'))
+    .map((entry) => `${entry.kind}:${entry.spec}`);
+  expect(recordingRequires).toEqual([]);
+  const recordingStoreRequires = scanImports(source)
+    .filter((entry) => entry.kind === 'require' && entry.spec.includes('../capture/recording-store'))
+    .map((entry) => `${entry.kind}:${entry.spec}`);
+  expect(recordingStoreRequires).toEqual([]);
+  // The static capture imports the recording operations rely on must exist.
+  expect(source).toContain("from '../capture/pty-recording.js'");
+  expect(source).toContain("from '../capture/recording-store.js'");
+});
+
 test('capture/pty-recording and instance/state-dir-source preserve exact re-export compatibility', () => {
   expect(runtimeDispatchRecordPtyOutput).toBe(dispatchRecordPtyOutput);
   expect(runtimeDispatchStopPtyRecording).toBe(dispatchStopPtyRecording);

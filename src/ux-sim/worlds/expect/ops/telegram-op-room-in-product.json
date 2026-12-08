@@ -2,7 +2,8 @@
   "schema": 1,
   "entries": {
     "ops/TELEGRAM-OP-ROOM-IN-PRODUCT": {
-      "expect": "red",
+      "expect": "green",
+      "greenSince": "2026-12-08",
       "reason": "Checks Telegram API receipts and reads OP mail independently of the pollers across HQ lifecycle changes.",
       "redReason": "Product Telegram does not relay ordinary OP-room updates into OP mail across HQ restart and relocation, or retire the legacy tg-op-bot service."
     }

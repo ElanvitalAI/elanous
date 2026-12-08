@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   ROLE_REVIEWER_FALLBACK_MODEL,
   evaluateReviewDeltaOwnDiff,
+  deltaDiffWithoutMainMerges,
   isSavedReviewReusable,
   reviewRangeDelta,
   runSelfReviewCliCommand,
@@ -141,6 +142,93 @@ describe('REVIEW-DELTA-OWN-DIFF synthetic E4: PR-own diff comparison excludes ma
 
     return { repoDir, git, oldBase, oldHead, newBase, headMainMergeOnly, headOwnChanged, headTwoOwnFiles };
   }
+
+  test('commit-tree merge with hidden content is not excluded as a main-only merge', () => {
+    const repo = initSyntheticPrRepo();
+    try {
+      const must = (args: string[]) => {
+        const result = repo.git(args);
+        if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      must(['checkout', '--detach', repo.oldHead]);
+      writeFileSync(join(repo.repoDir, 'hidden.ts'), 'export const hidden = true;\n');
+      must(['add', 'hidden.ts']);
+      const tree = must(['write-tree']);
+      const forged = must(['commit-tree', tree, '-p', repo.oldHead, '-p', repo.oldBase, '-m', 'synthetic merge']);
+      // Simulate an inconclusive empty remerge-diff; the commit and trees remain real Git objects.
+      const h = harness();
+      h.deps.reviewRepositoryPath = repo.repoDir;
+      h.deps.git = (args) => {
+        const actual = args[0] === '-C' ? args.slice(2) : args;
+        if (actual[0] === 'show' && actual.includes('--remerge-diff') && actual.includes(forged)) return { status: 0, stdout: '', stderr: '' };
+        if (actual[0] === 'fetch') return { status: 0, stdout: '', stderr: '' };
+        if (actual.join(' ') === 'rev-parse --verify FETCH_HEAD^{commit}') return { status: 0, stdout: repo.newBase + '\n', stderr: '' };
+        return repo.git(actual);
+      };
+      expect(deltaDiffWithoutMainMerges('41135', repo.oldHead, forged, h.deps)).toEqual({ error: 'main-merge-tree-mismatch' });
+      expect(deltaDiffWithoutMainMerges('41135', repo.oldHead, repo.headMainMergeOnly, h.deps)).toMatchObject({ diff: '' });
+    } finally {
+      rmSync(repo.repoDir, { recursive: true, force: true });
+    }
+  });
+
+  test('commit-tree mismatch triggers CLI merge-base review and explains why', async () => {
+    const repo = initSyntheticPrRepo();
+    try {
+      const must = (args: string[]) => {
+        const result = repo.git(args);
+        if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      must(['checkout', '--detach', repo.oldHead]);
+      writeFileSync(join(repo.repoDir, 'hidden.ts'), 'export const hidden = true;\n');
+      must(['add', 'hidden.ts']);
+      const tree = must(['write-tree']);
+      const forged = must(['commit-tree', tree, '-p', repo.oldHead, '-p', repo.oldBase, '-m', 'synthetic merge']);
+      const resultsDir = join(testStateRoot, 'review-results');
+      mkdirSync(resultsDir, { recursive: true });
+      writeFileSync(join(resultsDir, `baseline-41135-${repo.oldHead.slice(0, 12)}.json`), JSON.stringify({
+        pr: '41135', headCommit: repo.oldHead, reviewed: true, verdict: 'pass', mustFix: [], shouldFix: [],
+        requestedEngine: 'claude', respondedEngine: 'claude', reviewInputChars: 3200, reviewDurationMs: 2500,
+      }));
+      const h = harness();
+      const messages: string[] = [];
+      h.deps.info = message => { messages.push(message); };
+      h.deps.reviewRepositoryPath = repo.repoDir;
+      h.deps.git = args => {
+        const actual = args[0] === '-C' ? args.slice(2) : args;
+        if (actual[0] === 'show' && actual.includes('--remerge-diff') && actual.includes(forged)) return { status: 0, stdout: '', stderr: '' };
+        if (actual[0] === 'fetch') return { status: 0, stdout: '', stderr: '' };
+        if (actual.join(' ') === 'rev-parse --verify FETCH_HEAD^{commit}') return { status: 0, stdout: repo.newBase + '\n', stderr: '' };
+        return repo.git(actual);
+      };
+      const originalGh = h.deps.gh;
+      h.deps.gh = (args, timeout) => {
+        if (args[0] === 'api' && (args[1] ?? '').includes('/compare/') && args.includes('Accept: application/vnd.github.diff')) {
+          return { status: 0, stdout: must(['diff', repo.oldBase, forged]), stderr: '' };
+        }
+        if (args[0] === 'api' && (args[1] ?? '').includes('/compare/')) {
+          return { status: 0, stdout: JSON.stringify({ status: 'ahead', merge_base_commit: { sha: repo.oldHead }, ahead_by: 1,
+            commits: [{ sha: forged, parents: [{ sha: repo.oldHead }, { sha: repo.oldBase }] }] }), stderr: '' };
+        }
+        const result = originalGh(args, timeout);
+        if (args[0] === 'pr' && args[1] === 'view' && result.status === 0 && (args[args.indexOf('--json') + 1] ?? '').includes('headRefOid')) {
+          return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), headRefOid: forged, baseRefOid: repo.oldBase }) };
+        }
+        return result;
+      };
+      const outcome = await runSelfReviewCliCommand(['41135'], { ...OPTS, json: true, sinceReview: 'baseline', noContextPack: true }, h.deps);
+      expect(outcome.failed).toBe(0);
+      expect(h.reviewInputs).toHaveLength(1);
+      expect(JSON.stringify(h.reviewInputs[0])).toContain('hidden.ts');
+      expect(outcome.results[0]).toMatchObject({ reviewed: true, headCommit: forged, reviewedDiff: 'merge-base', mergeBaseReason: 'main-merge-tree-mismatch' });
+      expect(outcome.results[0]?.deltaOutcome).not.toBe('reused');
+      expect(messages.some(message => message.includes('main-merge-tree-mismatch') && message.includes('리뷰'))).toBe(true);
+    } finally {
+      rmSync(repo.repoDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test('main-only merge reuses valid saved review with linked evidence; PR-own add/delete reviews ONLY own diff with size/scope caps; missing/invalid prior review & unresolvable base/head fail safely', async () => {
     const repo = initSyntheticPrRepo();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ORGAN-HTML-REPORT-FU": {
+      "expect": "green",
+      "reason": "The real report handler and aggregate verify nested marks, missing upstream bindings, conflicting declarations and each facts.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

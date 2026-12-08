@@ -681,7 +681,18 @@ export const sshArgvFor = (argv: readonly string[], hasInput: boolean): readonly
 export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`): string {
   const repo = remoteHomePath(p.placement.remoteRepo); const src = remoteHomePath(hqRepo);
   const main = `'+refs/heads/main:refs/remotes/origin/main'`;
+  const githubRepo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(p.placement.repoUrl)?.[1];
   return [
+    // An SSH agent can authenticate a headless checkout, including Git's own
+    // lazy fetch subprocesses. Scope the rewrite to this repository and launch.
+    ...(githubRepo ? [
+      'if [ -S "${SSH_AUTH_SOCK:-}" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then',
+      '  fleet_git_config=${GIT_CONFIG_COUNT:-0}',
+      `  export "GIT_CONFIG_KEY_$fleet_git_config=url.ssh://git@github.com/${githubRepo}.insteadOf"`,
+      `  export "GIT_CONFIG_VALUE_$fleet_git_config=https://github.com/${githubRepo}"`,
+      '  export GIT_CONFIG_COUNT=$((fleet_git_config + 1))',
+      'fi',
+    ] : []),
     `if [ ! -e ${repo}/.git ]; then`,
     `  if [ -d ${src} ]; then`,
     `    { git --git-dir=${src} fetch -q origin ${main} && git --git-dir=${src} worktree prune && git --git-dir=${src} worktree add -q --detach ${repo} origin/main; } || { echo "fleet checkout: worktree add from ${hqRepo} failed" >&2; exit 81; }`,
@@ -690,5 +701,15 @@ export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAU
     `  fi`,
     `fi`,
     `cd ${repo} && git fetch -q origin ${main} && git checkout -q --detach origin/main || { echo "fleet checkout: ${p.placement.remoteRepo} could not move to origin/main" >&2; exit 82; }`,
+  ].join('\n');
+}
+
+/** The mission runs in its own worktree and inherits the bootstrap's Git transport. */
+export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairPr: number | null, hqRepo?: string): string {
+  return [
+    fleetCheckoutScript(policy, hqRepo),
+    ...(repairPr ? [`git fetch -q origin pull/${repairPr}/head || exit 1`] : []),
+    `git worktree add -q --detach "$w/tree" ${repairPr ? 'FETCH_HEAD' : 'origin/main'} || exit 1`,
+    'cd "$w/tree" || exit 1',
   ].join('\n');
 }

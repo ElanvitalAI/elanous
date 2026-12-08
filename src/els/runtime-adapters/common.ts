@@ -30,6 +30,26 @@ export function lastPromptText(lines: readonly string[], row: RegExp): string | 
   return undefined;
 }
 
+// A horizontal rule (Claude Code frames its input between two «────» rows; a box bottom «╰───╯» closes it).
+const INPUT_RULE = /^\s*[╰╭]?[─━═]{3,}[╯╮]?\s*$/;
+
+/**
+ * The bottom-most prompt row has more input under it (a Shift+Enter multi-line draft): a non-blank row between that prompt
+ * row and the rule that closes the input box (or the screen end when there is no rule). Footer rows below the rule are not
+ * input. Callers treat «true» as «the prompt text is not the whole input».
+ */
+export function promptContinues(lines: readonly string[], row: RegExp): boolean {
+  let at = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (row.test(lines[i]!.trimEnd())) { at = i; break; }
+  if (at < 0) return false;
+  for (let i = at + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (INPUT_RULE.test(line)) return false;
+    if (line.trim().length > 0) return true;
+  }
+  return false;
+}
+
 /** A screen read with one runtime's rules: exited › asking › busy › idle (a prompt row, or nothing busy). */
 export function statusFromScreen(rules: ScreenRules, screen: string | undefined, exited = false): AgentStatus {
   if (exited) return 'exited';

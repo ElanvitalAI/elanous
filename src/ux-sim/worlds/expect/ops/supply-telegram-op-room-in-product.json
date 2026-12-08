@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TELEGRAM-OP-ROOM-IN-PRODUCT-CORE": { "expect": "green", "greenSince": "2026-12-08", "reason": "One configured room update reaches OP mail." },
+    "ops/TELEGRAM-OP-ROOM-IN-PRODUCT-EDGE": { "expect": "green", "greenSince": "2026-12-08", "reason": "Replaying the update does not add mail." }
+  }
+}

@@ -200,6 +200,36 @@ describe('HEAVY-OFFLOAD scenes (sim · desk file ledger · remote = detached che
     expect(offloadRun({ ...h2.base, cmd: CMD, cwd: r, by: 'HAND-15' }).rc).toBe(3);
     expect(calls).toHaveLength(2);
   });
+  test('S3b remote push rc128 / infra failure on one host requeues onto another healthy host in the room', () => {
+    const r = fixtureRepo();
+    const tried: string[] = [];
+    const h = harness({
+      room: ['minim5', 'aws2'],
+      remote: (o) => {
+        tried.push(o.host);
+        if (o.host === 'aws2') return { kind: 'infra', reason: 'push-failed rc=128 @push', stage: 'push' };
+        return fakeRemote([])(o);
+      },
+      policy: { envPass: [], envPassPrefix: [] },
+    });
+    // Force the first claim onto aws2 by ordering room with aws2 having higher free capacity via claim override.
+    const hAwsFirst = {
+      ...h.base,
+      claim: (root: string, key: string) => {
+        const store = liveDeskStore(root);
+        const only = { ...store, list: () => store.list().filter((j) => j.status === 'running' || j.key === key) };
+        desk.dispatchOnce(only, loadJobKinds(), {
+          nowMs: h.base.now(), runnerHost: require('node:os').hostname(), alive: () => true, kill: () => {},
+          room: () => [{ host: 'aws2', free: 8 }, { host: 'minim5', free: 4 }],
+          launch: (j) => (j.key === key ? process.pid : null),
+        });
+      },
+    };
+    const res = offloadRun({ ...hAwsFirst, cmd: ['sh', '-c', 'echo ok'], cwd: r, by: 'OP' });
+    expect(res).toMatchObject({ rc: 0, where: 'remote', host: 'minim5' });
+    expect(tried).toEqual(['aws2', 'minim5']);
+    expect(h.out.join('')).toContain('ok');
+  });
   test('S4 the remote tool rc propagates (0 and non-zero)', () => {
     const r = fixtureRepo();
     const h = harness({ room: ['minim5'], remote: fakeRemote([]) });

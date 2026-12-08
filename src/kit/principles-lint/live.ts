@@ -4,7 +4,7 @@ import { CliUserError } from '../../cli/cli-user-error.js';
 import { debug } from '../../debug/log.js';
 import { readMailAddressBook } from '../mail-door/addresses.js';
 import {
-  hasSyntheticProof, isLiveWaitCell, lintPrinciples, loadPrinciplesPolicy, principleFindingLine,
+  hasSyntheticProof, isLiveWaitCell, lintStage, loadPrinciplesPolicy, principleFindingLine,
   type CellSubject, type OwnerAnswer, type PrincipleFinding, type PrincipleStage, type PrincipleSubject, type PrinciplesPolicy,
 } from './index.js';
 
@@ -31,16 +31,24 @@ export class PrinciplesRefusedError extends CliUserError {
 export interface PrincipleDoorDeps { readonly policy?: PrinciplesPolicy; readonly now?: Date; readonly ownerAnswer?: OwnerAnswer; readonly warn?: (line: string) => void }
 
 /** Run the bundle at `stage`; refuse findings throw PrinciplesRefusedError, warn findings are printed. Returns every finding. */
-export function principlesDoor(stage: PrincipleStage, subject: PrincipleSubject, deps: PrincipleDoorDeps = {}): PrincipleFinding[] {
-  const findings = lintPrinciples(stage, subject, deps.policy ?? loadPrinciplesPolicy(), { now: deps.now ?? new Date(), ownerAnswer: deps.ownerAnswer ?? mailDoorOwnerAnswer });
+export function principlesDoor(stage: PrincipleStage | readonly PrincipleStage[], subject: PrincipleSubject, deps: PrincipleDoorDeps = {}): PrincipleFinding[] {
+  const policy = deps.policy ?? loadPrinciplesPolicy();
+  const ctx = { now: deps.now ?? new Date(), ownerAnswer: deps.ownerAnswer ?? mailDoorOwnerAnswer };
+  const stages: readonly PrincipleStage[] = typeof stage === 'string' ? [stage] : stage;
+  const runs = stages.map((st) => lintStage(st, subject, policy, ctx));
+  const findings = runs.flatMap((r) => r.findings);
+  const policyProblems = runs[0]?.policyProblems ?? [];
+  const warn = deps.warn ?? ((line: string) => console.error(`⚠ ${line}`));
+  const problemLines = runs[0]?.lines.slice(0, policyProblems.length) ?? [];
+  if (policyProblems.length && stages.some((st) => ['goal', 'launch', 'cell-door'].includes(st))) throw new CliUserError([...problemLines, ...findings.map(principleFindingLine)].join('\n'));
+  for (const line of problemLines) warn(line);
   for (const f of findings) {
     try { debug.log('principles-lint', f.level === 'refuse' ? 'refused' : 'warned', { rule: f.rule, stage: f.stage, subject: f.subject, message: f.message }); } catch { /* observation */ }
   }
   const refused = findings.filter((f) => f.level === 'refuse');
+  for (const f of findings) if (f.level === 'warn') warn(principleFindingLine(f));
   if (refused.length) throw new PrinciplesRefusedError(refused);
-  const warn = deps.warn ?? ((line: string) => console.error(`⚠ ${line}`));
-  for (const f of findings) warn(principleFindingLine(f));
-  return findings;
+  return [...findings];
 }
 
 /**

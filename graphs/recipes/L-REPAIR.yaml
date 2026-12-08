@@ -1,0 +1,21 @@
+schema: recipe/1
+id: L-REPAIR
+title: "Merge conflict backlog"
+signals:
+  - { source: pulse, match: "conflict-backlog" }
+words: ["merge conflict", "merge-conflict", "landing repair"]
+check:
+  - "eln pulse throughput"
+  - "eln land graph status"
+device:
+  state: present
+  name: "Land repair organ"
+  evidence: "graphs/loop-agents/_organs/land-repair/organ.yaml"
+manual:
+  - "TC: repair the conflicted PRs against main and obtain a verified pregate receipt for each final head."
+  - "Check the pulse until fewer than 20 current open PR heads are skipped for merge conflicts or ready PRs return."
+owner: "TC"
+lesson: "A conflict backlog with zero ready PRs calls for branch repair."
+source:
+  date: "2026-12-07"
+  refs: ["#42886"]

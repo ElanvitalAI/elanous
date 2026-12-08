@@ -23,6 +23,7 @@ export function describeWatch(c: WaitCondition): string {
     case 'pr-merged': return `PR #${c.pr} merged`;
     case 'review': return `a review result on PR #${c.pr}`;
     case 'cell-status': return c.owner ? `checklist cell ${c.cell} owned by ${c.owner}` : `checklist cell ${c.cell} at ${c.status}`;
+    case 'kpi': return `KPI ${c.metric} at most ${c.maximum}`;
     case 'seat-idle': return `${c.seat} idle (work finished)`;
     case 'file': return `the file ${c.path}`;
     case 'mail-from': return `any mail from ${c.seat}`;
@@ -42,7 +43,7 @@ export function watchFooter(c: WaitCondition): string {
 /** Parse a `--watch` value and refuse timers/reply ids (those are not outcomes). Throws on a bad condition. */
 export function parseWatch(raw: string, cwd?: string): WaitCondition {
   const c = parseWaitCondition(raw, cwd);
-  if (!WATCH_KINDS.has(c.kind)) throw new Error(`--watch needs an outcome condition (pr-merged · pregate-receipt · cell-status · seat-idle · file-exists · mail-from), not ${c.kind}`);
+  if (!WATCH_KINDS.has(c.kind)) throw new Error(`--watch needs an outcome condition (pr-merged · pregate-receipt · cell-status · seat-idle · file-exists · mail-from · kpi), not ${c.kind}`);
   return c;
 }
 

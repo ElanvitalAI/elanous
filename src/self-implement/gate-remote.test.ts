@@ -7,7 +7,7 @@ import { withFakeBins } from '../ux-sim/fake-bin.js';
 import { debug } from '../debug/log.js';
 import {
   annotateJsonStdout, decideGateDispatch, dispatchHeavyCheck, extractGateRemoteFlags, GATE_REMOTE_DEFAULTS, relativizeArgs,
-  gateRemoteHostCap, gateReservationAlternateHosts, hostSlotScript, isValidGateHost, looksLikeHost, outsideRepoArgs, unreproducibleArgs, remoteScript, remoteSelfGateArgv, remoteSupervisorScript, resolveGateRemoteSettings, resolveGatePrBase, runOnRemote, type DispatchOptions, type GateRemoteRunner, type SshResult,
+  gateRemoteHostCap, gateReservationAlternateHosts, hostSlotScript, isValidGateHost, looksLikeHost, outsideRepoArgs, unreproducibleArgs, realGateRemoteRunner, remoteScript, remoteSelfGateArgv, remoteSupervisorScript, resolveGateRemoteSettings, resolveGatePrBase, runOnRemote, type DispatchOptions, type GateRemoteRunner, type SshResult,
 } from './gate-remote.js';
 import { parseGateRemoteConfig } from '../user-config.js';
 import { readGateHostResources, reserveReleaseGateHosts, type GateHostResourceReading } from '../release-loop/gate-host-reservation.js';
@@ -56,6 +56,54 @@ const sink = () => { const out: string[] = []; const err: string[] = []; return 
 
 // The light pregate runs this suite inside a remote gate child (ELANOUS_GATE_REMOTE_CHILD=1); dispatch tests drop that marker.
 const withoutRemoteChild = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => { const { ELANOUS_GATE_REMOTE_CHILD: _child, ...rest } = env; return rest; };
+
+describe('live remote spawn transport contracts', () => {
+  test.each([
+    ['placed execution', { stdout: 'placed output\n', stderr: 'placed warning\n\n__GATE_REMOTE_RC=3\n', exitCode: 0 }, 3, 0, 'placed output\n', 'placed warning\n'],
+    ['unreachable host', { stderr: 'ssh: connection refused\n', exitCode: 255 }, 7, 1, '', 'fallback to local'],
+    ['connection lost after marker', { stdout: 'partial output', stderr: '\n__GATE_REMOTE_RC=0\n', exitCode: 255 }, 7, 1, '', 'ssh-incomplete'],
+  ] as const)('%s', async (_name, ssh, expectedRc, expectedLocal, expectedOut, expectedErr) => {
+    await withFakeBins({ ssh }, async (bins) => {
+      const localRunner = fakeRunner();
+      const runner = { local: localRunner.local, ssh: realGateRemoteRunner.ssh };
+      const io = sink();
+      let local = 0;
+      const rc = await dispatchHeavyCheck({ tool: 'ci-typecheck-changed', repo: '/r', flags: { local: false, remote: 'placed-host' },
+        remoteArgv: ['check'], runLocal: () => { local++; return 7; } },
+      { runner, settings, env: {}, load1: 1, write: io.write });
+      expect(rc).toBe(expectedRc);
+      expect(local).toBe(expectedLocal);
+      expect(localRunner.calls.some(call => call[0] === 'git' && call[1] === 'rev-parse')).toBe(true);
+      expect(io.out.join('')).toBe(expectedOut);
+      expect(io.err.join('')).toContain(expectedErr);
+      const calls = bins.calls().filter(call => call.name === 'ssh');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.argv).toEqual(['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'placed-host', 'sh', '-s']);
+    });
+  });
+
+  test('oversized remote output is bounded and never treated as a completed result', async () => {
+    await withFakeBins({ ssh: {} }, async (bins) => {
+      writeFileSync(bins.bin('ssh'), '#!/bin/sh\ndd if=/dev/zero bs=1048576 count=260 2>/dev/null\n');
+      chmodSync(bins.bin('ssh'), 0o755);
+      const localRunner = fakeRunner();
+      const io = sink();
+      let local = 0;
+      const outcomes: string[] = [];
+      const rc = await dispatchHeavyCheck({ tool: 'ci-typecheck-changed', repo: '/r', flags: { local: false, remote: 'placed-host' },
+        remoteArgv: ['check'], runLocal: () => { local++; return 7; },
+        onRemoteOutcome: (outcome) => { outcomes.push(outcome.kind === 'infra' ? `${outcome.stage}: ${outcome.reason}` : outcome.kind); } },
+      { runner: { local: localRunner.local, ssh: realGateRemoteRunner.ssh }, settings, env: {}, load1: 1, write: io.write });
+      expect(rc).toBe(7);
+      expect(local).toBe(1);
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]).toContain('ssh: ssh rc=null');
+      expect(outcomes[0]).toContain('ENOBUFS');
+      expect(io.out.join('')).toBe('');
+      expect(io.err.join('')).toContain('fallback to local');
+    });
+  });
+});
 
 describe('dispatch decision', () => {
   test('a PR range is remote-reproducible only when its exact head is checked out and its base commit exists', () => {
@@ -1376,6 +1424,8 @@ describe('entry-point wiring (spawned, no remote work)', () => {
   test('spawned self gate --remote preserves the SSH failure and never starts the local gate', async () => {
     await withFakeBins({ kubectl: { stdout: '{"items":[]}' }, ssh: { stderr: 'ssh: isolated gate failure\noriginal detail: connection refused\n', exitCode: 255 } }, async (fakeBins) => {
     const scratch = slotDir();
+    mkdirSync(join(scratch, '.elanous-test', 'res'), { recursive: true });
+    writeFileSync(join(scratch, '.elanous-test', 'res', 'route.json'), JSON.stringify({ host: 'msb1', at: new Date().toISOString() }));
     expect(spawnSync('git', ['init', '-q'], { cwd: scratch }).status).toBe(0);
     expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: scratch }).status).toBe(0);
     expect(spawnSync('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: scratch }).status).toBe(0);

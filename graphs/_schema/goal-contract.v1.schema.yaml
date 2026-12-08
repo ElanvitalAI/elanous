@@ -1,0 +1,48 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: goal-contract@1
+type: object
+required: [contract, core]
+anyOf:
+  - required: [edges]
+    properties:
+      edges: { minItems: 1 }
+  - required: [edges_none_reason]
+properties:
+  contract: { const: goal-contract@1 }
+  goal: { $ref: '#/$defs/text' }   # stable goal id (cell id · goal doc id · mission id) — the goal life ledger key · core/edge ids are unique inside it
+  core:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      required: [id, claim, security4, proof]
+      properties:
+        id: { $ref: '#/$defs/text' }
+        claim: { $ref: '#/$defs/text' }
+        security4: { enum: [none, secret, authz, exec-approval, data-loss] }
+        proof: { $ref: '#/$defs/proof' }
+  edges:
+    type: array
+    items:
+      type: object
+      required: [id, case, expect, proof]
+      properties:
+        id: { $ref: '#/$defs/text' }
+        case: { $ref: '#/$defs/text' }
+        expect: { enum: [fixed, pinned] }
+        proof: { $ref: '#/$defs/proof' }
+        from_catalogue: { $ref: '#/$defs/text' }
+  edges_none_reason: { $ref: '#/$defs/text' }
+  proof_budget:
+    type: object
+    additionalProperties: { type: integer, minimum: 1 }
+$defs:
+  text: { type: string, pattern: '\S' }
+  proof:
+    type: object
+    required: [kind, ref, status]
+    properties:
+      kind: { enum: [sim, synthetic, test] }
+      ref: { $ref: '#/$defs/text' }
+      command: { $ref: '#/$defs/text' } # Original full proof command
+      status: { enum: [exists, new] }

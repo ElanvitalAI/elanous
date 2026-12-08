@@ -20,6 +20,8 @@ timeout_sec:
 #   cap   = floor((MemTotal − mem_reserve_gb) / mem_gb[kind]) — running tsc and isolation gates share it by their GB
 #   avail = MemAvailable − mem_reserve_gb must hold one more check (covers a pregate/gate tsc of up to ~25 GB the count cannot see)
 # A host without a free slot is skipped (next host by capacity) · every host full → unmeasured reason=no-free-slot (next tick).
+# TSC-HOST-RANK-MEM (12-08): the land train's pre-tsc pool drops hosts whose probe shows MemAvailable < mem_gb.tsc + mem_reserve_gb
+#   before the CPU-ranked pick (src/land-graph/train/live.ts pretscHostsByMemory) · all short → old pool ⊕ ledger «no host with tsc memory».
 slots:
   mem_reserve_gb: 16          # OS ⊕ the host's own seats/hands — never handed to land checks
   mem_gb:
@@ -30,6 +32,10 @@ slots:
   # and ends reason=slots-unmeasured at once (no wait) — a probe/runner defect, not a busy host.
   wait_sec: 120
   poll_sec: 15
+  # TSC-HOST-RANK-MEM: one SLOT_PROBE answer per host is reused this long by the pre-tsc memory ranking (cars of one tick share it ·
+  # an unreachable host costs its ssh timeout once, not once per car). A single reading decides — a host briefly under the floor
+  # while a tsc runs drops out for this window (the slot gate's own wait still re-probes the hosts left in the pool).
+  probe_cache_sec: 60
 
 # Which host runs a check — and, since HOST-CAPACITY-ORDER (대표 12-04 07:13), the order of every heavy route (hosts.pregate ·
 # hosts.tsc · full-gate · test-run · review · burst): src/kit/resource-facts/capacity.ts over the guardian's facts

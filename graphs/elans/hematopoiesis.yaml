@@ -1,6 +1,25 @@
 # ELAN-HSC-POOL-1 — declarative policy; execution belongs to the pool implementation.
 schema: hematopoiesis/1
 owner: GUARDIAN
+graph_id: elan-hsc-cytokines
+version: 1
+loop:
+  trigger:
+    events: [cytokine.demand]
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, kind: agent, recipe: 'handler:cytokine-observe', max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:cytokine-judge', max_visits: 1 }
+  - { node_id: gate, kind: gate, recipe: 'handler:cytokine-gate', max_visits: 1 }
+  - { node_id: apply, kind: agent, recipe: 'handler:cytokine-apply', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: gate, fail: failed } }
+  - { from: gate, on: outcome, map: { ok: apply, fail: failed } }
+  - { from: apply, on: outcome, map: { ok: done, fail: failed } }
 pool:
   hosts: [fleet, spot]
   refuse_hosts: [hq]
@@ -75,6 +94,7 @@ recipes:
     input_schema: {required: [pr, must_fix]}
     output: own-diff-delta-receipt
     max_wall_min: 30
+    push_to_pr: false
   - id: reroll
     lineage: stem
     needs: [git, gh_auth]
@@ -85,3 +105,4 @@ recipes:
     input_schema: {required: [pr]}
     output: reroll-proposal-receipt
     max_wall_min: 30
+    push_to_pr: false

@@ -497,11 +497,17 @@ export function lintRoles(p: RolesPackRaw, input: RolesLintInput = {}): string[]
     const d = derivedReview(p, phase);
     for (const k of [...Object.keys(d?.mix ?? {}), ...(d?.fallback ?? [])]) if (!reviewers.has(k)) at(`tiers (review).${phase}`, `${k} is not a reviewer (${[...reviewers].join(' · ')})`);
   }
-  // eln OP = codex sol, fixed (대표 18:1x «최상이면 codex sol»): both columns run sol and nothing else
-  for (const phase of PHASES) {
-    const m = modelForIn(p, { address: 'OP', kind: 'seat' }, phase, o);
-    const all = [...(m?.order ?? []), ...(m?.fallback ?? [])];
-    if (!all.length || all.some(x => x.provider !== 'openai-codex' || !/\bsol\b/i.test(x.model.replace(/[-.]/g, ' ')))) at(`roles (OP).${phase}`, `eln OP is fixed to codex sol (CEO 12-01 18:1x) — got ${all.map(x => `${x.alias}=${x.model}`).join(' · ') || 'nothing'}`);
+  // Apex permits fallbacks; the legacy top tier remains strictly pinned to sol in both phases.
+  const opSub = modelForIn(p, { address: 'OP', kind: 'seat' }, 'subscription', o);
+  if (opSub?.tier !== 'brain-apex') {
+    for (const phase of PHASES) {
+      const m = modelForIn(p, { address: 'OP', kind: 'seat' }, phase, o);
+      const all = [...(m?.order ?? []), ...(m?.fallback ?? [])];
+      if (!all.length || all.some(x => x.provider !== 'openai-codex' || !/\bsol\b/i.test(x.model.replace(/[-.]/g, ' ')))) at(`roles (OP).${phase}`, `eln OP is fixed to codex sol (CEO 12-01 18:1x) — got ${all.map(x => `${x.alias}=${x.model}`).join(' · ') || 'nothing'}`);
+    }
+  } else {
+    const op = opSub?.order[0];
+    if (!op || !['codex', 'openai-codex'].includes(op.provider) || !/\bsol\b/i.test(op.model.replace(/[-.]/g, ' '))) at('roles (OP).subscription', `eln OP must start with codex sol — got ${op ? `${op.alias}=${op.model}` : 'nothing'}`);
   }
   // the author (CEO 12-01 18:3x «저작은 codex 가 있으면 sol 로, 없으면 acp claude opus 로 · acp 채널»): subscription column first =
   // codex sol · no-subscription column = Claude opus over the ACP channel only

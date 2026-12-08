@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUD-SUP-ZERO-MIN-NOT-ANOMALY": {
+      "expect": "green",
+      "greenSince": "AUD-SUP-ZERO-MIN-NOT-ANOMALY (0.4.7)",
+      "reason": "Synthetic supervisor states exercise the audit graph: zero breach minutes produce no KPI anomaly or proposal and an informational card; one minute produces a KPI anomaly and a decision card; a stall remains a decision without a KPI proposal."
+    }
+  }
+}

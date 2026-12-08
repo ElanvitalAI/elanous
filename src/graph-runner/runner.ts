@@ -3348,6 +3348,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
               nodeSecrets,
               declaredCredentialEnvNames: declaredEnv,
               root: pluginRoot,
+              stateRoot: root,
               artifactsDir: dirname(statePath),
               signal: options.signal,
               onSecretValues: (values) => { for (const value of values) graphSecretValues.add(value); },
@@ -4812,7 +4813,12 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       if (plannedStep) current = plannedStep.to;
       else {
         const choice = selectNextEdge(graph.edges, current, edgeOutcome, namedOutcome, whenConditionState(current));
-        current = choice.to;
+        // Older generated host schedules masked payload failure as done. Honor
+        // their declared failure terminal without rewriting the deployed YAML.
+        current = node.recipe === 'cmd:host-schedule-run' && namedOutcome === 'fail'
+          && choice.via === 'edge' && choice.to === 'done' && outgoing?.map?.fail === 'done'
+          && outgoing.map.error === 'failed' && graph.terminalNodes.includes('failed')
+          ? 'failed' : choice.to;
         if (choice.via !== 'edge' && !replayingCompletedRoute) {
           // GRAPH-WHEN-EVAL: the chosen edge and every evaluated condition go into the run ledger.
           const visitNo = visits.get(completedNodeId) ?? 0;

@@ -209,13 +209,16 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
     let timer: ReturnType<typeof setTimeout> | undefined;
     const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? Math.min(timeoutMs, 60_000);
     const handshakeDeadline = Date.now() + handshakeTimeoutMs;
-    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
-    const withinHandshake = <T>(step: Promise<T>): Promise<T> => Promise.race([step, new Promise<never>((_, reject) => {
-      handshakeTimer = setTimeout(() => {
-        debug.log('acp-review', 'handshake-timeout', { backend, handshakeTimeoutMs }, { level: 'error' });
-        reject(new Error(`ACP handshake timeout (${handshakeTimeoutMs}ms)`));
-      }, Math.max(0, handshakeDeadline - Date.now()));
-    })]).finally(() => { if (handshakeTimer) clearTimeout(handshakeTimer); });
+    const withinHandshake = <T>(step: Promise<T>, budgetMs = handshakeTimeoutMs, startup?: AbortController): Promise<T> => {
+      let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([step, new Promise<never>((_, reject) => {
+        handshakeTimer = setTimeout(() => {
+          debug.log('acp-review', 'handshake-timeout', { backend, phase, handshakeTimeoutMs: budgetMs }, { level: 'error' });
+          reject(new Error(`ACP handshake timeout (${budgetMs}ms)`));
+          startup?.abort();
+        }, Math.max(0, Math.min(handshakeDeadline, Date.now() + budgetMs) - Date.now()));
+      })]).finally(() => { if (handshakeTimer) clearTimeout(handshakeTimer); });
+    };
     try {
       if (opts.createAgent) agent = opts.createAgent({ backendId: requestedBackend, ...agentOpts });
       else if (directAgent) agent = new AcpAgent({ backendId: requestedBackend, ...agentOpts });
@@ -226,7 +229,11 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
       }
       if (directAgent) {
         enterPhase(injected ? 'initialize' : 'spawn-initialize');
-        await withinHandshake(agent.start());
+        // AGY-EXEC-HANG: reuse the initialized child for the review. Only
+        // startup gets the short probe budget; session and model keep their deadline.
+        const initializeBudgetMs = backend === 'agy' ? Math.min(5_000, handshakeTimeoutMs) : handshakeTimeoutMs;
+        const startup = backend === 'agy' ? new AbortController() : undefined;
+        await withinHandshake(agent.start(startup?.signal), initializeBudgetMs, startup);
       }
       if (!capabilitiesObserved) {
         try {

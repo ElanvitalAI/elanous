@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/HOT-FILE-SPLIT-LLM-DETECT-CLI-A58220": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The synthetic seven-day measurement records LLM detection overlap falling from 12.81 to 4.20 after routing and spend commands move to their own module."
+    }
+  }
+}

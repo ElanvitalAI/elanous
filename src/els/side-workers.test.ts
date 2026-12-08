@@ -13,6 +13,7 @@ import { createElsCore, type ElsPty } from './core.js';
 import { finishedPastGrace, loadLoopAgentBodies, loadSideWorkersPolicy, workerGroupSummary, workerKindLabel } from './side-workers.js';
 import { emptyJournal } from './space.js';
 import { isSideWorkerRow, layoutSpaceList } from './space-tabs-view.js';
+import { WORKER_SECTION_KEY, workerGroupName } from './side-workers.js';
 
 const stripAnsi = (s: string): string => s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
 
@@ -80,6 +81,9 @@ describe('ELS-SIDE-WORKER-GROUPS · summary and grace', () => {
       expect(loadSideWorkersPolicy(join(dir, 'p.yaml')).finishedGraceMs).toBe(120000);
       writeFileSync(join(dir, 'bad.yaml'), 'finished_grace_minutes: soon\n');
       expect(loadSideWorkersPolicy(join(dir, 'bad.yaml')).finishedGraceMs).toBe(300000);
+      writeFileSync(join(dir, 'collapsed.yaml'), 'version: 1\nworkers_collapsed_by_default: false\n');
+      expect(loadSideWorkersPolicy(join(dir, 'collapsed.yaml')).workersCollapsedByDefault).toBe(false);
+      expect(loadSideWorkersPolicy(join(dir, 'bad.yaml')).workersCollapsedByDefault).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -93,7 +97,7 @@ describe('ELS-SIDE-WORKER-GROUPS · summary and grace', () => {
     });
     core.start();
     const store = new WorkerRegistryStore(':memory:', () => new Date(nowRef.ms));
-    const mgr = createCapsuleSpectatorManager({ core, store, now: () => nowRef.ms, sideWorkersPolicy: { finishedGraceMs: 300_000 }, loopAgentBodies: new Map() });
+    const mgr = createCapsuleSpectatorManager({ core, store, now: () => nowRef.ms, sideWorkersPolicy: { finishedGraceMs: 300_000, workersCollapsedByDefault: false }, loopAgentBodies: new Map() });
     try {
       core.newPane({ ws: 'OP', cwd: '/tmp', command: ['sh'], title: 'OP', ownerSeat: 'OP', seatIdentity: 'OP' });
       for (const cell of ['A', 'B', 'C']) {
@@ -136,7 +140,7 @@ describe('ELS-SIDE-WORKER-GROUPS · side list', () => {
   test('folded: one line per parent after the tabs; tabs keep their rows and count; no «pane-agent» anywhere', () => {
     const rows = parsePaneRows(listing);
     expect(rows.filter(isSideWorkerRow).length).toBe(15);
-    const layout = layoutSpaceList(rows, 'p1', 60, 40);
+    const layout = layoutSpaceList(rows, 'p1', 60, 40, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([[WORKER_SECTION_KEY, false]]));
     const lines = layout.lines.map(stripAnsi);
     const judge = lines.findIndex((line) => line.includes('› JUDGE-BUTLER ▸ 8 e4-run capsules (2 running)'));
     const review = lines.findIndex((line) => line.includes('› REVIEW-LOOP ▸ 7 security-review capsules'));
@@ -153,7 +157,7 @@ describe('ELS-SIDE-WORKER-GROUPS · side list', () => {
 
   test('opened group lists its members with the real kind; the other group stays folded', () => {
     const rows = parsePaneRows(listing);
-    const lines = layoutSpaceList(rows, 'p1', 60, 60, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([['workers:JUDGE-BUTLER', false]])).lines.map(stripAnsi);
+    const lines = layoutSpaceList(rows, 'p1', 60, 60, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([[WORKER_SECTION_KEY, false], ['workers:JUDGE-BUTLER', false]])).lines.map(stripAnsi);
     expect(lines.some((line) => line.includes('⌄ JUDGE-BUTLER ▸ 8 e4-run capsules (2 running)'))).toBe(true);
     expect(lines.some((line) => line.includes('CELL-3@h') && line.includes('41s'))).toBe(true);
     expect(lines.some((line) => line.trim() === 'capsule')).toBe(false);
@@ -167,11 +171,11 @@ describe('ELS-SIDE-WORKER-GROUPS · side list', () => {
       { workerId: 'h1', kind: 'pane-agent', kindLabel: 'harness child', title: 'fix-lint', state: 'idle', wsId: 'w1', workspace: 'OP', group: 'elan:guardian' },
     ] });
     const rows = parsePaneRows(mixed);
-    const open = layoutSpaceList(rows, 'p1', 60, 30, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([['workers:elan:guardian', false]])).lines.map(stripAnsi);
+    const open = layoutSpaceList(rows, 'p1', 60, 30, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([[WORKER_SECTION_KEY, false], ['workers:elan:guardian', false]])).lines.map(stripAnsi);
     expect(open.some((line) => line.includes('⌄ ELAN:GUARDIAN ▸ 2 workers (1 running)'))).toBe(true);
     expect(open.some((line) => line.trim() === 'mission')).toBe(true);
     expect(open.some((line) => line.trim() === 'harness child')).toBe(true);
-    const narrow = layoutSpaceList(parsePaneRows(listing), 'p1', 28, 30).lines.map(stripAnsi);
+    const narrow = layoutSpaceList(parsePaneRows(listing), 'p1', 28, 30, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([[WORKER_SECTION_KEY, false], ['workers:JUDGE-BUTLER', false]])).lines.map(stripAnsi);
     expect(narrow.some((line) => line.includes('JUDGE-BUTLER') && line.trimEnd().endsWith('(2 running)'))).toBe(true);
   });
 
@@ -179,5 +183,43 @@ describe('ELS-SIDE-WORKER-GROUPS · side list', () => {
     const rows = parsePaneRows(JSON.stringify({ workspaces: [{ id: 'w1', name: 'OP' }], tabs: [], panes: [], capsules: [{ workerId: 'x1', kind: 'pane-agent', title: 'x', state: 'working', wsId: 'w1', workspace: 'OP' }] }));
     expect(rows.length).toBe(1);
     expect(isSideWorkerRow(rows[0]!)).toBe(false);
+  });
+});
+
+describe('ELS-SIDEBAR-HUMAN-FIRST · one folded line for the whole worker section', () => {
+  // 40 parent groups (a hex turn id · an OP owner · a few seats) with one running member in one — the person's 12-07 21:0x screen.
+  const groups: { workerId: string; kind: string; kindLabel: string; title: string; state: string; wsId: string; workspace: string; group: string; groupLabel?: string }[] = [];
+  for (let i = 0; i < 40; i++) {
+    const parent = i % 2 === 0 ? `hex${(1000 + i).toString(16).padStart(4, '0')}` : `OP-${i}`;
+    const state = i === 0 ? 'working' : 'idle';
+    groups.push({ workerId: `w${i}`, kind: 'pane-agent', kindLabel: i % 2 === 0 ? 'capsule' : 'subagent', title: `job${i}`, state, wsId: 'w1', workspace: 'OP', group: parent, ...(i % 2 === 0 ? { groupLabel: i === 0 ? '회전 계정 재시도 시나리오' : `${parent.slice(0, 8)}…` } : { groupLabel: `OP-${i} 서브에이전트` }) });
+  }
+  const listing = JSON.stringify({ workspaces: [{ id: 'w1', name: 'OP', role: 'coordinator' }], tabs: [], panes: [
+    { pane: 'p1', address: 'w1/t1/p1', workspace: 'OP', title: 'OP', seat: 'OP', activityState: 'working' }], capsules: groups });
+
+  test('folded by default: the whole section is ONE line «40 tasks · 1 running» — no group lines, no hex names', () => {
+    const rows = parsePaneRows(listing);
+    const layout = layoutSpaceList(rows, 'p1', 60, 30, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map());
+    const lines = layout.lines.map(stripAnsi);
+    expect(lines.some((line) => line.includes('Workers ▸ 40 tasks · 1 running'))).toBe(true);
+    // the section is one line: no group heads, no member rows, no raw hex parent ids reach the person
+    expect(lines.some((line) => /hex[0-9a-f]{9,}/.test(line))).toBe(false);
+    expect(lines.some((line) => /OP-\d+ ▸/.test(line))).toBe(false);
+    expect(layout.groupHeads?.map((head) => head.ws)).toEqual(['w1', 'workers-section']);
+  });
+
+  test('opened: 40 group lines with parent labels, zero raw hex names', () => {
+    const rows = parsePaneRows(listing);
+    const open = layoutSpaceList(rows, 'p1', 60, 200, undefined, 0, [], undefined, 'grouped', undefined, undefined, new Map([[WORKER_SECTION_KEY, false]])).lines.map(stripAnsi);
+    // 40 group heads (one per parent) — every name is the server's label, zero raw hex ids
+    expect(open.filter((line) => /▸/.test(line) && /\b(OP-\d+ 서브에이전트)/.test(line)).length).toBe(20);
+    expect(open.filter((line) => /▸/.test(line) && /(회전 계정 재시도 시나리오|\b\w{7,}…)/.test(line)).length).toBe(20);
+    expect(open.some((line) => /hex[0-9a-f]{9,}/.test(line))).toBe(false);
+  });
+
+  test('workerGroupName: the server label wins over the raw group id; «OTHER» when neither', () => {
+    expect(workerGroupName('hex1234abcd0123', '회전 계정 재시도 시나리오')).toBe('회전 계정 재시도 시나리오');
+    expect(workerGroupName('hex1234abcd0123', undefined)).toBe('HEX1234ABCD0123');
+    expect(workerGroupName('', undefined)).toBe('OTHER');
   });
 });

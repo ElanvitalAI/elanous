@@ -3,3 +3,5 @@ world: harness
 scenarios:
   - id: REMOTE-CHILD-TEST-UNIVERSE-1
     module: src/ux-sim/sim-world/harness/remote-child-test-universe-1.ts
+  - id: GATE-HOST-PREGATE
+    module: src/ux-sim/sim-world/harness/gate-host-pregate.ts

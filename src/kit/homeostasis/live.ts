@@ -182,7 +182,10 @@ export function liveFold(spec: HomeostasisSpec, stateRoot: string, now: Date, st
 export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepeatMin = 240): KitPorts {
   const statePath = join(homeoRoot(stateRoot), 'emergency-state.json');
   const me = hostname().split('.')[0]!;
-  const facts = () => (require('../resource-facts/index.js') as typeof import('../resource-facts/index.js')).resourceFacts();
+  const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+  const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+  const ledgerPath = rl.resourceLedgerPath(stateRoot);
+  const world = () => foldWorld(rl.readResourceLedgerShared(ledgerPath), new Date());
   const isLocal = (h: string) => h === '-' || h === me;
   const sh = (host: string, cmd: string): { ok: boolean; out: string } => {
     if (isLocal(host)) { const r = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', timeout: 120_000 }); return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }; }
@@ -192,22 +195,29 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
   };
   return {
     now: () => new Date(),
-    hosts: () => facts().hosts.filter(h => !h.paid || h.paidApproved).map(h => ({ host: h.host, hq: h.hq, health: h.health, note: h.note })),
+    hosts() {
+      const { resourceFacts } = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      const holds = new Map(world().actors.filter(a => a.kind === 'host' || a.kind === 'vm').map(a => [a.host, a.meta.maintenance as { by?: string; note?: string } | null | undefined]));
+      return resourceFacts({ ledgerPath, fresh: true }).hosts.filter(h => !h.paid || h.paidApproved).map(h => {
+        const hold = holds.get(h.host);
+        return { host: h.host, hq: h.hq, health: h.health, note: h.note, ...(hold?.by === 'homeostasis' && typeof hold.note === 'string' ? { holdNote: hold.note } : {}) };
+      });
+    },
+    reachable: host => sh(host, 'true').ok,
     diskPct(host) { const r = sh(host, "df -P / | awk 'NR==2{gsub(\"%\",\"\",$5); print $5}'"); const n = Number(r.out.trim().split('\n').pop()); return r.ok && Number.isFinite(n) ? n : null; },
     runDoor(host, argv) { const r = sh(host, isLocal(host) ? elnArgv(argv).map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ') : `elanous ${argv.map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ')}`); return { ok: r.ok, line: r.out.trim().split('\n').slice(-1)[0]?.slice(0, 200) ?? '' }; },
     setHealth(host, health, note) {
       try {
-        const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-        const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
-        const path = rl.resourceLedgerPath(stateRoot);
-        const view = foldWorld(rl.readResourceLedger(path), new Date());
+        const view = world();
         const actor = view.actors.find(a => a.host === host && (a.kind === 'host' || a.kind === 'vm'));
         const id = actor?.id ?? `host:${host}`; const meta: Record<string, unknown> = { ...((actor?.meta ?? {}) as Record<string, unknown>) };
         // an exclusion rides the existing maintenance hold (the 임대관's hostFacts keeps «reserved» while a window is open) — so the
         // owner's next pulse does not flip it back · re-admission clears only a hold this kit set
+        const maintenance = meta.maintenance as { by?: unknown } | null | undefined;
+        if (maintenance && maintenance.by !== 'homeostasis') return false;
         if (health === 'unhealthy') Object.assign(meta, { health: 'reserved', healthNote: note.slice(0, 160), maintenance: { phase: 'maintenance', by: 'homeostasis', note: note.slice(0, 160) } });
-        else { const m = meta.maintenance as { by?: unknown } | undefined; if (m && m.by !== 'homeostasis') return false; Object.assign(meta, { health: 'healthy', healthNote: note.slice(0, 160) }); delete meta.maintenance; }
-        rl.recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'homeostasis:kit', actor: { id, kind: (actor?.kind ?? 'host') as 'host', mode: 'owner', registered: true, host, meta } }], path);
+        else Object.assign(meta, { health: 'healthy', healthNote: note.slice(0, 160), maintenance: null, unreachableSince: null });
+        rl.recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'homeostasis:kit', actor: { id, kind: (actor?.kind ?? 'host') as 'host', mode: 'owner', registered: true, host, meta } }], ledgerPath);
         return true;
       } catch { return false; }
     },
@@ -268,7 +278,7 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
     },
     brief: (owner, duty, text) => { const p = join(homeoRoot(stateRoot), 'briefs', `${owner}.${duty}.md`); mkdirSync(join(homeoRoot(stateRoot), 'briefs'), { recursive: true }); writeFileSync(p, text); },
     prescriptions() { const q = prescriptionQueue(); if (!q) return []; const r = readQueue(q, stateRoot, stateRoot, Date.now()); return r.why === 'ok' ? r.open : []; }, // unmeasured → act on nothing (the duty reads unmeasured)
-    consume(row, r) { const q = prescriptionQueue(); if (q) appendJsonl(observePath(q.consumed, stateRoot, stateRoot), { [q.id]: row[q.id], host: row.host ?? row.target ?? null, agent: row.agent ?? null, action: row.action ?? row.hygiene_class ?? row.sign ?? null, executed: r.executed, by: r.by, trail: r.trail.slice(0, 20), at: r.at, ...(r.before !== undefined ? { before: r.before, after: r.after } : {}) }); },
+    consume(row, r) { const q = prescriptionQueue(); if (q) appendJsonl(observePath(q.consumed, stateRoot, stateRoot), { [q.id]: row[q.id], host: row.host ?? row.target ?? null, agent: row.agent ?? null, action: row.action ?? row.hygiene_class ?? row.sign ?? null, executed: r.executed, by: r.by, trail: r.trail.slice(0, 20), at: r.at, ...(r.owner ? { owner: r.owner } : {}), ...(r.before !== undefined ? { before: r.before, after: r.after } : {}) }); },
   };
 }
 

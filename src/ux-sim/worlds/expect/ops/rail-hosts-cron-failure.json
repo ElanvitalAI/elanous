@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-HOSTS-FROM-WORLD-FACTS-2": {
+      "expect": "green",
+      "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-2",
+      "reason": "A migrated synthetic cron command exits 9 and the real graph records failure without a success stamp."
+    }
+  }
+}

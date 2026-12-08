@@ -35,7 +35,14 @@ export function collectChild(child: ChildProcess, stdin: string | null, opts: { 
       if (overflow) reject(new Error(`child ${overflow} exceeded ${opts.capBytes} bytes — output truncated, run failed`));
       else resolve({ code, stdout: out, stderr: err });
     });
-    child.stdin?.on('error', () => { /* the host closed early — its exit code says why */ });
+    const streamError = (stream: string, error: Error): void => {
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error(`child ${stream} error: ${error.message}`));
+    };
+    child.stdin?.on('error', (error: Error) => streamError('stdin', error));
+    child.stdout?.on('error', (error: Error) => streamError('stdout', error));
+    child.stderr?.on('error', (error: Error) => streamError('stderr', error));
     if (opts.controlStdin) {
       if (stdin !== null) child.stdin?.write(stdin + '\0');
       opts.stop?.addEventListener('abort', stop, { once: true });

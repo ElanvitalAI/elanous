@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-STRINGS-EVENT": {
+      "expect": "green",
+      "reason": "Locale event persists selection",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

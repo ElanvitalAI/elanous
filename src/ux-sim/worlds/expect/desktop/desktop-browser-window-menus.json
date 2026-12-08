@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-WINDOW-MENUS": {
+      "expect": "green",
+      "reason": "A focused browser window (pop-out or ⌘N window) shows the browser menu from desktop-menu-tree.yaml browser_menu with keymap shortcuts; on macOS blur, Dock back and close put the Elanous menu back; Windows gives each browser window its own menu bar; History/Bookmarks lists and Reopen Closed Tab work; an unbuildable menu leaves the Elanous menu.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

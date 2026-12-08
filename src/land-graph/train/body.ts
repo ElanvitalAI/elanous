@@ -41,6 +41,12 @@ export type TrainReviewRow = {
 /** The train predictor: autopsied refusals per car and per path (read by carRisk through Car.priorRefusals / pathRefusals). */
 export interface TrainPredictor { cars: Record<string, number>; paths: Record<string, number> }
 
+export interface TrainAutopsyCard {
+  title: string;
+  situation: string;
+  prescription: string;
+}
+
 export interface TrainPorts {
   /** Current main tip (after a fetch). */
   main(): Promise<string>;
@@ -72,7 +78,13 @@ export interface TrainPorts {
   history?(): readonly Record<string, unknown>[];
   /** Security-4 path contact with no clear review on this head → the review node runs `eln self review`. */
   securityRequired?(car: Car): boolean;
-  verifyReceipt?(car: Car): Promise<{ reviewRequired: boolean; head?: string; receipt?: string } | { why: string; reboard?: { to: string | null } }>;
+  /** `transient` = the PR or its head could not be READ right now (GitHub / git fetch) — not a fact about the car: the body re-reads it
+   *  (policy verify.read_retries × verify.read_retry_sec) before it sends anything back (TRAIN-VERIFY-RECEIPT-TRANSIENT). */
+  verifyReceipt?(car: Car): Promise<{ reviewRequired: boolean; head?: string; receipt?: string; boarding?: Car['boarding'] } | { why: string; reboard?: { to: string | null }; transient?: boolean }>;
+  /** Wait this long (live: a timer · sims: the virtual clock) — absent = a real timer. */
+  wait?(ms: number): Promise<void>;
+  /** Whether to defer the security review until after landing. */
+  postLand?: () => boolean;
   review?(car: Car): Promise<ReviewResult>;
   /** A stacked-fix request to the car's author (a real security-4 defect). */
   requestFix?(car: Car, findings: readonly string[]): void;
@@ -82,6 +94,8 @@ export interface TrainPorts {
   savePredictor?(p: TrainPredictor): void;
   /** One lesson line into the landing knowhow ledger. */
   lesson?(line: string): void;
+  /** Store the lesson in the train manager’s recall as well. */
+  rememberLesson?(card: TrainAutopsyCard): Promise<void> | void;
   /** The train manager's situations (graphs/land/train-situations.yaml) · absent = no adaptation. */
   situations?(): TrainSituations;
   /**
@@ -168,6 +182,19 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   /** cars key → unmeasured re-checks spent (policy check.unmeasured_keep_bundle) */
   const againSpent = new Map<string, number>();
   const isSecurity = (car: Car) => ports.securityRequired?.(car) === true;
+  /** TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST: a GREEN 7-car train went back whole — every car «Pull request commit could not be
+   *  verified» in the same 20 s, a read outage, not 7 facts): a transient read is re-read on the policy's retries before it counts. */
+  const verifyCar = async (car: Car): ReturnType<NonNullable<TrainPorts['verifyReceipt']>> => {
+    const retries = policy.verify?.readRetries ?? 0;
+    const waitMs = (policy.verify?.readRetrySec ?? 0) * 1000;
+    let result = await ports.verifyReceipt!(car);
+    for (let i = 0; i < retries && 'why' in result && result.transient; i++) {
+      ports.ledger({ event: 'train.verify-retry', pr: car.pr, attempt: i + 1, why: result.why });
+      await (ports.wait ? ports.wait(waitMs) : new Promise<void>((r) => setTimeout(r, waitMs)));
+      result = await ports.verifyReceipt!(car);
+    }
+    return result;
+  };
 
   /** Map-reduce check: one shard per policy check.shards kind (isolation off for an all-scene train), each placed round robin
    *  on the pool hosts the train manager did not move off; fan-in = red if any shard is red · unmeasured if any shard never
@@ -308,7 +335,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     }
   };
   const divert = (car: Car, facts: FreshnessFacts, why: FreshnessReason, detail: string): void => {
-    const row = { pr: car.pr, head: car.head, behind: facts.behind, ageH: facts.ageH, why, detail };
+    const row = { pr: car.pr, head: car.head, departedAt: ports.now(), behind: facts.behind, ageH: facts.ageH, ...(facts.touched !== undefined ? { touched: facts.touched } : {}), why, detail };
     ports.freshness!.divert(row);
     (out.staleDiverts ??= []).push(row);
     ports.ledger({ event: 'train.stale-divert', ...row });
@@ -341,13 +368,13 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       if (!ports.verifyReceipt) return ok({ candidates: remaining.length });
       const verified: Car[] = [];
       for (const car of remaining) {
-        const result = await ports.verifyReceipt(car);
+        const result = await verifyCar(car);
         if ('why' in result) {
           if (result.reboard) {
             out.sentBack.push({ pr: car.pr, why: `reboard-wait: ${result.why}` });
             ports.ledger({ event: 'train.reboard-wait', pr: car.pr, from: car.head, to: result.reboard.to, why: result.why });
           } else hold(car, result.why, false, true);
-        } else verified.push({ ...car, head: result.head ?? car.head, receipt: result.receipt ?? car.receipt, reviewRequired: result.reviewRequired });
+        } else verified.push({ ...car, head: result.head ?? car.head, receipt: result.receipt ?? car.receipt, boarding: result.boarding ?? car.boarding, reviewRequired: result.reviewRequired });
       }
       remaining = verified;
       return ok({ candidates: remaining.length });
@@ -368,8 +395,12 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             divert(car, facts, why, `base ${facts.base.slice(0, 12)} · main ${main.slice(0, 12)}`);
             continue;
           }
-          if (refresh) ports.ledger({ event: 'train.stale-refresh', pr: car.pr, head: car.head, behind: facts.behind, ageH: facts.ageH, why });
-          if (refresh || facts.behind >= policy.freshness.pretscBehind) {
+          if (refresh) ports.ledger({ event: 'train.stale-refresh', pr: car.pr, head: car.head, behind: facts.behind, ageH: facts.ageH, ...(facts.touched !== undefined ? { touched: facts.touched } : {}), why });
+          // STALE-KEEPER: a measured touch count at or under the policy = fresh — no pre-tsc for a car main never touched (the combined
+          // check still merges main ⊕ car) · the behind threshold only speaks when the touch axis is off or unmeasured.
+          const touchAxis = policy.freshness.touchCommits !== undefined && facts.touched !== undefined;
+          if (touchAxis && !why && facts.behind >= policy.freshness.pretscBehind) ports.ledger({ event: 'train.stale-keeper-fresh', pr: car.pr, head: car.head, behind: facts.behind, touched: facts.touched });
+          if (refresh || (!touchAxis && facts.behind >= policy.freshness.pretscBehind)) {
             const built = await ports.build(main, [car]);
             if (!built.commit) {
               hold(car, 'freshness pre-tsc merge commit unavailable', false, true);
@@ -449,12 +480,20 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       // until a new head clears or a CROWN/OP waiver is on file (the live review port folds both in) — no overruling. Reviews of one
       // train run in parallel (one reviewer slot each through the review mix); the boarding order stays the queue order.
       const keep: Car[] = [];
-      const pendingReviews = remaining.map(async (car): Promise<{ car: Car; r: ReviewResult | null }> => {
-        if (!isSecurity(car) || !ports.review) return { car, r: null };
-        return { car, r: await ports.review(car).catch((e): ReviewResult => ({ verdict: 'none', securityFindings: [], findings: [String(e).slice(0, 200)] })) };
+      const postLand = ports.postLand?.() === true;
+      const pendingReviews = remaining.map(async (car) => {
+        const security = isSecurity(car);
+        if (!security || postLand || !ports.review) return { car, security, r: null };
+        const r = await ports.review(car).catch((e): ReviewResult => ({ verdict: 'none', securityFindings: [], findings: [String(e).slice(0, 200)] }));
+        return { car, security, r };
       });
-      for (const { car, r } of await Promise.all(pendingReviews)) {
-        if (!isSecurity(car)) { keep.push(car); continue; }
+      for (const { car, security, r } of await Promise.all(pendingReviews)) {
+        if (!security) { keep.push(car); continue; }
+        if (postLand) {
+          ports.ledger({ event: 'train.review-skipped', pr: car.pr, head: car.head, why: 'post-land security review (security-review.yaml)' });
+          keep.push(car);
+          continue;
+        }
         if (!r) {
           const why = 'security-4 review required — no review door';
           const observation: TrainReviewRow = { event: 'train.review', pr: car.pr, head: car.head, verdict: 'none', securityFindings: [], findings: 0, why };
@@ -575,7 +614,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         const updated: Car[] = [];
         let invalid = false;
         for (const car of c.cars) {
-          const result = await ports.verifyReceipt(car);
+          const result = await verifyCar(car);
           if ('why' in result) {
             invalid = true;
             if (result.reboard) {
@@ -585,7 +624,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           } else if (result.reviewRequired && !car.reviewRequired) {
             invalid = true;
             out.sentBack.push({ pr: car.pr, why: 'review required after receipt revalidation' });
-          } else updated.push({ ...car, head: result.head ?? car.head, receipt: result.receipt ?? car.receipt });
+          } else updated.push({ ...car, head: result.head ?? car.head, receipt: result.receipt ?? car.receipt, boarding: result.boarding ?? car.boarding });
         }
         if (invalid) {
           for (const car of updated) out.sentBack.push({ pr: car.pr, why: 'bundle changed during receipt revalidation' });
@@ -619,7 +658,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       let landed = 0;
       for (const [index, car] of c.cars.entries()) {
         if (ports.verifyReceipt) {
-          const verified = await ports.verifyReceipt(car);
+          const verified = await verifyCar(car);
           if ('why' in verified || (verified.head !== undefined && verified.head !== car.head) || (verified.reviewRequired && !car.reviewRequired)) {
             const why = 'why' in verified ? verified.why : 'head or review admission changed after bundle check';
             if ('why' in verified && verified.reboard) {
@@ -783,7 +822,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       const death = f ? { kind: 'land-refused', id: `land-train-${f.car.pr}-${f.car.head.slice(0, 12)}`, ref: `#${f.car.pr}`, cls: f.kind === 'culprit' ? 'train-culprit' : 'train-refused', text: f.why } : null;
       return classifyFailure({ ...ctx, input: { context: death ? { death } : {} }, nodeInput: {} });
     },
-    'land-train-lesson': (ctx: InProcessHandlerContext) => {
+    'land-train-lesson': async (ctx: InProcessHandlerContext) => {
       const autopsy = ctx.outputs.autopsy as { outcome?: string; result?: { route?: string; cls?: string } } | undefined;
       const route = autopsy?.result?.route ?? autopsy?.outcome ?? 'unknown';
       for (const f of failures.splice(0)) {
@@ -792,6 +831,11 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         const line = `- ${new Date(ports.now()).toISOString()} land-train ${f.kind} #${f.car.pr}@${f.car.head.slice(0, 12)} → autopsy ${route}`
           + ` · paths ${(f.car.files ?? []).slice(0, 3).join(' ') || '?'} · ${f.why.replace(/\s+/g, ' ').slice(0, 200)}`;
         ports.lesson?.(line);
+        await ports.rememberLesson?.({
+          title: `Landing train ${f.kind} for #${f.car.pr}`,
+          situation: `Commit ${f.car.head}: ${f.why.replace(/\s+/g, ' ')}`,
+          prescription: `Autopsy route: ${route}. Use the recorded failure to check the corrective action before boarding this commit again.`,
+        });
         ports.ledger({ event: 'train.lesson', pr: f.car.pr, kind: f.kind, route, line });
       }
       ports.savePredictor?.(predictor);

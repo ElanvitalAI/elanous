@@ -1,7 +1,7 @@
 import type { RemoteRunOutcome } from '../../../worker/subagent-overflow.js';
 import type { SimWorldRecorder } from '../types.js';
 
-export type RemoteUniverseTransport = 'launcher' | 'prod-command' | 'offline';
+export type RemoteUniverseTransport = 'launcher' | 'offline';
 
 interface RemoteUniverseEvidence {
   'rtu-same-sha': { head: string; output: string; lines: string[]; stateRoots: string[]; transport: RemoteUniverseTransport[] };
@@ -15,9 +15,7 @@ interface RemoteUniverseEvidence {
     bootRefused: boolean; ledgerBefore: Record<string, string>; ledgerAfter: Record<string, string>;
   };
   'rtu-worker-offline': { head: string; out: RemoteRunOutcome; moves: string[]; transport: RemoteUniverseTransport[] };
-  'rtu-prod-parent': {
-    command: string | undefined; sentScript: boolean; output: string; logCount: number; cacheKeys: string[]; transport: RemoteUniverseTransport[];
-  };
+  'rtu-prod-parent': { head: string; output: string; lines: string[]; stateRoots: string[]; transport: RemoteUniverseTransport[] };
   'rtu-cache-lru': { keys: string[]; left: string[]; lines: string[]; outputs: string[]; transport: RemoteUniverseTransport[] };
 }
 

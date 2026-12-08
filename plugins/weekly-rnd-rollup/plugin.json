@@ -1,0 +1,41 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "weekly-rnd-rollup",
+  "name": "Weekly R&D rollup organ",
+  "version": "0.1.0",
+  "description": "Three R&D divisions, one checked rollup and one owner sign-off",
+  "contributes": {
+    "skills": [
+      {
+        "id": "weekly-rnd-rollup",
+        "path": "skills/weekly-rnd-rollup"
+      }
+    ]
+  },
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "handlers": {
+        "weekly-rnd-package": {
+          "module": "handlers/weekly-rnd-package.ts",
+          "export": "run",
+          "skill": "weekly-rnd-rollup"
+        }
+      },
+      "organs": [
+        {
+          "id": "weekly-rnd-rollup",
+          "organ": "graphs/loop-agents/_organs/weekly-rnd-rollup/organ.yaml",
+          "templates": [
+            "weekly-rnd-rollup"
+          ]
+        }
+      ]
+    }
+  }
+}

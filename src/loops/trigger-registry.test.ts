@@ -5,8 +5,9 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Database } from 'bun:sqlite';
 import { goalHolds, listFires, listTriggers, openTriggerRegistry, parseTriggerRegistryPolicy, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger,
-  tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
-import { exerciseMemoFires } from '../ux-sim/sim-world/ops/loop-memo-skip-condition-fires.js';
+  tickTriggers, triggerDeclDefaults, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
+import { readMemoStreak } from './trigger-memo.js';
+import { exerciseMemoFires, type MemoBeforeTick } from '../ux-sim/sim-world/ops/loop-memo-skip-condition-fires.js';
 import { idleProbe, wake } from './trigger-nodes.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -59,7 +60,7 @@ describe('registration', () => {
     expect(readTriggerDecl('graphs/triggers/op-pulse.yaml', REPO).absorbs).toEqual(['op-retro']);
     expect(readTriggerDecl('graphs/triggers/board-steward.yaml', REPO).absorbs).toEqual(['op-idle-triage']);
     const bulletin = readTriggerDecl('graphs/triggers/op-bulletin.yaml', REPO);
-    expect(bulletin.condition).toEqual({ predicate: { kind: 'state-changed', parts: ['landed-count', 'idle-seats', 'hands-up-count'] },
+    expect(bulletin.condition).toEqual({ predicate: { kind: 'state-changed', parts: ['landed-count', 'hands-up-count'] },
     // 출처: RFC-loop-agents-graph-runner-topology §19b — literals copied from the graph YAML declarations under test.
       cooldownMin: 15, maxWaitMin: 30, onMaxWait: 'fire' });
     expect(bulletin.goal.path).toBe('{seatState}/OPS/BULLETIN-NOW.md');
@@ -100,12 +101,52 @@ nodes:
       .toEqual({ goalDeadlineMin: 5, maxAttempts: 1, backoffSec: [9], cutoverAfter: 4, staleAfterMin: 7 }); // 출처: 내부 문서 `LOOP-GRAPH-CORE` D30 — fixture echo
   });
 
-  test('memo refuses malformed settings and clamps the backoff below watcher freshness', () => {
+  test('memo refuses malformed settings and reads the policy cap and watcher freshness independently', () => {
     const pack = 'version: 1\ndefaults: { goal_deadline_min: 5, max_attempts: 1, backoff_sec: [9], cutover_after: 4, stale_after_min: 7 }\n';
     expect(() => parseTriggerRegistryPolicy(pack + 'memo: { enabled: true, k: 1 }')).toThrow('invalid memo block');
     const memo = parseTriggerRegistryPolicy(pack + 'memo: { enabled: true, k: 2, max_skip_min: 1000, ignore_fields: [], exempt: [] }').memo;
     const watcherDeadMs = 10 * 60_000; // graphs/triggers/watchers-check-agent.yaml: two five-minute heartbeat cadences
-    expect(memo?.maxSkipMs).toBe(watcherDeadMs - 1);
+    expect(memo?.maxSkipMs).toBe(60_000_000);
+    expect(memo?.freshnessMs).toBe(watcherDeadMs);
+  });
+
+  test('rail exemptions match the shipped graph IDs only', () => {
+    const exempt = triggerDeclDefaults().memo!.exempt;
+    const matches = (id: string) => exempt.some(glob => glob.match(id));
+    for (const id of ['rail', 'rail-watch', 'rail-on-condition', 'rail-canary-agent']) expect(matches(id)).toBe(true);
+    for (const id of ['guardrail-x', 'trail-x']) expect(matches(id)).toBe(false);
+  });
+
+  test('memo streak stops at cap saturation with 500 finished launches', () => {
+    const insert = db.query(`INSERT INTO graph_trigger_launches
+      (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, ended_at, result_fp, input_json)
+      VALUES (?, 'memo-long', ?, 1, ?, 'graph.yaml', ?, 1, 'done', ?, 'same', '{}')`);
+    db.transaction(() => {
+      for (let i = 0; i < 500; i++) {
+        const at = new Date(i * 60_000).toISOString();
+        insert.run(String(i), at, at, at, at);
+      }
+    })();
+    const queries: number[] = [];
+    const query = db.query.bind(db);
+    const observed = { query: (sql: string) => {
+      const statement = query(sql);
+      return {
+        all: (...args: Array<string | number>) => {
+          const rows = statement.all(...args);
+          queries.push(rows.length);
+          return rows;
+        },
+        *iterate(...args: Array<string | number>) {
+          for (const row of statement.iterate(...args)) {
+            queries.push(1);
+            yield row;
+          }
+        },
+      };
+    } } as unknown as Database;
+    expect(readMemoStreak(observed, 'memo-long', 2, 8 * 60_000)).toMatchObject({ interval: 60_000, streak: 4 });
+    expect(queries).toEqual([3, 1]);
   });
 
   test('cutover_after: 0 is a valid declaration; a declared N is kept', () => {
@@ -341,6 +382,45 @@ describe('launch memo by fire cause', () => {
     expect(result.fired.map(({ cause }) => cause)).toEqual(['cron', 'cron', 'cron']);
     expect(result.skipped).toEqual([expect.objectContaining({ event: 'memo-skipped', cause: 'cron' })]);
     expect(result.rows[0]).toMatchObject({ cause: 'cron', status: 'memo-skipped' });
+  });
+
+  // Review #43832: a graph change breaks the memo when the digest OR the mtime differs (any direction); legacy rows run once.
+  // Windows 0/2/4 fire with the same result; window 6 is the first memo-eligible one. Each case edits the world at minute 5.
+  const graphChange = (edit: (world: Parameters<MemoBeforeTick>[1]) => void): MemoBeforeTick => (minute, world) => { if (minute === 5) edit(world); };
+  const sixth = (result: Awaited<ReturnType<typeof exerciseMemoFires>>) => result.rows.find(row => row.window === '2026-12-07T00:06:00.000Z');
+
+  test('memo: new content with the old mtime restored runs in the next window', async () => {
+    const result = await exerciseMemoFires(join(dir, 'edit-keep-mtime'), 'cron', 6, false, graphChange(({ graphPath, graphMtime }) => {
+      writeFileSync(graphPath, 'graph_id: sim-memo\n# edited\n');
+      utimesSync(graphPath, graphMtime, graphMtime);
+    }));
+    expect(result.skipped).toEqual([]);
+    expect(result.fired).toHaveLength(4);
+    expect(sixth(result)?.status).toBe('dispatched');
+  });
+
+  test('memo: same content with the mtime moved into the past runs in the next window', async () => {
+    const result = await exerciseMemoFires(join(dir, 'mtime-back'), 'cron', 6, false, graphChange(({ graphPath, graphMtime }) => {
+      const past = new Date(graphMtime.getTime() - 3_600_000);
+      utimesSync(graphPath, past, past);
+    }));
+    expect(result.skipped).toEqual([]);
+    expect(sixth(result)?.status).toBe('dispatched');
+  });
+
+  test('memo: nothing changed is still memo-skipped', async () => {
+    const result = await exerciseMemoFires(join(dir, 'unchanged'), 'cron', 6, false, graphChange(() => {}));
+    expect(result.fired).toHaveLength(3);
+    expect(result.skipped).toEqual([expect.objectContaining({ event: 'memo-skipped', cause: 'cron' })]);
+    expect(sixth(result)?.status).toBe('memo-skipped');
+  });
+
+  test('memo: a legacy launch row without a graph digest is not skipped', async () => {
+    const result = await exerciseMemoFires(join(dir, 'legacy-hash'), 'cron', 6, false, graphChange(({ db }) => {
+      db.query('UPDATE graph_trigger_launches SET graph_hash = NULL, graph_mtime = NULL').run();
+    }));
+    expect(result.skipped).toEqual([]);
+    expect(sixth(result)?.status).toBe('dispatched');
   });
 
   test('collection bypasses the memo alarm for predicate rows and treats old rows as max-wait', async () => {

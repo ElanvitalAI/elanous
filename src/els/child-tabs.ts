@@ -4,12 +4,12 @@
 //   - tab title «↳ ⎇ harness · label ●» (indent by depth, kind glyph, shared status mark from status-vocab.ts),
 //   - a graph run is one tab; its nodes are lines inside it (one level deeper, parallel nodes are siblings); a harness
 //     or sub-agent that runs inside a node (`parent` = node id) gets its own tab one level deeper,
-//   - success: one result line goes to the parent (returned and passed to `notifyParent`), the tab closes after
-//     `closeDelayMs` (10 s) unless pinned; failure: the tab stays marked ✕ until `dismiss`,
+//   - one result line goes to the parent (returned and passed to `notifyParent`); unpinned tabs close after
+//     `closeDelayMs` on success or `failedCloseDelayMs` on failure. Viewing a failed tab restarts its timer once,
 //   - only long-lived children get a tab: one still alive after `tabAfterMs` (60 s); shorter ones live in the parent
 //     line summary only. A graph run is the exception (DEMO-GRAPH-TAB-POLISH): its tab opens at start, sized
 //     GRAPH_TAB_SIZE until a viewer resizes it; a graph run that carries a scene (its end card) stays open after it
-//     ends until it is dismissed or closed (a plain graph run closes after success like any child),
+//     ends until it is dismissed or closed (a plain graph run follows the child close delays),
 //   - a graph run may carry a scene (`scene`, e.g. the invest research widgets): the tab then draws that scene fitted to
 //     the pane instead of the node widget; a resize redraws it (`redraw`). A background shell never gets a tab (parent suffix «⌁n» + expandable list) unless pinned,
 //   - at most `maxPerWs` (4) auto tabs per parent workspace and `maxTabs` (8) overall; the rest share ONE
@@ -49,6 +49,7 @@ export interface ChildTabsDeps {
   readonly maxPerWs?: number;
   readonly tabAfterMs?: number;
   readonly closeDelayMs?: number;
+  readonly failedCloseDelayMs?: number;
   readonly now?: () => number;
   readonly setTimer?: (fn: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
@@ -73,6 +74,8 @@ interface Child extends Omit<ChildStart, 'parent'> {
   lastAt: number;
   pinned: boolean;
   timer: unknown;
+  closeReady?: boolean;
+  closeDeferred?: boolean;
   tick: number;
   ticker: unknown;
   endedAt?: number;
@@ -102,6 +105,8 @@ export function createChildTabs(deps: ChildTabsDeps) {
   const maxPerWs = deps.maxPerWs ?? 4;
   const tabAfterMs = deps.tabAfterMs ?? 60_000;
   const closeDelayMs = deps.closeDelayMs ?? 10_000;
+  // ELS-CHILD-FAILED-AUTOCLOSE: allow ten minutes to inspect a failed tab before relying on the parent result.
+  const failedCloseDelayMs = deps.failedCloseDelayMs ?? 600_000;
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? ((fn, ms) => { const handle = setTimeout(fn, ms); handle.unref?.(); return handle; });
   const clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
@@ -189,13 +194,13 @@ export function createChildTabs(deps: ChildTabsDeps) {
     const pane = bundles.get(ws);
     if (!pane) return;
     const rows = bundled(ws);
-    if (rows.some((row) => row.status !== 'done' || row.pinned)) return;
+    if (rows.some((row) => !row.closeReady || row.pinned || row.scene)) { refreshBundle(ws); return; }
     for (const row of rows) children.delete(row.id);
     bundles.delete(ws);
     deps.core.closeVirtual(pane);
   };
   const remove = (child: Child): void => {
-    if (child.timer) clearTimer(child.timer);
+    if (child.timer !== undefined) clearTimer(child.timer);
     if (child.promo) clearTimer(child.promo);
     stopTick(child);
     children.delete(child.id);
@@ -207,14 +212,26 @@ export function createChildTabs(deps: ChildTabsDeps) {
     }
     if (child.tab !== undefined) deps.core.closeVirtual(child.tab);
   };
-  const scheduleClose = (child: Child): void => {
-    if (child.pinned || child.status !== 'done' || isNode(child) || child.scene) return;
-    if (child.timer) clearTimer(child.timer);
+  const scheduleClose = (child: Child, delayMs: number): void => {
+    if (child.pinned || child.endedAt === undefined || isNode(child) || child.scene) return;
+    if (child.timer !== undefined) clearTimer(child.timer);
+    child.closeReady = false;
     child.timer = setTimer(() => {
       child.timer = undefined;
       if (child.pinned || child.scene || children.get(child.id) !== child) return;
-      if (child.view === 'bundle') sweepBundle(child.ws); else remove(child);
-    }, closeDelayMs);
+      const wasBundled = child.view === 'bundle';
+      if (wasBundled && child.status === 'done') {
+        child.closeReady = true;
+      } else {
+        remove(child);
+        if (child.status === 'failed' && (child.tab !== undefined || wasBundled)) {
+          try {
+            process.stderr.write(`els.child.autoclose ${JSON.stringify({ id: child.id, ws: child.ws, delayMs, deferred: child.closeDeferred ?? false })}\n`);
+          } catch { /* observation is best effort */ }
+        }
+      }
+      if (wasBundled) sweepBundle(child.ws);
+    }, delayMs);
   };
   const touch = (child: Child): void => { child.lastAt = now(); };
 
@@ -310,7 +327,7 @@ export function createChildTabs(deps: ChildTabsDeps) {
       if (child.view === 'bundle') refreshBundle(child.ws);
       const line = `${KIND_GLYPH[child.source as ChildKind]} ${child.label} [${child.source}] ${ok ? 'done' : 'FAILED'}: ${summary}`;
       try { deps.notifyParent?.(child.ws, line); } catch { /* the parent line is best effort */ }
-      if (ok) scheduleClose(child);
+      scheduleClose(child, ok ? closeDelayMs : failedCloseDelayMs);
       return out(line);
     },
 
@@ -321,7 +338,7 @@ export function createChildTabs(deps: ChildTabsDeps) {
       if (child.source !== 'graph') return refuse(`${id} is not a graph run`);
       if (scene?.kind !== 'invest-research' || !scene.model || typeof scene.model !== 'object') return refuse('unknown scene');
       child.scene = scene;
-      if (child.timer) { clearTimer(child.timer); child.timer = undefined; } // a run with an end card stays until dismissed
+      if (child.timer !== undefined) { clearTimer(child.timer); child.timer = undefined; } // a run with an end card stays until dismissed
       touch(child);
       draw(child);
       return out('ok');
@@ -332,11 +349,31 @@ export function createChildTabs(deps: ChildTabsDeps) {
       for (const child of children.values()) if (child.tab === pane) { child.drawn = undefined; draw(child); }
     },
 
+    /** A viewer gets one fresh reading window for each failed child. */
+    viewed(pane: string) {
+      for (const child of children.values()) {
+        if (child.status !== 'failed' || child.timer === undefined || child.closeDeferred) continue;
+        if (child.tab !== pane && (child.view !== 'bundle' || bundles.get(child.ws) !== pane)) continue;
+        child.closeDeferred = true;
+        scheduleClose(child, failedCloseDelayMs);
+      }
+    },
+
+    /** A socket close already removed the virtual pane; retire its timer and bookkeeping once. */
+    closed(pane: string) {
+      for (const child of [...children.values()]) {
+        if (child.tab !== pane && (child.view !== 'bundle' || bundles.get(child.ws) !== pane)) continue;
+        child.tab = undefined;
+        remove(child);
+      }
+      for (const [ws, bundledPane] of bundles) if (bundledPane === pane) bundles.delete(ws);
+    },
+
     pin(id: string) {
       const child = children.get(id);
       if (!child) return refuse(`unknown child ${id}`);
       child.pinned = true;
-      if (child.timer) { clearTimer(child.timer); child.timer = undefined; }
+      if (child.timer !== undefined) { clearTimer(child.timer); child.timer = undefined; }
       if (!isNode(child)) { const shown = promote(child); if (shown.exitCode !== 0) return shown; }
       return out('pinned');
     },
@@ -344,21 +381,16 @@ export function createChildTabs(deps: ChildTabsDeps) {
       const child = children.get(id);
       if (!child) return refuse(`unknown child ${id}`);
       child.pinned = false;
-      scheduleClose(child);
+      scheduleClose(child, child.status === 'failed' ? failedCloseDelayMs : closeDelayMs);
       return out('unpinned');
     },
-    /** Close a finished child's tab now (a failed one stays until this). */
+    /** Close a finished child's tab now. */
     dismiss(id: string) {
       const child = children.get(id);
       if (!child) return refuse(`unknown child ${id}`);
       if (child.status === 'working' || child.status === 'blocked' || child.status === 'idle') return refuse(`${id} is still running`);
-      const ws = child.ws;
-      const wasBundled = child.view === 'bundle';
       remove(child);
-      if (wasBundled) {
-        if (bundled(ws).length === 0) { const pane = bundles.get(ws); bundles.delete(ws); if (pane) deps.core.closeVirtual(pane); }
-        else refreshBundle(ws);
-      }
+      if (child.view === 'bundle') sweepBundle(child.ws);
       return out('closed');
     },
 

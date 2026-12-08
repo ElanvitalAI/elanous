@@ -1,3 +1,4 @@
+import { parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { debug } from '../debug/log.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { parseTargetPathHintLine } from './checklist-target-path-hint.js';
 import { parseEvidenceRunCommand } from './checklist-evidence-run.js';
+import { replayUpstreamCheck } from './upstream-check-replay.js';
 import { parseProvenanceEvidenceLine, provenanceEvidenceLine, validateProvenance, type Provenance } from '../provenance/provenance.js';
 import { messageRouteFor } from '../loops/msg-address.js';
 import { resolveSeatStateRoot } from '../loops/msg-wake.js';
@@ -66,6 +68,7 @@ export interface ChecklistItem {
   /** PRINCIPLES-LINT — the structured E4 proof of done: a synthetic universe (test · ops-synthetic · sim) and its one
    *  command, or `live` (then the cell door wants an exception row). The cell door judges this field, never the criterion text. */
   doneProof?: DoneProof;
+  contract?: GoalContract;
   /** CELL-DATA-POINTER — canonical paths and read/measure commands shown first by `eln work next` and TA/seat-assign cards. */
   dataPointer?: CellDataPointer;
   /** Where the cell came from — the original request wording or the origin message id. */
@@ -762,7 +765,7 @@ function assertNoOuterWhitespaceCellId(id: string): void {
   if (id !== id.trim()) throw new CliUserError('checklist id must not carry leading or trailing whitespace', '칸 id 앞뒤 공백을 직접 없애 준다 — 자동 손질은 조용한 별칭(aliasing)이 된다');
 }
 
-export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; dataPointer?: CellDataPointer; source?: string;
+export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; contract?: GoalContract; dataPointer?: CellDataPointer; source?: string;
   /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
    *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
   origin?: CellOrigin };
@@ -773,6 +776,12 @@ function validateCellNature(value: unknown): void {
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (!k.trim() || typeof v !== 'boolean') throw new CliUserError(`잘못된 칸 성격 필드(nature.${k}): boolean 이어야 한다`);
   }
+}
+
+export function requireChecklistContract(raw: unknown): GoalContract {
+  const result = parseGoalContract(raw);
+  if ('error' in result) throw new CliUserError(result.error, 'Supply goal-contract@1 YAML with --contract <file>');
+  return result.value;
 }
 
 /** PRINCIPLES-LINT — a doneProof value is { universe, command } strings (the universe vocabulary is the policy's). */
@@ -786,9 +795,10 @@ function validateDoneProof(value: unknown): void {
 /** PRINCIPLES-LINT cell door — the one principles checker on a cell write (refuse = throws with the fix line). Every store
  *  write of a new cell (addItem · addItems · every generator) and of a done-when change (setItem*) passes it; retitle calls it
  *  with the cell as it stands. Rollover copies are not new cells and do not pass it. */
-export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' | 'dispatchKind' | 'doneProof' | 'origin'>): void {
-  principlesDoor('cell-door', { subject: 'cell', id: input.id, ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
-    ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.doneProof ? { doneProof: input.doneProof } : {}), ...(input.origin ? { origin: input.origin } : {}) });
+export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' | 'dispatchKind' | 'doneCriterion' | 'doneProof' | 'contract' | 'title' | 'body' | 'origin'> & { existingCard?: boolean }, op: 'add' | 'set' = 'add'): void {
+  const doneProof = input.doneProof ?? (input.contract?.core[0] ? contractCompletion(input.contract).doneProof : undefined);
+  principlesDoor(['cell-door', op === 'add' ? 'cell-add' : 'cell-set'], { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(doneProof ? { doneProof } : {}), ...(input.origin ? { origin: input.origin } : {}) });
 }
 
 /** Content fields (body · done criterion · source) are free text; an empty or whitespace-only value is not stored. */
@@ -815,15 +825,33 @@ function validateAddInput(input: ChecklistAddInput, door = true): string[] | und
   contentText(input.body, 'body'); contentText(input.doneCriterion, 'done'); contentText(input.source, 'source');
   validateCeoLoad(input);
   validateDoneProof(input.doneProof);
+  if (input.contract !== undefined) requireChecklistContract(input.contract);
   validateCellNature(input.nature);
   validateCellDataPointer(input.dataPointer);
   if (door) cellDoor(input);
   return input.refs !== undefined && input.refs.length ? normalizeRefs(input.refs) : undefined;
 }
 
+/** The legacy (doneCriterion, doneProof) pair projected from a contract. The one doneProof runs core[0]'s proof, so the
+ *  criterion names only the core claims that proof covers (same kind ⊕ ref) — a core with its own proof stays in the cell's
+ *  `contract` (the settlement reads every core there) instead of riding on core[0]'s run. */
+function contractCompletion(contract: GoalContract): { doneCriterion: string; doneProof: DoneProof } {
+  const { kind, ref } = contract.core[0]!.proof;
+  const quoted = "'" + ref.replaceAll("'", "'\"'\"'") + "'";
+  const covered = contract.core.filter(row => row.proof.kind === kind && row.proof.ref === ref);
+  const own = contract.core.length - covered.length;
+  return {
+    doneCriterion: covered.map(row => row.claim).join(' · ') + (own ? ` (+${own} core with its own proof in contract)` : ''),
+    doneProof: kind === 'synthetic' ? { universe: 'ops-synthetic', command: ref }
+      : kind === 'test' ? { universe: 'test', command: `bun test ${quoted}` }
+        : { universe: 'sim', command: `eln sim run ${quoted}` },
+  };
+}
+
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
+  if (input.contract) input = { ...contractCompletion(input.contract), ...input };
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
-  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
+  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
 export function addItem(v: string, input: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
@@ -867,7 +895,7 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
         id: item.id, title: item.title, owner: item.owner, priority: item.priority,
         kind: item.kind, dispatchKind: item.dispatchKind, predecessors: item.predecessors,
         deadlineVersion: item.deadlineVersion, ceoMinutes: item.ceoMinutes, ceoDate: item.ceoDate,
-        accelerator: item.accelerator, reserve: item.reserve, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof, ...(item.dataPointer ? { dataPointer: item.dataPointer } : {}),
+        accelerator: item.accelerator, reserve: item.reserve, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof, contract: item.contract, ...(item.dataPointer ? { dataPointer: item.dataPointer } : {}),
         source: `${marker}\n${item.source ?? ''}`,
         body: [item.body, item.evidence ? `이전 판 ${from} 근거 (참고):\n${item.evidence}` : undefined].filter(Boolean).join('\n\n') || undefined,
       };
@@ -954,7 +982,7 @@ export function parseChecklistBulkFile(text: string, format?: 'jsonl' | 'md'): C
   return detected === 'jsonl' ? parseBulkJsonl(lines) : parseBulkMarkdown(lines);
 }
 
-const BULK_FIELDS = ['id', 'title', 'priority', 'owner', 'body', 'done', 'source', 'refs', 'deadline-version', 'accelerator', 'predecessors', 'kind', 'proof-universe', 'proof-command'] as const;
+const BULK_FIELDS = ['id', 'title', 'priority', 'owner', 'body', 'done', 'source', 'refs', 'deadline-version', 'accelerator', 'predecessors', 'kind', 'proof-universe', 'proof-command', 'contract'] as const;
 type BulkField = typeof BULK_FIELDS[number];
 const BULK_FIELD_ALIASES: Record<string, BulkField> = { proofuniverse: 'proof-universe', proof_universe: 'proof-universe', proofcommand: 'proof-command', proof_command: 'proof-command', deadlineversion: 'deadline-version', deadline_version: 'deadline-version', ref: 'refs', predecessor: 'predecessors', donecriterion: 'done' };
 
@@ -984,10 +1012,12 @@ function bulkRow(values: Partial<Record<BulkField, unknown>>, where: string): Ch
   if (accelerator === true || (typeof accelerator === 'string' && /^(true|yes|y|1|o|✓|✔)$/i.test(accelerator.trim()))) accel = true;
   else if (accelerator === undefined || accelerator === null || accelerator === false || (typeof accelerator === 'string' && /^(|false|no|n|0|-|x)$/i.test(accelerator.trim()))) accel = undefined;
   else throw new CliUserError(`${where}: accelerator 는 true/false 다`);
+  const contract = values.contract === undefined ? undefined : requireChecklistContract(values.contract);
   const kind = text('kind');
   const dispatchKind = kind && !['screen', 'postpub'].includes(kind) ? kind as ChecklistDispatchKind : undefined;
   return {
     id: values.id as string, title: values.title as string,
+    ...(contract ? { contract } : {}),
     ...(text('priority') !== undefined ? { priority: text('priority') as ChecklistItem['priority'] } : {}),
     ...(text('owner') !== undefined ? { owner: text('owner') } : {}),
     ...(values.body !== undefined && values.body !== null && values.body !== '' ? { body: values.body as string } : {}),
@@ -1048,7 +1078,7 @@ function parseBulkMarkdown(lines: string[]): ChecklistAddInput[] {
   });
 }
 
-export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null }, by: string): Checklist {
+export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; contract?: GoalContract; origin?: CellOrigin; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null }, by: string): Checklist {
   const out = setItemGuarded(v, id, patch, by);
   recordCellFacts(v, [id], patch, by);
   return out;
@@ -1166,6 +1196,22 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
 function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion'>>): Checklist {
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
   ids.forEach(assertNoOuterWhitespaceCellId);
+  const replays = new Map<string, { snapshot: ChecklistItem; evidence: string; receipt: string }>();
+  if ((originalPatch.status === 'green' || originalPatch.status === 'done') && ids.some(id => id.startsWith('AUTOPSY-HAND-'))) {
+    const seat = (by ?? '').trim();
+    if (originalPatch.status !== 'green' || seat === 'OP' || seat === 'OPC' || seat.startsWith('JUD') || seat.startsWith('REVIEW') || seat === 'harness' || seat === 'tasks-green-sweep') {
+      const items = listChecklist(v).items;
+      for (const id of ids.filter(id => id.startsWith('AUTOPSY-HAND-'))) {
+        const snapshot = items.find(item => item.id === id);
+        if (!snapshot) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
+        const evidence = originalPatch.evidence ?? snapshot.evidence ?? '';
+        let receipt: string;
+        try { receipt = replayUpstreamCheck(evidence); }
+        catch (error) { throw new CliUserError(error instanceof Error ? error.message : '재생 영수 검증 실패'); }
+        replays.set(id, { snapshot, evidence, receipt });
+      }
+    }
+  }
   return mutate(v, (data, otherItems, readVersion) => {
     let changed = false;
     for (const id of ids) {
@@ -1191,6 +1237,19 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
             `checklist green flip is judge-only — store write by "${seat || 'cli'}" refused (judges: JUD-* / REVIEW-*; owner: OP/OPC)`,
             'JUD-* · REVIEW-* · OP/OPC — 판정자만 green 전환 가능',
           );
+      }
+      if (id.startsWith('AUTOPSY-HAND-')) {
+        if (patch.status === 'green' || patch.status === 'done') {
+          const replay = replays.get(id);
+          if (!replay || item.status !== replay.snapshot.status || item.title !== replay.snapshot.title || item.evidence !== replay.snapshot.evidence || item.source !== replay.snapshot.source || item.body !== replay.snapshot.body)
+            throw new CliUserError(`재생 중 칸 변경: ${id}`, '현재 칸으로 다시 재생한다');
+          patch = { ...patch, evidence: `${replay.evidence}\n${replay.receipt}` };
+        } else if ((item.status === 'green' || item.status === 'done') && patch.status === undefined && patch.evidence !== undefined) {
+          const replayLines = (evidence: string) => evidence.split('\n').filter(line => /^upstream-replay(?:-receipt|-failure)?: /u.test(line));
+          const previous = replayLines(item.evidence ?? '');
+          if (previous.some(line => line.startsWith('upstream-replay-receipt: ')) && JSON.stringify(previous) !== JSON.stringify(replayLines(patch.evidence)))
+            throw new CliUserError('완료된 상류 칸의 재생 영수를 제거할 수 없다');
+        }
       }
       if (patch.kind !== undefined && !CHECKLIST_KINDS.includes(patch.kind)) throw new CliUserError(`잘못된 종류: ${patch.kind}`, 'screen|postpub');
       if (patch.dispatchKind !== undefined && !CHECKLIST_DISPATCH_KINDS.includes(patch.dispatchKind)) throw new CliUserError(`잘못된 발사 종류: ${patch.dispatchKind}`, 'code|ops|measure|decision|umbrella');
@@ -1242,14 +1301,18 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         }
       }
       validateDoneProof(patch.doneProof);
+      if (patch.contract !== undefined) patch = { ...contractCompletion(requireChecklistContract(patch.contract)), ...patch };
       validateCellNature(patch.nature);
       if (patch.dataPointer !== undefined && patch.dataPointer !== null) validateCellDataPointer(patch.dataPointer);
-      // PRINCIPLES-LINT cell door on a done-when change: the cell as it will be (owner only when this write sets it)
-      if (patch.doneCriterion !== undefined || patch.doneProof !== undefined || patch.kind !== undefined || patch.dispatchKind !== undefined || patch.owner !== undefined) {
+      // PRINCIPLES-LINT cell door on a done-when change: the cell as it will be (owner only when this write sets it).
+      // Non-done-when metadata sets (`kind`, `owner`, `dispatchKind`) still run live-wait-done and owner-valid, while
+      // done-proof-required @cell-set applies only when changing `doneCriterion`, `doneProof` or `contract`.
+      if (patch.contract !== undefined || patch.doneCriterion !== undefined || patch.doneProof !== undefined || patch.kind !== undefined || patch.dispatchKind !== undefined || patch.owner !== undefined) {
         const proof = patch.doneProof === null ? undefined : patch.doneProof ?? item.doneProof;
-        cellDoor({ id, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}) });
+        const checksDoneProof = patch.contract !== undefined || patch.doneCriterion !== undefined || patch.doneProof !== undefined;
+        cellDoor({ id, title: item.title, body: patch.body ?? item.body, existingCard: patch.dispatchKind === undefined || patch.dispatchKind === item.dispatchKind, contract: patch.contract ?? item.contract, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}), ...(checksDoneProof && patch.origin ? { origin: patch.origin } : {}) }, 'set');
       }
-      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'dataPointer', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'nature', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
+      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'contract', 'dataPointer', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'nature', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
       if (fields.length === 0) continue;
       if (fields.includes('owner') && patch.owner) {
         guardHandPush(data, { id, status: patch.status ?? item.status, dispatchKind: patch.dispatchKind ?? item.dispatchKind },

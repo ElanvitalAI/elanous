@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test';
+import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ const version = '9.9.9';
 const parityLine = '짝: PWA ✅ · 데스크톱 ✅ · 폴드 ✅ · 아이폰 ✅ · 아이패드 ✅';
 
 function cli(root: string, ...args: string[]) {
-  return runTestCli(['release', 'checklist', ...args], {
+  return runTestCli(['release', 'checklist', ...withChecklistProof(args)], {
     cwd, stateRoot: root, configRoot: root,
     env: { NODE_ENV: 'test', ELANOUS_TRACK: 'OP' }, allowPaths: [
       ['release', 'checklist', 'add'], ['release', 'checklist', 'retitle'], ['release', 'checklist', 'set'],

@@ -4,7 +4,7 @@
     "fleet/SUBAGENT-SCALE-OUT": {
       "expect": "green",
       "greenSince": "2026-12-04",
-      "reason": "Host sizing, overflow placement, graph fan-out, and component-level notification/KPI consumers."
+      "reason": "Graph fan-out admits 11 local tasks, transfers three envelopes and drains two queued tasks. A restarted worker redispatches its in-flight task. Injected transport write failures and successes share one persisted notification queue across a consumer restart, with concurrency and hourly output KPIs."
     }
   }
 }

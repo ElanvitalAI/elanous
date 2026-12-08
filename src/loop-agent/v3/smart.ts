@@ -36,6 +36,8 @@ import { kpiOk, HOUR_MS, MINUTE_MS } from '../../kit/kpi/index.js';
 import type { AgentKpi, AgentSoul, CompiledAgent } from './agent-yaml.js';
 import { scaleHourlyTurnBudget, superTurnsFactorFor, type SuperTurnsPolicy } from '../voice-turns-budget.js';
 import { promoteRecurringLessons, type LessonPromotionSweepResult } from './learn-knowhow-node.js';
+import { jevDecide, jevSite, jevSiteQuestion, jevTopChoice } from '../../kit/jev-decide/index.js';
+import type { JevBreaker, JevDecideDeps, JevSitesTable } from '../../kit/jev-decide/index.js';
 
 export { HOOK_POLICIES } from './node-kinds.js';
 
@@ -271,8 +273,9 @@ export interface Choice {
   readonly lesson: string | null;
   /** Top two within the ambiguity margin (the LLM judgment node's question). */
   readonly ambiguous: readonly [string, string] | null;
-  readonly judgedBy: 'default' | 'score' | 'llm' | 'fallback';
-  readonly fallback?: 'router-unavailable' | 'over-budget' | 'llm-error' | 'llm-invalid';
+  readonly judgedBy: 'default' | 'score' | 'llm' | 'jev' | 'fallback';
+  readonly fallback?: 'router-unavailable' | 'over-budget' | 'llm-error' | 'llm-invalid'
+    | 'jev-below-threshold' | 'jev-unavailable' | 'jev-invalid';
   readonly model?: string;
 }
 
@@ -323,15 +326,56 @@ export function judgePrompt(i: { cfg: SmartConfig; choice: Choice; intent: Inten
   return { system, user };
 }
 
-export async function judge(i: { cfg: SmartConfig; choice: Choice; intent: Intent; l0: string; router: Router | null; state: SmartState; now: Date; facts?: string; situation?: SituationPort }): Promise<Choice> {
+/** TC fence (JEV-SITE-LOOP-SMART-JUDGE · «보안4 판단에 Jev 단독 사용 금지»): a candidate action whose id names security
+ *  (security-review · escalate-security …) keeps the existing LLM router turn — Jev never sees it. */
+export const isSecurityAction = (id: string): boolean => id.toLowerCase().includes('security');
+
+/** Jev injection for judge() — sims pass a transport ⊕ breaker ⊕ site table ⊕ log; live passes nothing
+ *  (readJevSites + the live breaker + debug.log). */
+export interface JevJudgeDeps {
+  readonly transport?: JevDecideDeps['transport'];
+  readonly breaker?: JevBreaker;
+  readonly table?: JevSitesTable;
+  readonly log?: (event: string, data: Record<string, unknown>) => void;
+  readonly now?: () => number;
+}
+
+/** The Jev site id of the loop agent's ambiguous plan band (a graphs/policies/jev-sites.yaml row). */
+export const SMART_JUDGE_JEV_SITE = 'loop-agent.smart-judge';
+
+/** The Jev judgment of the ambiguous band (JEV-SITE-LOOP-SMART-JUDGE): one choice over the two candidate action ids ·
+ *  p ≥ the site's threshold adopts it (judgedBy jev) · below threshold / unavailable / an action id the site never
+ *  declared = the deterministic score top (judgedBy fallback · the reason is on the choice). Budget-free — a cap-0
+ *  agent (llm_per_hour 0 · land-graph 등) is judged too; a broken/missing site table falls back (never blocks). */
+export async function jevJudge(i: { cfg: SmartConfig; choice: Choice; intent: Intent; l0: string; state: SmartState; jev?: JevJudgeDeps }): Promise<Choice> {
+  const c = i.choice; const [a, b] = c.ambiguous!;
+  const site = jevSite(SMART_JUDGE_JEV_SITE, i.jev?.table);
+  const q = jevSiteQuestion(site, 'pick', { [a]: null, [b]: null });
+  if (!q) return { ...c, judgedBy: 'fallback', fallback: 'jev-unavailable', why: `${c.why} · Jev no-question → 점수 1위` };
+  const r = await jevDecide(
+    { site, state: { agent: i.cfg.agent, intent: i.intent.intent, receiver: i.intent.to, candidates: [a, b], scores: c.scores, why: c.why }, questions: { pick: q } },
+    { ...(i.jev?.transport ? { transport: i.jev.transport } : {}), ...(i.jev?.breaker ? { breaker: i.jev.breaker } : {}), ...(i.jev?.table ? { table: i.jev.table } : {}), ...(i.jev?.log ? { log: i.jev.log } : {}), ...(i.jev?.now ? { now: i.jev.now } : {}) },
+  );
+  if (!r.ok) return { ...c, judgedBy: 'fallback', fallback: 'jev-unavailable', why: `${c.why} · Jev ${r.reason} → 점수 1위` };
+  const top = jevTopChoice(r.response.answers.pick);
+  const actDef = top.word === a || top.word === b ? i.cfg.actions.find(x => x.id === top.word) : undefined;
+  if (!actDef) return { ...c, judgedBy: 'fallback', fallback: 'jev-invalid', why: `${c.why} · Jev ${top.word ?? '∅'}(미선언 id) → 점수 1위`, model: r.model };
+  if (top.p < site.threshold) return { ...c, judgedBy: 'fallback', fallback: 'jev-below-threshold', why: `${c.why} · Jev ${actDef.id} p=${top.p} < ${site.threshold} → 점수 1위`, model: r.model };
+  return { ...c, action: actDef.id, to: targetOf(actDef, i.intent, i.l0), why: `${c.why} · Jev (${r.model}) → ${actDef.id} p=${top.p}`, judgedBy: 'jev', model: r.model };
+}
+
+export async function judge(i: { cfg: SmartConfig; choice: Choice; intent: Intent; l0: string; router: Router | null; state: SmartState; now: Date; facts?: string; situation?: SituationPort; jev?: JevJudgeDeps; securityAction?: (id: string) => boolean }): Promise<Choice> {
   const c = i.choice;
   if (!c.ambiguous) return c;
+  const [a, b] = c.ambiguous;
+  const sec = i.securityAction ?? isSecurityAction;
+  if (!sec(a) && !sec(b)) return jevJudge({ cfg: i.cfg, choice: c, intent: i.intent, l0: i.l0, state: i.state, ...(i.jev ? { jev: i.jev } : {}) });
+  // security-4 band: the LLM router turn (budget-capped) as before — Jev never judges it.
   if (!i.router) return { ...c, judgedBy: 'fallback', fallback: 'router-unavailable' };
   const nowMs = i.now.getTime();
   i.state.llmTurns = i.state.llmTurns.filter(t => nowMs - t < HOUR_MS);
   if (i.state.llmTurns.length >= i.cfg.llmPerHour) return { ...c, judgedBy: 'fallback', fallback: 'over-budget' };
   i.state.llmTurns.push(nowMs);
-  const [a, b] = c.ambiguous;
   const port = i.situation ?? liveSituationPort;
   const { system, user } = judgePrompt({ cfg: i.cfg, choice: c, intent: i.intent, ...(i.facts ? { facts: i.facts } : {}), primer: port.primer(), situation: port.tail(i.cfg.agent) });
   try {

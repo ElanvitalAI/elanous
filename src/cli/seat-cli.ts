@@ -1,3 +1,4 @@
+import type { HqDeps } from '../hq/hq.js';
 import type { Command } from 'commander';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -9,7 +10,7 @@ import { defaultMsgStorePath } from '../msg/msg-store.js';
 import { parseKnowhowItems, splitKnowhow } from '../seat-loop/seat-knowhow.js';
 import { auditSeatContracts, contractLine, liveContractInputs, liveSeatContract, pruneCandidates, renameTargetName, type SeatContract } from '../kit/seat-area/contract.js';
 import { kindOfCommand } from '../els/foreground.js';
-import { shellExecsAgent } from '../els/core.js';
+import { shellExecsAgent } from '../els/pane-seat-identity.js';
 
 export { collectSeatBootSections, renderSeatBootCard, scopeStopBootRows, seatContractSection, seatStateRootOf, type SeatBootSection } from '../seat/seat-boot-card.js';
 
@@ -196,7 +197,7 @@ export async function liveElsPanes(): Promise<Array<{ seat: string; address: str
   return (await liveElsList())?.panes ?? null;
 }
 
-export function registerSeatBootCommands(command: Command, options: { home?: () => string; contextNow?: () => unknown; msgPath?: () => string; repoRoot?: () => string; now?: () => Date; livePanes?: () => Promise<Array<{ seat: string; address: string; kind?: string }> | null>; herdrLive?: () => ReadonlySet<string> | null } = {}): void {
+export function registerSeatBootCommands(command: Command, options: { home?: () => string; contextNow?: () => unknown; msgPath?: () => string; repoRoot?: () => string; now?: () => Date; livePanes?: () => Promise<Array<{ seat: string; address: string; kind?: string }> | null>; herdrLive?: () => ReadonlySet<string> | null } = {}, hqDeps?: HqDeps): void {
   command.command('boot <seat>').description('현재 자리 카드 — 허용된 메타데이터만 읽기 전용 표시')
     .option('--agent <agent>', '에이전트(codex|elanous|claude) — 주면 L1 빠른 길 ⊕ L3 암묵지를 붙인다')
     .action(async (rawSeat: string, flags: { agent?: string }) => {
@@ -458,7 +459,10 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
     .option('--from <seat>', 'the vetoing steward seat (default: ELANOUS_TRACK, then this directory\'s seat)')
     .option('--version <v>', 'release checklist version (default: the current release)')
     .option('--json', 'print the result as JSON')
-    .action(async (cellId: string, flags: { reason: string; to?: string; from?: string; version?: string; json?: boolean }) => {
+    .option('--hq-override', 'Override the HQ lease check and log the override')
+    .action(async (cellId: string, flags: { reason: string; to?: string; from?: string; version?: string; json?: boolean; hqOverride?: boolean }) => {
+      const { hqCliWriteAllowed } = await import('../hq/hq.js');
+      if (!hqCliWriteAllowed('seat veto', flags.hqOverride, hqDeps)) return;
       const { resolveSeatId } = await import('../tui/seat-mail-boot.js');
       const actor = (flags.from ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
       const { seatVeto } = await import('../seat/seat-veto.js');

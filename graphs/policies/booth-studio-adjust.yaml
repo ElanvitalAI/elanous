@@ -1,0 +1,15 @@
+# BOOTH-PHOTO-ADJUST (class demo «사진 부분 수정» · 내부 문서 `BOOTH-STUDIO` §3 · §4b (c) canvas path first).
+# Non-destructive photo adjustments, read by apps/desktop/src/booth-studio/photo-adjust.ts (a malformed pack throws at
+# load · the renderer bundle inlines this file at build time). Each slider value maps to a CSS canvas filter:
+#   brightness / contrast / saturate = base + value × scale (%) · temperature → sepia(|value| × sepia_scale %) and
+#   hue-rotate(value × hue_scale deg) (warm = positive).
+version: 1
+
+# The edited picture's long side is at most this many pixels.
+max_px: 2048
+
+adjustments:
+  brightness: { default: 0, min: -100, max: 100, step: 5, base: 100, scale: 1 }
+  contrast: { default: 0, min: -100, max: 100, step: 5, base: 100, scale: 1 }
+  saturation: { default: 0, min: -100, max: 100, step: 5, base: 100, scale: 1 }
+  temperature: { default: 0, min: -100, max: 100, step: 5, sepia_scale: 0.4, hue_scale: -0.3 }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { simCli } from '../ux-sim/in-process-cli.js';
 import { Command } from 'commander';
 import { registerTriggerCommands, triggerTickCommand } from './trigger-cli.js';
 import { openTriggerRegistry, registerTrigger, requestFire, triggerDeclDefaults, type TriggerDecl } from './trigger-registry.js';
@@ -30,7 +31,7 @@ test('list shows recorded skips per hour in text after a manual re-arm', async (
   const db = openTriggerRegistry(dir);
   try {
     const { goalDeadlineMin, maxAttempts, backoffSec, cutoverAfter, staleAfterMin } = triggerDeclDefaults();
-    registerTrigger(db, { graphId, file: 'graphs/memo-status.yaml', owner: 'SIM-OWNER', cron: '* * * * *',
+    registerTrigger(db, { graphId, file: 'graphs/memo-status.yaml', owner: 'SIM-OWNER', cron: '*/5 * * * *',
       timeZone: 'UTC', goal: { kind: 'file-mtime', path: 'goal' }, goalDeadlineMin, maxAttempts, backoffSec, cutoverAfter, staleAfterMin });
     db.query(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, memo_skipped_at)
       VALUES (?, ?, 'live', 'memo-skipped', 0, ?, ?)`).run(graphId, at, at, at);
@@ -40,6 +41,14 @@ test('list shows recorded skips per hour in text after a manual re-arm', async (
     await p.parseAsync(['loop', 'trigger', 'list'], { from: 'user' });
     expect(logs[0]?.split('\t').at(-1)).toBe('skipped/h');
     expect(logs[1]?.split('\t').at(-1)).toBe('1');
+    expect(logs[1]?.split('\t').slice(-3)).toEqual(['1200000', '599999', '1']);
+    const result = await simCli(['--config-dir', dir, 'loop', 'trigger', 'list', '--state-root', dir, '--json'], {
+      mode: 'spawn', stateRoot: dir, injectTestFlag: false, allowPaths: [['loop', 'trigger', 'list']],
+    });
+    expect({ code: result.exitCode, stderr: result.stderr }).toMatchObject({ code: 0 });
+    expect(JSON.parse(result.stdout)).toEqual([expect.objectContaining({
+      graphId, memo: { policyMaxSkipMs: 1_200_000, effectiveMaxSkipMs: 599_999 },
+    })]);
   } finally { db.close(); }
 });
 

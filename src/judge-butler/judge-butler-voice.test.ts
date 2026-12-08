@@ -531,7 +531,7 @@ describe('JUDGE-TICK-BUDGET — the tick ends inside its budget; own runs never 
     const r = await wakeButler({ view: w.view(), ports, cards: loadCards() });
     expect(runs).toEqual([{ cell: 'B-0', timeoutMs: 240_000 }]); // capped at the room left, never the old flat 600 s
     expect(r.tick.signed.length).toBe(61); // every signable cell signs — the runs never block a sign
-    expect(r.tick.budget).toEqual({ limitSec: 240, usedSec: 180, deferredRuns: 2 });
+    expect(r.tick.budget).toEqual({ limitSec: 240, usedSec: 180, deferredRuns: 2, deferredSigns: 0 }); // JUDGE-TICK-COMPLETE (#43323) field
     const sent = w.memory.readState().sent;
     expect(Object.keys(sent).filter(k => k.startsWith('e4:')).length).toBe(1); // deferred cells carry no retry mark
   });

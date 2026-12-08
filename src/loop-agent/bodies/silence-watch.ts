@@ -32,6 +32,10 @@
 //          shape · structured fields only) — the KPI never counts a notice, no notice is rung or bounced, and a notice
 //          stored before the policy (needsAck=1) is closed by `close-notice` (the per-id ack `done` · at most
 //          notice_close_max per seat a run · journaled with the prior ack state · undo = `reopen-notice` puts it back).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { liveSystemSenders, PACKAGE_ROOT } from '../../kit/mail-route/system-senders.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { pn } from '../policy-context.js';
@@ -103,7 +107,41 @@ const ANSWER_LINE: Readonly<Record<LedgerAnswer['why'], string>> = { 'receiver-w
 export const BOUNCE_IDS_SHOWN = 10; // 출처: 우편 한 줄 = ❓🚨✅ 한 줄만(seat-message-granularity 11-04) — 나머지는 «외 N»
 export const bounceNoticeKey = (to: string, recipient: string, now: Date): string => `silence-bounce:${to}:${recipient}:${now.toISOString().slice(0, 10)}`;
 
-export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
+const skipPolicyPath = join(PACKAGE_ROOT, 'graphs/policies/silence-watch-sources.yaml');
+
+interface SkipRecipients {
+  readonly globs: readonly Bun.Glob[];
+  readonly systemSenders: boolean;
+  readonly extra: ReadonlySet<string>;
+}
+
+const normalizeRecipient = (to: string): string => to.trim().toUpperCase();
+
+function isWindowlessRecipient(to: string, policy: SkipRecipients | null, systemSenders: ReadonlySet<string>): boolean {
+  if (!policy) return false;
+  const address = normalizeRecipient(to);
+  return (policy.systemSenders && systemSenders.has(address)) || policy.extra.has(address) ||
+    policy.globs.some(glob => glob.match(address));
+}
+
+function readSkipRecipients(path: string): SkipRecipients {
+  const raw = parseYaml(readFileSync(path, 'utf8')) as { version?: unknown; skip_recipients?: unknown } | null;
+  if (raw?.version !== 1) throw new Error('expected silence-watch-sources version 1');
+  const row = raw.skip_recipients as { globs?: unknown; system_senders?: unknown; extra?: unknown } | null | undefined;
+  const isList = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every(v => typeof v === 'string' && v.trim().length > 0);
+  if (!row || !isList(row.globs) || typeof row.system_senders !== 'boolean' || !isList(row.extra)) {
+    throw new Error('skip_recipients requires globs and extra string lists and a system_senders boolean');
+  }
+  return {
+    globs: row.globs.map(pattern => new Bun.Glob(normalizeRecipient(pattern))),
+    systemSenders: row.system_senders,
+    extra: new Set(row.extra.map(normalizeRecipient)),
+  };
+}
+
+export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateRoot, env.card.address), policyPath = skipPolicyPath): AgentBody {
+  let skipsRecipient = (_to: string): boolean => false;
   let mails = new Map<number, OverdueMail & { reader: boolean | null; answer: LedgerAnswer | null }>();
   let notices = new Map<number, OpenNotice>();
   const answerOf = (m: OverdueMail): LedgerAnswer | null => {
@@ -122,17 +160,29 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     // other sender after sla_min — the store read uses the smaller one, the filter below decides per mail.
     const slaAll = pn('sla_min'); const slaOp = pn('sla_min_op');
     const all = deps.overdue(ctx.now, Math.min(slaAll, slaOp));
+    // The policy and declared senders are the basis for the tick summary and every mail action.
+    let policy: SkipRecipients | null = null;
+    let warning: string | undefined;
+    try { policy = readSkipRecipients(policyPath); }
+    catch (error) {
+      const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      warning = `Warning: windowless recipient policy unavailable, using legacy behavior (${reason})`;
+    }
+    const systemSenders = policy?.systemSenders ? liveSystemSenders() : new Set<string>();
+    skipsRecipient = to => isWindowlessRecipient(to, policy, systemSenders);
     const stalled = deps.stalled(ctx.now);
     let releasePhase: ReleasePhaseSilence | null = null;
     try { releasePhase = deps.releasePhase ? deps.releasePhase(ctx.now) : null; } catch { releasePhase = null; }
     let mainRed: MainRedSilence | null = null;
     try { mainRed = deps.mainRed ? deps.mainRed(ctx.now) : null; } catch { mainRed = null; }
-    if (all === null) { mails = new Map(); notices = new Map(); return { kpi: null, subjects: [], facts: ['우편 원장 읽기 실패 → 모름'] }; }
+    if (all === null) { mails = new Map(); notices = new Map(); return { kpi: null, subjects: [], facts: ['우편 원장 읽기 실패 → 모름'], ...(warning ? { summary: warning } : {}) }; }
     let noticeRows: OpenNotice[] | null = [];
     try { noticeRows = deps.notices ? deps.notices(ctx.now, pn('sla_min')) : []; } catch { noticeRows = null; }
     // a notice the L0 reopened stays open (its classification is the policy file's · this agent never closes it twice)
     notices = new Map((noticeRows ?? []).filter(n => n.to !== env.card.address && mayCloseNoticeFor(n.to) && !ctx.state.acted[reopenKey(n.id)]).map(n => [n.id, n]));
-    const rows = all.filter(m => m.to !== env.card.address && m.ageMin >= (m.from === 'OP' ? slaOp : slaAll));
+    const due = all.filter(m => m.to !== env.card.address && m.ageMin >= (m.from === 'OP' ? slaOp : slaAll));
+    const rows = due.filter(m => !skipsRecipient(m.to));
+    const summary = `skipped windowless ${due.length - rows.length}${warning ? ` · ${warning}` : ''}`;
     const readers = deps.readers(ctx.now, [...new Set(rows.map(m => m.to))]);
     mails = new Map(rows.map(m => [m.id, { ...m, reader: readers?.get(m.to) ?? null, answer: answerOf(m) }]));
     const open = [...mails.values()].filter(m => !ctx.state.acted[bounceKey(m.id)]);
@@ -159,7 +209,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     ];
     const patterns = [...byTo].filter(([, n]) => n >= 3).map(([to]) => ({ key: `silent:${to}`,
       lesson: `${to} 는 요청을 반복해서 ${pn('sla_min')}분 넘게 묵힌다 — 초인종으로는 안 깨어난다. 그 자리의 깨움 경로(탭·초인종 감시)를 OP 가 먼저 본다.` }));
-    return { kpi: open.length, subjects, facts, patterns };
+    return { kpi: open.length, subjects, facts, patterns, summary };
   };
 
   const plan = (obs: Observation, ctx: { state: { acted: Record<string, string> } }): PlannedAction[] => {
@@ -289,7 +339,11 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       },
     },
   };
-  return { observe, plan, actions };
+  return {
+    observe, plan, actions,
+    // Historical readbacks may predate the policy. Skip their checks without writing a receipt.
+    skipReadback: rb => (rb.action === 'redeliver' || rb.action === 'bounce') && skipsRecipient(rb.target),
+  };
 }
 
 // ── live deps ────────────────────────────────────────────────────────────────────────────────────────────────────────

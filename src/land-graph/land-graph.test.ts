@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
+import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, planPostLandReviews, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
+
+import { DEFAULT_SECURITY_FU_POLICY } from './post-land-security-fu.js';
 
 const pr = { number: 40001, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] };
 const receipt = { dir: '/r/40001-aaaaaaaaaaaa-minim5', head: 'a'.repeat(40), host: 'minim5', focused: ['src/x.test.ts'], rawDir: '/raw' };
@@ -567,4 +569,20 @@ describe('land tick feeds its own freshness and slot signal', () => {
     expect(recovered.decisions[0]?.action).toBe('wait');
     expect(recovered.incremental?.evaluated).toBe(1);
   });
+});
+
+test('post-land readback scores findings at the threshold and continues reading overdue reviews', () => {
+  const queued = { at: '2026-12-04T00:00:00Z', pr: pr.number, head: pr.head, mode: 'live', event: 'post-land-review', why: 'queued review-id' } as const;
+  const opts = { receiptLine: 'skip', nowMs: Date.parse('2026-12-07T00:00:00Z'), readbackMaxH: 48 };
+  expect(planPostLandReviews([queued], opts).verdicts[0]?.kind).toBe('overdue');
+  const overdue = { ...queued, event: 'post-land-reviewed', why: 'overdue · no review' } as const;
+  expect(planPostLandReviews([queued, overdue], opts).verdicts).toEqual([]);
+  for (const [weight, kind] of [[0.6, 'security-fu'], [0.5, 'clear']] as const) {
+    const plan = planPostLandReviews([queued, overdue], {
+      ...opts,
+      scoring: { weights: { ...DEFAULT_SECURITY_FU_POLICY.weights, auth: weight }, threshold: 0.6 },
+      terra: () => ({ verdict: 'fail', securityFindings: ['auth: missing check'] }),
+    });
+    expect(plan.verdicts[0]?.kind).toBe(kind);
+  }
 });

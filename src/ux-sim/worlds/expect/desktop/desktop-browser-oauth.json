@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-OAUTH-ADAPTER": {
+      "expect": "green",
+      "reason": "A sign-in is approved in a hidden tab of the desktop browser (account chooser → consent → loopback callback returned, its navigation cancelled, nothing on screen; popups followed); 2-step, unknown and ambiguous pages go to the person's tabs; bad requests and a second run are refused; body login tries desktop → Aside → the person.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

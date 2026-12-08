@@ -98,3 +98,41 @@ const onChange: SimWorldScenario = {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [routedByFacts, maintReserved, ledgerFault, onChange];
+
+export type HostFactsAcceptanceCategory = 'normal' | 'edge' | 'fault';
+
+export interface HostFactsAcceptanceScenario {
+  readonly id: string;
+  readonly title: string;
+  readonly category: HostFactsAcceptanceCategory;
+  readonly world: 'machine-infra';
+  readonly module: 'src/ux-sim/sim-world/machine-infra/host-facts-scenarios.ts';
+  readonly simRef: string;
+  readonly simCommand: string;
+}
+
+const SCENARIO_CATEGORIES: Readonly<Record<string, HostFactsAcceptanceCategory>> = {
+  'HOSTFACTS-ROUTED': 'normal',
+  'HOSTFACTS-MAINT-RESERVED': 'edge',
+  'HOSTFACTS-LEDGER-FAULT': 'fault',
+  'HOSTFACTS-ON-CHANGE': 'normal',
+};
+
+/** Enumerate every parent acceptance scenario represented by `host-facts-scenarios.ts`. */
+export function listHostFactsAcceptanceScenarios(): readonly HostFactsAcceptanceScenario[] {
+  return simWorldScenarios.map((scenario) => {
+    const category = SCENARIO_CATEGORIES[scenario.id];
+    if (!category) {
+      throw new Error(`Missing acceptance category for host-facts scenario: ${scenario.id}`);
+    }
+    return {
+      id: scenario.id,
+      title: scenario.title,
+      category,
+      world: 'machine-infra',
+      module: 'src/ux-sim/sim-world/machine-infra/host-facts-scenarios.ts',
+      simRef: `machine-infra/${scenario.id}`,
+      simCommand: `eln sim run machine-infra/${scenario.id}`,
+    };
+  });
+}

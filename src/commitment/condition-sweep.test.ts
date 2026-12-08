@@ -1,13 +1,14 @@
 // COND-WATCH sweep 시험 — 가짜 시계 · 임시 깨우개 디렉터리 · 가짜 탐침 · 가짜 notice. 기대값은 독립 리터럴(제품 상수 재사용 0).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { CommitmentLedger } from './ledger.js';
 import { findPregateReceipt } from './pregate-receipt-dir.js';
 import { listOpenConditions, loadConditionSweepPolicy, parseConditionSweepPolicy, sweepConditions, writeSweepReport } from './condition-sweep.js';
-import { armWaker, listWakers, retireStaleWaker, type SelfTimerDeps, type WaitProbes } from '../msg/self-timer-watch.js';
+import { armWaker, defaultWaitProbes, listWakers, retireStaleWaker, type SelfTimerDeps, type WaitProbes } from '../msg/self-timer-watch.js';
+import { recordWorldEvents, resetResourceLedgerCache, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { registerCommitmentCommands } from '../cli/commitment-cli.js';
 import { watchSweep } from '../loops/trigger-nodes.js';
 
@@ -254,5 +255,92 @@ describe('sweep policy pack (graphs/policies/condition-sweep.yaml · YAML-FIRST)
     expect(() => parseConditionSweepPolicy('version: 1\nsweep: { stale_min: 30, max_wakes: 20 }\n')).toThrow('sweep.max_probes');
     expect(() => parseConditionSweepPolicy('version: 2\nsweep: { stale_min: 30, max_wakes: 20, max_probes: 60 }\n')).toThrow('version');
     expect(() => parseConditionSweepPolicy('version: 1\nsweep: { stale_min: -1, max_wakes: 20, max_probes: 60 }\n')).toThrow('sweep.stale_min');
+  });
+});
+
+describe('WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2: sweep acceptance matrix', () => {
+  test('dry-run, live sweep, and stale retirement reject stale and unreachable receipts without closing commitments', async () => {
+    const w = world();
+    w.deps.probes = defaultWaitProbes(w.root);
+    const prevGreenEnv = process.env.ELANOUS_PREGATE_GREEN_DIR;
+    process.env.ELANOUS_PREGATE_GREEN_DIR = w.greenDir;
+    try {
+      const ledgerFile = resourceLedgerPath(w.root);
+      recordWorldEvents([
+        {
+          event: 'world-sweep',
+          at: new Date(T0 - 5 * MIN).toISOString(),
+          by: 'loop:guardian',
+          scope: 'sim-host-unreachable',
+          ok: false,
+          error: 'unreachable',
+          appeared: [],
+          gone: [],
+          beats: {},
+          counts: {},
+        },
+        {
+          event: 'world-sweep',
+          at: new Date(T0 - 5 * MIN).toISOString(),
+          by: 'loop:guardian',
+          scope: 'sim-host-reachable',
+          ok: true,
+          appeared: [],
+          gone: [],
+          beats: {},
+          counts: {},
+        },
+      ], ledgerFile);
+      resetResourceLedgerCache();
+
+      const putReceipt = (pr: number, head12: string, host: string, finishedAtMs: number) => {
+        const lane = join(w.greenDir, `${pr}-${head12}-${host}`);
+        mkdirSync(lane, { recursive: true });
+        const file = join(lane, 'receipt.json');
+        writeFileSync(file, JSON.stringify({ pr, head: head12.repeat(4).slice(0, 40), host, finishedAt: new Date(finishedAtMs).toISOString() }));
+        const ts = new Date(finishedAtMs);
+        utimesSync(file, ts, ts);
+        utimesSync(lane, ts, ts);
+        return lane;
+      };
+
+      const staleWaker = w.arm('TC', 'pregate-receipt:44001', 120 * MIN);
+      const unreachWaker = w.arm('TC', 'pregate-receipt:44002', 120 * MIN);
+      const goodWaker = w.arm('TC', 'pregate-receipt:44003', 120 * MIN);
+
+      putReceipt(44001, 'aaaaaaaaaaaa', 'sim-host-reachable', T0 - 60 * MIN);
+      putReceipt(44002, 'bbbbbbbbbbbb', 'sim-host-unreachable', T0 + MIN);
+      const goodLane = putReceipt(44003, 'cccccccccccc', 'sim-host-reachable', T0 + 2 * MIN);
+      w.advance(5 * MIN);
+
+      const shadow = await sweepConditions({ dryRun: true }, w.deps);
+      expect(shadow.counts).toEqual({ pending: 2, 'would-fire': 1 });
+      expect(shadow.rows.find(r => r.wakerId === staleWaker.id)?.evidence).toContain('stale-receipt');
+      expect(shadow.rows.find(r => r.wakerId === unreachWaker.id)?.evidence).toContain('host-unreachable');
+      expect(shadow.rows.find(r => r.wakerId === goodWaker.id)?.evidence).toBe(`receipt ${goodLane}`);
+
+      const live = await sweepConditions({}, w.deps);
+      expect(live.counts).toEqual({ pending: 2, fired: 1 });
+      expect(live.rows.find(r => r.wakerId === staleWaker.id)?.evidence).toContain('stale-receipt');
+      expect(live.rows.find(r => r.wakerId === unreachWaker.id)?.evidence).toContain('host-unreachable');
+      expect(w.ledger.get('TC', staleWaker.commitmentId)!.status).toBe('open');
+      expect(w.ledger.get('TC', unreachWaker.commitmentId)!.status).toBe('open');
+      expect(w.ledger.get('TC', goodWaker.commitmentId)!.status).toBe('done');
+      expect(w.notices).toHaveLength(1);
+
+      // Push past horizon + stale window; rejected watches retire stale-cancelled and commitments stay open.
+      w.advance(160 * MIN);
+      const staleSweep = await sweepConditions({}, w.deps);
+      expect(staleSweep.counts).toEqual({ 'stale-cancelled': 2 });
+      expect(staleSweep.rows.find(r => r.wakerId === staleWaker.id)?.evidence).toContain('stale-receipt');
+      expect(staleSweep.rows.find(r => r.wakerId === unreachWaker.id)?.evidence).toContain('host-unreachable');
+      expect(w.ledger.get('TC', staleWaker.commitmentId)!.status).toBe('open');
+      expect(w.ledger.get('TC', unreachWaker.commitmentId)!.status).toBe('open');
+      expect(w.notices).toHaveLength(1);
+    } finally {
+      resetResourceLedgerCache();
+      if (prevGreenEnv === undefined) delete process.env.ELANOUS_PREGATE_GREEN_DIR;
+      else process.env.ELANOUS_PREGATE_GREEN_DIR = prevGreenEnv;
+    }
   });
 });

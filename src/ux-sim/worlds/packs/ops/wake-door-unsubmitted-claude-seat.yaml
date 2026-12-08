@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WAKE-DOOR-UNSUBMITTED-CLAUDE-SEAT
+    module: src/ux-sim/sim-world/ops/wake-door-unsubmitted-claude-seat.ts

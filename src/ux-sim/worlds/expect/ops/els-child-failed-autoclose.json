@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-CHILD-FAILED-AUTOCLOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Failed children leave parent results and close after a longer delay while pinned children and graph end cards remain."
+    }
+  }
+}

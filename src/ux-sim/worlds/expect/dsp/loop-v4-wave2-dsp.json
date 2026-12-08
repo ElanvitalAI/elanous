@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/LOOP-V4-WAVE2-DSP": {
+      "expect": "green",
+      "greenSince": "2026-12-08 (LOOP-V4-WAVE2-DSP)",
+      "reason": "DSP main tick completes within tick_budget_sec, dispatches assign/claim work in bounded threads with visible threads.json KPIs, preserves ownership and claim idempotency, and opens one RUN-DOCTOR incident on stop across seeds 1-5."
+    }
+  }
+}

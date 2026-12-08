@@ -73,7 +73,7 @@ test('freshness block is required', () => {
 test('freshness limits are clamped and stale facts are classified', () => {
   const custom = source.replace(/max_behind: 150/, 'max_behind: 10.5')
     .replace(/pretsc_behind: 30/, 'pretsc_behind: 40')
-    .replace(/pretsc_timeout_sec: 300/, 'pretsc_timeout_sec: -1');
+    .replace(/pretsc_timeout_sec: 600/, 'pretsc_timeout_sec: -1');
   expect(parseLandTrainPolicy(custom).freshness)
     .toMatchObject({ maxBehind: 10, pretscBehind: 10, pretscTimeoutSec: 1 });
   expect(staleReason(facts(150, 6), policy.freshness)).toBeNull();

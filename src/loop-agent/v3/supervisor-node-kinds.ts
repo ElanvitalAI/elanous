@@ -73,6 +73,10 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775 · after #42111 위험 국면 프로토콜): any agent.yaml whose body names this
   // kind answers COS's «위험 국면 상황 보고 요청» mail for its own risk-phase respondent address inside the 10-minute
   // deadline (src/kit/risk-phase/respond.ts ⊕ live.ts liveRiskReportRespond · graphs/policies/risk-phase.yaml report:).
+  'dsp.supply-watermark': {
+    kind: 'dsp.supply-watermark', status: 'ready',
+    describe: 'DSP supply watermark: observe the train and fleet, place one disjoint batch, or signal BRD',
+  },
   'risk-report.respond': {
     kind: 'risk-report.respond', status: 'ready',
     describe: 'risk-phase report auto-answer (kit/risk-phase respond.ts) — an unanswered «위험 국면 상황 보고 요청» addressed to this seat in the active phase → one 3-line answer (KPI · 막힌 것 · 필요한 결정 · fallback 정상 운영/없음/없음) through the same door `eln risk report` uses (recordReport) · never answers another seat · fail-open (never blocks the tick)',

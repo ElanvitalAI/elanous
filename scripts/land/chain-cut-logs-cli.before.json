@@ -1,0 +1,75 @@
+{
+  "baseCommit": "236526ec9f2562a8976a61fb40bb3bd5151ad2bf",
+  "commands": [
+    "bun scripts/land/tsc-radius.ts graph",
+    "bun scripts/land/tsc-radius.ts graph --why src/cli/logs-cli.ts"
+  ],
+  "largestScc": 1479,
+  "closureP50": 78,
+  "subject": {
+    "path": "src/cli/logs-cli.ts",
+    "inLargestScc": true,
+    "closure": 4057,
+    "fanIn": 25,
+    "fanOut": 31
+  },
+  "cycleEdgesTargetedForRemoval": [
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/self-implement/graph-templates.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/self-implement/run-ledger.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/turn-life-trace.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-warm-reuse-stats.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-timeline.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-tool-durations.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-model-input.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-degenerate.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-fields.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-unclosed.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    },
+    {
+      "from": "src/cli/logs-cli.ts",
+      "to": "src/cli/logs-abandoned-draft-prs.ts",
+      "basis": "direct edge with both endpoints in largest SCC; candidate cut, not proof that this edge alone breaks all cycles"
+    }
+  ],
+  "rawGraph": "TSC_GRAPH files=9637 edges=37809 buildMs=5473 closureMs=204 sccs=7997 largestScc=1479 closure p50=78 p75=4058 mean=1691 p90=4060 max=6141",
+  "rawWhy": "TSC_GRAPH files=9637 edges=37809 buildMs=3978 closureMs=131 sccs=7997 largestScc=1479 closure p50=78 p75=4058 mean=1691 p90=4060 max=6141\nTSC_WHY src/cli/logs-cli.ts closure=4057 inLargestScc=true fanIn=25 fanOut=31\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/log-store.ts closure=6 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/instance-registry.ts closure=37 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/record.ts closure=2 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/render-categories.ts closure=1 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/scoped-level.ts closure=36 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/time/clock.ts closure=3 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/user-config.ts closure=127 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/harness/harness-space.ts closure=37 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/nexus/daemon-endpoint.ts closure=43 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/elanous-config-dir.ts closure=34 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/debug/log.ts closure=34 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/domains/logs-tool.ts closure=38 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/log-axis.ts closure=1 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-contract.ts closure=1 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/log-event-names.ts closure=1 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/remote-resolve.ts closure=37 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/remotes.ts closure=36 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/log-federation-cli.ts closure=42 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/mss/logging/log-federation.ts closure=41 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/domains/repeated-failure.ts closure=37 inLargestScc=false\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/self-implement/graph-templates.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/self-implement/run-ledger.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/turn-life-trace.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-warm-reuse-stats.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-timeline.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-tool-durations.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-model-input.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-degenerate.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-fields.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-unclosed.ts closure=4057 inLargestScc=true\nTSC_WHY_EDGE src/cli/logs-cli.ts \u2192 src/cli/logs-abandoned-draft-prs.ts closure=4057 inLargestScc=true"
+}

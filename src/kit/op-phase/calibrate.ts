@@ -9,6 +9,7 @@
 // engine) over seeds 1–5 (mean ± sd), a one-seed pre-filter when plans exceed prefilter_max · (7) best plan, diff, realistic target.
 import { simulate, type Structure, type StructureId } from '../../ux-sim/sim-world/fed-org/model.js';
 import { isResourceKnob, knobValue, rowId, signedResourcePlan, type ActivePhase, type CalibrationRow, type PhasePolicy, type PhaseRow, type PhaseSubscription, type PhaseTargets, type PlanResult, type ProposalRow, type SimKnob } from './index.js';
+import { diffSig } from './delegate.js';
 
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 
@@ -82,6 +83,38 @@ const stageOfUtil = (u: Record<string, number>, readyEmpty: number): string => {
 
 export interface CalibrateOut { readonly row: CalibrationRow; readonly table: string }
 
+/** Newest subscriber capacity is stronger than a throughput verdict when it reports sustained failure or extreme queue age. */
+export function capacityBottleneck(rows: readonly PhaseRow[], subs: readonly PhaseSubscription[], policy: PhasePolicy, bases: CalibrateInput['bases'] = {}): CalibrationRow['bottleneck'] | null {
+  const { capacityFailRatio, queueAgeXTarget } = policy.calibration;
+  if (capacityFailRatio === undefined && queueAgeXTarget === undefined) return null;
+  const candidates: { bottleneck: NonNullable<CalibrationRow['bottleneck']>; severity: number }[] = [];
+  for (const sub of subs) {
+    const c = [...rows].reverse().find(r => r.type === 'capacity' && r.actor === sub.actor);
+    if (!c || c.type !== 'capacity') continue;
+    const mapping = Object.values(policy.bottleneckOwner).find(b => b.owner === sub.actor && b.stage !== 'none');
+    if (!mapping) continue;
+    const { failed, executed, queue_age_min: age } = c.fields;
+    const target = bases[sub.actor]?.scale_queue_age_target_min ?? bases[sub.actor]?.queue_age_target_min;
+    if (capacityFailRatio !== undefined && typeof failed === 'number' && typeof executed === 'number' && executed > 0 && failed / executed >= capacityFailRatio)
+      candidates.push({ bottleneck: { ...mapping, from: `capacity ${sub.actor} failed ${failed}/${executed}` }, severity: failed / executed / Math.max(capacityFailRatio, 1e-6) });
+    else if (queueAgeXTarget !== undefined && typeof age === 'number' && typeof target === 'number' && target > 0 && age > target * queueAgeXTarget)
+      candidates.push({ bottleneck: { ...mapping, from: `capacity ${sub.actor} queue_age ${age}m/${target}m` }, severity: age / target / queueAgeXTarget });
+  }
+  return candidates.sort((a, b) => b.severity - a.severity)[0]?.bottleneck ?? null;
+}
+
+/** A rejected identical diff stays in the ledger, but cannot create another decision until its measured lands/h changes enough. */
+export function suppressedByRecentReject(rows: readonly PhaseRow[], sig: string, measured: { current: number | null; at: (time: string) => number | null }, now: Date, policy: PhasePolicy): boolean {
+  const quietH = policy.calibration.rejectedResendQuietH;
+  if (quietH === undefined || quietH <= 0) return false;
+  const rejected = [...rows].reverse().find(r => r.type === 'calibration' && r.decision === 'refused' && r.of &&
+    now.getTime() - Date.parse(r.at) >= 0 && now.getTime() - Date.parse(r.at) < quietH * 60 * MIN &&
+    rows.some(p => p.type === 'calibration' && p.id === r.of && diffSig(p) === sig));
+  if (!rejected) return false;
+  const before = measured.at(rejected.at);
+  return before !== null && before > 0 && (measured.current === null || Math.abs((measured.current / before - 1) * 100) < policy.calibration.effectMinPct);
+}
+
 /** The calibration: facts → effect → bottleneck → fit → plans → sim-world → best. Pure but for the injected world. */
 export function calibrate(i: CalibrateInput): CalibrateOut {
   const { policy, active } = i;
@@ -122,7 +155,7 @@ export function calibrate(i: CalibrateInput): CalibrateOut {
   // (3) binding stage (the newest verdict)
   const v = recent.at(-1)?.verdict ?? null;
   const own = v ? policy.bottleneckOwner[v] : undefined;
-  const bottleneck = own ? { stage: own.stage, owner: own.owner, from: `verdict ${v}` } : { stage: '?', owner: 'OP', from: v ? `verdict ${v}(표에 없음)` : '실측 없음' };
+  const bottleneck = capacityBottleneck(i.rows, i.subs, policy, i.bases) ?? (own ? { stage: own.stage, owner: own.owner, from: `verdict ${v}` } : { stage: '?', owner: 'OP', from: v ? `verdict ${v}(표에 없음)` : '실측 없음' });
   facts.push({ name: '병목', value: `${bottleneck.stage} → ${bottleneck.owner}${effect?.verdict === 'no-effect' ? ' · 직전 손잡이가 이 단계를 안 건드림' : ''}`, source: `${i.sources.verdicts} (${bottleneck.from})` });
 
   // (4) fit the world to the hour: the grid value of the binding stage closest to the measured lands
@@ -228,7 +261,14 @@ export function calibrate(i: CalibrateInput): CalibrateOut {
   if (best) facts.push({ name: '목표 현실성', value: realistic ? '최선안이 목표에 닿음' : `최선안 상한 착지 ${best.lands.mean}·초록 ${best.greens.mean} < 목표 — 목표 ${targets.landsPerHour}·${targets.greensPerHour} 로 조정 또는 병목 처방`, source: `sim-world ${dr.engine} 시드 ${dr.seeds.join(',')}` });
 
   const why = `병목 ${bottleneck.stage}(${bottleneck.from}) · 실측 착지 ${measuredLands ?? '?'}/${target.landsPerHour} · 초록 ${measuredGreens ?? '?'}/${target.greensPerHour}${effect && effect.deltaPct !== null ? ` · 직전 국면 효과 ${effect.deltaPct >= 0 ? '+' : ''}${effect.deltaPct}%` : ''}${best ? ` · 최선 «${best.name}» 착지 ${best.lands.mean}±${best.lands.sd} 초록 ${best.greens.mean}±${best.greens.sd}` : ''}`;
-  const row: CalibrationRow = { v: 1, id: rowId('calibration', at), type: 'calibration', at, by: policy.calibrator, why, decision: 'recommended', phase: active.phase,
+  const sig = diffSig({ phase: active.phase, diff });
+  const atReject = (time: string): number | null => {
+    const previous = i.verdicts.filter(v => Date.parse(v.at) <= Date.parse(time) && typeof v.lands === 'number').at(-1);
+    return previous?.lands ?? null;
+  };
+  const suppressed = suppressedByRecentReject(i.rows, sig, { current: atReject(at), at: atReject }, i.now, policy);
+  if (suppressed) facts.push({ name: 'suppressed', value: `rejected-recently · ${sig}`, source: `${i.sources.ledger} ⊕ ${i.sources.verdicts} · calibration.rejected_resend_quiet_h` });
+  const row: CalibrationRow = { v: 1, id: rowId('calibration', at), type: 'calibration', at, by: policy.calibrator, why, decision: suppressed ? 'suppressed' : 'recommended', phase: active.phase,
     facts, bottleneck, effect, plans: results, best: best?.name ?? null, diff, targets };
   return { row, table: renderCalibration(row) };
 }

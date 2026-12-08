@@ -42,6 +42,40 @@ const base = (over: Partial<ReviewHoldFacts> = {}): ReviewHoldFacts => ({
 });
 
 describe('review admission (12-05 incident scenes)', () => {
+  // SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x): 12-07 21:5x #43881 «review pass … — blocks» · #43845 «review warn … — blocks» —
+  // a classified (#43779) PASS/WARN with an unsettled core proof counted as FAIL. Knob off = it clears (proof → FU) · a FAIL stays.
+  test('SEC4-REVIEW-PATH-ONLY: classified WARN with unsettled core proof clears when proof_blocks_clear_verdict=false · FAIL still blocks', () => {
+    const proof = { findings: [{ text: 'x', class: 'core' as const }] };
+    const warn = { head: H1, verdict: 'warn', reviewer: 'claude-acp', at: '2026-12-07T12:48:00Z', security: 0, proof, settled: false };
+    expect(reviewAdmission(base({ reviews: [warn] }), POLICY)).toMatchObject({ admit: false, cls: 'review-fail' });
+    const off = { ...POLICY, proofBlocksClearVerdict: false };
+    expect(reviewAdmission(base({ reviews: [warn] }), off)).toMatchObject({ admit: true, via: 'clear' });
+    expect(reviewAdmission(base({ reviews: [{ ...warn, verdict: 'fail' }] }), off)).toMatchObject({ admit: false, cls: 'review-fail' });
+    expect(reviewAdmission(base({ reviews: [{ ...warn, security: 1 }] }), off)).toMatchObject({ admit: false, cls: 'review-fail' });
+    // the shipped policy: the heuristic receipt asks nothing (no path contact → not required) and the knob is off
+    const shipped = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+    expect(shipped.proofBlocksClearVerdict).toBe(false);
+    expect(reviewAdmission(base({ files: ['src/land-graph/train/queue.ts'] }), shipped)).toMatchObject({ admit: true, via: 'not-required' });
+    expect(reviewAdmission(base({ files: ['src/pty/registry.ts'] }), shipped)).toMatchObject({ admit: false, cls: 'review-required' });
+  });
+
+  test('post-land admits path contact without a review but still blocks a known security FAIL', () => {
+    const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+    const pathContact = base({ postLand: true });
+    expect(reviewAdmission(pathContact, policy)).toMatchObject({ admit: true, via: 'not-required' });
+    expect(reviewAdmission({ ...pathContact, postLand: false }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+
+    const fail = { head: H1, verdict: 'fail', reviewer: 'terra', at: '2026-12-07T12:48:00Z', security: 1 };
+    expect(reviewAdmission({ ...pathContact, reviews: [fail] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+  });
+
+  test('post-land retains the receipt security checks', () => {
+    const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+    for (const pregateSecurity of ['unreadable', { status: 'PASS', candidates: 0, scanned: false }] as const) {
+      expect(reviewAdmission(base({ postLand: true, pregateSecurity }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
+    }
+  });
+
   test('REVIEW_REQUIRED receipt + no review → refused review-required', () => {
     const a = reviewAdmission(base(), POLICY);
     expect(a.admit).toBe(false);
@@ -231,7 +265,8 @@ describe('live readers', () => {
     const root = mkdtempSync(join(tmpdir(), 'review-waiver-failat-'));
     try {
       const pr = { number: 42855, head: H1, title: 'Fix review admission', files: [] };
-      const policy = loadReviewHoldPolicy();
+      // the receipt trigger is pinned on here (the shipped policy dropped it · SEC4-REVIEW-PATH-ONLY) — this scene is about waivers
+      const policy = { ...loadReviewHoldPolicy(), requireStatuses: ['REVIEW_REQUIRED'] };
       const reviewDir = join(root, 'review-results');
       mkdirSync(reviewDir);
       const file = join(reviewDir, `pr-${pr.number}-${H1.slice(0, 12)}.json`);
@@ -307,7 +342,9 @@ describe('live readers', () => {
 
   test('the shipped policy parses and holds the same rules', () => {
     const p = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
-    expect(p.requireStatuses).toEqual(['REVIEW_REQUIRED']);
+    // SEC4-REVIEW-PATH-ONLY (대표 12-07): the heuristic receipt status no longer asks for a pre-land review
+    expect(p.requireStatuses).toEqual([]);
+    expect(p.security4PathContact).toBe(true);
     expect(p.failBlocksHead).toBe(true);
     expect(p.waiverActors).toEqual(['CROWN', 'OP']);
     expect(p.heldLabels).toContain('hold:review');
@@ -367,6 +404,40 @@ describe('a FAIL blocks only on security-4 findings (fail_blocks_security_only)'
       expect(rows).toEqual([{ head: H, verdict: 'fail', reviewer: 'gpt-6.1-terra', at, security: 0, must: 2 }]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  test('REVIEW-LEGACY-SEC-COUNT: a legacy FAIL projection takes the security count of its paired ledger row (#43028 12-06 08:16Z)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-legacy-sec-'));
+    try {
+      mkdirSync(join(root, 'stage-ledger'), { recursive: true });
+      mkdirSync(join(root, 'review-results'), { recursive: true });
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${JSON.stringify({ phase: 'result', at: '2026-12-06T08:16:18.347Z', meta: { pr: 43028, head: H, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['a', 'b', 'c', 'd'], securityFindings: [], failed: false } })}\n`);
+      writeFileSync(join(root, 'review-results', `pr-43028-${H.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: 'fail', headCommit: H, model: 'gpt-6.1-terra', mustFix: ['a', 'b', 'c', 'd'], at: '2026-12-06T08:15:20.520Z' }));
+      const rows = createReviewIndex(root, () => true)(43028);
+      expect(rows.map(r => r.security)).toEqual([0, 0]);
+      const a = reviewAdmission(base({ head: H, reviews: rows }), SEC_ONLY);
+      expect(a.admit).toBe(true);
+      // no paired ledger row (another head · or hours apart) → unknown → still blocks
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${JSON.stringify({ phase: 'result', at: '2026-12-06T11:16:18.347Z', meta: { pr: 43028, head: H, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['a'], securityFindings: [], failed: false } })}\n`);
+      const rows2 = createReviewIndex(root, () => true)(43028);
+      expect(rows2[0]!.security).toBeUndefined();
+      // two reviews of the same head ⊕ verdict in the window (different security counts) → ambiguous → unknown → blocks
+      const lr = (atx: string, sec: string[]) => JSON.stringify({ phase: 'result', at: atx, meta: { pr: 43028, head: H, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['a', 'b', 'c', 'd'], securityFindings: sec, failed: false } });
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${lr('2026-12-06T08:16:18Z', [])}\n${lr('2026-12-06T08:16:40Z', ['secret'])}\n`);
+      const amb = createReviewIndex(root, () => true)(43028);
+      expect(amb[0]!.security).toBeUndefined();
+      expect(reviewAdmission(base({ head: H, reviews: amb }), SEC_ONLY).admit).toBe(false);
+      // a different must count (another review's finding list) is not the pair
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${lr('2026-12-06T08:16:18Z', []).replace('"must":["a","b","c","d"]', '"must":["a"]')}\n`);
+      expect(createReviewIndex(root, () => true)(43028)[0]!.security).toBeUndefined();
+      // another reviewer model in the window is not the pair
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${lr('2026-12-06T08:16:18Z', []).replace(/gpt-6\.1-terra/g, 'acp:claude')}\n`);
+      expect(createReviewIndex(root, () => true)(43028)[0]!.security).toBeUndefined();
+      // a different verdict in the window is not the pair
+      writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${lr('2026-12-06T08:16:18Z', []).replace('"verdict":"fail"', '"verdict":"pass"')}\n`);
+      expect(createReviewIndex(root, () => true)(43028)[0]!.security).toBeUndefined();
+      const b = reviewAdmission(base({ head: H, reviews: rows2 }), SEC_ONLY);
+      expect(b.admit === false && b.cls).toBe('review-fail');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 // TRAIN-REVIEW-HOLD-LEGACY-SECURITY (12-06 P0 · landings 2/h) — literal scenes: native Terra reviews of #43076 · #43090 wrote only
@@ -380,7 +451,7 @@ describe('legacy review files: the security axis has one reader (absent key = 0)
   const scene = (file: Record<string, unknown>, ledger?: Record<string, unknown>) => {
     const root = mkdtempSync(join(tmpdir(), 'rh-legacy-sec-'));
     mkdirSync(join(root, 'review-results'), { recursive: true });
-    writeFileSync(join(root, 'review-results', `pr-43076-${H.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, invalid: false, verdict: 'fail', headCommit: H, model: 'gpt-6.1-terra', mustFix: ['clampDims resets to the default'], ...file }));
+    writeFileSync(join(root, 'review-results', `pr-43076-${H.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, invalid: false, verdict: 'fail', headCommit: H, model: 'gpt-6.1-terra', mustFix: ['clampDims resets to the default'], at: '2026-12-06T08:41:05.000Z', ...file }));
     if (ledger) {
       mkdirSync(join(root, 'stage-ledger'), { recursive: true });
       writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), JSON.stringify({ phase: 'result', at: '2026-12-06T08:41:25.251Z', meta: { pr: 43076, head: H, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['a'], failed: false, ...ledger } }) + '\n');
@@ -405,5 +476,16 @@ describe('legacy review files: the security axis has one reader (absent key = 0)
     // the train parks with a backoff and the unpark re-reads this admission (queue.ts) — the same head, the same files, now admitted
     expect(scene({}).admit).toBe(true);
     expect(scene({}).admit).toBe(scene({ securityFindings: [] }).admit);
+  });
+});
+
+describe("TRAIN-LANES ① docs-only security-4 not-applicable", () => {
+  const POL = { ...POLICY, heuristicExemptPrefixes: ["docs/"] };
+  test("docs-only with a heuristic REVIEW_REQUIRED receipt is admitted · mixed / unreadable / empty / no key still wait", () => {
+    expect(reviewAdmission(base({ files: ["docs/conductor/X.md"] }), POL)).toMatchObject({ admit: true, via: "not-required" });
+    expect(reviewAdmission(base({ files: ["docs/conductor/X.md", "src/auth/session.ts"] }), POL)).toMatchObject({ admit: false, cls: "review-required" });
+    expect(reviewAdmission(base({ files: ["docs/conductor/X.md"], pregateSecurity: "unreadable" }), POL)).toMatchObject({ admit: false, cls: "review-required" });
+    expect(reviewAdmission(base({ files: [] }), POL)).toMatchObject({ admit: false, cls: "review-required" });
+    expect(reviewAdmission(base({ files: ["docs/conductor/X.md"] }), POLICY)).toMatchObject({ admit: false, cls: "review-required" });
   });
 });

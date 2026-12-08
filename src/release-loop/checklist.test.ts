@@ -27,7 +27,7 @@ test('PATH-SEPARATOR-MULTI: release checklist storage preserves comma, middle-do
 
   const program = new Command();
   registerReleaseCommands(program);
-  await program.parseAsync(['release', 'checklist', '--version', '9.9.9', 'add', 'PATH-SEPARATOR-MULTI', title], { from: 'user' });
+  await program.parseAsync(['release', 'checklist', '--version', '9.9.9', 'add', 'PATH-SEPARATOR-MULTI', title, '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts'], { from: 'user' });
   expect(listChecklist('9.9.9').items.find((item) => item.id === 'PATH-SEPARATOR-MULTI')?.title).toBe(title);
 });
 
@@ -358,11 +358,29 @@ describe('release checklist ledger', () => {
     expect(listChecklist('9.9.9').items[0]?.evidence).toBe(human);
   });
 
+  test('a two-core contract with different proofs does not fold the second claim into the first proof (#43790 review must-fix)', () => {
+    root();
+    const proof = (ref: string) => ({ kind: 'test' as const, ref, status: 'exists' as const });
+    addItem('9.9.9', { id: 'TWO', title: 'two cores', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [
+      { id: 'C1', claim: 'First claim', security4: 'none', proof: proof('src/release-loop/checklist.test.ts') },
+      { id: 'C2', claim: 'Second claim', security4: 'none', proof: proof('src/release-loop/feature-store.test.ts') },
+    ], edges: [], edges_none_reason: 'Two-core projection fixture' } });
+    const two = listChecklist('9.9.9').items.find((item) => item.id === 'TWO')!;
+    expect(two.doneProof).toEqual({ universe: 'test', command: "bun test 'src/release-loop/checklist.test.ts'" });
+    expect(two.doneCriterion).toBe('First claim (+1 core with its own proof in contract)');
+    expect(two.contract?.core.map((row) => row.proof.ref)).toEqual(['src/release-loop/checklist.test.ts', 'src/release-loop/feature-store.test.ts']);
+    addItem('9.9.9', { id: 'SHARED', title: 'shared proof', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [
+      { id: 'C1', claim: 'First claim', security4: 'none', proof: proof('src/release-loop/checklist.test.ts') },
+      { id: 'C2', claim: 'Second claim', security4: 'none', proof: proof('src/release-loop/checklist.test.ts') },
+    ], edges: [], edges_none_reason: 'Shared-proof projection fixture' } });
+    expect(listChecklist('9.9.9').items.find((item) => item.id === 'SHARED')?.doneCriterion).toBe('First claim · Second claim');
+  });
+
   test('CELL-PATH-GATE: dispatch kind persists apart from screen/postpub and leaves release gates unchanged', () => {
     root();
     addItem('9.9.9', { id: 'SCREEN', title: 'screen', kind: 'screen', dispatchKind: 'ops' });
     addItem('9.9.9', { id: 'POST', title: 'postpub', kind: 'postpub', dispatchKind: 'measure', priority: 'P0', doneProof: { universe: 'ops-synthetic', command: 'eln sim run postpub' } });
-    addItem('9.9.9', { id: 'CODE', title: 'code', dispatchKind: 'code' });
+    addItem('9.9.9', { id: 'CODE', title: 'code', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'The fixture completes', security4: 'none', proof: { kind: 'test', ref: 'src/release-loop/checklist.test.ts', status: 'exists' } }], edges: [], edges_none_reason: 'Single fixture branch' } });
     setItem('9.9.9', 'SCREEN', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
     setItem('9.9.9', 'CODE', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
     const rows = listChecklist('9.9.9').items;

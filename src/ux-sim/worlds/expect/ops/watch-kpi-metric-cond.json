@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WATCH-KPI-METRIC-COND": {
+      "expect": "green",
+      "reason": "KPI threshold closes the linked commitment with measured evidence",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

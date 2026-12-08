@@ -18,10 +18,10 @@
  *          through the registry's retry ladder; missing graph file → deferred to the next tick.
  */
 import type { Database } from 'bun:sqlite';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { resultFingerprint, warnMemo } from './trigger-memo.js';
+import { graphDigest, resultFingerprint, warnMemo } from './trigger-memo.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
 
 export type LaunchStatus = 'running' | 'done' | 'failed' | 'killed' | 'lost';
@@ -67,8 +67,24 @@ export function ensureLaunchTable(db: Database): void {
       if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'result_fp'").get()) warnMemo(error);
     }
   }
+  // MEMO-GRAPH-DIGEST (review #43832): the graph file's content digest at launch — any later content change is an edit,
+  // whatever its mtime (kept, moved back or forward).
+  if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'graph_hash'").get()) {
+    try { db.exec('ALTER TABLE graph_trigger_launches ADD COLUMN graph_hash TEXT'); }
+    catch (error) {
+      if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'graph_hash'").get()) warnMemo(error);
+    }
+  }
+  // MEMO-GRAPH-MTIME (review #43832): the graph file's mtime at launch — a moved mtime (forward or back) is an edit too.
+  if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'graph_mtime'").get()) {
+    try { db.exec('ALTER TABLE graph_trigger_launches ADD COLUMN graph_mtime REAL'); }
+    catch (error) {
+      if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'graph_mtime'").get()) warnMemo(error);
+    }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_graph ON graph_trigger_launches (graph_id, status)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_recent ON graph_trigger_launches (graph_id, started_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_memo ON graph_trigger_launches (graph_id, started_at) WHERE ended_at IS NOT NULL');
   // One OPEN launch per (trigger, window, attempt): a racing tick inserts nothing; a manual re-arm after the run ended may launch again.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS graph_trigger_launches_open_key ON graph_trigger_launches (launch_key) WHERE status = 'running'");
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_memo_alarms (
@@ -89,9 +105,11 @@ export const launchKeyOf = (graphId: string, window: string, attempt: number): s
 /** Idempotent claim of one launch. False = this (trigger, window, attempt) was already launched. */
 export function claimLaunch(db: Database, row: Omit<LaunchRow, 'pid' | 'pidStartedAt' | 'status' | 'endedAt' | 'error'>): boolean {
   ensureLaunchTable(db);
-  return db.query(`INSERT OR IGNORE INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`).run(row.runId, row.graphId, row.window, row.attempt, row.launchKey, row.graphPath, row.startedAt,
-    Math.round(row.timeoutSec), row.inputJson).changes === 1;
+  const graphHash = graphDigest(row.graphPath);
+  const graphMtime = statSync(row.graphPath, { throwIfNoEntry: false })?.mtimeMs ?? null;
+  return db.query(`INSERT OR IGNORE INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json, graph_hash, graph_mtime)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`).run(row.runId, row.graphId, row.window, row.attempt, row.launchKey, row.graphPath, row.startedAt,
+    Math.round(row.timeoutSec), row.inputJson, graphHash, graphMtime).changes === 1;
 }
 
 export function recordLaunchPid(db: Database, runId: string, pid: number, pidStartedAt: string): void {
@@ -131,12 +149,18 @@ export function listLaunches(db: Database, options: { graphId?: string; limit?: 
   return rows.map(launchFrom);
 }
 
-// ── timeout policy ───────────────────────────────────────────────────────────────────────────────────────────────────
-export interface RunTimeoutPolicy { defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number }
+/** Open rows only, with no history/listing limit on admission. */
+export function openLaunches(db: Database): LaunchRow[] {
+  ensureLaunchTable(db);
+  return (db.query("SELECT * FROM graph_trigger_launches WHERE status = 'running'").all() as Record<string, unknown>[]).map(launchFrom);
+}
 
-/** Pure: the trigger-registry pack text → its `run_timeout:` block. Throws on a missing / non-positive value. */
+// ── launch policy ───────────────────────────────────────────────────────────────────────────────────────────────────
+export interface RunTimeoutPolicy { defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number }
+
+/** Pure: the trigger-registry pack text → its launch policy. Throws on a missing / non-positive value. */
 export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
-  const y = (parseYaml(text) ?? {}) as { version?: unknown; run_timeout?: Record<string, unknown> };
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; run_timeout?: Record<string, unknown>; run_concurrency?: { hq_max?: unknown } };
   if (y.version !== 1) throw new Error('trigger-registry policy: version must be 1');
   const block = y.run_timeout;
   if (!block || typeof block !== 'object') throw new Error('trigger-registry policy: run_timeout block is required');
@@ -148,7 +172,12 @@ export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
   const raw = block.per_graph ?? {};
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('trigger-registry policy: run_timeout.per_graph must be a map');
   for (const [id, v] of Object.entries(raw as Record<string, unknown>)) per[id] = pos(v, `per_graph.${id}`);
-  return { defaultSec: pos(block.default_sec, 'default_sec'), perGraph: per, lagWarnSec: pos(block.lag_warn_sec, 'lag_warn_sec'),
+  const defaultSec = pos(block.default_sec, 'default_sec');
+  const hqMax = y.run_concurrency?.hq_max;
+  if (typeof hqMax !== 'number' || !Number.isSafeInteger(hqMax) || hqMax <= 0) {
+    throw new Error('trigger-registry policy: run_concurrency.hq_max must be a positive integer');
+  }
+  return { hqMax, defaultSec, perGraph: per, lagWarnSec: pos(block.lag_warn_sec, 'lag_warn_sec'),
     deferSec: pos(block.defer_sec, 'defer_sec') };
 }
 

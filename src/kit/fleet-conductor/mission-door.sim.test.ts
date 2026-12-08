@@ -7,7 +7,7 @@ import { makeMissionShipper } from '../../llm/brain-relay/mission-shipping.js';
 import { loadShipToHqPolicy } from '../../worker/capsule-ship-to-hq.js';
 import { parseFleetConductorPolicyText } from './index.js';
 import { fleetConductorPolicyPath, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type BatchRow, type ConductorPorts, type GoalRow } from './graph-nodes.js';
-import { missionDoorFor, type MissionLaunch } from './mission-door.js';
+import { missionDoorFor, relayPreparationFor, type MissionLaunch } from './mission-door.js';
 
 const scenarios = [
   { name: 'fixed worker ships through HQ', door: 'relay', reason: 'worker supports HQ relay and HQ is serving' },
@@ -158,4 +158,26 @@ test('mission_relay takes precedence and the legacy key remains a fallback', () 
   expect(parse(text).yield.mission_relay).toBe(true);
   expect(read(text.replace('mission_relay: true', 'spot_mission_relay: true')).yield.missionRelay).toBe(true);
   expect(read(text.replace('mission_relay: true', 'spot_mission_relay: true\n  mission_relay: false')).yield.missionRelay).toBe(false);
+});
+
+// BRAIN-RELAY-SOURCE-MISSING (12-08 live): 12 spot hosts got `relay-lease ok:false — brain-relay: source-missing` (no relay token on
+// HQ) and, once it was stored, the mission door's renewal still refused every spot (`not-allowlisted` — a spot is never in the static
+// allow-list). The guardian's onboarding lease is the spot's relay token; the door now rides it while it outlives the mission.
+test('spot relay mission rides the guardian onboarding lease when the renewal is refused', () => {
+  const nowMs = Date.parse('2026-12-08T00:30:00Z');
+  const needMs = loadFleetConductorPolicy().yield.missionDeadlineMin * 60_000;
+  const host = 'spot-aws-12080009-a5cc397a';
+  const lease = (over: Partial<{ id: string; target: string; expiresAt: string; revokedAt: string; revokePending: boolean }> = {}) =>
+    ({ id: 'brain-relay', target: host, expiresAt: '2026-12-09T00:30:00Z', ...over });
+  const base = { url: 'http://relay.example', renewed: false, item: 'brain-relay', host, nowMs, needMs };
+  expect(relayPreparationFor({ ...base, leases: [lease()] })).toEqual({ ok: true, url: 'http://relay.example' });
+  expect(relayPreparationFor({ ...base, renewed: true, leases: [] })).toEqual({ ok: true, url: 'http://relay.example' });
+  const refused = { ok: false, why: 'HQ relay lease renewal failed' } as const;
+  expect(relayPreparationFor({ ...base, leases: [] })).toEqual(refused);
+  expect(relayPreparationFor({ ...base, leases: [lease({ expiresAt: new Date(nowMs + needMs - 1).toISOString() })] })).toEqual(refused);
+  expect(relayPreparationFor({ ...base, leases: [lease({ revokedAt: '2026-12-08T00:00:00Z' })] })).toEqual(refused);
+  expect(relayPreparationFor({ ...base, leases: [lease({ revokePending: true })] })).toEqual(refused);
+  expect(relayPreparationFor({ ...base, leases: [lease({ target: 'spot-other' })] })).toEqual(refused);
+  expect(relayPreparationFor({ ...base, leases: [lease({ id: 'openrouter' })] })).toEqual(refused);
+  expect(relayPreparationFor({ ...base, url: null, renewed: true, leases: [lease()] })).toEqual({ ok: false, why: 'HQ relay is not serving' });
 });

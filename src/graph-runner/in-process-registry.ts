@@ -14,6 +14,7 @@ import { taExecuteHandler } from './ta-execute-handler.js';
 import { taDecideHandler, taMakeHandler } from './ta-decide-make-handlers.js';
 import { classifyFailureHandler } from './classify-failure-handler.js';
 import { organAggregateHandler } from '../kit/elan-organ/aggregate.js';
+import { organHtmlReportHandler } from '../kit/elan-organ/html-report.js';
 import { runRecoverHandler } from './run-recover-handler.js';
 import { mapReduceDecideHandler, mapReduceMapHandler } from './map-reduce-handlers.js';
 import { bodyHandler } from './body-handler.js';
@@ -228,6 +229,8 @@ export function requireInProcessHandler(recipe: string, nodeId: string,
     'kit-reap-simulation': kitReapSimulationHandler,
     'kit-trigger-lock-simulation': kitTriggerLockSimulationHandler,
     'kit-secret-lease-simulation': kitSecretLeaseSimulationHandler,
+    // ORGAN-HTML-REPORT — any pack graph: template ⊕ upstream artifacts → <id>.html (kit/elan-organ/html-report.ts)
+    'organ-html-report': organHtmlReportHandler,
   };
   const defaults = registry === undefined ? defaultProductionInProcessHandlers() : undefined;
   const handler = registry && Object.hasOwn(registry, name)

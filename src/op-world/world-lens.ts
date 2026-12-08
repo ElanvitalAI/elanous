@@ -226,7 +226,7 @@ export function previousVersion(v: string): string | null {
 /** A trigger helper from its newest fires (newest first): never fired · latest finished fire = exception · too old. */
 export function triggerHelperHealth(spec: HelperSpec, fires: ReadonlyArray<{ window: string; status: string; dispatchedAt: string | null; error: string | null }>, now: Date): HelperHealth {
   if (!fires.length) return { id: spec.id, ok: false, why: 'never fired' };
-  const finished = fires.find(f => f.status === 'done' || f.status === 'exception' || f.status === 'stale-skipped');
+  const finished = fires.find(f => f.status === 'done' || f.status === 'exception' || f.status === 'stale-skipped' || f.status === 'memo-skipped');
   if (finished?.status === 'exception') return { id: spec.id, ok: false, why: `exception ${finished.window.slice(11, 16)}Z${finished.error ? ` ${finished.error.replace(/\s+/gu, ' ').slice(0, 40)}` : ''}` };
   const last = fires[0]!; const t = Date.parse(last.dispatchedAt ?? last.window);
   const age = Number.isFinite(t) ? Math.round((now.getTime() - t) / MIN) : Infinity;

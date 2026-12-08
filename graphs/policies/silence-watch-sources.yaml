@@ -2,6 +2,12 @@ version: 1
 # SILENCE-WATCH-SOURCES (0.4.7 · P1) — 4 canonical observation source adapters & HQ silence script absorption.
 # Note: src/supervision/silence-watch.ts was retired by LOOP-AGENTS-AS-PLUGINS (#40634) and superseded by
 # graphs/triggers/silence-watch-agent.yaml + src/loop-agent/bodies/silence-watch.ts + this shared kit.
+# Windowless addresses cannot confirm readback. Keep their original mail in the ledger
+# and exclude it from silence KPI and delivery actions. Address matching ignores case.
+skip_recipients:
+  globs: ['CAPSULE/*']
+  system_senders: true
+  extra: []
 sources:
   mail:
     sla_min: 30

@@ -1223,13 +1223,21 @@ export function defaultConditionProbes(): ConditionProbes {
   return {
     now: () => new Date(),
     async watch(watch, sinceIso) {
-      const { parseWaitCondition, defaultWaitProbes } = await import('../msg/self-timer-watch.js');
+      const { parseWaitCondition, defaultWaitProbes, measurePredicate } = await import('../msg/self-timer-watch.js');
       const c = parseWaitCondition(watch);
       const p = defaultWaitProbes();
       switch (c.kind) {
+        case 'kpi': {
+          const result = await measurePredicate(watch, { seat: 'OP', sinceIso });
+          return result.kind === 'met' ? result.evidence : null;
+        }
         case 'pr-merged': return await p.prMerged(c.pr) ? `PR #${c.pr} merged` : null;
         case 'file': return await p.fileExists(c.path) ? `file exists ${c.path}` : null;
-        case 'pregate-receipt': return p.pregateReceipt ? p.pregateReceipt(c.pr, c.head) : null;
+        case 'pregate-receipt': {
+          if (!p.pregateReceipt) return null;
+          const res = await p.pregateReceipt(c.pr, c.head, sinceIso, p.hostReachable);
+          return typeof res === 'string' ? res : res?.met ? res.evidence : null;
+        }
         case 'seat-idle': return p.seatIdle && await p.seatIdle(c.seat) ? `seat ${c.seat} idle` : null;
         case 'cell-status': {
           const cell = p.cellStatus ? await p.cellStatus(c.cell) : null;

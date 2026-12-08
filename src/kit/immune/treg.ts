@@ -1,12 +1,13 @@
 import type { AntigenSignature, Treatment, TregVerdict as SharedVerdict } from './types.js';
 
-/** T0 only. ELAN-IMMUNE-T0-WIRE must move these exact action IDs into immune.yaml. */
-export const T0_NON_KILL_ACTION_ALLOWLIST: readonly string[] = Object.freeze(['reload-skill', 'skills-sync']);
+// These are the only T0 actions containing "kill" that are not process-kill actions.
+const T0_SAFE_NON_KILL_ACTIONS = new Set(['reload-skill', 'skills-sync']);
 
 const KILL_FAMILY_TOKEN = /^(p?kill(all)?\d*|sigkill|sigterm|terminate|reap)$/;
 
 export interface TregPolicy {
   tolerance: readonly string[];
+  non_kill_actions: readonly string[];
   storm: {
     same_target_same_action_max: number;
     treatments_per_tick_max: number;
@@ -18,9 +19,10 @@ function isPositiveInteger(value: unknown): value is number {
 }
 
 function isTregPolicy(value: unknown): value is TregPolicy {
-  if (!value || typeof value !== 'object' || !('tolerance' in value) || !('storm' in value)) return false;
-  const { tolerance, storm } = value;
+  if (!value || typeof value !== 'object' || !('tolerance' in value) || !('storm' in value) || !('non_kill_actions' in value)) return false;
+  const { tolerance, storm, non_kill_actions } = value;
   return Array.isArray(tolerance) && tolerance.every(kind => typeof kind === 'string')
+    && Array.isArray(non_kill_actions) && non_kill_actions.every(action => typeof action === 'string' && T0_SAFE_NON_KILL_ACTIONS.has(action))
     && !!storm && typeof storm === 'object'
     && 'same_target_same_action_max' in storm && isPositiveInteger(storm.same_target_same_action_max)
     && 'treatments_per_tick_max' in storm && isPositiveInteger(storm.treatments_per_tick_max);
@@ -82,7 +84,7 @@ export function checkTreatment(treatment: Treatment, context: TregContext): Treg
   if (!undo.trim()) return refuse('missing-undo');
   if (context.action.id !== action) return refuse('unknown-action');
   const killFamily = action.split(/[-_]/).some(token => KILL_FAMILY_TOKEN.test(token))
-    || (action.includes('kill') && !T0_NON_KILL_ACTION_ALLOWLIST.includes(action));
+    || (action.includes('kill') && !policy.non_kill_actions.includes(action));
   if (killFamily && (action !== 'kill-exact-pid' || !/^[1-9][0-9]*$/.test(target) || !Number.isSafeInteger(Number(target)))) {
     return refuse('kill-requires-exact-pid');
   }

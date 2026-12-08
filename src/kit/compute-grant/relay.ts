@@ -105,6 +105,14 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         const code = normalizeShareCode(landing[1]!);
         if (!code) return new Response('Not a code', { status: 404 });
         const deep = `elanous://grant/${code}?relay=${encodeURIComponent(url.origin)}`;
+        // kind: app — the same link, an app instead of credit (DESKTOP-APPS-FIND-RUN PR2).
+        if (deps.store.appShare(code)) {
+          const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elanous app</title></head>`
+            + `<body style="font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1>You were given an app</h1>`
+            + `<p>Open it in the Elanous desktop app:</p><p><a href="${esc(deep)}" style="font-size:1.2rem">Open in Elanous</a></p>`
+            + `<p>Or paste this page's address in Apps › Redeem code or link.</p><p style="font-size:1.6rem;letter-spacing:.1em"><b>${esc(code)}</b></p></body></html>`;
+          return new Response(page, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } });
+        }
         const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elanous credit</title></head>`
           + `<body style="font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1>You were given compute credit</h1>`
           + `<p>Open it in the Elanous desktop app:</p><p><a href="${esc(deep)}" style="font-size:1.2rem">Open in Elanous</a></p>`
@@ -119,6 +127,27 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         const body = await readJson(request, policy.relay.maxBodyBytes);
         const code = normalizeShareCode(String(body?.code ?? ''));
         if (!body || !code) return refuse('unknown-code');
+        // A redeem that asks for an app never takes a seat on a credit code (the person pasted it in the wrong place).
+        if (body.kind === 'app' && !deps.store.appShare(code)) {
+          if (!deps.store.code(code)) { audit({ event, outcome: 'refused', code: 'unknown-code', peer, detail: 'app' }); return refuse('unknown-code'); }
+          audit({ event, outcome: 'refused', code: 'not-an-app', peer });
+          return json({ error: { code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Credits.' } }, 409);
+        }
+        // A credit redeem (or preview) that meets an app code takes nothing.
+        if (body.kind === 'credit' && deps.store.appShare(code)) {
+          audit({ event, outcome: 'refused', code: 'not-credit', peer });
+          return json({ error: { code: 'not-credit', message: 'This code is for an app — add it in Apps.' } }, 409);
+        }
+        // kind: app — preview = the manifest · redeem = the manifest for this install (no token: an app is not money).
+        if (deps.store.appShare(code)) {
+          const install = String(body.install ?? '');
+          if (isRedeem && !/^[A-Za-z0-9-]{8,64}$/.test(install)) return json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400);
+          const name = String(body.name ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').slice(0, 60) || 'member';
+          const r = isRedeem ? deps.store.redeemApp(code, install, name) : (() => { const refusal = deps.store.appShareRefusal(code); return refusal ? { ok: false as const, refusal } : { ok: true as const, share: deps.store.appShare(code)! }; })();
+          if (!r.ok) { audit({ event, outcome: 'refused', code: r.refusal, peer, detail: 'app' }); return refuse(r.refusal); }
+          audit({ event, outcome: 'ok', peer, detail: `app:${r.share.app_id}` });
+          return json({ kind: 'app', from: r.share.label, app: JSON.parse(r.share.manifest_json) as unknown });
+        }
         const refusal = deps.store.codeRefusal(code);
         // a full code may still answer a redeem retry for a seat this device already holds — the store decides that case
         if (refusal && !(isRedeem && refusal === 'seats-full')) { audit({ event, outcome: 'refused', code: refusal, peer }); return refuse(refusal); }

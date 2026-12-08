@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEDGER-ROLLUP-CORE": { "expect": "green", "greenSince": "2026-12-08 LEDGER-ROLLUP", "reason": "Old receipt rows are archived and remain readable." },
+    "ops/LEDGER-ROLLUP-EDGE": { "expect": "green", "greenSince": "2026-12-08 LEDGER-ROLLUP", "reason": "Restart after archive persists exactly one summary." }
+  }
+}

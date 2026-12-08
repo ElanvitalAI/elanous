@@ -246,8 +246,12 @@ export async function federationLintLive(file?: string): Promise<import('../fede
   const { readMailAddressBook } = await import('../kit/mail-door/addresses.js');
   const book = readMailAddressBook();
   const { readAgents } = await import('../kit/supervisor-index/owners.js');
-  const { lintFederationDrift } = await import('../federation/lint.js');
+  const { lintFederationDrift, lintRemoteHostInventory } = await import('../federation/lint.js');
+  const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+  const { elsHostsPath, loadHostRegistry } = await import('../els/hosts.js');
+  const { elsHostName } = await import('../els/protocol.js');
   return [
+    ...lintRemoteHostInventory(decl.config, elsHostName(), loadHostRegistry(elsHostsPath(effectiveInstanceRoot()))),
     ...decl.warnings.map(message => ({ level: 'warning' as const, code: 'declaration', message })),
     ...lintFederationDrift({
       config: decl.config, org, nonTabRoles: [...LOOP_AGENT_ROLES, 'proxy'],

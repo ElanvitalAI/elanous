@@ -493,6 +493,8 @@ export function isSimUniverseAccountRotationBlocked(env: NodeJS.ProcessEnv = pro
 }
 
 function notifyCodexAccountEvent(event: 'rotation' | 'reset-credit-consumed' | 'credit-spend-start', details: Record<string, unknown>, text: string): boolean {
+  // CLI help is not a Codex run. Startup may inspect account state, but must not emit spend alerts.
+  if (event === 'credit-spend-start' && process.argv.includes('--help') && process.argv.includes('self-update')) return false;
   if (isSimUniverseAccountRotationBlocked(process.env)) {
     debug.log('oauth.codex-account', 'outbound-suppressed', {
       event,

@@ -16,13 +16,14 @@ function fakeCore(
   rows: ReadonlyArray<{ pane: string; seat: string }>,
   opts: { idle?: boolean; started?: boolean; deferStatusMs?: number } = {},
 ): {
-  core: MailWakeCore; sends: SendCall[]; statusCalls: number;
+  core: MailWakeCore; sends: SendCall[]; submits: string[]; statusCalls: number;
   outputListeners: Map<string, Array<(data: string) => void>>;
   disposed: string[];
   setIdle: (idle: boolean) => void;
   emitOutput: (pane: string, data: string) => void;
 } {
   const sends: SendCall[] = [];
+  const submits: string[] = [];
   let statusCalls = 0;
   let idleNow = opts.idle !== false;
   const outputListeners = new Map<string, Array<(data: string) => void>>();
@@ -41,6 +42,10 @@ function fakeCore(
         ? { exitCode: 1, message: `els send: ${pane} is already running, not sent` }
         : { exitCode: 0, message: 'els send: turn started' };
     },
+    submitExisting: async (_pane: string, expected: string) => {
+      submits.push(expected);
+      return { exitCode: 0, message: 'els submit: turn started' };
+    },
     onOutput: (pane: string, cb: (data: string) => void) => {
       const list = outputListeners.get(pane) ?? [];
       list.push(cb);
@@ -49,7 +54,7 @@ function fakeCore(
     },
   };
   return {
-    core, sends,
+    core, sends, submits,
     get statusCalls() { return statusCalls; },   // 스냅숏이 아니라 라이브 카운터 — 회차 수 단얩(시작+후속)이 0 오판하지 않게
     outputListeners, disposed,
     setIdle: (idle: boolean) => { idleNow = idle; },
@@ -70,6 +75,111 @@ function depsWith(unread: () => number, extra: Partial<MailWakeDeps> = {}): Mail
 }
 
 describe('ELS-CODEX-SEAT-MAIL-WAKE', () => {
+  test('an exact unsubmitted wake line gets one Enter and a resubmitted receipt', async () => {
+    const f = fakeCore([{ pane: 'p-mail', seat: 'MAIL' }]);
+    Object.assign(f.core, { status: async () => ({ exitCode: 0, message: JSON.stringify({ state: 'idle', inputEmpty: false, inputText: MAIL_WAKE_LINE }) }) });
+    const deps = depsWith(() => 1);
+    const watcher = startMailWakeWatcher(f.core, deps);
+    try {
+      for (let i = 0; i < 100 && !existsSync(deps.receiptsPath!); i++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(f.sends).toEqual([]);
+      expect(f.submits).toEqual([MAIL_WAKE_LINE]);
+      expect(JSON.parse(readFileSync(deps.receiptsPath!, 'utf8').trim()).result).toBe('resubmitted');
+      await watcher.check();
+      expect(f.submits).toEqual([MAIL_WAKE_LINE]);
+    } finally { watcher.stop(); }
+  });
+
+  test('a human draft is never submitted or changed', async () => {
+    const f = fakeCore([{ pane: 'p-human', seat: 'MAIL' }]);
+    Object.assign(f.core, { status: async () => ({ exitCode: 0, message: JSON.stringify({ state: 'idle', inputEmpty: false, inputText: 'hello' }) }) });
+    const deps = depsWith(() => 1);
+    const watcher = startMailWakeWatcher(f.core, deps);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await watcher.check();
+      expect(f.sends).toEqual([]);
+      expect(f.submits).toEqual([]);
+      expect(existsSync(deps.receiptsPath!)).toBe(false);
+    } finally { watcher.stop(); }
+  });
+
+  for (const retryStarts of [true, false]) {
+    test(`typed-no-turn retries Enter once; ${retryStarts ? 'resubmitted' : 'unsubmitted'} receipt and no third attempt`, async () => {
+      const f = fakeCore([{ pane: 'p-retry', seat: 'MAIL' }]);
+      Object.assign(f.core, {
+        sendVerified: async (pane: string, text: string, requireEmpty: boolean) => {
+          f.sends.push({ pane, text, requireEmpty });
+          return { exitCode: 1, message: `els send: ${pane} submitted; turn start not observed (do not blindly retry)` };
+        },
+        submitExisting: async (_pane: string, expected: string) => {
+          f.submits.push(expected);
+          return retryStarts ? { exitCode: 0, message: 'els submit: turn started' }
+            : { exitCode: 1, message: 'els submit: Enter sent; turn start not observed' };
+        },
+      });
+      const deps = depsWith(() => 1);
+      const watcher = startMailWakeWatcher(f.core, deps);
+      try {
+        for (let i = 0; i < 400 && !existsSync(deps.receiptsPath!); i++) await new Promise(resolve => setTimeout(resolve, 5));
+        expect(f.sends).toEqual([{ pane: 'p-retry', text: MAIL_WAKE_LINE, requireEmpty: true }]);
+        expect(f.submits).toEqual([MAIL_WAKE_LINE]);
+        const receipt = JSON.parse(readFileSync(deps.receiptsPath!, 'utf8').trim()) as { result: string; reason?: string };
+        expect(receipt.result).toBe(retryStarts ? 'resubmitted' : 'unsubmitted');
+        if (!retryStarts) expect(receipt.reason).toBe('els submit: Enter sent; turn start not observed');
+        await watcher.check();
+        expect(f.submits).toEqual([MAIL_WAKE_LINE]);
+      } finally { watcher.stop(); }
+    });
+  }
+
+  test('a retry the core refused before writing (the turn started late) is not-needed, not unsubmitted', async () => {
+    const f = fakeCore([{ pane: 'p-late', seat: 'MAIL' }]);
+    const logs: string[] = [];
+    Object.assign(f.core, {
+      sendVerified: async (pane: string, text: string, requireEmpty: boolean) => {
+        f.sends.push({ pane, text, requireEmpty });
+        return { exitCode: 1, message: `els send: ${pane} submitted; turn start not observed (do not blindly retry)` };
+      },
+      submitExisting: async (_pane: string, expected: string) => {
+        f.submits.push(expected);
+        return { exitCode: 1, message: 'els submit: prompt is not idle with the exact expected line; not sent', wrote: false };
+      },
+    });
+    const deps = depsWith(() => 1, { log: (line: string) => { logs.push(line); } });
+    const watcher = startMailWakeWatcher(f.core, deps);
+    try {
+      for (let i = 0; i < 400 && !existsSync(deps.receiptsPath!); i++) await new Promise(resolve => setTimeout(resolve, 5));
+      const receipt = JSON.parse(readFileSync(deps.receiptsPath!, 'utf8').trim()) as { result: string; reason?: string };
+      expect(receipt.result).toBe('not-needed');
+      expect(receipt.reason).toBe('els submit: prompt is not idle with the exact expected line; not sent');
+      expect(logs.filter(line => line.includes('unsubmitted'))).toEqual([]);
+      await watcher.check();
+      expect(f.sends.length).toBe(1);
+      expect(f.submits).toEqual([MAIL_WAKE_LINE]);
+    } finally { watcher.stop(); }
+  });
+
+  test('a plain-mode pane (turn start unverified) is knocked once per batch, not on every sweep', async () => {
+    const f = fakeCore([{ pane: 'p-plain', seat: 'MAIL' }]);
+    Object.assign(f.core, {
+      sendVerified: async (pane: string, text: string, requireEmpty: boolean) => {
+        f.sends.push({ pane, text, requireEmpty });
+        return { exitCode: 0, message: `els send: ${pane} submitted 6 chars; mode=plain; turn start unverified` };
+      },
+    });
+    const deps = depsWith(() => 1);
+    const watcher = startMailWakeWatcher(f.core, deps);
+    try {
+      for (let i = 0; i < 100 && !existsSync(deps.receiptsPath!); i++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(JSON.parse(readFileSync(deps.receiptsPath!, 'utf8').trim()).result).toBe('sent-unverified');
+      await watcher.check();
+      await watcher.check();
+      expect(f.sends.length).toBe(1);
+      expect(f.submits).toEqual([]);
+    } finally { watcher.stop(); }
+  });
+
   test('real ledger rings successive seats without relying on WAL directory events', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mailwake-real-'));
     const ledgerPath = join(root, 'messages.db');

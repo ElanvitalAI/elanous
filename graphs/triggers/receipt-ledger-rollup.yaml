@@ -1,0 +1,23 @@
+graph_id: receipt-ledger-rollup
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Receipt ledger daily rollup
+  root: 수호자
+  owner: OP
+  managed_by: trigger-registry
+  trigger:
+    cron: '30 0 * * *'
+    events: [ledger.rollup.tick]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/receipt-rollup-status.json'
+entry_node: rollup
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: rollup, kind: 'kit:receipt', recipe: none, max_visits: 1, input: { action: rollup } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: rollup, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { runGhCliWithResultAsync } from '../git-fs/gh-cli.js';
 import { hqHostOf, readHqDeclaration } from '../hq/declaration.js';
+import { resourceFacts } from '../kit/resource-facts/index.js';
 
 export interface CapsulePregatePolicy {
   readonly enabled: boolean;
@@ -68,15 +69,52 @@ export function capsuleSelfHost(policy: CapsulePregatePolicy, env: Readonly<Reco
   return (host.split('.')[0] ?? host).toLowerCase();
 }
 
+export type NewWorkHold = boolean | string | { readonly active: boolean; readonly reason?: string } | null | undefined;
+
+export interface CapsulePregateHoldOptions {
+  /** RESERVED-R2-CAPSULE-GATE-2: active host reservation hold blocks new admissions while letting admitted capsules finish. */
+  readonly newWorkHold?: NewWorkHold;
+  /** True when the capsule was already admitted before the hold activated. */
+  readonly admitted?: boolean;
+}
+
 export type CapsulePregatePlan =
   | { readonly run: true; readonly host: string; readonly argv: readonly string[] }
-  | { readonly run: false; readonly reason: string };
+  | { readonly run: false; readonly reason: string; readonly refused?: boolean };
+
+function resolveNewWorkHoldReason(hold: NewWorkHold): string | null {
+  if (!hold) return null;
+  if (typeof hold === 'string') return hold.trim() || 'reserved';
+  if (typeof hold === 'object') return hold.active ? hold.reason?.trim() || 'reserved' : null;
+  return 'reserved';
+}
+
+function liveHostNewWorkHold(selfHost: string): string | null {
+  try {
+    const match = resourceFacts().hosts.find((h) => h.host.toLowerCase() === selfHost.toLowerCase());
+    if (match?.health !== 'reserved') return null;
+    return match.note ? `reserved (${match.note})` : 'reserved';
+  } catch {
+    return null;
+  }
+}
 
 /** Pure: does this capsule run its own pregate, and with which argv. `hqHost` = the declared HQ (null = undeclared). */
-export function planCapsulePregate(policy: CapsulePregatePolicy, selfHost: string, hqHost: string | null, pr: number, home: string): CapsulePregatePlan {
+export function planCapsulePregate(
+  policy: CapsulePregatePolicy,
+  selfHost: string,
+  hqHost: string | null,
+  pr: number,
+  home: string,
+  opts: CapsulePregateHoldOptions = {},
+): CapsulePregatePlan {
   if (!policy.enabled) return { run: false, reason: 'capsule_self_host disabled' };
   if (policy.skipOnHq && !hqHost) return { run: false, reason: 'no HQ declared — cannot tell this host from the HQ' };
   if (policy.skipOnHq && hqHost && hqHost.toLowerCase() === selfHost) return { run: false, reason: `${selfHost} is the HQ — no local pregate here` };
+  if (!opts.admitted) {
+    const holdReason = resolveNewWorkHoldReason(opts.newWorkHold);
+    if (holdReason) return { run: false, refused: true, reason: `newWorkHold active on ${selfHost}: ${holdReason}` };
+  }
   if (!Number.isInteger(pr) || pr <= 0) return { run: false, reason: 'no PR for this capsule head' };
   return { run: true, host: selfHost, argv: ['python3', capsulePregateTool(home), String(pr), '--host', selfHost, ...policy.args] };
 }
@@ -107,7 +145,7 @@ export type CapsulePregateOutcome =
   | { readonly state: 'draft'; readonly host: string | null; readonly status: string | null; readonly line: string }
   | { readonly state: 'skipped'; readonly line: string };
 
-export interface CapsulePregateInput {
+export interface CapsulePregateInput extends CapsulePregateHoldOptions {
   readonly pr: number;
   /** The capsule checkout — the cwd pregate runs from. */
   readonly checkout: string;
@@ -121,8 +159,21 @@ export interface CapsulePregateInput {
 /** After the capsule's PR opened: pregate --light on this host from its checkout · PASS → ready · anything else → stays draft. */
 export async function runCapsulePregate(input: CapsulePregateInput, ports: CapsulePregatePorts): Promise<CapsulePregateOutcome> {
   const self = capsuleSelfHost(input.policy, input.env, input.hostname);
-  const plan = planCapsulePregate(input.policy, self, input.hqHost, input.pr, input.home);
-  if (!plan.run) return { state: 'skipped', line: `capsule pregate skipped: ${plan.reason}` };
+  const plan = planCapsulePregate(input.policy, self, input.hqHost, input.pr, input.home, {
+    newWorkHold: input.newWorkHold,
+    admitted: input.admitted,
+  });
+  if (!plan.run) {
+    if (plan.refused) {
+      return {
+        state: 'draft',
+        host: self,
+        status: null,
+        line: `capsule pregate refused: ${plan.reason} · #${input.pr} stays draft`,
+      };
+    }
+    return { state: 'skipped', line: `capsule pregate skipped: ${plan.reason}` };
+  }
   if (!ports.isGitCheckout(input.checkout)) {
     return { state: 'draft', host: self, status: null, line: `capsule pregate refused: ${input.checkout} is not a git checkout — run from inside the PR checkout (the head object is pushed from it) · #${input.pr} stays draft` };
   }
@@ -174,17 +225,25 @@ export async function openPrForHead(sha: string): Promise<number> {
 export async function capsulePregateAfterDone(checkout: string, headSha: string, deps: {
   readonly policy?: CapsulePregatePolicy; readonly ports?: CapsulePregatePorts; readonly prForHead?: (sha: string) => Promise<number>;
   readonly env?: Readonly<Record<string, string | undefined>>; readonly hostname?: string; readonly hqHost?: string | null;
+  readonly newWorkHold?: NewWorkHold; readonly admitted?: boolean;
 } = {}): Promise<CapsulePregateOutcome> {
   try {
     const policy = deps.policy ?? loadCapsulePregatePolicy();
     const env = deps.env ?? process.env;
     const host = deps.hostname ?? hostname();
     const hqHost = deps.hqHost !== undefined ? deps.hqHost : hqHostOf(readHqDeclaration());
+    const self = capsuleSelfHost(policy, env, host);
+    const newWorkHold = deps.newWorkHold !== undefined ? deps.newWorkHold : liveHostNewWorkHold(self);
+    const holdOpts: CapsulePregateHoldOptions = { newWorkHold, admitted: deps.admitted };
     // no PR lookup (gh) unless the rule would run here
-    const pre = planCapsulePregate(policy, capsuleSelfHost(policy, env, host), hqHost, 1, homedir());
-    if (!pre.run) return { state: 'skipped', line: `capsule pregate skipped: ${pre.reason}` };
+    const pre = planCapsulePregate(policy, self, hqHost, 1, homedir(), holdOpts);
+    if (!pre.run) {
+      return pre.refused
+        ? { state: 'draft', host: self, status: null, line: `capsule pregate refused: ${pre.reason}` }
+        : { state: 'skipped', line: `capsule pregate skipped: ${pre.reason}` };
+    }
     const pr = await (deps.prForHead ?? openPrForHead)(headSha);
-    return await runCapsulePregate({ pr, checkout, policy, env, hostname: host, hqHost, home: homedir() }, deps.ports ?? realCapsulePregatePorts);
+    return await runCapsulePregate({ pr, checkout, policy, env, hostname: host, hqHost, home: homedir(), ...holdOpts }, deps.ports ?? realCapsulePregatePorts);
   } catch (error) {
     return { state: 'skipped', line: `capsule pregate skipped: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}` };
   }

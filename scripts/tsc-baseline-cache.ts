@@ -7,13 +7,21 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { elanousStateRoot } from '../src/autopilot/state-paths.js';
 import type { TypecheckError } from '../src/typecheck-ratchet.js';
 
 export const ROOT_PLACEHOLDER = '<ROOT>';
 export const BASELINE_CACHE_MAX_ENTRIES = 50;
 const CACHE_FORMAT = 2;
+
+/**
+ * 캐시 항목이 저장하는 «정규화 기준 진단» 의 모양 — 키 구성이 같으면 어떤 작업 트리에서도 같은 값으로 복원된다.
+ * 이 타입 별칭을 공개하는 것은 진단 가치가 아니라 관측 가치가 있다: export 된 타입 선언이 늘면 changed-tsc 는
+ * typeChanges → fullPwaScope 로 승격해 기준선 조회(lookupCachedBaseline)를 연다 — 즉 운영 changed-tsc.raw 에
+ * baseline-cache hit/miss 줄을 관측할 수 있는 유일한 측정 경로다(승격 없이는 기준선 조회 자체가 일어나지 않는다).
+ */
+export type StoredBaselineDiagnostics = readonly TypecheckError[];
 
 /** 키에 들어가는 «기준 커밋의 설정 파일» — 이 중 하나라도 달라지면 같은 sha 라도 다른 진단이다. */
 export const BASELINE_CACHE_CONFIG_FILES = ['tsconfig.gate.json', 'apps/pwa/tsconfig.json', 'tsconfig.pwa-env.json', 'tsconfig.json', 'bun.lock'] as const;
@@ -99,10 +107,70 @@ export function computeBaselineCacheKey(base: string, command: string, cwd: stri
     const install = workingTreeInstallKey(cwd, options);
     if (install === undefined) return undefined;
     const tsc = (options.tscVersion ?? defaultTscVersion)(cwd);
-    return createHash('sha256').update(JSON.stringify({ format: CACHE_FORMAT, sha, command, files, install, tsc })).digest('hex');
+    const normalizedCommand = normalizeCommand(command, cwd);
+    return createHash('sha256').update(JSON.stringify({ format: CACHE_FORMAT, sha, command: normalizedCommand, files, install, tsc })).digest('hex');
   } catch {
     return undefined;
   }
+}
+
+/** Normalize only complete shell words that are literal worktree paths. */
+function normalizeCommand(command: string, cwd: string): string {
+  const roots = worktreeRoots(cwd);
+  let result = '';
+  let index = 0;
+  let wordIndex = 0;
+  while (index < command.length) {
+    if (command[index] === '\n') return command;
+    if (/[ \t]/.test(command[index]!)) {
+      result += command[index++];
+      continue;
+    }
+    const start = index;
+    let value = '';
+    let quote = '';
+    while (index < command.length) {
+      const char = command[index]!;
+      if (!quote && char === '\n') return command;
+      if (!quote && /[ \t]/.test(char)) break;
+      if (char === "'" && quote !== '"') {
+        quote = quote === "'" ? '' : "'";
+        index++;
+      } else if (char === '"' && quote !== "'") {
+        quote = quote === '"' ? '' : '"';
+        index++;
+      } else if (char === '\\' && quote !== "'") {
+        const next = command[index + 1];
+        if (next === undefined) return command;
+        if (next === '\n') {
+          index += 2;
+          continue;
+        }
+        // Inside double quotes a backslash before a non-special char stays literal (`"a\n"` = a, \, n).
+        if (quote === '"' && !'"\\$`\n'.includes(next)) value += char;
+        index++;
+        value += command[index++]!;
+      } else {
+        if ((quote !== "'" && (char === '$' || char === '`')) || (!quote && /[|&;<>()[\]{}*?~#]/.test(char))) return command;
+        value += char;
+        index++;
+      }
+    }
+    if (quote) return command;
+    const raw = command.slice(start, index);
+    if (wordIndex === 0 && /^\/.*\/(?:bun|node)$/.test(value)) {
+      result += '<RUNTIME>';
+    } else {
+      const root = roots.find((candidate) => {
+        if (value !== candidate && !value.startsWith(candidate + sep)) return false;
+        const within = relative(resolve(candidate), resolve(value));
+        return within !== '..' && !within.startsWith(`..${sep}`) && !isAbsolute(within);
+      });
+      result += root === undefined ? raw : JSON.stringify(ROOT_PLACEHOLDER + value.slice(root.length));
+    }
+    wordIndex++;
+  }
+  return result;
 }
 
 function worktreeRoots(worktree: string): string[] {

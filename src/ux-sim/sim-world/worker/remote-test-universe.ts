@@ -4,7 +4,7 @@
 // host» is a HOME directory holding its own ~/fleet-repo clone; the fake ssh runs the REAL launcher script
 // (src/worker/remote-universe.ts) with `bash -s` under that HOME through the REAL live port (src/worker/subagent-overflow.ts).
 // Seven scenes: same sha · sha missing → fetch · dirty tree → patch + hash · prod write refused · worker offline → re-dispatch ·
-// prod parent unchanged · cache LRU.
+// prod parent isolated · cache LRU.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ import {
   captureUniverse, parseRemoteUniversePolicy, REMOTE_UNIVERSE_COMMAND, remoteUniverseBootVerdict, remoteUniverseScript, universeTreeKey,
   type RemoteUniversePolicy, type UniverseCapture,
 } from '../../../worker/remote-universe.js';
-import { createLiveSubagentOverflow, remoteChildHarnessCommand, runRemoteWithRedispatch, type SshRun } from '../../../worker/subagent-overflow.js';
+import { createLiveSubagentOverflow, runRemoteWithRedispatch, type SshRun } from '../../../worker/subagent-overflow.js';
 import { loadSubagentScaleOutPolicy, type SubagentEnvelope } from '../../../worker/subagent-scale-out.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -89,10 +89,7 @@ except BlockingIOError:
       transport.push('offline');
       return Promise.resolve({ code: 255, stdout: '', stderr: `ssh: connect to host ${host}: Connection refused` });
     }
-    if (command !== REMOTE_UNIVERSE_COMMAND) {
-      transport.push('prod-command');
-      return Promise.resolve({ code: 0, stdout: '{"reply":"prod body"}', stderr: '' });
-    }
+    if (command !== REMOTE_UNIVERSE_COMMAND) throw new Error('Expected the remote-universe launcher');
     return new Promise((res, rej) => {
       const env = cleanEnv(homes[host]!);
       env.PATH = `${bin}:${env.PATH}`;
@@ -106,10 +103,10 @@ except BlockingIOError:
       child.stdin.end(stdin ?? '');
     });
   };
-  const capture = (kind: 'test' | 'prod' = 'test'): UniverseCapture => {
+  const capture = (kind: 'test' | 'sim' | 'prod' = 'test'): UniverseCapture => {
     const r = captureUniverse({
-      treeRoot: tree, root: kind === 'test' ? join(dir, 'parent', '.elanous-test') : join(dir, 'prod-home', '.elanous'),
-      prodRoot: join(dir, 'prod-home', '.elanous'), env: {} as NodeJS.ProcessEnv, host: 'parent-host',
+      treeRoot: tree, root: kind !== 'prod' ? join(dir, 'parent', `.elanous-${kind}`) : join(dir, 'prod-home', '.elanous'),
+      prodRoot: join(dir, 'prod-home', '.elanous'), env: kind === 'sim' ? { ELANOUS_SIM_UNIVERSE: '1' } : {}, host: 'parent-host',
       git: (args) => { const p = spawnSync('git', [...args], { cwd: tree, env: cleanEnv(dir) }); return { code: p.status ?? 128, stdout: p.stdout ?? Buffer.alloc(0) }; },
       buildSha: () => '', policy: simPolicy(github),
     });
@@ -256,15 +253,13 @@ async function workerOffline(ctx: SimWorldScenarioContext): Promise<Outcome> {
 async function prodParent(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const w = universeWorld();
   try {
-    const env = probeEnv('p1');
-    const r = await w.port(() => w.capture('prod')).runRemote(env, 'worker-a', 'child-harness');
-    const call = w.calls.at(-1);
+    const head = w.git(w.tree, 'rev-parse', 'HEAD');
+    const r = await w.port(() => w.capture('prod')).runRemote(probeEnv('p1'), 'worker-a', 'child-harness');
     recordRemoteUniverseEvidence(ctx.recorder, 'rtu-prod-parent', {
-      command: call?.command, sentScript: call?.stdin !== null, output: r.output,
-      logCount: w.logs.length, cacheKeys: w.cacheKeys('worker-a'), transport: w.transport,
+      head, output: r.output, lines: lastLog(w.logs), stateRoots: w.stateRoots('worker-a'), transport: w.transport,
     });
-    return first(same('prod parent: the installed-eln command, no launcher', [call?.command, call?.stdin], [remoteChildHarnessCommand([], env), null]),
-      same('no universe line, no cache', [w.logs.length, w.cacheKeys('worker-a')], [0, []]), same('result', r.output, 'prod body'));
+    return first(same('prod parent runs its pinned checkout', r.output, `prod|${head}|v1|-|${head}`),
+      same('per-run state root removed', w.stateRoots('worker-a'), []));
   } finally { w.done(); }
 }
 
@@ -304,6 +299,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'RTU-DIRTY-PATCH', title: 'unpushed commit ⊕ dirty ⊕ untracked → one patch applied, hash checked · an altered hash is refused (84)', run: dirtyPatch },
   { id: 'RTU-PROD-WRITE-REFUSED', title: 'a remote test child writing a prod ledger is refused · booting in the prod root exits 86', run: prodWriteRefused },
   { id: 'RTU-WORKER-OFFLINE', title: 'worker offline (ssh 255) → re-dispatched to the next host, still the test universe', run: workerOffline },
-  { id: 'RTU-PROD-PARENT', title: 'prod parent → the installed-eln command exactly as before · no launcher, no cache', run: prodParent },
+  { id: 'RTU-PROD-PARENT', title: 'prod parent → exact checkout and isolated per-run state', run: prodParent },
   { id: 'RTU-CACHE-LRU', title: 'cache LRU: past max_entries the least recently used tree is evicted', run: cacheLru },
 ];

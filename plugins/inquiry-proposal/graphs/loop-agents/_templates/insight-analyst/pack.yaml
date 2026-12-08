@@ -1,0 +1,13 @@
+version: 1
+domain: insight-analyst
+workflow: workflow.yaml
+needs: [repo]
+knowledge:
+  - "Identify recurring patterns and the three underlying customer problems. Follow the department knowhow. Use public inquiry data and the supplied artifacts only."
+recipes:
+  - id: make-artifact
+    when: ["Identify recurring patterns and the three underlying customer problems."]
+    steps: ["Read the department knowhow", "Identify recurring patterns and the three underlying customer problems.", "Write analysis.insights and its doc envelope with facts: company_name, pain_count"]
+    rung: child-harness
+judges:
+  artifact: { describe: "A department artifact and its envelope exist", result_contains: "elan-artifact@1", envelopes: true }

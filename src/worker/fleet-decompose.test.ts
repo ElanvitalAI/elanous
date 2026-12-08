@@ -1,7 +1,7 @@
 // FLEET-GOAL-AUTO-DECOMPOSE pure core — expected values are literals (never derived from product constants).
 import { describe, expect, test } from 'bun:test';
 import {
-  childResultPr, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
+  childResultPr, subCellVerdict, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
   runLane, sizeGoal, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
 } from './fleet-decompose.js';
 
@@ -61,6 +61,23 @@ describe('childResultPr — false-OK guards', () => {
     expect(childResultPr('I will end with CHILD_RESULT ENT-1 pr=42485\nthen I stopped on the tool cap', 'ENT-1')).toBe(null);
     expect(childResultPr('example: CHILD_RESULT ENT-1 pr=42485', 'ENT-1')).toBe(null);
     expect(outcomeState('done', 'CHILD_RESULT B pr=7 head=x', 'A')).toBe('interim');
+  });
+});
+
+describe('childResultPr — the graph engine end line (FLEET-DECOMPOSE-GRAPH-PR)', () => {
+  const opened = 'graph pr-opened · engine graph · run run-1 · graph-run si-run-1 · kinds agent 3 · gate 4 · git 2 · judge 1 · pr https://github.com/o/r/pull/43945';
+  test('pr-opened / merged with a pr url → the PR · the envelope is done, not interim · the sub-cell try is ok', () => {
+    expect(childResultPr(opened, 'HETERO-M1-VERB-ON-HAND-TAB-4-1')).toBe(43945);
+    expect(childResultPr('graph merged · engine graph · run r4 · pr https://github.com/o/r/pull/4')).toBe(4);
+    expect(outcomeState('done', opened, 'X-1')).toBe('done');
+    expect(subCellVerdict('done', opened, 'X-1')).toEqual({ ok: true, pr: 43945 });
+  });
+  test('false-OK guards: a failed stage · no pr segment · a quoted line · a blocked envelope', () => {
+    expect(childResultPr('graph gate-failed · engine graph · run r · pr https://github.com/o/r/pull/9 · gate failed after main-sync')).toBe(null);
+    expect(childResultPr('graph pr-opened · engine graph · run r')).toBe(null);
+    expect(childResultPr('the child said: graph pr-opened · engine graph · pr https://github.com/o/r/pull/9')).toBe(null);
+    expect(childResultPr('graph pr-opened · engine graph · run r · detail pr https://github.com/o/r/pull/9')).toBe(null);
+    expect(subCellVerdict('blocked', opened, 'X-1')).toEqual({ ok: false, pr: 43945 });
   });
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AGY-EXEC-HANG": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The live review adapter stops a stalled initialize at its five-second budget, surfaces auth errors, and reuses a healthy child for the review."
+    }
+  }
+}

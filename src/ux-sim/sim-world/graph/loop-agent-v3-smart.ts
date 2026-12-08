@@ -16,7 +16,9 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { lintAgentYaml } from '../../../loop-agent/v3/agent-yaml.js';
 import { nodeKind } from '../../../loop-agent/v3/node-kinds.js';
-import { beginSmart, fileSmartStore, judge, lessonMarker, plan, type KnowhowSink, type Router, type SmartConfig, smartConfig } from '../../../loop-agent/v3/smart.js';
+import { beginSmart, fileSmartStore, judge, lessonMarker, plan, SMART_JUDGE_JEV_SITE, type KnowhowSink, type Router, type SmartConfig, smartConfig } from '../../../loop-agent/v3/smart.js';
+import type { JevSitesTable } from '../../../kit/jev-decide/index.js';
+import type { JevResponse } from '../../../decide/jev.js';
 import type { LandTickPorts as StewardPorts } from '../../../loop-agent/v3/land-graph-kind.js';
 import { fileMemory, loadCards } from '../../../land-steward/memory.js';
 import { loadButlerSmart, smartButlerPorts } from '../../../judge-butler/smart.js';
@@ -178,10 +180,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LA3S-LLM',
-    title: 'ambiguous plan → LLM judgment node through the router · absent / throwing / garbage / over-budget router → deterministic top (recorded)',
+    title: 'ambiguous plan → Jev choice (loop-agent.smart-judge: adopt · below-threshold · failure + jev.decide log · cap-0) while security-4 stays on LLM router',
     async run(ctx) {
       const { cfg } = compile(join(ctx.universeRoot, 'pkg'), agentYaml({ margin: 1 })); // every alternative is «ambiguous»
       if (!cfg) return fail('sim-yaml', 'no cfg');
+      const cap0Cfg: SmartConfig = { ...cfg, llmPerHour: 0 };
+      const jevTable = {
+        sites: { [SMART_JUDGE_JEV_SITE]: { id: SMART_JUDGE_JEV_SITE, usageSite: 'jev-loop-agent-smart-judge', audience: 'hq-seat', timeoutMs: 5_000, threshold: 0.7, questions: { pick: { type: 'choice', instructions: 'pick the best action id' } }, params: {}, declared: true } },
+        defaults: { audience: 'hq-seat', timeoutMs: 5_000, threshold: 0.9 },
+        breaker: { creditCooldownMs: 30 * 60_000, rateLimitCooldownMs: 60_000, cardTo: 'OP' },
+        source: ['sim'], problems: [],
+      } as unknown as JevSitesTable;
       const out: unknown[] = [];
       for (const seed of SEEDS) {
         const lesson = { key: 'unacted:nudge:mail:A', intent: 'nudge', action: 'mail', to: 'A', text: 'x', streak: 3, hits: 1, firstAt: '-', lastAt: new Date(NOW).toISOString(), windows: [1], status: 'active' as const };
@@ -192,18 +201,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const other = base.ambiguous[1];
         const st = () => ({ llmTurns: [] as number[], reflections: 0 });
         const now = new Date(NOW);
-        const run = (router: Router | null, state = st()) => judge({ cfg, choice: base, intent, l0: 'L0', router, state, now });
-        const none = await run(null);
-        const boom = await run({ complete: async () => { throw new Error('router 503'); } });
-        const junk = await run({ complete: async () => ({ text: 'launch the rockets', model: 'sim/m' }) });
-        const good = await run({ complete: async () => ({ text: ` ${other}\n`, model: 'sim/m' }) });
+        const jevLogs: Array<{ event: string; data: Record<string, unknown> }> = [];
+        const log = (event: string, data: Record<string, unknown>) => { jevLogs.push({ event, data }); };
+        const jevAdopt = await judge({
+          cfg: cap0Cfg, choice: base, intent, l0: 'L0', router: null, state: st(), now,
+          jev: { table: jevTable, log, transport: async () => ({ answers: { pick: { type: 'choice', probabilities: { [other]: 0.86, [base.action]: 0.14 } } }, model: 'jev-test' }) as unknown as JevResponse },
+        });
+        const jevBelow = await judge({
+          cfg: cap0Cfg, choice: base, intent, l0: 'L0', router: null, state: st(), now,
+          jev: { table: jevTable, log, transport: async () => ({ answers: { pick: { type: 'choice', probabilities: { [other]: 0.55, [base.action]: 0.45 } } }, model: 'jev-test' }) as unknown as JevResponse },
+        });
+        const jevFail = await judge({
+          cfg: cap0Cfg, choice: base, intent, l0: 'L0', router: null, state: st(), now,
+          jev: { table: jevTable, log, transport: async () => { throw new Error('jev 503'); } },
+        });
+        if (jevAdopt.action !== other || jevAdopt.judgedBy !== 'jev' || jevAdopt.model !== 'jev-test') return fail('jev-adopt-wrong', `seed ${seed}: ${JSON.stringify(jevAdopt)}`);
+        if (jevBelow.action !== base.action || jevBelow.judgedBy !== 'fallback' || jevBelow.fallback !== 'jev-below-threshold') return fail('jev-below-wrong', `seed ${seed}: ${JSON.stringify(jevBelow)}`);
+        if (jevFail.action !== base.action || jevFail.judgedBy !== 'fallback' || jevFail.fallback !== 'jev-unavailable') return fail('jev-fail-wrong', `seed ${seed}: ${JSON.stringify(jevFail)}`);
+        const jevDecide = jevLogs.filter(x => x.event === 'call' && x.data.usageSite === 'jev-loop-agent-smart-judge');
+        if (jevDecide.length !== 3 || jevDecide[0]?.data.ok !== true || jevDecide[2]?.data.ok !== false) return fail('jev-log-missing', `seed ${seed}: ${JSON.stringify(jevLogs)}`);
+
+        // security-4 candidates bypass Jev and preserve the LLM router turn + budget path.
+        let jevSecCalls = 0;
+        const runSec = (router: Router | null, state = st()) => judge({
+          cfg, choice: base, intent, l0: 'L0', router, state, now, securityAction: () => true,
+          jev: { table: jevTable, transport: async () => { jevSecCalls++; throw new Error('unused'); } },
+        });
+        const none = await runSec(null);
+        const boom = await runSec({ complete: async () => { throw new Error('router 503'); } });
+        const junk = await runSec({ complete: async () => ({ text: 'launch the rockets', model: 'sim/m' }) });
+        const good = await runSec({ complete: async () => ({ text: ` ${other}\n`, model: 'sim/m' }) });
         const spent = { llmTurns: [NOW - 60_000, NOW - 120_000], reflections: 0 };
-        const over = await run({ complete: async () => ({ text: other, model: 'sim/m' }) }, spent);
+        const over = await runSec({ complete: async () => ({ text: other, model: 'sim/m' }) }, spent);
         const got = [none, boom, junk, over].map(c => [c.action, c.judgedBy, c.fallback]);
         const want = [[base.action, 'fallback', 'router-unavailable'], [base.action, 'fallback', 'llm-error'], [base.action, 'fallback', 'llm-invalid'], [base.action, 'fallback', 'over-budget']];
+        if (jevSecCalls !== 0) return fail('jev-called-for-security', `seed ${seed}: calls=${jevSecCalls}`);
         if (JSON.stringify(got) !== JSON.stringify(want)) return fail('fallback-wrong', `seed ${seed}: ${JSON.stringify(got)}`);
         if (good.action !== other || good.judgedBy !== 'llm' || good.model !== 'sim/m') return fail('llm-not-used', `seed ${seed}: ${JSON.stringify(good)}`);
-        out.push({ seed, deterministic: base.action, llm: good.action });
+        out.push({ seed, deterministic: base.action, jev: jevAdopt.action, llm: good.action, jevDecideCount: jevDecide.length });
       }
       ctx.recorder.event('la3s:llm', { out });
       return { ok: true };

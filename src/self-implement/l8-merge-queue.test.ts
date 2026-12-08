@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,11 @@ import { integrateTrain, type TrainCandidate } from './merge-train.js';
 import { Command } from 'commander';
 import { registerPrCommands } from '../cli/pr-cli.js';
 import { debug } from '../debug/log.js';
+
+// Every test here builds a real git remote + clone and drives the queue through git fetch/merge/push
+// in a disposable checkout (dozens of git spawns). That is ~1-2 s idle but crossed Bun's 5 s default
+// on a loaded ratchet host (msb1 · #42940 · 5.15 s), failing unrelated PRs. Size the budget to the work.
+setDefaultTimeout(30_000);
 
 const roots: string[] = [];
 const debugSinkDisposers: (() => void)[] = [];

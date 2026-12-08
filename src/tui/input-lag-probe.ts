@@ -47,6 +47,7 @@ interface TimerLike { unref?: () => void }
 export interface InputLagProbeOptions {
   log: (category: string, event: string, data: InputLagMeasured) => void;
   isBusy: () => boolean;
+  onKeyToPaint?: (ms: number) => void;
   now?: () => number;
   sampleEvery?: number;
   alwaysMs?: number;
@@ -149,6 +150,7 @@ export function createInputLagProbe(opts: InputLagProbeOptions): InputLagProbe {
       if (pendingAt < 0) return;
       const keyToPaintMs = now() - pendingAt + pendingWaitMs;
       pendingAt = -1;
+      opts.onKeyToPaint?.(keyToPaintMs);
       // 50ms↑ 강제 줄은 표본을 소비하지 않는다(표본이 때가 됐어도 다음 칠로 넘긴다) ·
       // 표본 줄은 넘친 키를 다음 표본으로 이월한다.
       const forced = keyToPaintMs >= alwaysMs;

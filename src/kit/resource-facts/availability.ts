@@ -171,3 +171,33 @@ export function liveTailnetPresence(alias: string, policy: AvailabilityPolicy = 
 
 /** Tests: drop the tailnet / ssh -G memo. */
 export function resetTailnetMemo(): void { peersMemo = null; targetMemo.clear(); }
+
+// ── RESERVED-HOST (M4 R1): reservation rows — the one reader of host-availability.yaml `reservations` ──
+export interface HostReservation { readonly host: string; readonly reason: string; readonly device: string | null; readonly startsAt: number; readonly expiresAt: number | null }
+
+/** Pure: the reservation rows of the policy text (a malformed row is skipped, never guessed). */
+export function parseReservations(text: string): HostReservation[] {
+  const doc = parse(text) as { reservations?: unknown } | null;
+  const rows = Array.isArray(doc?.reservations) ? doc!.reservations as unknown[] : [];
+  const out: HostReservation[] = [];
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const o = r as Record<string, unknown>;
+    const startsAt = typeof o.starts_at === 'string' ? Date.parse(o.starts_at) : NaN;
+    const expiresAt = o.expires_at === null || o.expires_at === undefined ? null : typeof o.expires_at === 'string' ? Date.parse(o.expires_at) : NaN;
+    if (typeof o.host !== 'string' || !o.host.trim() || typeof o.reason !== 'string' || !Number.isFinite(startsAt) || (expiresAt !== null && !Number.isFinite(expiresAt))) continue;
+    out.push({ host: o.host.trim().toLowerCase(), reason: o.reason, device: typeof o.device === 'string' ? o.device : null, startsAt, expiresAt });
+  }
+  return out;
+}
+
+/** Active at `now`: start inclusive · expiry exclusive. */
+export function activeReservations(rows: readonly HostReservation[], now: Date): HostReservation[] {
+  const t = now.getTime();
+  return rows.filter(r => r.startsAt <= t && (r.expiresAt === null || t < r.expiresAt));
+}
+
+/** Live read (never throws): the reservation rows of the policy file · absent/invalid file = none. */
+export function liveReservations(path = hostAvailabilityPolicyPath()): HostReservation[] {
+  try { return parseReservations(readFileSync(path, 'utf8')); } catch { return []; }
+}

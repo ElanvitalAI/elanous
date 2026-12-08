@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: VM-PROVIDER
+    module: src/ux-sim/sim-world/browser/vm-provider.ts

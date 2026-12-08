@@ -8,40 +8,85 @@ function rig(maxTabs?: number, paneSize?: { cols: number; rows: number }) {
   let stored: SpaceJournal = emptyJournal();
   const core = createElsCore({ load: () => stored, save: (j) => { stored = j; }, spawn: () => { throw new Error('no pty'); } });
   core.start();
-  const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+  const timers: { fn: () => void; ms: number; due: number; live: boolean }[] = [];
   const lines: string[] = [];
   let clock = 0;
   const tabs = createChildTabs({ core, ...(maxTabs ? { maxTabs } : {}), ...(paneSize ? { paneSize: () => paneSize } : {}), now: () => clock, notifyParent: (_ws, line) => lines.push(line),
-    setTimer: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; }, clearTimer: (h) => { (h as { live: boolean }).live = false; } });
+    setTimer: (fn, ms) => { const t = { fn, ms, due: clock + ms, live: true }; timers.push(t); return t; }, clearTimer: (h) => { (h as { live: boolean }).live = false; } });
   const fire = (ms = 10_000) => { for (const t of timers.filter((x) => x.ms === ms)) { timers.splice(timers.indexOf(t), 1); if (t.live) t.fn(); } };
   const aged = () => fire(60_000); // 60 s pass: long-lived children get their tabs
   const titles = () => stored.panes.map((p) => p.title);
-  return { aged, tabs, stored: () => stored, timers, lines, fire, titles, tick: (ms: number) => { clock += ms; } };
+  const advance = (ms: number) => {
+    clock += ms;
+    for (const t of timers.filter((timer) => timer.due <= clock)) {
+      timers.splice(timers.indexOf(t), 1);
+      if (t.live) t.fn();
+    }
+  };
+  return { aged, advance, tabs, core, stored: () => stored, timers, lines, fire, titles };
 }
 const start = (r: ReturnType<typeof rig>, id: string, extra = {}) => r.tabs.start({ id, ws: 'OP', source: 'harness', label: id, ...extra });
 
-test('3 children: 3 tabs · 2 succeed and close after the delay · 1 fails and stays · pin keeps', () => {
+test('failed child reports once and closes after ten minutes; success still closes after ten seconds', () => {
   const r = rig();
-  for (const id of ['a', 'b', 'c']) expect(start(r, id).exitCode).toBe(0);
-  expect(r.stored().tabs).toHaveLength(0); // nothing is 60 s old yet
-  r.aged();
-  expect(r.stored().tabs).toHaveLength(3);
-  expect(r.titles()[0]).toBe('↳ ⎇ harness · a 🟢');
-  r.tabs.progress('a', 'step 1');
-  expect(r.stored().panes[0]!.scrollback).toBe('step 1');
-  r.tabs.pin('b');
-  expect(r.tabs.end('a', true, 'ok').message).toContain('done');
-  r.tabs.end('b', true, 'ok');
-  expect(r.tabs.end('c', false, 'boom').message).toContain('FAILED');
-  expect(r.lines).toHaveLength(3);
-  expect(r.stored().tabs).toHaveLength(3);
-  expect(r.timers.map((t) => t.ms)).toEqual([10_000]); // only the unpinned success closes
-  r.fire();
-  expect(r.titles()).toEqual(['↳ ⎇ harness · b ✅', '↳ ⎇ harness · c 🔴']);
-  expect(r.stored().panes[1]!.state).toBe('done');
-  r.tabs.unpin('b'); r.fire();
-  expect(r.titles()).toEqual(['↳ ⎇ harness · c 🔴']);
-  r.tabs.dismiss('c');
+  start(r, 'success', { immediateTab: true });
+  start(r, 'failure', { immediateTab: true });
+  r.tabs.end('success', true, 'ok');
+  r.tabs.end('failure', false, 'boom');
+  expect(r.lines).toEqual(['⎇ success [harness] done: ok', '⎇ failure [harness] FAILED: boom']);
+  r.advance(9_999);
+  expect(r.stored().tabs).toHaveLength(2);
+  r.advance(1);
+  expect(r.titles()).toEqual(['↳ ⎇ harness · failure 🔴']);
+  r.advance(589_999);
+  expect(r.stored().tabs).toHaveLength(1);
+  r.advance(1);
+  expect(r.stored().tabs).toHaveLength(0);
+  expect(r.lines).toEqual(['⎇ success [harness] done: ok', '⎇ failure [harness] FAILED: boom']);
+});
+
+test('pinned failed tab stays until its full delay after unpin', () => {
+  const r = rig();
+  start(r, 'failure');
+  expect(r.tabs.pin('failure').exitCode).toBe(0);
+  r.tabs.end('failure', false, 'boom');
+  r.advance(600_001);
+  expect(r.stored().tabs).toHaveLength(1);
+  expect(r.tabs.unpin('failure').exitCode).toBe(0);
+  r.advance(599_999);
+  expect(r.stored().tabs).toHaveLength(1);
+  r.advance(1);
+  expect(r.stored().tabs).toHaveLength(0);
+});
+
+test('viewing a failed tab restarts its close timer once', () => {
+  const r = rig();
+  start(r, 'failure', { immediateTab: true });
+  const pane = r.stored().panes[0]!.id;
+  r.tabs.end('failure', false, 'boom');
+  r.advance(500_000);
+  r.tabs.viewed(pane);
+  r.advance(100_000);
+  expect(r.stored().tabs).toHaveLength(1);
+  r.tabs.viewed(pane);
+  r.advance(499_999);
+  expect(r.stored().tabs).toHaveLength(1);
+  r.advance(1);
+  expect(r.stored().tabs).toHaveLength(0);
+});
+
+test('socket closure of a failed child tab cancels its reserved close', () => {
+  const r = rig();
+  start(r, 'failure', { immediateTab: true });
+  const pane = r.stored().panes[0]!.id;
+  r.tabs.end('failure', false, 'boom');
+  const reserved = r.timers.find(timer => timer.ms === 600_000)!;
+  expect(reserved.live).toBe(true);
+  expect(r.core.closeVirtual(pane).exitCode).toBe(0);
+  r.tabs.closed(pane);
+  expect(reserved.live).toBe(false);
+  expect(r.tabs.workspaceOf('failure')).toBeUndefined();
+  r.advance(600_000);
   expect(r.stored().tabs).toHaveLength(0);
 });
 

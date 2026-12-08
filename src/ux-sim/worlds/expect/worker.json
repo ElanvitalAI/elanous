@@ -178,8 +178,13 @@
     },
     "worker/RTU-PROD-PARENT": {
       "expect": "green",
-      "reason": "REMOTE-CHILD-TEST-UNIVERSE: a prod parent sends the installed-eln command exactly as before (no launcher · no stdin · no cache)",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: a prod parent uses its exact checkout and isolated run state",
       "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/REMOTE-CHILD-TEST-UNIVERSE-3": {
+      "expect": "green",
+      "reason": "Matching startup and mirror records, exact cache recovery, host reassignment, and explicit startup failures",
+      "greenSince": "2026-12-07 REMOTE-CHILD-TEST-UNIVERSE-3"
     },
     "worker/RTU-CACHE-LRU": {
       "expect": "green",
@@ -215,6 +220,11 @@
       "expect": "green",
       "reason": "goal-decompose: every sub-cell board write refused (HQ relay included) → register answers unregistered → needs-human · 0 children launched · the summary names the unwritten rows",
       "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-GRAPH-CHILD-PR": {
+      "expect": "green",
+      "reason": "goal-decompose: graph-engine children ending «graph pr-opened · … · pr <url>» count as done on the first try — one launch per sub-cell, no duplicate PR, parent decomposed · a gate-failed graph child still blocks",
+      "greenSince": "2026-12-08 FLEET-DECOMPOSE-GRAPH-PR"
     },
     "worker/DECOMPOSE-SUBCELL-FAILS-TWICE": {
       "expect": "green",

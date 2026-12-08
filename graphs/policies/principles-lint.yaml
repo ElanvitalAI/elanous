@@ -52,6 +52,17 @@ baseline:
     stages: { cell-door: refuse, claim: warn, split: warn }
     # the verdict is the mail-door address book (src/kit/mail-door/addresses.yaml ⊕ override) — no copy of the table here
     fix: "주인을 답하는 자리로(예외 = graphs/policies/principles-lint.yaml exceptions): 주소 원장(src/kit/mail-door/addresses.yaml)의 guide 가 이름을 댄다 · 주인 없이 두면 풀(eln work next)"
+  done-proof-required:
+    principle: "새 칸 = doneProof{universe, command} 필수 (OP 11-30 06:3x 결정 · CEO «강제화·로직화»)"
+    check: done-proof-required
+    # cell-add = a new cell written by a declared writer (CLI · agent tool · generator) · cell-set = a change of an existing cell
+    stages: { cell-add: refuse, cell-set: refuse }
+    fix: "--proof-universe test|ops-synthetic|sim --proof-command '<완료를 재는 한 줄>' (add-bulk 열 proof-universe·proof-command · 생성기·도구는 addItem 의 doneProof)"
+  core-edge-proof:
+    principle: "Declare core claims, edge cases and runnable proof before launch"
+    check: core-edge-proof
+    stages: { goal: refuse, cell-door: refuse, launch: refuse, claim: warn }
+    fix: "Add goal-contract@1 with core claims, explicit security4, edge rows or edges_none_reason, and resolvable proof refs"
   core-edge:
     principle: "코어/엣지 나누기 — 필수만 이번 PR · 엣지는 리젝 또는 근거 줄 (CEO 11-21 · 11-29 17:0x · 11-30 06:2x)"
     enforced_by: "graphs/policies/judging.yaml split.must ⊕ src/kit/dev-review pre-impl/post-impl ⊕ src/self-dev/goal-precheck"
@@ -72,4 +83,7 @@ baseline:
     principle: "신규 감독 = 플러그인(agent.yaml 인스턴스 + 공용 실행기 kind) · 에이전트별 TS 금지 (CEO 11-28)"
     enforced_by: "graphs/loop-agents/*/agent.yaml lint (src/loop-agent/v3/agent-yaml.ts) — 신규 TS 몸 검사는 이관"
 
-exceptions: []
+exceptions:
+  # 기존 칸 doneProof 이관 (OP 11-30 06:3x) — a set on a cell that has no proof warns until the date, then refuses.
+  # BOARD moves the existing cells (PRINCIPLES-LINT-ONE-MIGRATE · 0.4.2).
+  - { rule: done-proof-required, subject: "*", stage: cell-set, effect: warn, expires: 2026-12-07, reason: "기존 칸 doneProof 이관 — BOARD 가 PRINCIPLES-LINT-ONE-MIGRATE 로 옮긴다" }

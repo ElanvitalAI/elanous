@@ -56,7 +56,15 @@ export interface AgentKpi {
   /** CODE-BODY-TO-KIND (kpi-voice kind): the breach key (state cursor · plan intent) and the breach line template (src/loop-agent/v3/kpi-voice.ts). */
   readonly key?: string; readonly breach?: string;
 }
-export interface AgentNode { readonly node_id: string; readonly kind: string; readonly optional: boolean; readonly max_visits?: number }
+export interface AgentNode {
+  readonly node_id: string;
+  readonly kind: string;
+  readonly optional: boolean;
+  readonly max_visits?: number;
+  readonly canaryKind?: string;
+  readonly attribution?: string;
+  readonly targetSelection?: unknown;
+}
 export interface AgentEdge { readonly from: string; readonly on: string; readonly map: Readonly<Record<string, string>> }
 export interface AgentWake {
   /** Graph id the trigger registry runs (graphs/triggers/<id>.yaml = the tick shim `loop.from_agent` · or a legacy full trigger). */
@@ -552,7 +560,15 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     else if (!kindOk(kind)) errors.push(`${at}: unknown node kind ${kind || '—'} (this install: ${EXECUTOR_TAG})`);
     else if (nodeKind(kind)?.status === 'hook' && !optional) errors.push(`${at}: ${kind} is a v3 hook kind — mark it optional: true (${EXECUTOR_TAG} runs hooks as fail-open slots around the body)`);
     usedKinds.add(kind);
-    nodes.push({ node_id: nid, kind, optional, ...(typeof n.max_visits === 'number' ? { max_visits: n.max_visits } : {}) });
+    nodes.push({
+      node_id: nid,
+      kind,
+      optional,
+      ...(typeof n.max_visits === 'number' ? { max_visits: n.max_visits } : {}),
+      ...(typeof n.canary_kind === 'string' ? { canaryKind: n.canary_kind } : {}),
+      ...(typeof n.attribution === 'string' ? { attribution: n.attribution } : {}),
+      ...(n.target_selection !== undefined ? { targetSelection: n.target_selection } : {}),
+    });
   });
   const ids = new Set(nodes.map(n => n.node_id));
   const entry = str(b.entry_node); const terminal = strs(b.terminal_nodes);

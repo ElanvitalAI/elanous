@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-SIDE-SHELL-PTY-LOOP
+    module: src/ux-sim/sim-world/els/els-side-shell-pty-loop.ts

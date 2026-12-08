@@ -4,6 +4,8 @@
 // recommended (대표 12-04 10:15); «Most left» on the subscription with the most headroom; a low one names what to use instead.
 // Model = src/maturity/desktop-picker-supply.ts. The terminal split picker (#42640) uses this same component once it lands.
 import type { PickerChoice, PickerSupplyItem } from '../../../../../src/maturity/desktop-picker-supply';
+import { LauncherIcon } from '@/components/terminal/LauncherIcon';
+import { terminalLaunchers } from '@/lib/terminal-pane-tree';
 
 type Item = PickerSupplyItem & Partial<Pick<PickerChoice, 'key' | 'installed' | 'signedIn' | 'fix'>>;
 
@@ -17,6 +19,7 @@ export function PickerSupplyHint({ items, onPick, busy }: { items: readonly Item
             data-elanous-picker-item={item.id} data-installed={item.installed === false ? 'false' : 'true'} data-signed-in={item.signedIn === false ? 'false' : item.signedIn === true ? 'true' : 'unknown'} data-low={item.low ? 'true' : 'false'} data-recommended={item.recommended ? 'true' : 'false'} data-most-left={item.mostLeft ? 'true' : 'false'}
             className={`flex w-full items-center gap-3 rounded-md border px-3 py-2 text-left text-sm hover:bg-muted disabled:opacity-50 ${item.recommended ? 'border-primary/50' : 'border-border'}`}>
             {item.key && <kbd className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{item.key}</kbd>}
+            <LauncherIcon name={terminalLaunchers().launchers.find((l) => l.id === item.id)?.icon} />
             <span className="w-28 shrink-0 font-medium">{item.label}</span>
             <span className={`min-w-0 flex-1 truncate text-xs ${item.fix ? 'text-amber-600' : item.low ? 'text-destructive' : 'text-muted-foreground'}`} data-elanous-picker-fix={item.fix ? 'true' : undefined}>{item.fix ?? item.note}</span>
             {item.percent !== null && (

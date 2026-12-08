@@ -48,18 +48,48 @@ export function writeSituation(
     // REVIEW-STAGE-ONE-LEDGER (SITUATION-REVIEW-QUEUE): read review queue counts from the ONE review stage ledger first;
     // fall back to land-graph/ledger.jsonl only when the review stage ledger has not been created yet.
     let reviewQueue: Situation['reviewQueue'] = null;
+    let reviewProjection: ReturnType<typeof import('../stage-ledger/review.js').projectReviewLedger> | null = null;
+    const stage = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
+    const live = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');
+    const pidAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+    const opts = { nowMs: new Date(tp.now).getTime(), staleMin: live.liveReviewStagePolicy().policy?.slot.staleMin ?? 15, cap: reviewSlots, pidAlive };
     try {
-      const rl = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');
-      reviewQueue = rl.readSituationReviewQueueLive(stateRoot, reviewSlots);
-      if (reviewQueue) reviewWaiting = reviewQueue.waiting;
+      const { stageLedgerPath } = require('../stage-ledger/index.js') as typeof import('../stage-ledger/index.js');
+      if (existsSync(stageLedgerPath(stateRoot, stage.REVIEW_STAGE))) {
+        const read = stage.fileReviewLedgerStore(stateRoot).read();
+        if (read.ok) {
+          reviewProjection = stage.projectReviewLedger(read.rows);
+          reviewQueue = stage.readReviewQueueSummary(reviewProjection, opts);
+          reviewWaiting = reviewQueue.waiting;
+        }
+      }
     } catch { reviewQueue = null; }
-    if (reviewWaiting === null) {
-      try {
-        const { reviewWaitsFromLedger } = require('../review-loop/index.js') as typeof import('../review-loop/index.js');
+    try {
+      const { reviewWaitsFromLedger, readReviewLoopState, runKey } = require('../review-loop/index.js') as typeof import('../review-loop/index.js');
+      const { agentHome } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
+      const { loadCard } = require('../../loop-agent/card.js') as typeof import('../../loop-agent/card.js');
+      const { classifyReviewRetry, liveReviewLoopDeps } = require('../../loop-agent/v3/review-loop-kind.js') as typeof import('../../loop-agent/v3/review-loop-kind.js');
+      const card = loadCard('review-loop');
+      const retryMax = card.policies?.retry_max; const retryExpireMin = card.policies?.retry_expire_min;
+      if (retryMax === undefined || retryExpireMin === undefined) throw new Error('review retry policy unavailable');
+      const policy = { retryMax, retryExpireMin };
+      const state = readReviewLoopState(agentHome(stateRoot, 'review-loop'));
+      const deps = liveReviewLoopDeps({ stateRoot, card });
+      const dead = (w: { pr: number; head: string; trainRepo?: string | null; trainAskedAt?: string | null }) => {
+        const headKey = runKey(w.pr, w.head);
+        const hasIdentity = Object.keys(state.retries).some(k => k.startsWith(`${w.pr}@id:`));
+        const k = hasIdentity ? runKey(w.pr, w.head, deps.identityKey?.(w.pr, w.head, w.trainRepo ?? undefined)) : headKey;
+        return classifyReviewRetry(state.retries[k] ?? 0, state.retryFailedAt?.[k], w.trainAskedAt ?? undefined, new Date(tp.now), policy);
+      };
+      if (reviewQueue && reviewProjection) {
+        const waiting = stage.readReviewQueueSummary({ ...reviewProjection, list: reviewProjection.list.filter(w => !dead(w)) }, opts).waiting;
+        reviewQueue = { ...reviewQueue, waiting };
+        reviewWaiting = waiting;
+      } else {
         const rows = readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-        reviewWaiting = reviewWaitsFromLedger(rows).length;
-      } catch { /* unknown ledger is not zero */ }
-    }
+        reviewWaiting = reviewWaitsFromLedger(rows).filter(w => !dead(w)).length;
+      }
+    } catch { /* unknown ledger or retry state leaves the original read unchanged */ }
     // RAIL-ACTOR-LEDGER: «마지막 설치 · 행위자» from the rail stage ledger (fail-open: unread → no line)
     let lastInstall: Situation['lastInstall'] = null;
     try {

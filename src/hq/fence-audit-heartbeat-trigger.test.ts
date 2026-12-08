@@ -1,3 +1,4 @@
+import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
 // HQ-FENCE-HEARTBEAT-TRIGGER (0.4.3 P1 · TC):
 // Verifies transfer step ③ (cronFenceVerdict + transferHq) recognizes a registered active host-scoped `hq heartbeat`
 // trigger when the crontab has been migrated down to the single `loop trigger tick` safety-net line, while failing
@@ -129,3 +130,5 @@ describe('HQ-FENCE-HEARTBEAT-TRIGGER', () => {
     }
   });
 });
+
+testSystemUnitRetirement();

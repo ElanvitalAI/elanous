@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-KOREAN-MARKDOWN": {
+      "expect": "green",
+      "reason": "The real chat renderer shows Korean bold that closes on a bracket before a particle as bold, leaves inline code untouched, and wraps tables in a bordered container.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

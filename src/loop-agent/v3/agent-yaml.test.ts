@@ -33,6 +33,22 @@ wake: { trigger: { condition: { predicate: { kind: state-changed, parts: [{ file
 body: { entry_node: s, terminal_nodes: [done], nodes: [{ node_id: s, kind: gate }, { node_id: done, kind: gate }], edges: [{ from: s, map: { ok: done } }] }
 ${over}`;
 
+test('YAML canary nodes preserve metadata and declared ladder order without a TS order', () => {
+  const dir = soulDir();
+  const yaml = minimal().replace(
+    'nodes: [{ node_id: s, kind: gate }, { node_id: done, kind: gate }], edges: [{ from: s, map: { ok: done } }]',
+    'nodes: [{ node_id: s, kind: gate }, { node_id: canary_1, kind: gate, canary_kind: smoke, attribution: first-cohort, target_selection: { cohort: stable, percent: 5 } }, { node_id: canary_2, kind: gate, canary_kind: broad, attribution: second-cohort, target_selection: { cohort: beta, percent: 25 } }, { node_id: done, kind: gate }], edges: [{ from: s, map: { ok: canary_1 } }, { from: canary_1, map: { ok: canary_2 } }, { from: canary_2, map: { ok: done } }]'
+  );
+  const result = lintAgentYaml(yaml, dir);
+  expect(result.errors).toEqual([]);
+  expect(result.compiled?.body.nodes).toEqual([
+    { node_id: 's', kind: 'gate', optional: false },
+    { node_id: 'canary_1', kind: 'gate', optional: false, canaryKind: 'smoke', attribution: 'first-cohort', targetSelection: { cohort: 'stable', percent: 5 } },
+    { node_id: 'canary_2', kind: 'gate', optional: false, canaryKind: 'broad', attribution: 'second-cohort', targetSelection: { cohort: 'beta', percent: 25 } },
+    { node_id: 'done', kind: 'gate', optional: false },
+  ]);
+});
+
 test('policy values: literal · fact (read now) · fact default when absent (warned)', () => {
   const dir = soulDir();
   const a = lintAgentYaml(minimal(), dir, { facts: n => (n === 'res.slots' ? 5 : undefined) });

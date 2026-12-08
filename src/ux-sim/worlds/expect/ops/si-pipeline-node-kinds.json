@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SI-PIPELINE-NODE-KINDS": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The live pipeline retries repairable failures, verifies the autopsy artifact, and asserts both abort and human handoff outcomes."
+    }
+  }
+}

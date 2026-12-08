@@ -28,7 +28,7 @@ afterEach(() => {
 
 function green(id: string, title: string, status: 'green' | 'done' = 'green') {
   addItem(version, { id, title });
-  setItem(version, id, { status }, 'MK');
+  setItem(version, id, { status }, 'JUD-TEST');
 }
 
 test('two user lines, two green cells, one manual candidate and one linked verified claim produce three drafts', () => {
@@ -99,7 +99,7 @@ test('0.2.14 post-release MK request contains announcement, site news and manual
   const releaseVersion = '0.2.14';
   writeFileSync(options.nextPath, '# Next\n## Feat\n- New reading mode\n');
   addItem(releaseVersion, { id: 'STORY_214', title: 'Reading mode — details' });
-  setItem(releaseVersion, 'STORY_214', { status: 'green' }, 'MK');
+  setItem(releaseVersion, 'STORY_214', { status: 'green' }, 'JUD-TEST');
   const context = { input: { version: releaseVersion, previousVersion: '0.2.13' }, outputs: { publish: { outcome: 'ok' }, verify: { outcome: 'ok' } } };
   const draft = () => draftReleaseStory({ ...options, version: releaseVersion });
   expect(runReleaseStory(context, draft).outcome).toBe('ok');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/SUPPLY-LOW-WATERMARK": {
+      "expect": "green",
+      "greenSince": "2026-12-08 (SUPPLY-LOW-WATERMARK)",
+      "reason": "Low queue launches one batch, healthy queue stays quiet, exhausted candidates convene BRD."
+    }
+  }
+}

@@ -38,7 +38,8 @@ export interface InlineDecision {
   title: string;
   background: string[];
   options: Array<{ id: string; label: string; consequence?: string }>;
-  recommendation: { option: string; why: string };
+  /** No recommendation in the source → `{ skipped: true, reason }` (never an invented pick). */
+  recommendation: { option: string; why: string } | { skipped: true; reason: string };
   deadline: string;
   source?: string;
 }
@@ -48,13 +49,24 @@ export function parseInlineDecision(value: unknown): InlineDecision | null {
   const v = value as Record<string, unknown>;
   const background = typeof v.background === 'string' ? v.background.split('\n') : v.background;
   const options = v.options;
-  const recommendation = v.recommendation as Record<string, unknown> | undefined;
+  const raw = v.recommendation;
+  // A decision with no recommendation in its source is still a decision: null / { skipped: true, reason } render the card
+  // without a «Recommended» mark. Anything else must be a real pick of an existing option.
+  let recommendation: InlineDecision['recommendation'];
+  if (raw === null || raw === undefined) recommendation = { skipped: true, reason: 'No recommendation in the source' };
+  else if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  else {
+    const r = raw as Record<string, unknown>;
+    if (r.skipped === true) recommendation = { skipped: true, reason: typeof r.reason === 'string' && r.reason ? r.reason : 'No recommendation in the source' };
+    else if (typeof r.option === 'string' && typeof r.why === 'string' && Array.isArray(options)
+      && options.some(o => o && typeof o === 'object' && (o as { id?: unknown }).id === r.option)) recommendation = { option: r.option, why: r.why };
+    else return null;
+  }
   if (typeof v.title !== 'string' || !v.title.trim() || !Array.isArray(background) || background.length > 3
     || !background.every(line => typeof line === 'string') || !Array.isArray(options) || options.length === 0
     || !options.every(o => o && typeof o.id === 'string' && o.id && typeof o.label === 'string' && o.label
       && (o.consequence === undefined || typeof o.consequence === 'string'))
-    || !recommendation || typeof recommendation.option !== 'string' || typeof recommendation.why !== 'string'
-    || !options.some(o => o.id === recommendation.option) || typeof v.deadline !== 'string'
+    || typeof v.deadline !== 'string'
     || !Number.isFinite(Date.parse(v.deadline)) || (v.id !== undefined && typeof v.id !== 'string')
     || (v.source !== undefined && typeof v.source !== 'string')) return null;
   return { ...v, title: v.title, background, options, recommendation, deadline: v.deadline } as InlineDecision;

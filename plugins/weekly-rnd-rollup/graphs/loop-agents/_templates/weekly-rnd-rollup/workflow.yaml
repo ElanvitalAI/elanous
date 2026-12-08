@@ -1,0 +1,13 @@
+# Run the pack graph, then verify the published artifact envelopes.
+graph_id: elan-weekly-rnd-rollup
+version: 1
+entry_node: work
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: work, kind: subgraph, recipe: 'handler:elan-graph', input: { graph: 'plugin:weekly-rnd-package' }, max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+edges:
+  - { from: work, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: done, fail: failed } }

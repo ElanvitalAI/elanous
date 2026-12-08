@@ -42,9 +42,37 @@ export interface BodyLoginPolicy {
   readonly callbackHosts: readonly string[];
   readonly localHosts: readonly string[];
   readonly bodies: Readonly<Record<BodyName, BodySpec>>;
-  readonly browser: { readonly agentLabel: string; readonly approveButtons: readonly string[]; readonly humanMarkers: readonly string[]; readonly maxSteps: number };
+  readonly browser: { readonly agentLabel: string; readonly approveButtons: readonly string[]; readonly humanMarkers: readonly string[]; readonly maxSteps: number; readonly order: readonly BrowserDriverName[]; readonly autoHosts: readonly string[]; readonly pollSec: number };
   readonly registry: { readonly by: string; readonly states: readonly string[] };
   readonly remedies: Readonly<Record<string, string>>;
+}
+
+/** BROWSER-OAUTH-ADAPTER — the browsers an approval may run in, tried in order: the Elanous desktop's own browser, Aside,
+ *  and the person (the link in one line). */
+export type BrowserDriverName = 'desktop' | 'aside' | 'human';
+export const BROWSER_DRIVERS: readonly BrowserDriverName[] = ['desktop', 'aside', 'human'];
+function browserOrder(v: unknown): BrowserDriverName[] {
+  if (v === undefined) return [...BROWSER_DRIVERS];
+  if (!Array.isArray(v) || v.length === 0 || !v.every((x) => (BROWSER_DRIVERS as readonly string[]).includes(x))) {
+    throw new Error(`body-login policy: browser.order must list ${BROWSER_DRIVERS.join(' · ')}`);
+  }
+  return v as BrowserDriverName[];
+}
+
+/** One browser that can run the approval; «unavailable» hands it to the next one in order. */
+export type BrowserDriver = (url: string, account: string | null, label: string) => Promise<ApproveVerdict>;
+
+/** Try the drivers in policy order; the first answer that is not «unavailable» wins. `via` names the browser that answered. */
+export async function approveInOrder(order: readonly BrowserDriverName[], drivers: Partial<Record<BrowserDriverName, BrowserDriver>>, url: string, account: string | null, label: string): Promise<{ verdict: ApproveVerdict; via: BrowserDriverName | 'none'; tried: string[] }> {
+  const tried: string[] = [];
+  for (const name of order) {
+    const drive = drivers[name];
+    if (!drive) { tried.push(`${name}: not wired`); continue; }
+    const verdict = await drive(url, account, label).catch((err: unknown): ApproveVerdict => ({ kind: 'unavailable', detail: err instanceof Error ? err.message : String(err) }));
+    if (verdict.kind !== 'unavailable') return { verdict, via: name, tried };
+    tried.push(`${name}: ${verdict.detail}`);
+  }
+  return { verdict: { kind: 'unavailable', detail: tried.join(' · ') || 'no browser' }, via: 'none', tried };
 }
 
 const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
@@ -76,7 +104,7 @@ export function parseBodyLoginPolicy(source: string): BodyLoginPolicy {
     callbackHosts: strs(d.callback_hosts).length ? strs(d.callback_hosts) : ['localhost', '127.0.0.1'],
     localHosts: strs(d.local_hosts),
     bodies,
-    browser: { agentLabel: str(d.browser?.agent_label) ?? 'claude-code', approveButtons: strs(d.browser?.approve_buttons), humanMarkers: strs(d.browser?.human_markers), maxSteps: num(d.browser?.max_steps, 10) },
+    browser: { agentLabel: str(d.browser?.agent_label) ?? 'claude-code', approveButtons: strs(d.browser?.approve_buttons), humanMarkers: strs(d.browser?.human_markers), maxSteps: num(d.browser?.max_steps, 10), order: browserOrder(d.browser?.order), autoHosts: strs(d.browser?.auto_hosts), pollSec: num(d.browser?.poll_sec, 3) },
     registry: { by: str(d.registry?.by) ?? 'GUARDIAN', states: strs(d.registry?.states) },
     remedies: Object.fromEntries(Object.entries(d.remedies ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>,
   };
@@ -158,7 +186,7 @@ export interface BodyLoginPorts {
   launch(host: string, body: BodyName): Promise<LaunchVerdict>;
   probe(host: string, body: BodyName): Promise<ProbeVerdict>;
   start(host: string, body: BodyName): Promise<LoginSession>;
-  approve(url: string, account: string | null): Promise<ApproveVerdict>;
+  approve(url: string, account: string | null, label?: string): Promise<ApproveVerdict>;
   notify(text: string): Promise<boolean>;
   tag(host: string, body: BodyName, state: 'ok' | 'needs-login' | 'blocked', reason: string): Promise<{ ok: boolean; detail: string }>;
   now(): number;
@@ -269,7 +297,7 @@ export async function runBodyLogin(req: BodyLoginRequest, ports: BodyLoginPorts,
 
       const badUrl = authUrlRefusal(policy, body, url);
       if (badUrl) { await tag('needs-login', badUrl); return end('failed', 'url', `refused before the browser: ${badUrl}`); }
-      const approved = await mark('browser', () => ports.approve(url, req.account), (r) => r.kind === 'callback', (r) => (r.kind === 'callback' ? 'callback read' : `${r.kind}: ${r.detail}`));
+      const approved = await mark('browser', () => ports.approve(url, req.account, `Signing in to ${body} on ${host}`), (r) => r.kind === 'callback', (r) => (r.kind === 'callback' ? 'callback read' : `${r.kind}: ${r.detail}`));
       if (approved.kind === 'unavailable') { await tag('needs-login', `browser: ${approved.kind}`); await tell('aside-unavailable', approved.detail); return end('needs-human', 'browser', `aside unavailable: ${approved.detail}`); }
       if (approved.kind === 'ambiguous') { await tag('needs-login', `browser: ${approved.kind}`); await tell('account-ambiguous', approved.detail); return end('needs-human', 'browser', `account ambiguous: ${approved.detail}`); }
       if (approved.kind === 'human') { await tag('needs-login', `browser: ${approved.kind}`); await tell('browser-human', approved.detail); return end('needs-human', 'browser', `browser needs a person: ${approved.detail}`); }

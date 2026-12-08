@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: M4-RESERVED-FACTS-HOLD, module: src/ux-sim/sim-world/supervisors/m4-reserved-facts.ts }
+  - { id: M4-RESERVED-FACTS-EXPIRY, module: src/ux-sim/sim-world/supervisors/m4-reserved-facts.ts }
+  - { id: M4-RESERVED-FACTS-ALIAS, module: src/ux-sim/sim-world/supervisors/m4-reserved-facts.ts }
+  - { id: M4-RESERVED-FACTS-CAPTURE, module: src/ux-sim/sim-world/supervisors/m4-reserved-facts.ts }

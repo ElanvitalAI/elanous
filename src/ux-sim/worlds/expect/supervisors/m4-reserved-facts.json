@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/M4-RESERVED-FACTS-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "C1: active reservation row → reserved in facts · no route purpose · newWorkHold reason"
+    },
+    "supervisors/M4-RESERVED-FACTS-EXPIRY": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "C2: start inclusive · stop exclusive · eligible on the next read"
+    },
+    "supervisors/M4-RESERVED-FACTS-ALIAS": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "E1: user@HOST alias · ledger healthy does not lift a policy reservation"
+    },
+    "supervisors/M4-RESERVED-FACTS-CAPTURE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "U1: synthetic capture-device row ⊕ the shipped row is policy data"
+    }
+  }
+}

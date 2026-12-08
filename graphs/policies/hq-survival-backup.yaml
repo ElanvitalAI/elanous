@@ -1,0 +1,56 @@
+# HQ-SURVIVAL-BACKUP — guardian graph targets for scripts/hq-survival-backup.sh (SURVIVAL-BACKUP-CRITPATH-PRUNE-2).
+# Reader: scripts/hq-survival-backup-graph.ts. Concrete standby host names live in federation.yaml (hq.standby),
+# resolved via src/hq/declaration.ts + graphs/policies/hq-standby.yaml — never hardcoded in shell or TS.
+version: 1
+prune_segments:
+  - critpath-prepared
+entries:
+  # Tier-1 critical SQLite databases (replicated first / 5-min sync + promote)
+  - { host: standby, path: release/features.sqlite, tags: [backup, t1, sqlite] }
+  - { host: standby, path: msg/messages.db, tags: [backup, t1, sqlite] }
+  - { host: standby, path: msg/wake-claims.db, tags: [backup, t1, sqlite] }
+  - { host: standby, path: msg/work-claims.db, tags: [backup, t1, sqlite] }
+  - { host: standby, path: claims/claims.sqlite, tags: [backup, t1, sqlite] }
+
+  # Tier-1 critical files and directories
+  - { host: standby, path: federation.yaml, tags: [backup, t1, path] }
+  - { host: standby, path: federation, tags: [backup, t1, path] }
+  - { host: standby, path: stage-ledger, tags: [backup, t1, path] }
+  - { host: standby, path: decisions, tags: [backup, t1, path] }
+  - { host: standby, path: decision-bus, tags: [backup, t1, path] }
+  - { host: standby, path: hold-ledger, tags: [backup, t1, path] }
+  - { host: standby, path: crown-directives, tags: [backup, t1, path] }
+  - { host: standby, path: hitl-log.jsonl, tags: [backup, t1, path] }
+  - { host: standby, path: commitments, tags: [backup, t1, path] }
+  - { host: standby, path: msg/inbox, tags: [backup, t1, path] }
+  - { host: standby, path: msg/diverted, tags: [backup, t1, path] }
+
+  # Tier-2 warm standby SQLite databases
+  - { host: standby, path: schedules.db, tags: [backup, t2, sqlite] }
+  - { host: standby, path: graph-trigger-registry.db, tags: [backup, t2, sqlite] }
+  - { host: standby, path: tasks/tasks.db, tags: [backup, t2, sqlite] }
+  - { host: standby, path: task-cards/index.db, tags: [backup, t2, sqlite] }
+  - { host: standby, path: steward/wake-ledger.sqlite, tags: [backup, t2, sqlite] }
+  - { host: standby, path: directives/directives.db, tags: [backup, t2, sqlite] }
+  - { host: standby, path: memory/knowledge.db, tags: [backup, t2, sqlite] }
+  - { host: standby, path: memory/surface_events.db, tags: [backup, t2, sqlite] }
+
+  # Tier-2 warm standby directories and state files
+  - { host: standby, path: loop-agents, tags: [backup, t2, path] }
+  - { host: standby, path: loops, tags: [backup, t2, path] }
+  - { host: standby, path: land-graph, tags: [backup, t2, path] }
+  - { host: standby, path: land-steward, tags: [backup, t2, path] }
+  - { host: standby, path: seat-control, tags: [backup, t2, path] }
+  - { host: standby, path: seat-requests, tags: [backup, t2, path] }
+  - { host: standby, path: seat-loop, tags: [backup, t2, path] }
+  - { host: standby, path: resource-ledger, tags: [backup, t2, path] }
+  - { host: standby, path: op-world, tags: [backup, t2, path] }
+  - { host: standby, path: org, tags: [backup, t2, path] }
+  - { host: standby, path: op-context-bus, tags: [backup, t2, path] }
+  - { host: standby, path: fed-state, tags: [backup, t2, path] }
+  - { host: standby, path: msg/clear-receipts, tags: [backup, t2, path] }
+  - { host: standby, path: msg/proxy-acks.jsonl, tags: [backup, t2, path] }
+  - { host: standby, path: els/hosts.json, tags: [backup, t2, path] }
+  - { host: standby, path: els/loop-view-tabs.json, tags: [backup, t2, path] }
+  - { host: standby, path: els/overlays.json, tags: [backup, t2, path] }
+  - { host: standby, path: els/ui.json, tags: [backup, t2, path] }

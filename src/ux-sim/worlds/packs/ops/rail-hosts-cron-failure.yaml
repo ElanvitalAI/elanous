@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RAIL-HOSTS-FROM-WORLD-FACTS-2
+    module: src/ux-sim/sim-world/ops/rail-hosts-cron-failure.ts

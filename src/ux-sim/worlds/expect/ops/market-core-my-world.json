@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MARKET-CORE-MY-WORLD": {
+      "expect": "green",
+      "reason": "MARKET-CORE-MY-WORLD: My World lists every simulated-world machine, agent, key, and cost; savings stay hidden until a validated proof, then match that proof and the finalized ledger. Other users, unauthorized writes, secret keys, and tampered proofs never disclose; read failures end loading with an error; proof-write failures keep numbers hidden and the ledger unchanged; concurrent proof updates and restarts follow the finalized ledger.",
+      "greenSince": "2026-12-08 MARKET-CORE-MY-WORLD"
+    }
+  }
+}

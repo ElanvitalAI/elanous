@@ -212,6 +212,10 @@ export function parseStateConverge(raw: unknown, dir: string, num: (v: unknown, 
 // ── deny check (pure) ────────────────────────────────────────────────────────────────────────────────────────────────
 
 const fillT = (v: string, ctx: Readonly<Record<string, string>>): string => v.replace(/\{([a-z]+)\}/gu, (m, k: string) => ctx[k] ?? m);
+/** A sense runs on the target, so its argv gets the same {target}/{self}/{day} fill a fix does. */
+const fillSense = (sn: Sense, ctx: Readonly<Record<string, string>>): Sense =>
+  sn.argv ? { ...sn, argv: sn.argv.map(a => fillT(a, ctx)) } : sn;
+
 /** The one line a fix would do — what the deny rules read (and the ledger shows). */
 export function fixText(f: Fix, ctx: Readonly<Record<string, string>>): string {
   const v = f.unset ? '(unset)' : fillT(f.value ?? '', ctx);
@@ -447,7 +451,8 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
   for (const t of targets) {
     // one round trip reads every item of this target (a target that does not answer = an incident, never drift)
     const mine = spec.items.filter(it => applies(it, t));
-    const first = call(t, { op: 'senses', senses: mine.map(it => it.sense) });
+    const sensed = mine.map(it => fillSense(it.sense, ctxOf(t)));
+    const first = call(t, { op: 'senses', senses: sensed });
     const values = first && Array.isArray(first.values) && first.values.length === mine.length ? first.values as unknown[] : null;
     if (!values) { unreachable.push(t.id); continue; }
     for (const [i, it] of mine.entries()) {
@@ -466,7 +471,7 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
       if (!gateOpen(t, it.gate)) { push('deferred', before.value, `${drift} — gate closed (next spawn)`); continue; }
       ports.mark(mk, ports.at);
       const r = doFix(t, it, it.fix, '');
-      const after = sense(t, it.sense);
+      const after = sense(t, fillSense(it.sense, ctxOf(t)));
       const okNow = r.ok && !!after && expectHolds(it.expect, after.value, other);
       if (!okNow) { push('fix-failed', after?.value ?? null, `${drift} — fix ${r.line}`); card(`${t.id}:${it.id}:failed`, spec.cardTo, `[state-converge · 수렴 실패] ${drift} · 변경 «${text.slice(0, 120)}» → ${r.line.slice(0, 160)} (백업·원장 ${ledgerPath}).`); continue; }
       let status: ItemStatus = 'converged'; let why = `${show(before.value)} → ${show(after!.value)}`;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-STRINGS-BROKEN": {
+      "expect": "green",
+      "reason": "Malformed translations are rejected",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

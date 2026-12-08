@@ -424,12 +424,25 @@ export const TERMINAL_PANES_EVENT = 'elanous:terminal-panes';
 /** Terminal area → sidebar: a project's pane layout changed (re-read it). */
 export const TERMINAL_PANES_CHANGED_EVENT = 'elanous:terminal-panes-changed';
 
-export type TerminalPanesCommand = { readonly action: 'new' } | { readonly action: 'focus'; readonly paneId: string };
+/** `new` with a launcher = DESKTOP-AGENT-DROPDOWN: the agent was already picked on the menu — the pane starts it at once. */
+export type TerminalPanesCommand = { readonly action: 'new'; readonly launcher?: string } | { readonly action: 'focus'; readonly paneId: string };
 
 export function parseTerminalPanesCommand(detail: unknown): TerminalPanesCommand | null {
   if (!detail || typeof detail !== 'object') return null;
-  const d = detail as { action?: unknown; paneId?: unknown };
-  if (d.action === 'new') return { action: 'new' };
+  const d = detail as { action?: unknown; paneId?: unknown; launcher?: unknown };
+  if (d.action === 'new') return typeof d.launcher === 'string' && /^[a-z][a-z0-9-]*$/.test(d.launcher) ? { action: 'new', launcher: d.launcher } : { action: 'new' };
   if (d.action === 'focus' && typeof d.paneId === 'string' && ID_RE.test(d.paneId)) return { action: 'focus', paneId: d.paneId };
   return null;
+}
+
+/** DESKTOP-AGENT-DROPDOWN — the agent picked on the menu starts in the new cell at once only when it is installed; else the
+ *  cell waits on its icon tiles (null). */
+export function pickedLauncherToStart(picked: string | undefined, statuses: readonly DesktopTerminalLauncherStatus[]): string | null {
+  return picked && statuses.some((s) => s.id === picked && s.installed) ? picked : null;
+}
+
+/** The menu's keys: 1–5 pick that launcher (installed only) · Enter = the default (the last pick) · anything else = nothing. */
+export function menuKeyPick(launchers: readonly DesktopTerminalLauncherStatus[], key: string, defaultId: string | null): string | null {
+  if (key === 'Enter') return defaultId && launchers.some((l) => l.id === defaultId && l.installed) ? defaultId : null;
+  return launcherForKey(launchers, key);
 }

@@ -306,7 +306,7 @@ export function planNextActions(state: NextActionState): NextPlan {
       actions.push({ rule: 'a', actor: 'op', key: `a:${d.msgId}`, target: { msgId: d.msgId, version: v },
         what: `register cells for ${label}`,
         evidence: `${age} min old · no cell cites #${d.msgId}${open.length > MAX_DIRECTIVES_PER_PLAN ? ` · ${open.length} unregistered in all` : ''} · «${oneLine(d.body, 100)}»`,
-        commands: [`eln release checklist add <ID> ${q('<title>')} --priority P0 --done ${q('<observable done-when>')} --source '#${d.msgId}'`,
+        commands: [`eln release checklist add <ID> ${q('<title>')} --priority P0 --done ${q('<observable done-when>')} --proof-universe test --proof-command ${q('<one command that measures done>')} --source '#${d.msgId}'`,
           `(no work in it? → eln pulse dismiss ${d.msgId} --why '<one line>')`],
         doneWhen: `a cell in ${v} cites #${d.msgId} in --source (or the mail is dismissed with a reason)` });
     }
@@ -428,7 +428,7 @@ export function planNextActions(state: NextActionState): NextPlan {
           actions.push({ rule: 'c', actor: 'planner', do: 'split-request', key: `c:split:${cell.id}`, target: { cell: cell.id, version: v, deadline },
             what: `record a split request for ${cell.id} (deadline ${deadline.slice(11, 16)}Z)`,
             evidence: `${free.length} free hands · 0 ready cells · ${cell.id}${cell.priority ? ` ${cell.priority}` : ''} «${oneLine(cell.title, 60)}» has no done-when — it cannot go to a hand as it is`,
-            commands: [`eln release checklist add ${cell.id}-S1 ${q('<one ≤45-min piece>')} --done ${q('<observable>')} --source ${q(`split of ${cell.id}`)} --version ${v}`,
+            commands: [`eln release checklist add ${cell.id}-S1 ${q('<one ≤45-min piece>')} --done ${q('<observable>')} --proof-universe test --proof-command ${q('<one command that measures done>')} --source ${q(`split of ${cell.id}`)} --version ${v}`,
               `(or) eln release checklist set ${cell.id} --done ${q('<observable>')} --version ${v}`],
             doneWhen: `${cell.id} has a done-when or ${cell.id}-S<n> cells exist by ${deadline}` });
         } else if (Date.parse(req.deadline) <= now) {
@@ -437,7 +437,7 @@ export function planNextActions(state: NextActionState): NextPlan {
             forced: `split request for ${cell.id} recorded ${req.at.slice(11, 16)}Z, deadline passed ${late} min ago — nothing split, no done-when`,
             what: `split ${cell.id} into ≤${SPLIT_CELL_MIN}-min cells with done-when (or write its done-when), then raise them with eln work priority — ${free.slice(0, splitCap).map(h => h.seat).join(', ')} pull them`,
             evidence: `${free.length} free hands · 0 ready cells · split request overdue ${late} min`,
-            commands: [`eln release checklist add ${cell.id}-S1 ${q('<one ≤45-min piece>')} --priority ${cell.priority ?? 'P0'} --done ${q('<observable>')} --source ${q(`split of ${cell.id}`)} --version ${v}`,
+            commands: [`eln release checklist add ${cell.id}-S1 ${q('<one ≤45-min piece>')} --priority ${cell.priority ?? 'P0'} --done ${q('<observable>')} --proof-universe test --proof-command ${q('<one command that measures done>')} --source ${q(`split of ${cell.id}`)} --version ${v}`,
               `eln work priority ${cell.id}-S1 <current order…>`],
             doneWhen: `${cell.id}-S<n> cells exist with --done and hands claimed them via eln work next (or ${cell.id} has a done-when)` });
         }
@@ -453,7 +453,7 @@ export function planNextActions(state: NextActionState): NextPlan {
             what: `split ${top.id} into ${pieces} cells of ≤${SPLIT_CELL_MIN} min each, then raise them with eln work priority — ${seats.join(', ')} pull them`,
             evidence: `${free.length} free hands · 0 ready cells · no free cell at all · top open cell ${top.id}${top.priority ? ` ${top.priority}` : ''} «${oneLine(top.title, 80)}»${top.owner ? ` (owner ${top.owner})` : ''}`,
             commands: [
-              ...seats.map((s, i) => `eln release checklist add ${top.id}-S${i + 1} ${q('<one ≤45-min piece>')} --priority ${top.priority ?? 'P0'} --done ${q('<observable>')} --source ${q(`split of ${top.id}`)} --version ${v}`),
+              ...seats.map((s, i) => `eln release checklist add ${top.id}-S${i + 1} ${q('<one ≤45-min piece>')} --priority ${top.priority ?? 'P0'} --done ${q('<observable>')} --proof-universe test --proof-command ${q('<one command that measures done>')} --source ${q(`split of ${top.id}`)} --version ${v}`),
               `eln work priority ${seats.map((_s, i) => `${top.id}-S${i + 1}`).join(' ')} <current order…>`],
             doneWhen: `${pieces} cells ${top.id}-S1…S${pieces} exist with --done and hands claimed them via eln work next` });
         }

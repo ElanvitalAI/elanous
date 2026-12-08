@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TOOL-SKILL-WRAP-CORE": {
+      "expect": "green",
+      "reason": "The tool@1 contract calls declared skills in place: the elan/TOOL-SKILL-WRAP scene passes and the test-universe `elan tool probe --json` raw output pins both tool rows (ready and locate).",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

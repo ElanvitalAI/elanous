@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/REVIEW-CAP-10074-PREFLIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-08 (ELAN-ELAN-SCALE-CAPSULE-TASK-1-CAPSULE-REVIEW-LOOP-CAP-10074-SECURITY-1)",
+      "reason": "Read-only preflight confirms a bare repository execution root and pack template without modifying files or invoking the review door."
+    }
+  }
+}

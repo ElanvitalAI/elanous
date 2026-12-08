@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-CANARY-LADDER-GRAPH": {
+      "expect": "green",
+      "reason": "The live canary tick preserves attribution, restart recovery, safe targeting, and verified rollback.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

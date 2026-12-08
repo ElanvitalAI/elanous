@@ -557,7 +557,8 @@ export class AcpAgent {
   }
 
   /** Spawn the subprocess + run the ACP initialize handshake. Idempotent. */
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this.initialized) return;
 
     // Resolve the binary via the local node_modules/.bin so we don't
@@ -566,6 +567,7 @@ export class AcpAgent {
     const resolvedBin = this.spec.id === 'agy' && !this.hasCustomSpawnChild
       ? await resolveAgyBinPath(this.spec, { cwd: this.cwd, env: this.env }, agyBinPolicy().timeoutMs, line => this.log(line))
       : this.resolveBinPath();
+    signal?.throwIfAborted();
     const spawnEvent = {
       backendId: this.spec.id,
       bin: resolvedBin.path,

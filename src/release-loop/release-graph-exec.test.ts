@@ -22,6 +22,7 @@ let now: Date;
 let mail: Array<{ to: string; kind: string; body: string }>;
 let started: string[];
 let exits: Record<string, number>;
+let exitLogs: Record<string, string>;
 let hang: Set<string>;
 let security: Set<string>;
 let detected: Record<string, Detected>;
@@ -47,7 +48,7 @@ function deps(mode: Mode): ExecDeps {
     start: (step, _cmd, logPath, rcPath, secPath) => {
       started.push(step.id);
       const p = ++pid;
-      writeFileSync(logPath, `start ${step.id}\n`);
+      writeFileSync(logPath, exitLogs[step.id] ?? `start ${step.id}\n`);
       procs.set(p, { step: step.id, logPath });
       if (!hang.has(step.id)) {
         if (security.has(step.id)) writeFileSync(secPath, 'secret\n');
@@ -71,21 +72,26 @@ const op = (answer: 'GO' | 'NO-GO') => JSON.stringify({ poll: '0.3.36:L-3', vote
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'release-graph-'));
-  mail = []; started = []; exits = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; nextNotes = '## What you get\nA benefit\n'; procs.clear();
+  mail = []; started = []; exits = {}; exitLogs = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; nextNotes = '## What you get\nA benefit\n'; procs.clear();
   at('2026-11-25T12:00:00.000Z');
   createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, now);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-test('failed dev-bump hard-stops the release and wakes REL and OP', async () => {
+test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL and OP', async () => {
   exits['dev-bump'] = 1;
+  exitLogs['dev-bump'] = 'pr land --hold: write failed (exit 1)\n';
   markDone(root, V, 'cut-push', 'REL', 'cut pushed', now);
   await tickFor('live', 5);
   const state = loadRun(root, V)!;
   expect(state.steps['dev-bump']!.status).toBe('failed');
   expect(state.hardStop?.step).toBe('dev-bump');
   expect(state.hardStop?.reason).toBe('dev-bump exited 1');
-  expect(mail.some(m => m.to === 'REL' && m.body.includes('dev-bump'))).toBe(true);
+  expect(state.steps['traffic-restore']?.status).toBe('done');
+  expect((await tickRelease(V, deps('live'))).done).toBe(false);
+  expect(state.done).toBeFalsy();
+  expect(readLedger(root, V).some(r => r.kind === 'finished')).toBe(false);
+  expect(mail.filter(m => m.to === 'REL' && m.kind === 'request' && m.body.includes('dev-bump exited 1'))).toHaveLength(1);
   expect(mail.some(m => m.to === 'OP' && m.body.includes('dev-bump'))).toBe(true);
   expect(started).not.toContain('publish');
 });

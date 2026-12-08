@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "train-manager/NO-PROGRESS-DETECTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-08 (TRAIN-NO-PROGRESS-20M-DETECT-1)",
+      "reason": "Twenty minutes without landings produces one deduplicated incident carrying the last serve event and inherited queue-lock holder PID across seeds 1-5."
+    }
+  }
+}

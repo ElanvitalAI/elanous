@@ -10,7 +10,10 @@ type Mode = 'predicate' | 'max-wait' | 'cron' | 'legacy-policy' | 'legacy-row' |
 const MINUTE = 60_000;
 const stateChangeEveryMin = 2;
 
-export async function exerciseMemoFires(root: string, mode: Mode, durationMin: number, useShippedPolicy = false) {
+/** beforeTick: a test hook run before each minute's tick (graph edits, legacy rows) — the tick path itself is unchanged. */
+export type MemoBeforeTick = (minute: number, world: { graphPath: string; db: ReturnType<typeof openTriggerRegistry>; graphMtime: Date }) => void;
+
+export async function exerciseMemoFires(root: string, mode: Mode, durationMin: number, useShippedPolicy = false, beforeTick?: MemoBeforeTick) {
   const stateRoot = join(root, 'state');
   const file = 'graphs/triggers/sim-memo.yaml';
   mkdirSync(join(root, 'graphs/triggers'), { recursive: true });
@@ -50,7 +53,7 @@ export async function exerciseMemoFires(root: string, mode: Mode, durationMin: n
       idleSeats: async () => [], landedCount: async () => 0, handsUpCount: async () => 0,
       publishedVersions: async () => [], installedVersion: async () => null },
     launcher: {
-      root, timeouts: { defaultSec: 120, perGraph: {}, lagWarnSec: 60, deferSec: 30 },
+      root, timeouts: { defaultSec: 120, perGraph: {}, lagWarnSec: 60, deferSec: 30, hqMax: 12 },
       start: async launch => {
         writeFileSync(goalFile, 'done');
         utimesSync(goalFile, now(), now());
@@ -75,6 +78,7 @@ export async function exerciseMemoFires(root: string, mode: Mode, durationMin: n
         utimesSync(stateFile, now(), now());
         changes.push(now().toISOString());
       }
+      beforeTick?.(minute, { graphPath: join(root, file), db, graphMtime: new Date(start - MINUTE) });
       ticks.push(...await tickTriggers(db, deps));
     }
     const fired = ticks.filter(event => event.event === 'fired');

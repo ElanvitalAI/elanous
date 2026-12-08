@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GATE-DESK-HOST-RUNNER-LOSS-HOLD
+    module: src/ux-sim/sim-world/guardian/gate-desk-host-runner-loss-hold.ts

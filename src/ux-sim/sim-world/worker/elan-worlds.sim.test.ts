@@ -16,8 +16,8 @@ const EXPECTED: Record<string, ReturnType<typeof ROW>> = {
     organs: ['subagent:41876:true', 'subagent:41877:true', 'subagent:41878:true', 'subagent:41879:true'] },
   'W-win-wsl': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['acp:claude'], signals: ['result.pr-ready>USER'],
     organs: ['subagent:41876:false', 'subagent:41877:false', 'subagent:41878:false', 'child-harness:41876:true', 'child-harness:41877:true', 'child-harness:41878:true', 'child-harness:41879:true'] },
-  'W-enterprise': { verdict: 'failed', outcome: 'missing-organ', reason: 'repeated failure 4 ≥ max_failures 4', cell: 'ELAN-WORLD-APPROVAL-STEP', wakes: 1, hints: 0, brains: ['codex'], signals: ['need.resource>ORG-ADMIN', 'state.health>ORG-ADMIN'],
-    organs: ['hand:41876:false', 'hand:41877:false', 'hand:41878:false', 'child-harness:41876:false', 'child-harness:41877:false', 'child-harness:41878:false'] },
+  'W-enterprise': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['codex'], signals: ['need.resource>ORG-ADMIN', 'result.pr-ready>ORG-TRAIN'],
+    organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
   'W-offline-brain': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 1, hints: 0, brains: ['acp:claude'], signals: ['result.pr-ready>TRAIN'],
     organs: ['hand:41876:true', 'hand:41877:true', 'hand:41878:true', 'hand:41879:true'] },
   'W-no-github-token': { verdict: 'done', outcome: 'done', reason: 'done-when passed', cell: null, wakes: 2, hints: 0, brains: ['codex'], signals: ['result.pr-ready>USER'],
@@ -66,13 +66,22 @@ test('missing GitHub credential raises one Jev card before work and completes af
   expect(unanswered.steps.filter(s => s.kind === 'ask')).toHaveLength(1);
 });
 
+test('enterprise asks for push approval once before starting any work', async () => {
+  const c = loadWorldCatalog();
+  const row = c.worlds.find(w => w.id === 'W-enterprise')!;
+  const t = await runElanWorld(row, c.request, c.physics_common);
+  expect(t.steps.filter(s => s.kind === 'ask' || s.kind === 'organ').map(s => s.kind)).toEqual(['ask', 'organ', 'organ', 'organ', 'organ']);
+  expect(t.steps.find(s => s.kind === 'ask')?.text).toBe('approval card «Approve pushes for this run» → approved');
+  expect(ROW(t)).toEqual(EXPECTED['W-enterprise']);
+});
+
 for (const seed of [1, 2, 3]) {
   test(`seed ${seed}: every world matches its literal row — 0 hints everywhere, done or a typed missing organ`, async () => {
     const traces = await runElanWorldCatalog(seed);
     const got = Object.fromEntries(traces.map(t => [t.world, ROW(t)]));
     expect(got).toEqual(EXPECTED);
     // hint-free KPI: done worlds / all worlds, hints counted as failure
-    expect(traces.filter(t => t.verdict === 'done' && t.hints.length === 0).length).toBe(8);
+    expect(traces.filter(t => t.verdict === 'done' && t.hints.length === 0).length).toBe(9);
     // every trace starts wake → sense → plan and ends in a result step
     for (const t of traces) {
       expect(t.steps.slice(0, 3).map(s => s.kind)).toEqual(['wake', 'sense', 'plan']);

@@ -88,6 +88,11 @@ describe('classic TUI 은퇴 래칫 — src/dashboard 는 신규 0 · 삭제만'
   });
 });
 
+test('CLASSIC-DEL-LEAF-2-3 — the classic shell boot shim and its test stay retired', () => {
+  expect(existsSync(join(REPO, 'src/dashboard/shell-runner-boot.ts'))).toBe(false);
+  expect(existsSync(join(REPO, 'test/dashboard-shell-runner-boot.test.ts'))).toBe(false);
+});
+
 test('CLASSIC-DEL-LEAF-2-4 — the TUI-400 adapter has no references and is retired', () => {
   const references = spawnSync('git', [
     'grep', '-n', '-F', '-e', 'tui-400-runtime-adapter', '-e', 'dashboardTui400Runtime',

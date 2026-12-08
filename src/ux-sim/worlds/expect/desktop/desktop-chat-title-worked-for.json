@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-TITLE-AND-WORKED-FOR": {
+      "expect": "green",
+      "reason": "Chat list titles drop markdown markers (bold, heading), and a finished turn's «Worked for» counts from the turn start, not only the tool-call span.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

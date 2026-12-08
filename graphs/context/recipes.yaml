@@ -3,6 +3,9 @@ collect:
   dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/context-bus/nightly-condense.ts" collect'
 condense:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/context-bus/nightly-condense.ts" condense'
+  # TRIGGER-HEALTH-1208: one sleep-review LLM summary per source, in series — the 5 min runner default cut it at 300.07 s every night
+  # since 12-05 (cron-graph-run-314f exception · no memory condensed for 3 days). 30 min stays inside the host-schedule 3600 s cap.
+  timeout_ms: 1800000
   dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/context-bus/nightly-condense.ts" condense'
 record:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/context-bus/nightly-condense.ts" record'

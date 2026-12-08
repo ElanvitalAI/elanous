@@ -1,3 +1,4 @@
+import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
 // HQ-LEASE-DRIVES-SERVICES (0.4.3 P0) —
 //   - Lease acquisition starts HQ launchd services (postoffice · nexus · train-manager · telegram)
 //   - Lease loss / release / expiry boots them out automatically (telegram first; plists preserved)
@@ -54,6 +55,7 @@ function createSyntheticCluster(hosts: readonly string[], initialActiveHost: str
     peakWriters: 0,
     peakTelegramPollers: 0,
     controller: {
+      retireLegacyTelegram(host) { running.get(host)?.delete('ai.elanous.tg-op-bot'); return { ok: true, detail: 'retired' }; },
       isLoaded(host, label) {
         return running.get(host)?.has(label) ?? false;
       },
@@ -354,3 +356,5 @@ describe('HQ-LEASE-DRIVES-SERVICES', () => {
     expect(() => ctrl.isLoaded('gcp1', 'x$(reboot)')).toThrow('invalid launchd label');
   });
 });
+
+testSystemUnitRetirement();

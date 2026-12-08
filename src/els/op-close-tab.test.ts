@@ -9,7 +9,7 @@ import type { ElsPty } from './core.js';
 import type { ConfirmChannel } from '../hitl/confirm.js';
 import { dispatchElsControl, runElsControl } from './els-control-tool.js';
 import { elsControlRuntime } from '../tool-runtime/els-control-runtime.js';
-import { authorizeRequest, closeTabAuditLine, PaneRegistry, resolveTabCloseScope, type ServerRole } from './server-auth.js';
+import { authorizeRequest, closeAuditActor, PaneRegistry, resolveTabCloseScope, type ServerRole } from './server-auth.js';
 import { elsSocketPath, startElsServer } from './server.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -73,11 +73,10 @@ describe('server door: close-tab', () => {
       { allow: false, reason: 'els: close-tab denied — tab contains another or unverified seat owner' });
   });
 
-  test('els.close audit line: caller · tab label · pane count · confirmed', () => {
-    const line = closeTabAuditLine(OP_PANE, JUD_TAB, false);
-    expect(JSON.parse(JSON.stringify({ ...line, ts: 'T' })) as unknown).toEqual({ ts: 'T', event: 'els.close', principal: 'els-pane:p-op(OP)', workspace: 'W', tab: 't-jud',
-      label: 'JUD-A', panes: 2, action: 'close-tab', result: 'allowed', confirmed: false });
-    expect(closeTabAuditLine(HAND, JUD_TAB, false, true)).toMatchObject({ principal: 'els-pane:p-tc(TC)', actingOp: true });
+  test('close audit actor uses the verified principal', () => {
+    expect(closeAuditActor(OP_PANE)).toEqual({ actor: 'OP', principal: 'els-pane:p-op(OP)' });
+    expect(closeAuditActor(OP_PEER)).toEqual({ actor: 'OP', principal: 'local:501(OP)' });
+    expect(closeAuditActor(HAND)).toEqual({ actor: 'TC', principal: 'els-pane:p-tc(TC)' });
   });
 });
 
@@ -89,6 +88,35 @@ describe('server socket: OP closes a seat tab, logged', () => {
     socket.on('data', (chunk) => { data += chunk.toString(); });
     socket.on('end', () => resolve(JSON.parse(data.split('\n').filter(Boolean).pop()!) as { exitCode: number; message: string }));
     socket.on('error', reject);
+  });
+
+  test('close outcomes record verified OP, refusal, and unknown socket actor once each', async () => {
+    const root = tempDir('els-close-audit-');
+    let killed = 0;
+    const server = await startElsServer({ stateRoot: root, stall: false, mailWake: false, seatLookup: () => undefined,
+      spawn: () => ({ id: 'fake-pty', isAlive: () => true, write: () => {}, renderScreen: async () => '',
+        onExit: () => {}, kill: () => { killed++; } }),
+    });
+    if ('exitCode' in server) throw new Error(server.message);
+    cleanups.push(() => server.close());
+    const auth = { op: 'auth', token: readFileSync(join(root, 'els', 'owner-token'), 'utf8').trim() };
+    expect((await askRaw(root, { op: 'seat-set', seat: 'OP' }, auth)).exitCode).toBe(0);
+    const opened = await askRaw(root, { op: 'new', ws: 'W', cwd: root, command: ['sh'], title: 'Loop fixture' });
+    expect(opened.exitCode).toBe(0);
+    const { pane } = JSON.parse(opened.message) as { pane: string };
+    expect((await askRaw(root, { op: 'close', pane, origin: 'desktop', actor: 'OP' },
+      { op: 'auth', token: 'invalid-pane-token' })).exitCode).toBe(1);
+    expect(killed).toBe(0);
+    expect((await askRaw(root, { op: 'close', pane, confirmed: true, origin: 'cli', reason: 'Loop stopped' }, auth)).exitCode).toBe(0);
+    expect((await askRaw(root, { op: 'close', pane })).exitCode).toBe(1);
+    expect(killed).toBe(1);
+    const rows = readFileSync(join(root, 'els', 'control-audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.map(({ op, actor, pane, result, origin, label }) => ({ op, actor, pane, result, origin, label }))).toEqual([
+      { op: 'close', actor: 'unknown', pane, result: 'refused', origin: 'desktop', label: 'Loop fixture' },
+      { op: 'close', actor: 'OP', pane, result: 'ok', origin: 'cli', label: 'Loop fixture' },
+      { op: 'close', actor: 'unknown', pane, result: 'refused', origin: 'socket', label: '' },
+    ]);
+    expect(rows[1].reason).toBe('Loop stopped');
   });
 
   test('OP (registered owner) refuses unconfirmed scratch tab, closes it with confirmed:true + els.close line; its own tab is refused unconfirmed', async () => {
@@ -119,7 +147,7 @@ describe('server socket: OP closes a seat tab, logged', () => {
     expect(closed.exitCode, closed.message).toBe(0);
     expect(killed).toEqual(['JUD-A']);
     const audit = readFileSync(join(root, 'els', 'control-audit.jsonl'), 'utf8').split('\n').filter(Boolean).map((row) => JSON.parse(row) as Record<string, unknown>);
-    const closeLine = audit.find((row) => row.event === 'els.close')!;
+    const closeLine = audit.find((row) => row.event === 'els.close' && row.result === 'ok')!;
     expect({ principal: closeLine.principal, tab: closeLine.tab, label: closeLine.label, panes: closeLine.panes, confirmed: closeLine.confirmed })
       .toEqual({ principal: 'els-pane:server-owner(OP)', tab: tabOf(seatTab.pane), label: 'JUD-A', panes: 1, confirmed: true });
 
@@ -303,7 +331,7 @@ describe('ELS-CLOSE-CONFIRM-TOOL: isolated server simulation (unconfirmed deny �
       const audit = readFileSync(join(root, 'els', 'control-audit.jsonl'), 'utf8').trim().split('\n').map((row) => JSON.parse(row) as Record<string, unknown>);
       expect(audit.some((row) => row.action === 'close' && row.tab === targetTab && row.confirmed === false && row.result === 'denied')).toBe(true);
       expect(audit.some((row) => row.action === 'close' && row.tab === targetTab && row.confirmed === true && row.result === 'executed')).toBe(true);
-      expect(audit.some((row) => row.event === 'els.close' && row.tab === targetTab && row.confirmed === true && row.result === 'allowed')).toBe(true);
+      expect(audit.some((row) => row.event === 'els.close' && row.tab === targetTab && row.confirmed === true && row.result === 'ok')).toBe(true);
     } finally {
       if (prevSocket === undefined) delete process.env.ELANOUS_ELS_SOCKET; else process.env.ELANOUS_ELS_SOCKET = prevSocket;
       if (prevTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prevTrack;

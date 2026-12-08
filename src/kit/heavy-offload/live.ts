@@ -198,10 +198,20 @@ export function offloadRun(input: OffloadRunInput): OffloadRunResult {
     const claim = input.claim ?? ((root: string, k: string) => { dl.liveClaim(root, k); });
     const runJob = input.runJob ?? ((root: string, k: string) => { dl.runJobOnce(root, k); });
     let waited = 0;
+    let lastInfraWhy: string | undefined;
     for (;;) {
       const cur = store.read(key);
       if (!cur) return refuse(`desk job ${key} vanished`, snap.commit, cmdHash, key);
-      if (desk.TERMINAL.has(cur.status)) break;
+      if (desk.TERMINAL.has(cur.status)) {
+        const infraDue = kind.infraRequeue === true && desk.isInfraOutcome(cur)
+          && (cur.infraAttempts ?? 0) < (kinds.desk.infraRequeueMax ?? 0) && now() < deadline;
+        if (!infraDue) break;
+        lastInfraWhy = cur.result?.why ?? lastInfraWhy;
+        claim(stateRoot, key);
+        const after = store.read(key);
+        if (after?.status === 'queued') backoff();
+        continue;
+      }
       if (cur.status === 'running' && cur.runner?.pid === process.pid && cur.runner.host === hostname()) {
         waited = Math.round((now() - t0) / 100) / 10;
         runJob(stateRoot, key);
@@ -211,7 +221,10 @@ export function offloadRun(input: OffloadRunInput): OffloadRunResult {
         if (now() >= deadline) {
           desk.cancel(store, key, now());
           if (fallbackOk()) return local('no-host-wait-out', snap.commit, cmdHash);
-          return refuse(`no remote host free in the desk room (lane ${kind.lane}) for ${policy.wait.maxMin} min — not run on the HQ (heavy-offload.yaml wait.max_min · local_fallback 0). See \`eln job capacity\`.`, snap.commit, cmdHash, key);
+          const why = lastInfraWhy
+            ? `remote infra failure (${lastInfraWhy}) and no other remote host free in lane ${kind.lane} — not run on the HQ`
+            : `no remote host free in the desk room (lane ${kind.lane}) for ${policy.wait.maxMin} min — not run on the HQ (heavy-offload.yaml wait.max_min · local_fallback 0). See \`eln job capacity\`.`;
+          return refuse(why, snap.commit, cmdHash, key);
         }
         claim(stateRoot, key);
         const after = store.read(key);

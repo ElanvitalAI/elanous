@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-RAISE-OWNER-ROUTE-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08 HAND-RAISE-OWNER-ROUTE-1",
+      "reason": "HUMAN_DECISION resolves decision-maker to original referenced restriction sender rather than intermediary acknowledgment."
+    }
+  }
+}

@@ -252,7 +252,10 @@ export async function runCritpath(o: CritpathOptions, deps: CritpathDeps): Promi
     record('prepare', prepareCmd, 'skipped', prepared.sourceCommit, 'already prepared');
   } else {
     try { prepared = await deps.prepare({ version: o.version, source, out: o.out }); }
-    catch (e) { return fail('prepare', prepareCmd, message(e)); }
+    catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      return fail('prepare', prepareCmd, detail.startsWith('공개본 내보내기(유출 검사) 실패') ? detail : message(e));
+    }
     // The branch can move between the resolve and prepare's own fetch: the prepare must be of the resolved commit.
     if (prepared.sourceCommit !== cut) return o.branch ? moved(prepared.sourceCommit) : fail('prepare', prepareCmd, `prepare produced ${prepared.sourceCommit} ≠ cut ${cut}`);
     record('prepare', prepareCmd, 'ok', prepared.sourceCommit);

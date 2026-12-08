@@ -26,7 +26,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { memReserveGb: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number };
+  slots?: { memReserveGb: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -65,19 +65,69 @@ export interface SlotVerdict { readonly ok: boolean; readonly why: string; reado
  * Unparseable or invalid probe → fail closed: capacity is not established (including hosts without /proc/meminfo).
  */
 export function slotVerdict(kind: LandCheckKind, probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>): SlotVerdict {
+  const p = parseSlotProbe(probeOut);
+  if (!p) return { ok: false, why: 'slots unmeasured', cap: null, running: null };
+  const { totalGb, availGb, tscN, isoN } = p;
+  const usedGb = tscN * slots.memGb.tsc + isoN * slots.memGb.isolation;
+  const capGb = totalGb - slots.memReserveGb;
+  const cap = Math.max(0, Math.floor(capGb / slots.memGb[kind]));
+  const running = tscN + isoN;
+  if (usedGb + slots.memGb[kind] > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
+  if (availGb < memFloorGb(kind, slots)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${slots.memGb[kind]} + ${slots.memReserveGb} reserve`, cap, running };
+  return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
+}
+
+/** Pure. The SLOT_PROBE answer (MemTotal kB · MemAvailable kB · tsc count · isolation count) · null = unreadable (fail closed). */
+export function parseSlotProbe(probeOut: string): { totalGb: number; availGb: number; tscN: number; isoN: number } | null {
   const fields = probeOut.trim().split(/\s+/);
   const [total, avail, tscN, isoN] = fields.map(Number);
-  if (fields.length !== 4 || fields.some(f => !/^\d+$/.test(f)) || !total || avail! > total || ![total, avail, tscN, isoN].every(Number.isSafeInteger)) {
-    return { ok: false, why: 'slots unmeasured', cap: null, running: null };
-  }
+  if (fields.length !== 4 || fields.some(f => !/^\d+$/.test(f)) || !total || avail! > total || ![total, avail, tscN, isoN].every(Number.isSafeInteger)) return null;
   const gb = (kb: number) => kb / 1048576;
-  const usedGb = tscN! * slots.memGb.tsc + isoN! * slots.memGb.isolation;
-  const capGb = gb(total!) - slots.memReserveGb;
-  const cap = Math.max(0, Math.floor(capGb / slots.memGb[kind]));
-  const running = tscN! + isoN!;
-  if (usedGb + slots.memGb[kind] > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
-  if (gb(avail!) - slots.memReserveGb < slots.memGb[kind]) return { ok: false, why: `mem available ${Math.round(gb(avail!))} GB < ${slots.memGb[kind]} + ${slots.memReserveGb} reserve`, cap, running };
-  return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
+  return { totalGb: gb(total!), availGb: gb(avail!), tscN: tscN!, isoN: isoN! };
+}
+
+/** The free RAM one more `kind` check needs on a host: slots.mem_gb[kind] ⊕ slots.mem_reserve_gb (the same YAML numbers slotVerdict uses). */
+export const memFloorGb = (kind: LandCheckKind, slots: NonNullable<LandChecksPolicy['slots']>): number => slots.memGb[kind] + slots.memReserveGb;
+
+export interface TscMemoryOrder {
+  /** `hosts` in their order, minus every host MEASURED short of the tsc floor (an unmeasured host keeps its place). */
+  readonly ordered: string[];
+  readonly short: { host: string; availGb: number }[];
+  readonly floorGb: number;
+}
+
+/**
+ * TSC-HOST-RANK-MEM (12-08): the capacity ranking reads load/cores only, so a host that can never free a tsc slot (minim5: 17–21 GB
+ * available < 9 GB tsc ⊕ 16 GB reserve) was ranked first by its idle CPU and the pre-tsc spent 120–300 s there before rc=2 no-free-slot
+ * (22 refusals in 3 h). Probe every candidate once with SLOT_PROBE (the same read the slot gate makes) and drop the ones measured below
+ * the floor. A failed or unreadable probe keeps the host where it was — the slot gate still decides there (no new refusal from a probe).
+ */
+export async function orderByTscMemory(hosts: readonly string[], probe: (host: string) => Promise<{ status: number | null; stdout: string }>,
+  slots: NonNullable<LandChecksPolicy['slots']>): Promise<TscMemoryOrder> {
+  const floorGb = memFloorGb('tsc', slots);
+  const answers = await Promise.all(hosts.map(async (host) => {
+    try { const r = await probe(host); return r.status === 0 ? parseSlotProbe(r.stdout) : null; } catch { return null; }
+  }));
+  const short: TscMemoryOrder['short'] = [];
+  const ordered = hosts.filter((host, i) => {
+    const p = answers[i];
+    if (p && p.availGb < floorGb) { short.push({ host, availGb: Math.round(p.availGb * 10) / 10 }); return false; }
+    return true;
+  });
+  return { ordered, short, floorGb };
+}
+
+type SlotProbe = (host: string) => Promise<{ status: number | null; stdout: string }>;
+/** TSC-HOST-RANK-MEM: reuse one probe answer per host for `ttlSec` (slots.probe_cache_sec) · an in-flight read is shared too. */
+export function cachedSlotProbe(probe: SlotProbe, ttlSec: number, now: () => number = Date.now): SlotProbe {
+  const seen = new Map<string, { at: number; answer: ReturnType<SlotProbe> }>();
+  return (host) => {
+    const hit = seen.get(host);
+    if (hit && now() - hit.at < ttlSec * 1000) return hit.answer;
+    const answer = probe(host);
+    seen.set(host, { at: now(), answer });
+    return answer;
+  };
 }
 
 export function parseLandChecksPolicy(text: string): LandChecksPolicy {
@@ -102,12 +152,13 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   const m = mg as Record<string, unknown>;
   const optional = (value: unknown, key: string): number | undefined => value === undefined ? undefined : positive(value, key);
   const waitSec = optional(sr.wait_sec, 'slots.wait_sec'); const pollSec = optional(sr.poll_sec, 'slots.poll_sec');
+  const probeCacheSec = optional(sr.probe_cache_sec, 'slots.probe_cache_sec');
   const remote = doc.land_remote as Record<string, unknown> | undefined;
   const sourceDirs = remote?.source_dirs;
   if (!Array.isArray(sourceDirs) || !sourceDirs.length || sourceDirs.some(d => typeof d !== 'string' || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(d) || d.split('/').some((part: string) => part === '.' || part === '..'))) throw new Error('invalid land_remote.source_dirs');
   return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'),
     memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
-    ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}) } };
+    ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}), ...(probeCacheSec !== undefined ? { probeCacheSec } : {}) } };
 }
 export function loadLandChecksPolicy(path = resolve(import.meta.dir, '../../graphs/policies/land-checks-remote.yaml')): LandChecksPolicy {
   return parseLandChecksPolicy(readFileSync(path, 'utf8'));

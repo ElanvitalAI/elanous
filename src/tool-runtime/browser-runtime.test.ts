@@ -56,7 +56,7 @@ describe('BrowserHand (DEMO1104-BROWSER-INTERACTION)', () => {
     const path = capture();
     const calls: unknown[] = [];
     const runId = 'run-browser-hand-mcp-context';
-    const result = await dispatchBrowserHand({ url: 'https://ir.example.test/report', target: 'body', armed: true, linearSubtaskId: ISSUE, persona: PERSONA.personaId }, { runId } as ToolRuntimeContext, {
+    const result = await dispatchBrowserHand({ url: 'https://ir.example.test/report', target: 'body', armed: true, linearSubtaskId: ISSUE, persona: PERSONA.personaId, dial: 'trust', actionKind: 'pay' }, { runId } as ToolRuntimeContext, {
       confirmHuman: async () => true,
       browserAct: async (request, deps) => {
         calls.push({ request, deps });
@@ -70,7 +70,7 @@ describe('BrowserHand (DEMO1104-BROWSER-INTERACTION)', () => {
     });
 
     expect(result).toMatchObject({ ok: true, captureUrl: 'https://uploads.example.test/capture.png', attachmentId: 'attachment-1' });
-    expect(calls[0]).toMatchObject({ request: { armed: true, url: 'https://ir.example.test/report', target: 'body' }, deps: { reversibilityPolicy: 'navigation-only' } });
+    expect(calls[0]).toMatchObject({ request: { armed: true, url: 'https://ir.example.test/report', target: 'body', errand: { dial: 'trust', actionKind: 'pay' } }, deps: { reversibilityPolicy: 'navigation-only', errandLedger: expect.objectContaining({ raiseOnce: expect.any(Function), show: expect.any(Function) }) } });
     expect((calls[0] as { deps: BrowserActionDeps }).deps.getRunId?.()).toBe(runId);
     expect(calls[1]).toEqual(['upload', expect.objectContaining({ apiKey: 'test-key', filename: 'capture.png', contentType: 'image/png', body: Buffer.from('png fixture') })]);
     expect(calls[2]).toEqual(['attach', expect.objectContaining({ apiKey: 'test-key', issueId: ISSUE, url: 'https://uploads.example.test/capture.png' })]);

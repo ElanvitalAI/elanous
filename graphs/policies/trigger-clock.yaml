@@ -7,8 +7,10 @@ clock:
   stale_after_min: 6
   # Run the tick's own schedule-entry command at most once per this window while it stays stale (the nexus sweep grain is 5).
   wake_every_min: 10
-  # Still stale this long after it first went stale → one card to the owner (two wakes did not bring it back).
-  card_after_min: 20
+  # Minutes after it first went stale before the one card to the owner. 0 = card at the first stale sweep (대표 12-08 «5분 안
+  # 경보»: 12-08 the registry tick failed for five hours unseen — the wake runs in the same sweep, and a wake that brings it
+  # back simply ends the episode). Also the wait before an «unknown» (unreadable beat ledger) card.
+  card_after_min: 0
   # At most one card per this window while it stays stale.
   card_every_h: 6
   # Every loop agent (guardian · supervisors) runs on this tick — the federation coordinator owns it.

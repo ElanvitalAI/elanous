@@ -257,7 +257,7 @@ export type ElanWorkdirVerdict = { readonly ok: true } | { readonly ok: false; r
 export interface ElanWorkdirValidateOptions {
   /** run = the parent's run-level contract · body = one body about to spawn · mission = a body without a worktree ·
    *  plain = an Elan body that works in its own contract dir (an envelope body: no repo, no worktree — ELAN-BODY-NO-GIT-WORKDIR). */
-  readonly scope: 'run' | 'body' | 'mission' | 'plain';
+  readonly scope: 'run' | 'plain-run' | 'body' | 'mission' | 'plain';
   readonly policy: ElanWorkdirPolicy;
   /** Worktrees of OTHER live bodies (this driver's and any the caller knows). */
   readonly liveWorktrees?: readonly string[];
@@ -290,7 +290,8 @@ export function validateElanWorkdirContract(c: unknown, o: ElanWorkdirValidateOp
     ...(c.body ? [['scratch dir', c.body.scratchDir], ['artifacts dir', c.body.artifactsDir]] : [])] as const) {
     if (!inside(p, c.stateRoot)) no('dir-outside-universe', `${what} ${p} is outside the universe's state root ${c.stateRoot}`);
   }
-  if (o.scope !== 'mission' && o.scope !== 'plain') {
+  // plain-run = the run level of a document · data · media Elan (elanRunScope): its bodies never check out a worktree
+  if (o.scope === 'run' || o.scope === 'body') {
     if (!c.repo || !isAbsolute(c.repo)) no('missing-repo', 'a body with a worktree needs the absolute source repo (world location `repo` / params.repo)');
   }
   if (o.scope === 'body' || o.scope === 'mission' || o.scope === 'plain') {

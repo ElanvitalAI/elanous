@@ -465,6 +465,63 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         process.exitCode = 2;
       }
     });
+  sim.command('record')
+    .description('실가동 사건 흐름을 지정 시각창(--from)에서 비식별 녹음해 회귀 장면으로 저장한다 (비밀·개인정보 0 · fidelity 재사용)')
+    .requiredOption('--from <window>', '녹음 시작 시각창 (예: 30m, 2h, ISO 시각, 또는 start..end)')
+    .option('--to <iso>', '녹음 종료 ISO 시각(생략 시 현재)')
+    .option('--source <file>', '입력 JSONL 로그 파일(여러 번 지정 가능)', (val: string, prev: string[]) => [...prev, val], [] as string[])
+    .option('--id <scene-id>', '저장할 장면 ID')
+    .option('--title <title>', '장면 설명')
+    .option('--out <file>', '장면 JSON 저장 경로')
+    .option('--replay', '녹음 직후 재생 검증까지 실행한다')
+    .option('--json', '구조화 출력')
+    .action(async (opts: { from: string; to?: string; source: string[]; id?: string; title?: string; out?: string; replay?: boolean; json?: boolean }) => {
+      try {
+        const { recordIncidentScene, replayRecordedScene } = await import('../ux-sim/sim-world/record-replay.js');
+        const stateRoot = getTestStateRoot() ?? join(process.env.HOME ?? '', '.elanous');
+        const scene = recordIncidentScene(
+          {
+            from: opts.from,
+            to: opts.to,
+            sourceFiles: opts.source.length > 0 ? opts.source : undefined,
+            id: opts.id,
+            title: opts.title,
+            outPath: opts.out,
+          },
+          stateRoot,
+        );
+        const replayResult = opts.replay ? await replayRecordedScene(scene) : null;
+        if (opts.json) {
+          console.log(JSON.stringify({ ok: replayResult ? replayResult.ok : true, scene, replay: replayResult }, null, 2));
+        } else {
+          const replayTag = replayResult ? ` · replay ${replayResult.ok ? 'PASS' : 'FAIL'}` : '';
+          console.log(`sim record ${scene.id}: steps ${scene.steps.length} · secrets redacted ${scene.anonymization.secretCountRedacted} · pii redacted ${scene.anonymization.piiCountRedacted} · dlp findings ${scene.anonymization.dlpFindings}${replayTag}`);
+        }
+        if (replayResult && !replayResult.ok) process.exitCode = 1;
+      } catch (error) {
+        console.error(`sim record: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
+  sim.command('replay <scene-file>')
+    .description('비식별 녹음 장면 JSON을 결정적으로 재생하고 DLP·fidelity 정합성을 검증한다')
+    .option('--json', '구조화 출력')
+    .action(async (sceneFile: string, opts: { json?: boolean }) => {
+      try {
+        const { loadRecordedScene, replayRecordedScene } = await import('../ux-sim/sim-world/record-replay.js');
+        const scene = loadRecordedScene(sceneFile);
+        const result = await replayRecordedScene(scene);
+        if (opts.json) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          console.log(`sim replay ${result.sceneId}: ${result.ok ? 'PASS' : 'FAIL'} · steps ${result.stepsReplayed} · dlp ${result.dlpClean ? 'clean' : 'dirty'} · fidelity ${result.fidelityPassed ? 'pass' : 'fail'} · state ${result.terminalState}`);
+        }
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        console.error(`sim replay: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
   sim.command('diff <baseline-receipt> <actual-receipt>')
     .description('두 시나리오 영수증 JSON 파일의 구조적 차이를 결정론적으로 비교한다 (SIM-SCENARIO-TARGET-WIRE)')
     .action((baselineReceipt: string, actualReceipt: string) => {

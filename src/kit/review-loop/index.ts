@@ -183,10 +183,16 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
 }
 
-/** A failed placement fallback still belongs to the reviewer that received the PR. */
+const PLACEMENT_REVIEWERS: ReadonlySet<string> = new Set(['terra', 'claude-acp', 'gemini-acp', 'grok']);
+/** A failed placement fallback still belongs to the reviewer that received the PR — any reviewer of the mix, not only terra.
+ *  REVIEW-LEDGER-REAL-REVIEWER (12-09 00:1x P0): the match was terra-only (#43690 · claude-acp → terra was the one fallback then),
+ *  so a run that fell to grok and failed («Authentication required» on a host with no grok sign-in) was written as a TERRA failure
+ *  under the assigned lane — three of them put terra on a 60-min failure streak, which sent every next PR to grok, which failed
+ *  again and re-armed terra's streak (a self-feeding loop: 12-08 14:36Z, 5 grok auth failures recorded as terra). */
 export function lastReviewPlacementFromLog(logTail: string): { reviewer: string; fallback: string } | null {
-  const match = [...logTail.matchAll(/"reviewer"\s*:\s*"(terra)"\s*,\s*"fallback"\s*:\s*("(?:[^"\\]|\\.)*")/gu)].at(-1);
-  if (!match) return null;
+  // The LAST placement wins first, then its name is checked: an unknown last name (glm) answers null — never an earlier terra.
+  const match = [...logTail.matchAll(/"reviewer"\s*:\s*"([^"]*)"\s*,\s*"fallback"\s*:\s*("(?:[^"\\]|\\.)*")/gu)].at(-1);
+  if (!match || !PLACEMENT_REVIEWERS.has(match[1]!)) return null;
   try { return { reviewer: match[1]!, fallback: JSON.parse(match[2]!) as string }; }
   catch { return null; }
 }
@@ -228,13 +234,15 @@ export function refusalFromLog(logTail: string): string | null {
     return v;
   };
   const refusal = last('refusal');
-  if (!refusal) return null;
   const delta = last('deltaRefusal');
+  if (!refusal && !delta) return null;
+  if (!refusal) return delta;
   return delta ? `${refusal}:${delta}` : refusal;
 }
 
 /** A refusal the next run clears by itself with `--full` (the refusal text names it: «전체 검사가 필요하면 --full»). */
-export const refusalWantsFull = (refusal: string | null): boolean => refusal !== null && refusal.startsWith('delta-base-invalid');
+export const refusalWantsFull = (refusal: string | null): boolean =>
+  refusal !== null && (refusal.startsWith('delta-base-invalid') || refusal.startsWith('delta-diff-unavailable'));
 
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
 const KNOWN: readonly Reviewer[] = REVIEWERS;
@@ -322,6 +330,17 @@ export interface HeldWait { readonly target: string; readonly pr: number; readon
 export interface RetryReset { readonly target: string; readonly count: number; readonly reason: 'legacy-counter' | 'train-reask' | 'expired' }
 export interface Plan { readonly retryResets: RetryReset[]; readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[] }
 
+/** Classify a retry budget using the same reset policy as dispatch. */
+export function classifyReviewRetry(count: number, lastFailure: string | undefined, trainAskedAt: string | undefined, now: Date, policy: Pick<ReviewLoopPolicy, 'retryMax' | 'retryExpireMin'>): { exhausted: boolean; resetReason: RetryReset['reason'] | null } {
+  const failedAt = Date.parse(lastFailure ?? '');
+  const overLimit = count > policy.retryMax;
+  const resetReason = count > 0 && !Number.isFinite(failedAt) ? 'legacy-counter'
+    : overLimit && Date.parse(trainAskedAt ?? '') > failedAt ? 'train-reask'
+    : overLimit && now.getTime() - failedAt >= policy.retryExpireMin * 60_000 ? 'expired'
+    : null;
+  return { exhausted: overLimit && !resetReason, resetReason };
+}
+
 export function planReviewTick(i: PlanInput): Plan {
   const steps: Step[] = []; const lines: string[] = []; const incidents: { key: string; detail: string }[] = []; const held: HeldWait[] = [];
   const key = (pr: number, head: string, repo?: string) => runKey(pr, head, i.identityKey?.(pr, head, repo));
@@ -345,20 +364,15 @@ export function planReviewTick(i: PlanInput): Plan {
       || Object.values(i.state.settled).some(r => r.pr === w.pr && same(r.head, r.verdict))) continue;
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
     const count = i.state.retries[k] ?? 0;
-    const failedAt = Date.parse(i.state.retryFailedAt?.[k] ?? '');
-    const exhausted = count > i.policy.retryMax;
-    const reason = count > 0 && !Number.isFinite(failedAt) ? 'legacy-counter'
-      : exhausted && Date.parse(w.trainAskedAt ?? '') > failedAt ? 'train-reask'
-      : exhausted && i.now.getTime() - failedAt >= i.policy.retryExpireMin * 60_000 ? 'expired'
-      : null;
-    if (reason) retryResets.push({ target: k, count, reason });
+    const { exhausted, resetReason } = classifyReviewRetry(count, i.state.retryFailedAt?.[k], w.trainAskedAt, i.now, i.policy);
+    if (resetReason) retryResets.push({ target: k, count, reason: resetReason });
     const over = i.overCap?.(w.pr, w.head) ?? null;
     if (over) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — ${over}`);
       if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: over });
       waiting += 1; continue;
     }
-    if (exhausted && !reason) {
+    if (exhausted) {
       const detail = `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인`;
       lines.push(detail);
       held.push({ target: k, pr: w.pr, why: detail });

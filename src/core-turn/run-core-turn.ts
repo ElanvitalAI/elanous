@@ -28,6 +28,7 @@ import { drainPendingInterjections } from '../session/pending-input.js';
 import { drainMidTurnEvents } from '../session/mid-turn-events.js';
 import { queueNoticeHead } from '../chat/interjection.js';
 import { coordinatorSeatSet, orchestrationSkipReason } from './orchestration-route.js';
+import { isBrowserOpenRequest, isOnSite, requestedSiteHost } from './browser-open-intent.js';
 import type { LLMMessage, StreamWithToolsHandlers } from '../llm.js';
 import {
   applyMarketFinalEvidence,
@@ -163,6 +164,21 @@ export function seatResearchSkipReason(userText: string | undefined, seat: strin
 function declaredHqCoordinatorSeat(): string | undefined {
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   return loadFederationLadder().hq;
+}
+
+/** DESKTOP-OPEN-SITE-SIDE-BROWSER — desktop_browser_open on a line where the person asked to open/show a site gets
+ *  `show: true` (the side browser opens beside the chat) unless the call already chose. When the line names a site
+ *  («apple.com 열어줘») only an open on that site is shown. A line without one («애플 홈페이지 보여줘») is not injected: the
+ *  model sets `show` on the page it found (the tool schema says so), and its search steps stay unseen.
+ *  The core turn shows at most ONE page per turn (the asked one); other opens (the agent's own lookups) stay unseen. */
+export function withPersonAskedBrowserShow<T>(name: string, args: T, userText: string | undefined): T {
+  if (name !== 'desktop_browser_open' || !args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const record = args as Record<string, unknown>;
+  if (record.show !== undefined || !isBrowserOpenRequest(userText)) return args;
+  const host = requestedSiteHost(userText);
+  // Without a named site the core cannot tell the asked page from the agent's own steps: the model decides (`show`).
+  if (host === undefined || !isOnSite(record.url, host)) return args;
+  return { ...record, show: true } as T;
 }
 
 function selectSurfaceUserText(ctx: CoreTurnContext): string | undefined {
@@ -360,6 +376,8 @@ export async function runCoreTurn(
       debug.log('session.link', 'core-turn', { parentSessionId: ctx.originSessionId, childSessionId: ctx.sessionId });
     });
   }
+  // DESKTOP-OPEN-SITE-SIDE-BROWSER — the person's «open this site» shows ONE page per turn: the asked one (withPersonAskedBrowserShow).
+  let personAskedBrowserShowSpent = false;
   let researchRunObserver: import('../nexus/api/research-run-observer.js').ResearchRunObserver | undefined;
   let researchSynthesisStarted = false;
   let researchSynthesisOutcome = 'failed';
@@ -655,7 +673,13 @@ export async function runCoreTurn(
       // (JUD-B #128143: agent run_in_background:true · shell mode:'bg' · 나머지 fail-open) — a
       // hardcoded false mislabelled backgrounded calls as sync; behavioral detach stays in the
       // A2 shell host wiring.
-      const dispatchArgs = constrainResearchToolArgs(name, args);
+      // DESKTOP-OPEN-SITE-SIDE-BROWSER — the person asked to open/show a site: their open reveals the side browser
+      // (show: true). Any other desktop_browser_open (the agent's own lookup) stays unseen (DESKTOP-SIMPLE-MODE).
+      const constrainedArgs = constrainResearchToolArgs(name, args);
+      const dispatchArgs = name === 'desktop_browser_open' && !personAskedBrowserShowSpent
+        ? withPersonAskedBrowserShow(name, constrainedArgs, selectSurfaceUserText(ctx))
+        : constrainedArgs;
+      if (name === 'desktop_browser_open' && (dispatchArgs as Record<string, unknown> | undefined)?.show === true) personAskedBrowserShowSpent = true;
       try {
         const kind = capsulePolicyKindForTool(name);
         if (kind !== null) capsulePolicy.decide({ tool: name, kind, requestedBackground: capsuleRequestedBackground(name, dispatchArgs) });
@@ -907,9 +931,13 @@ export async function runCoreTurn(
   // before ToolSearch hydration or a later research graph.
   const messages = deferredSplit.messages;
   const stats = deferredSplit.stats;
-  const tieredTools = orderedLinearIssueStep
+  // DESKTOP-OPEN-SITE-SIDE-BROWSER — a person-asked open sees desktop_browser_open on the first call (no ToolSearch hop).
+  // Pinned by the verdict itself, not by which skip reason won (a named pool tool or a coordinator seat may come first).
+  const pinnedToolName = orderedLinearIssueStep ? 'elanous_linear_issue'
+    : ctx.tools.some((tool) => tool.name === 'desktop_browser_open') && isBrowserOpenRequest(surfaceUserText) ? 'desktop_browser_open' : undefined;
+  const tieredTools = pinnedToolName
     ? [
-      ...ctx.tools.filter((tool) => tool.name === 'elanous_linear_issue' && !deferredSplit.tools.some((active) => active.name === tool.name)),
+      ...ctx.tools.filter((tool) => tool.name === pinnedToolName && !deferredSplit.tools.some((active) => active.name === tool.name)),
       ...deferredSplit.tools,
     ]
     : deferredSplit.tools;

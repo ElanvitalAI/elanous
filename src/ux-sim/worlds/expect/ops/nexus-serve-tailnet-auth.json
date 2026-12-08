@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/NEXUS-SERVE-TAILNET-AUTH": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Nexus behind Tailscale Serve denies missing, forged and ungranted identities on /hq/q and admin routes, and lets a granted login keep its permitted route and method."
+    }
+  }
+}

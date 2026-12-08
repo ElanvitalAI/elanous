@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/HOT-FILE-SPLIT-BROWSER-PANE-A7FF45": {
+      "expect": "green",
+      "reason": "Synthetic seven-day overlap receipts measure 9.04 before the native menu split and 3.87 after.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ORGAN-STAGED-UNITS-FILE-ZERO-ROLE
+    module: src/ux-sim/sim-world/elan/elan-organ-live.ts
+  - id: ORGAN-STAGED-AFTER-HANDOFF
+    module: src/ux-sim/sim-world/elan/elan-organ-live.ts
+  - id: ORGAN-REPAIR-OWNER-FAILCLOSED
+    module: src/ux-sim/sim-world/elan/elan-organ-live.ts
+  - id: AGGREGATE-POLICY-RIGHT-FILENAME
+    module: src/ux-sim/sim-world/elan-organ/elan-organ-aggregate-check.ts
+  - id: ORGAN-REWORK-SPENT-STOP
+    module: src/ux-sim/sim-world/elan/elan-organ-live.ts
+  - id: ORGAN-REWORK-SPENT-ACCEPT
+    module: src/ux-sim/sim-world/elan/elan-organ-live.ts
+  - id: ORGAN-STAGED-REWORK-STALE-DOWNSTREAM
+    module: src/ux-sim/sim-world/elan/elan-organ-live.ts

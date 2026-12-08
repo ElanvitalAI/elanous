@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-QUESTION-SKIPS-GOAL-DRAFT": {
+      "expect": "green",
+      "reason": "A question as the first desktop line is a chat line with no goal-draft brain call; a work request still drafts a goal.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

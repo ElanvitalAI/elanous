@@ -1,6 +1,6 @@
 // kit/review-loop — literal expectations (OPS-RULES 11 · independent of the product's own constants).
 import { describe, expect, test } from 'bun:test';
-import { failureReasonFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
+import { failureReasonFromLog, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
 import type { ReviewDecision } from '../review-mix/index.js';
 
 const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 }; // 출처: #43764 synthetic review-loop policies
@@ -83,6 +83,26 @@ describe('review-loop kit', () => {
   });
 });
 
+describe('lastReviewPlacementFromLog (REVIEW-LEDGER-REAL-REVIEWER)', () => {
+  // 12-08 14:36Z #43854: lane terra · placement fell to grok · grok «Authentication required» — the row must name grok, not terra.
+  const tail = '{"pr":"43854","model":"acp:grok/grok-4.7","reviewed":false,"failureReason":"Authentication required","reviewerMixPrimaryLane":"terra","reviewerMixSelectedLane":"grok","reviewer":"grok","fallback":"claude-acp not signed-in on mshq","reviewerFingerprint":"reviewer=grok · primary=terra"}';
+  test('the reviewer that actually ran (grok) is returned, so its failure never feeds the terra streak', () => {
+    expect(lastReviewPlacementFromLog(tail)).toEqual({ reviewer: 'grok', fallback: 'claude-acp not signed-in on mshq' });
+  });
+  test('every mix reviewer is read · last one wins · terra still read', () => {
+    expect(lastReviewPlacementFromLog('{"reviewer":"terra","fallback":"claude-acp not signed-in on mshq"}')?.reviewer).toBe('terra');
+    expect(lastReviewPlacementFromLog('{"reviewer":"claude-acp","fallback":"terra placement: no eligible host"}')?.reviewer).toBe('claude-acp');
+    expect(lastReviewPlacementFromLog('{"reviewer":"terra","fallback":"a"}\n{"reviewer":"gemini-acp","fallback":"b \\"q\\""}')).toEqual({ reviewer: 'gemini-acp', fallback: 'b "q"' });
+  });
+  test('no fallback in the output · an unknown reviewer name → null (the caller keeps the lane reviewer)', () => {
+    expect(lastReviewPlacementFromLog('{"reviewer":"grok","verdict":"pass"}')).toBeNull();
+    expect(lastReviewPlacementFromLog('{"reviewer":"glm","fallback":"x"}')).toBeNull();
+    // Terra r1 #44401: a terra placement followed by an unknown (glm) placement → null (the last one decides), not the old terra
+    expect(lastReviewPlacementFromLog('{"reviewer":"terra","fallback":"a"}\n{"reviewer":"glm","fallback":"b"}')).toBeNull();
+    expect(lastReviewPlacementFromLog('')).toBeNull();
+  });
+});
+
 describe('failureReasonFromLog (REVIEW-FAILURE-REASON)', () => {
   test('the self review --json failureReason of a failed run · last one wins · one line ≤ 200', () => {
     expect(failureReasonFromLog('{"pr":"42003","reviewed":false,"failureReason":"ACP handshake timeout (60000ms)","reviewErrorBackend":"agy"}'))
@@ -103,10 +123,12 @@ describe('failureReasonFromLog (REVIEW-FAILURE-REASON)', () => {
 describe('refusalFromLog (REVIEW-REFUSAL-NOT-REVIEWER)', () => {
   const merge = '{"pr":"43016","error":"PR 43016: 델타 리뷰를 고정하지 못했습니다 (main-merge-resolution-unknown).","reviewed":false,"verdict":null,"refusal":"delta-base-invalid","deltaOutcome":"refused","deltaRefusal":"main-merge-resolution-unknown","headCommit":"c6d6c62378356f492a6ecef3e2cf6d8be01b1d3b"}';
   const cap = '{"pr":"43002","reviewed":false,"refusal":"waiver-needed","failureReason":"waiver-needed","previousRoundCount":5}';
-  test('a refused run names its class · delta refusals carry the delta cause · --full only for delta-base-invalid', () => {
+  test('a refused run names its class · delta refusals carry the delta cause · --full for delta-base-invalid and delta-diff-unavailable', () => {
     expect(refusalFromLog(merge)).toBe('delta-base-invalid:main-merge-resolution-unknown');
     expect(refusalFromLog(cap)).toBe('waiver-needed');
     expect(refusalWantsFull(refusalFromLog(merge))).toBe(true);
+    expect(refusalWantsFull(refusalFromLog('{"refusal":"delta-diff-unavailable"}'))).toBe(true);
+    expect(refusalWantsFull(refusalFromLog('{"deltaRefusal":"delta-diff-unavailable"}'))).toBe(true);
     expect(refusalWantsFull(refusalFromLog(cap))).toBe(false);
     expect(refusalWantsFull(null)).toBe(false);
   });

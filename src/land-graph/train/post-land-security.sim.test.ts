@@ -1,0 +1,103 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendLedger, postLandSecurityStatus, readLedger, tickLand, type LandDeps, type TerraReview } from '../land-graph.js';
+import { readSecurityFuQueue } from '../post-land-security-fu.js';
+import { loadSecurityReviewPolicy } from '../security-review-policy.js';
+import { runLandTrain, type TrainPorts } from './body.js';
+import { livePorts, loadLandTrainPolicyFile } from './live.js';
+import { parseLandTrainPolicy, type Car } from './plan.js';
+
+test('three train lands feed two post-land reviews and one security FU', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-security-fu-'));
+  try {
+    // The only merge command runs this fixture. The scratch repo has no remote.
+    writeFileSync(join(root, 'op-direct-land-v2.sh'), [
+      'if [ "$1" = 102 ]; then',
+      '  ledger="$(dirname "$0")/land-graph/ledger.jsonl"',
+      '  mv "$ledger" "$ledger.before" && mkdir "$ledger" || exit 1',
+      'fi',
+      'exit 0',
+    ].join('\n'));
+    const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    const live = livePorts(policy, {
+      stateRoot: root, seatState: root, tools: root, repo: root,
+      ledgerFile: join(root, 'train.jsonl'), landLock: join(root, 'land.lock'),
+      predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md'),
+    }, () => {});
+    const main = 'a'.repeat(40);
+    const commit = 'b'.repeat(40);
+    const clock = Date.parse('2026-12-07T12:48:00Z');
+    const ports: TrainPorts = {
+      now: () => clock, postLand: live.postLand, securityRequired: live.securityRequired,
+      land: live.land, ledger: live.ledger,
+      main: async () => main,
+      build: async (_main, cars) => ({ commit, merged: [...cars], conflicts: [] }),
+      check: async () => ({ verdict: 'green', detail: 'fixture' }),
+      review: async () => { throw new Error('unexpected pre-land review'); },
+    };
+    const queue: Car[] = [
+      { pr: 101, head: '1'.repeat(40), files: ['src/auth/login.ts'], changedLines: 10, priorRefusals: 0, receipt: 'green' },
+      { pr: 102, head: '2'.repeat(40), files: null, reviewRequired: false, changedLines: 10, priorRefusals: 0, receipt: 'green' },
+      { pr: 103, head: '3'.repeat(40), files: ['src/example.ts'], changedLines: 10, priorRefusals: 0, receipt: 'green' },
+    ];
+    const out = await runLandTrain(queue, ports, policy, { root });
+    expect(out.landed.map(row => row.pr).sort()).toEqual([101, 102, 103]);
+
+    const ledger = join(root, 'land-graph', 'ledger.jsonl');
+    rmSync(ledger, { recursive: true });
+    renameSync(`${ledger}.before`, ledger);
+    const sec = loadSecurityReviewPolicy();
+    const lands = readLedger(root).filter(r => r.event === 'landed').sort((a, b) => a.pr - b.pr);
+    expect(lands.map(r => [r.pr, r.head, r.why])).toEqual(queue.slice(0, 1).map(c => [c.pr, c.head, `${sec.receiptLine} · land-train`]));
+    expect(lands.every(r => !!r.doneAt)).toBe(true);
+    expect(readLedger(root)).toContainEqual(expect.objectContaining({
+      event: 'post-land-review-intent', pr: 102, head: queue[1]!.head,
+    }));
+
+    const requested: number[] = [];
+    const posts: string[] = [];
+    const reviews = new Map<number, TerraReview>();
+    const deps: LandDeps = {
+      stateRoot: root, mode: 'live', slots: 1, now: () => new Date(clock),
+      listPrs: async () => [],
+      prNow: async pr => {
+        const car = queue.find(c => c.pr === pr);
+        return car ? { number: pr, head: car.head, base: 'main', draft: false, state: 'MERGED', title: 'fixture', author: 'author', files: car.files ?? [] } : null;
+      },
+      receipt: () => null, olderReceiptHead: () => null, focused: () => ({ pass: 0, fail: 0 }), security: () => [],
+      terra: pr => reviews.get(pr) ?? null,
+      postLandPolicy: { ...sec.postLand, receiptLine: sec.receiptLine },
+      postLandReview: pr => { requested.push(pr); return `review-${pr}`; },
+      post: (_, body) => { posts.push(body); },
+      land: async () => { throw new Error('post-land cannot merge'); },
+      record: () => {},
+    };
+    appendLedger(root, {
+      at: new Date(clock).toISOString(), pr: 102, head: queue[1]!.head, mode: 'live',
+      event: 'landed', why: 'resumed: merged before crash',
+    });
+    await tickLand(deps);
+    expect(requested.sort()).toEqual([101, 102]);
+    expect(readLedger(root)).toContainEqual(expect.objectContaining({
+      event: 'post-land-review-recovered', pr: 102, head: queue[1]!.head, why: `${sec.receiptLine} · land-train`,
+    }));
+    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 2 · 보안 FU 대기 0 · 최고 점수 0');
+    reviews.set(101, { verdict: 'fail', securityFindings: ['auth: missing guard', 'auth: unchecked target'] });
+    reviews.set(102, { verdict: 'fail', securityFindings: ['unclassified finding'] });
+    await tickLand(deps);
+    await tickLand(deps);
+    expect(requested.sort()).toEqual([101, 102]);
+    expect(readLedger(root).filter(r => r.event === 'post-land-reviewed').map(r => [r.pr, r.why]).sort()).toEqual([
+      [101, 'security-fu score 1'], [102, 'clear · verdict fail · score 0.5'],
+    ]);
+    expect(readSecurityFuQueue(root)).toEqual([expect.objectContaining({
+      pr: 101, head: queue[0]!.head, score: 1, findingsRef: `101@${queue[0]!.head}`, owner: 'author', cc: 'OP', state: 'open',
+    })]);
+    expect(posts.filter(body => /revert|post-land security/i.test(body))).toEqual([]);
+    expect(readLedger(root).filter(r => r.pr === 102 && r.event === 'landed')).toHaveLength(1);
+    expect(readLedger(root).filter(r => r.pr === 102 && r.event === 'post-land-review-recovered')).toHaveLength(1);
+    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 0 · 보안 FU 대기 1 · 최고 점수 1');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

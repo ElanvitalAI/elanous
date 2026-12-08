@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MAIN-BOOTS-UNDER-NODE": {
+      "expect": "green",
+      "reason": "The shared src modules the desktop main imports load in a plain Node process (as Electron runs them) without a module-load throw.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

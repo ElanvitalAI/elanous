@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DSP-LESSON-FILTER-DIRECT-ASSIGN
+    module: src/ux-sim/sim-world/ops/dsp-lesson-filter-direct-assign.ts

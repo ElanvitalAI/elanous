@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-MODEL-CORE-ROUNDTRIP": {
+      "expect": "green",
+      "reason": "DESIGN-MODEL-CORE-1: board/step/frame bidirectional links, tokenRefs, and componentIds survive device switches and round-trip serialization.",
+      "greenSince": "2026-12-08 DESIGN-MODEL-CORE-1"
+    }
+  }
+}

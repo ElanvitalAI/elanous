@@ -258,6 +258,18 @@ case $step in
     # SPOT-SIM-USERNS: a worker joined before the boot line (or an image that resets it) is fixed here — the sim sandbox probe must pass
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'unshare -rn true 2>/dev/null || { sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 && echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo -n tee /etc/sysctl.d/60-elanous-sim-userns.conf >/dev/null; unshare -rn true; }' \
       || die 1 "sim network sandbox (unshare -rn) unusable on $host — sim-scene / E4 runs would all read infra-error"
+    # SPOT-GATE-MIRROR (12-08 01:1x): every remote pregate pushes its commits to the gate mirror (gate-remote · `gateRemote.mirror`) —
+    # a worker without it fails each pregate before any test with «push-failed rc=128 · make sure you have the correct access rights».
+    # node-setup creates it on fleet hosts; a disposable worker gets it here (bare · HEAD=main · objects untouched when present).
+    gm=$(j '.gateMirror // empty')
+    if [[ -n $gm ]]; then
+      [[ $gm =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $gm != *..* ]] || die 2 "bad gate mirror path: $gm"
+      [[ $gm == "~/"* ]] && gm="\$HOME/${gm#\~/}"
+      # an existing path must already be a bare repository — checked before anything is written; then HEAD=main (as node-setup
+      # linux_mirror) · objects and refs are never touched
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; if [ -e \"\$m\" ]; then [ \"\$(git --git-dir=\"\$m\" rev-parse --is-bare-repository 2>/dev/null)\" = true ] && git --git-dir=\"\$m\" symbolic-ref HEAD refs/heads/main; else mkdir -p \"\$(dirname \"\$m\")\" && git init -q --bare -b main \"\$m\"; fi" \
+        || die 1 "gate mirror $gm could not be prepared on $host — remote pregate would fail at push"
+    fi
     jq -nc --arg v "$v" '{eln:$v}' ;;
 
   auth)

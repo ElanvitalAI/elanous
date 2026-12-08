@@ -64,6 +64,6 @@ test('freshness diversion already handed to the repair lane bypasses the queue b
   });
   w.deps.stop = () => true;
   const sum = await serveQueue(w.deps, policy);
-  expect(w.deps.queue.read()).toEqual([]);
+  expect(w.deps.queue.read()).toEqual([{ pr: 7, note: `x · parked: repair-lane head=${OLD} (behind)` }]);
   expect([sum.requeued, sum.parked, w.repairs, strikes]).toEqual([[], [], [], []]);
 });

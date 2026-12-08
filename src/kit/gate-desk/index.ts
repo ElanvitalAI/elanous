@@ -64,10 +64,12 @@ export interface DeskPolicy {
   readonly infraRequeueMax?: number;
   /** Only infra outcomes that ended this recently are re-queued by the desk (an old head's dead job stays as it is). */
   readonly infraRequeueWindowMin?: number;
+  readonly runnerLossWindowMin?: number;
+  readonly runnerLossHoldCount?: number;
 }
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
-export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string }
+export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string; readonly simHead?: string }
 export interface Job {
   readonly schema: number;
   readonly key: string;
@@ -137,7 +139,9 @@ export function parseJobKinds(text: string): JobKinds {
   return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
     launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
     infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
-    infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min') } };
+    infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min'),
+    runnerLossWindowMin: d.runner_loss_window_min === undefined ? 0 : intOf(d.runner_loss_window_min, 'desk.runner_loss_window_min'),
+    runnerLossHoldCount: d.runner_loss_hold_count === undefined ? 0 : intOf(d.runner_loss_hold_count, 'desk.runner_loss_hold_count') } };
 }
 
 const stable = (v: unknown): string => {
@@ -148,8 +152,11 @@ const stable = (v: unknown): string => {
 /** launchKey = <kind>-<sha256(kind ⊕ the dedupe params)[0..16]> — the same request is the same job, across processes and restarts. */
 export function launchKey(kind: JobKind, params: Readonly<Record<string, string>>): string {
   const picked: Record<string, string> = {};
-  for (const name of kind.dedupe) {
+  for (const field of kind.dedupe) {
+    const optional = field.endsWith('?');
+    const name = optional ? field.slice(0, -1) : field;
     const v = params[name];
+    if (optional && !v) continue;
     if (typeof v !== 'string' || !v) throw new Error(`job ${kind.id}: param ${name} is required (dedupe)`);
     picked[name] = v;
   }
@@ -353,6 +360,56 @@ export interface DispatchReport {
 }
 export interface LaneStall { readonly queued: number; readonly room: number; readonly why: string }
 
+/** One room calculation for dispatch and autoscaling: host free less desk runners, bounded by the lane cap. */
+export function dispatchLaneRoom(lane: string, hosts: readonly RoomHost[], running: readonly Job[], kinds: JobKinds, cap?: number | null): { free: Map<string, number>; budget?: number; total: number } {
+  const free = new Map<string, number>();
+  for (const h of hosts) {
+    const mine = running.filter((r) => r.host === h.host).reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
+    free.set(h.host, Math.max(0, h.free - mine));
+  }
+  let total = [...free.values()].reduce((a, b) => a + b, 0);
+  let budget: number | undefined;
+  if (typeof cap === 'number' && Number.isFinite(cap) && cap >= 0) {
+    const inFlight = running.filter((r) => kinds.kinds.get(r.kind)?.room !== 'requester' && kinds.kinds.get(r.kind)?.lane === lane)
+      .reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
+    budget = Math.max(0, Math.floor(cap) - inFlight);
+    total = Math.min(total, budget);
+  }
+  return { free, budget, total };
+}
+
+// A burst of three runner deaths in 30 minutes quarantines the execution host for 30 minutes. Persist separately from
+// jobs: infra requeue clears their host and result, and desk processes restart between ticks. Each loss is recorded once
+// while holding the job lock; the shared state lock serializes bursts across dispatchers.
+type HostLossState = Record<string, { losses: number[]; holdUntil: number }>;
+function hostLossState(store: DeskStore, now: number, kinds: JobKinds, lossHost?: string): Set<string> {
+  const window = minutes(kinds.desk.runnerLossWindowMin ?? 0);
+  const threshold = kinds.desk.runnerLossHoldCount ?? 0;
+  if (!window || !threshold) return new Set();
+  return store.withLock('runner-loss-holds', () => {
+    const path = join(store.root, 'runner-loss-holds.json');
+    let state: HostLossState = {};
+    try { state = JSON.parse(readFileSync(path, 'utf8')) as HostLossState; } catch { /* first tick */ }
+    for (const [host, entry] of Object.entries(state)) {
+      entry.losses = entry.losses.filter((at) => at <= now && now - at < window);
+      if (entry.holdUntil <= now && !entry.losses.length) delete state[host];
+    }
+    if (lossHost) {
+      const entry = state[lossHost] ??= { losses: [], holdUntil: 0 };
+      entry.losses.push(now);
+      if (entry.losses.length >= threshold && entry.holdUntil <= now) {
+        entry.holdUntil = now + window;
+        entry.losses = [];
+        store.event({ ev: 'runner-loss-host-hold', host: lossHost, until: iso(entry.holdUntil), losses: threshold });
+      }
+    }
+    mkdirSync(store.root, { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state)); renameSync(tmp, path);
+    return new Set(Object.entries(state).filter(([, entry]) => entry.holdUntil > now).map(([host]) => host));
+  });
+}
+
 /** One desk pass: reap lost runs → plan launches inside the room (priority · min_share · age) → launch detached → gc. */
 export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps): DispatchReport {
   const now = deps.nowMs;
@@ -379,6 +436,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       if (over && cur.runner?.pid && cur.runner.host === deps.runnerHost && deps.alive(cur.runner.pid)) { try { deps.kill(cur.runner.pid); } catch { /* gone */ } }
       store.write({ ...cur, status: 'lost', result: { rc: null, why }, updatedAt: iso(now), endedAt: iso(now) });
       store.event({ ev: 'lost', key: j.key, why, host: cur.host });
+      if (gone && cur.host) hostLossState(store, now, kinds, cur.host);
     });
     reaped.push({ key: j.key, why });
   }
@@ -408,6 +466,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
   }
   // ② plan
+  const hostHolds = hostLossState(store, now, kinds);
   const all = store.list();
   const running = all.filter((j) => j.status === 'running');
   const queued = all.filter((j) => j.status === 'queued');
@@ -417,22 +476,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const laneOrder = new Map<string, Map<string, number>>();
   const roomTotal: Record<string, number> = {};
   for (const lane of lanes) {
-    const m = new Map<string, number>();
-    for (const h of deps.room(lane)) {
-      const mine = running.filter((r) => r.host === h.host).reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
-      m.set(h.host, Math.max(0, h.free - mine));
-    }
-    free.set(lane, m);
-    let total = [...m.values()].reduce((a, b) => a + b, 0);
-    const cap = deps.laneCap?.(lane);
-    if (typeof cap === 'number' && Number.isFinite(cap) && cap >= 0) {
-      const inFlight = running.filter((r) => kinds.kinds.get(r.kind)?.room !== 'requester' && kinds.kinds.get(r.kind)?.lane === lane)
-        .reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
-      const budget = Math.max(0, Math.floor(cap) - inFlight);
-      laneBudget.set(lane, budget);
-      total = Math.min(total, budget);
-    }
-    roomTotal[lane] = total;
+    const computed = dispatchLaneRoom(lane, deps.room(lane), running, kinds, deps.laneCap?.(lane));
+    free.set(lane, computed.free);
+    if (computed.budget !== undefined) laneBudget.set(lane, computed.budget);
+    roomTotal[lane] = computed.total;
     const orderHosts = deps.laneHostOrder?.(lane);
     if (orderHosts?.length) {
       const rank = new Map<string, number>();
@@ -453,8 +500,9 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: params.avoid_hosts (comma list) = hosts the job's runner failed on — another host first;
     // only when no other host is in the lane's room at all does an avoided one take it (never a job stuck forever)
     const avoid = new Set((job.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean));
-    const others = avoid.size ? [...m.keys()].some((h) => !avoid.has(h) && (!reg || reg.has(h))) : false;
-    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && (!reg || reg.has(h)) && !(others && avoid.has(h)))
+    const eligible = (h: string) => (!reg || reg.has(h)) && !(kind.lane === 'pregate' && hostHolds.has(h));
+    const others = avoid.size ? [...m.keys()].some((h) => !avoid.has(h) && eligible(h)) : false;
+    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && eligible(h) && !(others && avoid.has(h)))
       .sort((a, b) => b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
     if (!best) return null;
     m.set(best[0], best[1] - kind.slots);
@@ -507,8 +555,15 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   // ③ gc — collected terminal jobs older than keep_done_min (their receipts with them)
   let removed = 0;
   const collectedBy = new Map<string, Record<string, number>>();
+  // A scoped passing sim is the canonical receipt referenced by a release checklist — only the NEWEST one per
+  // (cell · version · pr · world · scene) is kept past gc (bounded growth); an older head's receipt is superseded and no longer current.
+  const passSim = (j: Job) => j.kind === 'sim-scene' && j.status === 'done' && j.result?.rc === 0 && !!j.result.simHead;
+  const simSlot = (j: Job) => [j.params.cell, j.params.version, j.params.pr, j.params.world, j.params.scene].join('\u0000');
+  const newestSim = new Map<string, Job>();
+  for (const j of store.list()) if (passSim(j)) { const cur = newestSim.get(simSlot(j)); if (!cur || (j.endedAt ?? j.updatedAt) > (cur.endedAt ?? cur.updatedAt)) newestSim.set(simSlot(j), j); }
   for (const j of store.list()) {
     if (!TERMINAL.has(j.status)) continue;
+    if (passSim(j) && newestSim.get(simSlot(j))?.key === j.key) continue;
     if (now - Date.parse(j.endedAt ?? j.updatedAt) < minutes(kinds.desk.keepDoneMin)) continue;
     if (!collectedBy.has(j.by)) collectedBy.set(j.by, store.collected(j.by));
     if (collectedBy.get(j.by)![j.key] !== j.attempt) continue;

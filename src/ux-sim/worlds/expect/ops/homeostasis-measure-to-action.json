@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOMEOSTASIS-MEASURE-TO-ACTION": {
+      "expect": "green",
+      "reason": "Synthetic key-to-paint latency drives compaction, guardian journal receipts and a failure-only alert.",
+      "greenSince": "HOMEOSTASIS-MEASURE-TO-ACTION"
+    }
+  }
+}

@@ -41,7 +41,10 @@ test('refuses an unauthorized caller and anything but GET; a broken policy says 
 
 test('the policy parser names the broken field', () => {
   const ok = { version: 1, launchers: [{ id: 'shell', label: 'Shell', command: '', key: '5' }], panes: { min_pane_px: 1, divider_px: 1, max_panes: 2, storage_key: 'k', running_seconds: 10 }, sign_in: { cache_seconds: 60 } };
-  expect(parseDesktopTerminalLaunchers(ok).launchers).toEqual([{ id: 'shell', label: 'Shell', command: '', key: '5', install: '' }]);
+  // DESKTOP-AGENT-DROPDOWN: a launcher without an icon draws the terminal icon; an unknown icon name is refused.
+  expect(parseDesktopTerminalLaunchers(ok).launchers).toEqual([{ id: 'shell', label: 'Shell', command: '', key: '5', install: '', icon: 'terminal' }]);
+  expect(() => parseDesktopTerminalLaunchers({ ...ok, launchers: [{ ...ok.launchers[0], icon: 'skull' }] }))
+    .toThrow('desktop-terminal-launchers policy: launchers[0].icon must be one of sparkles · code · rocket · infinity · terminal');
   const bad = (patch: Record<string, unknown>) => () => parseDesktopTerminalLaunchers({ ...ok, ...patch });
   expect(bad({ version: 2 })).toThrow('desktop-terminal-launchers policy: version must be 1');
   expect(bad({ launchers: [{ id: 'x', label: 'X', command: 'rm -rf /', key: '1', install: 'no' }, ok.launchers[0]] }))

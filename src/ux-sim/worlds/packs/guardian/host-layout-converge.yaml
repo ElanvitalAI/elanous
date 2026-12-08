@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HOST-LAYOUT-CONVERGE-RUN
+    module: src/ux-sim/sim-world/guardian/host-layout-converge.ts

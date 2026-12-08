@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-STAGE-FOLLOWS-NEWEST-RUN
+    module: src/ux-sim/sim-world/desktop/desktop-stage-follows-newest-run.ts

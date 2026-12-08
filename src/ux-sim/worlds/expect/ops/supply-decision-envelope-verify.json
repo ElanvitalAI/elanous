@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DECISION-ENVELOPE-VERIFY-CORE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The current lease result passes the live PR-facts envelope consumer."
+    },
+    "ops/DECISION-ENVELOPE-VERIFY-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "An older lease result is not passed to the consumer."
+    }
+  }
+}

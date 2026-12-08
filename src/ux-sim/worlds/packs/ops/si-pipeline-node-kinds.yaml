@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SI-PIPELINE-NODE-KINDS
+    module: src/ux-sim/sim-world/ops/si-pipeline-node-kinds.ts

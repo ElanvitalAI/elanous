@@ -15,6 +15,8 @@ import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
+import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
+export { psProcessStartMs, START_TOLERANCE_MS }; // moved to src/process/ps-start.ts — re-exported for existing callers
 import { debug } from '../debug/log.js';
 import { incidentLastLines } from './harness-incidents.js';
 import { selfDevRunsDir } from '../self-dev/run-store.js';
@@ -58,8 +60,6 @@ export function stopRunIdCandidates(given: string, ledgerDirs: readonly string[]
   }
   return [...found].sort();
 }
-/** `pid.json` 의 `startedAt` 은 `Date.now() − uptime` 근삿값이다 — 이만큼의 차이는 같은 프로세스로 본다. */
-export const START_TOLERANCE_MS = 5_000;
 
 export interface PidRecord { pid: number; startedAt: number; argv0?: string }
 export interface StopProcessCandidate { pid: number; startedAt: number; via: 'pid.json' | 'argv-runId' | 'argv-goal' }
@@ -208,17 +208,6 @@ export function pidRecordFromLaunchBinding(runId: string, registryDir = launchRe
   return { pid: binding.pid, startedAt: binding.startedAt, ...(binding.argv0 ? { argv0: binding.argv0 } : {}) };
 }
 
-/** macOS·Linux 공통 — UTC 시작 시각과 상태를 같은 ps 관측에서 읽는다. */
-export function psProcessStartMs(pid: number): number | null {
-  const r = spawnSync('ps', ['-o', 'lstart=,stat=', '-p', String(pid)], {
-    encoding: 'utf8', timeout: 5_000, env: { ...process.env, TZ: 'UTC' }, maxBuffer: SPAWN_SYNC_MAX_BUFFER,
-  });
-  if (r.status !== 0) return null;
-  const match = /^\s*((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\w+\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(\S+)\s*$/.exec(r.stdout);
-  if (!match || match[2]!.startsWith('Z')) return null;
-  const ms = Date.parse(`${match[1]!} GMT`);
-  return Number.isFinite(ms) ? ms : null;
-}
 
 export function defaultHarnessStopDeps(overrides: Partial<HarnessStopDeps> = {}, opts: { launchRegistryDir?: string } = {}): HarnessStopDeps {
   const registry = opts.launchRegistryDir ?? launchRegistryDir();

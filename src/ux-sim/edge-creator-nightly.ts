@@ -319,8 +319,12 @@ export function edgeCreatorFailureCellId(key: string): string {
 function ensureChecklistCell(input: Parameters<NonNullable<EdgeCreatorNightlyDeps['ensureCell']>>[0]): boolean {
   if (checklistHistory(input.id).length || listChecklist(input.version).items.some((item) => item.id === input.id)) return true;
   try {
+    const proof = input.failure.codePath?.endsWith('.test.ts')
+      ? { universe: 'test', command: `bun test ${input.failure.codePath}` }
+      : { universe: 'sim', command: `eln work who ${input.id}` };
     addItem(input.version, { id: input.id, title: input.title, refs: ['src/ux-sim/edge-creator.ts', 'src/ux-sim/edge-creator-nightly.ts'],
-      owner: input.owner, priority: input.failure.severity === 'S0' ? 'P0' : 'P1', dispatchKind: 'code', origin: { by: 'generator', generator: 'edge-creator', purpose: 'work' } });
+      owner: input.owner, priority: input.failure.severity === 'S0' ? 'P0' : 'P1', dispatchKind: 'code', doneProof: proof,
+      origin: { by: 'generator', generator: 'edge-creator', purpose: 'work' } });
     return true;
   } catch (error) {
     if (checklistHistory(input.id).length || listChecklist(input.version).items.some((item) => item.id === input.id)) return true;

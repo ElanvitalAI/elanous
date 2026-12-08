@@ -15,6 +15,16 @@
       "expect": "green",
       "reason": "A handed-over file changed after the maker finished is sent back for rework, naming the file.",
       "greenSince": "2026-12-06"
+    },
+    "graph/VERB-PLAIN-DIR-CONTRACT": {
+      "expect": "green",
+      "reason": "A department contract asking two facts is met on the first draft: the research.notes envelope carries both facts and verify passes without rework.",
+      "greenSince": "2026-12-08"
+    },
+    "graph/VERB-PLAIN-DIR-CONTRACT-MISSING": {
+      "expect": "green",
+      "reason": "A contract part handed over without its facts is sent back by the gate naming the exact missing facts; the reviewer is never asked.",
+      "greenSince": "2026-12-08"
     }
   }
 }

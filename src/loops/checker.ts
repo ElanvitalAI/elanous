@@ -253,6 +253,31 @@ export function observeLoopCheck(results: CheckResult[], scope: LoopScope, deps:
   return counts;
 }
 
+/** Injected file operations for LOOP-STATUS-ROOT-ISOLATION failure tests (no module mocks). */
+export interface AtomicPublishDeps {
+  writeFile?: (path: string, data: string) => void;
+  rename?: (from: string, to: string) => void;
+}
+
+/**
+ * LOOP-STATUS-ROOT-ISOLATION: publish a JSON artifact (loop-check.json) by temp file + rename. The shell redirect
+ * `> loop-check.json` truncated the file before the run, so a failed or killed run published 0 bytes. Here a failed
+ * write, a crash mid-write or a concurrent writer never replaces the last valid file with a partial or empty one.
+ */
+export function publishJsonAtomic(path: string, value: unknown, deps: AtomicPublishDeps = {}): void {
+  const body = JSON.stringify(value);
+  if (!body) throw new Error(`loop-check: refusing to publish an empty artifact to ${path}`);
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    (deps.writeFile ?? writeFileSync)(tmp, body);
+    (deps.rename ?? renameSync)(tmp, path);
+  } catch (error) {
+    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* the stray temp never shadows the published file */ }
+    throw error;
+  }
+}
+
 // ── LOOP-PRUNE-1021-FU 정리 판정 (내부 문서 `loop-lineage-1021` · 0.2.36) ─────
 /** 무실행 은퇴 한계 — off 상태가 원장으로 최근 14일 실행이 증명될 때만 은퇴 후보가 된다. */
 export const PRUNE_IDLE_DAYS = 14;

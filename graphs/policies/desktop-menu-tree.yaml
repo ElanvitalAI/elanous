@@ -120,3 +120,58 @@ home:
   route_recent_hours: 24
   # A project row says «working» when one of its conversations moved in the last this many minutes.
   project_active_minutes: 10
+
+# ELANOUS-BROWSER-WINDOW-MENUS (0.4.6 · 대표 12-06 13:5x «팝아웃 브라우저 창이 포커스되면 메뉴를 브라우저 중심으로»).
+# While a browser window (the pop-out or a ⌘N window) has focus, the menu bar is this one: macOS swaps the one application
+# menu on focus and puts the Elanous menu back on blur/close; Windows/Linux give each browser window its own menu.
+# Read by apps/desktop/src/browser-menu.ts. Shortcuts come from the browser keymap (apps/desktop/src/browser-keymap.ts) by
+# `action` — no shortcut is written twice. An item is one of:
+#   { action: <browser keymap id>, label }  ·  { role: <Electron menu role> }  ·  { separator: true }
+#   { list: history | bookmarks, empty: <label> }  (the newest rows; a row opens its page in a new tab)
+browser_menu:
+  - label: File
+    items:
+      - { action: new-tab, label: New Tab }
+      - { action: new-window, label: New Window }
+      - { action: address, label: Open Location… }
+      - { action: reopen-tab, label: Reopen Closed Tab }
+      - { separator: true }
+      - { action: close-tab, label: Close Tab }
+  - label: Edit
+    items:
+      - { role: undo }
+      - { role: redo }
+      - { separator: true }
+      - { role: cut }
+      - { role: copy }
+      - { role: paste }
+      - { role: selectAll }
+      - { separator: true }
+      - { action: find, label: Find… }
+  - label: View
+    items:
+      - { action: reload, label: Reload This Page }
+      - { separator: true }
+      - { action: zoom-reset, label: Actual Size }
+      - { action: zoom-in, label: Zoom In }
+      - { action: zoom-out, label: Zoom Out }
+      - { separator: true }
+      - { action: devtools, label: Developer Tools }
+  - label: History
+    items:
+      - { action: back, label: Back }
+      - { action: forward, label: Forward }
+      - { separator: true }
+      - { list: history, empty: No pages yet }
+  - label: Bookmarks
+    items:
+      - { action: bookmark, label: Bookmark This Page… }
+      - { action: bookmarks, label: Show Bookmarks }
+      - { separator: true }
+      - { list: bookmarks, empty: No bookmarks yet }
+  - label: Window
+    items:
+      - { action: popout, label: Dock Back into Elanous }
+      - { role: minimize }
+      - { separator: true }
+      - { role: close }

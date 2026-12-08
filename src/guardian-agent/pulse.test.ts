@@ -1,16 +1,18 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from './body.js';
-import { codexHomeMeta, liveCredentials, runResidentPulse, type PulseDeps } from './pulse.js';
+import { codexHomeMeta, liveCredentials, livePulseDeps, runResidentPulse, type PulseDeps } from './pulse.js';
 import { dueSubAgents, memorySpawnLedger, renderKpiTable, SUB_AGENTS, worldEvents } from './subagents.js';
 import { diffWorld, readPulseSnapshot, renderWorld, supervisorEntries } from './world.js';
 import type { HostProbe } from './hosts.js';
 import type { Proc } from './reaper.js';
 import { accountEntries, annotateRoutes, judgeFuel, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
+import { openCase } from '../kit/case-ledger/index.js';
+import { readMemory, recallForSignature, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
 
 const T0 = new Date('2026-11-27T10:00:00.000Z');
 const H = 3_600_000;
@@ -45,6 +47,44 @@ function harness(fuel: { snap?: UsageSnapshot | null; fresh?: UsageSnapshot | nu
   });
   return { root, memory, posts, routes, killed, deps, refreshed: () => refreshed, setProbes: (p: HostProbe[]) => { probes = p; } };
 }
+
+test('live guardian treatment source converges queue cases and exposes graded recall', () => {
+  const h = harness();
+  const previousRoot = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = h.root;
+  const receipt = {
+    signature: { zone: 'queue', antigen: 'missing-car', cause: 'unloaded', target: 'car-1' },
+    treatment: { action: 'requeue', target: 'car-1', undo: 'drop-row' },
+    outcome: 'success', at: T0.toISOString(), simReplaySha: 'a'.repeat(40),
+  } satisfies CaseTreatmentEvent;
+  try {
+    const live = livePulseDeps(T0);
+    try {
+      // Keep the live ledger source and substitute the harness for operational probes and actions.
+      const { treatmentEvents, stateRoot } = live;
+      const deps = { ...h.deps(T0), treatmentEvents, stateRoot };
+      expect(live.stateRoot).toBe(h.root);
+      expect(live.treatmentEvents?.()).toEqual([]);
+      expect(openCase(h.root, {
+        domain: 'immune-queue', id: 'queue-treatment-1', subject: 'car-1',
+        owner: 'queue-patrol', slaMin: 5, by: 'queue-patrol', why: 'requeued', meta: receipt,
+      }, T0)).not.toBeNull();
+      runResidentPulse(deps);
+      expect(readMemory(h.root)).toMatchObject([{ kind: 't-memory', body: { result: 'success', grade: 'auto' } }]);
+      expect(recallForSignature(receipt.signature, h.root, T0.getTime())).toMatchObject({
+        kind: 'hit', row: { body: { grade: 'auto', attempts: 1 } },
+      });
+      runResidentPulse(deps);
+      expect(readMemory(h.root)).toHaveLength(1);
+    } finally {
+      live.close();
+    }
+  } finally {
+    if (previousRoot === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = previousRoot;
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
 
 describe('guardian thin body — pulse aggregates, spawns sub-agents (one line each), decides the route', () => {
   test('first pulse at 10:00 (msb1 135/32 · a dead and a bad supervisor): all 10 spawn once (+ 신경 neuron · GUARDIAN-TO-ELAN · VM 감각 vm · GUARDIAN-FULL-ELAN), each in its own line; the body writes the route', () => {

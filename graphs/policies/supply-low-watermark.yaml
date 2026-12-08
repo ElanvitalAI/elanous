@@ -1,0 +1,7 @@
+version: 1
+owner: DSP
+queue_below: 30
+active_batches_at_most: 0
+batch_cells: 3
+observation_max_age_min: 20
+exhaustion_to: BRD

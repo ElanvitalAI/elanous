@@ -106,14 +106,15 @@ export const pregateLane = (lane: 'PREGATE-RED' | 'PREGATE-GREEN', seatState = s
 
 /** Admitted pregate hosts from RES/PREGATE-HOSTS.json minus the hosts the guardian ledger rules out for pregate (unhealthy ·
  *  reserved · off) · none left / no file = the ledger's hosts.pregate. LAND-RECEIPT-REHOME (대표 12-03): the fallback was the literal
- *  office pair (msb1 · minim5) — offline for two days, so a run-doctor re-run picked a dead host. */
-export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.now()): string[] {
+ *  office pair (msb1 · minim5) — offline for two days, so a run-doctor re-run picked a dead host.
+ *  Planning uses strict mode to distinguish an explicitly empty registry from an unreadable one. */
+export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.now(), strict = false): string[] {
   const facts = resourceFacts();
   const fallback = hostsFor('pregate', { facts });
   const p = join(seatState, 'RES', 'PREGATE-HOSTS.json');
-  if (!existsSync(p)) return fallback;
   try {
     const j = JSON.parse(readFileSync(p, 'utf8')) as { hosts?: Array<{ host?: unknown; admitted?: unknown; expiresAt?: unknown; priority?: unknown }> };
+    if (strict && !Array.isArray(j.hosts)) throw new Error('PREGATE-HOSTS.json: expected hosts array');
     const rows = (j.hosts ?? []).filter(h => typeof h.host === 'string' && h.admitted !== false)
       .filter(h => {
         if (h.expiresAt === undefined || h.expiresAt === null) return true;
@@ -122,8 +123,11 @@ export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.n
       })
       .sort((a, b) => (typeof a.priority === 'number' ? a.priority : 99) - (typeof b.priority === 'number' ? b.priority : 99));
     const hosts = filterRoutable(rows.map(h => String(h.host)), 'pregate', facts);
-    return hosts.length ? hosts : fallback;
-  } catch { return fallback; }
+    return strict || hosts.length ? hosts : fallback;
+  } catch (error) {
+    if (strict) throw error;
+    return fallback;
+  }
 }
 
 /** `ps` elapsed time `[[dd-]hh:]mm:ss` → seconds (null = unparseable). */

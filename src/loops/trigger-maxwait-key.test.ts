@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { ConditionProbes } from './trigger-conditions.js';
-import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerTickDeps } from './trigger-registry.js';
+import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerTickDeps } from './trigger-registry.js';
 
 const REPO = resolve(import.meta.dir, '../..');
 const T0 = Date.parse('2026-11-27T02:00:00Z');
@@ -19,7 +19,7 @@ function world(mtimes: (minute: number) => Record<string, number>) {
   dirs.push(root);
   const stateRoot = join(root, 'state'); const seatState = join(root, 'seat-state');
   mkdirSync(seatState, { recursive: true });
-  const db = openTriggerRegistry(stateRoot);
+  let db = openTriggerRegistry(stateRoot);
   let clock = T0;
   registerTrigger(db, readTriggerDecl(join('graphs', 'triggers', 'judge-butler.yaml'), REPO), { now: new Date(clock) });
   const runs: number[] = [];
@@ -42,7 +42,7 @@ function world(mtimes: (minute: number) => Record<string, number>) {
     postCard: async () => 'card', scheduleAction: async () => {},
   };
   const at = async (m: number) => { clock = T0 + m * MIN; await tickTriggers(db, deps, { only: 'judge-butler' }); };
-  return { runs, at, close: () => db.close() };
+  return { runs, at, fires: () => listFires(db, 'judge-butler', 100), restart: () => { db.close(); db = openTriggerRegistry(stateRoot); }, close: () => db.close() };
 }
 
 test('quiet world: one tick on register, then exactly one per 10-min max-wait — no extra tick one cooldown later', async () => {
@@ -58,5 +58,28 @@ test('a real change still fires at once (after the 2-min cooldown) and restarts 
   try {
     for (let m = 1; m <= 25; m += 1) await w.at(m);
     expect(w.runs).toEqual([1, 5, 15, 25]);
+  } finally { w.close(); }
+});
+
+test('trigger journal persists consecutive fires within 15 minutes across registry restart', async () => {
+  const w = world(() => ({}));
+  try {
+    for (let m = 1; m <= 15; m++) await w.at(m);
+    const beforeRestart = w.fires().map((fire) => fire.dispatchedAt);
+    // 출처: #43795 — 재시작 전 연속 tick 두 건을 확보한다.
+    expect(beforeRestart.length).toBeGreaterThanOrEqual(2);
+    w.restart();
+    expect(w.fires().map((fire) => fire.dispatchedAt)).toEqual(beforeRestart);
+    for (let m = 16; m <= 31; m++) await w.at(m);
+    const times = w.fires().map((fire) => Date.parse(fire.dispatchedAt ?? '')).sort((a, b) => a - b);
+    // 출처: #43795 — 재시작 전후 각각 두 tick을 관측하는 시나리오.
+    expect(times.length).toBeGreaterThanOrEqual(4);
+    expect(times.every(Number.isFinite)).toBe(true);
+    expect(times.some((time) => time <= T0 + 15 * MIN)).toBe(true);
+    expect(times.some((time) => time > T0 + 15 * MIN)).toBe(true);
+    for (let i = 1; i < times.length; i++) {
+      // 출처: #43795 · JUDGE-BUTLER-E4-NOCOMMAND-STALL-2 — 완료 조건 15분.
+      expect(times[i] - times[i - 1]).toBeLessThanOrEqual(15 * MIN);
+    }
   } finally { w.close(); }
 });

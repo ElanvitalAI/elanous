@@ -56,11 +56,19 @@ function fakeDriver(provider: string, opts: { probe?: BrowserProbe; isolation?: 
 }
 
 describe('browser-workers policy', () => {
-  test('declares the 1-machine order and a cloud overflow slot only', () => {
+  test('declares the 1-machine order, 5 tiers, vm isolated-screen provider, and cloud overflow slot', () => {
     const p = parseBrowserWorkerPolicy();
     expect(p.localOrder).toEqual(['desktop', 'ego-lite', 'aside']);
+    expect(p.tiers).toEqual({ 1: 'firecrawl', 2: 'local', 3: 'aside', 4: 'vm', 5: 'cloud' });
     expect(p.providers.aside!.session).toBe('human');
     expect(p.providers['ego-lite']!.session).toBe('machine');
+    expect(p.providers.vm).toMatchObject({
+      id: 'vm',
+      tier: 4,
+      runtime: 'local',
+      session: 'remote',
+      capabilities: ['isolated-screen'],
+    });
     expect(p.providers.cloud!.runtime).toBe('cloud');
     expect(p.localOrder).not.toContain('cloud');
     expect(p.overflowReasons).toContain('local-unavailable');
@@ -68,6 +76,8 @@ describe('browser-workers policy', () => {
   test('a malformed policy throws with the path', () => {
     expect(() => parseBrowserWorkerPolicy({ providers: { x: { driver: 'nope', runtime: 'local', session: 'machine' } } })).toThrow('providers.x.driver');
     expect(() => parseBrowserWorkerPolicy({ local_order: ['ghost'], providers: {} })).toThrow('unknown provider ghost');
+    expect(() => parseBrowserWorkerPolicy({ providers: { x: { driver: 'ego-browser', runtime: 'local', session: 'machine', tier: 0 } } })).toThrow('providers.x.tier');
+    expect(() => parseBrowserWorkerPolicy({ providers: { x: { driver: 'ego-browser', runtime: 'local', session: 'machine', capabilities: 'isolated-screen' } } })).toThrow('providers.x.capabilities');
   });
   test('injection parsing refuses unknown faults', () => {
     expect(parseBrowserInjection('fail-read!,delay=50,fail-record')).toEqual({ failRead: 'every', delayMs: 50, failRecord: true });

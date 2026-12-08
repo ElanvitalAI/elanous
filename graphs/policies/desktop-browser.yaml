@@ -288,6 +288,19 @@ chrome:
   history_max: 500
   # Rows shown in the ⋯ menu's History and Downloads lists.
   menu_rows: 15
+# BROWSER-OAUTH-ADAPTER (대표 12-06 20:2x «데스크톱에서는 자체 브라우저로») — one OAuth approval driven in a hidden tab of this
+# browser (the person's own sign-ins · bridge action `oauth` · daemon tool desktop_browser_oauth). Callers: eln body login
+# (agy · claude · grok on a host), a remote MCP's OAuth, a compute grant «Accept». A password / 2FA page is the person's —
+# the tab joins their tabs (not shown) and the toolbar says «… needs you». Simple mode: the browser screen opens only on a click.
+oauth:
+  # One run gives up after this; the daemon waits this plus slack (request_timeout_ms).
+  run_timeout_ms: 110000
+  request_timeout_ms: 130000
+  # Pause between looks at the page (after a click the provider navigates).
+  step_wait_ms: 1200
+  # Clicks at most (and as many idle looks) before the page goes to the person.
+  max_steps: 12
+
 # ELANOUS-BROWSER-EXTENSIONS (0.4.7 · 대표 12-06 20:4x «엘라누스 브라우저에 크롬 확장을 설치할 수 있게») — Chrome extensions in the
 # built-in browser. The Elanous extension (apps/browser-extension) loads in every profile; the person adds others from a folder,
 # a .crx file, or the Chrome Web Store page they are on (toolbar 🧩). Electron runs unpacked MV3 extensions per session

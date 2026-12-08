@@ -669,6 +669,8 @@ export function buildChecklistAddTool(): LLMToolSpec {
         deadlineVersion: { type: 'string', description: 'Deadline version — only when the user named one.' },
         predecessors: { type: 'array', items: { type: 'string' }, description: 'Predecessor cell ids.' },
         refs: { type: 'array', items: { type: 'string' }, description: 'Evidence doc refs — repo-relative path[#section].' },
+        proofUniverse: { type: 'string', enum: ['test', 'ops-synthetic', 'sim'], description: 'Synthetic E4 universe verifying cell completion.' },
+        proofCommand: { type: 'string', description: 'One-line command in proofUniverse that verifies completion.' },
         allowDuplicateId: { type: 'boolean', description: 'Allow the same id in another version (CLI --allow-duplicate-id).' },
       },
       required: ['id', 'title'],
@@ -706,13 +708,19 @@ export async function dispatchChecklistAdd(rawArgs: Record<string, unknown>, dep
   const deadlineVersion = filledString(rawArgs.deadlineVersion, 'deadlineVersion');
   const predecessors = filledArray(rawArgs.predecessors, 'predecessors');
   const refs = filledArray(rawArgs.refs, 'refs');
+  const proofUniverse = filledString(rawArgs.proofUniverse, 'proofUniverse');
+  const proofCommand = filledString(rawArgs.proofCommand, 'proofCommand');
+  const doneProof = proofUniverse !== undefined || proofCommand !== undefined
+    ? { universe: proofUniverse ?? '', command: proofCommand ?? '' }
+    : { universe: 'ops-synthetic', command: `eln work who ${id}` };
   const ledgerRoot = releaseLedgerRoot();
   const denial = (deps.fence ?? ledgerWriteDenial)('release checklist add', ledgerRoot);
   if (denial) return { output: `ChecklistAdd ${id} 거부`, ok: false, error: denial, version };
   const snapshot = addItem(version, {
-    origin: { by: 'hand' }, // an agent's tool call on the board = a hand at the door (PRINCIPLES-LINT)
+    origin: { by: 'hand', via: 'ops-ledger' }, // an agent's tool call on the board = a hand at the door (PRINCIPLES-LINT)
     id,
     title,
+    doneProof,
     ...(refs !== undefined ? { refs } : {}),
     ...(owner !== undefined ? { owner } : {}),
     ...(priority !== undefined ? { priority: priority as PlacementPriority } : {}),

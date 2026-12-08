@@ -770,3 +770,16 @@ describe('ACP-BIN-RESOLVE — installed node_modules/.bin resolution, PATH/confi
     }
   });
 });
+
+it('stops an agy initialize stall after the five-second probe without opening a review session', async () => {
+  const agent = reviewAgent({ backendId: 'agy' });
+  const start = spyOn(agent, 'start').mockImplementation(() => new Promise(() => {}));
+  const session = spyOn(agent, 'newSession');
+  const stop = spyOn(agent, 'stop');
+
+  await expect(makeAcpReviewLLM({ cwd: '.', backend: 'agy', createAgent: () => agent })('review'))
+    .rejects.toThrow('ACP handshake timeout (5000ms)');
+  expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
+  expect(session).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalledTimes(1);
+}, 10_000); // 출처: AGY-EXEC-HANG five-second deadline plus test-runner headroom.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DSP-LESSON-FILTER-DIRECT-ASSIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Work-next WIP and active lesson exclusions remove candidates, and a new WIP claim prevents stale-plan assignment."
+    }
+  }
+}

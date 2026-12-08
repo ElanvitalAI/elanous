@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: LIVE-REMOTE-BATCH-RECORD
+    module: src/ux-sim/sim-world/harness/live-remote-batch-record.ts

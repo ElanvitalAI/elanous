@@ -23,7 +23,7 @@ run:
 
 # Where each stage is read (templates: {stateRoot} · {seatState} · {elanousHome} · {home}). No GitHub API — git · files · ssh only.
 sources:
-  goal_files_dir: '{seatState}/OP/fleet-goals-0.4.7'        # the reserve: goal files Claude OP authored (one JSON array per file)
+  goal_files_dir: '{seatState}/OP/fleet-goals-{board.working}'  # the reserve: goal files Claude OP authored per board (one JSON array per file) · board = `eln release line`
   conductor_dir: '{stateRoot}/loop-agents/fleet-conductor'  # ledger.json (goals · batches · pregates · hostHolds)
   pregate_green_dir: '{seatState}/RES/evidence/PREGATE-GREEN'
   review_results_dir: '{stateRoot}/review-results'
@@ -119,7 +119,7 @@ act:
   max_mails_per_run: 1          # 대표 «ONE bundled message per run max»
   supply:
     goals_per_dispatch: 6       # Independent pipeline-check dispatch size
-    version: 0.4.7              # the board the goal files belong to (fleet-goals-0.4.7)
+    version: '{board.working}'  # the board the goal files belong to (RELEASE-LINE-SINGLE-SOURCE · resolved at load)
 
 brain:
   timeout_sec: 20               # the LLM decision (classify) — past this the heuristic decides (the run budget holds)

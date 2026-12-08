@@ -4,17 +4,17 @@ Elanous uses YAML definitions to describe supported units such as agents and bun
 
 ## Inspect an agent definition
 
-From an Elanous source checkout, use the included memory-steward example:
+Save the definition shown in [Build a loop agent](build-a-loop-agent.md) as `schema-probe/agent.yaml`, next to a `schema-probe/soul.md` that contains one line such as `probe`. Then run:
 
 ```sh
 elanous def schema agent
-elanous def lint graphs/loop-agents/memory-steward/agent.yaml
-elanous def show graphs/loop-agents/memory-steward/agent.yaml
+elanous def lint schema-probe/agent.yaml
+elanous def show schema-probe/agent.yaml
 ```
 
-`schema` shows the API version and supported root keys for the selected kind; `lint` validates the file and `show` displays the parsed definition as JSON. These paths are source-checkout examples; if you have only an installed CLI, use the path to your own YAML file instead. Run `elanous def --help` to see the commands available in your installed version.
+`schema` shows the API version and supported root keys for the selected kind; `lint` validates the file and `show` displays the parsed definition as JSON. If you have only an installed CLI, use the path to your own YAML file. Run `elanous def --help` to see the commands available in your installed version.
 
-On the installed 0.4.3-dev.0 build checked on 2026-12-03, `def schema agent` exited 0. The same build's `def lint` and `def show` both exited 1 for `graphs/loop-agents/memory-steward/agent.yaml`, reporting unknown keys `rights`, `space`, `memory_steward`, and `card`. Read that as a failed validation, not as proof that the file is usable. The checkout no longer contains the older `graphs/loop-agents/land-steward/agent.yaml` path.
+On the installed 0.4.8-dev.0 build checked on 2026-12-07, `def schema agent` exited 0 and `def lint` on this definition printed `OK` and exited 0. The same build's `def lint` still exits 1 for `graphs/loop-agents/memory-steward/agent.yaml`, reporting unknown keys `rights`, `space`, `memory_steward`, and `card`. Read that as a failed validation, not as proof that the file is usable. The checkout no longer contains the older `graphs/loop-agents/land-steward/agent.yaml` path.
 
 ## Check a bundle before simulation
 

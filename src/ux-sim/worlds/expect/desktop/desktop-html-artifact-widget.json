@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-HTML-ARTIFACT-WIDGET": {
+      "expect": "green",
+      "reason": "An agent-made HTML report shows in the chat as a card with a live preview in a sandboxed frame (never allow-same-origin); «Open beside chat» puts the report's own file in the side panel beside the chat (a web page goes to the desktop's built-in side browser) and «Full screen» fills the window until Esc; a tool's text/html resource link becomes the card while a search result that mentions a .html address does not.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

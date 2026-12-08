@@ -67,6 +67,17 @@ function world(state: { prepared?: boolean; release?: boolean; npm?: { visible: 
 const ledger = (): CritpathLedger => JSON.parse(readFileSync(join(root, 'critpath.json'), 'utf8')) as CritpathLedger;
 
 describe('release critpath', () => {
+  test('preserves the complete public export leak list in the failure ledger and log', async () => {
+    const w = world();
+    const markers = Array.from({ length: 80 }, (_, i) => `marker src/example-${i}.ts:${i + 1}`).join('\n');
+    const detail = `공개본 내보내기(유출 검사) 실패 rc=1: ${markers}`;
+    const lines: string[] = [];
+    w.deps.prepare = async () => { throw new Error(detail); };
+    const result = await runCritpath(opts(), { ...w.deps, log: (line: string) => { lines.push(line); } });
+    expect(result.status).toBe('failed');
+    expect(ledger().entries.find((entry) => entry.step === 'prepare')?.detail).toBe(detail);
+    expect(lines.join('\n')).toContain(markers);
+  });
   test('without an approval record it stops before publish, raises one card and publishes nothing', async () => {
     const w = world();
     const r = await runCritpath(opts(), w.deps);

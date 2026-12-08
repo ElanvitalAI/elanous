@@ -4,7 +4,8 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FACTS_TTL_MS, resourceFacts } from '../kit/resource-facts/index.js';
 import type { Focused, Receipt } from './land-graph.js';
-import { hostUnavailable } from './receipt-rehome.js';
+import { HOST_UNAVAILABLE, hostUnavailable } from './receipt-rehome.js';
+import type { HostFact } from '../kit/resource-facts/types.js';
 import type { FetchReceiptSource } from './review-hold.js';
 
 /** Local copies of focused.raw a receipt dir may carry (seat mirrors: <dir>/focused.raw · raws/ · raw/), then the host temp rawDir. */
@@ -30,12 +31,12 @@ export function localFocusedRaw(r: Receipt): string | null {
 export function liveHostUnavailable(host: string): string | null { return hostUnavailable(host, resourceFacts().hosts); }
 
 /** Result of reading focused-test evidence from the pregate receipt host. */
-export type RemoteGrep = (host: string, rawDir: string) => {
+export type RemoteGrep = ((host: string, rawDir: string) => {
   ok: boolean;
   stdout: string;
   missing: boolean;
   skipped?: string;
-};
+}) & { unavailable?: (host: string) => string | null };
 
 export type SshRun = (host: string, cmd: string) => {
   status: number | null;
@@ -60,17 +61,27 @@ export function createSshGrep(run: SshRun = sshRun): RemoteGrep { return createL
 /** createSshGrep with the ledger verdict injected (tests · sims). */
 export function createLedgerSshGrep(run: SshRun, unavailable: (host: string) => string | null): RemoteGrep {
   const down = new Set<string>();
-  return (host, rawDir) => {
+  const grep: RemoteGrep = (host, rawDir) => {
     const off = (() => { try { return unavailable(host); } catch { return null; } })();
     if (off) return { ok: false, stdout: '', missing: false, skipped: off };
-    if (down.has(host)) return { ok: false, stdout: '', missing: false };
+    if (down.has(host.toLowerCase())) return { ok: false, stdout: '', missing: false };
     const path = `'${`${rawDir}/focused.raw`.replace(/'/g, `'\\''`)}'`;
     const out = run(host, `f=${path}; [ -f "$f" ] || { echo RAW-MISSING; exit 3; }; cat -- "$f"`);
-    if (out.status === 255 || out.status === null) down.add(host);
+    if (out.status === 255 || out.status === null) down.add(host.toLowerCase());
     return { ok: out.status === 0, stdout: out.stdout, missing: out.status === 3 && /RAW-MISSING/.test(out.stdout) };
   };
+  grep.unavailable = (host: string) => down.has(host.toLowerCase()) ? `${HOST_UNAVAILABLE} ${host} (ssh connection failed)` : unavailable(host);
+  return grep;
 }
 const sshGrep: RemoteGrep = createSshGrep();
+
+/** Unavailability from a guardian ledger snapshot or an SSH probe failure recorded by the process's remote grep. */
+export function liveReceiptHostUnavailable(
+  host: string,
+  hosts: ReadonlyArray<Pick<HostFact, 'host' | 'health' | 'note'> & { readonly state?: string }> = resourceFacts().hosts,
+): string | null {
+  return hostUnavailable(host, hosts) ?? sshGrep.unavailable?.(host) ?? null;
+}
 
 /**
  * Focused pass/fail of a receipt: local raw (SHA-checked) → ssh to the receipt host → the receipt's own focused step exit.

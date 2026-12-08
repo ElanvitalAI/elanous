@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-CHILD-USES-TREE-ELN": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "Tree entry and nested eln beat the installed PATH entry."
+    }
+  }
+}

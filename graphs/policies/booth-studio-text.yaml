@@ -1,0 +1,25 @@
+# BOOTH-PANEL-TEXT (class demo «현수막 문구 바꾸기» · 내부 문서 `BOOTH-STUDIO` §3). Banner / name-board text drawn
+# into a picture at the panel's real proportions, read by apps/desktop/src/booth-studio/panel-text.ts (a malformed pack
+# throws at load · the renderer bundle inlines this file at build time).
+version: 1
+
+# The picture's long side in pixels (a 3.0 × 0.3 m name board → 2000 × 200).
+canvas_long_px: 2000
+# Margin on every side as a share of that side.
+margin_ratio: 0.1
+# Font size range: start at the largest that fits the height, shrink to the smallest before wrapping, then «…».
+font_min_px: 20
+font_max_px: 140
+line_height: 1.1
+max_characters: 500
+
+colors: ['#111111', '#ffffff', '#2f6feb', '#c4320a']
+backgrounds: ['#ffffff', '#111111', '#2f6feb', '#f6f7f9']
+alignments: [left, center, right]
+weights: [normal, bold]
+default_color: '#111111'
+default_background: '#ffffff'
+default_alignment: center
+default_weight: bold
+# Korean-capable system fonts first (Windows · macOS · Linux), then the generic family.
+font_families: ['Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', 'sans-serif']

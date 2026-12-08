@@ -1,0 +1,5 @@
+schema: 1
+world: machine-infra
+scenarios:
+  - id: RAIL-HOSTS-SCENARIO-INVENTORY
+    module: src/ux-sim/sim-world/machine-infra/rail-hosts-scenario-inventory.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOST-GONE-REGATE-TICK": {
+      "expect": "green",
+      "reason": "The land graph enqueues host-gone regate on the first tick, gate-desk runs pregate-light on a live host, and incremental redecide clears focused-unreadable host-unavailable to 0.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

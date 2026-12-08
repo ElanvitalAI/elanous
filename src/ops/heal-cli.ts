@@ -23,7 +23,9 @@ export async function runOpsHeal(signal: string): Promise<number> {
         if (listChecklist(version).items.some((item) => item.id === id)) return;
         addItem(version, {
           id, title: `TB card improvement after three ${repeatedSignal} signals`, owner: card.owner,
-          priority: 'P1', dispatchKind: 'ops', origin: { by: 'generator', generator: 'heal', purpose: 'work' },
+          priority: 'P1', dispatchKind: 'ops',
+          doneProof: { universe: 'ops-synthetic', command: `eln ops heal ${repeatedSignal}` },
+          origin: { by: 'generator', generator: 'heal', purpose: 'work' },
         });
       },
     });

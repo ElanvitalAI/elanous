@@ -45,6 +45,18 @@ export function failedRunReason(nodes: readonly FailureNodeRecord[], terminal: s
   const last = before.at(-1);
   if (!last) return `${NO_REASON}: run ended at ${terminal} before any node ran`;
   const why = nodeFailureText(last);
+  if (why) return `${last.nodeId}: ${why}`;
+  // TRIGGER-HEALTH-1208: a cleanup node (res-burst-lease `fail` · rail `unlock-fail`) ran ok and routed to the terminal — the cause
+  // is the earlier node whose outcome sent the run down the failure path (pool_start {"outcome":"fail"} with exit 0). Name it.
+  const cause = before.slice(0, -1).reverse().find(n => FAILURE_OUTCOMES.has(text(lastJson(n.output)?.outcome)));
+  if (cause) {
+    const causeWhy = nodeFailureText(cause);
+    const causeOutcome = text(lastJson(cause.output)?.outcome);
+    return causeWhy ? `${cause.nodeId}: ${causeWhy}` : `${cause.nodeId}: outcome ${causeOutcome} (no reason given) → ${last.nodeId} → ${terminal}`;
+  }
   const outcome = text(lastJson(last.output)?.outcome);
-  return why ? `${last.nodeId}: ${why}` : `${NO_REASON}: node ${last.nodeId} routed to ${terminal}${outcome ? ` (outcome ${outcome})` : ''} without a reason`;
+  return `${NO_REASON}: node ${last.nodeId} routed to ${terminal}${outcome ? ` (outcome ${outcome})` : ''} without a reason`;
 }
+
+/** Outcomes that put a run on its failure path (a node that exits 0 but says so in its JSON). */
+const FAILURE_OUTCOMES: ReadonlySet<string> = new Set(['fail', 'failed', 'error', 'refused', 'timeout', 'exhausted']);

@@ -1,0 +1,1 @@
+Read the research notes and public inquiry. Identify recurring patterns, explain their business impact, and trace up to three underlying problems to evidence. Mark hypotheses and unknowns explicitly. Return Markdown as `analysis.insights` with company_name and pain_count.

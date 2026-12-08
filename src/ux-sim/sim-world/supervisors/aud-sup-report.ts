@@ -112,6 +112,65 @@ async function supReport(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   } finally { store.close(); }
 }
 
+async function zeroMinuteBreach(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const policy = readSupReportPolicy();
+  if (!policy) return fail('SUP report policy unavailable', null);
+  const card = readGraphBody('supervisor-auditor-agent').card;
+  const agents = policy.members.filter(m => m.id !== card.id);
+  const subject = agents[0]!;
+  const cases = [
+    { minutes: 0, stalled: false, anomalies: 0, breaches: 0, kind: 'info', kpiProposal: false },
+    { minutes: 1, stalled: false, anomalies: 1, breaches: 1, kind: 'decision', kpiProposal: true },
+    { minutes: 0, stalled: true, anomalies: 1, breaches: 0, kind: 'decision', kpiProposal: false },
+  ];
+
+  for (const [i, scenario] of cases.entries()) {
+    const stateRoot = join(ctx.universeRoot, String(i), 'state');
+    const seatState = join(ctx.universeRoot, String(i), 'seat-state');
+    const members: FleetMember[] = agents.map(m => ({ id: m.id, l0: policy.cardTo, trigger: null, cadenceMin: 15 }));
+    for (const member of members) {
+      const affected = member.id === subject.id;
+      seedAgent(stateRoot, { id: member.id, l0: member.l0, kpiOk: !affected,
+        tickAgoMin: affected && scenario.stalled ? 120 : 1,
+        ...(affected ? { breachAgoMin: scenario.minutes } : {}),
+      }, T0);
+    }
+
+    const cards: { to: string; kind: string; body: string }[] = [];
+    let page = '';
+    const deps: FleetAuditDeps = {
+      members: () => members, reading: (m, now, w) => readFleetReading(stateRoot, m, now, w),
+      refire: () => ({ ok: false, line: 'No synthetic trigger' }),
+      post: (key, to, body, kind) => { if (key.startsWith('sup-report:')) cards.push({ to, kind, body }); return 1; },
+      bus: () => 'posted', notify: () => true,
+      sup: {
+        policy: () => policy, seatState: () => seatState,
+        outcomes: () => ({ line: 'No failed outcome contracts', failedBy: {} }),
+        overlaps: () => [], write: (_path, content) => { page = content; return true; },
+      },
+    };
+    const ports: AgentPorts = { memory: fileAgentMemory(stateRoot, card.id, card.supervisor), post: () => 1, beat: () => {} };
+    await tickAgent(card, createFleetAuditBody({ stateRoot, card }, deps), ports, at(0),
+      { graph: GRAPH_BODY_TICK, ...(card.policies ? { policies: card.policies } : {}) });
+
+    const [report] = cards;
+    const observed = {
+      cards: cards.length, to: report?.to, kind: report?.kind,
+      pageCount: page.includes(`이상 ${scenario.anomalies} (KPI 위반 ${scenario.breaches} ·`),
+      cardCount: report?.body.split('\n')[0]?.split(' · 결정 요청')[0]?.endsWith(`중 이상 ${scenario.anomalies}`),
+      zeroMinuteCardLine: report?.body.includes('KPI 위반 0분'),
+      pageKpiProposal: page.includes('OP 결정: KPI 목표·기한 재검토'),
+      cardKpiProposal: report?.body.includes('OP 결정: KPI 목표·기한 재검토'),
+    };
+    ctx.recorder.event('sup:zero-minute-breach', { minutes: scenario.minutes, stalled: scenario.stalled, observed });
+    const expected = { cards: 1, to: policy.cardTo, kind: scenario.kind, pageCount: true, cardCount: true, zeroMinuteCardLine: false,
+      pageKpiProposal: scenario.kpiProposal, cardKpiProposal: scenario.kpiProposal };
+    if (JSON.stringify(observed) !== JSON.stringify(expected)) return fail('SUP KPI breach threshold', { scenario, observed });
+  }
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'AUD-SUP-REPORT', title: 'AUD (SUP 대표): SUP 6종 중 KPI 위반 2 · 멈춤 1 → SUP 한 장 3줄 ⊕ 제안 3 · OP 카드 1 (COS ②) · COS 사람 질문 줄 0 · 결정 요청 = OP 안건 · 같은 슬롯 두 번째 카드 0', run: supReport },
+  { id: 'AUD-SUP-ZERO-MIN-NOT-ANOMALY', title: 'AUD SUP reports and proposes KPI decisions only for positive breach durations', run: zeroMinuteBreach },
 ];

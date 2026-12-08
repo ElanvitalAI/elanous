@@ -1,0 +1,3 @@
+version: 1
+retention_days: 7
+rollup_cron: '30 0 * * *'

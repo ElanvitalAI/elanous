@@ -27,7 +27,7 @@ const car = (pr: number, files: string[], extra: Partial<Car> = {}): Car =>
 
 interface WorldOpts { bad?: ReadonlySet<number>; history?: Record<string, unknown>[]; revision?: string; /** another lane lands first: main moves */ mainMovesBeforeLand?: boolean;
   /** main is rewritten (not a descendant of the checked main) before the land */ mainRewrittenBeforeLand?: boolean;
-  security?: Record<number, ReviewResult>; pool?: PoolHost[]; t0?: number }
+  security?: Record<number, ReviewResult>; postLand?: boolean; pool?: PoolHost[]; t0?: number }
 /** red iff a bad car rides — directly or inside a car's stack ancestry (a child carries its parent's changes) */
 function world(o: WorldOpts = {}) {
   let main = 1; let clock = o.t0 ?? 0;
@@ -55,8 +55,16 @@ function world(o: WorldOpts = {}) {
     ...(o.revision !== undefined ? { codeRevision: () => o.revision! } : {}),
   };
   if (o.pool) ports.shards = { pool: async () => o.pool!, run: async (kind, host, _c, _m, cars) => { shards.push(`${kind}@${host.host}`); return verdict(cars); } };
-  if (o.security) { const sec = o.security; ports.securityRequired = (c) => Object.hasOwn(sec, c.pr); ports.review = async (c) => sec[c.pr]!; ports.requestFix = () => {}; }
-  return { ports, lands, checks, shards, ledger, receiptMains, mainNow: () => sha(0xa000 + main) };
+  const reviewCalls: number[] = [];
+  if (o.security) {
+    const sec = o.security;
+    ports.securityRequired = (c) => Object.hasOwn(sec, c.pr);
+    ports.review = async (c) => { reviewCalls.push(c.pr); return sec[c.pr]!; };
+    ports.requestFix = () => {};
+  }
+  const { postLand } = o;
+  if (postLand !== undefined) ports.postLand = () => postLand;
+  return { ports, lands, checks, shards, ledger, receiptMains, reviewCalls, mainNow: () => sha(0xa000 + main) };
 }
 const run = async (queue: Car[], o: WorldOpts = {}) => {
   const root = mkdtempSync(join(tmpdir(), 'train-scene-'));
@@ -102,6 +110,29 @@ describe('batch train scenes (shipped policy · real graph)', () => {
     const sec = await run([car(511, ['src/f/x.ts']), car(512, ['src/auth/login.ts']), car(513, ['src/f/y.ts'])],
       { security: { 512: { verdict: 'FAIL', securityFindings: ['token leak'], findings: [] } } });
     expect([sec.lands.sort(), sec.res.sentBack.map((s) => s.pr).includes(512) || sec.res.human.map((h) => h.pr).includes(512)]).toEqual([[511, 513], true]);
+  });
+
+  test('SEC4-POST-LAND-A: one security car without a verdict and three ordinary cars land without a hold', async () => {
+    const secure = car(521, ['src/auth/login.ts']);
+    const queue = [secure, car(522, ['src/f/x.ts']), car(523, ['src/f/y.ts']), car(524, ['src/f/z.ts'])];
+    const security = { 521: { verdict: 'none', securityFindings: [], findings: [] } } satisfies Record<number, ReviewResult>;
+    const t0 = Date.parse('2026-12-07T12:48:00Z');
+    const active = await run(queue, { security, postLand: true, t0 });
+    expect(active.lands.sort()).toEqual([521, 522, 523, 524]);
+    expect(active.res.sentBack).toEqual([]);
+    expect(active.reviewCalls).toEqual([]);
+    expect(active.ledger.filter((row) => row.event === 'train.review-skipped')).toEqual([
+      { at: '2026-12-07T12:48:00.000Z', event: 'train.review-skipped', pr: 521, head: secure.head,
+        why: 'post-land security review (security-review.yaml)' },
+    ]);
+
+    for (const postLand of [false, undefined]) {
+      const blocking = await run(queue, { security, postLand, t0 });
+      expect(blocking.lands.sort()).toEqual([522, 523, 524]);
+      expect(blocking.reviewCalls).toEqual([521]);
+      expect(blocking.res.sentBack).toMatchObject([{ pr: 521, park: { head: secure.head, backoff: true } }]);
+      expect(blocking.ledger.filter((row) => row.event === 'train.review-skipped')).toEqual([]);
+    }
   });
 
   test('⑥ two PRs on the same file → two trains (serial) · both land', async () => {

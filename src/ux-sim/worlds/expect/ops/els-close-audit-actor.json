@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-CLOSE-AUDIT-ACTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The isolated ELS socket records 15 actor-attributed closes, one already-closed refusal, and a two-pane tab outcome. A ledger write error warns and the pane still closes."
+    }
+  }
+}

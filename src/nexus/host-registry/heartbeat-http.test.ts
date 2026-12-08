@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -150,4 +150,36 @@ test('heartbeatQueuePath: 원장 옆 표준 이름 · 미구성(토큰/URL 부�
     expect(await sendHostHeartbeatCentral(entry, { baseUrl: '', bearerToken: 'tok', queuePath })).toEqual({ outcome: 'unconfigured' });
     expect(existsSync(queuePath)).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('HOST-REGISTRY-REMOTE-HEARTBEAT-1: 인증 심박 갱신 — SHA·갱신시각 원장 반영 · 기계 토큰은 응답·원장·큐 어디에도 노출되지 않는다', async () => {
+  const root = tempDir(); const remote = tempDir();
+  const ledgerPath = join(root, 'central-host-registry.json');
+  const queuePath = join(remote, 'host-heartbeat-queue.jsonl');
+  const token = issueMemberToken('hb-host', root);
+  const responseBodies: string[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch: async (req: Request) => {
+      const offered = req.headers.get('authorization');
+      const presented = offered?.startsWith('Bearer ') ? offered.slice(7).trim() : '';
+      const machine = presented ? machineForExpiringToken(presented, root) : undefined;
+      if (!machine) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
+      const response = await handleHostsHeartbeatPost(req, machine, { ledgerPath, desiredSha: () => SHA_B });
+      responseBodies.push(await response.clone().text());
+      return response;
+    },
+  });
+  try {
+    const result = await sendHostHeartbeatCentral(
+      { host: 'hb-host', installedSha: SHA_A, channel: 'release', at: NEW_ISO },
+      { baseUrl: `http://127.0.0.1:${server.port}`, bearerToken: token, queuePath });
+    expect(result).toMatchObject({ outcome: 'sent', host: 'hb-host', state: 'behind', drained: { sent: 0, kept: 0 } });
+    const central = readHostLedgerStrict(ledgerPath);
+    expect(central?.hosts['hb-host']).toMatchObject({ host: 'hb-host', installedSha: SHA_A, channel: 'release', lastHeartbeatMs: Date.parse(NEW_ISO) });
+    expect(responseBodies.length).toBe(1);
+    for (const body of responseBodies) expect(body.includes(token)).toBe(false);
+    expect(readFileSync(ledgerPath, 'utf8').includes(token)).toBe(false);
+    expect(existsSync(queuePath)).toBe(false);
+  } finally { server.stop(true); rmSync(root, { recursive: true, force: true }); rmSync(remote, { recursive: true, force: true }); }
 });

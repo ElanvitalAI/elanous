@@ -72,7 +72,6 @@ worlds:
     owners: { need.resource: ORG-ADMIN, state.health: ORG-ADMIN, result.pr-ready: ORG-TRAIN, result.evidence: ORG-TRAIN, proposal: ORG-ADMIN }
     physics: { github: app, push_approval: true, transient_5xx: 0, fs_factor: 1 }
     answers: { approval: approved }
-    gap: { cell: ELAN-WORLD-APPROVAL-STEP, title: "세계가 «push 는 승인» 이면 엘란이 워크플로에 승인 노드를 스스로 넣고(L2) 승인 카드 한 장으로 묻는다 — 지금은 같은 거부로 기관만 태운다" }
   - id: W-offline-brain
     title: "주 두뇌 다운"
     shape: "codex 장애 · claude 살아 있음 → 폴백 사슬"

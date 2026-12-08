@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REPAIR-40558-AUDIT": {
+      "expect": "green",
+      "reason": "The audit report records pinned main and PR #40558 SHAs, verifies main lacks retro policy proposals and proposal show/apply/reject, and proves merge-tree conflict inventory without modifying the PR branch.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

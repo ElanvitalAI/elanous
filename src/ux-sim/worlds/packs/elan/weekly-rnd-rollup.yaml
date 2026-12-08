@@ -1,0 +1,13 @@
+schema: 1
+world: elan
+scenarios:
+  - id: weekly-rnd-rollup
+    module: src/ux-sim/sim-world/elan/weekly-rnd-rollup.ts
+  - id: weekly-rnd-rollup-edge
+    module: src/ux-sim/sim-world/elan/weekly-rnd-rollup.ts
+  - id: ROLLUP-KO-BOOK
+    module: src/ux-sim/sim-world/elan/weekly-rnd-rollup.ts
+  - id: ROLLUP-KO-BOOK-MISSING
+    module: src/ux-sim/sim-world/elan/weekly-rnd-rollup.ts
+  - id: ROLLUP-KO-BOOK-G7
+    module: src/ux-sim/sim-world/elan/weekly-rnd-rollup.ts

@@ -5,7 +5,7 @@ import { parseUiGraphViewSetting } from '../graph-view/surface.js';
 import { CHAT_DEFAULTS } from './chat.js';
 
 /** The persisted auto-compact settings allowed in newly serialized configs. */
-type StoredAutoCompactConfig = Pick<UserConfig['chat']['autoCompact'], 'workingBudgetTokens'>;
+type StoredAutoCompactConfig = Pick<UserConfig['chat']['autoCompact'], 'workingBudgetTokens' | 'summarizerModel'>;
 
 export interface UserConfigSerializerDependencies {
   parseProjectRubricAxes(id: string, axes: unknown): Array<{ key: string; weight: number }>;
@@ -345,6 +345,7 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
       }),
       autoCompact: stripUndef({
         workingBudgetTokens: cfg.chat.autoCompact.workingBudgetTokens,
+        summarizerModel: cfg.chat.autoCompact.summarizerModel,
       } satisfies StoredAutoCompactConfig),
       systemPrompt: stripUndef({
         overridePath: cfg.chat.systemPrompt.overridePath,

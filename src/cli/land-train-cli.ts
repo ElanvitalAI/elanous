@@ -2,13 +2,13 @@
 //   eln land train plan <pr…>   the trains the queue would form (cars · p · deferred) — reads only
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
+import { existsSync, realpathSync } from 'node:fs';
+import type { LandTrainPolicy } from '../land-graph/train/plan.js';
+import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
+import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
+import { resolve } from 'node:path';
 import type { Command } from 'commander';
-
-const prsOf = (args: readonly string[]): number[] => {
-  const prs = args.map((a) => Number(a.replace(/^#/, '')));
-  if (!prs.length || prs.some((n) => !Number.isSafeInteger(n) || n <= 0)) throw new Error('PR numbers required (eln land train run 123 456 …)');
-  return [...new Set(prs)];
-};
+import { prsOf, registerLandTrainPlanCommand } from './land-train-cli-commands.js';
 
 export function trainIdentityPorts(live: Pick<typeof import('../land-graph/train/live.js'), 'liveReviewSettled' | 'liveSameReceiptIdentity'>, paths: { stateRoot: string; repo: string }) {
   return {
@@ -17,36 +17,87 @@ export function trainIdentityPorts(live: Pick<typeof import('../land-graph/train
   };
 }
 
-export function registerLandTrainCommand(land: Command): void {
+export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
+  deps: Omit<ServeDeps, 'queue' | 'wait' | 'greenIntake' | 'greenDeparture'> & { queue: ReturnType<typeof fileQueueStore> },
+  clock?: { wait(ms: number): Promise<void> },
+  github?: GreenGitHub,
+  env = process.env,
+) {
+  const { createGreenIntake, watchGreenReceipts } = await import('../land-graph/train/green-intake.js');
+  const { liveGreenSource } = await import('../land-graph/train/live.js');
+  const { serveQueue } = await import('../land-graph/train/queue.js');
+  const now = deps.now ?? Date.now;
+  const source = liveGreenSource(paths, github, env);
+  const cap = policy.intake.greenReadmitCap;
+  if (cap === undefined) throw new Error('land-train policy: intake.green_readmit_cap is required for serve');
+  const tickMs = policy.intake.idleSec * 1000;
+  const intake = createGreenIntake({ ...deps, ...source, ledgerFile: paths.ledgerFile }, {
+    cap, tickMs, windowMs: policy.train.receiptMaxAgeMin * 60_000,
+  });
+  let watcher: ReturnType<typeof watchGreenReceipts> | undefined;
+  let dirty = true;
+  let lastSweep = -Infinity;
+  let wake: (() => void) | undefined;
+  return serveQueue({
+    ...deps,
+    greenDeparture: intake.departure,
+    async greenIntake(busy, parked) {
+      if (!watcher && existsSync(source.dir)) {
+        const watchError = (e: unknown) => {
+          watcher?.close();
+          watcher = undefined;
+          deps.ledger({ event: 'train.green-intake-watch-error', error: String(e) });
+        };
+        try {
+          watcher = watchGreenReceipts(source.dir, () => { dirty = true; wake?.(); }, watchError);
+        } catch (e) { watchError(e); }
+      }
+      const at = now();
+      if (!dirty && at - lastSweep < tickMs) return;
+      dirty = false;
+      lastSweep = at;
+      return intake.sweep(busy, parked);
+    },
+    wait: (ms) => clock ? clock.wait(ms) : new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(timer); if (wake === done) wake = undefined; resolve(); };
+      const timer = setTimeout(done, ms);
+      wake = done;
+    }),
+  }, policy).finally(() => watcher?.close());
+}
+
+export function registerLandTrainCommand(land: Command, statusIo: {
+  paths?: () => LivePaths;
+  github?: GreenGitHub;
+  now?: () => number;
+  env?: NodeJS.ProcessEnv;
+  print?: (line: string) => void;
+} = {}): void {
   const train = land.command('train').description('Land train — GREEN PRs ride one combined check (ratchet ⊕ tsc ⊕ isolation) and land back to back (graphs/land/train.yaml)');
-  train.command('plan').argument('<prs...>').option('--json').description('the trains these PRs would form (reads only)')
-    .action(async (args: string[], o: { json?: boolean }) => {
+  registerLandTrainPlanCommand(train);
+  train.command('status').option('--json').description('Count same-head GREEN PRs outside the queue in the receipt window')
+    .action(async (o: { json?: boolean }) => {
       try {
-        const { parseLandTrainPolicy, composeTrain, carRisk } = await import('../land-graph/train/plan.js');
         const live = await import('../land-graph/train/live.js');
+        const { greenOutsideQueue } = await import('../land-graph/train/green-intake.js');
+        const { fileQueueStore, landTrainQueuePath } = await import('../land-graph/train/queue.js');
+        const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
+        const paths = statusIo.paths?.() ?? live.livePaths();
         const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
-        const { cars, skipped } = await live.resolveCars(prsOf(args));
-        const trains: { cars: { pr: number; p: number }[]; pGreen: number; deferred: unknown[] }[] = [];
-        let rest = cars;
-        while (rest.length) {
-          const t = composeTrain(rest, policy);
-          trains.push({ cars: t.train.map((c) => ({ pr: c.pr, p: carRisk(c, policy) })), pGreen: t.pGreen, deferred: t.deferred });
-          const aboard = new Set(t.train.map((c) => c.pr));
-          rest = rest.filter((c) => !aboard.has(c.pr));
-        }
-        console.log(o.json ? JSON.stringify({ trains, skipped }) : [
-          ...trains.map((t, i) => `train ${i + 1} · Π p ${t.pGreen} · ${t.cars.map((c) => `#${c.pr}(${c.p})`).join(' ')}`),
-          ...skipped.map((s) => `skip #${s.pr} · ${s.why}`)].join('\n'));
-      } catch (e) { console.error(`land train plan: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+        const source = live.liveGreenSource(paths, statusIo.github, statusIo.env);
+        const queue = fileQueueStore(landTrainQueuePath(paths.stateRoot, statusIo.env));
+        const since = (statusIo.now ?? Date.now)() - policy.train.receiptMaxAgeMin * 60_000;
+        const count = await greenOutsideQueue({ ...source, queue }, since);
+        (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count }) : `GREEN PRs outside the queue: ${count}`);
+      } catch (e) { console.error(`land train status: ${String(e)}`); process.exitCode = 1; }
     });
   train.command('serve').option('--json').description('serve the lane queue file (LAND_TRAIN_QUEUE · `PR|note` lines · its flock) — up to intake.workers trains in flight with disjoint files · sent-back cars go back to the queue head')
     .action(async () => {
       try {
-        if (!process.env.LAND_TRAIN_QUEUE) throw new Error('LAND_TRAIN_QUEUE (the queue file) is required');
         const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
         const { runLandTrain } = await import('../land-graph/train/body.js');
         const { stemRepair, loadStemPolicy } = await import('../kit/elan-stem/index.js');
-        const { fileQueueStore, landTrainQueuePath, serveQueue } = await import('../land-graph/train/queue.js');
+        const { fileQueueStore, landTrainQueuePath } = await import('../land-graph/train/queue.js');
         const live = await import('../land-graph/train/live.js');
         const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
         const paths = live.livePaths();
@@ -63,13 +114,37 @@ export function registerLandTrainCommand(land: Command): void {
         const edges = live.liveStackEdges(paths);
         // SERVE-UPGRADE-SELF-RESTART: the install this process booted from, read now (graphs/policies/serve-upgrade-watch.yaml)
         const suw = await import('../kit/serve-upgrade-watch/index.js');
-        const upgrade = suw.createUpgradeWatch({ service: 'land-train-serve', probe: suw.liveInstallProbe(), policy: suw.loadServeUpgradePolicy(),
-          eventPrefix: 'train', ledger: (e) => ports.ledger(e) });
-        const res = await serveQueue({
+        const probe = suw.liveInstallProbe();
+        const upgradePolicy = suw.loadServeUpgradePolicy();
+        const ledger = (e: Record<string, unknown>) => ports.ledger(e);
+        const managed = process.env.ELANOUS_LAND_TRAIN_WORKER === '1' && !!process.send;
+        delete process.env.ELANOUS_LAND_TRAIN_WORKER;
+        const { superviseTrainServe, trainWorker } = await import('../land-graph/train/upgrade-handoff.js');
+        if (probe && !managed && upgradePolicy.enabled) {
+          process.exitCode = await superviseTrainServe({
+            lock: `${file}.serve.lk`,
+            versions: resolve(realpathSync(import.meta.dir), '../../../../../'),
+            runningDir: probe.running.versionDir,
+            runningId: probe.running.id,
+            args: process.argv.slice(2),
+            startupTimeoutMs: upgradePolicy.drainWarnSec * 1000,
+            handoffTimeoutMs: policy.intake.idleSec * 1000,
+            ledger,
+          });
+          return;
+        }
+        if (managed && !probe) throw new Error('land train worker requires an installed version');
+        const upgrade = suw.createUpgradeWatch({ service: 'land-train-serve', probe, policy: upgradePolicy, eventPrefix: 'train', ledger });
+        const handoff = managed && probe ? trainWorker({
+          identity: probe.running.id, installed: () => probe.installed(), retryMs: upgradePolicy.checkEverySec * 1000, ledger,
+        }) : undefined;
+        await handoff?.ready;
+        const res = await serveLandTrain(policy, paths, {
           queue,
-          stacks: () => {
-            if (!stackStore.read().length || !edges.fetchMain()) return;
-            releaseStacks({ ...stackStore, ...edges, queue, needsMerge: (child, base) => ports.ledger({ event: 'train.stack-needs-merge', child, base }), ledger: (e) => ports.ledger(e),
+          stacks: (reservedPrs) => {
+            const read = () => stackStore.read().filter(pair => !reservedPrs.has(pair.child) && !reservedPrs.has(pair.base));
+            if (!read().length || !edges.fetchMain()) return;
+            releaseStacks({ ...stackStore, ...edges, read, queue, needsMerge: (child, base) => ports.ledger({ event: 'train.stack-needs-merge', child, base }), ledger: (e) => ports.ledger(e),
               childState: (c) => ns.childState(c), stackPolicy: () => ns.stackPolicy(), breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner });
           },
           resolve: (prs) => live.resolveCars(prs, paths),
@@ -81,13 +156,13 @@ export function registerLandTrainCommand(land: Command): void {
             cells: () => [], execPath: false, ledger: (e) => ports.ledger(e), now: () => Date.now() }),
           runTrain: (cars) => runLandTrain(cars, ports, policy),
           ledger: (e) => ports.ledger(e),
-          wait: (ms) => new Promise((r) => setTimeout(r, ms)),
           breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner,
-          upgrade,
-        }, policy);
-        // drained for a newer install: exit so launchd KeepAlive / systemd Restart=on-failure starts the new code
-        if (res.upgrade) process.exit(upgrade.exitCode);
-      } catch (e) { console.error(`land train serve: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+          handoff,
+          upgrade: handoff ? { pending: () => handoff.pending(upgrade.pending()), restart: handoff.retired } : upgrade,
+        });
+        // A managed worker exits after its own work and parked-car requeues settle.
+        if (res.upgrade) process.exit(handoff ? 0 : upgrade.exitCode);
+      } catch (e) { console.error(`land train serve: ${e instanceof Error ? e.message : String(e)}`); if (process.send && process.connected) process.disconnect?.(); process.exitCode = 1; }
     });
   train.command('run').argument('<prs...>').option('--json').description('run the land train over these PRs (live lands)')
     .action(async (args: string[], o: { json?: boolean }) => {

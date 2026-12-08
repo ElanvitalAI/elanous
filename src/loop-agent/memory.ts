@@ -95,6 +95,7 @@ export interface Lesson {
   readonly id: string;
   readonly at: string;
   readonly text: string;
+  readonly excludeSeats?: readonly string[];
   /** Outcome pattern that produced it (candidates) or the cell/subject of an L0 correction. */
   readonly pattern: string;
   readonly from: string;
@@ -317,6 +318,7 @@ export function fileAgentMemory(stateRoot: string, id: string, supervisor: strin
       return readJsonl<Partial<Lesson> & { cell?: string }>(p('lessons.jsonl'), 500).map((l, i) => ({
         id: l.id ?? `L-${i + 1}`, at: l.at ?? '-', text: l.text ?? '', pattern: l.pattern ?? l.cell ?? '', from: l.from ?? '?',
         status: (l.status ?? 'active') as LessonStatus, hits: l.hits ?? 0, lastUsedAt: l.lastUsedAt ?? null,
+        ...(Array.isArray(l.excludeSeats) ? { excludeSeats: l.excludeSeats.filter(seat => typeof seat === 'string') } : {}),
         ...(l.decidedBy ? { decidedBy: l.decidedBy } : {}), ...(l.decidedAt ? { decidedAt: l.decidedAt } : {}),
       }));
     },
@@ -456,12 +458,19 @@ const overlap = (a: Set<string>, text: string): number => { let n = 0; for (cons
 
 /** What every decision and voice turn loads: knowhow top-k ⊕ relevant active lessons ⊕ recent cases — whole items only, ≤ budget.
  *  Marks the lessons it used (hits · lastUsedAt) so unused ones decay. */
-export function recall(mem: AgentMemory, query: string, now: Date, opts: { budget?: number; k?: number; cases?: number; mark?: boolean; common?: readonly string[] } = {}): Recall {
+export function recall(mem: AgentMemory, query: string, now: Date, opts: { budget?: number; k?: number; cases?: number; mark?: boolean; recentKnowhow?: boolean; common?: readonly string[] } = {}): Recall {
   const budget = opts.budget ?? RECALL_BUDGET_CHARS; const k = opts.k ?? 5;
   const q = tokens(query);
   const { items } = mem.knowhow();
   const split = splitKnowhow(items, now);
-  const kh = selectTopK([...split.facts, ...split.refs], query, k).map(i => i.text);
+  const eligible = [...split.facts, ...split.refs];
+  // The knowhow add door records the card ID as a case. A waking train manager needs its latest
+  // autopsy even when the failure's wording shares no terms with the agent's standing goal.
+  const recentCard = opts.recentKnowhow && k > 0
+    ? mem.cases().reverse().find(c => c.kind === 'knowhow')?.subject : undefined;
+  const latest = recentCard ? [...eligible].reverse().find(i => i.text.startsWith(`## ${recentCard} `)) : undefined;
+  const rankedKnowhow = selectTopK(eligible.filter(i => i !== latest), query, latest ? k - 1 : k);
+  const kh = (latest ? [latest, ...rankedKnowhow] : rankedKnowhow).map(i => i.text);
   const rows = mem.lessons();
   const active = rows.filter(r => r.status === 'active');
   const ranked = [...active].map((l, i) => ({ l, s: overlap(q, `${l.text} ${l.pattern}`), i })).sort((a, b) => b.s - a.s || b.i - a.i).slice(0, k).map(x => x.l);

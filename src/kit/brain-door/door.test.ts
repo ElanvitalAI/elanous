@@ -2,7 +2,7 @@
 // not the product's own constants (OP rule 11).
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { brainFor, classifyBrainError, type BrainCandidate, type DoorFacts } from './door.js';
+import { brainFor, classifyBrainError, holdOf, type BrainCandidate, type DoorFacts } from './door.js';
 import { foldBrainFacts, type BrainFact } from './ledger.js';
 import { brainDoorPolicyPath, parseBrainDoorPolicy } from './policy.js';
 
@@ -39,7 +39,7 @@ describe('brain door', () => {
   });
 
   test('Claude at its limit until 12-09 → held on every host until the reset, then back', () => {
-    const err = "You've hit your limit · resets 2026-12-09T04:00:00Z";
+    const err = "You've hit your usage limit · try again at 2026-12-09T04:00:00Z";
     const cls = classifyBrainError(err, policy, new Date(NOW));
     expect(cls.class).toBe('quota');
     expect(cls.resetAt).toBe('2026-12-09T04:00:00.000Z');
@@ -49,6 +49,24 @@ describe('brain door', () => {
     expect(r.skipped[0]!.why).toContain('quota on the account');
     const after = brainFor({ role: 'elan', host: 'gcp3', candidates: [CLAUDE, GROK], nowMs: Date.parse('2026-12-09T05:00:00Z') }, facts({ events }), policy);
     expect(after.ok && after.id).toBe('claude-acp');
+  });
+
+  test.each([
+    'codex quota signal observation invalid',
+    'codex quota signal owner mismatch',
+    'codex quota signal file corrupt',
+    'quota metadata unavailable',
+  ])('%s supplies no quota hold', (error) => {
+    const cls = classifyBrainError(error, policy, new Date(NOW));
+    expect(cls).toEqual({ class: 'unknown', resetAt: null });
+    const book = facts({ events: [ev({ host: 'reporter', provider: 'codex', account: 'synthetic', fact: 'fail', class: cls.class, error })] }).book;
+    expect(holdOf(book, policy, 'reader', 'codex', 'synthetic', NOW)).toBeNull();
+  });
+
+  test('an existing quota row caused by a bad observation releases its account', () => {
+    const error = 'codex quota signal observation invalid';
+    const book = facts({ events: [ev({ host: 'reporter', provider: 'codex', account: 'synthetic', fact: 'fail', class: 'quota', error })] }).book;
+    expect(holdOf(book, policy, 'reader', 'codex', 'synthetic', NOW)).toBeNull();
   });
 
   test('codex rotation: the window that resets soonest is spent first; an account at cap is never taken', () => {

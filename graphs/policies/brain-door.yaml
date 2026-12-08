@@ -39,7 +39,9 @@ providers:
 failures:
   # A reply that is not a result counts as a failure (대표 06:48 «tool unavailable / no artifact = failure, not ok»).
   patterns:
-    quota: ['hit your (?:usage )?limit', 'subscription limit', 'usage limit']
+    # Observation failures are recorded as unknown and carry no hold.
+    unknown: ['quota signal (?:observation invalid|owner mismatch|file corrupt|read failed)']
+    quota: ['hit your (?:usage )?limit', 'subscription limit', 'usage limit', 'insufficient_quota', '(?:quota|limit) (?:exceeded|exhausted|reached)', '(?:exceeded|exhausted) (?:your )?quota', 'out of credits', 'credit balance (?:empty|exhausted|too low|is too low)', 'insufficient (?:credits|credit balance)', 'billing hard limit', '\b402\b']
     unusable: ['tool unavailable', 'tools? (?:is|are) not available', 'no artifact', 'produced no artifacts?', 'empty (?:reply|answer|response)', 'not signed in']
   # minutes of hold per class · null = held until a newer ok/sign-in fact for that host (or the window's reset for quota)
   hold_min:
@@ -57,6 +59,7 @@ failures:
 
 # Facts older than this are «unknown» (a stale sign-in fact neither blocks nor vouches).
 facts:
+  clock_skew_tolerance_sec: 120
   stale_after_min: 120
   # The door's in-memory view is re-read at most this often (the fleet pool asks synchronously every tick).
   refresh_sec: 30

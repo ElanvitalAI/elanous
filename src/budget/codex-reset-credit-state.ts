@@ -14,6 +14,9 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFil
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { debug } from '../debug/log.js';
+import { brainDoorPolicyPath } from '../kit/brain-door/policy.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import type { CodexResetCredit } from './codex-reset-credits.js';
@@ -329,6 +332,23 @@ export function readQuotaSignalUsedPercent(nowMs: number = Date.now(), homePath?
     : undefined;
 }
 
+class QuotaObservationError extends Error {}
+
+function quotaObservationError(reason: string, cause?: unknown): Error {
+  const error = new QuotaObservationError(`codex quota signal ${reason}`, { cause });
+  try { debug.log('brain-door', 'observation error (no hold)', { reason }, { level: 'warn' }); } catch { /* logging is best effort */ }
+  return error;
+}
+
+function quotaClockSkewToleranceMs(): number {
+  const policy = parse(readFileSync(brainDoorPolicyPath(), 'utf8'));
+  const seconds: unknown = policy?.facts?.clock_skew_tolerance_sec;
+  if (typeof seconds !== 'number' || seconds < 0 || !Number.isFinite(seconds * 1000)) {
+    throw new Error('facts.clock_skew_tolerance_sec must be a finite non-negative number');
+  }
+  return seconds * 1000;
+}
+
 /** 창 선택용 계정 신호 한 번 읽기. 손상·권한 실패는 부재로 바꾸지 않는다. */
 export function readQuotaSignalSnapshot(nowMs: number, homePath: string, storage?: QuotaSignalStorageOpts): {
   readonly observedAtMs?: number;
@@ -343,12 +363,21 @@ export function readQuotaSignalSnapshot(nowMs: number, homePath: string, storage
   try { raw = readFileSync(quotaSignalPath(homePath, storage?.root), 'utf8'); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { fresh: false };
-    throw error;
+    throw quotaObservationError('read failed', error);
   }
-  const state = JSON.parse(raw) as QuotaSignalState;
-  if (state?.measuredHome !== normalizeHome(homePath)) throw new Error('codex quota signal owner mismatch');
-  const observedAtMs = state.observedAt ? Date.parse(state.observedAt) : Number.NaN;
-  if (!Number.isFinite(observedAtMs) || observedAtMs > nowMs) throw new Error('codex quota signal observation invalid');
+  let state: QuotaSignalState;
+  try { state = JSON.parse(raw) as QuotaSignalState; }
+  catch (error) { throw quotaObservationError('file corrupt', error); }
+  if (state?.measuredHome !== normalizeHome(homePath)) throw quotaObservationError('owner mismatch');
+  let observedAtMs = typeof state.observedAt === 'string' ? Date.parse(state.observedAt) : Number.NaN;
+  if (!Number.isFinite(observedAtMs)) throw quotaObservationError('observation invalid');
+  if (observedAtMs > nowMs) {
+    let toleranceMs: number;
+    try { toleranceMs = quotaClockSkewToleranceMs(); }
+    catch (error) { throw quotaObservationError('observation invalid', error); }
+    if (observedAtMs - nowMs > toleranceMs) throw quotaObservationError('observation invalid');
+    observedAtMs = nowMs;
+  }
   const fresh = nowMs - observedAtMs <= QUOTA_SIGNAL_MAX_AGE_MS;
   // GUARDIAN-STATE-STALE-CREDITS (대표 12-02 P0): a window whose reset already passed says nothing about the window now — its
   // «used 100 % / reached» is UNKNOWN, never «exhausted» (12-02: an owner home's 11-30 «100 %» outlived the 12-02 reset).
@@ -379,7 +408,12 @@ export function createQuotaSignalDecisionReader(
     const home = normalizeHome(homePath);
     let snapshot = byHome.get(home);
     if (!snapshot) {
-      snapshot = read(nowMs, home);
+      try { snapshot = read(nowMs, home); }
+      catch (error) {
+        if (!(error instanceof QuotaObservationError)) throw error;
+        // This observation supplies no quota evidence. A later decision reads the home again.
+        snapshot = { fresh: false };
+      }
       byHome.set(home, snapshot);
     }
     return snapshot;

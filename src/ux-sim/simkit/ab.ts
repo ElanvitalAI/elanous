@@ -104,6 +104,15 @@ export function compareSides(a: SimKitReceipt, b: SimKitReceipt, policy: Pick<Si
     input.cost_axis = axis(input.cost_ratio);
     input.cost_over_cap = input.cost_ratio > policy.maxCostRatio ? 1 : 0;
   }
+  for (const [metric, key] of [
+    ['contrastFailures', 'contrast_failures_delta'],
+    ['touchTargetFailures', 'touch_target_failures_delta'],
+    ['overflowCount', 'overflow_count_delta'],
+    ['clickCount', 'click_count_delta'],
+  ] as const) {
+    const av = na[`m.${metric}`]; const bv = nb[`m.${metric}`];
+    if (typeof av === 'number' && typeof bv === 'number') input[key] = round(bv - av);
+  }
   const aOk = new Set(a.runs.filter((run) => run.ok).map((run) => `${run.scene}@${run.seed}`));
   const bNewFailures = b.runs.filter((run) => !run.ok && aOk.has(`${run.scene}@${run.seed}`)).map((run) => `${run.scene}@${run.seed}`);
   input.b_new_failures = bNewFailures.length;

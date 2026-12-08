@@ -1,9 +1,11 @@
-// fed-state reader — the four federation KPIs (one definition for pulse · board · CLI).
+// fed-state reader — federation KPIs (one definition for pulse · board · CLI).
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { aggregateLandAttribution, buildAttributedLandFact, type LandAttributionSummary } from '../kit/land-attribution/index.js';
+import type { StageRow } from '../kit/stage-ledger/index.js';
+import { loadRailPolicy } from '../kit/stage-ledger/rail.js';
 import { type Fact, readFacts } from './ledger.js';
 
 export interface FedKpi {
@@ -22,6 +24,208 @@ export interface FedKpi {
   opAchievement?: import('./actions.js').SeatAchievement;
   /** OP-PURPOSE-ANCHOR-CONVENE — the readjust contract (kpi_drop_actioned_ratio · misses) from the kit/op-purpose ledger. Absent = unreadable. */
   opReadjust?: import('../kit/op-purpose/index.js').ReadjustKpi;
+  railLostWork?: RailLostWorkKpi;
+}
+
+export interface RailWorkKey {
+  railId: string;
+  host: string;
+  service: string;
+  workId: string;
+}
+
+export interface RailWorkAtPark extends RailWorkKey {
+  startedVersion: string;
+  epoch: number;
+  checkpointRef: string | null;
+}
+
+type RailResolution = 'terminal' | 'resume' | 'requeue';
+const railResolutionKinds = ['terminal', 'requeue'] as const;
+type FinalRailResolution = typeof railResolutionKinds[number];
+export interface RailWorkResolution extends RailWorkAtPark {
+  receiptId: string;
+  kind: RailResolution;
+}
+
+type RailWorkScope = Pick<RailWorkKey, 'railId' | 'host' | 'service'>;
+
+export interface RailLostWorkKpi {
+  /** Definitive total, available only when the expected scopes are fully measured. */
+  lostWork: number | null;
+  observedLostWork: number;
+  expectedScopes: readonly RailWorkScope[];
+  unmeasuredScopes: readonly RailWorkScope[];
+  coverage: 'complete' | 'partial' | 'unmeasured';
+  observedUniqueWork: number;
+  resolvedBy: Record<FinalRailResolution, number>;
+  resolutions: readonly RailWorkResolution[];
+  unresolved: readonly RailWorkAtPark[];
+  duplicateReceipts: number;
+}
+
+/** Project eligible park evidence at evaluation. Scope coverage must come from the
+ * ledger reader, which knows whether the remote log was actually collected. */
+export function computeRailLostWork(
+  expectedScopes: readonly RailWorkScope[],
+  measuredScopes: readonly RailWorkScope[],
+  snapshots: readonly RailWorkAtPark[],
+  receipts: readonly RailWorkResolution[],
+  confirmedAbsent: readonly RailWorkAtPark[] = [],
+): RailLostWorkKpi {
+  const scopeKey = ({ railId, host, service }: RailWorkScope) => JSON.stringify([railId, host, service]);
+  const workKey = (work: RailWorkKey) => JSON.stringify([scopeKey(work), work.workId]);
+  const expected = new Map(expectedScopes.map(scope => [scopeKey(scope), scope]));
+  const measured = new Set(measuredScopes.map(scopeKey).filter(key => expected.has(key)));
+  const unmeasuredScopes = [...expected].filter(([key]) => !measured.has(key)).map(([, scope]) => scope);
+  const coverage = measured.size === 0 ? 'unmeasured' : unmeasuredScopes.length ? 'partial' : 'complete';
+  const work = new Map<string, RailWorkAtPark>();
+  for (const snapshot of snapshots) {
+    if (!expected.has(scopeKey(snapshot))) continue;
+    const key = workKey(snapshot);
+    const previous = work.get(key);
+    if (!previous || snapshot.epoch > previous.epoch) work.set(key, snapshot);
+  }
+  const seen = new Set<string>();
+  const resolutions = new Map<string, RailWorkResolution>();
+  const resolutionKinds = loadRailResolutionKinds();
+  const samePosition = (a: RailWorkAtPark, b: RailWorkAtPark) =>
+    a.epoch === b.epoch && a.startedVersion === b.startedVersion && a.checkpointRef === b.checkpointRef;
+  let duplicateReceipts = 0;
+  for (const receipt of receipts) {
+    const key = workKey(receipt);
+    const snapshot = work.get(key);
+    if (!snapshot || !receipt.receiptId || !measured.has(scopeKey(receipt)) || !samePosition(receipt, snapshot)) continue;
+    const receiptKey = JSON.stringify([scopeKey(receipt), receipt.receiptId]);
+    if (seen.has(receiptKey)) {
+      duplicateReceipts++;
+      continue;
+    }
+    seen.add(receiptKey);
+    if (receipt.kind !== 'resume' && resolutionKinds?.includes(receipt.kind) && !resolutions.has(key)) resolutions.set(key, receipt);
+  }
+  const resolvedBy = { terminal: 0, requeue: 0 };
+  for (const receipt of resolutions.values()) {
+    if (receipt.kind !== 'resume') resolvedBy[receipt.kind]++;
+  }
+  // Complete log collection is coverage. A work item needs its own absence observation.
+  const lostByKey = new Map<string, RailWorkAtPark>();
+  for (const observation of confirmedAbsent) {
+    const key = workKey(observation);
+    const snapshot = work.get(key);
+    if (snapshot && measured.has(scopeKey(snapshot)) && samePosition(snapshot, observation) && !resolutions.has(key)) {
+      lostByKey.set(key, snapshot);
+    }
+  }
+  const unresolved = [...work].filter(([key]) => !resolutions.has(key) && !lostByKey.has(key)).map(([, snapshot]) => snapshot);
+  return {
+    lostWork: coverage === 'complete' && resolutionKinds && !unresolved.length ? lostByKey.size : null,
+    observedLostWork: lostByKey.size,
+    expectedScopes: [...expected.values()],
+    unmeasuredScopes,
+    coverage,
+    observedUniqueWork: work.size,
+    resolvedBy,
+    resolutions: [...resolutions.values()],
+    unresolved,
+    duplicateReceipts,
+  };
+}
+
+/** The rail ledger as the KPI reader sees it: one host's own `stage-ledger/rail.jsonl` rows. Only that host's
+ * scopes count as measured — a remote scope named in this log was not collected here. */
+export interface RailLedgerSource {
+  readonly host: string;
+  rows(): readonly StageRow[];
+  /** The rail target hosts from an independent source (world resource facts · `worldRailTargets`), not from the rows.
+   * A host named here with no scope row is unmeasured. Null = the source is unreadable → the total stays UNMEASURED. */
+  expectedHosts(): readonly string[] | null;
+}
+
+export interface RailParkEvidence {
+  expectedScopes: RailWorkScope[];
+  measuredScopes: RailWorkScope[];
+  snapshots: RailWorkAtPark[];
+  receipts: RailWorkResolution[];
+  confirmedAbsent: RailWorkAtPark[];
+}
+
+const RAIL_PARK_CONTRACT = 'rail-park@1';
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+
+/** Fold rail-park@1 event rows (record = scope · park · receipt · absent) into the computeRailLostWork inputs.
+ * No rail-park record at all = every expected host unmeasured (UNMEASURED, never a dropped line).
+ * Malformed rows leave their scope unmeasured; an unscoped contract row leaves the whole total unmeasured.
+ * `expectedHosts` comes from outside the rows: a rail host with no collected scope row adds an unmeasured
+ * wildcard scope (its log and rows may be missing together), and null (unreadable) adds one for unknown hosts. */
+export function collectRailParkEvidence(rows: readonly StageRow[], host: string,
+  expectedHosts: readonly string[] | null): RailParkEvidence {
+  const scopes = new Map<string, RailWorkScope>();
+  // A scope with a related row this reader could not parse is not measured (never a confident 0 over missing work).
+  const malformed = new Set<string>();
+  const out: RailParkEvidence = { expectedScopes: [], measuredScopes: [], snapshots: [], receipts: [], confirmedAbsent: [] };
+  let unscoped = false;
+  for (const row of rows) {
+    const m = row.phase === 'event' ? row.meta : undefined;
+    if (!m || m.contract !== RAIL_PARK_CONTRACT) continue;
+    const railId = str(m.railId), rowHost = str(m.host), service = str(m.service);
+    // A contract row whose scope cannot be identified may hide parked work anywhere — the total stays unmeasured.
+    if (!railId || !rowHost || !service) { unscoped = true; continue; }
+    const scope = { railId, host: rowHost, service };
+    const scopeId = JSON.stringify([railId, rowHost, service]);
+    scopes.set(scopeId, scope);
+    if (m.record === 'scope') continue;
+    const workId = str(m.workId), startedVersion = str(m.startedVersion), epoch = m.epoch;
+    if (!workId || !startedVersion || typeof epoch !== 'number' || !Number.isSafeInteger(epoch)
+      || !['park', 'absent', 'receipt'].includes(String(m.record))) { malformed.add(scopeId); continue; }
+    const work: RailWorkAtPark = { ...scope, workId, startedVersion, epoch, checkpointRef: str(m.checkpointRef) };
+    if (m.record === 'park') out.snapshots.push(work);
+    else if (m.record === 'absent') out.confirmedAbsent.push(work);
+    else if (m.record === 'receipt') {
+      const receiptId = str(m.receiptId), kind = m.kind;
+      if (receiptId && (kind === 'terminal' || kind === 'resume' || kind === 'requeue')) out.receipts.push({ ...work, receiptId, kind });
+      else malformed.add(scopeId);
+    }
+  }
+  // No rail-park row at all cannot tell «ledger not collected» from «nothing parked» — every expected host stays unmeasured.
+  const collectedHosts = new Set([...scopes.values()].map(scope => scope.host));
+  const missingHosts = expectedHosts === null ? ['*'] : expectedHosts.filter(h => !collectedHosts.has(h));
+  if (unscoped) missingHosts.push('*');
+  for (const h of new Set(missingHosts)) scopes.set(JSON.stringify(['*', h, '*']), { railId: '*', host: h, service: '*' });
+  out.expectedScopes = [...scopes.values()];
+  // A wildcard scope stands for rows that were never collected — never measured, even for this host.
+  out.measuredScopes = out.expectedScopes.filter(scope => scope.host === host && scope.railId !== '*'
+    && !malformed.has(JSON.stringify([scope.railId, scope.host, scope.service])));
+  return out;
+}
+
+/** RAIL-LOST-WORK-KPI — the rail ledger → the lost-work KPI (the caller fails open on a throw · no line). */
+export function railLostWorkFromLedger(source: RailLedgerSource): RailLostWorkKpi {
+  const e = collectRailParkEvidence(source.rows(), source.host, source.expectedHosts());
+  return computeRailLostWork(e.expectedScopes, e.measuredScopes, e.snapshots, e.receipts, e.confirmedAbsent);
+}
+
+function liveRailLedger(): RailLedgerSource {
+  const live = require('../kit/stage-ledger/rail-live.js') as typeof import('../kit/stage-ledger/rail-live.js');
+  const rail = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const stateRoot = live.liveStateRoot();
+  const host = live.liveHost();
+  const expectedHosts = (): readonly string[] | null => {
+    try {
+      const { resourceFacts } = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+      const { worldRailTargets } = require('../kit/stage-ledger/rail-world-install.js') as typeof import('../kit/stage-ledger/rail-world-install.js');
+      return worldRailTargets(resourceFacts(), host);
+    } catch { return null; }
+  };
+  return { host, rows: () => rail.readRailRows(stateRoot), expectedHosts };
+}
+
+function loadRailResolutionKinds(): readonly FinalRailResolution[] | null {
+  const section = loadRailPolicy().policy?.doc.lost_work;
+  if (!section || typeof section !== 'object' || !('resolution_kinds' in section)) return null;
+  const kinds = section.resolution_kinds;
+  if (!Array.isArray(kinds) || !kinds.length || !kinds.every(kind => railResolutionKinds.some(known => known === kind))) return null;
+  return kinds as FinalRailResolution[];
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -133,7 +337,9 @@ export function parseWindow(w: string): number {
  *  (callers that report idle-with-work pass {@link liveHasWork}; a landed/h-only reader leaves it out — no board reads). */
 export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubricPath?: string; hasWork?: ((seat: string) => boolean) | undefined;
   /** FED-SNAPSHOT-SINGLE-FLIGHT light path: false = no `git log` (lands from the fact ledger ⊕ `extraLands` only). */
-  gitLands?: boolean; extraLands?: readonly Fact[] } = {}): FedKpi {
+  gitLands?: boolean; extraLands?: readonly Fact[];
+  /** RAIL-LOST-WORK-KPI — the rail ledger collection boundary (default: this host's live rail.jsonl unless `path`). */
+  railLedger?: RailLedgerSource } = {}): FedKpi {
   const end = opts.now ?? new Date();
   const start = new Date(end.getTime() - parseWindow(opts.window ?? '1h'));
   // hand state carries over: read everything up to end (hand facts are few; window filter applied inside).
@@ -154,6 +360,14 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
     try {
       const r = (require('../kit/op-purpose/live.js') as typeof import('../kit/op-purpose/live.js')).liveReadjustKpi(start, end);
       if (r) k.opReadjust = r;
+    } catch { /* fail-open: no line */ }
+  }
+  // RAIL-LOST-WORK-KPI — parked work from the rail ledger (explicit-path callers stay pure unless they pass a ledger).
+  const railLedger = opts.railLedger ?? (opts.path ? undefined : (() => { try { return liveRailLedger(); } catch { return undefined; } })());
+  if (railLedger) {
+    try {
+      const r = railLostWorkFromLedger(railLedger);
+      if (r) k.railLostWork = r;
     } catch { /* fail-open: no line */ }
   }
   return k;
@@ -251,7 +465,13 @@ export function formatFedKpi(k: FedKpi): string {
     `aux: work-next ${k.aux.workNext} · claims ${k.aux.claims} · steward wakes ${k.aux.stewardWakes} · reclaims ${k.aux.reclaims} · blocks ${k.aux.blocks} · greens ${k.aux.greens}`,
     ...(k.opAchievement ? [formatAchievementLine(k.opAchievement)] : []),
     ...(k.opReadjust ? [(require('../kit/op-purpose/index.js') as typeof import('../kit/op-purpose/index.js')).readjustKpiLine(k.opReadjust)] : []),
+    ...(k.railLostWork ? [formatRailLostWork(k.railLostWork)] : []),
   ].join('\n');
+}
+
+function formatRailLostWork(k: RailLostWorkKpi): string {
+  const { terminal, requeue } = k.resolvedBy;
+  return `rail lost work: ${k.lostWork ?? 'UNMEASURED'} · observed lost ${k.observedLostWork} · observed work ${k.observedUniqueWork} · unresolved ${k.unresolved.length} · terminal ${terminal} · requeue ${requeue} · coverage ${k.coverage} (${k.unmeasuredScopes.length}/${k.expectedScopes.length} scopes unmeasured)`;
 }
 
 /** `eln fed show <cell|seat>` — latest facts touching that id (state answer without mail). */

@@ -1,4 +1,4 @@
-# TA-GRAPH-1124 H3 — the 8 pipeline nodes runGraph walks.
+# TA-GRAPH-1124 H3 — the pipeline nodes runGraph walks.
 # Outcome names are the stage strings in
 # src/self-implement/pipeline-shape.ts TERMINAL_STAGES_BY_NODE.
 # A stage name ends the run at that node's terminal. `continue` follows
@@ -47,9 +47,39 @@ nodes:
   - { node_id: implement, kind: agent, recipe: 'handler:si-implement', max_visits: 14 }
   - { node_id: gate, kind: gate, recipe: 'handler:si-gate', max_visits: 13 }
   - { node_id: review, kind: judge, recipe: 'handler:si-review', max_visits: 13 }
+  - node_id: decide-recovery
+    kind: decision
+    recipe: none
+    max_visits: 14
+    decision:
+      mode: rule
+      choices: [rework, abort, ask]
+      rules:
+        - { when: 'outcome == rework', choice: rework, rationale: 'The gate or review requested another repair round.' }
+        - { when: 'outcome == stop', choice: abort, rationale: 'The existing stop is backed by verified autopsy evidence.' }
+      default_choice: ask
   - { node_id: rework, kind: agent, recipe: 'handler:si-rework', max_visits: 12 }
   - { node_id: main-sync, kind: git, recipe: 'handler:si-main-sync', max_visits: 4 }
   - { node_id: regate, kind: gate, recipe: 'handler:si-regate', max_visits: 4 }
+  - { node_id: gate-stop, kind: agent, recipe: 'handler:si-gate-stop', max_visits: 1 }
+  - node_id: autopsy
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input: { ask: '$gate-stop.result.ask', context: { run: '$gate-stop.result.run' } }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  # The graph runner executes verification checks as gates.
+  - node_id: verify
+    kind: gate
+    recipe: 'handler:si-verify-autopsy'
+    max_visits: 1
+    contract:
+      inputs: [autopsy]
+      tools: none
+      outputs: [outcome, result, evidence]
+  - { node_id: ask-for-help, kind: hitl, recipe: 'handler:si-ask-for-help', max_visits: 1 }
   - { node_id: open-pr, kind: git, recipe: 'handler:si-open-pr', max_visits: 4 }
   - { node_id: merge, kind: git, recipe: 'handler:si-merge', max_visits: 4 }
   - { node_id: aborted, kind: gate, recipe: none, max_visits: 1 }
@@ -81,16 +111,17 @@ edges:
     on: outcome
     map:
       review: review
-      rework: rework
+      rework: decide-recovery
       main-sync: main-sync
       open-pr: open-pr
   - from: review
     on: outcome
     map:
-      rework: rework
+      rework: decide-recovery
       main-sync: main-sync
       open-pr: open-pr
       review-blocked: review-blocked
+  - { from: decide-recovery, on: outcome, map: { rework: rework, abort: gate-failed, ask: ask-for-help } }
   - from: rework
     on: outcome
     map:
@@ -98,7 +129,7 @@ edges:
       # 2c: a rework decision can be «land now» — the graph lands it (the old after-run land loop is gone)
       main-sync: main-sync
       open-pr: open-pr
-      gate-failed: gate-failed
+      gate-failed: gate-stop
       review-blocked: review-blocked
       no-changes: no-changes
   - from: main-sync
@@ -111,7 +142,14 @@ edges:
     on: outcome
     map:
       continue: open-pr
-      gate-failed: gate-failed
+      gate-failed: gate-stop
+  - { from: gate-stop, on: outcome, map: { continue: autopsy } }
+  - from: autopsy
+    on: outcome
+    map: { recover: verify, re-author: verify, split: verify, land-repair: verify, needs-human: verify, no-action: verify }
+    fallback: [{ node: verify, requires: [] }]
+  - { from: verify, on: outcome, map: { stop: decide-recovery, needs-human: decide-recovery } }
+  - { from: ask-for-help, on: outcome, map: { continue: gate-failed } }
   - from: open-pr
     on: outcome
     map:

@@ -7,7 +7,7 @@ import type { WakeDeps } from '../../loops/msg-wake.js';
 import type { RerouteInput } from '../../msg/dormant-reroute.js';
 import { routeDormant } from './dormant.js';
 import { liveHandCellLookups, liveHandParentOf, type HandCellLookups } from './hand-cells.js';
-import { cheapHandClassifier } from './hand-classifier.js';
+import { cheapHandClassifier, type ReferencedMail, type ReferencedMailLookup } from './hand-classifier.js';
 import { routeHandMail, type HandRoot, type HandRootClassifier } from './hand-route.js';
 import type { HandRoutesTable } from './hand-routes.js';
 import { applyUpwardRoute, liveUpwardLadder, readUpwardMailPolicy, upwardNote, upwardRoute, type UpwardLadder, type UpwardMailPolicy } from './upward-mail.js';
@@ -64,6 +64,52 @@ export interface EntranceOptions {
   readonly questionJev?: JevDecideDeps | null;
   /** UPWARD-MAIL — the federation ladder (default: live · null under bun test = door off). */
   readonly upwardLadder?: UpwardLadder | null;
+  /** Optional message lookup for resolving `HUMAN_DECISION` original senders (default: live MsgStore outside bun test). */
+  readonly messageById?: ReferencedMailLookup | null;
+}
+
+function liveMessageLookup(): ReferencedMailLookup | null {
+  if (process.env.BUN_TEST !== undefined || process.env.NODE_ENV === 'test') return null;
+  return (id: number): ReferencedMail | null => {
+    try {
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const store = openMsgStore();
+      try {
+        const row = store.db
+          .query('SELECT id, sender, recipient, kind, intent, reply_to, body, refs_json FROM msg_messages WHERE id = ?')
+          .get(id) as {
+            id: number;
+            sender: string;
+            recipient: string;
+            kind: string | null;
+            intent: string | null;
+            reply_to: number | null;
+            body: string | null;
+            refs_json: string | null;
+          } | null;
+        if (!row) return null;
+        let parsedRefs: string[] | null = null;
+        if (row.refs_json) {
+          try { parsedRefs = JSON.parse(row.refs_json) as string[]; } catch { parsedRefs = null; }
+        }
+        return {
+          id: row.id,
+          from: row.sender,
+          to: row.recipient,
+          kind: row.kind,
+          intent: row.intent,
+          replyTo: row.reply_to,
+          body: row.body,
+          refs: parsedRefs,
+        };
+      } finally {
+        store.close();
+      }
+    } catch {
+      return null;
+    }
+  };
 }
 
 export async function routeAtEntrance(envelope: EntranceEnvelope, opts: EntranceOptions = {}): Promise<EntranceMove[]> {
@@ -126,7 +172,8 @@ export async function routeAtEntrance(envelope: EntranceEnvelope, opts: Entrance
   const classify = opts.classifyHand === undefined ? (text: string) => cheapHandClassifier(text) : opts.classifyHand;
   const cells = opts.cells === undefined ? liveHandCellLookups() : opts.cells;
   const parentOf = opts.parentOf === undefined ? liveHandParentOf() : opts.parentOf;
-  const hand = await routeHandMail(envelope, classify, { ...(opts.table ? { table: opts.table } : {}), claimedCellOf: cells?.claimedCellOf ?? null, cellOwnerOf: cells?.cellOwnerOf ?? null, parentOf });
+  const messageById = opts.messageById === undefined ? liveMessageLookup() : opts.messageById;
+  const hand = await routeHandMail(envelope, classify, { ...(opts.table ? { table: opts.table } : {}), claimedCellOf: cells?.claimedCellOf ?? null, cellOwnerOf: cells?.cellOwnerOf ?? null, parentOf, messageById });
   if (hand) {
     if (hand.rerouted) moves.push({ kind: 'hand-route', to: envelope.to, into: hand.to, note: hand.note, root: hand.root });
     Object.assign(envelope, { to: hand.to, refs: hand.refs, body: hand.body });

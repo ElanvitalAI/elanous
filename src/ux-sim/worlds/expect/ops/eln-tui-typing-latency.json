@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELN-TUI-TYPING-LATENCY": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "Real TUI typing, tool activity and stall logs are checked in an isolated OP-size universe."
+    }
+  }
+}

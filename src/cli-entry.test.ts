@@ -134,10 +134,10 @@ describe.concurrent('배포 엔트리 bin/elanous.mjs', () => {
   test.skip('release checklist 중복 칸과 없는 칸은 두 줄의 사용자 오류만 stderr로 낸다', async () => {
     const id = `cli-user-error-${process.pid}-${Date.now()}`;
     const version = '99.99.99';
-    const added = await runBin(['--test', 'release', 'checklist', '--version', version, 'add', id, 'test item']);
+    const added = await runBin(['--test', 'release', 'checklist', '--version', version, 'add', id, 'test item', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts']);
     expect(added.status).toBe(0);
     try {
-      const duplicate = await runBin(['--test', 'release', 'checklist', '--version', version, 'add', id, 'again']);
+      const duplicate = await runBin(['--test', 'release', 'checklist', '--version', version, 'add', id, 'again', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts']);
       expect(duplicate.status).toBe(1);
       expect(duplicate.stdout).toBe('');
       expect(duplicate.stderr.trim()).toBe(`❌ 이미 있는 칸: ${id}\n  ↳ set <id> 로 고친다`);

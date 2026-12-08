@@ -202,7 +202,7 @@ describe('scene 4 — `work next` returns an umbrella cell 0 times · claim and 
     test(`seed ${seed} — B ledger (the hand writes an umbrella cell · work next hands it real work)`, () => {
       const root = isolated();
       addItem('9.9.1', { id: `UMB-${seed}`, title: 'umbrella', owner: 'OP', priority: 'P0', dispatchKind: 'umbrella' });
-      addItem('9.9.1', { id: `WORK-${seed}`, title: 'work', owner: 'OP', priority: 'P0', dispatchKind: 'code', doneCriterion: 'tests pass' });
+      addItem('9.9.1', { id: `WORK-${seed}`, title: 'work', owner: 'OP', priority: 'P0', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'The fixture completes', security4: 'none', proof: { kind: 'test', ref: 'src/kit/stage-ledger/assign-door-sim.test.ts', status: 'exists' } }], edges: [], edges_none_reason: 'Single fixture branch' }, doneCriterion: 'tests pass' });
       setWriterIf('9.9.1', `UMB-${seed}`, { expectedOwner: 'OP', expectedWriter: null, to: 'HAND-01', actor: 'HAND-01', reason: 'old pull' });
       const read = (): BoardCell[] => listChecklist('9.9.1').items.map(i => ({ ...i, updatedAt: i.updatedAt ?? new Date(T0).toISOString() }) as unknown as BoardCell);
       const deps: WorkNextDeps = { now: () => Date.now(), version: '9.9.1', cells: read, scopeOf: () => 'OP', lastActiveMs: () => Date.now(), isCoordinator: s => s === 'OP',

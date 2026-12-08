@@ -15,6 +15,13 @@ const PACK = join(resolve(import.meta.dir, '../../..'), 'graphs', 'policies', 'l
 const shipped = (): LlmPackRaw => { const r = readLlmPackRaw(PACK); expect(r.errors).toEqual([]); return r.raw!; };
 const clone = (): LlmPackRaw => structuredClone(shipped()) as LlmPackRaw;
 const roles = (p: LlmPackRaw) => p.roles as { tiers: Record<string, Record<string, { order: string[]; mix?: Record<string, number>; fallback?: string[] }>>; roles: { match: Record<string, unknown>; tier: string }[] };
+const legacyOp = (): LlmPackRaw => {
+  const p = clone();
+  roles(p).roles.unshift({ match: { address: 'OP' }, tier: 'top' });
+  const apex = roles(p).roles.find(row => row.tier === 'brain-apex')!;
+  apex.match.address = ['COS', 'GUARDIAN'];
+  return p;
+};
 const aliases = (p: LlmPackRaw, who: { address: string } | { use: string }, phase: SubscriptionPhase) => {
   const m = modelForIn(p, who, phase);
   return m ? [...m.order.map(x => x.alias), ...(m.fallback.length ? ['|', ...m.fallback.map(x => x.alias)] : [])] : null;
@@ -91,7 +98,7 @@ test('phase hold: a flip inside min_hold_min is held · after it the phase chang
 });
 
 test('synthetic phase change: the codex subscription comes back → coordinator · hand · review models change · one announcement', () => {
-  const p = shipped();
+  const p = legacyOp();
   const pol = phasePolicyOf(p);
   let stored: PhaseHeld | null = { phase: 'no-subscription', since: new Date(T0 - min(120)).toISOString(), why: 'every openai-codex account at/above L3' };
   const said: string[] = [];
@@ -130,7 +137,7 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
 
 test('lint refusals: eln OP not sol · an actor with no tier / two tiers · a missing phase column · GLM review / author · codex subscription without codex · a row twice', () => {
   const actors = [{ address: 'OP', kind: 'seat' }, { address: 'TC', kind: 'seat' }, { address: 'NEW-LOOP', kind: 'loop' }, { address: 'CROWN', kind: 'person' }];
-  let p = clone(); roles(p).tiers.top!['no-subscription'] = { order: ['terra-credits'] };
+  let p = legacyOp(); roles(p).tiers.top!['no-subscription'] = { order: ['terra-credits'] };
   expect(lintLlmPack(p).some(e => e.startsWith('roles.yaml roles (OP).no-subscription: eln OP is fixed to codex sol (CEO 12-01 18:1x) — got terra-credits='))).toBe(true);
   p = clone();
   expect(lintLlmPack(p, { actors })).toEqual(['roles.yaml roles: actor NEW-LOOP has no tier — exactly one']);

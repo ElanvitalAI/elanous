@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop-bundled-git/GIT-SELECTION": {
+      "expect": "green",
+      "greenSince": "2026-12-08 DESKTOP-BUNDLED-GIT-1",
+      "reason": "Fixture matrix passes across Windows, macOS (CLT shim avoidance), and Linux without PATH mutation or installation."
+    }
+  }
+}

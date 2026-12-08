@@ -35,7 +35,7 @@ export function decomposeBatchGoals(goals: readonly BatchGoal[], walk: Walk, asI
   const routed = goals.map(() => { let r!: (launch: boolean) => void; const p = new Promise<boolean>((res) => { r = res; }); return { p, r }; });
   const walks = goals.map(async (g, i): Promise<DecomposeOutcome> => {
     if (asIs(g)) { routed[i]!.r(true); return { goal: ids[i]!, terminal: 'launch', runId: '', path: [], size: null, plan: null, lanes: [], prs: {}, card: null, autopsy: null, summary: 'launched as is (not code work)' }; }
-    const goal: DecomposeGoal = { id: ids[i]!, goal: g.goal, ...(g.cellId ? { cellId: g.cellId } : {}), ...(g.parent ? { parent: g.parent } : {}), ...(g.files ? { files: g.files } : {}), ...(g.pastFailures ? { pastFailures: g.pastFailures } : {}) };
+    const goal: DecomposeGoal = { id: ids[i]!, goal: g.goal, contract: g.contract, ...(g.cellId ? { cellId: g.cellId } : {}), ...(g.parent ? { parent: g.parent } : {}), ...(g.files ? { files: g.files } : {}), ...(g.pastFailures ? { pastFailures: g.pastFailures } : {}) };
     try {
       if (goal.files?.length) {
         const policy = loadFleetDecomposePolicy();

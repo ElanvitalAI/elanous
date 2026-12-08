@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { detectorOwnerRefusal, listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger, retireTrigger } from './trigger-registry.js';
+import { verifyHostScheduleFailure } from '../ux-sim/sim-world/loop/host-schedule-fail-visible.js';
 import { ownerAgentsDir } from './trigger-cli.js';
 import { candidateTriggerYaml, classifyCrontab, HOST_SCHEDULE_RECIPES_YAML, loadHostSchedulePolicy, migrateCrontabToTriggers, neutralizeLine } from './host-schedule-migrate.js';
 import { expandRunTemplate, parseRunInput, runCommandLine } from './host-schedule-run.js';
@@ -161,11 +162,15 @@ describe('HOST-SCHEDULE-RUN-RECIPE — cmd:host-schedule-run', () => {
     expect(failed.status).toBe('failed');
     expect(failed.path).toEqual(['run', 'failed']);
     expect(existsSync(stamp(1))).toBe(false);
-    expect(ledger()[1]).toMatchObject({ outcome: 'fail', exitCode: 3, stderrTail: 'boom\n' });
+    expect(ledger()[1]).toMatchObject({ outcome: 'fail', exitCode: 3, stderrTail: 'boom\n', error: 'command exited with code 3' });
 
     const hung = await run(2);
-    expect(hung.path).toEqual(['run', 'failed']);
+    expect(hung).toMatchObject({ status: 'failed', path: ['run', 'failed'], reason: 'run: timed out after 1s' });
     expect(existsSync(stamp(2))).toBe(false);
     expect(ledger()[2]).toMatchObject({ outcome: 'error', timedOut: true });
   }, 30_000);
 });
+
+test('deployed fail-to-done YAML records a failed launch, retries, and cards GUARDIAN once', async () => {
+  await verifyHostScheduleFailure(dir);
+}, 30_000);

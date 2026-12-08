@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AGY-LOGIN-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "An agy Silent sign-in failed ping records a host-scoped login block; handshake timeout remains distinct."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-CHILD-USES-TREE-ELN": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The test child and nested eln call use the parent tree when an installed launcher leads the parent PATH."
+    }
+  }
+}

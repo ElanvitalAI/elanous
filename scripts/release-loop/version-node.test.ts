@@ -161,6 +161,13 @@ fs.appendFileSync(path.join(root, 'calls'), 'git ' + args.join(' ') + '\\n');
 if (args[0] === 'show' && args[1] === 'origin/main:package.json') console.log(JSON.stringify({name:'fixture',version:state.version}));
 else if (args[0] === 'show' && args[1] === (state.chosen || 'chosen-sha') + ':package.json') console.log(JSON.stringify({name:'fixture',version:state.chosenVersion || state.version}));
 else if (args[0] === 'show' && String(args[1]).endsWith(':package.json')) console.log(JSON.stringify({name:'fixture',version:state.version}));
+else if (args[0] === 'ls-tree') {
+  if (state.serverJson) console.log('server.json');
+  if (state.agentJson) console.log('integrations/acp-registry/elanous/agent.json');
+}
+else if (args[0] === 'show' && args[1] === state.sha + ':bun.lock') console.log(JSON.stringify({workspaces:{'':{version:state.version,dependencies:{}}}}));
+else if (args[0] === 'show' && args[1] === state.sha + ':server.json') console.log(JSON.stringify(state.keepStaleServer ? state.serverJson : state.landedServerJson ?? state.serverJson));
+else if (args[0] === 'show' && args[1] === state.sha + ':integrations/acp-registry/elanous/agent.json') console.log(JSON.stringify(state.landedAgentJson ?? state.agentJson));
 else if (args[0] === 'fetch' && args[1] === 'origin' && fetchSource.startsWith('refs/heads/release/') && fetchDestinationValid) { state.branchFetched = true; fs.writeFileSync(stateFile, JSON.stringify(state)); }
 else if (args[0] === 'rev-parse' && args[1] === '--verify') {
   if (state.chosenMissing && !state.branchFetched) { console.error('unknown revision'); process.exit(128); }
@@ -497,6 +504,21 @@ test('release and dev-bump keep package.json and both server.json versions align
     expect(landed.landedServerJson.packages[0].version).toBe(landed.version);
     expect(landed.landedServerJson.packages[0]).toMatchObject({ registryType: 'npm', identifier: 'elanous', transport: { type: 'stdio' } });
   }
+});
+
+test('dev-bump rejects a stale server manifest on landed main and again on retry', async () => {
+  const { root, run: runBump, ghCalls } = fixture('0.2.4');
+  const statePath = join(root, 'state.json');
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  writeFileSync(statePath, JSON.stringify({ ...state, keepStaleServer: true,
+    serverJson: { version: '0.2.4', packages: [{ version: '0.2.4' }] } }));
+  const first = await runBump('dev-bump', '--version', '0.2.4', '--json');
+  expect(first.status).toBe(1);
+  expect(first.output.error).toContain('origin/main merged-sha server.json does not match 0.2.5-dev.0');
+  const retry = await runBump('dev-bump', '--version', '0.2.4', '--json');
+  expect(retry.status).toBe(1);
+  expect(retry.output.error).toContain('origin/main merged-sha server.json does not match 0.2.5-dev.0');
+  expect(ghCalls().filter((args: string[]) => args.includes('--match-head-commit'))).toHaveLength(1);
 });
 
 test('release and dev-bump align package.json, server.json and ACP agent.json while preserving registry fields and tolerating a missing agent', () => {

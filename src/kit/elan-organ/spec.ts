@@ -41,6 +41,8 @@ export interface OrganMember {
   /** task: the brain the Elan of this role thinks with (ELAN-ORGAN-LIVE-STARTELAN) — a uses.yaml loop-voice grade (brain-high ·
    *  brain-base · apex …) or an LLM route id (claude-acp …). Absent = the template's own `brain:` · else the door's family order. */
   readonly brain?: string;
+  /** Task roles whose units must finish before this role starts. */
+  readonly after?: readonly string[];
   /** Display name / color of the role on the swarm view (organ-event@1 organ.formed depts · optional · text only). */
   readonly label?: string;
   readonly color?: string;
@@ -167,7 +169,9 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
     else if (kind === 'task') {
       if (!ISOLATIONS.includes(m.isolation as OrganIsolation)) errors.push(`${at}.isolation: one of ${ISOLATIONS.join(' · ')} (the body is the assignment door's pick, never named here)`);
       if (m.brain !== undefined && (typeof m.brain !== 'string' || !/^[a-z][a-z0-9-]*$/u.test(m.brain))) errors.push(`${at}.brain: a loop-voice grade or an LLM route id`);
-      members.push({ ...base, template: str(m.template, `${at}.template`), isolation: m.isolation as OrganIsolation, max: num(m.max, `${at}.max`),
+      const after = Array.isArray(m.after) && m.after.every(r => typeof r === 'string') ? m.after as string[] : undefined;
+      if (m.after !== undefined && !after) errors.push(`${at}.after: expected task role names`);
+      members.push({ ...base, ...(after ? { after } : {}), template: str(m.template, `${at}.template`), isolation: m.isolation as OrganIsolation, max: num(m.max, `${at}.max`),
         ...(typeof m.brain === 'string' ? { brain: m.brain } : {}) });
     }
     else members.push({ ...base, perSlot: num(m.per_slot, `${at}.per_slot`) });
@@ -175,6 +179,14 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
   if (!members.some(m => m.role === 'convener' && m.kind === 'resident')) errors.push('members: one resident member with role convener');
   // one task member per department lane (ELAN-ORGAN-LIVE-STARTELAN · a unit's `role` picks its member · no role = the first)
   if (members.filter(m => m.kind === 'task').length < 1) errors.push('members: at least one task member (the Elan template the work splits over)');
+  const tasks = members.filter(m => m.kind === 'task');
+  const predecessors = new Set<string>();
+  for (const task of tasks) {
+    for (const role of task.after ?? []) {
+      if (!predecessors.has(role)) errors.push(`members: ${task.role}.after must reference an earlier task role (${role})`);
+    }
+    predecessors.add(task.role);
+  }
   const roles = members.map(m => m.role);
   if (new Set(roles).size !== roles.length) errors.push('members: role names are unique');
   const form = obj(doc.form, 'form'); const dis = obj(doc.dissolve, 'dissolve'); const bud = obj(doc.budget, 'budget');

@@ -24,10 +24,11 @@ import { triageElsShellTab } from '../shell-runner/isolation-triage.js';
 import { addPane, addTab, findPane, findWorkspace, journalIds, patchPane, upsertWorkspace } from './journal.js';
 import { createSeatStatusClock, seatStatusOf, type ReportedSeat } from './seat-status.js';
 import { boundTileScreen, loadTileFpsConfig } from './tile-fps.js';
-import { emptyJournal, paneAddress, type Pane, type PaneState, type SpaceJournal, type Tab, type Workspace } from './space.js';
+import { emptyJournal, HOLDER_CONNECTION_LOST_REASON, paneAddress, type Pane, type PaneState, type SpaceJournal, type Tab, type Workspace } from './space.js';
 import { paneStatus } from './pane-status.js';
 import { tabBadge } from './tab-badge.js';
-import { kindOfCommand, type Foreground } from './foreground.js';
+import type { Foreground } from './foreground.js';
+import { inferredNewPaneSeat, paneSeat, seatOf, type NewPaneSeatIdentity } from './pane-seat-identity.js';
 import { commandModel } from './agent-entry.js';
 import type { AgentEventFrame } from '../agent-events/protocol.js';
 import { resolveHandWorkRoots } from '../instance/work-root.js';
@@ -49,11 +50,15 @@ import {
   type PodWorkerRegistryMirror,
 } from './pod-tab-worker.js';
 
+export { checkUniqueSeat, shellExecsAgent } from './pane-seat-identity.js';
+
 export type QueueAudit = (result: 'queued' | 'delivering' | 'delivered' | 'delivery-failed' | 'discarded', reason?: string) => boolean;
 
 export interface ElsResult {
   readonly exitCode: 0 | 1 | 2;
   readonly message: string;
+  /** submitExisting only: false = refused before any byte reached the PTY · true = Enter was written (turn may not have started). */
+  readonly wrote?: boolean;
   /** 보안 HOLD 수리(OP #129232): adopt-verify 답 전용 — challenge-HMAC 증명과 답하는 서버의 pid+시작시각(홀더가 검증). */
   readonly proof?: string;
   readonly serverPid?: number;
@@ -120,6 +125,9 @@ export interface ElsCoreDeps {
   readonly spawn: (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>, parent?: SpawnParent) => ElsPty;
   /** D1a: adopt a pane whose PTY an outside holder still owns after a restart; undefined = it is gone. */
   readonly reattach?: (pane: Pane) => ElsPty | undefined;
+  /** SERVE-RESTART-KEEPS-LIVE-HOLDERS: does an outside holder still run this pane's PTY (meta · live child · socket)?
+   *  A «connection lost» row whose holder answers yes is never reaped — its removal would let the orphan sweep end a live session. */
+  readonly holderStillLive?: (paneId: string) => boolean;
   /** OP #128343(OP 승인 #128469): a closed pane's server-minted credential is revoked — the server forgets its pane token. */
   readonly onPaneClosed?: (paneId: string) => void;
   readonly onTabMoved?: (panes: readonly string[], workspace: string) => void;
@@ -163,19 +171,13 @@ export interface ElsCoreDeps {
   readonly onVirtualClosed?: (paneId: string) => void;
 }
 
-export interface ElsNewInput {
+export interface ElsNewInput extends NewPaneSeatIdentity {
   readonly ws: string;
-  readonly cwd: string;
-  readonly command: readonly string[];
   readonly title?: string;
   /** Requester's role threaded straight from the server (JUD #39071: direct argument — no queue). */
   readonly parent?: SpawnParent;
   /** Server-verified creator, never sourced from request data. */
   readonly ownerSeat?: string;
-  /** Persistent display identity, not an authorization principal. */
-  readonly seatIdentity?: string;
-  /** DEMO-FANOUT-LIVE-OP-SEAT: the verified caller pane that opened this one through the tool door — a worker child. */
-  readonly parentPane?: string;
   /** SHELL-ISOLATION-TRIAGE (§6-4): optional isolation/mode/sandbox/network/env forwarded to the shared decider. */
   readonly isolation?: unknown;
   readonly mode?: 'inline' | 'bg';
@@ -788,7 +790,29 @@ export function createElsCore(deps: ElsCoreDeps) {
       const safeRestore = (paneId: string): string | undefined => {
         try { const screen = deps.restoreScreen?.(paneId); return screen === undefined || screen === '' ? undefined : screen; } catch { return undefined; }
       };
+      const adoptLive = (pane: Pane, adopted: ElsPty, state: PaneState): Pane => {
+        ptys.set(pane.id, adopted);
+        const adoptedId = adopted.id;
+        adopted.onExit(() => {
+          if (!recordExit(pane.id, adoptedId, adopted)) return;
+          try { deps.onPaneRelease?.(pane.id); } catch { /* release hook must not break exit recording */ }
+          void adopted.renderScreen().then((screen) => recordFinalScreen(pane.id, screen), () => { /* keep the saved scrollback */ });
+        });
+        return { ...pane, ptyId: adoptedId, state };
+      };
       const restarted: SpaceJournal = { ...kept, panes: kept.panes.map((pane) => {
+        // SERVE-RESTART-KEEPS-LIVE-HOLDERS (12-08 13:31): a pane recorded «holder connection lost» was judged by the
+        // server losing its line, not by the holder reporting an exit — a stalled boot did that to 12 live seat panes
+        // while their holders and sessions ran on. The next start asks the holder once more: a holder that still
+        // answers the full identity handshake (meta · live PTY child · generation nonce · process start) is adopted
+        // back as a live pane; anything else stays exited exactly as recorded.
+        if (pane.state === 'exited' && pane.ptyId === '' && pane.exitReason === HOLDER_CONNECTION_LOST_REASON) {
+          const revived = deps.reattach?.(pane);
+          if (revived) {
+            const { exitedAt: _exitedAt, exitCode: _exitCode, exitReason: _exitReason, exitTail: _exitTail, ...live } = pane;
+            return adoptLive(live, revived, 'idle');
+          }
+        }
         if (pane.ptyId === '') {
           // D1b: a pane that already has no PTY may still have the holder's screen file. When the journal holds a
           // recorded screen the file is only a leftover — dropped after the commit. When the recorded screen is empty
@@ -816,14 +840,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           }
           return { ...pane, ptyId: '', state: pane.state === 'exited' ? 'exited' : 'idle' };
         }
-        ptys.set(pane.id, adopted);
-        const adoptedId = adopted.id;
-        adopted.onExit(() => {
-          if (!recordExit(pane.id, adoptedId, adopted)) return;
-          try { deps.onPaneRelease?.(pane.id); } catch { /* release hook must not break exit recording */ }
-          void adopted.renderScreen().then((screen) => recordFinalScreen(pane.id, screen), () => { /* keep the saved scrollback */ });
-        });
-        return { ...pane, ptyId: adoptedId, state: pane.state };
+        return adoptLive(pane, adopted, pane.state);
       }) };
       const aged: SpaceJournal = { ...restarted, panes: restarted.panes.map((pane) =>
         pane.state === 'exited' && pane.exitedAt === undefined ? { ...pane, exitedAt: now() } : pane) };
@@ -876,6 +893,12 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (pane.exitedAt === undefined || (!options?.ignoreRetention && now() - pane.exitedAt < retentionMs)) {
         return { ok: false, exitCode: 1, paneId, refused: 'retention', message: `els reap: pane ${paneId} is within retention window` };
       }
+      // SERVE-RESTART-KEEPS-LIVE-HOLDERS (12-08 14:01): 30 min after a stalled boot recorded 12 live seat panes «connection
+      // lost», the reaper dropped their rows and the close-sweep would have SIGTERMed every session. Such a row is kept
+      // while its holder still runs — the next start re-adopts it.
+      if (pane.exitReason === HOLDER_CONNECTION_LOST_REASON && deps.holderStillLive?.(pane.id) === true) {
+        return { ok: false, exitCode: 1, paneId, refused: 'live', message: `els reap: pane ${paneId} lost its holder connection but the holder still runs — kept for re-adoption` };
+      }
       if (!deps.archiveExited) {
         return { ok: false, exitCode: 1, paneId, refused: 'no-archive', message: `els reap: no archive handler configured for ${paneId}` };
       }
@@ -912,6 +935,8 @@ export function createElsCore(deps: ElsCoreDeps) {
       for (const pane of [...journal.panes]) {
         if (pane.state !== 'exited' || pane.exitedAt === undefined || ptys.has(pane.id)
           || now() - pane.exitedAt < retentionMs) continue;
+        // SERVE-RESTART-KEEPS-LIVE-HOLDERS: a «connection lost» row whose holder still runs is kept for re-adoption.
+        if (pane.exitReason === HOLDER_CONNECTION_LOST_REASON && deps.holderStillLive?.(pane.id) === true) continue;
         try {
           const archived = deps.archiveExited(pane);
           const archivePath = typeof archived === 'string' ? archived : undefined;
@@ -1755,6 +1780,42 @@ export function createElsCore(deps: ElsCoreDeps) {
       });
     },
 
+    /** Submit only an exact, still-unsubmitted prompt line. Never append text or act on a human draft. */
+    async submitExisting(ref: string, expected: string): Promise<ElsResult> {
+      const notSent = (exitCode: 1 | 2, why: string): ElsResult => ({ exitCode, message: `els submit: ${why}; not sent`, wrote: false });
+      if (!expected || expected.length > 512 || /[\r\n\x1b\x00]/.test(expected)) return notSent(2, 'invalid expected line');
+      const first = resolve(ref);
+      if (!first || first.ws.name === POPUP_WS) return notSent(1, 'pane unavailable');
+      return serialized(first.pane.id, async () => {
+        const hit = resolve(first.pane.id);
+        const pty = hit && livePty(hit.pane);
+        if (!hit || !pty) return notSent(1, 'pane has no live pty');
+        let before: string;
+        try { before = await pty.renderScreen(); }
+        catch (error) { return notSent(1, `cannot inspect pane (${message(error)})`); }
+        const fg = foregrounds.get(hit.pane.id);
+        const view = paneStatus({ pane: hit.pane.id, alive: true, exited: false, screen: before,
+          lastOutputAt: pty.lastOutputAt?.(), now: now(), ...(fg ? { kind: fg.kind } : {}) });
+        if (hitlApprovalPending(before) || turnStarted(before) || view.state !== 'idle' || view.inputTextTruncated || view.inputText !== expected)
+          return notSent(1, 'prompt is not idle with the exact expected line');
+        if (!pty.writeAll || livePty(hit.pane) !== pty) return notSent(1, 'pane changed or complete write unavailable');
+        try { await pty.writeAll('\r'); }
+        catch (error) { return { exitCode: 1, message: `els submit: Enter write failed; delivery unknown: ${message(error)}`, wrote: true }; }
+        for (let attempt = 0; attempt < 30; attempt++) {
+          await new Promise<void>(resolve => setTimeout(resolve, 100));
+          if (livePty(hit.pane) !== pty) return { exitCode: 1, message: 'els submit: pane exited after Enter; turn start unknown', wrote: true };
+          try {
+            const screen = await pty.renderScreen();
+            if (turnStarted(screen) || (TURN_DONE_HINT.test(screen) && !TURN_DONE_HINT.test(before))) {
+              const saveError = patchLive(hit.pane.id, pty.id, { state: 'working' });
+              return { exitCode: 0, message: `els submit: ${hit.pane.id} turn started${saveError ? ` (state not saved: ${saveError})` : ''}`, wrote: true };
+            }
+          } catch (error) { return { exitCode: 1, message: `els submit: turn start unknown: ${message(error)}`, wrote: true }; }
+        }
+        return { exitCode: 1, message: 'els submit: Enter sent; turn start not observed', wrote: true };
+      });
+    },
+
     async send(ref: string, rawText: string, popup?: { enter: boolean; grant: () => boolean; requireUnchanged?: number }): Promise<ElsResult> {
       if (typeof rawText !== 'string' || SEND_TEXT_CONTROL.test(rawText)) return { exitCode: 2, message: 'els send: control byte refused; nothing sent' };
       if (popup && Buffer.byteLength(rawText) > MAX_INPUT_BYTES) return { exitCode: 2, message: 'Terminal input is too long.' };
@@ -2168,68 +2229,6 @@ export function createElsCore(deps: ElsCoreDeps) {
 }
 
 export type ElsCore = ReturnType<typeof createElsCore>;
-
-/** Return an existing seat pane or a refusal before opening a unique seat in the owner process. */
-export function checkUniqueSeat(core: Pick<ElsCore, 'list'>, seat: string, cwd: string): ElsResult | undefined {
-  if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat) || !cwd.endsWith(`/seats/${seat}`)) {
-    return { exitCode: 2, message: 'els seat: invalid unique seat' };
-  }
-  const listed = core.list();
-  if (listed.exitCode !== 0) return listed;
-  const panes = (JSON.parse(listed.message) as { panes: { seat: string | null; state: string; ptyId: string; pane: string; address: string }[] }).panes;
-  const existing = panes.filter(p => p.seat === seat && p.state !== 'exited' && p.ptyId && p.pane);
-  if (existing.length > 1) return { exitCode: 1, message: `els seat: multiple live tabs for ${seat}; choose one explicitly` };
-  if (existing.length === 1) return { exitCode: 0, message: JSON.stringify({ pane: existing[0]!.pane, address: existing[0]!.address, existing: true }) };
-}
-
-/** ELS-NEW-SEAT-MAIL-ROUTE-FU: infer only agent panes in a seat directory; shells and worker children are never seats. */
-function inferredNewPaneSeat(input: ElsNewInput): string | undefined {
-  if (input.seatIdentity) return input.seatIdentity.toUpperCase();
-  if (input.parentPane) return undefined;
-  const kind = kindOfCommand(input.command);
-  if (!['eln', 'codex', 'claude', 'grok'].includes(kind) && !shellExecsAgent(input.command)) return undefined;
-  const candidate = seatOf(input.cwd);
-  if (!candidate) return undefined;
-  const seat = candidate.toUpperCase();
-  return /^[A-Z][A-Z0-9_-]{0,63}$/u.test(seat) ? seat : undefined;
-}
-
-/** Observers share a seat's cwd, but are not the seat and must not receive its badges or coordinator role. */
-function paneSeat(pane: Pane): string | null {
-  if (pane.kind !== 'pty' || pane.parentPane) return null;
-  const args = pane.command;
-  if (pane.title.startsWith('▦ ') || args.some(arg => /(?:^|\/)fed-board\.sh$/.test(arg)) ||
-      args.some((arg, i) => arg === 'release' && args[i + 1] === 'graph' && args[i + 2] === 'board') ||
-      args.some((arg, i) => arg === 'side' && args[i + 1] === 'channel' && args[i + 2] === 'view') ||
-      args.some((arg, i) => arg === 'side' && args[i + 1] === 'element' && args[i + 2] === 'host')) return null;
-  if (pane.seatIdentity) return pane.seatIdentity;
-  // Legacy seat tabs lack explicit identity. Hands run `…/bin/elanous --resume <id>`, `…/bun …/elanous.mjs …` or
-  // `codex -p seat`, so any agent command in a seat directory is that seat — only a plain shell there is not.
-  const executable = (args[0] ?? '').split('/').pop() ?? '';
-  return PLAIN_SHELLS.has(executable) && !shellExecsAgent(args) ? null : seatOf(pane.cwd);
-}
-
-/** Interactive shells opened in a seat directory are terminals, not the seat (`-zsh`/`login` = login-shell argv0). */
-const PLAIN_SHELLS: ReadonlySet<string> = new Set(['sh', 'zsh', '-zsh', 'bash', 'fish', 'login']);
-
-/**
- * REMOTE-HAND-HND-POOL (CEO 11-30 09:4x): a shell that only runs a script which ends by `exec`-ing an agent is that agent, not an
- * interactive terminal. The remote hand door (kit/remote-hand · `zsh -lc 'export PATH=… ELANOUS_TRACK=HAND-21 …; exec eln'`)
- * opens every remote hand this way, so its pane listed `seat: null` and HQ saw 14 hands as «no pane» (fed snapshot · hand tab
- * health). Only `<shell> -c|-lc <script>` with a trailing `exec <eln|elanous|codex|claude|grok>` counts — a bare `zsh` stays a terminal.
- */
-export function shellExecsAgent(args: readonly string[]): boolean {
-  if (args.length !== 3 || !/^-[a-z]*c[a-z]*$/u.test(args[1] ?? '')) return false;
-  return /(?:^|[;&|\n]\s*)exec\s+(?:\S*\/)?(?:eln|elanous|codex|claude|grok)(?:\s[^;&|\n]*)?\s*$/u.test((args[2] ?? '').trim());
-}
-
-/** The seat a pane belongs to by its cwd (`…/seats/<SEAT>/…`), or null when the pane has no seat folder — the OP seat-mail badge (#22 주소록 cwd 규약). */
-function seatOf(cwd: string): string | null {
-  const i = cwd.lastIndexOf('/seats/');
-  if (i < 0) return null;
-  const seat = cwd.slice(i + '/seats/'.length).split('/')[0] ?? '';
-  return seat.length > 0 ? seat : null;
-}
 
 /** Unread mail badges (미ack 수 + 최장 대기) for the listed seats — one ledger read; absent/locked ledger → none, never throws (ls must not fail on badge lookup). */
 function mailBadgesOf(seats: readonly string[]): ReadonlyMap<string, { count: number; oldestCreatedAt: string | null } | null> {

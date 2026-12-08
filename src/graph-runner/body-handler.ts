@@ -276,10 +276,19 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
     if (focusedTest && (!testPath || !/^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.test\.[cm]?[jt]sx?$/.test(testPath))) {
       return { ok: false, outcome: 'failed', error: 'Provide a relative focused test path in context.focused_test', evidence: { handler: 'body' } };
     }
+    const supervision = node.supervision_from;
+    if (supervision !== undefined && (!Array.isArray(supervision) || supervision.some(ref => typeof ref !== 'string'))) {
+      return { ok: false, outcome: 'failed', error: 'supervision_from must be a list of output references', evidence: { handler: 'body' } };
+    }
+    const observed = Array.isArray(supervision) ? supervision.map(ref => resolveUnitInputBinding(ref, ctx.outputs)) : [];
+    if (observed.some(value => value === undefined)) {
+      return { ok: false, outcome: 'failed', error: 'Required supervision evidence is missing', evidence: { handler: 'body' } };
+    }
+    const evidence = observed.length ? `\nPrior stage evidence: ${JSON.stringify(observed)}` : '';
     const goal = focusedTest
       ? `Run bun test ./${testPath} against the implementation in the verified handoff. Reply with exactly PASS if the test ran and passed, or FAIL otherwise.`
       : verdict
-        ? `Review the verified handoff against this goal without editing any files: ${input.goal}\nReply with exactly PASS or FAIL.`
+        ? `Review the verified handoff against this goal without editing any files: ${input.goal}${evidence}\nReply with exactly PASS or FAIL.`
         : input.goal;
     const first = doorFor(c, input.body);
     if ('refused' in first) return { ok: false, outcome: 'failed', error: first.refused, evidence: { handler: 'body', body: input.body } };

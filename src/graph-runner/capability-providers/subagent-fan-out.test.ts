@@ -89,6 +89,22 @@ describe('subagent.fan-out@1', () => {
     expect(human.checks[0]).toMatchObject({ check: 'all-parts-done', ok: false, parts: ['run-3:11'] });
   });
 
+  test('reports every admission and completion by task ID, even when a transport write throws', async () => {
+    const admitted: string[] = [];
+    const completed = new Map<string, boolean>();
+    const ports: SubagentFanOutPorts = {
+      ...fakePorts(),
+      runRemote: () => { throw new Error('dispatch write failed'); },
+      onAdmission: (envelope) => admitted.push(envelope.taskId),
+      onCompletion: (note) => completed.set(note.taskId, note.ok),
+    };
+    const result = await runSubagentFanOut({ items: ITEMS, prompt: 'summarize {item}', runId: 'recorded' }, ports);
+    expect(admitted).toEqual(ITEMS.map((_, i) => `recorded:${i}`));
+    expect(completed.size).toBe(ITEMS.length);
+    expect(completed.get('recorded:11')).toBe(false);
+    expect(result.items[11]?.output).toContain('dispatch write failed');
+  });
+
   test('bad input fails the node with one line', async () => {
     const out = await createSubagentFanOutProvider(() => fakePorts())({ graphId: 'g', runId: 'r', nodeId: 'n', input: { items: [], prompt: 'x' }, outputs: {} } as never);
     expect(out).toEqual({ ok: false, outcome: 'failed', error: 'subagent.fan-out@1 needs a non-empty items array and a prompt' });

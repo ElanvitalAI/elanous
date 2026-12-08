@@ -1,0 +1,5 @@
+schema: 1
+world: loop-run-placement
+scenarios:
+  - id: HQ-CAP-REMOTE
+    module: src/ux-sim/sim-world/loop-run-placement/hq-cap-remote.ts

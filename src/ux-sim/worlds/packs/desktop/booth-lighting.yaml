@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-LIGHTING-PRESETS
+    module: src/ux-sim/sim-world/desktop/booth-lighting.ts
+  - id: BOOTH-LIGHTING-RESIZE
+    module: src/ux-sim/sim-world/desktop/booth-lighting.ts
+  - id: BOOTH-LIGHTING-REFUSE
+    module: src/ux-sim/sim-world/desktop/booth-lighting.ts
+  - id: BOOTH-LIGHTING-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-lighting.ts

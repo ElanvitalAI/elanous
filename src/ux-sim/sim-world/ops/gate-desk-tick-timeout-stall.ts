@@ -63,7 +63,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         registerTrigger(db, decl, { now: new Date(now - 60_000), packageRoot: install });
         const tickDeps: TriggerTickDeps = { now: () => new Date(now), vars: { stateRoot, seatState: join(root, 'seat') },
           runGraph: async () => { throw new Error('assignment must use detached launch'); }, postCard: async () => 'card', scheduleAction: async () => {},
-          launcher: { root: install, timeouts: { defaultSec: 120, perGraph: {}, lagWarnSec: 60, deferSec: 30 },
+          launcher: { root: install, timeouts: { defaultSec: 120, perGraph: {}, lagWarnSec: 60, deferSec: 30, hqMax: 12 },
             start: async row => { launched.push(row.graphId); return { pid: 42001, pidStartedAt: new Date(now).toISOString() }; },
             alive: () => true, stop: () => 'stopped' } };
         const events = await tickTriggers(db, tickDeps);

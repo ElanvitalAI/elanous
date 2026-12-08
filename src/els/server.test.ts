@@ -183,11 +183,12 @@ test('tab close over the socket reaps an exited own tab, rejects a foreign tab; 
   const ownerToken = readFileSync(join(root, 'els', 'owner-token'), 'utf8').trim();
   const ownerAuth = { op: 'auth', token: ownerToken };
   expect((await askRaw(root, { op: 'seat-set', seat: 'OP' }, ownerAuth)).exitCode).toBe(0);
-  // 11-23 완화(server-auth.ts:294): 서버 소유자(op role)는 confirm 없이도 자기 탭을 닫는다 — 실측
-  // 'els close: tab … (N panes)'. 탭이 이미 정리되었으므로 confirmed 재시도는 문에서 거부(1)된다.
+  // An unseated scratch tab requires explicit confirmation even from the server owner.
   const noConfirm = await askRaw(root, { op: 'close-tab', tab: ownTab }, ownerAuth);
-  expect(noConfirm.exitCode).toBe(0);
-  expect(noConfirm.message).toContain('els close: tab');
+  expect(noConfirm.exitCode).toBe(1);
+  const confirmed = await askRaw(root, { op: 'close-tab', tab: ownTab, confirmed: true }, ownerAuth);
+  expect(confirmed.exitCode).toBe(0);
+  expect(confirmed.message).toContain('els close: tab');
   expect((await askRaw(root, { op: 'close-tab', tab: ownTab, confirmed: true }, ownerAuth)).exitCode).toBe(1);
   const after = JSON.parse((await askRaw(root, { op: 'ls' })).message) as { panes: Array<{ pane: string }> };
   expect(after.panes.map(row => row.pane)).toEqual([foreign.pane]);
@@ -543,10 +544,14 @@ test('assigned coordinator renames tabs only in the assigned workspace', async (
   } });
   if ('exitCode' in server) throw new Error(server.message);
   cleanups.push(() => server.close());
-  server.core.newPane({ ws: 'Alpha', cwd: '/tmp/elanous-hq/seats/LEAD', command: ['sh'], title: 'Leader', parent: { kind: 'hand', seat: 'LEAD', workspaces: ['Alpha'] } });
-  server.core.newPane({ ws: 'Alpha', cwd: '/tmp/elanous-hq/seats/OTHER', command: ['sh'], title: 'Team' });
-  server.core.newPane({ ws: 'Beta', cwd: '/tmp', command: ['sh'], title: 'Other' });
-  expect(server.core.setSpaceCoordinator('Alpha', 'LEAD').exitCode).toBe(0);
+  const leader = server.core.newPane({ ws: 'Alpha', cwd: '/tmp/elanous-hq/seats/LEAD', command: ['codex', '-p', 'seat'], title: 'Leader', ownerSeat: 'LEAD', parent: { kind: 'hand', seat: 'LEAD', workspaces: ['Alpha'] } });
+  expect(leader.exitCode, leader.message).toBe(0);
+  const team = server.core.newPane({ ws: 'Alpha', cwd: '/tmp/elanous-hq/seats/OTHER', command: ['codex', '-p', 'seat'], title: 'Team', ownerSeat: 'OTHER' });
+  expect(team.exitCode, team.message).toBe(0);
+  const other = server.core.newPane({ ws: 'Beta', cwd: '/tmp', command: ['sh'], title: 'Other' });
+  expect(other.exitCode, other.message).toBe(0);
+  const coordinator = server.core.setSpaceCoordinator('Alpha', 'LEAD');
+  expect(coordinator.exitCode, coordinator.message).toBe(0);
   const auth = { op: 'auth', token: tokens[0] };
   const renamed = await askRaw(root, { op: 'rename', kind: 'tab', id: 'Team', name: 'Team renamed' }, auth);
   expect(renamed.exitCode, renamed.message).toBe(0);

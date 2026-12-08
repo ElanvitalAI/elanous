@@ -44,7 +44,7 @@ kinds:
     infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
     host_registry: true        # the evidence door dispatches only to nexus host registry hosts — the room is narrowed to them
   sim-scene:                   # one named sim scene (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) on a remote checkout of the build
-    dedupe: [world, scene, pr, head]
+    dedupe: [world, scene, pr, head, "cell?", "version?"]
     install_pwa: true          # DESK-SCENE-INSTALL-PWA (12-06): desktop-world scenes import apps/pwa — without its deps every one read infra-error «Cannot find package 'react'»
     lane: test-run
     slots: 1
@@ -115,12 +115,15 @@ kinds:
     min_share: 1
     retry_after_min: 0
     max_attempts: 1            # the caller sees the rc · it re-runs by itself if it wants
+    infra_requeue: true        # HQ-GIT-FETCH-OFFLOAD: host push rc=128 / runner loss retries another healthy host (params.avoid_hosts) instead of returning rc 75 on the first broken host
 desk:
   lost_grace_min: 2            # a running job past timeout_min + this, or whose runner process is gone, is «lost»
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
   launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
                                # passes in a row = one run-doctor incident (desk-launch-zero card) + one `launch-zero` desk event
+  runner_loss_window_min: 30   # runner-loss burst lookback and host hold duration
+  runner_loss_hold_count: 3   # distinct runner deaths to quarantine a pregate host
   infra_requeue_max: 2         # GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST · pregate-wait 15 PRs · median 135 min): a failed «infra …» / lost
                                # «runner pid … gone» job (nothing measured) goes back to the queue by the desk, another host first
                                # (params.avoid_hosts), this many times per job — it never counts against max_attempts. Source: 2 =

@@ -14,7 +14,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { taskMemberFor, type OrganSpec } from './spec.js';
 import { elanRunDir, loadElanWorkdirPolicy } from '../../worker/workdir-contract.js';
-import type { LiveArtifact, LiveElanHandle, LiveOrganDeps, LiveUnit } from './live.js';
+import type { LiveArtifact, LiveElanHandle, LiveElanRequest, LiveOrganDeps, LiveUnit } from './live.js';
 import { elanBrain, liveRouteLookup, loadBrainFamilies } from './brain.js';
 import { appendOrganEvent, organDir, readOrganEvents, readOrganState, runOrganTick, markBlockedNotified } from './store.js';
 import { parseArtifactEnvelope, readArtifactEnvelopes } from './artifact.js';
@@ -114,13 +114,13 @@ export function raiseOrganHumanDecision(decisions: Pick<import('../../decisions/
 
 /** The live organ's `start`: open the template Elan with its unit work and the project context the organ read. `open` = the real
  *  openTemplateElan (src/loop-agent/v5/elan-cli.ts) — a sim passes a stub to see exactly what an Elan is started with. */
-export function templateElanStart(open: (template: string, req: import('../../loop-agent/v5/elan-life.js').ElanRequest, o: { model?: string | null; cwd?: string; approval?: import('../../loop-agent/v5/elan-life.js').ApprovalPort }) => ReturnType<typeof import('../../loop-agent/v5/elan-cli.js').openTemplateElan>,
+export function templateElanStart(open: (template: string, req: import('../../loop-agent/v5/elan-life.js').ElanRequest, o: { model?: string | null; cwd?: string; part?: Pick<LiveElanRequest, 'role' | 'upstream'>; approval?: import('../../loop-agent/v5/elan-life.js').ApprovalPort }) => ReturnType<typeof import('../../loop-agent/v5/elan-cli.js').openTemplateElan>,
   owner: string, cwd: string | undefined, log: (event: string, data: Record<string, unknown>) => void): LiveOrganDeps['start'] {
   return async (req) => {
     // the units' own work items and done-when (a land repair unit = its PR number ⊕ probe:pr-ready) — a template whose task block names
     // no done-when (land-repair-task: «the caller names it») would otherwise refuse every part (12-06 live flip)
     const { items, doneWhen } = unitWork(req.units);
-    const opened = await open(req.template, { goal: elanGoalWithContext(req.goal, req.context), doneWhen, ...(items.length ? { items } : {}), owner, parent: `${owner}:${req.lease}`, hints: [], lane: req.lane }, { model: req.brain.model, ...(cwd ? { cwd } : {}), ...(req.approval ? { approval: req.approval } : {}) });
+    const opened = await open(req.template, { goal: elanGoalWithContext(req.goal, req.context), doneWhen, ...(items.length ? { items } : {}), owner, parent: `${owner}:${req.lease}`, area: { role: req.role }, hints: [], lane: req.lane }, { model: req.brain.model, part: { role: req.role, upstream: req.upstream }, ...(cwd ? { cwd } : {}), ...(req.approval ? { approval: req.approval } : {}) });
     if ('refused' in opened) return opened;
     const h = opened.handle;
     return { elan: h.id, stop: (why: string) => h.stop(why),

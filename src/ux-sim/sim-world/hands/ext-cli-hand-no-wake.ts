@@ -51,6 +51,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ctx.recorder.event('external-hand-turn-started', turn);
         return { exitCode: 0, message: 'els send: turn started' };
       },
+      async submitExisting() {
+        // This scene never stages a wake line in the synthetic terminal.
+        return { exitCode: 1, message: 'Synthetic terminal has no pending wake line' };
+      },
     };
 
     const watcher = startMailWakeWatcher(core, {

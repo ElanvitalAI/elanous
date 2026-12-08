@@ -988,6 +988,11 @@ export function registerMissionOutCommand(program: Command, deps: {
       try { if (opts.promptFile) prompt = readFileSync(resolve(opts.promptFile), 'utf8'); }
       catch (e) { error(`프롬프트 파일 읽기 실패: ${String(e)}\n`); process.exitCode = 1; return; }
       if (!prompt.trim()) { error('프롬프트가 비었습니다\n'); process.exitCode = 2; return; }
+      const { contractFromDocument } = await import('../kit/goal-contract/index.js');
+      const { principlesDoor } = await import('../kit/principles-lint/live.js');
+      try {
+        principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(prompt), goalText: prompt, repoRoot: process.cwd() }, { warn: line => error(line + '\n') });
+      } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; return; }
       const targetOutputPath = resolve(opts.out);
       if (opts.outputFormat && !['text', 'json'].includes(opts.outputFormat)) { error('--output-format 은 text 또는 json 이어야 합니다\n'); process.exitCode = 2; return; }
       if (opts.dryRun) { out(opts, { agent: opts.agent, promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true }); return; }

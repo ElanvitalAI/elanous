@@ -13,10 +13,11 @@ import {
   type SubagentScaleOutPolicy,
 } from './subagent-scale-out.js';
 import {
-  appendRemoteUniverseLedger, captureLiveUniverse, homePath, liveMeshHosts, loadRemoteUniversePolicy, REMOTE_UNIVERSE_COMMAND, remoteUniverseLedgerPath,
+  appendRemoteUniverseLedger, captureLiveUniverse, liveMeshHosts, loadRemoteUniversePolicy, REMOTE_UNIVERSE_COMMAND, remoteUniverseLedgerPath,
   remoteUniverseScript, universeLines,
   type RemoteUniversePolicy, type UniverseCapture,
 } from './remote-universe.js';
+import type { RemoteStartupRecord } from './remote-startup-record.js';
 import type { HostProbe } from './fleet-pool-live.js';
 import { liveSsh, type SshRun } from './subagent-overflow-ssh.js';
 
@@ -118,8 +119,7 @@ export interface LiveOverflowOptions {
  *  child-harness room on its own RAM/CPU (probed over ssh, first reading kept while our children run there — never counted twice)
  *  minus our live children there · cached for `cacheMs`. No per-host count (UNIFIED-FLEET-POOL). ssh exit 255 = the host is
  *  unreachable → HostOfflineError (re-dispatch).
- *  REMOTE-CHILD-TEST-UNIVERSE: the envelope's universe (else this process's) picks the body — prod = the host's installed eln
- *  (the command as before) · test/sim = the parent's tree in an isolated per-run state root (src/worker/remote-universe.ts
+ *  REMOTE-CHILD-TEST-UNIVERSE: the envelope's universe (else this process's) pins the parent tree and isolated per-run state root (src/worker/remote-universe.ts
  *  launcher script on stdin). */
 /** The guardian's preemptible child-harness hosts (fleet-pool.yaml preempt.join_file) minus the going-away ones. */
 export async function preemptibleHosts(): Promise<string[]> {
@@ -179,7 +179,7 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
     return cache.names;
   }
   const ssh = opts.ssh ?? liveSsh;
-  // one durable row per test/sim remote child in the PARENT's own universe (<root>/subagents/remote-universe.jsonl) ⊕ a debug line
+  // one durable row per remote attempt in the PARENT's own universe (<root>/subagents/remote-universe.jsonl) ⊕ a debug line
   const log = opts.log ?? ((event: string, data: Record<string, unknown>): void => {
     void import('../instance/resolve.js').then(({ effectiveInstanceRoot }) =>
       appendRemoteUniverseLedger(remoteUniverseLedgerPath(effectiveInstanceRoot()), { at: new Date().toISOString(), event, ...data },
@@ -216,29 +216,20 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
       const cap = capture ?? await parentUniverse(policy);
       if ('error' in cap) throw new Error(cap.error);
       const stamp = env.universe ?? cap.stamp;
-      let command = remoteChildHarnessCommand(argv, env);
-      if (env.fleetCapsule && stamp.kind === 'prod') {
-        command = `bash -lc ${shq(`cd ${homePath(policy.repoDir)} && exec ${childArgv(argv, env).map(shq).join(' ')}`)}`;
-      }
-      let stdin: string | null = null;
-      if (stamp.kind !== 'prod') {
-        const patch = stamp.patchHash && stamp.patchHash === cap.stamp.patchHash ? cap.patch : null;
-        if (stamp.patchHash && !patch) throw new Error(`remote-universe: the envelope names patch ${stamp.patchHash.slice(0, 12)} but this process holds no such patch`);
-        command = env.fleetCapsule
+      const command = env.fleetCapsule
           ? `bash -lc ${shq('IFS= read -r -d "" launcher && exec bash -c "$launcher"')}`
           : REMOTE_UNIVERSE_COMMAND;
-        stdin = remoteUniverseScript({ stamp, patch, argv: childArgv(argv, env), child: env.argv && !env.fleetCapsule ? 'command' : 'agent',
-          runTag: `${env.taskId}-${randomBytes(4).toString('hex')}`, policy });
-      }
+      const patch = stamp.patchHash && stamp.patchHash === cap.stamp.patchHash ? cap.patch : null;
+      if (stamp.patchHash && !patch) throw new Error(`remote-universe: the envelope names patch ${stamp.patchHash.slice(0, 12)} but this process holds no such patch`);
+      const stdin = remoteUniverseScript({ stamp, patch, argv: childArgv(argv, env), child: env.argv && !env.fleetCapsule ? 'command' : 'agent',
+        runTag: `${randomBytes(8).toString('hex')}-${env.taskId}`, policy });
       const { parseChildHarnessTurn } = await import('./child-harness-continue.js');
       liveOn[host] = (liveOn[host] ?? 0) + 1;
       try {
         const r = await ssh(host, command, stdin, { timeoutMs: opts.timeoutMs, ...(signal ? { signal } : {}), ...(env.fleetCapsule ? { controlStdin: true } : {}) });
+        const receipt: RemoteStartupRecord = { ...stamp, host, taskId: env.taskId, ok: r.code === 0, exit: r.code, lines: universeLines(r.stderr) };
+        log('overflow-universe', { ...receipt });
         if (r.code === 255) throw new HostOfflineError(host);
-        if (stamp.kind !== 'prod') {
-          log('overflow-universe', { host, taskId: env.taskId, kind: stamp.kind, headSha: stamp.headSha, baseSha: stamp.baseSha,
-            patchHash: stamp.patchHash, configDirId: stamp.configDirId, exit: r.code, lines: universeLines(r.stderr) });
-        }
         const turn = parseChildHarnessTurn(r.stdout, r.code);
         if (r.code === 0) return { ok: true, output: turn.reply };
         throw new Error(`exit ${r.code ?? 'signal'} · ${(r.stderr.trim().split('\n').at(-1) ?? '').slice(0, 300)}`);

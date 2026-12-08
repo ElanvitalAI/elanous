@@ -2,7 +2,7 @@ import {
   evaluateWindowsRelease,
   type SmartScreenObservation,
   type WindowsInstallerEvidence,
-} from '../../../../apps/desktop/scripts/win-release-contract.js';
+} from '../../../../src/release/win-release-contract.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

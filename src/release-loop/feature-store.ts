@@ -40,7 +40,7 @@ const walWait = new Int32Array(new SharedArrayBuffer(4));
 const SCHEMA_COLUMNS: Record<string, readonly string[]> = {
   imported_versions: ['json_hash', 'imported_at'],
   events: ['reason', 'generation'],
-  assignments: ['priority', 'predecessors', 'deadline_version', 'ceo_minutes', 'ceo_date', 'accelerator', 'refs', 'dispatch_kind', 'known_issue', 'body', 'done_criterion', 'source', 'done_proof', 'data_pointer', 'reserve'],
+  assignments: ['priority', 'predecessors', 'deadline_version', 'ceo_minutes', 'ceo_date', 'accelerator', 'refs', 'dispatch_kind', 'known_issue', 'body', 'done_criterion', 'source', 'done_proof', 'goal_contract', 'data_pointer', 'reserve'],
   release_schedules: ['freeze_from', 'freeze_until', 'publish_at', 'rehearsal_at'],
 };
 // RELEASE-CHECKLIST-BULK-MOVE: snapshot() read `events WHERE version = ? ORDER BY seq` over ~59k rows with no index and
@@ -93,7 +93,7 @@ function open(root = releaseLedgerRoot()): Database {
       if (!eventColumns.some((column) => column.name === 'generation')) db.exec('ALTER TABLE events ADD COLUMN generation INTEGER');
       db.exec('CREATE TABLE IF NOT EXISTS release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, land_by TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)');
       const assignmentColumns = db.query('PRAGMA table_info(assignments)').all() as Array<{ name: string }>;
-      for (const [name, sql] of [['priority', 'TEXT'], ['predecessors', 'TEXT'], ['deadline_version', 'TEXT'], ['ceo_minutes', 'INTEGER'], ['ceo_date', 'TEXT'], ['accelerator', 'INTEGER'], ['refs', 'TEXT'], ['dispatch_kind', 'TEXT'], ['known_issue', 'TEXT'], ['body', 'TEXT'], ['done_criterion', 'TEXT'], ['source', 'TEXT'], ['done_proof', 'TEXT'], ['data_pointer', 'TEXT'], ['reserve', 'INTEGER']] as const) {
+      for (const [name, sql] of [['priority', 'TEXT'], ['predecessors', 'TEXT'], ['deadline_version', 'TEXT'], ['ceo_minutes', 'INTEGER'], ['ceo_date', 'TEXT'], ['accelerator', 'INTEGER'], ['refs', 'TEXT'], ['dispatch_kind', 'TEXT'], ['known_issue', 'TEXT'], ['body', 'TEXT'], ['done_criterion', 'TEXT'], ['source', 'TEXT'], ['done_proof', 'TEXT'], ['goal_contract', 'TEXT'], ['data_pointer', 'TEXT'], ['reserve', 'INTEGER']] as const) {
         if (!assignmentColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE assignments ADD COLUMN ${name} ${sql}`);
       }
       const scheduleColumns = db.query('PRAGMA table_info(release_schedules)').all() as Array<{ name: string }>;
@@ -235,7 +235,7 @@ function dataPointerOf(raw: string | number | null | undefined): ChecklistItem['
   } catch { return undefined; }
 }
 function items(db: Database, version: string): ChecklistItem[] {
-  const rows = db.query(`SELECT f.id, COALESCE(a.title_override, f.title) AS title, a.owner, a.kind, a.dispatch_kind, a.priority, a.predecessors, a.deadline_version, a.ceo_minutes, a.ceo_date, a.accelerator, a.reserve, a.refs, a.status, a.disposition, a.evidence, a.known_issue, a.body, a.done_criterion, a.done_proof, a.data_pointer, a.source, a.updated_at, a.updated_by
+  const rows = db.query(`SELECT f.id, COALESCE(a.title_override, f.title) AS title, a.owner, a.kind, a.dispatch_kind, a.priority, a.predecessors, a.deadline_version, a.ceo_minutes, a.ceo_date, a.accelerator, a.reserve, a.refs, a.status, a.disposition, a.evidence, a.known_issue, a.body, a.done_criterion, a.done_proof, a.goal_contract, a.data_pointer, a.source, a.updated_at, a.updated_by
     FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.version = ? ORDER BY a.rowid`).all(version) as Array<Record<string, string | number | null>>;
   return rows.map((r) => {
     const evidence = [r.evidence, ...evidenceRefs(db, version, r.id as string)].filter((value) => value !== null).join('\n');
@@ -250,7 +250,7 @@ function items(db: Database, version: string): ChecklistItem[] {
       ...(r.reserve === 1 ? { reserve: true as const } : {}),
       ...(r.refs !== null && r.refs !== undefined ? { refs: JSON.parse(r.refs as string) as string[] } : {}),
       ...(r.evidence !== null || evidence ? { evidence } : {}), ...(r.known_issue !== null ? { knownIssue: r.known_issue as string } : {}),
-      ...(r.body !== null ? { body: r.body as string } : {}), ...(r.done_criterion !== null ? { doneCriterion: r.done_criterion as string } : {}), ...(doneProofOf(r.done_proof) ? { doneProof: doneProofOf(r.done_proof)! } : {}), ...(dataPointer ? { dataPointer } : {}), ...(r.source !== null ? { source: r.source as string } : {}),
+      ...(r.body !== null ? { body: r.body as string } : {}), ...(r.done_criterion !== null ? { doneCriterion: r.done_criterion as string } : {}), ...(doneProofOf(r.done_proof) ? { doneProof: doneProofOf(r.done_proof)! } : {}), ...(r.goal_contract != null ? { contract: JSON.parse(r.goal_contract as string) as ChecklistItem['contract'] } : {}), ...(dataPointer ? { dataPointer } : {}), ...(r.source !== null ? { source: r.source as string } : {}),
       ...(r.disposition !== null ? { disposition: r.disposition as ChecklistItem['disposition'] } : {}),
       updatedAt: r.updated_at as string, updatedBy: r.updated_by as string };
   });
@@ -264,9 +264,9 @@ function putItem(db: Database, version: string, item: ChecklistItem): void {
   if (!feature) db.query('INSERT INTO features (id, title, owner, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(item.id, item.title, item.owner ?? null, item.kind ?? null, item.updatedAt);
   // features.owner/kind follow the latest assignment so details() and the checklist never disagree after a set.
   else if (item.owner !== undefined || item.kind !== undefined) db.query('UPDATE features SET owner = COALESCE(?, owner), kind = COALESCE(?, kind) WHERE id = ?').run(item.owner ?? null, item.kind ?? null, item.id);
-  db.query(`INSERT INTO assignments (feature_id, version, status, disposition, evidence, title_override, owner, kind, dispatch_kind, priority, predecessors, deadline_version, ceo_minutes, ceo_date, accelerator, reserve, refs, known_issue, body, done_criterion, done_proof, data_pointer, source, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(feature_id, version) DO UPDATE SET status=excluded.status, disposition=excluded.disposition, evidence=excluded.evidence, owner=excluded.owner, kind=excluded.kind, dispatch_kind=excluded.dispatch_kind, priority=excluded.priority, predecessors=excluded.predecessors, deadline_version=excluded.deadline_version, ceo_minutes=excluded.ceo_minutes, ceo_date=excluded.ceo_date, accelerator=excluded.accelerator, reserve=excluded.reserve, refs=excluded.refs, known_issue=excluded.known_issue, body=excluded.body, done_criterion=excluded.done_criterion, done_proof=excluded.done_proof, data_pointer=excluded.data_pointer, source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by`)
-    .run(item.id, version, item.status, item.disposition ?? null, item.evidence ?? null, feature && feature.title !== item.title ? item.title : null, item.owner ?? null, item.kind ?? null, item.dispatchKind ?? null, item.priority ?? null, item.predecessors ? JSON.stringify(item.predecessors) : null, item.deadlineVersion ?? null, item.ceoMinutes ?? null, item.ceoDate ?? null, item.accelerator === true ? 1 : null, item.reserve === true ? 1 : null, item.refs?.length ? JSON.stringify(item.refs) : null, item.knownIssue ?? null, item.body ?? null, item.doneCriterion ?? null, item.doneProof ? JSON.stringify(item.doneProof) : null, item.dataPointer ? JSON.stringify(item.dataPointer) : null, item.source ?? null, item.updatedAt, item.updatedBy);
+  db.query(`INSERT INTO assignments (feature_id, version, status, disposition, evidence, title_override, owner, kind, dispatch_kind, priority, predecessors, deadline_version, ceo_minutes, ceo_date, accelerator, reserve, refs, known_issue, body, done_criterion, done_proof, goal_contract, data_pointer, source, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(feature_id, version) DO UPDATE SET status=excluded.status, disposition=excluded.disposition, evidence=excluded.evidence, owner=excluded.owner, kind=excluded.kind, dispatch_kind=excluded.dispatch_kind, priority=excluded.priority, predecessors=excluded.predecessors, deadline_version=excluded.deadline_version, ceo_minutes=excluded.ceo_minutes, ceo_date=excluded.ceo_date, accelerator=excluded.accelerator, reserve=excluded.reserve, refs=excluded.refs, known_issue=excluded.known_issue, body=excluded.body, done_criterion=excluded.done_criterion, done_proof=excluded.done_proof, goal_contract=excluded.goal_contract, data_pointer=excluded.data_pointer, source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by`)
+    .run(item.id, version, item.status, item.disposition ?? null, item.evidence ?? null, feature && feature.title !== item.title ? item.title : null, item.owner ?? null, item.kind ?? null, item.dispatchKind ?? null, item.priority ?? null, item.predecessors ? JSON.stringify(item.predecessors) : null, item.deadlineVersion ?? null, item.ceoMinutes ?? null, item.ceoDate ?? null, item.accelerator === true ? 1 : null, item.reserve === true ? 1 : null, item.refs?.length ? JSON.stringify(item.refs) : null, item.knownIssue ?? null, item.body ?? null, item.doneCriterion ?? null, item.doneProof ? JSON.stringify(item.doneProof) : null, item.contract ? JSON.stringify(item.contract) : null, item.dataPointer ? JSON.stringify(item.dataPointer) : null, item.source ?? null, item.updatedAt, item.updatedBy);
 }
 function jsonHash(contents: string | Buffer): string { return createHash('sha256').update(contents).digest('hex'); }
 

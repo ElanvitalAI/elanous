@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CAPSULE-RSS-PLAN-1": {
+      "expect": "green",
+      "reason": "Newest valid measurements produce a policy-clamped p90; empty input uses the configured default.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

@@ -128,7 +128,9 @@ fleet:
   # 대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행» — 6 → 12; budget pace (below) stays the cap, idle 30 min still retires.
   # 대표 12-07 13:0x «개발·착지 둘 다 플릿으로 · 용량 점점 늘리고 · 결국 시간당 착지 50» — 12 → 16: impl alone asks 11 (38 goals/slot),
   # land/test demand comes on top; budget pace (month 767/2143 USD at 12-07 03:46Z) and the idle 30 min retire still bound it.
-  max_workers: 16                    # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
+  # 대표 12-08 07:0x «스팟 VM 을 그동안 더 많이 쓰고 있어주세요» — mbp 반출(07:10) · minim5 정비로 로컬 게이트가 msb1 하나 → 16 → 20;
+  # budget pace (month 619/2143 USD at 12-07 21:14Z · spend 4%) and the idle 30 min retire still bound it.
+  max_workers: 20                    # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
   idle:
     load_per_cpu_max: 0.10
     idle_min: 30                     # a ready spot worker idle this long (no lease, no load) is retired

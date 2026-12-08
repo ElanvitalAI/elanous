@@ -18,6 +18,10 @@ export interface ProbePorts {
   /** One tiny turn on an ACP brain (`claude:` / `agy:` model ref) → null = answered · text = the error. */
   ping(model: string, timeoutSec: number): Promise<string | null>;
   pingModel(provider: string, policy: BrainDoorPolicy): string | null;
+  /** REVIEW-TERRA-LOCAL-SLOT: the codex accounts this host holds a credential for (the codex account store · names only, never a
+   *  token). Absent = not asked. 12-09: team · third were re-logged on mshq only, but the door knew one host-wide '*' sign-in and
+   *  mapped it to `default` (100 % until 12-10) — so terra had «no brain» on every host while two accounts had room. */
+  codexAccounts?(): readonly string[];
 }
 
 export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: string, ports: ProbePorts, opts: { ping: boolean; nowMs: number }): Promise<ProbeRow[]> {
@@ -29,8 +33,15 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     const provider = d.agent ? d.agent.cli : DETECT_USAGE[d.provider];
     if (!provider || seen.has(provider)) continue;
     seen.add(provider);
-    const signedIn = d.agent ? d.agent.loggedIn : d.available;
+    let signedIn = d.agent ? d.agent.loggedIn : d.available;
     if (signedIn !== null) door.signin(host, provider, signedIn, 'brain-door.probe');
+    // Per-account sign-in: every codex account with a stored credential here is signed in on THIS host (the door then picks the
+    // account with room · forHostRoute keeps only accounts whose own sign-in fact is on the host).
+    if (provider === 'codex' && signedIn === true && ports.codexAccounts) {
+      let names: readonly string[] = [];
+      try { names = ports.codexAccounts(); } catch { names = []; }
+      for (const account of new Set(names)) if (account) door.signin(host, provider, true, 'brain-door.probe', account);
+    }
     let ping: ProbeRow['ping'] = 'skipped'; let detail: string | null = null;
     const model = ports.pingModel(provider, policy);
     // an UNKNOWN sign-in (agy answers loggedIn=null on aws2 · KD run7) is exactly when the one tiny turn must decide
@@ -39,6 +50,12 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
       const lastMs = Math.max(-Infinity, ...book.flatMap(r => [r.lastOkAt, r.lastFail?.at].filter((x): x is string => !!x).map(x => Date.parse(x))));
       if (opts.nowMs - lastMs > policy.staleAfterMin * 60_000) {
         const err = await ports.ping(model, policy.pingTimeoutSec).catch((e: unknown) => String(e));
+        // agy can report an unknown sign-in before its ACP turn reveals the login failure.
+        // The body-specific signal belongs to this host, not to the account's quota.
+        if (provider === 'agy' && err && /\bSilent sign-in failed\b/iu.test(err)) {
+          signedIn = false;
+          door.signin(host, provider, false, 'brain-door.probe');
+        }
         door.report({ host, candidate: { id: `probe:${provider}`, provider }, result: err === null ? { ok: true } : { ok: false, error: err }, consumer: 'brain-door.probe' });
         ping = err === null ? 'ok' : 'fail'; detail = err ? err.slice(0, 160) : null;
       }
@@ -52,6 +69,10 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
 export function liveProbePorts(): ProbePorts {
   return {
     async detect() { return (await import('../../llm/provider-detect.js')).detectProviders(); },
+    codexAccounts() {
+      const { listCodexAccountsInStore } = require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js');
+      return listCodexAccountsInStore().map(a => a.name);
+    },
     pingModel(provider, policy) {
       // brain-door.yaml providers.<p>.ping_route — the ACP route a body of that vendor would think with
       try {

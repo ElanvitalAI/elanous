@@ -45,7 +45,7 @@ wake:
   max_wait_min: 10
 heartbeat_every_min: 10
 voice:
-  per_hour_max: 6
+  per_hour_max: 30
   role: coordinator
   model: brain-high-voice
 escalate_after_min: 60
@@ -62,6 +62,8 @@ policies:
   idle_floor_hands: 3
   idle_floor_min: 30
   working_hands_ratio_min: 0.8
+  fleet_goals_to_pr_ratio_min: 0.3
+  fleet_prs_30m_min: 15
   blocked_hands_max: 0
   blocked_hands_incident_min: 30
   hand_switch_p50_max_min: 3
@@ -93,6 +95,13 @@ policies:
   unhealthy_lease_stale_min: 20
   unhealthy_lease_release_min: 30
   assign_to_pr_45m_ratio_min: 0.7
+  tick_budget_sec: 45
+  thread_assign_budget_sec: 25
+  thread_claim_budget_sec: 20
+  thread_assign_lag_target_min: 15
+  thread_claim_lag_target_min: 15
+  thread_backlog_ticks: 3
+  dsp_stall_after_min: 15
 authority:
   executes:
     - assign
@@ -112,4 +121,9 @@ authority:
     - claim_start_min
     - max_per_tick
     - cooldown_min
+    - tick_budget_sec
+    - thread_assign_budget_sec
+    - thread_claim_budget_sec
+    - thread_backlog_ticks
+    - dsp_stall_after_min
   respect_hold: true

@@ -1,0 +1,5 @@
+version: 1
+domain: weekly-rnd-rollup
+workflow: workflow.yaml
+judges:
+  artifact: { describe: "The graph published a valid artifact from this attempt", envelopes: true }

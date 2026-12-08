@@ -123,13 +123,56 @@ async function bodyLine(graph: string | null, repo: string): Promise<string> {
 
 /** The live body port: one unit = one harness-graph run (runGraph over the YAML's own units) · receptor facts in context.world ·
  *  run-doctor supervises (up = its resident contract file is fresh · unobserved or stale = down → the Elan as captain). */
-function liveGraphBody(stateRoot: string): import('./elan-life.js').ElanGraphBodyPort {
+type GraphPart = Pick<import('../../kit/elan-organ/live.js').LiveElanRequest, 'role' | 'upstream'>;
+
+export function liveGraphBody(stateRoot: string, cwd?: string, template?: string, part?: GraphPart,
+  plugin?: string): import('./elan-life.js').ElanGraphBodyPort {
   return async ({ elan, unit, ask, graph, world, workdir, attempt }) => {
     const { runHarnessBody } = await import('../../kit/elan-mission/harness-body.js');
+    let handlers: import('../../graph-runner/in-process-registry.js').InProcessHandlerRegistry | undefined;
+    let packRoot: string | undefined;
+    if (graph.startsWith('plugin:')) {
+      const name = graph.slice('plugin:'.length);
+      if (!plugin || !/^[a-z][a-z0-9-]*$/u.test(plugin) || !/^[a-z][a-z0-9-]*$/u.test(name) || !workdir || !part || !cwd)
+        throw new Error('Plugin graph requires a bundled organ, project folder and workdir');
+      const { loadDeclaredPluginHandler } = await import('../../plugins/core/declared-handler.js');
+      const bundled = join(REPO, 'plugins');
+      const holds = (pack: string) => existsSync(join(pack, 'graphs', 'loop-agents', '_templates', template ?? '', 'agent.yaml'));
+      // ORGAN-HTML-REPORT: a pack installed in the user's universe (a customer pack kept out of the repo) runs its graph too —
+      // its own code is never loaded: its nodes use the built-in handlers (organ-html-report …) or a bundled pack's handler of
+      // the graph's name (reviewed code). A bundled pack keeps its own declared handler.
+      let installed = false;
+      packRoot = join(bundled, plugin);
+      if (!holds(packRoot)) {
+        const { installedOrganPacks } = await import('../../kit/elan-organ/organ-packs.js');
+        const found = installedOrganPacks(stateRoot).find(p => p.plugin === plugin);
+        if (!found || !holds(found.pkg)) throw new Error('Plugin graph template is unavailable in the bundled or installed organ');
+        packRoot = found.pkg; installed = true;
+      }
+      graph = join(packRoot, 'graphs', name + '.yaml');
+      type Handler = import('../../graph-runner/in-process-registry.js').InProcessHandler;
+      type Bookforge = import('../../graph-runner/capability-providers/bookforge-app-docs.js').BookforgePdfResult;
+      const handler = await loadDeclaredPluginHandler<(context: Parameters<Handler>[0] & {
+        renderBookforge?: (book: string) => Promise<Bookforge>;
+      }) => ReturnType<Handler>>(bundled, name, installed ? undefined : plugin);
+      // a graph without a pack handler runs on the built-in handlers alone (the graph runner refuses an unknown handler: name)
+      handlers = handler ? { [name]: context => handler({
+        ...context,
+        async renderBookforge(book) {
+          const { listInstalledPlugins } = await import('../../plugins/install/plugin-install.js');
+          if (!listInstalledPlugins(stateRoot).some(installed => installed.name === 'bookforge'))
+            throw new Error('Bookforge 플러그인 미설치');
+          const { skillTools } = await import('../../kit/skill-tool/declarations.js');
+          const { skillToolRunner } = await import('../../kit/skill-tool/runner.js');
+          const runner = skillToolRunner(skillTools(stateRoot), { secret: async () => undefined });
+          return await runner.run('bookforge', { manuscript: book, style: 'business' }, book) as Bookforge;
+        },
+      }) } : {};
+    }
     const supervisorUp = await runDoctorUp(stateRoot);
     const r = await runHarnessBody({ graph, root: join(stateRoot, 'elans', elan), runId: `${elan}-${unit.replace(/[^A-Za-z0-9-]+/gu, '-').slice(0, 40)}-a${attempt}`, ask,
-      context: { unit, world: { name: world.name, organs: world.organs, locations: world.locations, secrets: world.secrets }, ...(workdir ? { workdir } : {}) },
-      supervisorUp, elan });
+      context: { unit, ...(part ? { part, projectRoot: cwd, elan, template, attempt } : {}), ...(packRoot ? { packRoot } : {}), world: { name: world.name, organs: world.organs, locations: world.locations, secrets: world.secrets }, ...(workdir ? { workdir } : {}) },
+      supervisorUp, elan, ...(handlers ? { handlers } : {}) });
     return { ok: r.ok, outcome: r.outcome, summary: r.summary, path: r.path, autopsies: r.autopsies, supervisor: r.supervisor.acting };
   };
 }
@@ -163,7 +206,7 @@ async function runOne(template: string, opts: { goal: string; doneWhen: string[]
  *  lint the template · the minimal world ⊕ this universe's world guide · the one assignment door on its organs · its own ledger
  *  claim (lease) · its own memory · the workdir contract read from the world. `model` = the brain the organ chose (fleet
  *  params.model on the `eln-model` runtime · claude:/agy: = their ACP subscription) · null = the runtime default. */
-export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string; approval?: import('./elan-life.js').ApprovalPort } = {}):
+export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string; part?: GraphPart; approval?: import('./elan-life.js').ApprovalPort } = {}):
   Promise<{ readonly handle: import('./elan-life.js').ElanHandle; close(): void } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }> {
   const { lintAgentDir } = await import('../v3/agent-yaml.js');
   const { liveStateRoot } = await import('../live.js');
@@ -226,6 +269,8 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
     })();
     const { configuredElanRemote } = await import('./remote-client.js');
     const remote = configuredElanRemote(stateRoot);
+    const { installedOrganPacks, packTemplatesDir } = await import('../../kit/elan-organ/organ-packs.js');
+    const plugin = installedOrganPacks(stateRoot).find(p => join(packTemplatesDir(p.pkg), template) === dir)?.plugin;
     const h = await startElan(req, {
       ...(remote ? { remote } : {}),
       template: lint.compiled, fleet, ...(overflowFleet ? { overflowFleet } : {}), worldGuide: null, minimalWorld: () => world,
@@ -239,7 +284,7 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
       holder: `cli-${process.pid}-${randomUUID().slice(0, 8)}`,
       // the contract is read from the world (receptor) — never from goal text or PATH
       workdir: { policy: wd.policy, resolve: ({ id, world: w }) => { const c = wd.fromWorld(id, w.workdir); return model ? { ...c, env: { ...c.env, ELANOUS_LLM_MODEL: model } } : c; } },
-      graphBody: liveGraphBody(stateRoot),
+      graphBody: liveGraphBody(stateRoot, cwd, template, opts.part, plugin),
     });
     if ('refused' in h) { store.close(); return { refused: `refused — ${h.refused}`, ...(h.busy ? { busy: true } : {}) }; }
     let closed = false;
@@ -401,6 +446,15 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const repo = unitsFile || mission.line ? { root: null, slug: null } : (await import('../../land-graph/land-repo.js')).liveLandRepo();
   // ELAN-CAPTAIN-DECOMPOSE: a mission line → the captain's one turn (profile brains · the project folder's facts, cited) → units
   let spec = organ.spec;
+  const stagedUnitError = (planned: readonly (typeof units)[number][]): string | null => {
+    if (!spec.members.some(m => m.after?.length)) return null;
+    for (const member of spec.members) {
+      if (member.kind !== 'task') continue;
+      const count = planned.filter(unit => unit.role === member.role).length;
+      if (count !== 1) return `staged organ requires exactly one unit per task role: ${member.role} has ${count}`;
+    }
+    return null;
+  };
   let decomposed: Record<string, unknown> | null = null;
   const { readOrganState: readPreviousOrgan } = await import('../../kit/elan-organ/store.js');
   const previous = mission.resume ? readPreviousOrgan(stateRoot, id) : null;
@@ -410,6 +464,8 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     const d = await (ports.decompose ?? captainDecompose)(stateRoot, organ.spec, mission.line, mission.context ?? null, mission.profile ?? 'auto', json);
     if ('error' in d) return fail(2, d.error);
     units = d.units as typeof units; spec = d.spec; decomposed = d.record;
+    const error = stagedUnitError(units);
+    if (error) return fail(2, error);
     // --max-ticks 0 = the captain's plan only (no Elan starts): the units and their cites, then stop
     if (maxTicksOpt === 0) { (json ? console.error : console.log)(JSON.stringify({ units, cites: d.record.cites, refused: d.record.refused }, null, 1)); out({ outcome: 'ok', formed: false, plan: d.record }); return 0; }
   } else if (unitsFile) {
@@ -423,6 +479,8 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     if (!existsSync(unitsFile)) return fail(2, `--units ${unitsFile}: no such file`);
     try { units = JSON.parse(readFileSync(unitsFile, 'utf8')) as typeof units; } catch (e) { return fail(2, `${unitsFile}: ${(e as Error).message}`); }
     if (!Array.isArray(units) || units.some(u => typeof u?.id !== 'string' || typeof u?.goal !== 'string')) return fail(2, 'every unit needs id and goal');
+    const error = stagedUnitError(units);
+    if (error) return fail(2, error);
   } else {
     if (organ.spec.form.source !== 'land-ledger-refused') return fail(2, `organ ${id}: form.source ${organ.spec.form.source} has no unit former — pass --units <file>`);
     const { pregateGreenDir, findPregateReceipt } = await import('../../commitment/pregate-receipt-dir.js');
@@ -445,7 +503,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     units = [...f.units];
     for (const u of f.units) heads.set(u.id, u.head);
   }
-  const cwd = mission.stageRef ? mission.folder : (!unitsFile ? repo.root : undefined);
+  const cwd = mission.context ? resolve(mission.context) : mission.stageRef ? mission.folder : (!unitsFile ? repo.root ?? undefined : undefined);
   const deps = await (ports.deps ?? liveOrganDeps)(spec, stateRoot, { ...(cwd ? { cwd } : {}), print: (l) => (json ? console.error : console.log)(l) });
   {
     const { confirmOrganSlotStopped, organOwnerGone, STALE_ORGAN_OWNER } = await import('../../kit/elan-organ/store.js');
@@ -474,10 +532,17 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const { ledger: stopLedger } = await core(stateRoot, process.cwd());
   const { loadOrganRetryPolicy } = await import('../../kit/elan-organ/retry.js');
   const { stop: stopPolicy } = loadOrganRetryPolicy();
+  const packFolder = organ.source.startsWith('plugin:') ? resolve(organ.dir, '../../../..') : undefined;
   const { processBirthId } = await import('../../self-dev/run-store.js');
   const start = processBirthId(process.pid);
   const owner = { pid: process.pid, host: hostname(), ...(start ? { start } : {}) };
   const tracked: typeof deps = { ...deps, emit: mf.wrap(recordStartedUnits(stateRoot, id, heads, deps.emit)),
+    ...(packFolder ? { start: async (req: import('../../kit/elan-organ/live.js').LiveElanRequest) => {
+      const department = resolve(elanTemplateDir(req.template));
+      const knowhow = join(department, 'knowhow.md');
+      const instructions = existsSync(knowhow) ? readFileSync(knowhow, 'utf8') : '';
+      return deps.start(instructions ? { ...req, goal: `${req.goal}\n\nProduct policies folder: ${join(REPO, 'graphs', 'policies')}\n\nDepartment instructions:\n${instructions}` } : req);
+    } } : {}),
     tick: async (facts, now, ports) => {
       const generation = (ports.ownerGeneration ?? 0) + (ports.ownerPhase === 'active' ? 0 : 1);
       const result = await deps.tick({ ...facts, generationOwner: { ...owner, runId: mission.stageRef ?? `${id}/g${generation}` } }, now, ports);
@@ -491,7 +556,11 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const shutdownTicks = Math.floor(graceMs / tickEveryMs) + 3;
   const maxTicks = organMaxTicks(spec, tickEveryMs, maxTicksOpt)
     + (maxTicksOpt !== null && Number.isFinite(maxTicksOpt) && maxTicksOpt > 0 ? 0 : shutdownTicks);
-  const r = await driveLiveOrgan({ spec, units, maxTicks, tickEveryMs, ...(mission.supersedeStaleOnly ? { startDormant: true } : {}) }, tracked);
+  const r = await driveLiveOrgan({ spec, units, maxTicks, tickEveryMs,
+    ...(mission.supersedeStaleOnly ? { startDormant: true } : {}),
+    ...(mission.folder ? { missionFolder: resolve(mission.folder) } : {}),
+    ...(packFolder ? { packFolder } : {}),
+  }, tracked);
   const settled = await mf.settle();
   const aggregate = r.aggregates.at(-1);
   const line = `${id}: ${r.dissolved ? `dissolved · ${r.note?.reason}` : `not dissolved after ${r.ticks} ticks`} · Elans ${r.elans.map(e => `${e.role}=${e.elan}@${e.brain.route}:${e.end}`).join(' ')} · package ${r.aggregates.at(-1)?.outcome ?? '-'} · ${r.delivered ? 'delivered' : 'not delivered'}`;
@@ -716,6 +785,24 @@ const collectOpt = (v: string, prev: string[]): string[] => [...prev, v];
 
 export function registerElanCommands(program: Command): void {
   const elan = program.command('elan').description('Elans — task agents with their own body: wake on a goal, grow organs as needed, finish by done-when, clean up, remember, sleep');
+  elan.command('inquiry').description('Prepare a public inquiry brief and store contact details separately')
+    .command('normalize')
+    .requiredOption('--input <json>', 'Read a JSON file or an inline JSON object')
+    .requiredOption('--out <dir>', 'Write the normalized inquiry to this folder')
+    .option('--json', 'Print the decision and public inquiry as JSON')
+    .action(async (o: { input: string; out: string; json?: boolean }) => {
+      try {
+        const { normalizeInquiry } = await import('../../kit/inquiry/normalize.js');
+        const raw = o.input.trimStart().startsWith('{') ? o.input : readFileSync(o.input, 'utf8');
+        let input: unknown;
+        try { input = JSON.parse(raw); } catch { throw new Error('Inquiry input must be valid JSON.'); }
+        const result = normalizeInquiry(input, o.out);
+        console.log(o.json ? JSON.stringify(result) : `Inquiry decision: ${result.decision}`);
+      } catch (e) {
+        console.error(`eln elan inquiry normalize: ${(e as Error).message}`);
+        process.exitCode = 1;
+      }
+    });
   elan.command('run <template>')
     .description('Start an Elan of a template (graphs/loop-agents/_templates/<template>) on one goal and wait for its result envelope')
     .requiredOption('--goal <text>', 'What to do')

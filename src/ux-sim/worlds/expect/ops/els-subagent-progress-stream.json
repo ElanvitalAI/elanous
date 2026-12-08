@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-SUBAGENT-PROGRESS-STREAM": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The real runner and ELS child dispatcher show progress in child scrollback during a tool call, clip long output, and ignore late progress. The runner also completes with the transport unavailable."
+    }
+  }
+}

@@ -701,7 +701,11 @@ export function listAllLoops(opts: LoopRegistryOptions = {}): AllLoopEntry[] {
     const dueAt = cron ? dueBefore(cron, now) : null;
     const installed = rows.filter(row => loop.jobs.some(item => item.id === row.id));
     const fenceRole = installed.map(row => cronFenceRole(row.command ?? '')).find((role): role is string => !!role);
-    const graphDoc = parseYaml(readFileSync(join(resolve(opts.root ?? defaultLoopRoot()), loop.file), 'utf8')) as Record<string, unknown> | null;
+    // LOOP-STATUS-ROOT-ISOLATION: a graph that cannot be re-read now (removed · unreadable · half-written) loses only its
+    // optional header fields; it never stops the aggregate of every other loop.
+    let graphDoc: Record<string, unknown> | null = null;
+    try { graphDoc = parseYaml(readFileSync(join(resolve(opts.root ?? defaultLoopRoot()), loop.file), 'utf8')) as Record<string, unknown> | null; }
+    catch (error) { debug.log('loops.registry', 'graph-reread-failed', { id: loop.id, file: loop.file, error: String(error).slice(0, 200) }); }
     const header = graphDoc?.loop && typeof graphDoc.loop === 'object' && !Array.isArray(graphDoc.loop)
       ? graphDoc.loop as Record<string, unknown> : {};
     const declaredHost = typeof header.host === 'string' && header.host ? header.host : undefined;

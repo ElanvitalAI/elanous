@@ -27,6 +27,28 @@ describe('failedRunReason (pure)', () => {
     expect(failedRunReason([{ nodeId: 'check', ok: true, output: '{"outcome":"fail"}' }], 'failed')).toBe('no-reason: node check routed to failed (outcome fail) without a reason');
     expect(failedRunReason([], 'failed')).toBe('no-reason: run ended at failed before any node ran');
   });
+  test('TRIGGER-HEALTH-1208 scene: a cleanup node routed to failed — the earlier node whose outcome sent the run there is named', () => {
+    // res-burst-lease 12-07: route → pool_pick → pool_start {"outcome":"fail"} (exit 0) → fail (marks host failed · ok) → failed.
+    // The card said «no-reason: node fail routed to failed (outcome ok)» ten times; the cause was pool_start on a deleted VM.
+    expect(failedRunReason([
+      { nodeId: 'route', ok: true, output: '{"outcome":"none"}' },
+      { nodeId: 'pool_pick', ok: true, output: '{"outcome":"picked","host":"aws3"}' },
+      { nodeId: 'pool_start', ok: true, output: '{"outcome":"fail","why":"aws3: not in the cloud-vm map"}' },
+      { nodeId: 'fail', ok: true, output: '{"outcome":"ok"}' },
+      { nodeId: 'failed', ok: true },
+    ], 'failed')).toBe('pool_start: aws3: not in the cloud-vm map');
+    // rail 12-07: update-all {"outcome":"fail"} without a why → unlock-fail ok → failed: the outcome and the path are named.
+    expect(failedRunReason([
+      { nodeId: 'lock', ok: true, output: '{"outcome":"ok"}' },
+      { nodeId: 'update-all', ok: true, output: '{"outcome":"fail"}' },
+      { nodeId: 'unlock-fail', ok: true, output: '{"outcome":"ok"}' },
+    ], 'failed')).toBe('update-all: outcome fail (no reason given) → unlock-fail → failed');
+    // nothing upstream said fail: the explicit marker stays.
+    expect(failedRunReason([
+      { nodeId: 'lock', ok: true, output: '{"outcome":"ok"}' },
+      { nodeId: 'unlock-fail', ok: true, output: '{"outcome":"ok"}' },
+    ], 'failed')).toBe('no-reason: node unlock-fail routed to failed (outcome ok) without a reason');
+  });
 });
 
 describe('runner: the run state carries the reason (the trigger registry error column reads it)', () => {

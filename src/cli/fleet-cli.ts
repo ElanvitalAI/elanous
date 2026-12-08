@@ -1,3 +1,5 @@
+import { readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import * as ui from '../ui.js';
 import { discoverCloudResources } from '../fleet/cloud-resource-discovery.js';
@@ -106,20 +108,44 @@ export function registerFleetCommands(program: Command): void {
   fleetCmd
     .command('batch')
     .description('Run N goals in parallel as child-harness capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
-    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?, deliverable?, completion?} (pr = the open PR the goal repairs on its own branch · deliverable/completion = what the goal makes · none = code) or one goal per line («-» = stdin)')
+    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?, deliverable?, completion?, contract?} (pr = the open PR the goal repairs on its own branch · deliverable/completion = what the goal makes · none = code) or one goal per line («-» = stdin)')
     .option('--kind <driver>', 'Fleet driver', 'child-harness')
     .option('--repo <abs>', 'Repo the capsules branch from (absolute · default: current directory)')
     .option('--llm-slots <n>', 'LLM calls that may run at once (default: not limiting)')
     .option('--dry-run', 'Print the plan (slots · lanes · placement) without spawning')
     .option('--json', 'Print the plan and the envelopes as JSON')
     .action(async (opts: { goalsFile: string; kind: string; repo?: string; llmSlots?: string; dryRun?: boolean; json?: boolean }) => {
-      const { readFileSync } = await import('node:fs');
-      const { join, resolve } = await import('node:path');
+      const entry = process.argv[1];
+      const startVersionRoot = entry && ['elanous.mjs', 'els.mjs'].includes(basename(entry))
+        ? dirname(dirname(realpathSync(entry)))
+        : realpathSync(resolve(import.meta.dir, '../..'));
       const batch = await import('../worker/fleet-batch.js');
       const text = readFileSync(opts.goalsFile === '-' ? 0 : opts.goalsFile, 'utf8');
-      let goals: ReturnType<typeof parseGoalsText>;
-      try { goals = parseGoalsText(text); } catch (e) { console.error(`eln fleet batch: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; return; }
-      if (goals.length === 0) { console.error('eln fleet batch: no goals in the goals file'); process.exitCode = 1; return; }
+      let rawGoals: ReturnType<typeof parseGoalsText>;
+      try { rawGoals = parseGoalsText(text); } catch (e) { console.error(`eln fleet batch: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; return; }
+      if (rawGoals.length === 0) { console.error('eln fleet batch: no goals in the goals file'); process.exitCode = 1; return; }
+      const repo = resolve(opts.repo ?? process.cwd());
+      const { contractFromGoal } = await import('../kit/goal-contract/index.js');
+      const { principlesDoor } = await import('../kit/principles-lint/live.js');
+      const refused: import('../worker/fleet-batch.js').BatchEnvelope[] = [];
+      const goals = rawGoals.flatMap((goal, i) => {
+        const id = goal.id?.trim() || `g${i + 1}`;
+        const contract = contractFromGoal(goal);
+        try {
+          principlesDoor('launch', { subject: 'goal', id, evidenceTags: [], contract, goalText: [goal.goal, ...(goal.files ?? [])].join('\n'), repoRoot: repo });
+          if ('error' in contract) throw new Error(contract.error);
+        } catch (e) {
+          refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: e instanceof Error ? e.message : String(e), left: [] });
+          return [];
+        }
+        return [{ ...goal, id, contract: contract.value }];
+      });
+      if (goals.length === 0) {
+        if (opts.json) await writeStdoutJson(JSON.stringify({ envelopes: refused }) + '\n');
+        else for (const e of refused) console.error(`[refused] ${e.id} · ${e.summary}`);
+        process.exitCode = 1;
+        return;
+      }
       const policy = batch.loadFleetBatchPolicy();
       const host = batch.liveBatchHost();
       const { declaredHqHost } = await import('../hq/declaration.js');
@@ -130,7 +156,6 @@ export function registerFleetCommands(program: Command): void {
         try { byHost = (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost; } catch { /* refused below with the reason */ }
       }
       const llmSlots = opts.llmSlots !== undefined && /^\d+$/.test(opts.llmSlots) ? Number(opts.llmSlots) : null;
-      const repo = resolve(opts.repo ?? process.cwd());
       // ELAN-WORKDIR-CONTRACT: one run contract for the whole batch (universe · eln · env from this process, never PATH)
       const wd = await import('../worker/workdir-contract.js');
       const { loadWorkerFleetPolicy } = await import('../worker/fleet.js');
@@ -140,7 +165,7 @@ export function registerFleetCommands(program: Command): void {
         worktreeRoot: ch?.workspaceDir ?? null, salvageRoot: ch?.salvageDir ?? null }, wpolicy);
       // FLEET-BATCH-GOAL-DELIVERABLE: the kinds a goal may name (a goal naming none stays a code body)
       const bodyKinds = goals.some((g) => g.deliverable || g.completion) ? await batch.loadBatchBodyKinds() : null;
-      const common = { goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo }, bodyKinds,
+      const common = { startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
       let result;
       if (opts.dryRun) result = await batch.runFleetBatch({ ...common, dryRun: true, fleet: { spawn: async () => ({ ok: false, refused: 'dry run', selection: null }), collect: async () => ({ refused: 'dry run' }), stop: async () => ({ ok: false, refused: 'dry run' }) } });
@@ -207,6 +232,7 @@ export function registerFleetCommands(program: Command): void {
           }));
         } finally { process.off('SIGINT', onSig); store.close(); }
       }
+      result = { ...result, envelopes: [...refused, ...result.envelopes], summary: refused.length ? `${result.summary} · launch refused ${refused.length}` : result.summary };
       if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
       else {
         const s = result.plan.slots;
@@ -246,14 +272,14 @@ export function registerFleetCommands(program: Command): void {
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string }[] {
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -265,7 +291,7 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
       }
       const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
-      return [{ goal: o.goal, ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
+      return [{ goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
         ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),

@@ -15,7 +15,8 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { security4Hits } from '../judge-butler/done-when.js';
-import { legacyReviewSecurity } from './land-graph.js';
+import { legacyReviewSecurityCount } from './land-graph.js';
+import { liveSecurityReviewState } from './security-review-policy.js';
 import type { IdentityMatch, ReceiptKind } from '../kit/receipt-identity/index.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -26,12 +27,23 @@ export interface ReviewHoldPolicy {
   readonly requireStatuses: readonly string[];
   readonly minCandidates: number;
   readonly security4PathContact: boolean;
+  /** TRAIN-LANES ① (12-07 #43837): path prefixes whose changes cannot carry a security-4 defect (docs). A PR whose every changed
+   *  path sits under one of them and touches no security-4 path is security-4 not-applicable — the pregate heuristic
+   *  (REVIEW_REQUIRED candidates · no candidate scan) does not bind it. An unreadable receipt still fails closed. Absent = []. */
+  readonly heuristicExemptPrefixes?: readonly string[];
   readonly clearVerdicts: readonly string[];
   readonly failVerdicts: readonly string[];
   readonly failBlocksHead: boolean;
   /** REVIEW-FAIL-SECURITY-ONLY (대표 «Terra 지적은 보안4 실결함만 구속 · 나머지는 알아서 진행»): a FAIL whose review counted 0
    *  security-4 findings admits the head (its must stays on the review ledger as FU) · unknown count = still blocks (fail closed). */
   readonly failBlocksSecurityOnly: boolean;
+  /** REVIEW-LEGACY-SEC-COUNT: minutes a legacy projection and a ledger row of the same head, verdict, reviewer, and must count may lie apart and still be one
+   *  review (the projection then takes the ledger's security-4 count) · null = never paired (an omitted count that needs a pair stays unknown). */
+  readonly legacyPairMin: number | null;
+  /** SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x «PASS/WARN 이면 clear»): true = a classified (#43779 proof) review whose verdict is a clear
+   *  verdict still blocks until its core proof settles · false = a PASS/WARN with 0 security-4 findings clears (the unsettled core
+   *  proof stays on the review ledger as FU). Absent = true (the #43779 rule). */
+  readonly proofBlocksClearVerdict: boolean;
   readonly waiverLedger: string;
   readonly waiverActors: readonly string[];
   /** LAND-REVIEW-WAIVER-DELEGATION: `by` prefix of a waiver written by a signed standing delegation (graphs/policies/
@@ -89,10 +101,13 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
     requireStatuses: strs(req, 'pregate_status', 'require_review.'),
     minCandidates: min,
     security4PathContact: bool(req, 'security4_path_contact', 'require_review.'),
+    heuristicExemptPrefixes: req.heuristic_exempt_prefixes === undefined ? [] : strs(req, 'heuristic_exempt_prefixes', 'require_review.').filter(x => x.trim() !== ''),
     clearVerdicts: strs(p, 'clear_verdicts', '').map(s => s.toLowerCase()),
     failVerdicts: strs(p, 'fail_verdicts', '').map(s => s.toLowerCase()),
     failBlocksHead: bool(p, 'fail_blocks_head', ''),
     failBlocksSecurityOnly: p.fail_blocks_security_only === undefined ? false : bool(p, 'fail_blocks_security_only', ''),
+    legacyPairMin: typeof p.legacy_pair_min === 'number' && Number.isFinite(p.legacy_pair_min) && p.legacy_pair_min > 0 ? p.legacy_pair_min : null,
+    proofBlocksClearVerdict: p.proof_blocks_clear_verdict === undefined ? true : bool(p, 'proof_blocks_clear_verdict', ''),
     waiverLedger: waiver.ledger,
     waiverActors: strs(waiver, 'actors', 'waiver.').map(s => s.toUpperCase()),
     delegatedActorPrefix: waiver.delegated_actor_prefix === undefined ? null
@@ -160,6 +175,8 @@ export interface ReviewHoldFacts {
   readonly landHold: string | null;
   /** null = no receipt (the land graph waits on the receipt itself) · 'unreadable' = named but unreadable → review required. */
   readonly pregateSecurity: PregateSecurity | null;
+  /** Skip the security-4 path contact wait while the security-review policy is advisory. */
+  readonly postLand?: boolean;
   /** Every completed review of this PR, any head, oldest first. */
   readonly reviews: readonly ReviewRecord[];
   readonly waivers: readonly ReviewWaiver[];
@@ -184,14 +201,22 @@ export function heldMark(pr: { readonly title: string; readonly labels?: readonl
   return marker ? `title ${marker}` : null;
 }
 
+/** TRAIN-LANES ①: every changed path is under an exempt prefix and none is a security-4 path (the one canonical table · docs are
+ *  never security-4 there). An empty file list is never not-applicable (nothing to judge = fail closed to the receipt). */
+export function securityNotApplicable(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'heuristicExemptPrefixes'>): boolean {
+  const prefixes = policy.heuristicExemptPrefixes ?? [];
+  return files.length > 0 && prefixes.length > 0 && files.every(f => prefixes.some(p => f.startsWith(p))) && security4Hits([...files]).length === 0;
+}
+
 /** Does this PR need a clearing review before it lands? */
-export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files'>, policy: ReviewHoldPolicy): string | null {
-  if (policy.security4PathContact) {
+export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand'>, policy: ReviewHoldPolicy): string | null {
+  if (!f.postLand && policy.security4PathContact) {
     const hit = security4Hits([...f.files]);
     if (hit.length) return `security-4 ${hit.slice(0, 3).join(', ')}`;
   }
   const s = f.pregateSecurity;
   if (s === 'unreadable') return 'pregate receipt security block unreadable (fail closed)';
+  if (securityNotApplicable(f.files, policy)) return null;
   if (s && s.scanned === false) return 'Security review required because the receipt has no candidate scan';
   if (s && policy.requireStatuses.includes(s.status) && s.candidates >= policy.minCandidates) return `pregate security=${s.status} (${s.candidates} candidates)`;
   return null;
@@ -222,7 +247,10 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   const verdict = (r: ReviewRecord) => r.verdict.toLowerCase();
   // REVIEW-FAIL-SECURITY-ONLY: a FAIL with a counted 0 security-4 findings is a non-blocking FAIL — it clears like a WARN.
   const nonSecurityFail = (r: ReviewRecord) => r.proof === undefined && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r)) && r.security === 0;
-  const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
+  // SEC4-REVIEW-PATH-ONLY: a classified PASS/WARN with 0 security-4 findings clears when the policy says so (core proof → FU).
+  // Only a counted 0 clears — an unknown count (no securityFindings on the row) blocks, fail closed like nonSecurityFail.
+  const proofClear = (r: ReviewRecord) => !!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && r.security === 0;
+  const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true && !proofClear(r) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
   const mine = f.reviews.filter(r => r.head === f.head || (!r.proof && ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same));
   const fails = mine.filter(isFail);
   const newestFailMs = fails.length ? Math.max(...fails.map(r => Date.parse(r.at)).filter(Number.isFinite)) : -Infinity;
@@ -244,7 +272,7 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   if (!need) return { admit: true, via: 'not-required', why: 'review not required' };
   // An unreadable receipt security block is not cleared by a review either: re-run pregate (or a CROWN/OP waiver above).
   if (f.pregateSecurity === 'unreadable') return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
-  const clears = mine.filter(r => r.proof ? r.settled === true : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
+  const clears = mine.filter(r => r.proof ? r.settled === true || proofClear(r) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
   const clear = [...clears].reverse().find(r => r.head === f.head) ?? clears.at(-1);
   if (clear) {
     const c = carriedOf('review-clear', clear.head);
@@ -276,7 +304,24 @@ function legacyReviewAt(row: Record<string, unknown>, fd: number): string {
 
 /** Review rows of the review ledger (`<configRoot>/stage-ledger/review.jsonl`) ⊕ legacy `<configRoot>/review-results/pr-N-*.json`,
  *  by PR — every completed result, oldest first. Cached on the files' size ⊕ mtime. */
-export function createReviewIndex(configRoot: string, accept: Accept): (pr: number) => ReviewRecord[] {
+/** Pure: the ledger row (security counted) that is the same review as a legacy projection of `head` (same verdict · written within
+ *  `pairMin` minutes — land-review-hold.yaml legacy_pair_min · same reviewer model · same must count) · undefined when none pairs, more than one
+ *  review could be the pair (ambiguous), the pair did not count its findings, or pairing is off. */
+export function ledgerPairOf(ledgerRows: readonly ReviewRecord[], head: string, verdict: string, at: string, pairMin: number | null,
+  reviewer?: string, must?: number): ReviewRecord | undefined {
+  const t = Date.parse(at);
+  if (pairMin === null || !Number.isFinite(t)) return undefined;
+  const near = ledgerRows.filter(r => r.head === head && r.verdict.toLowerCase() === verdict.toLowerCase()
+    && (reviewer === undefined || r.reviewer === reviewer)
+    // the finding list is the review's fingerprint: the projection and its ledger row carry the same must count (both known)
+    && must !== undefined && r.must === must
+    && Number.isFinite(Date.parse(r.at)) && Math.abs(Date.parse(r.at) - t) <= pairMin * 60_000);
+  // exactly one candidate, and it counted its findings · two or more reviews in the window = ambiguous → unknown (fail closed)
+  return near.length === 1 && near[0]!.security !== undefined ? near[0] : undefined;
+}
+
+export function createReviewIndex(configRoot: string, accept: Accept,
+  pairMin: () => number | null = () => { try { return loadReviewHoldPolicy().legacyPairMin; } catch { return null; } }): (pr: number) => ReviewRecord[] {
   const ledger = join(configRoot, 'stage-ledger', 'review.jsonl');
   const legacyDir = join(configRoot, 'review-results');
   let cache: { key: string; byPr: Map<number, ReviewRecord[]> } | null = null;
@@ -330,7 +375,8 @@ export function createReviewIndex(configRoot: string, accept: Accept): (pr: numb
     } catch { return []; }
   };
   return (pr: number) => {
-    const rows = [...(build().get(pr) ?? [])];
+    const ledgerRows = build().get(pr) ?? [];
+    const rows = [...ledgerRows];
     // Legacy projection files (one per head · may carry a review the ledger does not).
     try {
       for (const name of legacyNames(pr)) {
@@ -341,12 +387,19 @@ export function createReviewIndex(configRoot: string, accept: Accept): (pr: numb
             if (!isObj(j) || j.reviewed !== true || j.invalid === true || typeof j.verdict !== 'string' || typeof j.headCommit !== 'string') continue;
             if (!accept({ respondedModel: j.respondedModel, model: j.model })) continue;
             // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews.
-            // TRAIN-REVIEW-HOLD-LEGACY-SECURITY: the file's security axis through the land graph's one reader (absent key = 0 —
-            // the writer omits an empty list), never «unknown»: 12-06 #43076 · #43080 · #43090 Terra FAIL · security 0 parked.
             const proof = readReviewProof(j);
             if (rows.some(r => r.head === j.headCommit && r.proof)) continue;
-            rows.unshift({ ...(proof.findings ? { proof } : {}), head: j.headCommit, verdict: j.verdict, reviewer: String(j.model ?? '?'), at: legacyReviewAt(j, fd),
-              security: legacyReviewSecurity(j).length, ...(Array.isArray(j.mustFix) ? { must: j.mustFix.length } : {}) });
+            const at = legacyReviewAt(j, fd);
+            const reviewer = String(j.model ?? '?');
+            const must = Array.isArray(j.mustFix) ? j.mustFix.length : undefined;
+            const ownSecurity = legacyReviewSecurityCount(j);
+            // A standalone legacy file retains the writer's empty-list convention. With ledger evidence
+            // for this head, an omitted count needs an unambiguous pair before it can clear a FAIL.
+            const security = j.securityFindings === undefined && ownSecurity === 0 && ledgerRows.some(r => r.head === j.headCommit)
+              ? ledgerPairOf(ledgerRows, j.headCommit, j.verdict, at, pairMin(), reviewer, must)?.security
+              : ownSecurity;
+            rows.unshift({ ...(proof.findings ? { proof } : {}), head: j.headCommit, verdict: j.verdict, reviewer, at,
+              ...(security !== undefined ? { security } : {}), ...(must !== undefined ? { must } : {}) });
           } finally { closeSync(fd); }
         } catch { continue; }
       }
@@ -508,6 +561,7 @@ export function createLiveReviewHold(o: {
         pr: pr.number, head: pr.head, title: pr.title, labels: pr.labels ?? [], files: pr.files, landHold,
         // No receipt named = unreadable (fail closed): the land graph waits on the receipt before it reads this anyway.
         pregateSecurity: security,
+        postLand: policy.security4PathContact && liveSecurityReviewState(new Date()).advisory,
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
       }, policy);

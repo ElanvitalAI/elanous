@@ -1,0 +1,38 @@
+# BOOTH-LIGHTING (class demo «조명 바꿔 보기» · 내부 문서 `BOOTH-STUDIO` §3). Lighting presets for the Booth Studio
+# viewport, read by apps/desktop/src/booth-studio/lighting.ts (a malformed pack throws at load · the renderer bundle
+# inlines this file at build time). Colours are #rrggbb · intensities are three.js units · sun.position is a direction.
+version: 1
+
+# Every preset intensity is clamped into this range (the status line says when).
+intensity:
+  min: 0
+  max: 5
+
+# Spot lights over the back wall and the name board, scaled to the booth:
+#   position = panel centre x · wall height + height_offset_m · depth × (0.5 − inset_depth_ratio) toward the panel side
+#   reach (three.js distance) = max(depth × distance_depth_ratio, light→panel distance × distance_target_ratio)
+spot_geometry:
+  inset_depth_ratio: 0.25
+  height_offset_m: 0.3
+  distance_depth_ratio: 1.5
+  distance_target_ratio: 2
+
+presets:
+  # The M1 look (the values renderer.ts used before presets) — the studio opens with it.
+  - id: exhibition-hall
+    exposure: 1
+    hemisphere: { sky: '#ffffff', ground: '#d4d7de', intensity: 2.4 }
+    sun: { color: '#ffffff', intensity: 1.1, position: [0, 1, 0] }
+  - id: warm
+    exposure: 1
+    hemisphere: { sky: '#fff1dc', ground: '#d8c7b0', intensity: 2.0 }
+    sun: { color: '#ffd8a8', intensity: 1.0, position: [0.4, 1, 0.3] }
+  - id: evening-spot
+    exposure: 1
+    hemisphere: { sky: '#c9d3e6', ground: '#3a3f4b', intensity: 0.6 }
+    sun: { color: '#aab6d0', intensity: 0.3, position: [-0.3, 1, 0.2] }
+    spot: { color: '#fff4e0', intensity: 3.5, angle_deg: 35, penumbra: 0.4 }
+  - id: daylight
+    exposure: 1
+    hemisphere: { sky: '#eaf4ff', ground: '#cfd6df', intensity: 2.8 }
+    sun: { color: '#ffffff', intensity: 1.6, position: [0.6, 1, 0.8] }

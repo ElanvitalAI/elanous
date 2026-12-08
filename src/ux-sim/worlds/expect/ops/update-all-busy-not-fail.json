@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/UPDATE-ALL-BUSY-NOT-FAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Nine carried ticks take the rail success edge, the tenth clears MK, and failure paths retain rc 1."
+    }
+  }
+}

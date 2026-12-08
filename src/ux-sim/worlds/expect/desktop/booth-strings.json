@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-STRINGS-KO": {
+      "expect": "green",
+      "reason": "Korean translation and default locale",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileDeskStore, parseJobKinds, submit } from '../kit/gate-desk/index.js';
@@ -11,11 +11,26 @@ import { rehomeOne } from './receipt-rehome.js';
 import { FACTS_TTL_MS } from '../kit/resource-facts/index.js';
 import { decide } from './land-graph.js';
 import type { IdentityMatch } from '../kit/receipt-identity/index.js';
-import { createLiveReviewHold, verifyReceiptSecurity } from './review-hold.js';
+import { createLiveReviewHold, LAND_REVIEW_HOLD_POLICY_FILE, verifyReceiptSecurity } from './review-hold.js';
 import { writePregateReceipt } from '../kit/receipt/index.js';
 import { runLandTrain, type TrainPorts } from './train/body.js';
 import { loadLandTrainPolicyFile } from './train/live.js';
 import { parseLandTrainPolicy } from './train/plan.js';
+
+// SEC4-REVIEW-PATH-ONLY (대표 12-07): the shipped policy no longer asks a review for a heuristic REVIEW_REQUIRED receipt — these scenes
+// are about receipt-security recovery, so they pin the receipt trigger back on through the policy override the loader reads.
+const priorReviewHoldPolicy = process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY;
+const pinnedPolicyDir = mkdtempSync(join(tmpdir(), 'rehome-hold-policy-'));
+{
+  const pinned = join(pinnedPolicyDir, 'land-review-hold.yaml');
+  writeFileSync(pinned, readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8').replace(/^  pregate_status: \[\]$/m, '  pregate_status: [REVIEW_REQUIRED]'));
+  process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY = pinned;
+}
+afterAll(() => {
+  if (priorReviewHoldPolicy === undefined) delete process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY;
+  else process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY = priorReviewHoldPolicy;
+  rmSync(pinnedPolicyDir, { recursive: true, force: true });
+});
 
 test('re-homed receipts preserve security, recover from source, or produce a repair row', async () => {
   const root = mkdtempSync(join(tmpdir(), 'receipt-rehome-security-'));

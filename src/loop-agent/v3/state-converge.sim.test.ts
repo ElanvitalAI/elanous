@@ -38,6 +38,7 @@ exit 0
     const home = join(root, h); const inst = join(home, '.local', 'share', 'elanous', 'bin'); mkdirSync(inst, { recursive: true });
     writeFileSync(join(inst, 'elanous'), `#!/bin/sh
 case "$1 $2 $3 $4" in
+  "brain relay resident --hq") echo resident=yes ;;
   "provider codex account list") cat "$HOME/.accounts" 2>/dev/null ;;
   "agent-mission mirror push "*) T="$SIMROOT/$4"; : > "$T/.accounts"; for a in $(grep -o 'name=[a-z]*' "$HOME/.accounts" | cut -d= -f2); do echo "  $a storeKey=openai-codex:$a  source=mirror" >> "$T/.accounts"; done ;;
   "side supervisor on ") mkdir -p "$HOME/Library/LaunchAgents"; printf '%s' '${PLIST(['/x/elanous', 'side', 'serve'], { PATH: '/usr/bin', COLORTERM: 'truecolor' }).replace(/'/g, '')}' > "$HOME/Library/LaunchAgents/dev.elanous.els.plist" ;;
@@ -76,6 +77,11 @@ test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three
   // the 12-01 drift, synthesized: hostc pins the codex account (zshenv ⊕ launchctl) · its els plist has no COLORTERM · hostb has
   // no ACCESS_ONLY and no els server · hostc mirrors 2 of the owner's 3 accounts
   for (const h of ['hostd', 'hostc', 'hostb']) w.put(h, '.zshenv', 'export COLORTERM=truecolor\n');
+  // WORKER-HOST-SSH-MESH-5-1: the shipped baseline calls the shared mesh op. The sim stands in for it (records the argv, exits 0).
+  const mesh = join(w.root, 'fakebin', 'mesh-check');
+  writeFileSync(mesh, '#!/bin/sh\necho "$@" >> "$SIMROOT/mesh-calls"\nexit 0\n');
+  chmodSync(mesh, 0o755);
+  for (const h of ['hostd', 'hostc', 'hostb']) symlinkSync(mesh, join(w.root, h, 'mesh-check'));
   w.put('hostd', '.accounts', 'default name=default storeKey=openai-codex\n  name=acct3 storeKey=openai-codex:acct3\n  name=acct2 storeKey=openai-codex:acct2\n');
   w.put('hostc', '.zshenv', 'export COLORTERM=truecolor\nexport ELANOUS_CODEX_ACCOUNT=acct3\nexport ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1\n');
   w.put('hostc', '.launchctl-env', 'ELANOUS_CODEX_ACCOUNT=acct3\nELANOUS_REMOTE_CODEX_ACCESS_ONLY=1\n');
@@ -97,6 +103,9 @@ test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three
   expect(st['hostb:els-server-installed']).toBe('converged');
   expect(st['hostb:els-server-http-remote']).toBe('no-fix'); // supervisor.ts --http is the FU — one card, not a fake fix
   expect(st['hostd:els-plist-colorterm']).toBe('ok'); // no els plist on self → not applicable, never drift
+  expect(st['hostc:worker-ssh-mesh']).toBe('ok'); // YAML baseline invoked the shared mesh op (sense read: ok)
+  expect(st['hostb:worker-ssh-mesh']).toBe('ok');
+  expect(st['hostd:worker-ssh-mesh']).toBeUndefined(); // self is not a remote target
   expect(Object.keys(st).some(k => k.startsWith('hosta:'))).toBe(false); // the down host claims no drift
   // the target disk says so
   expect(w.read('hostc', '.zshenv')).toContain('# [converge no-codex-account-pin-zshenv 2026-12-01T01:00:00.000Z] export ELANOUS_CODEX_ACCOUNT=acct3');
@@ -105,6 +114,12 @@ test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three
   expect(w.read('hostc', 'Library/LaunchAgents/dev.elanous.els.plist')).toContain('<key>COLORTERM</key>');
   expect(w.read('hostc', '.accounts')!.split('\n').filter(l => l.includes('source=mirror'))).toHaveLength(3);
   expect(w.read('hostc', '.kickstarts')).toBeNull();
+  const meshFile = join(w.root, 'mesh-calls');
+  if (!existsSync(meshFile)) throw new Error('mesh-check stand-in was never executed — baseline did not invoke it');
+  const meshCalls = readFileSync(meshFile, 'utf8').trim().split('\n');
+  expect(meshCalls.filter(l => l.includes('--mode mesh-check') && l.includes('--host hostc') && l.includes('--peer hostd'))).toHaveLength(1);
+  expect(meshCalls.filter(l => l.includes('--host hostb') && l.includes('--peer hostd'))).toHaveLength(1);
+  expect(meshCalls.some(l => l.includes('--host hostd'))).toBe(false); // the baseline does not mesh-check itself
   // backup on the target ⊕ one ledger line per change
   expect(readdirSync(w.home('hostc')).filter(f => f.startsWith('.zshenv.converge-bak.'))).toHaveLength(1);
   const led = ledgerOf(w.root);

@@ -3,8 +3,8 @@
 //
 // Classifies one incoming chat/task input into a `ModelTier`
 // (budget..loaded). Hybrid: a free rules/heuristic pass runs first; only
-// when it is *ambiguous* (low confidence) do we escalate to an injected
-// classifier LLM. On any LLM failure we fall back to the heuristic, so the
+// when it is *ambiguous* (low confidence) do we escalate to Jev or an
+// injected classifier LLM. On any LLM failure we fall back to the heuristic, so the
 // router always returns a tier.
 //
 // Scope guard (PLAN §3.1): this router is only ever consulted when the
@@ -20,6 +20,9 @@
 // The LLM path reuses the same `LlmRunner` callback abstraction as
 // `preset-suggest-llm.ts` so a single runner wiring serves both.
 
+import { jevDecide, jevTopChoice, type JevDecideDeps } from '../kit/jev-decide/index.js';
+import { debug } from '../debug/log.js';
+import { jevSite, readJevSites } from '../kit/jev-decide/sites.js';
 import type { LlmMessage, LlmRunner } from './preset-suggest-llm.js';
 import {
   DEFAULT_MODEL_TIER,
@@ -252,4 +255,47 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       (e: unknown) => { clearTimeout(handle); reject(e instanceof Error ? e : new Error(String(e))); },
     );
   });
+}
+
+/** Jev-backed routing for ambiguous inputs, bounded by the router's four-second budget. */
+export async function routeTierJev(input: RouterInput, deps: JevDecideDeps = {}, opts: RouteTierOpts = {}): Promise<TierRoute> {
+  const heuristic = classifyTierHeuristic(input);
+  if (heuristic.confidence >= (opts.ambiguityThreshold ?? DEFAULT_AMBIGUITY_THRESHOLD)) return heuristic;
+  const fallback: TierRoute = { ...heuristic, source: 'fallback' };
+  if (!input.text?.trim()) return fallback;
+
+  try {
+    const site = jevSite('model-tier.task-tier', deps.table ?? readJevSites());
+    const question = site.questions.tier;
+    if (!site.declared || question?.type !== 'choice' || !('criteria' in question) || !question.criteria) {
+      return fallback;
+    }
+    const criteria = Object.keys(question.criteria);
+    if (criteria.length !== MODEL_TIERS.length || !MODEL_TIERS.every((tier) => criteria.includes(tier))) {
+      return fallback;
+    }
+
+    const result = await jevDecide({
+      site,
+      state: input,
+      questions: { tier: question },
+      audience: 'member',
+      timeoutMs: Math.min(site.timeoutMs, 4000, opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 4000),
+    }, deps);
+    const answer = result.ok ? result.response?.answers?.tier : undefined;
+    const top = jevTopChoice(answer?.probabilities ? answer : undefined);
+    const reason = !result.ok ? result.reason
+      : !answer?.probabilities ? 'missing-probabilities'
+      : !isModelTier(top.word) || !Number.isFinite(top.p) || top.p > 1 ? 'invalid-choice'
+      : top.p < site.threshold ? 'below-threshold' : undefined;
+    const decision: TierRoute = reason || !isModelTier(top.word) ? fallback
+      : { tier: top.word, source: 'llm', confidence: top.p, rationale: 'jev task-tier classification' };
+    try {
+      (deps.log ?? ((event, data) => debug.log('jev.decide', event, data)))('decision', {
+        usageSite: site.usageSite, threshold: site.threshold, tier: decision.tier,
+        confidence: decision.confidence, source: decision.source, ...(reason ? { fallbackReason: reason } : {}),
+      });
+    } catch { /* observation must not affect routing */ }
+    return decision;
+  } catch { return fallback; }
 }

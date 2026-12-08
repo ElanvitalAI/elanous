@@ -779,3 +779,24 @@ test('shared secrets/index.ts door refuses direct member-vault/* access and hide
     resetBackendRegistry();
   }
 });
+
+// DESKTOP-SECRET-VAULT-1 · done-when: stored login and secret values (spaces, unicode) stay unchanged and retrievable after reopening the vault.
+test('DESKTOP-SECRET-VAULT-1: member login and secret values with spaces and unicode round-trip unchanged through a vault reopen', async () => {
+  const f = fixture();
+  const loginValue = '비밀 로그인 값 pass word  ünïcödé 🔐';
+  const secretValue = '한 줄 그리고  two  spaces';
+  const loginItem = await f.vault.register(f.alice, { provider: 'gcp', purposes: ['cloud.login'], value: loginValue });
+  const secretItem = await f.vault.register(f.alice, { provider: 'gcp', purposes: ['cloud.secret'], value: secretValue });
+  expect(loginItem.state).toBe('active');
+  expect(secretItem.state).toBe('active');
+
+  f.reopen(); // full close + reopen against the same dbPath and backend
+
+  const loginBack = await f.vault.use(f.alice, loginItem.id, 'cloud.login', async value => value);
+  const secretBack = await f.vault.use(f.alice, secretItem.id, 'cloud.secret', async value => value);
+  expect(loginBack).toBe(loginValue);
+  expect(secretBack).toBe(secretValue);
+  expect(f.values.get(`member-vault/${loginItem.id}/v1`)).toBe(loginValue);
+  expect(f.values.get(`member-vault/${secretItem.id}/v1`)).toBe(secretValue);
+  expect(f.vault.list(f.alice).map(x => x.id).sort()).toEqual([loginItem.id, secretItem.id].sort());
+});

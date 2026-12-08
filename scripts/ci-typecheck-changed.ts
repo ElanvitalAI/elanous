@@ -987,7 +987,10 @@ function lookupCachedBaseline(key: string, command: string, cwd: string, cacheIo
 export function readMergeBaseDiagnostics(base: string, command: string, cwd = process.cwd(), run = runTsc, cacheIo: BaselineCacheIo = {}): BaselineDiagnostics {
   const pwaCheck = command.includes('apps/pwa/tsconfig.json');
   // Older PWA baselines were measured without app-local dependencies.
-  const cacheCommand = pwaCheck ? `${command} [with PWA dependencies]` : command;
+  // 마커는 반드시 «따옴표 한 단어»여야 한다: normalizeCommand 는 인용되지 않은 metachar(`[`·`]` 등)를 만나면
+  // 커맨드 전체를 원문 그대로 돌려보내므로, 워크트리 절대 경로가 키에 그대로 남아 같은 base·다른 트리에서
+  // hit 가 0 이 된다(적중 0/150 · 실측 2026-12-08). 따옴표는 파서만 위한 것이고 exec 되지 않는다.
+  const cacheCommand = pwaCheck ? `${command} '[with PWA dependencies]'` : command;
   const cacheKey = baselineCacheEnabled(cacheIo.env ?? process.env) ? computeBaselineCacheKey(base, cacheCommand, cwd, cacheIo) : undefined;
   const installKey = cacheKey ? workingTreeInstallKey(cwd, cacheIo) : undefined;
   if (cacheKey) {

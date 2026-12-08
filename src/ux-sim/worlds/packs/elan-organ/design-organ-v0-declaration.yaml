@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: DESIGN-ORGAN-V0-DECLARATION
+    module: src/ux-sim/sim-world/elan-organ/design-organ-v0-declaration.ts

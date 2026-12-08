@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-LAYOUT-CONVERGE-RUN": {
+      "expect": "green",
+      "greenSince": "0.4.7 HOST-LAYOUT-CONVERGE-RUN",
+      "reason": "Synthetic events prove that every in-scope host needs a post-merge receipt and that any protected or unknown deletion fails the check."
+    }
+  }
+}

@@ -6,9 +6,11 @@
 // Done-when: a resize to 6 × 3 m keeps the pictures and stretches the back wall; out-of-range sizes are clamped with a line.
 // Done-when: a GIF / empty / oversize file is refused with a line and the booth is unchanged (failure path).
 // Done-when: the export name is booth-<w>x<d>m-<stamp>.png at 1920 × 1080.
-import { BoothStudioOpener, type BoothStudioWindowLike } from '../../../../apps/desktop/src/booth-studio/booth-studio-window.js';
+// Done-when: «Export views» makes corner · front · top PNGs and the window saves them into Downloads/Booth Studio (no dialog).
+import { join, relative } from 'node:path';
+import { BoothStudioOpener, type BoothStudioDownloadLike, type BoothStudioWindowLike } from '../../../../apps/desktop/src/booth-studio/booth-studio-window.js';
 import {
-  boothScene, boothStudioPolicy, checkImageFile, exportFileName, initialStudioState, studioReducer, type StudioState,
+  boothScene, boothStudioPolicy, checkImageFile, exportFileName, exportViewsPlan, initialStudioState, studioReducer, type StudioState,
 } from '../../../../apps/desktop/src/booth-studio/booth-model.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -25,13 +27,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // 1 · the window: one at a time, sandboxed, local page.
     const windows: Array<{ sandbox: boolean; partition: string; loaded: string[]; focused: number }> = [];
+    const downloadListeners: Array<(event: unknown, item: BoothStudioDownloadLike) => void> = [];
+    const madeFolders: string[] = [];
     const opener = new BoothStudioOpener({
+      downloadsDir: join(ctx.universeRoot, 'Downloads'),
+      fs: { exists: () => false, mkdirp: (p) => { madeFolders.push(p); } },
       htmlPath: '/Applications/Elanous.app/Contents/Resources/app.asar/src/booth-studio/booth-studio.html',
       createWindow: (o) => {
         const w = { sandbox: o.webPreferences.sandbox, partition: o.webPreferences.partition, loaded: [] as string[], focused: 0 };
         windows.push(w);
         const win: BoothStudioWindowLike = {
-          webContents: { setWindowOpenHandler: () => undefined, on: () => undefined },
+          webContents: { setWindowOpenHandler: () => undefined, on: () => undefined, session: { on: (_e, l) => { downloadListeners.push(l); } } },
           loadFile: async (p) => { w.loaded.push(p); },
           isDestroyed: () => false, isMinimized: () => false, restore: () => undefined,
           focus: () => { w.focused++; }, on: () => undefined,
@@ -81,6 +87,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // 6 · export.
     check('PNG export name and size', [exportFileName(s.dims, new Date(2026, 11, 9, 10, 30), policy), policy.export.widthPx, policy.export.heightPx], ['booth-6x3m-20261209-1030.png', 1920, 1080]);
+
+    // 7 · export views → saved straight into Downloads/Booth Studio by the REAL window (no save dialog per picture).
+    const plan = exportViewsPlan(s.dims, new Date(2026, 11, 9, 10, 30), policy);
+    const savedTo: string[] = [];
+    for (const step of plan) {
+      for (const l of downloadListeners) l({}, { getFilename: () => step.fileName, setSavePath: (p) => { savedTo.push(relative(ctx.universeRoot, p).replaceAll('\\', '/')); }, once: () => undefined });
+    }
+    check('export views: corner · front · top saved into Downloads/Booth Studio', [plan.map((x) => x.view), savedTo, madeFolders.length > 0], [
+      ['corner', 'front', 'top'],
+      ['Downloads/Booth Studio/booth-6x3m-20261209-1030-corner.png', 'Downloads/Booth Studio/booth-6x3m-20261209-1030-front.png', 'Downloads/Booth Studio/booth-6x3m-20261209-1030-top.png'],
+      true,
+    ]);
 
     return failures.length === 0 ? { ok: true } : { ok: false, diff: failures.join('\n') };
   },

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
@@ -84,20 +84,20 @@ describe('silence-watch sim: unanswered mail → wake → redeliver/bounce → K
     expect(l0.length).toBe(1); expect(l0[0]!.to).toBe('OP');
     expect(l0[0]!.body).toContain('msg:');
   });
-  test('SUPERVISOR-JOURNAL-DEFECTS: a reader-less ORCHESTRATOR with 18 re-asks → no bell · one line a day to the sender · RES reroutes to GUARDIAN', async () => {
+  test('SUPERVISOR-JOURNAL-DEFECTS: a reader-less MK with 18 re-asks → no bell · one line a day to the sender · RES reroutes to GUARDIAN', async () => {
     const h = harness(11);
-    for (let i = 0; i < 18; i++) h.pending.set(9500 + i, { id: 9500 + i, from: 'OP', to: 'ORCHESTRATOR', at: T0.getTime() - (60 + i) * M, body: `[OP · re-ask] No reply yet ${i}` });
-    h.deps.readers = (_now, addrs) => new Map(addrs.map(a => [a, a !== 'RES' && a !== 'ORCHESTRATOR'] as const));
-    h.deps.reroute = m => (m.to === 'RES' ? 'GUARDIAN' : m.to === 'ORCHESTRATOR' ? 'OP' : null);
+    for (let i = 0; i < 18; i++) h.pending.set(9500 + i, { id: 9500 + i, from: 'OP', to: 'MK', at: T0.getTime() - (60 + i) * M, body: `[OP · re-ask] No reply yet ${i}` });
+    h.deps.readers = (_now, addrs) => new Map(addrs.map(a => [a, a !== 'RES' && a !== 'MK'] as const));
+    h.deps.reroute = m => (m.to === 'RES' ? 'GUARDIAN' : m.to === 'MK' ? 'OP' : null);
     let t = T0.getTime();
     for (let i = 0; i < 12; i++) { await tickAgent(h.card, h.body, h.ports, new Date(t)); t += 5 * M; }
-    expect(h.rung.some(([to]) => to === 'ORCHESTRATOR')).toBe(false);
-    expect(h.posted.filter(p => p.key.startsWith('silence-bounce:ORCHESTRATOR:')).map(p => `${p.to}|${p.key}`)).toEqual(['OP|silence-bounce:ORCHESTRATOR:OP:2026-11-27']);
-    expect(h.posted.find(p => p.key.startsWith('silence-bounce:ORCHESTRATOR:'))!.body).toContain('18통');
+    expect(h.rung.some(([to]) => to === 'MK')).toBe(false);
+    expect(h.posted.filter(p => p.key.startsWith('silence-bounce:MK:')).map(p => `${p.to}|${p.key}`)).toEqual(['OP|silence-bounce:MK:OP:2026-11-27']);
+    expect(h.posted.find(p => p.key.startsWith('silence-bounce:MK:'))!.body).toContain('18통');
     expect(h.posted.filter(p => p.key.startsWith('silence-bounce:RES:')).map(p => p.to)).toEqual(['GUARDIAN']);
     const rows = readJournal(h.memory.root, T0.getTime() - 3_600_000, t);
-    expect(rows.filter(r => r.target === 'ORCHESTRATOR').length).toBe(1);
-    expect(rows.length).toBe(5); // bounce ORCHESTRATOR · bounce RES · redeliver TC · UX · JUD
+    expect(rows.filter(r => r.target === 'MK').length).toBe(1);
+    expect(rows.length).toBe(5); // bounce MK · bounce RES · redeliver TC · UX · JUD
   });
   test('YAML-OPS-SCRIPTS-ABSORB: an OP request is due after sla_min_op (15) · another sender after sla_min (30)', async () => {
     const h = harness(3);
@@ -130,6 +130,48 @@ function fakeLlm(): VoiceLlm {
 const msg = (id: number, from: string, body: string): VoiceMessage => ({ id, from, body, at: T0.toISOString(), channel: 'mail', thread: 'mail' });
 
 // LOOP-AGENT-DEMOTE: the voice round-trip was removed with the identity — a graph body has no voice (mail to its address is the owner's)
+describe('silence-watch windowless recipients', () => {
+  const yaml = readFileSync(resolve(import.meta.dir, '../../../graphs/policies/silence-watch-sources.yaml'), 'utf8');
+
+  async function tick(policyYaml: string) {
+    const h = harness(3);
+    const policy = join(h.root, 'silence-watch-sources.yaml');
+    writeFileSync(policy, policyYaml);
+    h.deps.overdue = () => ['OP', 'GATE-DESK', 'CAPSULE/abc', 'MK'].map((to, index) => ({
+      id: index + 1, from: 'TC', to, ageMin: 90, summary: 'Please decide',
+    }));
+    h.deps.readers = (_now, addrs) => new Map(addrs.map(to => [to, to === 'OP']));
+    const body = createBody({ stateRoot: h.root, card: h.card }, h.deps, policy);
+    return { report: await tickAgent(h.card, body, h.ports, T0), rung: h.rung };
+  }
+
+  test('only OP and MK are counted and acted on', async () => {
+    const { report, rung } = await tick(yaml);
+    expect(report.kpi).toBe(2);
+    expect(report.acted).toEqual(['bounce:MK', 'redeliver:OP']);
+    expect(rung).toEqual([['OP', 1]]);
+    expect(report.kpiLine).toEndWith('skipped windowless 2');
+  });
+
+  test('system_senders: false restores GATE-DESK to the watch', async () => {
+    const { report } = await tick(yaml.replace('system_senders: true', 'system_senders: false'));
+    expect(report.kpi).toBe(3);
+    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:MK', 'redeliver:OP']);
+    expect(report.kpiLine).toEndWith('skipped windowless 1');
+  });
+
+  test('version 1 without skip_recipients watches every recipient and warns once', async () => {
+    const { report, rung } = await tick('version: 1\n');
+    expect(report.kpi).toBe(4);
+    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:CAPSULE/abc', 'bounce:MK', 'redeliver:OP']);
+    expect(rung).toEqual([['OP', 1]]);
+    expect(report.kpiLine.split(' · ').slice(1)).toEqual([
+      'skipped windowless 0',
+      'Warning: windowless recipient policy unavailable, using legacy behavior (skip_recipients requires globs and extra string lists and a system_senders boolean)',
+    ]);
+  });
+});
+
 describe('silence-watch card', () => {
   test('graph body card loads (LOOP-AGENT-DEMOTE · no identity · escalation seat = trigger owner)', () => {
     const c = graphCard('silence-watch-agent');

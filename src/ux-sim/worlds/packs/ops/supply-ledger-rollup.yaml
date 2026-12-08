@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LEDGER-ROLLUP-CORE
+    module: src/ux-sim/sim-world/ops/supply-ledger-rollup.ts
+  - id: LEDGER-ROLLUP-EDGE
+    module: src/ux-sim/sim-world/ops/supply-ledger-rollup.ts

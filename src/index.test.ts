@@ -151,8 +151,9 @@ describe('know CLI entry', () => {
 
   test('index registers resource status next to loop without changing their existing commands', () => {
     const names = program.commands.map(command => command.name());
-    expect(names.indexOf('resource')).toBe(names.indexOf('loop') + 1);
-    expect(program.commands.find(command => command.name() === 'resource')?.commands.map(command => command.name())).toEqual(['status']);
+    // `def` and `land` register between `loop` and `resource` (src/index.ts).
+    expect(names.indexOf('resource')).toBe(names.indexOf('loop') + 3);
+    expect(program.commands.find(command => command.name() === 'resource')?.commands.map(command => command.name())).toEqual(['optimize', 'goal-line', 'status']);
   });
 
   test('elanous know AUTHOR-POD --json routes injected readers through the Commander action', async () => {
@@ -463,8 +464,8 @@ describe.concurrent('root command help dispatch', () => {
       const nonTty = await invokeSetup();
       const nonTtyOutput = `${decode(nonTty.stdout)}${decode(nonTty.stderr)}`;
       expect(nonTty.exitCode).not.toBe(0);
-      expect(nonTtyOutput).toContain('대화형 온보딩은 stdin TTY가 있는 자리에서만 실행할 수 있다.');
-      expect(nonTtyOutput).toContain('`elanous setup --non-interactive`를 사용하라.');
+      expect(nonTtyOutput).toContain('Interactive setup needs a terminal (stdin TTY).');
+      expect(nonTtyOutput).toContain('`elanous setup --non-interactive`');
       expect(nonTtyOutput).not.toMatch(/\n\s*at\s+/);
 
       const report = await invokeSetup('--non-interactive');
@@ -645,12 +646,13 @@ describe('mcp serve handshake timeout wiring', () => {
       return handle.perServer;
     };
 
-    expect(await boot([{ id: 'default', transport: 'stdio', command: ['fake'] }])).toEqual({
+    // A stdio command that is not on PATH is refused before the handshake timer.
+    expect(await boot([{ id: 'default', transport: 'stdio', command: [process.execPath] }])).toEqual({
       default: { status: 'failed', toolCount: 0, reason: 'mcp.default.start-timeout after 8000ms', reasonClass: 'handshake-timeout' },
     });
     expect(await boot([
-      { id: 'global', transport: 'stdio', command: ['fake'] },
-      { id: 'server', transport: 'stdio', command: ['fake'], handshakeTimeoutMs: 13 },
+      { id: 'global', transport: 'stdio', command: [process.execPath] },
+      { id: 'server', transport: 'stdio', command: [process.execPath], handshakeTimeoutMs: 13 },
     ], 7)).toEqual({
       global: { status: 'failed', toolCount: 0, reason: 'mcp.global.start-timeout after 7ms', reasonClass: 'handshake-timeout' },
       server: { status: 'failed', toolCount: 0, reason: 'mcp.server.start-timeout after 13ms', reasonClass: 'handshake-timeout' },
@@ -2010,7 +2012,30 @@ describe('harness ask production entry wiring', () => {
       askFile?: string;
     }> = [];
     try {
-      await writeFile(goalPath, '대상 경로: src/index.ts\n\n## WHAT TO BUILD\n- harness ask 권고 출력 회귀용이다.');
+      await writeFile(goalPath, [
+        '대상 경로: src/index.ts',
+        '',
+        '## WHAT TO BUILD',
+        '- harness ask 권고 출력 회귀용이다.',
+        '',
+        '## 골 계약',
+        '',
+        '### 완료선',
+        '- D1: 권고 한 줄이 파이프라인보다 먼저 찍힌다 · 증거: 시험',
+        '',
+        '### 범위 밖=FU',
+        '없음.',
+        '',
+        '### 검증 예산',
+        '- 원격 0 · pregate 0',
+        '',
+        '### 판정',
+        '- 등급: T1 · 판정자: 1 · 보안: 불필요',
+        '',
+        '### 라운드 상한',
+        '- r1/r5',
+        '',
+      ].join('\n'));
       setRunDevAskFromGoalFileDepsForTesting({
         ...passingPreflightDeps(printed),
         loadDevCli: async () => ({
@@ -5437,7 +5462,11 @@ describe('decide / ax-screen / decide-recipe JSON stdout completion', () => {
 
   test('the four leftover JSON branches await writeStdoutJson with unchanged stringify payloads and opts.json flow', () => {
     const source = indexSource();
-    expect(source).not.toMatch(/console\.log\(JSON\.stringify/);
+    // hq mail-replay still prints its plan through console.log; the four leftover branches do not.
+    // Exactly one call is allowed — the mail-replay line itself; any other console.log(JSON.stringify fails.
+    const allowedMailReplayLine = 'if (opts.json) console.log(JSON.stringify({ apply: opts.apply === true, host, plan, ...outcome }, null, 2));';
+    expect(source.match(/console\.log\(JSON\.stringify/g) ?? []).toHaveLength(1);
+    expect(source.split(allowedMailReplayLine)).toHaveLength(2);
     expect(source).toContain('import { writeStdoutJson } from \'./cli/stdout-json.js\';');
     // agent / ops / publish call sites now live in their registration modules; count them together.
     const jsonSources = source

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-TILE-OFFICIAL": {
+      "expect": "green",
+      "greenSince": "0.4.8 ELS-TILE-OFFICIAL",
+      "reason": "Tile/stage modes are first-class els features: CLI help, docs/manual, side-tab entry, feed-format contract, UX wording, REFERENCES absorption, and the four-entry FU board are verified live in the test universe."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/DESIGN-ORGAN-V0-DECLARATION": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Live elanous-design organ loads with zero errors, resolves existing templates and verbs, and maps all task brains to codex-only without a Claude path."
+    }
+  }
+}

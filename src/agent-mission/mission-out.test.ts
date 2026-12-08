@@ -1,3 +1,4 @@
+import { contractDocumentBlock } from '../kit/goal-contract/index.js';
 import { afterEach, expect, test } from 'bun:test';
 import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
 import { createFakeFetchDevice } from '../ux-sim/fake-fetch.js';
@@ -12,6 +13,12 @@ import { LogStore } from '../mss/logging/log-store.js';
 import { createMissionOutStore, createProcessAgentRunner, missionChildEnv, registerMissionOutCommand, renderMissionAgentInstructions, runMissionOutWorker, waitForMissionAnswer } from './mission-out.js';
 import { createMissionLineStore } from './mission-line.js';
 import { headlessCorrectionLedgerPath } from './headless-correction.js';
+
+const missionContract = contractDocumentBlock({
+  contract: 'goal-contract@1',
+  core: [{ id: 'C1', claim: 'The mission writes its output', security4: 'none', proof: { kind: 'synthetic', ref: 'bun test src/agent-mission/mission-out.test.ts', status: 'exists' } }],
+  edges: [], edges_none_reason: 'Fixture exercises a single output path',
+});
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -449,7 +456,7 @@ test('run accepts the agy ACP hand and still rejects unknown agents', async () =
   const cli = new Command();
   cli.exitOverride();
   registerMissionOutCommand(cli, { stateRoot: makeRoot, write: (line) => output.push(line), error: (line) => errors.push(line) });
-  await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'agy', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run', '--json']);
+  await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'agy', '--prompt', missionContract, '--out', '/tmp/agy-dry.md', '--dry-run', '--json']);
   expect(JSON.parse(output[0])).toMatchObject({ agent: 'agy', resolved: true });
   process.exitCode = 0;
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'gemini', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run']);
@@ -611,8 +618,8 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
   // Pin the fixture to a non-HTTP URL: no host-wide NEXUS discovery and the
   // local-ledger fallback is deterministic in parallel HQ sessions.
 
-  const launched = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'normal', '--out', target, '--json'], env);
-  expect(launched.code).toBe(0);
+  const launched = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'normal\n' + missionContract, '--out', target, '--json'], env);
+  expect(launched.code, launched.stderr).toBe(0);
   const missionId = (JSON.parse(launched.stdout) as { missionId: string }).missionId;
   const running = await readStatus(missionId);
   expect(running.status).toBe('running');
@@ -629,7 +636,7 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
     expect(finalRows).toContainEqual(expect.objectContaining({ missionId, done: true, text: 'final answer' }));
   } finally { logs.close(); }
 
-  const missing = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'missing-output', '--out', join(root, 'missing.md'), '--json'], env);
+  const missing = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'missing-output\n' + missionContract, '--out', join(root, 'missing.md'), '--json'], env);
   expect(missing.code).toBe(0);
   const missingId = (JSON.parse(missing.stdout) as { missionId: string }).missionId;
   const missingRunning = await readStatus(missingId);

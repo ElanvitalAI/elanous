@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-MIX-STREAK-COUNTS-REFUSALS": {
+      "expect": "green",
+      "greenSince": "REVIEW-MIX-STREAK-COUNTS-REFUSALS",
+      "reason": "Real review ledger rows keep pre-invocation refusals non-failing; legacy refusals and a terra model success leave terra unblocked and the review mix selects a reviewer."
+    }
+  }
+}

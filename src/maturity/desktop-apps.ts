@@ -5,8 +5,8 @@
 // The daemon (src/nexus/apps/app-catalog.ts) stores and answers with these rules; the page
 // (apps/pwa/src/components/apps/AppsView.tsx) shows them. Words and numbers = graphs/policies/desktop-apps.yaml.
 
-export type AppSource = 'mine' | 'space' | 'market';
-const SOURCES: readonly AppSource[] = ['mine', 'space', 'market'];
+export type AppSource = 'mine' | 'shared' | 'market';
+const SOURCES: readonly AppSource[] = ['mine', 'shared', 'market'];
 
 export interface DesktopAppsPolicy {
   readonly searchPlaceholder: string;
@@ -18,6 +18,8 @@ export interface DesktopAppsPolicy {
   readonly recentMax: number;
   readonly recentStorageKey: string;
   readonly verifiedLabel: string;
+  readonly redeemPlaceholder: string;
+  readonly redeemButton: string;
 }
 
 const fail = (field: string, why: string): never => { throw new Error(`desktop-apps policy: ${field} ${why}`); };
@@ -51,6 +53,7 @@ export function parseDesktopAppsPolicy(raw: unknown): DesktopAppsPolicy {
   const max = recent.max;
   if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 0 || max > 9) fail('recent.max', 'must be an integer 0..9');
   const badges = map(doc.badges, 'badges');
+  const redeem = map(doc.redeem, 'redeem');
   return {
     searchPlaceholder: text(search.placeholder, 'search.placeholder'),
     rows,
@@ -60,6 +63,8 @@ export function parseDesktopAppsPolicy(raw: unknown): DesktopAppsPolicy {
     recentMax: max as number,
     recentStorageKey: text(recent.storage_key, 'recent.storage_key'),
     verifiedLabel: text(badges.verified, 'badges.verified'),
+    redeemPlaceholder: text(redeem.placeholder, 'redeem.placeholder'),
+    redeemButton: text(redeem.button, 'redeem.button'),
   };
 }
 
@@ -70,7 +75,7 @@ export interface AppManifest {
   readonly name: string;
   /** One emoji / short glyph, or an https image address. */
   readonly icon: string;
-  /** Who made it, as a person reads it («Instructor» · «Elanous»). The space's name is added by the catalogue. */
+  /** Who made it, as a person reads it («Instructor» · «Elanous»). Who shared it is added by the catalogue. */
   readonly publisher: string;
   readonly description: string;
   readonly permissions: readonly string[];
@@ -163,7 +168,7 @@ export interface AppCard {
   readonly id: string;
   readonly name: string;
   readonly icon: string;
-  /** «Instructor · KD class» for a space app; the publisher alone otherwise. */
+  /** «Instructor · KD class» for an app shared with you (publisher · who shared it); the publisher alone otherwise. */
   readonly publisher: string;
   readonly description: string;
   readonly verified: boolean;
@@ -179,37 +184,69 @@ export interface AppCard {
   readonly consentKey: string;
 }
 
-export function consentKey(manifest: AppManifest): string {
-  return `${manifest.version}|${manifest.entry}|${[...manifest.permissions].sort().join(',')}`;
+/**
+ * What an agreement is bound to: version · address · devices · and WHERE it came from (the share code it arrived by — unique,
+ * minted by the sharer's door, not a name anyone can copy; '' for the marketplace). The same manifest from another person
+ * is another agreement.
+ */
+export function consentKey(manifest: AppManifest, source = ''): string {
+  return `${manifest.version}|${manifest.entry}|${[...manifest.permissions].sort().join(',')}|${source}`;
 }
 
 export interface CatalogEntry {
   readonly manifest: AppManifest;
   readonly verified: boolean;
-  /** For a space app: which space and its name. */
-  readonly space?: { readonly id: string; readonly name: string };
+  /** For an app shared with you: the code it came by and who shared it (their label). */
+  readonly via?: { readonly code: string; readonly name: string; readonly relay?: string };
+}
+
+/** Where a shared app came from: the relay that minted the code AND the code (codes are minted per relay; a name is not a source). */
+export const shareSource = (via: { readonly code: string; readonly relay?: string } | undefined): string => (via ? `${via.relay ?? ''}|${via.code}` : '');
+
+/**
+ * A relay a pasted link may send this daemon to (the one network request a redeem makes): never this computer (loopback ·
+ * localhost), a link-local or cloud-metadata address, an unspecified or multicast address, or a *.internal name. A classroom
+ * LAN or tailnet address is fine (that is where a teacher's relay lives) — so private ranges and *.local stay allowed.
+ */
+export function relayHostAllowed(relay: string): boolean {
+  let url: URL;
+  try { url = new URL(relay); } catch { return false; }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) return false;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return !(a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224);
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1' || host.startsWith('::ffff:')) return false;
+    const first = parseInt(host.split(':')[0] || '0', 16);
+    return (first & 0xffc0) !== 0xfe80 && (first & 0xff00) !== 0xff00;
+  }
+  return true;
 }
 
 export interface InstalledEntry {
   readonly id: string;
-  readonly from: 'space' | 'market' | 'local';
+  readonly from: 'shared' | 'market' | 'local';
   readonly manifest: AppManifest;
   readonly verified: boolean;
-  readonly space?: { readonly id: string; readonly name: string };
+  readonly via?: { readonly code: string; readonly name: string; readonly relay?: string };
   readonly lastRunAt: string | null;
 }
 
 export interface AppRow { readonly id: AppSource; readonly label: string; readonly empty: string; readonly apps: readonly AppCard[] }
 
-const publisherLine = (manifest: AppManifest, space?: { readonly name: string }): string =>
-  space ? `${manifest.publisher} · ${space.name}` : manifest.publisher;
+const publisherLine = (manifest: AppManifest, via?: { readonly name: string }): string =>
+  via && via.name && via.name !== manifest.publisher ? `${manifest.publisher} · ${via.name}` : manifest.publisher;
 
 function card(policy: DesktopAppsPolicy, entry: CatalogEntry, source: AppSource, installed: boolean): AppCard {
   const m = entry.manifest;
   return {
-    id: m.id, name: m.name, icon: m.icon, publisher: publisherLine(m, entry.space), description: m.description,
+    id: m.id, name: m.name, icon: m.icon, publisher: publisherLine(m, entry.via), description: m.description,
     verified: entry.verified, source, installed, permissions: m.permissions, consent: consentLine(policy, m.permissions),
-    needsConsent: !installed && m.permissions.length > 0, entry: m.entry, consentKey: consentKey(m),
+    needsConsent: !installed && m.permissions.length > 0, entry: m.entry, consentKey: consentKey(m, shareSource(entry.via)),
   };
 }
 
@@ -220,12 +257,12 @@ export function matchesQuery(c: AppCard, query: string): boolean {
 }
 
 /**
- * The three rows. One search covers all three. An installed app shows only in «My apps» (most recently run first); a space
- * app hides the marketplace copy of the same id (the space's own wins). Ordering inside a row is by name.
+ * The three rows. One search covers all three. An installed app shows only in «My apps» (most recently run first); an app
+ * shared with you hides the marketplace copy of the same id (what a person gave you wins). Ordering inside a row is by name.
  */
 export function catalogRows(policy: DesktopAppsPolicy, input: {
   readonly installed: readonly InstalledEntry[];
-  readonly space: readonly CatalogEntry[];
+  readonly shared: readonly CatalogEntry[];
   readonly market: readonly CatalogEntry[];
   readonly query: string;
 }): AppRow[] {
@@ -234,12 +271,12 @@ export function catalogRows(policy: DesktopAppsPolicy, input: {
   const mine = [...input.installed]
     .sort((a, b) => (b.lastRunAt ?? '').localeCompare(a.lastRunAt ?? '') || a.manifest.name.localeCompare(b.manifest.name))
     .map((i) => card(policy, i, 'mine', true));
-  const spaceIds = new Set<string>();
-  const space = input.space.filter((e) => !installedIds.has(e.manifest.id) && !spaceIds.has(e.manifest.id) && spaceIds.add(e.manifest.id))
-    .map((e) => card(policy, e, 'space', false)).sort(byName);
-  const market = input.market.filter((e) => !installedIds.has(e.manifest.id) && !spaceIds.has(e.manifest.id))
+  const sharedIds = new Set<string>();
+  const shared = input.shared.filter((e) => !installedIds.has(e.manifest.id) && !sharedIds.has(e.manifest.id) && sharedIds.add(e.manifest.id))
+    .map((e) => card(policy, e, 'shared', false)).sort(byName);
+  const market = input.market.filter((e) => !installedIds.has(e.manifest.id) && !sharedIds.has(e.manifest.id))
     .map((e) => card(policy, e, 'market', false)).sort(byName);
-  const found: Record<AppSource, AppCard[]> = { mine, space, market };
+  const found: Record<AppSource, AppCard[]> = { mine, shared, market };
   return policy.rows.map((row) => ({ ...row, apps: found[row.id].filter((c) => matchesQuery(c, input.query)) }));
 }
 
@@ -306,8 +343,8 @@ function readAppCard(raw: unknown): AppCard | undefined {
 }
 
 /**
- * The app a chat asks for by name: an exact name or id first (My apps → space → market), then a name that contains the words.
- * Only the name and id — a publisher or a word in a description never picks an app (an unknown name answers one line).
+ * The app a chat asks for by name: an exact name or id first (My apps → shared with you → market), then a name that contains
+ * the words. Only the name and id — a publisher or a word in a description never picks an app (an unknown name answers one line).
  */
 export function pickAppForName(rows: readonly AppRow[], name: string): AppCard | undefined {
   const want = name.trim().toLowerCase();

@@ -1,3 +1,4 @@
+import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
 // E4 sim · HQ-MOVE-TOOLING-FIXES (0.4.3 P0):
 //   1. fence-audit recognizes --config-dir / --state-dir / --state-root / inline VAR=val / env-prefixed
 //      `loop trigger tick` and `hq heartbeat` lines → hqFenceAudit() === [] & cronFenceVerdict.ok === true,
@@ -288,3 +289,5 @@ describe('HQ-MOVE-TOOLING-FIXES — fence-audit, survival full order, standby to
     expect(runbook).toContain('eln federation up --host');
   });
 });
+
+testSystemUnitRetirement();

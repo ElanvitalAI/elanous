@@ -50,7 +50,7 @@ const localStorage = {
 
 (globalThis as { window?: unknown }).window = { localStorage };
 (globalThis as { localStorage?: unknown }).localStorage = localStorage;
-(globalThis as { document?: unknown }).document = { documentElement };
+(globalThis as { document?: unknown }).document = { documentElement, dispatchEvent: () => true };
 
 afterAll(() => {
   harness.unmount();
@@ -69,9 +69,9 @@ beforeEach(() => {
   client = null;
 });
 
-async function renderThemeProvider(settle = true) {
+async function renderThemeProvider(settle = true, scope?: { kind: 'user' | 'project' | 'organization'; id: string }) {
   const { ThemeProvider } = await import('./ThemeProvider');
-  harness.render(() => ThemeProvider({ children: null }));
+  harness.render(() => ThemeProvider({ children: null, scope }));
   if (settle) await harness.settle();
   return harness.find((element) => 'value' in element.props && 'themes' in (element.props.value as Record<string, unknown>)).props.value as {
     theme: string;
@@ -171,6 +171,71 @@ describe('ThemeProvider daemon theme switch', () => {
 
     expect(value.theme).toBe('elanous');
     expect(documentElement.dataset.theme).toBe('elanous-dark');
+  });
+
+  test('persists project choice without overwriting user choice or the daemon switch', async () => {
+    storage.set('elanous.pwa.theme', 'elanous-dark');
+    const putCalls: string[] = [];
+    client = {
+      getSwitch: async () => ({ switch: themeSwitch('nord-light') }),
+      putSwitch: async (id) => { putCalls.push(id); return hotSwitchWrite(id); },
+    };
+
+    const value = await renderThemeProvider(true, { kind: 'project', id: 'alpha' });
+    expect(value.theme).toBe('elanous-dark');
+    harness.act(() => value.setTheme('rose-pine-dawn'));
+    await harness.settle();
+
+    expect(storage.get('elanous.pwa.theme.project.alpha')).toBe('rose-pine-dawn');
+    expect(storage.get('elanous.pwa.theme')).toBe('elanous-dark');
+    expect(documentElement.dataset.theme).toBe('rose-pine-dawn');
+    expect(putCalls).toEqual([]);
+    harness.unmount();
+
+    const other = await renderThemeProvider(true, { kind: 'project', id: 'beta' });
+    expect(other.theme).toBe('elanous-dark');
+    harness.unmount();
+    const restored = await renderThemeProvider(true, { kind: 'project', id: 'alpha' });
+    expect(restored.theme).toBe('rose-pine-dawn');
+    expect(documentElement.dataset.theme).toBe('rose-pine-dawn');
+  });
+
+  test('restores a user-scoped selection without leaking it to another user', async () => {
+    const first = await renderThemeProvider(true, { kind: 'user', id: 'alice' });
+    harness.act(() => first.setTheme('nord-light'));
+    await harness.settle();
+    expect(storage.get('elanous.pwa.theme.user.alice')).toBe('nord-light');
+    harness.unmount();
+
+    const second = await renderThemeProvider(true, { kind: 'user', id: 'bob' });
+    expect(second.theme).toBe('elanous-light');
+    harness.unmount();
+    const restored = await renderThemeProvider(true, { kind: 'user', id: 'alice' });
+    expect(restored.theme).toBe('nord-light');
+  });
+
+  test('scoped selection reports the applied theme and scope', async () => {
+    const events: Array<{ theme: string; scope: { kind: string; id: string } }> = [];
+    const priorCustomEvent = (globalThis as { CustomEvent?: unknown }).CustomEvent;
+    const priorDispatch = (globalThis.document as { dispatchEvent?: unknown }).dispatchEvent;
+    (globalThis as { CustomEvent?: unknown }).CustomEvent = class {
+      constructor(public type: string, public init: { detail: { theme: string; scope: { kind: string; id: string } } }) {}
+    };
+    (globalThis.document as { dispatchEvent?: unknown }).dispatchEvent = (event: { type: string; init: { detail: { theme: string; scope: { kind: string; id: string } } } }) => {
+      if (event.type === 'design.theme.applied') events.push(event.init.detail);
+      return true;
+    };
+    try {
+      const value = await renderThemeProvider(true, { kind: 'organization', id: 'team/a' });
+      harness.act(() => value.setTheme('nord-light'));
+      await harness.settle();
+      expect(events.at(-1)).toEqual({ theme: 'nord-light', scope: { kind: 'organization', id: 'team/a' } });
+      expect(storage.get('elanous.pwa.theme.organization.team%2Fa')).toBe('nord-light');
+      console.log(`design.theme.applied ${JSON.stringify(events.at(-1))}`);
+    } finally {
+      (globalThis as { CustomEvent?: unknown }).CustomEvent = priorCustomEvent;
+      (globalThis.document as { dispatchEvent?: unknown }).dispatchEvent = priorDispatch;
+    }
   });
 
   test('keeps local theme changes when the daemon lookup fails', async () => {

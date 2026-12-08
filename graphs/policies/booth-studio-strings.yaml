@@ -1,0 +1,202 @@
+# BOOTH-STUDIO-LANG-KO — Booth Studio screen words, one table per language (general i18n: English default, Korean table).
+# Read by apps/desktop/src/booth-studio/booth-strings.ts — every key must exist in every locale with the same {placeholders}
+# (a mismatch throws at load). The person picks the language in the studio header; the choice is remembered.
+# No customer, event or class wording here — product words only.
+default_locale: en
+
+locales:
+  en:
+    # Header · panes (booth-studio.html)
+    ui.title: Booth Studio
+    ui.lighting: Lighting
+    ui.language: Language
+    # Language names are shown in their own language in every table.
+    ui.languageEn: English
+    ui.languageKo: 한국어
+    ui.viewCorner: Corner
+    ui.viewFront: Front
+    ui.viewTop: Top
+    ui.pictures: Pictures
+    ui.addPictures: Add pictures…
+    ui.dragHint: Drag a picture onto a wall, or select a wall and click a picture.
+    ui.boothSize: Booth size
+    ui.width: Width
+    ui.metre: m
+    ui.depth: Depth
+    ui.wallHeight: Wall height
+    ui.applySize: Apply size
+    ui.selectedPanel: Selected panel
+    ui.selectHint: Click a wall, the name board or the counter.
+    ui.replacePicture: Replace picture…
+    ui.clear: Clear
+    ui.fitFill: Fill panel
+    ui.fitWhole: Whole picture
+    ui.textOnPanel: Text on panel
+    ui.textPlaceholder: e.g. New products 2027
+    ui.textColour: Text
+    ui.backColour: Back
+    ui.colourBlack: Black
+    ui.colourWhite: White
+    ui.colourBlue: Blue
+    ui.colourRed: Red
+    ui.colourLightGrey: Light grey
+    ui.putText: Put text on panel
+    ui.adjustPicture: Adjust picture
+    ui.brightness: Brightness
+    ui.contrast: Contrast
+    ui.colour: Colour
+    ui.warmth: Warmth
+    ui.cropToPanel: Crop to the panel's shape
+    ui.applyAdjust: Apply (keeps the original)
+    ui.reset: Reset
+    ui.exportViews: Export views
+    ui.exportCount: Export {count} views
+    ui.exportPng: Export PNG
+    ui.removePicture: Remove picture
+    ui.plain: plain
+    ui.panelName: '{panel}'
+    # Panels (graphs/policies/booth-studio.yaml panels[].kind)
+    panel.back: Back wall
+    panel.left: Left wall
+    panel.right: Right wall
+    panel.fascia: Name board
+    panel.counter: Counter front
+    # Views · lighting presets
+    view.corner: corner
+    view.front: front
+    view.top: top
+    lighting.exhibition-hall: Exhibition hall
+    lighting.warm: Warm
+    lighting.evening-spot: Evening spot
+    lighting.daylight: Daylight
+    # Status line (booth-model.ts · renderer.ts)
+    status.initial: Booth {w} × {d} m · wall {h} m. Add pictures on the left, then drop one on a wall.
+    status.size: Booth {w} × {d} m · wall {h} m
+    status.notNumber: '{label} was not a number — kept {fallback} m'
+    status.clamped: '{label} {value} m is outside {min}–{max} m — set to {out} m'
+    status.duplicate: '{name} is already in the list'
+    status.added: Added {name} ({w} × {h} px)
+    status.missingPicture: That picture is not in the list
+    status.removed: Removed {name}
+    status.noPanel: No panel {panel}
+    status.selected: '{panel} selected'
+    status.nothingSelected: Nothing selected
+    status.assigned: '{panel} ← {name}'
+    status.cleared: '{panel} cleared'
+    status.fitFill: '{panel}: fill the panel'
+    status.fitWhole: '{panel}: show the whole picture'
+    status.dropHint: Drop the picture on a wall, the name board or the counter
+    status.selectFirst: Select a wall first, or drag the picture onto one
+    status.selectPanelFirst: Select a wall, the name board or the counter first
+    status.selectPictureFirst: Select a panel that has a picture first
+    status.lighting: 'Lighting: {name}'
+    status.textWorking: Putting the text on the panel…
+    status.textShortened: The text was too long for the panel and was shortened (…)
+    status.adjusting: Adjusting {name}…
+    status.exported: Exported {name} ({w} × {h}) to Downloads › {folder}
+    status.exporting: Exporting {view} view ({index}/{count})…
+    status.exportedViews: Exported {count} views ({views}) to Downloads › {folder}
+    error.imageType: '{name}: only PNG, JPEG or WebP pictures can go on a panel'
+    error.imageEmpty: '{name}: the file is empty'
+    error.imageSize: '{name}: {size} MB is over the {limit} MB limit'
+    error.imageRead: '{name}: this picture could not be read — nothing was changed'
+    error.textDraw: Text could not be drawn — nothing was changed
+    error.textPlace: 'Text could not be placed: {reason} — nothing was changed'
+    error.adjustDraw: The picture could not be adjusted — nothing was changed
+    error.adjust: 'The picture could not be adjusted: {reason} — nothing was changed'
+    error.export: 'Export failed: {reason} — your booth is unchanged'
+  ko:
+    ui.title: Booth Studio
+    ui.lighting: 조명
+    ui.language: 언어
+    ui.languageEn: English
+    ui.languageKo: 한국어
+    ui.viewCorner: 코너
+    ui.viewFront: 정면
+    ui.viewTop: 위
+    ui.pictures: 그림
+    ui.addPictures: 그림 추가…
+    ui.dragHint: 그림을 벽으로 끌어 놓거나, 벽을 고른 뒤 그림을 누르세요.
+    ui.boothSize: 부스 크기
+    ui.width: 가로
+    ui.metre: m
+    ui.depth: 세로
+    ui.wallHeight: 벽 높이
+    ui.applySize: 크기 적용
+    ui.selectedPanel: 선택한 면
+    ui.selectHint: 벽, 상호판 또는 카운터를 누르세요.
+    ui.replacePicture: 그림 바꾸기…
+    ui.clear: 비우기
+    ui.fitFill: 면 채우기
+    ui.fitWhole: 그림 전체
+    ui.textOnPanel: 면에 글자 넣기
+    ui.textPlaceholder: 예) 2027 신제품
+    ui.textColour: 글자
+    ui.backColour: 바탕
+    ui.colourBlack: 검정
+    ui.colourWhite: 흰색
+    ui.colourBlue: 파랑
+    ui.colourRed: 빨강
+    ui.colourLightGrey: 밝은 회색
+    ui.putText: 면에 글자 넣기
+    ui.adjustPicture: 그림 조정
+    ui.brightness: 밝기
+    ui.contrast: 대비
+    ui.colour: 채도
+    ui.warmth: 색온도
+    ui.cropToPanel: 면 모양에 맞춰 자르기
+    ui.applyAdjust: 적용(원본 유지)
+    ui.reset: 초기화
+    ui.exportViews: 여러 각도 내보내기
+    ui.exportCount: '{count}개 각도 내보내기'
+    ui.exportPng: PNG 내보내기
+    ui.removePicture: 그림 빼기
+    ui.plain: 빈 면
+    ui.panelName: '{panel}'
+    panel.back: 뒷벽
+    panel.left: 왼쪽 벽
+    panel.right: 오른쪽 벽
+    panel.fascia: 상호판
+    panel.counter: 카운터 앞면
+    view.corner: 코너
+    view.front: 정면
+    view.top: 위
+    lighting.exhibition-hall: 전시장
+    lighting.warm: 따뜻한 조명
+    lighting.evening-spot: 저녁 스폿
+    lighting.daylight: 낮
+    status.initial: 부스 {w} × {d} m · 벽 {h} m. 왼쪽에서 그림을 추가한 뒤 벽에 끌어 놓으세요.
+    status.size: 부스 {w} × {d} m · 벽 {h} m
+    status.notNumber: '{label} 값이 숫자가 아닙니다 — {fallback} m 유지'
+    status.clamped: '{label} {value} m 는 {min}–{max} m 밖입니다 — {out} m 로 맞춤'
+    status.duplicate: '{name} 은(는) 이미 목록에 있습니다'
+    status.added: '{name} 추가 ({w} × {h} px)'
+    status.missingPicture: 목록에 없는 그림입니다
+    status.removed: '{name} 뺌'
+    status.noPanel: '{panel} 면이 없습니다'
+    status.selected: '{panel} 선택'
+    status.nothingSelected: 선택 없음
+    status.assigned: '{panel} ← {name}'
+    status.cleared: '{panel} 비움'
+    status.fitFill: '{panel}: 면 채우기'
+    status.fitWhole: '{panel}: 그림 전체 보이기'
+    status.dropHint: 그림을 벽, 상호판 또는 카운터에 놓으세요
+    status.selectFirst: 먼저 벽을 고르거나 그림을 벽으로 끌어 놓으세요
+    status.selectPanelFirst: 먼저 벽, 상호판 또는 카운터를 고르세요
+    status.selectPictureFirst: 먼저 그림이 있는 면을 고르세요
+    status.lighting: '조명: {name}'
+    status.textWorking: 면에 글자를 넣는 중…
+    status.textShortened: 글자가 면보다 길어 줄였습니다(…)
+    status.adjusting: '{name} 조정 중…'
+    status.exported: '{name} ({w} × {h}) 을(를) 다운로드 › {folder} 에 저장했습니다'
+    status.exporting: '{view} 각도 내보내는 중 ({index}/{count})…'
+    status.exportedViews: '{count}개 각도({views})를 다운로드 › {folder} 에 저장했습니다'
+    error.imageType: '{name}: PNG, JPEG, WebP 그림만 면에 넣을 수 있습니다'
+    error.imageEmpty: '{name}: 빈 파일입니다'
+    error.imageSize: '{name}: {size} MB 로 한도 {limit} MB 를 넘습니다'
+    error.imageRead: '{name}: 이 그림을 읽지 못했습니다 — 바뀐 것은 없습니다'
+    error.textDraw: 글자를 그리지 못했습니다 — 바뀐 것은 없습니다
+    error.textPlace: '글자를 넣지 못했습니다: {reason} — 바뀐 것은 없습니다'
+    error.adjustDraw: 그림을 조정하지 못했습니다 — 바뀐 것은 없습니다
+    error.adjust: '그림을 조정하지 못했습니다: {reason} — 바뀐 것은 없습니다'
+    error.export: '내보내기 실패: {reason} — 부스는 그대로입니다'

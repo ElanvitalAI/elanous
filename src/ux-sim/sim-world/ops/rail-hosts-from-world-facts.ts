@@ -13,6 +13,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policyFile = join(ctx.universeRoot, 'resource-facts.json');
     const railDir = join(ctx.universeRoot, 'rail');
     const host = `spot-aws-${Math.floor(ctx.random() * 0x100000000).toString(16)}`;
+    const existingHost = 'sim-existing-worker';
     const sha = 'd'.repeat(40);
     const installed = new Map<string, string>();
     const errors: string[] = [];
@@ -46,7 +47,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('rail.world-hosts-registered', { names });
     };
     const beforeRegistration = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha });
-    register([host]);
+    register([existingHost]);
+    const firstRc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha });
+    const firstHosts = [...installed.keys()];
+    installed.clear();
+    register([existingHost, host]);
     const rc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha, rollbackOnFail: true });
     const pin = readDesiredRecord(join(railDir, 'DESIRED.json'));
     const rejected: number[] = [];
@@ -70,10 +75,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('rail.device-write-failure', { rc: writeFailure, errors: writeErrors });
     const ok = readFailure !== 0 && readErrors.some(line => line.includes('injected world facts read failure'))
       && writeFailure !== 0 && writeErrors.some(line => line.includes('injected device write failure'))
-      && beforeRegistration !== 0 && rc === 0 && pin?.sha === sha && installed.size === 1 && installed.get(host) === sha
+      && beforeRegistration !== 0 && firstRc === 0 && firstHosts.length === 1 && firstHosts[0] === existingHost
+      && rc === 0 && pin?.sha === sha && installed.size === 2 && installed.get(existingHost) === sha && installed.get(host) === sha
       && rejected.every(code => code !== 0) && errors.filter(line => line.includes('invalid host')).length === unsafe.length
       && readDesiredRecord(join(railDir, 'DESIRED.json'))?.sha === sha;
     ctx.recorder.event('rail.world-hosts-checked', { beforeRegistration, rc, rejected, errors });
-    return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ beforeRegistration, rc, pin, installed: [...installed], rejected, errors }) };
+    return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ beforeRegistration, firstRc, firstHosts, rc, pin, installed: [...installed], rejected, errors, readFailure, readErrors, writeFailure, writeErrors }) };
   },
 }];

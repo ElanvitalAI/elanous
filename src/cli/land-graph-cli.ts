@@ -18,6 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { liveGreenDir } from '../commitment/pregate-receipt-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import {
   freshPregateReceiptIndex, indexPregateReceiptDirs, readPregateGreenStatus,
@@ -47,7 +48,7 @@ import { carriedOnce, createReceiptIdentity, fileIdentityStore, loadReceiptIdent
 import { createLiveReviewHold, loadReviewHoldPolicy, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { readGreenSmartMergeParent } from '../land-graph/smart-merge/body.js';
-import { discoverParents, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
+import { discoverParents, sweepStaleSmartDirs, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
 import { deletionLines as smartMergeDeletionLines, refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
 import { isPrStillOpenWithLsRemoteFallback, resolvePrViaLsRemote, resolveSmartMergePrTarget } from '../kit/smart-merge/pr-ref-resolve.js';
 import { autofixPr, redRaw } from '../land-graph/autofix.js';
@@ -66,15 +67,16 @@ import {
   type LocalGitLatestState, type LocalGitRunner, type OpenPrRecord,
 } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
-  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, isDocOnly, landHome, legacyReviewSecurity, noSpinPolicyOrNull, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
+  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, isDocOnly, landHome, legacyReviewSecurity, legacyReviewSecurityCount, noSpinPolicyOrNull, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
   type BaselineDiff, type Focused, type LandDeps, type LedgerRow, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
-  reviewHoldOf,
+  postLandSecurityStatus, reviewHoldOf,
 } from '../land-graph/land-graph.js';
+import { readSecurityFuQueue } from '../land-graph/post-land-security-fu.js';
 import { isJudVerdictCandidate, parseJudVerdictFilename, readJudVerdictTrustRoot, verifyJudVerdict } from '../kit/verdict-sign/index.js';
 import { redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
 import { retryMergeRace, type MergeRaceIo, type MergeRacePolicy } from '../land-graph/merge-race.js';
 
-import { fetchReceiptSource, localFocusedRaw, parseFocused, readFocused } from '../land-graph/receipt-evidence.js';
+import { fetchReceiptSource, liveReceiptHostUnavailable, localFocusedRaw, parseFocused, readFocused } from '../land-graph/receipt-evidence.js';
 export {
   createLedgerSshGrep, createReceiptSourceFetcher, createSshGrep, liveHostUnavailable,
   localFocusedRaw, parseFocused, readFocused, type RemoteGrep, type SshRun,
@@ -315,6 +317,11 @@ export function landReceiptReviewDir(pr: number, head: string, receipt: Pick<Rec
   return greenDirs.find(dir => isSameHeadReceiptDir(dir, pr, head)) ?? null;
 }
 
+/** The land review hold policy for the review readers · unreadable → the strict #43779 rule (an unsettled proof blocks). */
+function reviewHoldPolicyOrStrict(): { proofBlocksClearVerdict: boolean } {
+  try { return loadReviewHoldPolicy(); } catch { return { proofBlocksClearVerdict: true }; }
+}
+
 /** Recover a same-head green receipt before selection drops a missing or unreadable file. */
 export function readLandGreenReceipt(dir: string, pr: number, head: string, fetch: FetchReceiptSource = fetchReceiptSource): Receipt | null {
   const receipt = readReceipt(dir, { expectedPr: pr });
@@ -379,7 +386,14 @@ export function readTerraReview(dir: string, pr: number, head: string): TerraRev
   const sec = legacyReviewSecurity(j);
   const proof = readReviewProof(j);
   if (proof.findings) {
-    return { verdict: coreProofSettled(proof, sec, reviewScenePass(pr, head)) ? 'warn' : 'fail',
+    const settled = coreProofSettled(proof, sec, reviewScenePass(pr, head));
+    // SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x «PASS/WARN 이면 clear»): the same knob the admission reads — a PASS/WARN with 0 security-4
+    // findings keeps its verdict when the policy no longer lets an unsettled core proof block it (the open core stays FU). Only a counted
+    // 0 relaxes — a malformed securityFindings (unknown count) keeps the strict «fail», the same as the admission (#43886 r3).
+    if (!settled && legacyReviewSecurityCount(j) === 0 && ['pass', 'warn'].includes(String(j.verdict).toLowerCase()) && !reviewHoldPolicyOrStrict().proofBlocksClearVerdict) {
+      return { verdict: j.verdict, securityFindings: sec };
+    }
+    return { verdict: settled ? 'warn' : 'fail',
       securityFindings: sec, mustFix: openCore(proof).map(f => f.text) };
   }
   const mustFix: string[] = [];
@@ -600,7 +614,8 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
   let staleMainFetched = false; // this tick's one `git fetch origin main` for the stale-base guard (LAND-CAPACITY-AUTOSCALE ④)
   // LAND-DECIDE-INCREMENTAL: scan PREGATE-GREEN / PREGATE-RED once per tick instead of 2× per PR.
   // TRAIN-REBOARD-RECEIPT-MISS: … and again once the lane changed (a long-lived holder — the land train serve — saw no new receipt).
-  const indexedReceiptDirs = freshPregateReceiptIndex(seatState);
+  // GREEN-TO-QUEUE-INTAKE: the GREEN lane is read where the intake reads it (liveGreenDir honours ELANOUS_PREGATE_GREEN_DIR).
+  const indexedReceiptDirs = freshPregateReceiptIndex(seatState, { root: (lane, s) => lane === 'PREGATE-GREEN' ? liveGreenDir(s) : undefined });
   const reviewDir = join(getElanousConfigDir(), 'review-results');
   const secReview = require('../land-graph/security-review-policy.js') as typeof import('../land-graph/security-review-policy.js');
   const secPolicy = secReview.loadSecurityReviewPolicy();
@@ -682,6 +697,17 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       return r.ok ? r.id : null;
     },
     judHold: (pr, head) => readJudHold(reviewDir, pr, head),
+    // CUSTOMER-NAME-SCRUB: the PR title and added lines against the customer-name list kept outside git (<stateRoot>/land-graph/
+    // customer-names.txt · source = the customer artifacts bucket) · main's message is train-written (mergeRaceIo.merge · the land command)
+    nameGuard(pr) {
+      const { cachedNameGuard } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
+      return cachedNameGuard({ listPath: join(landHome(this.stateRoot), 'customer-names.txt'), cacheDir: join(landHome(this.stateRoot), 'name-guard'),
+        read: car => {
+          if (git(repoCwd, ['fetch', '-q', 'origin', `pull/${car.number}/head`], 60_000).status !== 0) return null;
+          const diff = git(repoCwd, ['diff', '--no-color', '--unified=0', `origin/main...${car.head}`], 60_000);
+          return diff.status === 0 ? { added: (diff.stdout ?? '').split('\n') } : null;
+        } })(pr);
+    },
     baselineDiff(pr, head) {
       const days = [0, 1, 2].map(k => join(seatState(), 'OP', 'evidence', ymd(new Date(Date.now() - k * 86_400_000)), `nd${pr}`));
       const own = [...indexedReceiptDirs(pr), ...indexedReceiptDirs(pr, 'PREGATE-RED')].filter(d => d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`));
@@ -875,7 +901,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       const same = all.filter(r => r.head === head && own(r.dir));
       const facts = resourceFacts();
       return strandedReceipts({ receipts: (same.length ? same : all).map(r => ({ host: r.host, localRaw: localFocusedRaw(r) !== null })),
-        pregateHosts: hostsFor('pregate', { facts }), unavailable: h => hostUnavailable(h, facts.hosts) });
+        pregateHosts: hostsFor('pregate', { facts }), unavailable: h => liveReceiptHostUnavailable(h, facts.hosts) });
     }),
     ...over,
   };
@@ -933,10 +959,30 @@ function mergeRaceIo(d: LandDeps, target: LandRepo, repoCwd: string, pr: PrInfo)
     hold: () => vetoFor(d, readHolds(d.stateRoot), pr),
     merged: async () => (await d.prNow(pr.number).catch(() => null))?.state === 'MERGED',
     merge() {
-      const out = ghRun(['pr', 'merge', String(pr.number), '--squash', '--match-head-commit', pr.head], target);
+      // CUSTOMER-NAME-SCRUB: the squash message is the train's own (title · summary · cell · PR) — never the branch commit list
+      const { trainSquashMessage } = require('../kit/customer-name-guard/squash-message.js') as typeof import('../kit/customer-name-guard/squash-message.js');
+      const { parseDenylist } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
+      let names: string[] = [];
+      try { names = parseDenylist(readFileSync(join(landHome(d.stateRoot), 'customer-names.txt'), 'utf8')); } catch { /* no list */ }
+      const msg = trainSquashMessage(pr, names);
+      const out = ghRun(['pr', 'merge', String(pr.number), '--squash', '--match-head-commit', pr.head, '--subject', msg.subject, '--body', msg.body], target);
       return { ok: out.ok, text: `${out.stdout.toString('utf8')}\n${out.stderr.toString('utf8')}` };
     },
   };
+}
+
+/** Synchronously re-decide one open PR whose head already matches, so gate-desk completions update `graph status` immediately. */
+export function redecideLandPrSync(
+  stateRoot: string,
+  prNumber: number,
+  head: string,
+  trigger: string,
+  nowMs = Date.now(),
+): void {
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0 || !head) return;
+  const pr = resolveLandPrNow(prNumber, { repo: landTarget(readConfig()), stateRoot, now: () => nowMs });
+  if (!pr || pr.state !== 'OPEN' || pr.head !== head) return;
+  redecideSinglePr(defaultLandDeps({ stateRoot }), pr, { trigger, now: new Date(nowMs) });
 }
 
 /** LAND-RECEIPT-REHOME: the re-gate port (GATE-DESK pregate-light) · cap = train-manager agent.yaml receipt_rehome_per_tick_max ·
@@ -1641,6 +1687,11 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   (require('./land-writers-cli.js') as typeof import('./land-writers-cli.js')).registerLandWritersCommand(land, deps); // LAND-WRITERS-ONE
   (require('./land-train-cli.js') as typeof import('./land-train-cli.js')).registerLandTrainCommand(land); // LAND-TRAIN-BUNDLE
   const graph = land.command('graph').description('Land graph status · plan · tick · replay · synth');
+  graph.command('security-fu').description('List open post-land security follow-ups by descending score').option('--json')
+    .action((o: { json?: boolean }) => handle(async () => {
+      const queue = readSecurityFuQueue(deps().stateRoot);
+      emit(queue, !!o.json, () => queue.map(r => `#${r.pr} @${r.head.slice(0, 12)} · ${r.score} · ${r.owner} · ${r.findingsRef}`).join('\n'));
+    }));
   graph.command('status').option('--json').action((o: { json?: boolean }) => handle(async () => {
     const d = deps(); const rows = readLedger(d.stateRoot).filter(r => !r.synthetic);
     const latest = new Map<number, (typeof rows)[number]>();
@@ -1682,11 +1733,13 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     // 11-29 «ready 19» read as landable — ready = landable now · gate-refused = receipt gates pass but a sticky refusal binds ·
     // incidents = INCIDENT-ONE-OWNER-CLOCK cases (open · overdue · owner action inside the clock).
     const lt = (() => { try { return JSON.parse(readFileSync(join(landHome(d.stateRoot), 'last-tick.json'), 'utf8')) as { ready?: number; gateRefused?: number; orderBasis?: string; incidents?: { open: number; overdue: number; ownerActedRatio: number | null; acted: number; expired: number } }; } catch { return {}; } })();
-    const v = { mode: d.mode, slots: d.slots, holds: readHolds(d.stateRoot), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()],
+    const postLandSecurity = d.postLandPolicy ? postLandSecurityStatus(d.stateRoot, d.postLandPolicy.receiptLine) : null;
+    const v = { mode: d.mode, postLandSecurity, slots: d.slots, holds: readHolds(d.stateRoot), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()],
       ready: lt.ready ?? null, gateRefused: lt.gateRefused ?? null, orderBasis: lt.orderBasis ?? null, incidents: lt.incidents ?? null };
     const inc = v.incidents;
     emit(v, !!o.json, () => [`land graph · mode ${v.mode} · slots ${v.slots} · landed today ${v.landedToday.length} · ready ${v.ready ?? '?'} · gate-refused ${v.gateRefused ?? '?'}`,
       ...(v.orderBasis ? [v.orderBasis] : []),
+      ...(v.postLandSecurity ? [v.postLandSecurity] : []),
       ...(inc ? [`incidents · open ${inc.open} · overdue ${inc.overdue} · owner action ≤ clock ${inc.ownerActedRatio === null ? '-' : `${Math.round(inc.ownerActedRatio * 100)}%`} (${inc.acted}/${inc.acted + inc.expired})`] : []),
       ...Object.entries(v.holds).map(([pr, h]) => `HOLD #${pr} · ${h.reason} (${h.by})`),
       ...v.latest.map(r => `#${r.pr} @${r.head.slice(0, 12)} ${r.event === 'decision' ? r.action : r.event}${r.cls ? ` ${r.cls}` : ''} · ${r.why ?? ''}`)].join('\n'));
@@ -1838,7 +1891,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
       const policy = rl.loadRepairPolicy();
       if (!policy) throw new Error('repair-lane policy unreadable (src/kit/smart-merge/policy.yaml repair_lane:)');
-      const { repairRun } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
+      const { repairRun, cachedBehindByMain } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
       const d = deps(); const now = d.now();
       const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
       const release = acquireLock(d.stateRoot, now.getTime(), undefined, 'repair-lane.lock');
@@ -1847,25 +1900,30 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         const g = gitAt(repo, { timeoutMs: 60_000 });
         g(['fetch', '-q', 'origin', 'main']);
         const main = g(['rev-parse', '--verify', 'origin/main^{commit}']).stdout.trim();
+        sweepStaleSmartDirs({ lockDir: smartMergeLockDir(), repo: g, nowMs: now.getTime() });
+        const behindCache = cachedBehindByMain(d.stateRoot, main, head => { const c = g(['rev-list', '--count', `${head}..origin/main`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; });
         const hosts = repairFocusedHosts(policy.focusedRoute);
-        const r = await repairRun({ stateRoot: d.stateRoot, now, prs: await d.listPrs(), policy, incident: d.incident ?? null,
-          behind: head => { const c = g(['rev-list', '--count', `${head}..origin/main`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; },
-          classify: (t, semanticOnHead) => {
-            // the head must be local for merge-tree — the land graph's prefetch usually has it; fetch only a missing one
-            if (g(['cat-file', '-e', `${t.head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `+refs/heads/${t.branch}:refs/remotes/origin/${t.branch}`]);
-            return main ? rl.classifyTarget(g, { head: t.head, main, policy, semanticOnHead }) : { cls: 'normal', why: 'origin/main unreadable' };
-          },
-          p0: () => rosterP0Prs(now),
-          landCap: () => stageSlots.liveLandSlots()?.cap ?? null,
-          resolveMissingBranch: prInfo => resolvePrViaLsRemote(repo, prInfo.number, { hintHead: prInfo.head }),
-          repair: async (t, i) => {
-            const { elanousInvocation } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
-            const inv = elanousInvocation(['land', 'repair', 'one', String(t.pr), '--head', t.head, '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', rl.hostOrderFor(hosts, i).join(',') || '-'], { cwd: repo });
-            const out = await spawnLand(inv.command, inv.args, { cwd: repo, env: inv.env, timeoutMs: 15 * 60_000 }); // Source: worktree merge ⊕ remote focused ≤ ~10 min (gate-remote slot wait 600 s)
-            try { return JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as import('../kit/smart-merge/repair-lane.js').RepairOutcome; }
-            catch { return { pr: t.pr, head: t.head, result: out.status === null ? 'transient' : 'failed', why: `repair child rc ${out.status}: ${(out.stderr || out.stdout).trim().slice(-300)}` }; }
-          },
-          post: (to, body, opts) => d.post(to, body, opts) });
+        let r: Awaited<ReturnType<typeof repairRun>>;
+        try {
+          r = await repairRun({ stateRoot: d.stateRoot, now, prs: await d.listPrs(), policy, incident: d.incident ?? null,
+            behind: behindCache.behind,
+            classify: (t, semanticOnHead) => {
+              // the head must be local for merge-tree — the land graph's prefetch usually has it; fetch only a missing one
+              if (g(['cat-file', '-e', `${t.head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `+refs/heads/${t.branch}:refs/remotes/origin/${t.branch}`]);
+              return main ? rl.classifyTarget(g, { head: t.head, main, policy, semanticOnHead }) : { cls: 'normal', why: 'origin/main unreadable' };
+            },
+            p0: () => rosterP0Prs(now),
+            landCap: () => stageSlots.liveLandSlots()?.cap ?? null,
+            resolveMissingBranch: prInfo => resolvePrViaLsRemote(repo, prInfo.number, { hintHead: prInfo.head }),
+            repair: async (t, i) => {
+              const { elanousInvocation } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
+              const inv = elanousInvocation(['land', 'repair', 'one', String(t.pr), '--head', t.head, '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', rl.hostOrderFor(hosts, i).join(',') || '-'], { cwd: repo });
+              const out = await spawnLand(inv.command, inv.args, { cwd: repo, env: inv.env, timeoutMs: 15 * 60_000 }); // Source: worktree merge ⊕ remote focused ≤ ~10 min (gate-remote slot wait 600 s)
+              try { return JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as import('../kit/smart-merge/repair-lane.js').RepairOutcome; }
+              catch { return { pr: t.pr, head: t.head, result: out.status === null ? 'transient' : 'failed', why: `repair child rc ${out.status}: ${(out.stderr || out.stdout).trim().slice(-300)}` }; }
+            },
+            post: (to, body, opts) => d.post(to, body, opts) });
+        } finally { behindCache.flush(); }
         emit(r, !!o.json, () => [rl.repairLaneLine(r.board), `pre-sort ${Object.entries(r.byClass).map(([k, v]) => `${k} ${v}`).join(' · ')} · focused hosts ${hosts.join(',') || 'none'}${r.landAlarm ? ' · ⚠ 착지 슬롯 대기 초과 → GUARDIAN' : ''}`,
           ...r.outcomes.map(x => `#${x.pr} @${x.head.slice(0, 12)} ${x.result} · ${x.why.split('\n')[0]}`)].join('\n'));
       } finally { release(); }

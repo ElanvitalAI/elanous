@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SEAT-IDENTITY-WITHOUT-SEAT-STATE-FU-1A3A461E": {
+      "expect": "green",
+      "greenSince": "2026-12-07 SEAT-IDENTITY-WITHOUT-SEAT-STATE-FU-1A3A461E",
+      "reason": "A synthetic 256 KiB cwd resolves through the shipped identity resolver in an isolated process. The result records bytes, identity and seat-state absence. Missing identity or probe timeout fails the scene."
+    }
+  }
+}

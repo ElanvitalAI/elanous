@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-TASK-MISSING-ORGANS": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The real missing-organs command reports the synthetic task failure in the isolated universe."
+    }
+  }
+}

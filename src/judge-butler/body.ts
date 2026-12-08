@@ -15,7 +15,8 @@
 // 수복과 인계 = a failed verify / security-4 / judgment it cannot make → one card to JUD (L0); 30-min digest to OP.
 import type { BoardJudgmentInput, CriterionDecomposition, SplitJudgment } from '../kit/requirement-judge/index.js';
 import { assessCriterionForSign, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
-import { assessSimEvidence, loadSimEvidencePolicy, type MainRedScene, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { requiredSimRuns } from '../kit/requirement-judge/sim-link.js';
+import { assessSimEvidence, currentSimE4Receipts, loadSimEvidencePolicy, type MainRedScene, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import { selfRunKey } from '../kit/requirement-judge/sim-run.js';
 import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
@@ -383,6 +384,10 @@ export interface ButlerPorts {
   escalateHand(hand: HandIn, to: string, text: string): number | null;
   /** BUTLER-E4-AUTORUN: `eln release checklist evidence run <cell> --version <v>` (timeout inside) — absent = no autorun. */
   runEvidence?(cell: string, version: string, timeoutMs?: number): { rc: number; out: string };
+  /** Candidate cells with completed desk jobs, and a snapshot-guarded evidence-only write. */
+  readonly simLinks?: { cells(): readonly string[]; line(cell: CellIn, facts: ReadonlyMap<number, PrFacts>): string | null; append(cell: CellIn, line: string): void;
+    /** every receipt line backed by a real passing Gate Desk job for this cell's current scope (absent = none verified · fail-closed) */
+    lines?(cell: CellIn, facts: ReadonlyMap<number, PrFacts>): readonly string[] };
   /** JUDGE-SIM-RECEIPT: sim world run summaries (<root>/sim-world/<runId>/summary.json) — absent = none. */
   simSummaries?(): readonly SimSummaryIn[];
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE: run one named scene (judging.yaml sim_evidence.request.scene · every seed · both engines ·
@@ -522,6 +527,26 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const signCarry: string[] = [];
   const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
   if (level === 'shadow') return r;
+  const linked = new Set<string>();
+  const links = ports.simLinks;
+  if (links) for (const id of links.cells()) {
+    if (roomMs() <= 0 || (view.signDeadlineMs != null && clock() >= view.signDeadlineMs)) break;
+    if (opts.signOnly && id !== opts.signOnly) continue;
+    const cell = ports.readCell(id);
+    if (!cell || !['yellow', 'green'].includes(cell.status) || state.reversed[id] ||
+        (cell.status === 'yellow' && isIndependentJudge(cell.updatedBy)) || namedByHold(view.holds, id, now)) continue;
+    const hold = view.recovery;
+    if (hold && recoveryCovers(hold, id, evidencePrRefs(cell.evidence ?? ''))) continue;
+    try {
+      const line = links.line(cell, ports.freshFacts(cell));
+      if (!line) continue;
+      links.append(cell, line);
+      linked.add(id);
+      mem.appendCase(kase('sim-run', id, line, now, [`cell:${id}`]));
+    } catch (e) {
+      mem.appendCase(kase('verify-failed', id, `sim E4 append: ${String(e).slice(0, 160)}`, now, [`cell:${id}`]));
+    }
+  }
   // GATE-DESK harvest: the jobs submitted on earlier ticks that ended — receipts are already on the cell (E4 line) / in the sim
   // root (summary), so the signing below reads them fresh. A result of an old build / an old PR head is set aside (never signs);
   // a lost or timed-out job is submitted again once (the desk's max_attempts); a second loss is a case for the cell's owner.
@@ -663,16 +688,18 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   if (state.door) state.door = pruneDoor(state.door, new Set(view.cells.filter(c => c.status === 'yellow').map(c => c.id)), now.getTime(), doorHoldMs);
   /** The sim / E4 receipt the criterion asks for (the kit) — disk summaries ⊕ `extra` (PR comment summaries) · main baselines. */
   const assessSim = (cellId: string, cell: CellIn, prs: Parameters<typeof assessSimEvidence>[0]['prs'], extra: readonly SimSummaryIn[] = []): ReturnType<typeof assessSimEvidence> =>
-    assessSimEvidence({ cellId, criterion: cell.doneCriterion ?? '', e4Line: simEvidenceLine(cell), prs }, { summaries: [...(ports.simSummaries?.() ?? []), ...extra],
+    assessSimEvidence({ cellId, criterion: cell.doneCriterion ?? '', e4Line: cell.verifiedSimE4 ? null : simEvidenceLine(cell), prs }, { summaries: [...(ports.simSummaries?.() ?? []), ...extra],
       ...(ports.simCarries ? { carries: ports.simCarries } : {}), ...(ports.simMainIndependent ? { mainIndependent: (m: string, pr: number, h: string) => ports.simMainIndependent!(m, pr, h) } : {}) });
   /** The run the criterion asks for, executed by the butler (cap · once per retry window per cell) — the new assessment, or the
    *  reason it did not run / did not close it. An E4 run writes the cell's evidence → the sign waits for the next tick's fresh read. */
-  const selfRun = (cellId: string, cell: CellIn, sim: Extract<ReturnType<typeof assessSimEvidence>, { need: 'missing' }>, prs: Parameters<typeof assessSimEvidence>[0]['prs']): { sim: ReturnType<typeof assessSimEvidence>; note: string } => {
+  const selfRun = (cellId: string, cell: CellIn, sim: Extract<ReturnType<typeof assessSimEvidence>, { need: 'missing' }>, prs: Parameters<typeof assessSimEvidence>[0]['prs'], ledgerHead?: string): { sim: ReturnType<typeof assessSimEvidence>; note: string } => {
     const key = selfRunKey('sim-run', cellId, view.build); const at = state.sent[key];
     if (at && now.getTime() - Date.parse(at) < retryMs) return { sim, note: `자체 실행 ${at.slice(11, 16)}Z 뒤 대기(재시도 창)` };
     if (!ports.desk && selfRuns >= runsCap) return { sim, note: `자체 실행 상한 ${runsCap}/틱 — 다음 틱` }; // GATE-DESK: submits have their own cap
     if (sim.runs?.scenes.length && ports.desk) { // GATE-DESK: submit each scene, collect next tick — no run in this tick
-      const notes = sim.runs.scenes.map(x => deskSubmit('sim-scene', { world: x.world, scene: x.scene, pr: String(sim.runs!.pr), head: sim.runs!.head, cell: cellId }));
+      const { pr, head, scenes } = sim.runs;
+      const scope: Record<string, string> = view.version && ledgerHead === head ? { version: view.version } : {};
+      const notes = scenes.map(x => deskSubmit('sim-scene', { world: x.world, scene: x.scene, pr: String(pr), head, cell: cellId, ...scope }));
       if (notes.every(n => n === null)) return { sim, note: '접수처 의뢰 상한 — 다음 틱' };
       state.sent[key] = now.toISOString();
       return { sim, note: `판정 집사가 접수처에 장면 의뢰: ${notes.filter(Boolean).join(' · ')}` };
@@ -805,7 +832,18 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (sim.need === 'missing' && sim.infra) { simInfra(cellId, sim, sim.infra); return false; }
     let selfNote = '';
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler runs the scene / E4 the criterion names itself before asking anyone
-    if (sim.need === 'missing') { const ran = selfRun(cellId, fresh, sim, simPrs); sim = ran.sim; selfNote = ran.note; }
+    if (sim.need === 'missing') {
+      const ran = selfRun(cellId, fresh, sim, simPrs, sim.runs ? facts.get(sim.runs.pr)?.ledgerHead : undefined);
+      sim = ran.sim; selfNote = ran.note;
+    }
+    // A legacy summary can satisfy the sim judge. Queue a pinned run to supply independently verifiable E4.
+    if (sim.need === 'met' && ports.simLinks && ports.desk && !simEvidenceLine(fresh)) {
+      const required = assessSimEvidence({ cellId, criterion: fresh.doneCriterion ?? '', e4Line: null, prs: simPrs }, { summaries: [] });
+      if (required.need === 'missing' && required.runs?.scenes.length) {
+        const ledgerHead = facts.get(required.runs.pr)?.ledgerHead;
+        if (ledgerHead === required.runs.head) selfRun(cellId, fresh, required, simPrs, ledgerHead);
+      }
+    }
     if (sim.need === 'missing') {
       // not green — one line to the owner with the exact run and what the butler already ran (quiet for JUD: this is supply)
       const writer = writerOfCell(cellId, fresh, facts);
@@ -863,8 +901,35 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       { ...(doneBy ? { doneBy } : {}), criterion: decision.basis, ...(decision.model ? { model: decision.model } : {}) }));
     return true;
   };
+  // E4 auto-link on a green cell: no desk-backed receipt yet (an unscoped run or a legacy summary only) → submit the pinned,
+  // version-scoped run the current criterion needs; the simLinks pass above appends its verified receipt on a later tick.
+  if (links && ports.desk && view.version) {
+    let greenRuns = 0;
+    for (const c of view.cells) {
+      if (greenRuns >= runsCap || roomMs() <= 0) break;
+      if (c.status !== 'green' || linked.has(c.id) ||
+          state.reversed[c.id] || namedByHold(view.holds, c.id, now) || (opts.signOnly && c.id !== opts.signOnly)) continue;
+      if (assessSimEvidence({ cellId: c.id, criterion: c.doneCriterion ?? '', e4Line: null, prs: [] }, { summaries: [] }).need !== 'missing') continue;
+      try {
+        const facts = ports.freshFacts(c);
+        const req = requiredSimRuns(c, facts);
+        if (!req) continue;
+        // a receipt verified for THIS cell (id · version · current landed head · every required scene) skips; a bare prefix,
+        // a damaged line or a stale head does not — the pinned run goes again (the desk dedupes identical params)
+        const desked = new Set(links.lines?.(c, facts) ?? []);
+        const backed = (c.evidence ?? '').split(/\r?\n/u).filter(l => desked.has(l)).join('\n'); // a forged / gc'd line is not a receipt
+        if (currentSimE4Receipts(backed, { cell: c.id, version: view.version, prs: req.prs, scenes: req.missing.runs!.scenes })) continue;
+        const ran = selfRun(c.id, c, req.missing, req.prs, req.missing.runs!.head);
+        greenRuns++;
+        if (ran.note) mem.appendCase(kase('sim-run', c.id, `green E4: ${ran.note}`, now, [`cell:${c.id}`]));
+      } catch (e) {
+        mem.appendCase(kase('verify-failed', c.id, `green sim E4: ${String(e).slice(0, 160)}`, now, [`cell:${c.id}`]));
+      }
+    }
+  }
   let signPassAt: string | null = null; // OP-PHASE sign_every_min: this tick opened a sign pass (every sign in it goes on)
   for (const a of plan.actions) {
+    if ('cell' in a && linked.has(a.cell) && (a.kind === 'sign' || a.kind === 'e4-attach')) continue; // judge the new snapshot next tick
     if (opts.signOnly && !((a.kind === 'sign' || a.kind === 'lesson' || a.kind === 'dispute') && a.cell === opts.signOnly)) continue;
     try {
       switch (a.kind) {

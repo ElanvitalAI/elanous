@@ -1,0 +1,5 @@
+schema: 1
+world: cli
+scenarios:
+  - id: HOT-FILE-SPLIT-LLM-DETECT-CLI-A58220
+    module: src/ux-sim/sim-world/cli/llm-detect-hot-split.ts

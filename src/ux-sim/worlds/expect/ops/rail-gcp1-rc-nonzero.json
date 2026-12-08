@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-GCP1-RC-NONZERO": {
+      "expect": "green",
+      "reason": "The real rail graph records a failed update-all step and completes the next synthetic regular tick with rc=0.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

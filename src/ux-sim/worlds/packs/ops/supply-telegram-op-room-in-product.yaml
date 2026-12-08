@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TELEGRAM-OP-ROOM-IN-PRODUCT-CORE
+    module: src/ux-sim/sim-world/ops/supply-telegram-op-room-in-product.ts
+  - id: TELEGRAM-OP-ROOM-IN-PRODUCT-EDGE
+    module: src/ux-sim/sim-world/ops/supply-telegram-op-room-in-product.ts

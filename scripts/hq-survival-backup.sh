@@ -19,9 +19,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GRAPH_RESOLVER="${HQ_BACKUP_GRAPH_RESOLVER:-$SCRIPT_DIR/hq-survival-backup-graph.ts}"
+GRAPH_FILE="${HQ_BACKUP_GRAPH_FILE:-}"
+
 SRC="${HQ_BACKUP_SRC:-$HOME/.elanous}"
 HQ="${HQ_BACKUP_HQ:-$HOME/elanous-hq}"
-PEER="${HQ_BACKUP_PEER:-}"
 LOCAL_MODE="${HQ_BACKUP_LOCAL_MODE:-0}"
 RROOT="${HQ_BACKUP_STANDBY_ROOT:-$HOME/elanous-hq-standby}"
 MIRROR="${HQ_BACKUP_MIRROR:-$HOME/.elanous-hqstate-mirror}"
@@ -30,10 +33,42 @@ STATE="$WORK/state"
 LEDGER="${HQ_BACKUP_LEDGER:-$WORK/LEDGER.tsv}"
 FORCE_APPLY_MIRROR="${HQ_FORCE_APPLY_MIRROR:-0}"
 
-T1_SQLITE="release/features.sqlite msg/messages.db msg/wake-claims.db msg/work-claims.db claims/claims.sqlite"
-T1_PATHS="federation.yaml federation stage-ledger decisions decision-bus hold-ledger crown-directives hitl-log.jsonl commitments msg/inbox msg/diverted"
-T2_SQLITE="schedules.db graph-trigger-registry.db tasks/tasks.db task-cards/index.db steward/wake-ledger.sqlite directives/directives.db memory/knowledge.db memory/surface_events.db"
-T2_PATHS="loop-agents loops land-graph land-steward seat-control seat-requests seat-loop resource-ledger op-world org op-context-bus fed-state msg/clear-receipts msg/proxy-acks.jsonl els/hosts.json els/loop-view-tabs.json els/overlays.json els/ui.json"
+GRAPH_PEER=""
+T1_SQLITE=""
+T1_PATHS=""
+T2_SQLITE=""
+T2_PATHS=""
+GRAPH_PRUNE_SEGMENTS=""
+
+resolve_graph_targets() {
+  local graph_out gkey gval
+  if [ -n "$GRAPH_FILE" ]; then
+    graph_out=$(bun "$GRAPH_RESOLVER" --format tsv --src "$SRC" --graph "$GRAPH_FILE") || return 1
+  else
+    graph_out=$(bun "$GRAPH_RESOLVER" --format tsv --src "$SRC") || return 1
+  fi
+  while IFS=$'\t' read -r gkey gval; do
+    case "$gkey" in
+      PEER) GRAPH_PEER="$gval" ;;
+      T1_SQLITE) T1_SQLITE="$gval" ;;
+      T1_PATHS) T1_PATHS="$gval" ;;
+      T2_SQLITE) T2_SQLITE="$gval" ;;
+      T2_PATHS) T2_PATHS="$gval" ;;
+      PRUNE_SEGMENTS) GRAPH_PRUNE_SEGMENTS="$gval" ;;
+    esac
+  done <<< "$graph_out"
+}
+
+resolve_graph_targets || {
+  echo "failed to resolve backup targets from guardian graph resolver: $GRAPH_RESOLVER" >&2
+  exit 1
+}
+PEER="${HQ_BACKUP_PEER:-$GRAPH_PEER}"
+
+PRUNE_EX=()
+for _seg in $GRAPH_PRUNE_SEGMENTS; do
+  PRUNE_EX+=(--exclude="$_seg" --exclude="*/$_seg")
+done
 SECRET_EX=(
   --exclude='auth.json*' --exclude='*token*' --exclude='*secret*' --exclude='*credential*' --exclude='*password*'
   --exclude='*.key' --exclude='*.pem' --exclude='*.p8' --exclude='*.env' --exclude='acp-token*'
@@ -72,10 +107,11 @@ sqlite_snap() {
 }
 
 stage_files() {
-  local paths="$1" out_root="$2"
-  (cd "$SRC" && for p in $paths; do [ -e "$p" ] && echo "$p"; done) > "$out_root/.paths"
-  [ -s "$out_root/.paths" ] || return 0
-  rsync -a --relative "${SECRET_EX[@]}" $(sed "s|^|$SRC/./|" "$out_root/.paths") "$out_root/elanous/" 2>>"$out_root/.err"
+  local paths="$1" out_root="$2" out_abs
+  out_abs="$(cd "$out_root" && pwd)"
+  (cd "$SRC" && for p in $paths; do [ -e "$p" ] && echo "$p"; done) > "$out_abs/.paths"
+  [ -s "$out_abs/.paths" ] || return 0
+  (cd "$SRC" && rsync -a --relative "${PRUNE_EX[@]}" "${SECRET_EX[@]}" $(cat "$out_abs/.paths") "$out_abs/elanous/") 2>>"$out_abs/.err"
 }
 
 stage_standby_tools() {
@@ -231,7 +267,29 @@ run_t1() {
   [ "$res" = "OK" ]
 }
 
+print_targets() {
+  printf 'peer=%s\n' "$PEER"
+  printf 't1_sqlite=%s\n' "$T1_SQLITE"
+  printf 't1_paths=%s\n' "$T1_PATHS"
+  printf 't2_sqlite=%s\n' "$T2_SQLITE"
+  printf 't2_paths=%s\n' "$T2_PATHS"
+}
+
+run_fingerprint() {
+  local st="$WORK/fp-$TS" f fail=0 h count=0
+  mkdir -p "$st/elanous"
+  for f in $T1_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
+  stage_files "$T1_PATHS" "$st" || fail=$((fail + 1))
+  h=$(cd "$st" && find elanous -type f | sort | xargs shasum 2>/dev/null | shasum | cut -c1-16)
+  count=$(cd "$st" && find elanous -type f | wc -l | tr -d ' ')
+  rm -rf "$st"
+  echo "fingerprint peer=$PEER hash=$h files=$count"
+  [ "$fail" -eq 0 ]
+}
+
 case "$CMD" in
+  targets) print_targets ;;
+  fingerprint) run_fingerprint ;;
   t1) run_t1 ;;
   t2) run_t2 ;;
   full)
@@ -243,7 +301,7 @@ case "$CMD" in
     FORCE_APPLY_MIRROR=1 run_t1
     ;;
   *)
-    echo "usage: $0 <t1|t2|full> [--event <name>]" >&2
+    echo "usage: $0 <targets|fingerprint|t1|t2|full> [--event <name>]" >&2
     exit 2
     ;;
 esac

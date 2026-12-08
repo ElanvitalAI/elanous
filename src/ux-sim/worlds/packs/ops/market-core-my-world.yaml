@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: MARKET-CORE-MY-WORLD
+    module: src/ux-sim/sim-world/ops/market-core-my-world.ts

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-LIGHTING-PRESETS": { "expect": "green", "reason": "M1 values and panel-directed spots", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-LIGHTING-RESIZE": { "expect": "green", "reason": "Spot geometry follows booth dimensions", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-LIGHTING-REFUSE": { "expect": "green", "reason": "Unknown presets refuse and intensity clamps", "greenSince": "2026-12-09" },
+    "desktop/BOOTH-LIGHTING-EVENT": { "expect": "green", "reason": "Synthetic request uses the event entry", "greenSince": "2026-12-09" }
+  }
+}

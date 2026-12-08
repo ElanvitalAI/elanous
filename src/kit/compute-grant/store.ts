@@ -47,6 +47,12 @@ export class GrantStore {
         kind TEXT NOT NULL CHECK (kind IN ('hold','settle','release')), delta_micros INTEGER NOT NULL, seconds REAL,
         created_at TEXT NOT NULL, UNIQUE (grant_id, job_ref, kind));
       CREATE INDEX IF NOT EXISTS compute_grant_ledger_seat ON compute_grant_ledger (seat_id, created_at);
+      -- kind: app (DESKTOP-APPS-FIND-RUN PR2) — the same code door shares an app: code → its manifest (no key, no money).
+      CREATE TABLE IF NOT EXISTS shared_apps (
+        code TEXT PRIMARY KEY, app_id TEXT NOT NULL, label TEXT NOT NULL, manifest_json TEXT NOT NULL,
+        seats INTEGER, expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT);
+      CREATE TABLE IF NOT EXISTS shared_app_redeems (
+        code TEXT NOT NULL, install_hash TEXT NOT NULL, name TEXT NOT NULL, redeemed_at TEXT NOT NULL, PRIMARY KEY (code, install_hash));
     `);
     // the redeemer's retry key (sha256) — a lost redeem answer can be asked again by the same device, never by another
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN redeem_key_sha256 TEXT'); } catch { /* already there */ }
@@ -64,13 +70,16 @@ export class GrantStore {
 
   share(grantId: string, seats: number, expiresAt: string | null): CodeRow {
     if (!this.grant(grantId)) throw new Error(`no grant ${grantId}`);
-    for (let i = 0; i < 5; i++) {
-      const code = newShareCode();
-      if (this.code(code)) continue;
-      this.db.query('INSERT INTO compute_grant_codes VALUES (?,?,?,?,?,NULL)').run(code, grantId, seats, expiresAt, this.iso());
-      return this.code(code)!;
-    }
-    throw new Error('could not mint a unique code');
+    // One write transaction across both code kinds (credit · app): the two can never share a value.
+    return this.db.transaction(() => {
+      for (let i = 0; i < 5; i++) {
+        const code = newShareCode();
+        if (this.code(code) || this.appShare(code)) continue;
+        this.db.query('INSERT INTO compute_grant_codes VALUES (?,?,?,?,?,NULL)').run(code, grantId, seats, expiresAt, this.iso());
+        return this.code(code)!;
+      }
+      throw new Error('could not mint a unique code');
+    }).immediate();
   }
   code(code: string): CodeRow | null { return this.db.query<CodeRow, [string]>('SELECT * FROM compute_grant_codes WHERE code = ?').get(code) ?? null; }
   codes(grantId: string): CodeRow[] { return this.db.query<CodeRow, [string]>('SELECT * FROM compute_grant_codes WHERE grant_id = ?').all(grantId); }
@@ -218,5 +227,44 @@ export class GrantStore {
     return this.db.query<{ seat_id: string; job: string; job_ref: string; cost: number; seconds: number | null; at: string }, [string]>(
       `SELECT seat_id, job, job_ref, -delta_micros cost, seconds, created_at at FROM compute_grant_ledger WHERE grant_id=? AND kind='settle' ORDER BY created_at`).all(grantId);
   }
+  // ── kind: app — one code door, an app instead of credit (DESKTOP-APPS-FIND-RUN PR2 · DESKTOP-SHELL-REDESIGN §5h ⑥) ──
+  /** Mint a code for an app (the manifest is checked by the caller · seats null = anyone with the code). */
+  shareApp(a: { appId: string; label: string; manifestJson: string; seats: number | null; expiresAt: string | null }): AppShareRow {
+    return this.db.transaction(() => {
+      for (let i = 0; i < 5; i++) {
+        const code = newShareCode();
+        if (this.code(code) || this.appShare(code)) continue;
+        this.db.query('INSERT INTO shared_apps VALUES (?,?,?,?,?,?,?,NULL)').run(code, a.appId, a.label, a.manifestJson, a.seats, a.expiresAt, this.iso());
+        return this.appShare(code)!;
+      }
+      throw new Error('could not mint a unique code');
+    }).immediate();
+  }
+  appShare(code: string): AppShareRow | null { return this.db.query<AppShareRow, [string]>('SELECT * FROM shared_apps WHERE code = ?').get(code) ?? null; }
+  appShares(): AppShareRow[] { return this.db.query<AppShareRow, []>('SELECT * FROM shared_apps ORDER BY created_at DESC').all(); }
+  appRedeems(code: string): number { return this.db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM shared_app_redeems WHERE code = ?').get(code)!.n; }
+  /** Why an app code cannot be used now (null = usable) — the same refusal words as a credit code. */
+  appShareRefusal(code: string, installId?: string): RefusalCode | null {
+    const s = this.appShare(code);
+    if (!s) return 'unknown-code';
+    if (s.revoked_at) return 'code-revoked';
+    if (s.expires_at && Date.parse(s.expires_at) <= this.now().getTime()) return 'code-expired';
+    const again = installId ? !!this.db.query('SELECT 1 FROM shared_app_redeems WHERE code = ? AND install_hash = ?').get(code, sha256(`install:${installId}`)) : false;
+    if (!again && s.seats !== null && this.appRedeems(code) >= s.seats) return 'seats-full';
+    return null;
+  }
+  /** One install takes the app (the same install again = the same answer, no seat used twice). Atomic against the last seat. */
+  redeemApp(code: string, installId: string, name: string): { ok: true; share: AppShareRow } | { ok: false; refusal: RefusalCode } {
+    return this.db.transaction(() => {
+      const refusal = this.appShareRefusal(code, installId);
+      if (refusal) return { ok: false as const, refusal };
+      this.db.query('INSERT OR IGNORE INTO shared_app_redeems VALUES (?,?,?,?)').run(code, sha256(`install:${installId}`), name.slice(0, 60) || 'member', this.iso());
+      return { ok: true as const, share: this.appShare(code)! };
+    }).immediate();
+  }
+  revokeAppShare(code: string): boolean { return this.db.query('UPDATE shared_apps SET revoked_at=? WHERE code=? AND revoked_at IS NULL').run(this.iso(), code).changes > 0; }
+
   close(): void { this.db.close(); }
 }
+
+export interface AppShareRow { code: string; app_id: string; label: string; manifest_json: string; seats: number | null; expires_at: string | null; created_at: string; revoked_at: string | null }

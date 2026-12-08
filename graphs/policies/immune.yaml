@@ -6,6 +6,9 @@ tolerance:
   - release-window-stage
   - hq-resident-service
   - human-session
+non_kill_actions:
+  - reload-skill
+  - skills-sync
 storm:
   same_target_same_action_max: 3
   treatments_per_tick_max: 10
@@ -14,3 +17,28 @@ memory:
   false_positive_demote: 2
   idle_dormant_d: 90
   auto_needs_sim_replay: true
+# ELAN-IMMUNE-T0-WIRE — the guardian patrol's queue door (kit/immune/queue-patrol.ts runQueueImmunePatrol)
+queue_patrol:
+  lookback_min: 1440   # train.serve-done rows older than this are not re-judged
+  tail_kb: 2048        # read only the tail of train.jsonl
+  owner: TRAIN-MANAGER # the case owner and the Treg storm signal owner
+# REPAIR-LANE-DIVERT-NOT-LOST — immune antigen when repair-wake has waiting PRs while repair-lane.jsonl goes silent.
+repair_lane_patrol:
+  stall_after_min: 15   # repair-wake 대기>0 인데 repair-lane.jsonl 기록이 이 분 이상 비면 경보 → 트리거 수거 tick
+  owner: TC             # landing-repair / landing-heal 주인 (경보 수신처)
+  triggers: [landing-repair, landing-heal]
+# Antigen catalogue (ELAN-HEMATO-IMMUNE §4.1 · §7). One row = a «normal» sentence, the door that measures it, and the first aid.
+antigens:
+  # TRIGGER-TICK-LOCK-SPIRAL (대표 12-08): 09:04→16:xx KST no full registry tick finished — every loop graph stopped for 5 h+.
+  - id: loops.trigger-tick.stale
+    zone: loop
+    normal: "the full-pass registry tick that holds loops/trigger-tick.lock started less than tick_guard.lock_stale_sec ago"
+    door: "{stateRoot}/loops/trigger-tick.lock (pid · pid start · at) ⊕ ps start time ⊕ command line"
+    # Threshold lives in graphs/policies/trigger-registry.yaml tick_guard.lock_stale_sec (one source).
+    first_aid:
+      action: kill-exact-pid
+      # The next tick takes the lock and runs the pass; nothing is lost (open claims recover through the retry ladder).
+      undo: "none needed — the next crontab tick (≤ 2 min) runs the full pass"
+      grade: auto
+      approval: "immune.yaml antigens[loops.trigger-tick.stale].first_aid (auto · exact pid ⊕ start time ⊕ `loop trigger tick` command)"
+    owner: GUARDIAN

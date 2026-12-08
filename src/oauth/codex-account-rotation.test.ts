@@ -5,11 +5,77 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recordCreditBalances } from '../budget/codex-credit-pace.js';
-import { writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
+import { writeAvailabilityState, writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { inspectCodexRotation, resolveCodexAccountForRun, _setCodexAccountOutboundSenderForTesting } from './codex-account-store.js';
 import { saveTokens } from './store.js';
 import { debug } from '../debug/log.js';
+
+test('multi-account Codex subscription selection rotates to the eligible healthy account and respects explicit pinning', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-multi-select-'));
+  const previousState = process.env.ELANOUS_STATE_DIR;
+  const previousSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+  try {
+    process.env.ELANOUS_STATE_DIR = root;
+    delete process.env.ELANOUS_STATE_DIR_SOURCE;
+    setElanousConfigDir(root);
+    const storePath = join(root, 'auth.json');
+    const homes: Record<string, string> = {};
+    for (const name of ['default', 'team', 'third']) {
+      homes[name] = join(root, name);
+      mkdirSync(homes[name]!, { recursive: true });
+      const key = name === 'default' ? 'openai-codex' : `openai-codex:${name}`;
+      saveTokens(key, { accessToken: `tok-${name}`, refreshToken: `ref-${name}`, expiresAt: null }, { mirrorCodex: false, codexHome: homes[name] }, storePath);
+    }
+    _setCodexAccountOutboundSenderForTesting(() => true);
+
+    // default hits 100% quota, team has 18% usage, third is at 100% -> selects team.
+    writeAvailabilityState(0, homes.default);
+    writeAvailabilityState(0, homes.team);
+    writeQuotaSignal('usage_limit_reached', 100, homes.default, undefined, { balance: 0, hasCredits: false });
+    writeQuotaSignal(undefined, 18, homes.team, undefined, { balance: 0, hasCredits: false });
+    writeQuotaSignal('usage_limit_reached', 100, homes.third, undefined, { balance: 0, hasCredits: false });
+    const env = { ELANOUS_CODEX_ACCOUNT: '', CODEX_HOME: homes.default } as NodeJS.ProcessEnv;
+    const inspect1 = inspectCodexRotation(env, { storePath });
+    expect(inspect1.reason).toBe('rotated');
+    expect(inspect1.to).toBe('team');
+    expect(resolveCodexAccountForRun(env, { storePath })).toEqual({
+      name: 'team',
+      storeKey: 'openai-codex:team',
+      home: homes.team!,
+      source: 'rotated',
+    });
+
+    // team becomes reached and third drops to 25% -> selects third.
+    writeQuotaSignal('usage_limit_reached', 100, homes.team, undefined, { balance: 0, hasCredits: false });
+    writeQuotaSignal(undefined, 25, homes.third, undefined, { balance: 0, hasCredits: false });
+    const inspect2 = inspectCodexRotation(env, { storePath });
+    expect(inspect2.reason).toBe('rotated');
+    expect(inspect2.to).toBe('third');
+    expect(resolveCodexAccountForRun(env, { storePath })).toEqual({
+      name: 'third',
+      storeKey: 'openai-codex:third',
+      home: homes.third!,
+      source: 'rotated',
+    });
+
+    // Explicit account selection wins over rotation.
+    const pinnedEnv = { ELANOUS_CODEX_ACCOUNT: 'default', CODEX_HOME: homes.default } as NodeJS.ProcessEnv;
+    expect(inspectCodexRotation(pinnedEnv, { storePath }).reason).toBe('explicit');
+    expect(resolveCodexAccountForRun(pinnedEnv, { storePath })).toEqual({
+      name: 'default',
+      storeKey: 'openai-codex',
+      home: homes.default!,
+      source: 'env',
+    });
+  } finally {
+    _setCodexAccountOutboundSenderForTesting(null);
+    resetElanousConfigDir();
+    if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousState;
+    if (previousSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = previousSource;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const BALANCED_CHOICES_REQUIRED = 3; // Source: both eligible accounts must receive three choices across ten deterministic runs (rotation distribution fixture).
 // Source: the credit-pace fixture keeps usage below its test threshold before exhaustion.

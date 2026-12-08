@@ -323,9 +323,8 @@ export interface LLMConfig {
    *  (`src/model-tier/task-router.ts`), then resolved to a concrete model
    *  via the tier ladder. An explicit model pin always bypasses it. This
    *  is orthogonal to `missionRouting` (which routes by mission *kind*,
-   *  not content). `useClassifierLlm` enables the hybrid LLM escalation
-   *  for ambiguous inputs; when false the router is heuristic-only (no
-   *  per-turn LLM cost). */
+   *  not content). `useClassifierLlm` enables the member-scoped Jev
+   *  classifier for ambiguous inputs. When false, routing is heuristic-only. */
   autoRoute?: AutoRouteConfig;
 }
 

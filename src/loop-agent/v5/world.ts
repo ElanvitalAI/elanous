@@ -31,6 +31,8 @@ export interface ElanWorld {
   readonly skillsAvailable: readonly string[];
   /** Lease names the world can supply (an Elan leases scope ∩ this). */
   readonly secrets: readonly string[];
+  /** The world requires explicit approval before a workflow can start work that may push. */
+  readonly pushApprovalRequired?: boolean;
   /** Ceilings the world puts over a template's budget (null = none). */
   readonly budget: { readonly wallMin: number | null; readonly ticks: number | null; readonly organs: number | null };
   /** Where Elan memory lives (the 3-layer memory store root) and who the tenant is. */

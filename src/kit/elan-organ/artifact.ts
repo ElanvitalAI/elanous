@@ -21,13 +21,15 @@ export interface ArtifactEnvelope {
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const textValue = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 
+export const artifactIdPattern = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/u;
+
 export function parseArtifactEnvelope(text: string): { envelope: ArtifactEnvelope } | { errors: string[] } {
   let v: unknown;
   try { v = JSON.parse(text); } catch (e) { return { errors: [`json: ${(e as Error).message}`] }; }
   if (!object(v)) return { errors: ['envelope: expected object'] };
   const errors: string[] = [];
   if (v.apiVersion !== 'elanous/elan-artifact@1') errors.push('apiVersion: expected elanous/elan-artifact@1');
-  if (typeof v.id !== 'string' || !/^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/u.test(v.id)) errors.push('id: expected <dept>.<name>');
+  if (typeof v.id !== 'string' || !artifactIdPattern.test(v.id)) errors.push('id: expected dot-separated artifact identifier');
   if (typeof v.kind !== 'string' || !['doc', 'sheet', 'image', '3d', 'video', 'page', 'audio', 'package'].includes(v.kind)) errors.push('kind: invalid');
   for (const k of ['title', 'path']) if (!textValue(v[k])) errors.push(`${k}: required text`);
   if (!object(v.producedBy)) errors.push('producedBy: expected object');
@@ -60,9 +62,12 @@ export function readArtifactEnvelopes(dir: string): { envelopes: ArtifactEnvelop
 }
 
 export function artifactFact(envs: readonly ArtifactEnvelope[], path: string): number | string | boolean | undefined {
-  const parts = path.split('.');
-  if (parts.length < 3 || parts.slice(2).some(p => !p)) return undefined;
-  const envelope = envs.find(e => e.id === `${parts[0]}.${parts[1]}`);
-  const key = parts.slice(2).join('.');
-  return envelope && Object.hasOwn(envelope.facts, key) ? envelope.facts[key] : undefined;
+  // the artifact id that owns the remaining key answers — `a.b` with fact `c.d` still reads next to an `a.b.c` artifact. Two owners
+  // that both have the key (`a.b` fact `c.d` and `a.b.c` fact `d`) are ambiguous: no value, so the check reads «missing» and
+  // its owner repairs (Terra #43854)
+  const owners = envs.filter(e => path.startsWith(e.id + '.')).flatMap(envelope => {
+    const key = path.slice(envelope.id.length + 1);
+    return key.split('.').every(Boolean) && Object.hasOwn(envelope.facts, key) ? [envelope.facts[key]] : [];
+  });
+  return owners.length === 1 ? owners[0] : undefined;
 }

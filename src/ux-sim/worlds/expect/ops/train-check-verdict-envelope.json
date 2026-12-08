@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-CHECK-VERDICT-ENVELOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Thirty receipt-bearing trains follow equivalent heads with zero missed receipts or boarding disagreements, reuse matching envelopes, and use the live fallback on mismatch."
+    }
+  }
+}

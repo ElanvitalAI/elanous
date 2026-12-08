@@ -1,31 +1,24 @@
-# TEMP-HQ-SECURITY-ADVISORY (대표 12-03 20:4x «임시 본부 동안은 보안 리뷰는 스킵하는 것이 어떨까요?» · OP 동의)
-# Reader: src/land-graph/security-review-policy.ts (one reader · the land graph's decide() and its post-land readback).
+# SEC4-POST-LAND-A (대표 12-07 21:5x «보안 리뷰는 사후 리뷰로 모두 바꿔 주세요 — 착지는 먼저 하고 나중에»)
+# 대표 12-07 22:0x: 자동 revert 없음 · 임계 이상은 보안 FU (SEC4-POST-LAND-B).
+# Reader: src/land-graph/security-review-policy.ts.
 #
-# S: the land graph waits every PR touching a security-4 path (security4-paths.yaml) until a reviewer PASS/WARN exists on its
-#    head (`wait review-required · terra none`). Since the HQ moved to a cloud host the reviewers are scarce (terra cooldowns ·
-#    grok cap) and the land rate fell to 3–8/h with security-4 PRs parked behind a review nobody runs.
-# C: «review before land» is the blocking gate; nothing let the federation say «for this period, review after land».
-# A: one declared, time-boxed switch. While it holds, a security-4 PATH CONTACT no longer waits: the PR lands, its decision and
-#    landed row carry `receipt_line`, and the land graph queues a security-only review of the landed head in the ONE review ledger
-#    (scope security-4 · the review loop runs it when a reviewer is free). The land graph reads the verdict back: a real
-#    security-4 finding → one revert card to the author (⊕ cc); PASS/WARN → closed.
-#    What still binds while advisory: an actual security-4 finding already on file (refuse security-finding) and a functional
-#    mustFix of a review that did run (refuse review-must-fix) — the switch skips the WAIT for a review, not a known defect.
-# Ends by itself (no human step): `until` passes, or `while` stops holding (the HQ host is no longer a paid cloud host —
-#    resource facts: the hq host's `paid` is false), or `mode` is set back to blocking. Anything unreadable → blocking.
-# 세 얼굴: 관측 = `eln land graph status` (why «security-review: skipped (temp-HQ policy)») ⊕ ledger rows post-land-review /
-#          post-land-reviewed · 판단 근거 = this file · 수복과 인계 = the post-land review's real defect → revert card to the author.
+# S: #43886 moved review admission to security-4 path contact and made PASS/WARN clear. The remaining review wait
+#    held both land graph and train when a touched path had no verdict. HQ returned to a local host.
+# C: at 12-07 21:48, all 18 train holds and 20 parked cars were waiting on security-4 review.
+#    86 of 158 reviews over two hours had no verdict. The hq-temporary condition had stopped holding.
+# A: skip the pre-land path-contact wait while this policy is active. Known security findings still block.
+#    The shared admission also retains its receipt checks. Train port wiring and security FU tracking follow in B.
 version: 1
 
-# blocking = review before land (the standing rule) · advisory = land, then review (this file's period only).
-mode: advisory
+# blocking = review before land · post-land (also advisory) = land, then review within the declared period.
+mode: post-land
 
 # The condition the advisory mode needs on top of the date: hq-temporary = the HQ host (resource facts `hq: true`) is a paid cloud
 # host (the temporary cloud HQ since 12-02) · always = the date alone.
-while: hq-temporary
+while: always
 
 # Hard end of the advisory period (ISO 8601). Missing / unparsable → blocking. Unquoted on purpose: a plain YAML string.
-until: 2026-12-17T00:00:00+09:00
+until: 2027-03-31T00:00:00+09:00
 
 # The line every such decision / landed row / land receipt carries (the post-land readback finds its lands by it).
 receipt_line: "security-review: skipped (temp-HQ policy)"
@@ -35,5 +28,13 @@ post_land_review:
   scope: security-4
   # A queued review with no verdict after this many hours → one card to the cc seat (the review loop never got to it).
   readback_max_h: 48
-  # Who gets the revert / overdue card besides the PR author.
+  # Who gets the defect or overdue card besides the PR author.
   cc: OP
+  score_threshold: 0.6
+  score_weights:
+    auth: 1.0
+    secret: 1.0
+    remote-exec: 0.8
+    destroy: 0.8
+    unknown: 0.5
+  fu_ledger: land-graph/security-fu.jsonl

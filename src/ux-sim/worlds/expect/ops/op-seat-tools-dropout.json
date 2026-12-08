@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-SEAT-TOOLS-DROPOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Two tool-disable events recover the six registered core tools in the same session."
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
+import { activeReservations, liveReservations, type HostReservation } from './availability.js';
 import { llmPackView } from './llm-pack.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
 import { effectiveTags, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
@@ -30,6 +31,8 @@ export interface ActorLike {
 export interface ResolveInput {
   /** Folded world actors, or null when the ledger could not be read. */
   readonly actors: readonly ActorLike[] | null;
+  /** `null` closes the synthetic world: code-default hosts are not seeded. Omit it for the live resolver. */
+  readonly ledger?: unknown;
   /** Parsed policy file, or null when absent/invalid. */
   readonly policy: PolicyFile | null;
   readonly warnings?: readonly string[];
@@ -39,6 +42,8 @@ export interface ResolveInput {
   readonly hqHost?: string | null;
   /** The tag schema (graphs/policies/host-registry.yaml) · undefined = read it live · null = none (legacy roles only). */
   readonly tagSchema?: import('./host-tags.js').HostTagSchema | null;
+  /** RESERVED-HOST (M4 R1): host-availability.yaml reservation rows · active ones (at `now`) make the host «reserved». */
+  readonly reservations?: readonly HostReservation[];
 }
 
 /** World-row meta keys only GUARDIAN writes (host-registry.yaml guardian_only_fields · src/resource-ledger/host-registry.ts). */
@@ -95,22 +100,25 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   const hosts = new Map<string, MutableHost>();
   const polHosts = pol.hosts ?? {};
   const ledgerHosts = (input.actors ?? []).filter(a => a.kind === 'host' || a.kind === 'vm');
+  const regHealth = new Map<string, string>();
   const haveOwned = Object.keys(polHosts).length > 0 || ledgerHosts.some(a => Array.isArray(a.meta.roles));
+  // An explicit empty ledger is a closed synthetic world. Null means the live ledger was unreadable.
   if (!haveOwned) defaultsUsed.push('hosts');
-  for (const d of DEFAULT_HOSTS) {
+  if (input.ledger !== null) for (const d of DEFAULT_HOSTS) {
     // Defaults seed every known host; a host owned by policy/ledger overwrites the fields it states.
     hosts.set(d.host, { ...d, ncpu: d.ncpu ?? null, note: null, source: 'default' });
+    if (d.registryHealth) regHealth.set(d.host, d.registryHealth);
   }
   const policyHealth = new Map<string, { health: HostHealth; note: string | null }>();
   // HOSTS-FROM-REGISTRY-TAGS: declared tags · lifecycle state · registry health · GUARDIAN-only fields, per host (ledger over policy).
   const declaredTags = new Map<string, string[]>();
   const regState = new Map<string, RegistryState>();
-  const regHealth = new Map<string, string>();
   const guardianFields = new Map<string, Record<string, unknown>>();
   const isState = (v: unknown): v is RegistryState => typeof v === 'string' && (REGISTRY_STATES as readonly string[]).includes(v);
   for (const [name, p] of Object.entries(polHosts)) {
     const t = strList((p as Record<string, unknown>).tags); if (t) declaredTags.set(name, t);
     const st = (p as Record<string, unknown>).state; if (isState(st)) regState.set(name, st);
+    const rh = (p as Record<string, unknown>).registryHealth; if (typeof rh === 'string' && rh) regHealth.set(name, rh);
     if (isHealth(p.health)) policyHealth.set(name, { health: p.health, note: typeof p.note === 'string' ? p.note : null });
     const prev = hosts.get(name) ?? { host: name, roles: [], paid: false, paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'policy' as FactSource };
     const roles = strList(p.roles)?.filter(isRole);
@@ -161,6 +169,8 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(m.load1) !== null ? { load1: num(m.load1), loadAt: typeof m.factsAt === 'string' ? m.factsAt : null } : {}),
       ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
       ...(typeof m.preemptible === 'boolean' ? { preemptible: m.preemptible } : {}),
+      ...(m.bootPush === 'ok' || m.bootPush === 'missing' || m.bootPush === 'unprobed' ? { bootPush: m.bootPush } : {}),
+      ...(num(m.repoMissingStreak) !== null ? { repoMissingStreak: num(m.repoMissingStreak)! } : {}),
       health, note, source: 'ledger',
     });
     sources.add('ledger');
@@ -246,12 +256,16 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   // ── HOSTS-FROM-REGISTRY-TAGS: effective tags · registry health (stronger exclusion wins) · retired hosts leave `hosts` ──
   const schema = input.tagSchema !== undefined ? input.tagSchema : tryHostTagSchema();
   const active: HostFact[] = []; const retired: HostFact[] = [];
+  const reserved = activeReservations(input.reservations ?? [], input.now ?? new Date());
   for (const h of [...hosts.values()].sort((x, y) => x.priority - y.priority || x.host.localeCompare(y.host))) {
     const state = regState.get(h.host) ?? 'active';
     const explicit = regHealth.get(h.host) ?? null;
     let health = h.health; let note = h.note;
     const mapped = explicit ? schema?.healthToRoute[explicit] : undefined;
     if (mapped && HEALTH_RANK[mapped] > HEALTH_RANK[health]) { health = mapped; note = `registry health ${explicit}${note ? ` · ${note}` : ''}`; }
+    // A policy reservation is the strongest «no new work» short of unhealthy — no ledger «healthy» lifts it (start ≤ now < expiry).
+    const held = reserved.find(r => r.host === h.host.toLowerCase());
+    if (held && HEALTH_RANK.reserved > HEALTH_RANK[health]) { health = 'reserved'; note = `reservation: ${held.reason}${held.device ? ` (${held.device})` : ''}`; }
     const g = guardianFields.get(h.host);
     const f: HostFact = { ...h, health, note, tags: effectiveTags(declaredTags.get(h.host) ?? [], h.roles, schema), state,
       registryHealth: registryHealthOf(explicit, health, schema), ...(g ? { guardian: g } : {}) };
@@ -273,7 +287,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
 
 // ── live reads (never throw) ──
 
-export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean }
+export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean; readonly tagSchema?: import('./host-tags.js').HostTagSchema | null }
 
 export function readPolicyFile(path = policyPath()): { policy: PolicyFile | null; warning: string | null } {
   try {
@@ -311,9 +325,9 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   try {
     const p = readPolicyFile(pfile);
     const w = readWorldActors(opts.ledgerPath, now);
-    facts = resolveFacts({ actors: w.actors, policy: p.policy, warnings: [p.warning, w.warning].filter((x): x is string => !!x), now, hqHost: liveHqHost() });
+    facts = resolveFacts({ actors: w.actors, policy: p.policy, warnings: [p.warning, w.warning].filter((x): x is string => !!x), now, hqHost: liveHqHost(), reservations: liveReservations(), ...(opts.tagSchema !== undefined ? { tagSchema: opts.tagSchema } : {}) });
   } catch (e) {
-    facts = resolveFacts({ actors: null, policy: null, warnings: [`resolver failed (${(e as Error).message.slice(0, 80)})`], now });
+    facts = resolveFacts({ actors: null, policy: null, reservations: liveReservations(), warnings: [`resolver failed (${(e as Error).message.slice(0, 80)})`], now });
   }
   for (const msg of facts.warnings) {
     if (warned.has(msg)) continue;

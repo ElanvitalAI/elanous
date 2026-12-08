@@ -14,6 +14,7 @@
 //          infra-class REDs (timeouts · fetch/checkout/install) are re-run on another admitted host. Content REDs go to
 //          the author through the card; if the ratio stays low the KPI breach is carded to TC. Repeated classes
 //          (`changed-tsc-timeout@minim5`, `interference-ratchet`) become candidate lessons.
+import { executableActions } from '../../kit/action-routing/executable.js';
 import { classifyRunFailure, runFailureEvidence } from '../../kit/failure-class/run.js';
 import { createHash } from 'node:crypto';
 import { renameSync } from 'node:fs';
@@ -65,6 +66,7 @@ export interface RunDoctorDeps {
   greens(now: Date): Map<number, number> | null;
   failedRuns(now: Date): FailedRun[] | null;
   hosts(): string[];
+  planningHosts?(now: Date): readonly string[];
   /** A pregate for this head is running now (inflight lock with a live pid). */
   inflight(head12: string): boolean;
   diagnoses(): DiagnosisRow[];
@@ -230,6 +232,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
         .map(r => ({ runId: r.runId, graphId: r.graphId, at: r.terminal!.at, ...runFailureEvidence(r), stage: r.stage }));
     },
     hosts: () => admittedPregateHosts(seat),
+    planningHosts: now => admittedPregateHosts(seat, now.getTime(), true),
     inflight(h12) {
       const dir = process.env.RES_INFLIGHT_DIR ?? join(seat, 'RES', 'inflight');
       for (const mode of ['full', 'light']) {
@@ -410,6 +413,7 @@ const retryKey = (g: Pick<RedGate, 'pr' | 'head'>): string => `${g.pr ?? 'x'}-${
 
 export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
   const accountability = new WeakMap<BodyCtx, { readings: readonly KpiReading[]; organs: Readonly<Record<string, string>>; demand: number | null; kpi: number | null }>();
+  const plans = new WeakMap<BodyCtx, ReturnType<typeof select>>();
   // the last observation's loop exceptions (an action only touches what observe just saw)
   let loops = new Map<string, LoopFault>(); let liveFaults = new Set<string>(); let railAt: number | null = null; let cases: Case[] = [];
   let hotAlerts = new Map<string, OverlapAlert>();
@@ -653,7 +657,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     }
     const extra = [...questionCards, ...loopStallCards];
     const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects, ...boardStallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...boardStallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
-    return elanPolicy() ? elanContract(out, ctx) : out;
+    const selection = select(out, ctx);
+    plans.set(ctx, selection);
+    const reasons = [...new Set(selection.skipped.map(s => s.reason))].sort();
+    const facts = reasons.map(reason => `skipped ${reason}`);
+    if (selection.warning) facts.push(selection.warning);
+    const withSelection = { ...out, facts: [...facts, ...out.facts] };
+    return elanPolicy() ? elanContract(withSelection, ctx) : withSelection;
   };
   /** RUN-DOCTOR-FULL-ELAN — the «엘란 지능 계약» for this tick: every KPI in breach gets an action record or a «missing organ»
    *  record (silence = defect) · an unreadable KPI source is a record, never «?» · the activation proof (build sha) is one
@@ -672,7 +682,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const ranOut = [...elanRows.values()].filter(r => !r.ruleStep).map(r => r.seat);
     const stallWhy = ranOut.length ? `규칙 사다리 소진(${ranOut.slice(0, 4).join(',')}) — 기한 카드 대기 · 자기 점검/두뇌 몫` : undefined;
     const organs: Record<string, string> = {
-      re_success_ratio: '실패마다 진단·재실행 완료 — 회복은 작성자 몫(카드 보냄)',
+      re_success_ratio: [...new Set(plans.get(ctx)?.skipped.map(s => s.reason))].join('; ') || 'No diagnosis or retry executed this tick',
       ...(stallWhy ? { stalled_hands_over_10m: stallWhy, hands_stalled_min: stallWhy, stall_to_resolve_p50: stallWhy, hands_idle_with_work: stallWhy } : {}),
     };
     accountability.set(ctx, { readings, organs, demand: elanFacet?.demand ?? null, kpi: elanFacet?.kpi?.value ?? null });
@@ -775,10 +785,26 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     return { kpi, subjects, facts, patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
   };
 
-  const plan = (obs: Observation, ctx: BodyCtx): PlannedAction[] => {
+  const select = (obs: Observation, ctx: BodyCtx) => {
     const diagnosed = new Set(deps.diagnoses().map(d => d.id));
     const retried = new Set(deps.retries().map(r => r.key));
     const reds = new Map((deps.redGates(ctx.now) ?? []).map(g => [`red:${g.id}`, g] as const));
+    const registered = (action: string) => Object.hasOwn(actions, action) && ctx.card.rights.actions.includes(action);
+    let hosts: readonly string[] | undefined;
+    let warning: string | undefined;
+    const hasOrgan = (candidate: PlannedAction) => {
+      if (candidate.action !== 'retry-other-host') return true;
+      const gate = reds.get(candidate.target as `red:${string}`);
+      if (!gate) return false;
+      if (!hosts && !warning) {
+        try {
+          hosts = deps.planningHosts ? deps.planningHosts(ctx.now) : deps.hosts();
+        } catch (error) {
+          warning = `Warning: execution organ registry unreadable; using the existing retry plan (${String(error)})`;
+        }
+      }
+      return !hosts || hosts.some(host => host !== gate.host);
+    };
     const urgent: PlannedAction[] = [];
     const repairs: PlannedAction[] = []; const cards: PlannedAction[] = [];
     const marks: Record<string, string> = ctx.state?.marks ?? {};
@@ -810,12 +836,20 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const g = reds.get(s.id as `red:${string}`);
         if (g && !retried.has(retryKey(g)) && (s.ageMin ?? 0) <= pn('retry_max_age_h') * 60) {
           repairs.push({ action: 'retry-other-host', target: s.id, why: `${s.summary} — 기반 RED 는 다른 호스트로 한 번(L5)` });
-          continue; // the retry writes its own diagnosis card
+          // An executable retry writes its own diagnosis card.
         }
       }
       if (!diagnosed.has(s.id)) cards.push({ action: 'diagnose', target: s.id, why: s.summary });
     }
-    return [...urgent, ...repairs, ...cards];
+    const retry = executableActions([...urgent, ...repairs], hasOrgan, registered);
+    const retryTargets = new Set(retry.executable.filter(p => p.action === 'retry-other-host').map(p => p.target));
+    const rest = executableActions(cards.filter(p => p.action !== 'diagnose' || !retryTargets.has(p.target)), hasOrgan, registered);
+    return {
+      executable: [...retry.executable, ...rest.executable],
+      skipped: [...retry.skipped, ...rest.skipped],
+      canSubstitute: (action: string, target: string) => registered(action) && hasOrgan({ action, target, why: '' }),
+      warning,
+    };
   };
 
   /** Write the receipt ledger row FIRST (fail-closed: a receipt write failure never marks the wait done or reports ok). */
@@ -1086,7 +1120,20 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       },
     },
   };
-  return { observe, plan, actions, onTickEnd(ctx, acted) {
+  return { observe, actions,
+    plan: (obs, ctx) => (plans.get(ctx) ?? select(obs, ctx)).executable,
+    canSubstitute: (action, target, ctx) => plans.get(ctx)?.canSubstitute(action, target) ?? true,
+    planHandoff(ctx) {
+      const selection = plans.get(ctx);
+      if (!selection || selection.executable.length || !selection.skipped.length) return null;
+      const ids = [...new Set(selection.skipped.map(s => s.candidate.action))].sort();
+      const reasons = ids.map(id => `no organ: ${id}`).join('; ');
+      return {
+        key: `missing-organs:${ids.join('+')}`,
+        detail: `[${ctx.card.address}] No planned action can run (${reasons}). Restore an execution organ.`,
+      };
+    },
+    onTickEnd(ctx, acted) {
     const snapshot = accountability.get(ctx);
     if (!snapshot) return;
     accountability.delete(ctx);
@@ -1094,6 +1141,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const at = ctx.now.toISOString();
     for (const r of rows) { try { deps.elan?.account?.({ at, ...r }); } catch { /* observation only */ } }
     const build = (() => { try { return deps.elan?.build?.() ?? null; } catch { return null; } })();
-    if (deps.elan) try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loop', 'run-doctor-elan', { build, demand: snapshot.demand, kpi: snapshot.kpi, contract: rows.map(r => `${r.kpi}:${r.verdict}`) }); } catch { /* observation only */ }
+    const selection = plans.get(ctx);
+    if (deps.elan) try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loop', 'run-doctor-elan', { build, demand: snapshot.demand, kpi: snapshot.kpi, skipped: [...new Set(selection?.skipped.map(s => s.reason))], warning: selection?.warning, contract: rows.map(r => `${r.kpi}:${r.verdict}`) }); } catch { /* observation only */ }
   } };
 }

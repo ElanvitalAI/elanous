@@ -42,7 +42,13 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
       const { addItem } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js'); // eslint-disable-line @typescript-eslint/no-require-imports
       const prev = process.env.ELANOUS_TRACK;
       process.env.ELANOUS_TRACK = 'land-graph';
-      try { addItem(version, { ...input, origin: { by: 'generator', generator: 'land-graph', purpose: 'work' } }); } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
+      try {
+        addItem(version, {
+          ...input,
+          doneProof: input.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` },
+          origin: { by: 'generator', generator: 'land-graph', purpose: 'work' },
+        });
+      } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
     },
     autoCellPolicy() {
       const { loadAutoCellPolicy } = require('../land-graph/auto-cell.js') as typeof import('../land-graph/auto-cell.js'); // eslint-disable-line @typescript-eslint/no-require-imports

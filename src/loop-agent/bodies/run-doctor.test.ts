@@ -8,6 +8,7 @@ import { lintAgentDir } from '../v3/agent-yaml.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, diagnoseRed, type DiagnosisRow, type FailedRun, type RedGate, type RetryRow, type RunDoctorDeps } from './run-doctor.js';
+import { admittedPregateHosts } from './run-lifecycle-shared.js';
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const T0 = Date.parse('2026-11-27T10:00:00Z');
@@ -66,6 +67,7 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
     expect(c).toMatchObject({ id: 'run-doctor', address: 'RUN-DOCTOR', supervisor: 'TC', kpi: { name: 're_success_ratio', target: 0.5, dir: 'at_least' } });
     const compiled = lintAgentDir(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor')).compiled!;
     expect(compiled.kpis.map(k => [k.name, k.dir, k.fromFile, k.from])).toEqual([
+      ['block_resolve_p50_min', 'at_most', undefined, undefined],
       ['re_success_ratio', 'at_least', undefined, undefined],
       ['hand_stall_p50_min', 'at_most', 'hand-stall-kpi.json', 'p50Min'],
       ['stalled_hands_over_10m', 'at_most', 'hand-stall-kpi.json', 'over10'],
@@ -73,10 +75,9 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
       ['hands_stalled_min', 'at_most', 'hand-stall-kpi.json', 'handsStalledMin'],
       ['stall_to_resolve_p50', 'at_most', 'hand-stall-kpi.json', 'stallToResolveP50'],
       ['hands_idle_with_work', 'at_most', 'hand-stall-kpi.json', 'handsIdleWithWork'],
-      ['block_resolve_p50_min', 'at_most', undefined, undefined],
       ['deputy_takeover_min', 'at_most', undefined, undefined],
     ]);
-    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'restart-hand', 'provider-repair', 'release-lease']);
+    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'probe-zombie', 'quarantine-zombie', 'restart-hand', 'provider-repair', 'release-lease']);
   });
   test('knowhow seed parses', () => {
     const t = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor/knowhow.md'), 'utf8');
@@ -157,5 +158,74 @@ describe('voice round-trip (fake LLM)', () => {
     const r3 = await voiceAgent(deps, msg(3, 'OPC', '그 PR 직접 고쳐'));
     expect(r3.escalated).toBe(true);
     expect(h.posts.some(p => p.to === 'TC' && p.key.startsWith('voice-esc:'))).toBe(true);
+  });
+});
+
+describe('registered execution organs', () => {
+  const onlyOneRed = () => {
+    const h = harness(7);
+    const red = h.reds.find(row => diagnoseRed(row).kind === 'infra')!;
+    h.reds.splice(0, h.reds.length, { ...red, id: 'infra' });
+    h.runs.length = 0;
+    h.deps.hosts = () => [red.host];
+    return h;
+  };
+
+  test('a missing retry organ leaves diagnosis as the only plan', async () => {
+    const h = onlyOneRed();
+    let skipped: readonly string[] = [];
+    const body = { ...h.body, async observe(ctx: Parameters<typeof h.body.observe>[0]) {
+      const obs = await h.body.observe(ctx);
+      skipped = obs.facts.filter(line => line.startsWith('skipped '));
+      return obs;
+    } };
+    const tick = await tickAgent(h.card, body, h.ports, new Date(T0));
+    expect(tick.acted).toEqual(['diagnose:red:infra']);
+    expect(skipped).toEqual(['skipped no organ: retry-other-host']);
+    expect(h.posts).toEqual([]);
+  });
+
+  test('no candidate organ means zero actions and one owner card across repeated ticks', async () => {
+    const h = onlyOneRed();
+    const card = { ...h.card, rights: { ...h.card.rights, actions: ['retry-other-host'] } };
+    for (const now of [T0, T0]) {
+      const tick = await tickAgent(card, h.body, h.ports, new Date(now));
+      expect(tick.planned).toBe(0);
+      expect(tick.acted).toEqual([]);
+      expect(h.posts.map(({ key, to }) => [key, to])).toEqual([
+        ['run-doctor:missing-organs:diagnose+retry-other-host:2026-11-27', 'TC'],
+      ]);
+    }
+  });
+
+  test('a missing registry file preserves the retry plan and records the read warning', async () => {
+    const h = onlyOneRed();
+    h.deps.planningHosts = now => admittedPregateHosts(h.root, now.getTime(), true);
+    h.deps.hosts = () => ['available-retry-host'];
+    let facts: readonly string[] = [];
+    const body = { ...h.body, async observe(ctx: Parameters<typeof h.body.observe>[0]) {
+      const obs = await h.body.observe(ctx);
+      facts = obs.facts;
+      return obs;
+    } };
+    const tick = await tickAgent(h.card, body, h.ports, new Date(T0));
+    expect(tick.acted).toContain('retry-other-host:red:infra');
+    expect(facts.find(line => line.startsWith('Warning: execution organ registry unreadable'))).toContain('ENOENT');
+  });
+
+  test('a fully blocked plan still sends one sustained KPI escalation for content REDs', async () => {
+    const h = onlyOneRed();
+    h.reds.push(...world(5, { allContent: true }).reds);
+    const card = { ...h.card, rights: { ...h.card.rights, actions: ['retry-other-host'] } };
+    const sustained = T0 + (card.escalateAfterMin + 1) * 60_000;
+    for (const now of [T0, sustained, sustained + 60_000]) {
+      const tick = await tickAgent(card, h.body, h.ports, new Date(now));
+      expect(tick.planned).toBe(0);
+      expect(tick.kpiOk).toBe(false);
+    }
+    expect(h.posts.filter(p => p.key.startsWith('run-doctor:missing-organs:'))).toHaveLength(1);
+    const escalations = h.posts.filter(p => p.key.startsWith('kpi-breach:'));
+    expect(escalations).toHaveLength(1);
+    expect(escalations[0]).toMatchObject({ to: 'TC', body: expect.stringContaining('KPI 위반') });
   });
 });

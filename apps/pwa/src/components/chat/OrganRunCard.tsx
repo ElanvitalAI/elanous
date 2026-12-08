@@ -8,6 +8,7 @@ import { postStageLink, stageWorkUrl } from '@/lib/stage-link';
 import { artifactFileUrl, workApi, type ArtifactView } from '@/lib/work-canvas';
 import { useIsDesktopApp } from './use-stage-link';
 
+import { HtmlArtifactCard } from './blocks/HtmlArtifactCard';
 import { ImageGallery } from './blocks/ImageGallery';
 import { SheetWidget } from './blocks/SheetWidget';
 import { WorkbookWidget } from './blocks/WorkbookWidget';
@@ -69,6 +70,8 @@ function RunArtifact({ file }: { file: ArtifactView }) {
       }
     } catch { setError(true); }
   };
+  // DESKTOP-HTML-ARTIFACT-WIDGET — the team's HTML report shows right away as the chat's HTML card (no click to preview).
+  if (file.preview === 'html' || ext === 'html' || ext === 'htm') return <li><HtmlArtifactCard href={url} title={name} /></li>;
   return <li>
     <a className="underline" href={url} target="_blank" rel="noreferrer" onClick={event => {
       if ((!image && !sheet && !workbook) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
