@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import type { JevAnswer, JevQuestion, JevRequest, JevResponse } from '../../decide/jev.js';
+import { loadCosCapacity } from '../cos-capacity/index.js';
 import { seatMailRoute, type SeatMailRoute, type SeatMailRouteReason } from '../../tui/seat-mail-turn-policy.js';
 import { isProxyLaneMail } from '../../msg/proxy-lane.js';
 import { parseBlockAnswerPolicy, type BlockAnswerPolicy } from './block-answer.js';
@@ -129,7 +130,7 @@ export function stewardMailPolicyFrom(doc: Record<string, unknown>, source: read
     systemSenders: { cards: dirs(sys.cards, 'systemSenders.cards'), doors: dirs(sys.doors, 'systemSenders.doors'),
       cacheMs: typeof sys.cacheSeconds === 'number' && sys.cacheSeconds >= 0 ? sys.cacheSeconds * 1000 : 0 },
     caseDigest: { domains: list(cd.domains, lower, 'caseDigest.domains', problems), noticeBatchMs: minutes(cd.noticeBatchMinutes, 15, 'caseDigest.noticeBatchMinutes', problems) },
-    kpi: { wakesPerHourMax: typeof kpi.wakesPerHourMax === 'number' && kpi.wakesPerHourMax > 0 ? kpi.wakesPerHourMax : 20 },
+    kpi: { wakesPerHourMax: typeof kpi.wakesPerHourMax === 'number' && kpi.wakesPerHourMax > 0 ? kpi.wakesPerHourMax : loadCosCapacity().budget.op_wakes_per_hour_max },
     blockAnswer: parseBlockAnswerPolicy(withPromotedRules(doc.blockAnswer, doc[PROMOTED_RULES_KEY]), problems),
     recipients: list(doc.recipients ?? ['OP'], upper, 'recipients', problems),
     digestMs: minutes(doc.digestMinutes, 10, 'digestMinutes', problems),

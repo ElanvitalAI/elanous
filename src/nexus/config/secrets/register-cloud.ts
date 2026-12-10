@@ -9,7 +9,6 @@
 
 import { registerBackend } from './registry.js';
 import { createKeychainBackend } from './keychain-backend.js';
-import { createOnePasswordBackend } from './onepassword-backend.js';
 import { createAwsBackend } from './aws-backend.js';
 import { createGcpBackend } from './gcp-backend.js';
 import { readUserConfig, readSwitchValue } from '../user-config.js';
@@ -32,10 +31,5 @@ export function registerAllCloudBackends(): void {
   registerBackend(createGcpBackend({
     ...(sv('global.secrets.gcp.projectId') !== undefined ? { projectId: sv('global.secrets.gcp.projectId')! } : {}),
     ...(sv('global.secrets.gcp.replication') === 'user-managed' ? { replication: 'user-managed' as const } : { replication: 'automatic' as const }),
-  }));
-
-  registerBackend(createOnePasswordBackend({
-    vault: sv('global.secrets.1password.vault') ?? '',
-    ...(sv('global.secrets.1password.account') !== undefined ? { account: sv('global.secrets.1password.account')! } : {}),
   }));
 }

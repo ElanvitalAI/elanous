@@ -133,6 +133,7 @@ import { GoalRunStore, insertGoalRunRecord, type GoalPriorRuns } from './goal-ru
 import { writeGoalRunRecordFragment } from './goal-execution-records.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { appendRunLedgerEntries, appendRunLedgerEntry, loadRunLedger, parseRunShardIdentity, pathSignatureOf, queryRunChain, runLedgerDir, type RunChainShardSibling, type RunLedgerBatchWriter, type RunLedgerEntry, type RunLedgerWriter, type RunOriginData, type RunShardIdentity } from './run-ledger.js'; import { unreviewedMergeReason } from '../self-dev/no-review-provider.js';
+import { classifyPodDiedCause, consumeImplementExitFacts, recordPodDiedStop, type PodDiedCause } from './pod-died-cause.js';
 import { buildRunStopTerminalEvidence, classifyMergeHoldStop, classifyTerminalHarnessFailure, forgetRunStop, isRunStopClass, readRunStopRecord, recordRunStop, runStopRecorded } from './run-stop.js';
 import { autohealFromStop, parseAutohealMode, pickAutohealAction, type AutohealActions, type AutohealResult } from './stop-autoheal.js';
 import { operationalAutohealActions } from './stop-autoheal-operational.js';
@@ -252,6 +253,7 @@ import { resolveAdaptiveMaxReworkDecision, resolveEscalateTier, resolveEscalateT
 import type { SupervisionReworkSource } from './supervision-vocabulary.js';
 import { classifyReworkBudgetShadow } from './classify-shadow.js';
 import { createReworkBudgetJudgment, REWORK_BUDGET_JUDGMENT, reworkBudgetEvidenceForObservation, reworkBudgetWorkflow } from './rework-budget-judgment.js';
+import { decideInterRoundStop, loadInterRoundStopPolicy, runReviewInterRoundUnit, selfImplementReviewRounds, type InterRoundStopAction, type RoundVerdict as RoundVerdictResult } from '../graph-runner/review-inter-round-handler.js';
 import { formatGateFailedId, type PremiseReviewCard, type PremiseReviewInput } from './premise-review.js';
 import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import { mapReworkVerdict, supervisionObservationFields } from './supervision-vocabulary.js';
@@ -3751,6 +3753,15 @@ async function dispatchTerminalHarnessHeal(input: {
     providerErrorCategory: result.providerErrors?.category,
     supervisorVerdict: result.supervisorVerdict,
   });
+  const exitFacts = stopClass === 'pod-died' ? consumeImplementExitFacts(runId) : undefined;
+  const terminationCause: PodDiedCause | undefined = stopClass === 'pod-died'
+    ? classifyPodDiedCause({
+        signal: exitFacts?.exitSignal,
+        rc: exitFacts?.exitCode,
+        deadlineExceeded: result.stage === 'timed-out' || exitFacts?.exitReason === 'wallclock-cap' || exitFacts?.exitReason === 'soft-timeout',
+        detail: result.detail,
+      })
+    : undefined;
   let priorLedger: RunLedgerEntry[] = [];
   try { priorLedger = loadRunLedger(runId) ?? []; } catch { /* terminal observation must not change the run result */ }
   const terminalEvidence = buildRunStopTerminalEvidence({
@@ -3764,7 +3775,7 @@ async function dispatchTerminalHarnessHeal(input: {
   });
   let stopEntry: RunLedgerEntry | undefined;
   try {
-    stopEntry = recordRunStop({
+    const stopInput = {
       runId,
       ...(goalId ? { goalId } : {}),
       shardIdentity,
@@ -3775,7 +3786,11 @@ async function dispatchTerminalHarnessHeal(input: {
       evidenceRef: result.prUrl ?? `run-ledger:${runId}:${result.stage}`,
       nextMove: `Existing heal ladder: ${stopClass}; failure disposition remains until its prescribed action resolves`,
       terminalEvidence,
-    }, seams.writeRunLedger ?? appendRunLedgerEntry);
+    };
+    const write = seams.writeRunLedger ?? appendRunLedgerEntry;
+    stopEntry = terminationCause
+      ? recordPodDiedStop({ ...stopInput, terminationCause }, write)
+      : recordRunStop(stopInput, write);
   } catch { /* stop observation cannot change the run outcome */ }
   if (stopEntry) await autohealRecordedStop(stopEntry, seams);
 }
@@ -4607,15 +4622,34 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
     if ((addressedResult.stage === 'aborted' || envDeficitStop || (addressedResult.mergeReason && addressedResult.mergeReason !== 'auto')) && !runStopRecorded(runId)) {
       const reason = addressedResult.mergeReason;
       const aborted = addressedResult.stage === 'aborted';
+      const exitFacts = aborted ? consumeImplementExitFacts(runId) : undefined;
+      const hasChildExitFacts = Boolean(exitFacts && (
+        Boolean(exitFacts.exitSignal)
+        || (exitFacts.exitCode !== undefined && exitFacts.exitCode !== null && exitFacts.exitCode !== 0)
+        || exitFacts.exitReason === 'wallclock-cap'
+        || exitFacts.exitReason === 'soft-timeout'
+      ));
+      const abortedTerminationCause = hasChildExitFacts && exitFacts
+        ? classifyPodDiedCause({
+            signal: exitFacts.exitSignal,
+            rc: exitFacts.exitCode,
+            deadlineExceeded: exitFacts.exitReason === 'wallclock-cap' || exitFacts.exitReason === 'soft-timeout',
+            detail: addressedResult.detail,
+          })
+        : undefined;
       let stopEntry: RunLedgerEntry | undefined;
       try {
-        stopEntry = recordRunStop({ runId, ...(opts.goalId ? { goalId: opts.goalId } : {}), shardIdentity,
+        const stopInput = { runId, ...(opts.goalId ? { goalId: opts.goalId } : {}), shardIdentity,
           site: envDeficitStop ? 'gate-env-deficit' : aborted ? 'implement-aborted' : 'merge-hold',
-          class: envDeficitStop ? 'env-unrelated' : aborted ? 'unclassified' : classifyMergeHoldStop(reason),
-          cause: envDeficitStop ? addressedResult.detail ?? 'gate environment deficit' : aborted ? 'implement aborted' : `merge held: ${reason}`,
+          class: envDeficitStop ? 'env-unrelated' : aborted ? (abortedTerminationCause ? 'pod-died' : 'unclassified') : classifyMergeHoldStop(reason),
+          cause: envDeficitStop ? addressedResult.detail ?? 'gate environment deficit' : aborted ? (abortedTerminationCause ? `implement pod-died (${abortedTerminationCause.kind})` : 'implement aborted') : `merge held: ${reason}`,
           evidenceRef: addressedResult.prUrl ?? `run-ledger:${runId}:${aborted ? 'implemented' : 'merge-decision'}`,
           nextMove: envDeficitStop ? 'Measure the preserved PR head in a clean checkout' : aborted ? 'Inspect preserved worktree and child summary' : 'Review merge decision and PR before landing',
-        }, opts.seams.writeRunLedger ?? appendRunLedgerEntry);
+        };
+        const write = opts.seams.writeRunLedger ?? appendRunLedgerEntry;
+        stopEntry = abortedTerminationCause
+          ? recordPodDiedStop({ ...stopInput, terminationCause: abortedTerminationCause }, write)
+          : recordRunStop(stopInput, write);
       } catch { /* stop observation cannot change the run outcome */ }
       if (stopEntry) await autohealRecordedStop(stopEntry, opts.seams);
     }
@@ -6111,6 +6145,8 @@ async function runSelfImplementInner(
   const supervisorDecisionHistory: Array<{ round: number; verdict: ReworkBudgetVerdict; reason: string }> = [];
   let judgedEffectiveMax: number | undefined;
   let lastReworkVerdict: ReworkBudgetVerdict | undefined;
+  /** INTER-ROUND-VERDICT-DRIVES-STOP: the round verdict the review «unconvergeable» stop consumed this round (undefined = not taken). */
+  let reviewStopVerdict: (RoundVerdictResult & { stopAction: InterRoundStopAction }) | undefined;
   let lastSupervisorVerdict: ReworkBudgetVerdict | undefined;
   let lastSupervisorReason: string | undefined;
   let consecutiveUnresolvedBudget = 0;
@@ -6471,7 +6507,7 @@ async function runSelfImplementInner(
     ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}),
     ...(repairLink ?? {}),
   });
-  const preserveBlockedArtifacts = async ({ stage, reason, verdict, gate: preservedGate, typecheck, decomposition, childSummary, reasonTruncated, failureKind, terminalStatus, salvageStatusExpected }: { stage: 'review-blocked' | 'gate-failed' | 'aborted'; reason: string; verdict?: ReworkBudgetVerdict; gate?: SelfImplementGateResult; typecheck?: { passed: boolean; log?: string }; decomposition?: TerminalDecomposition; childSummary?: string; reasonTruncated?: boolean; failureKind?: ReturnType<typeof classifyReviewProviderFailure> | null; terminalStatus?: ImplementTerminalStatus; salvageStatusExpected: boolean }): Promise<{ url: string; number: number } | undefined> => {
+  const preserveBlockedArtifacts = async ({ stage, reason, verdict, gate: preservedGate, typecheck, decomposition, childSummary, reasonTruncated, failureKind, terminalStatus, salvageStatusExpected, forceDraftPr }: { stage: 'review-blocked' | 'gate-failed' | 'aborted'; reason: string; verdict?: ReworkBudgetVerdict; gate?: SelfImplementGateResult; typecheck?: { passed: boolean; log?: string }; decomposition?: TerminalDecomposition; childSummary?: string; reasonTruncated?: boolean; failureKind?: ReturnType<typeof classifyReviewProviderFailure> | null; terminalStatus?: ImplementTerminalStatus; salvageStatusExpected: boolean; /** INTER-ROUND-VERDICT-DRIVES-STOP: a review stop with work opens a draft PR, never the salvage-branch-only stop. */ forceDraftPr?: boolean }): Promise<{ url: string; number: number } | undefined> => {
     let childSummaryArtifact: ChildSummaryArtifactRef | undefined;
     if (childSummary !== undefined) {
       try {
@@ -6747,7 +6783,7 @@ async function runSelfImplementInner(
       nextMove: nextMoveFor(classificationRecord.classification),
       branch: wt.branch,
     };
-    if (draftOnStop.action === 'salvage-branch' && !(stage === 'review-blocked' && podReviewBlockedDraft)) {
+    if (draftOnStop.action === 'salvage-branch' && !(stage === 'review-blocked' && podReviewBlockedDraft) && !forceDraftPr) {
       const salvageBranch = salvageBranchForRun(runId, wt.branch);
       let artifactPath: string | undefined;
       let artifactError: string | undefined;
@@ -7342,7 +7378,7 @@ async function runSelfImplementInner(
         }
         const before = effectiveMax;
         const gateBaselineOnly = baselineOnlyGate();
-        const budgetDecision = applyReworkBudgetDecision(
+        let budgetDecision = applyReworkBudgetDecision(
           effectiveMax,
           parsedDecision,
           selfImplementConfig.reworkBudget.maxRounds,
@@ -7352,6 +7388,27 @@ async function runSelfImplementInner(
           supervisorDecisionHistory.at(-1)?.verdict,
           gateBaselineOnly,
         );
+        // INTER-ROUND-VERDICT-DRIVES-STOP: the review «unconvergeable» stop runs the inter-round verdict unit FIRST and obeys it —
+        // continue → one more rework round within the policy cap (the stop does not run) · prove/other → stop on a draft PR.
+        // (#44650 only wrote the verdict into the stop's detail line: run-a5bcc544 logged `continue` and stopped with PR 0.)
+        reviewStopVerdict = undefined;
+        if (parsedDecision?.verdict === 'UNCONVERGEABLE' && budgetDecision.stop && budgetDecision.exit === 'blocked' && isReviewRework(reworkKind)) {
+          const roundVerdict = await runReviewInterRoundUnit(
+            { pr: 0, rounds: selfImplementReviewRounds(reviewFindingHistory), rejected: reflectRejectedAudit },
+            { runId: `${runId}-inter-round-${round}` },
+          ).catch((error: unknown): RoundVerdictResult => ({ verdict: 'unmeasured', why: safeErrorDescription(error) }));
+          let stopAction: InterRoundStopAction;
+          try {
+            stopAction = decideInterRoundStop({ verdict: roundVerdict.verdict, effectiveMax: budgetDecision.effectiveMax, policy: loadInterRoundStopPolicy() });
+          } catch (error) {
+            stopAction = { action: 'stop', draftPr: true, why: `stop_override unreadable (${safeErrorDescription(error)}) → stop on a draft PR` };
+          }
+          reviewStopVerdict = { ...roundVerdict, stopAction };
+          observe('review-round-verdict', { round, verdict: roundVerdict.verdict, why: roundVerdict.why.slice(0, 240), action: stopAction.action, actionWhy: stopAction.why, ...(roundVerdict.prescription ? { prescription: roundVerdict.prescription } : {}) }, { level: 'warn' as const });
+          if (stopAction.action === 'extend') {
+            budgetDecision = { effectiveMax: stopAction.effectiveMax, stop: false, exit: 'continue', applied: true };
+          }
+        }
         if (reworkKind === 'gate' && parsedDecision?.verdict === 'SUFFICIENT' && gateBaselineOnly && budgetDecision.exit === 'proceed') {
           debug.log('self-implement.rework-budget', 'gate-sufficient-proceed', {
             runId, round, preexisting: gate!.baselineFailures!.filter(({ attribution }) => attribution === 'preexisting').length, introduced: 0,
@@ -7579,10 +7636,15 @@ async function runSelfImplementInner(
             if (isReviewRework(reworkKind)) {
               recordPendingReviewTriage('follow-up', 'review-blocked', effectiveMax);
               if (reflectRejectedAudit.length && review) review.shouldFix = [...review.shouldFix, ...reflectRejectedAudit];
-              const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', verdict: parsedDecision.verdict, reason: parsedDecision.reason, gate, decomposition: terminalDecomposition, salvageStatusExpected: false });
+              const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', verdict: parsedDecision.verdict, reason: parsedDecision.reason, gate, decomposition: terminalDecomposition, salvageStatusExpected: false, forceDraftPr: reviewStopVerdict?.stopAction.action !== 'extend' && (reviewStopVerdict?.stopAction.draftPr ?? true) });
+              // IMPLEMENT-REVIEW-SUBGRAPH-ONE ⊕ INTER-ROUND-VERDICT-DRIVES-STOP: the verdict was taken before the stop (it chose to stop);
+              // the detail names it and its next move. A prove verdict's scene runs on the draft PR's head.
+              const roundVerdictNote = !reviewStopVerdict || reviewStopVerdict.verdict === 'unmeasured' || !reviewStopVerdict.prescription
+                ? (reviewStopVerdict ? ` · round verdict ${reviewStopVerdict.verdict} → ${reviewStopVerdict.stopAction.why}` : '')
+                : ` · round verdict ${reviewStopVerdict.verdict} (${reviewStopVerdict.why}) → ${reviewStopVerdict.stopAction.why} · ${reviewStopVerdict.prescription.actor}: ${reviewStopVerdict.prescription.door}`;
               await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'review-blocked', unresolvedMustFix: review?.mustFix, decompositionPieces: terminalDecomposition?.pieces?.map((p) => p.feature), feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
               const quotaExhaustionAssessment = quotaExhaustionAssessmentForRun();
-              return finishIteration({ ok: false, node: 'rework', ...terminal, ...supervisorOutcome, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...reviewBlockedResult(pr), detail: `${blockedDraftPrFailure ? `${blockedDraftPrFailure}; ` : ''}rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` });
+              return finishIteration({ ok: false, node: 'rework', ...terminal, ...supervisorOutcome, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...reviewBlockedResult(pr), detail: `${blockedDraftPrFailure ? `${blockedDraftPrFailure}; ` : ''}rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}${roundVerdictNote}` });
             }
             const baselineStop = noRetryBaseline();
             const reason = baselineStop.terminationReason ?? parsedDecision.reason;
@@ -7642,7 +7704,8 @@ async function runSelfImplementInner(
         if (isReviewRework(reworkKind)) {
           recordPendingReviewTriage('follow-up', 'review-blocked', effectiveMax);
           if (reflectRejectedAudit.length && review) review.shouldFix = [...review.shouldFix, ...reflectRejectedAudit];
-          const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', verdict: lastReworkVerdict, reason, gate, salvageStatusExpected: false });
+          // INTER-ROUND-VERDICT-DRIVES-STOP: the round cap reached after continue verdicts still leaves the work on a draft PR.
+          const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', verdict: lastReworkVerdict, reason, gate, salvageStatusExpected: false, forceDraftPr: true });
           await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'review-blocked', unresolvedMustFix: review?.mustFix, feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
           return finishIteration({ ok: false, node: 'rework', ...terminal, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...reviewBlockedResult(pr), detail: blockedDraftPrFailure ?? reason });
         }
@@ -9737,6 +9800,20 @@ async function runSelfImplementInner(
     ...(prEvidenceDecision.reason ? { reason: prEvidenceDecision.reason } : {}),
     ...(prEvidenceDecision.body ? { bodyChars: prEvidenceDecision.body.length } : {}),
   });
+  // PRE-PR-SELF-TRIAGE (GOAL-CONTRACT §4.2): predict the review findings from the own diff before the PR exists — edges outside the
+  //   goal contract are appended to its `## CONTRACT` (planned scenes) · a security-4 core outside it is named in the body · one
+  //   receipt row. A triage that cannot read its diff is observed and the PR still opens (the review is the next judge).
+  let selfTriageSection = '';
+  try {
+    const { runSelfTriage } = await import('../kit/goal-contract/self-triage.js');
+    const { effectiveStateRoot } = await import('../instance/resolve.js');
+    const base = opts.base ? (opts.base.includes('/') ? opts.base : `origin/${opts.base}`) : 'origin/main';
+    const triage = await runSelfTriage({ cwd: wt.path, base, ledgerPath: join(effectiveStateRoot(), 'land-graph', 'receipts.jsonl'), ...(opts.goalFile ? { goalFile: opts.goalFile } : {}) });
+    selfTriageSection = triage.section;
+    observe('pre-pr-self-triage', { outcome: triage.outcome, predicted: triage.predicted.length, newEdges: triage.newEdges.map((f) => f.key), newCore: triage.newCore.map((f) => f.key), goalFileAmended: triage.goalFileAmended });
+  } catch (error) {
+    observe('pre-pr-self-triage-failed', { error: error instanceof Error ? error.message.slice(0, 500) : String(error) }, { level: 'warn' });
+  }
   releaseNote = releaseNoteForRun(opts.goalFile, opts.feature);
   // openPr's default seam delegates to PrManager.upsertPr, which stages, commits,
   // and pushes this worktree after the note is written and before creating the PR.
@@ -9746,6 +9823,7 @@ async function runSelfImplementInner(
       prBody(roundGoal, impl.summary, gate.log, review, reviewIntent, declineReasons, harvestedForPr(), opts.goalFile, lastPlanRevision, releaseNote, revertGuard) + renderScopeExpansionSection(scopeExpansion),
       ...(goalRefinement ? ['', (await import('./goal-refine.js')).renderGoalChangeSection(goalRefinement)] : []),
       ...(prEvidenceDecision.body ? ['', '---', '', prEvidenceDecision.body] : []),
+      ...(selfTriageSection ? ['', selfTriageSection] : []),
     ].join('\n'),
     s.persistPrBodyArtifact,
     'self-implement-pr',

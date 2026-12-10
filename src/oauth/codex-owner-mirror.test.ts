@@ -101,6 +101,8 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     expect(discoveryReads).not.toContain(stalePath);
     expect(detected.some((entry) => entry.provider === 'openai-codex' && entry.auth === 'oauth')).toBe(true);
     let networkCalls = 0;
+    // Select this fixture's account, not the host's preferred account (which may be `team`/`third`).
+    process.env.ELANOUS_CODEX_ACCOUNT = 'default';
     const state = await loadFreshCodexAuthState({ ownerMirrorPath: mirrorPath,
       fetchImpl: (async () => { networkCalls++; throw new Error('network forbidden'); }) as unknown as typeof fetch });
     expect(state?.tokens.accessToken).toBe(jwt(Math.floor(fresh / 1000)));

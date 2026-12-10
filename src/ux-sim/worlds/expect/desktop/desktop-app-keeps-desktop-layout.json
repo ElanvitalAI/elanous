@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-APP-KEEPS-DESKTOP-LAYOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-06 DESKTOP-APP-KEEPS-DESKTOP-LAYOUT (this PR)",
+      "reason": "with the browser open a 1440 and a 1200 window keep the app at or above the page's 768 px desktop breakpoint (mba 12-06 was 659 px → phone layout); a narrow window shares the width by the ratio"
+    }
+  }
+}

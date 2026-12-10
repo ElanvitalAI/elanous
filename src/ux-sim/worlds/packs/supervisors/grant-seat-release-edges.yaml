@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GRANT-SEAT-RELEASE-EDGES, module: src/ux-sim/sim-world/supervisors/grant-seat-release-edges.ts }

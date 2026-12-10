@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-SUGGEST": {
+      "expect": "green",
+      "reason": "Typing in the address bar offers address-prefix matches first, then address parts, then title words (a bookmark ahead of a visit at the same rank, never the agent's pages); the toolbar grows over the page by exactly the list and closes it on go, Esc, no match or empty text.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

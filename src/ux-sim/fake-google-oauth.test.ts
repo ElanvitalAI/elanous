@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { mockSeatPtySequence } from './mock-seat-pty-sequence.js';
 import { describe, expect, test } from 'bun:test';
 import { createFakeGoogleOAuthWorld, FAKE_GOOGLE_ISSUER, GOOGLE_MEMBER_SCOPES } from './fake-google-oauth.js';
 import { createGoogleSignin } from '../nexus/members/google-signin.js';
@@ -36,6 +37,36 @@ function world() {
     sub: 'google-subject-1', email: 'member@example.test', emailVerified: true, name: 'Test Member',
   } });
 }
+
+test('synthetic agy PTY prints an OAuth URL before reporting sign-in', async () => {
+  const google = world();
+  const url = authorizationUrl().toString();
+  let observed = '';
+  const run = await mockSeatPtySequence({
+    executable: process.execPath,
+    args: ['-e', `
+      if (!process.stdin.isTTY || !process.stdout.isTTY) process.exit(2);
+      console.log(${JSON.stringify(url)});
+      process.stdin.once('data', data => {
+        if (data.toString().trim() !== 'fake-google-code-1') process.exit(3);
+        console.log('Signed in');
+      });
+      process.stdin.once('end', () => process.exit(0));
+    `],
+    cols: 500,
+    ready: { label: 'OAuth URL', until: url },
+    steps: [{ label: 'authorize', text: () => {
+      const printed = observed.match(/https:\/\/accounts\.google\.test\/o\/oauth2\/v2\/auth\?[^\s]+/)?.[0];
+      expect(printed).toBe(url);
+      return google.authorize(printed!).code;
+    }, until: 'Signed in' }],
+    onOutput: chunk => { observed += chunk; },
+    quitKeys: '\x04',
+  });
+  expect(run.frames[0]?.screen).not.toContain('Signed in');
+  expect(run.frames[1]?.screen).toContain('Signed in');
+  expect(run.exitCode).toBe(0);
+}, 20_000);
 
 describe('fake Google OAuth member boundary', () => {
   test('requires only the approved scope set, fixed callback, state, and S256 PKCE', () => {
@@ -236,7 +267,7 @@ describe('fake Google OAuth member boundary', () => {
       clock += 2 * 60_000 + 1;
       expect(store.pruneExpiredAppAuthCodes?.(new Date(clock).toISOString())).toBe(1);
       expect((await exchange(expiredAppCallback.searchParams.get('code')!, expiredAuthorization.state))?.status).toBe(401);
-      expect(exchangeEvents).toEqual([
+      expect(exchangeEvents.map(({ stage, status }) => ({ stage, status }))).toEqual([
         { stage: 'code-invalid-or-expired', status: 401 },
         { stage: 'code-invalid-or-expired', status: 401 },
         { stage: 'session-issued', status: 200 },
@@ -275,7 +306,7 @@ describe('fake Google OAuth member boundary', () => {
       const failedIssuer = makeApi(() => ({ appId, appSlug: 'private-app-slug' } as NonNullable<ReturnType<typeof store.appSlotForMember>>),
         () => { throw new Error('private-issuer-detail'); });
       expect((await failedIssuer.handle(request.clone()))?.status).toBe(503);
-      expect(events).toEqual([
+      expect(events.map(({ stage, status }) => ({ stage, status }))).toEqual([
         { stage: 'slot-lookup-failed', status: 503 },
         { stage: 'session-issuer-failed', status: 503 },
       ]);

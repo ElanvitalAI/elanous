@@ -1,0 +1,168 @@
+import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts } from './index.js';
+import { reviveMapAudit, runCeoTick, startWithReadback, type Started } from './live.js';
+
+const healthy: CeoFacts = {
+  guardianDiagnosisAgeMin: 5, opThinkAgeMin: 3,
+  guardian: { brainExhausted: false, turns: null, acts: null, harmful: null, ledgerSplit: null },
+  hq: { loadPerCpu: 0.5, rebooting: false }, elans: [], kpis: [{ name: 'lands_per_hour', stage: 'land', value: 50, target: 50 }], patterns: [], budgetOverrun: null,
+};
+
+test('a healthy federation: complete observation, no deviation, no act', () => {
+  const r = ceoTick({ facts: healthy, mandate: loadMandate(), prev: [], nowMs: 0, version: '0.4.10' });
+  expect(r.observe.complete).toBe(true);
+  expect(r.heal).toBeNull();
+});
+
+test('the guardian diagnosis missing outranks a KPI shortfall and hands OP the stand-in duties', () => {
+  const r = ceoTick({ facts: { ...healthy, guardianDiagnosisAgeMin: null, kpis: [{ name: 'lands_per_hour', stage: 'land', value: 10, target: 50 }] }, mandate: loadMandate(), prev: [], nowMs: 0, version: '0.4.10' });
+  expect(r.observe.missing).toEqual(['guardian_diagnosis']);
+  expect([r.heal?.symptom, r.heal?.owner, r.heal?.standIn]).toEqual(['guardian-diagnosis-missing', 'RUN-DOCTOR', ['host-quarantine', 'lease']]);
+});
+
+test('a CEO top-goal change re-plans through COS on the next tick; OP never edits the top goal itself', () => {
+  const m = loadMandate();
+  const t1 = ceoTick({ facts: { ...healthy, topGoals: 'lands_per_hour=50' }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
+  const t2 = ceoTick({ facts: { ...healthy, topGoals: 'lands_per_hour=60' }, mandate: m, prev: [t1], nowMs: 1, version: '0.4.10' });
+  expect([t1.heal, t2.heal?.symptom, t2.heal?.owner]).toEqual([null, 'top-goal-changed', 'COS']);
+  expect((m as unknown as { top_goals: { op_may_change: boolean } }).top_goals.op_may_change).toBe(false);
+});
+
+test('live: revive acts start detached (every dead Elan in roll-call order) — the next tick verifies, the door bound never kills them', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-ceo-detach-'));
+  try {
+    const waited: string[] = []; const started: string[] = [];
+    const row = await runCeoTick({ root, nowMs: Date.parse('2026-12-09T04:39:00Z'), version: '0.4.10', ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }) },
+      door: (a) => { waited.push(a.join(' ')); return { rc: 143, out: '' }; },
+      detach: (a) => { started.push(a.join(' ')); return { rc: 0, out: 'started' }; } });
+    // no tick files under this root → every roll-call Elan is down → one revive per Elan, all detached
+    expect(row.heal?.door).toBe('revive');
+    expect(waited).toEqual([]);
+    expect(started[0]).toBe('loop agent guardian tick');
+    expect(started.length).toBe(loadMandate().revival.roll_call.length);
+    expect((row as { rc?: number | null }).rc).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('13:5x audit: the order door speaks the msg vocabulary · a stale Elan is a deviation, not a missing observation · revive climbs before any mail', () => {
+  const m = loadMandate();
+  expect(m.doors.order![m.doors.order!.indexOf('--kind') + 1]).toBe('request');
+  const facts = { ...healthy, elans: [{ address: 'REVIEW-LOOP', tickAgeMin: 140, freshMin: 30 }, { address: 'COS', tickAgeMin: 3, freshMin: 30 }] };
+  const t1 = ceoTick({ facts, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
+  expect(t1.observe.missing).toEqual([]);
+  expect([t1.heal?.door, t1.heal?.argv.join(' ')]).toEqual(['revive', 'loop agent review-loop tick']);
+  const t2 = ceoTick({ facts, mandate: m, prev: [t1], nowMs: 1, version: '0.4.10' });
+  expect([t2.heal?.door, t2.heal?.argv.join(' ')]).toEqual(['revive', 'loop trigger tick --only review-loop-agent']);
+  const t3 = ceoTick({ facts, mandate: m, prev: [t1, t2], nowMs: 2, version: '0.4.10' });
+  expect([t3.heal?.door, t3.heal?.owner]).toEqual(['order', 'RUN-DOCTOR']);
+});
+
+// OP-CEO-TICK-REVIVE-DETACHED (12-09 15:5x): rc 143 on the revive door ×3 — the act must return inside the readback window, read back
+// what it can (early exit rc · alive · tick file beat), and never revive the wrong Elan through a wrong address map.
+const fake = (o: { exitAfterMs?: number; code?: number; onStart?: () => void }): Started => {
+  o.onStart?.();
+  return { pid: 4242, exited: new Promise(r => { if (o.exitAfterMs !== undefined) setTimeout(() => r(o.code ?? 0), o.exitAfterMs); }), unref() {}, tail: () => 'loop agent: unknown agent' };
+};
+
+test('revive readback: a long agent tick returns in the window (alive · rc 0), a tick-file beat is read back, an early failure is the rc', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'op-ceo-readback-'));
+  try {
+    const tick = join(dir, 'last-tick.json'); writeFileSync(tick, '{}'); utimesSync(tick, new Date(0), new Date(0));
+    const mtimeMs = (p: string) => statSync(p).mtimeMs;
+    const t0 = Date.now();
+    const slow = await startWithReadback(['loop', 'agent', 'steward-mail', 'tick'], tick, { readbackMs: 300, mtimeMs, start: () => fake({}) }); // never exits (a 5-min tick)
+    expect(Date.now() - t0).toBeLessThan(5_000); // 출처: #44676 — the cell bound «revive returns < 5 s» (OP-CEO-TICK-REVIVE-DETACHED C1 · readback 3 s policy ⊕ load slack)
+    expect([slow.rc, slow.out]).toEqual([0, 'loop agent steward-mail tick alive pid 4242 · tick pending (next CEO tick verifies)']);
+    const beat = await startWithReadback(['loop', 'agent', 'guardian', 'tick'], tick, { readbackMs: 300, mtimeMs, start: () => fake({ onStart: () => writeFileSync(tick, '{"beat":1}') }) });
+    expect(beat.out).toEndWith('· beat');
+    const bad = await startWithReadback(['loop', 'agent', 'nobody', 'tick'], tick, { readbackMs: 2_000, mtimeMs, start: () => fake({ exitAfterMs: 20, code: 2 }) });
+    expect([bad.rc, bad.out]).toEqual([2, 'loop agent nobody tick exited early rc 2 · loop agent: unknown agent']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('revive map: the live mandate maps every roll-call address to its own Elan (COS = steward-mail) · a wrong map is caught and refused, not spawned', async () => {
+  const m = loadMandate();
+  expect(reviveMapAudit(m)).toEqual({});
+  expect(m.revival.agents.COS).toBe('steward-mail');
+  const wrong = { ...m, revival: { ...m.revival, agents: { ...m.revival.agents, COS: 'review-loop' }, triggers: { ...m.revival.triggers, 'RUN-DOCTOR': 'run-doctor' } } } as typeof m;
+  const faults = reviveMapAudit(wrong);
+  expect(faults.COS).toContain('agent review-loop answers to REVIEW-LOOP');
+  expect(faults['RUN-DOCTOR']).toContain('trigger run-doctor');
+  // the live tick refuses the mismapped revive (rc 2) and still starts the rest — all in parallel, under the bound
+  const root = mkdtempSync(join(tmpdir(), 'op-ceo-map-'));
+  try {
+    mkdirSync(join(root, 'loop-agents'), { recursive: true });
+    const started: string[] = [];
+    const t0 = Date.now();
+    const row = await runCeoTick({ root, nowMs: Date.now(), version: '0.4.10', mandate: wrong, ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }) },
+      door: () => ({ rc: 143, out: '' }),
+      detach: (a, ctx) => startWithReadback(a, ctx.tickFile, { readbackMs: 200, mtimeMs: () => null, start: () => { started.push(ctx.address); return fake({}); } }) });
+    expect(Date.now() - t0).toBeLessThan(5_000); // 출처: #44676 — the cell bound «revive returns < 5 s» (OP-CEO-TICK-REVIVE-DETACHED C1 · readback 3 s policy ⊕ load slack)
+    expect(started).not.toContain('COS');
+    expect(started.length).toBe(m.revival.roll_call.length - 2);
+    expect((row as { rc?: number | null }).rc).toBe(2);
+    expect((row as { out?: string }).out).toContain('revive-map COS: agent review-loop answers to REVIEW-LOOP');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// OP-CEO-TICK-OVERLOAD-DOOR (12-09 16:18 · 16:46): load alone ordered «웜 스탠바이 승격» every tick. Proof for C1 · E1 · U1
+// (scene supervisors/GOAL-OP-CEO-TICK-OVERLOAD-DOOR-PROOF): overload → the top causes' owner doors, never a promotion; unresponsive → promotion.
+const PROMOTE = /스탠바이 승격/u;
+test('E1: load 2.7×cores from a file-watch daemon ⊕ 160+ worktrees → cleanup order to the worktree seat (first) ⊕ file-watch owner · no promotion', () => {
+  const m = loadMandate();
+  const causes = groupLoadCauses(m.hq_overload, [
+    { pcpu: 180, cmd: '/opt/homebrew/bin/fswatch -r /Users/x/elanous-hq' }, { pcpu: 40, cmd: 'node chokidar-cli src' },
+    { pcpu: 30, cmd: 'bun test src/kit' }, { pcpu: 20, cmd: '/usr/bin/codex -p seat' },
+  ], [{ seat: 'OP', count: 164 }, { seat: 'TC', count: 12 }]);
+  const r = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.7, rebooting: false, causes } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
+  expect(r.heal?.symptom).toBe('hq-overload');
+  expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP', 'file-watch:RUN-DOCTOR']); // tests 0.3 < 1 core · TUIs 0.2 < 2
+  expect(r.heal?.orders?.[0]?.order).toContain('worktree 정리 — OP 자리 .claude/wt 164개');
+  expect(r.heal?.argv).toContain('OP');
+  for (const o of r.heal!.orders!) expect(o.argv.join(' ')).not.toMatch(PROMOTE);
+  expect(r.deviations.map(d => d.symptom)).not.toContain('hq-unresponsive');
+});
+
+test('C1: tests/gates dominate → GATE-DESK offload door · nothing over its min → guardian observes the causes · still no promotion', () => {
+  const m = loadMandate();
+  const gates = groupLoadCauses(m.hq_overload, [{ pcpu: 450, cmd: 'bun test --timeout 60000' }, { pcpu: 120, cmd: 'node_modules/.bin/tsc -p .' }], []);
+  const r = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.1, rebooting: false, causes: gates } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
+  expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['tests-gates:GATE-DESK']);
+  expect(r.heal?.orders?.[0]?.order).toContain('offload');
+  const none = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.1, rebooting: false, causes: [] } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
+  expect([none.heal?.symptom, none.heal?.owner]).toEqual(['hq-overload', 'GUARDIAN']);
+  expect(none.heal!.argv.join(' ')).not.toMatch(PROMOTE);
+});
+
+test('C1: only an unresponsive or rebooting HQ earns the standby promotion (load irrelevant)', () => {
+  const m = loadMandate();
+  for (const hq of [{ loadPerCpu: 0.3, rebooting: false, unresponsive: true }, { loadPerCpu: 3, rebooting: true }]) {
+    const r = ceoTick({ facts: { ...healthy, hq }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
+    expect(r.heal?.symptom).toBe(hq.rebooting ? 'hq-reboot' : 'hq-unresponsive');
+    expect([r.heal?.owner, r.heal?.argv.join(' ')].join(' ')).toMatch(PROMOTE);
+    expect(r.heal?.orders).toBeUndefined();
+  }
+});
+
+test('U1: synthetic overload sample in a test-universe root → the tick row records the cause-specific orders (all sent) and no promotion', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-ceo-overload-'));
+  try {
+    const sent: string[] = [];
+    const m = loadMandate();
+    // a healthy federation otherwise: the guardian's diagnosis ⊕ every Elan's tick file fresh (now)
+    for (const f of [...(m.inputs.guardian_diagnosis!.files ?? []), ...Object.values(m.inputs.elan_reports!.elans ?? {}).map(x => `loop-agents/${x}`)]) {
+      mkdirSync(join(root, f, '..'), { recursive: true }); writeFileSync(join(root, f), '{}');
+    }
+    const row = await runCeoTick({ root, nowMs: Date.now(), version: '0.4.10', mandate: m,
+      ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }), loadPerCpu: () => 2.7,
+        hqCauses: (mm) => groupLoadCauses(mm.hq_overload, [{ pcpu: 300, cmd: 'bun run test:deterministic' }, { pcpu: 220, cmd: '/usr/local/bin/eln --name tc' }], [{ seat: 'OP', count: 170 }]) },
+      door: (a) => { sent.push(a.join(' ')); return { rc: 0, out: 'ok' }; } });
+    expect(row.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP', 'tests-gates:GATE-DESK', 'hand-tuis:RUN-DOCTOR']);
+    expect(sent.length).toBe(3);
+    expect(sent.join('\n')).not.toMatch(PROMOTE);
+    expect((row as { rc?: number | null }).rc).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

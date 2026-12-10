@@ -69,6 +69,24 @@ describe('facts carry tags · state · registry health', () => {
     expect(c.guardian).toEqual({ lastHeartbeatAt: '2026-12-05T06:59:00Z' });
     expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual([]);
   });
+  test('a retire on the host: row wins over a stale vm: sibling of the same machine (GUARDIAN-SPOT-TAILNET-JOIN)', () => {
+    const vmRow = { id: 'vm:spot-x', kind: 'vm', host: 'spot-x', declaredState: 'live', state: 'live', reason: null,
+      meta: { registryState: 'active', registryHealth: 'ready', tags: [] } };
+    const hostRow = { id: 'host:spot-x', kind: 'host', host: 'spot-x', declaredState: 'off', state: 'live', reason: 'reconcile: no aws instance',
+      meta: { health: 'unhealthy', registryState: 'retired', registryHealth: 'retired', tags: [] } };
+    for (const actors of [[vmRow, hostRow], [hostRow, vmRow]]) {
+      const f = facts({}, actors);
+      expect(f.hosts.map(h => h.host)).not.toContain('spot-x');
+      expect(f.retiredHosts!.map(h => h.host)).toContain('spot-x');
+    }
+    // only a vm: actor (no host: sibling) is still the row (keeps onboarding/ready)
+    const f = facts({}, [vmRow]);
+    expect(f.hosts.find(h => h.host === 'spot-x')?.registryHealth).toBe('ready');
+    const vmOnboard = { id: 'vm:spot-new', kind: 'vm', host: 'spot-new', declaredState: 'live', state: 'live', reason: null,
+      meta: { registryState: 'active', tags: [] } };
+    const fOnboard = facts({}, [vmOnboard]);
+    expect(fOnboard.hosts.find(h => h.host === 'spot-new')?.registryHealth).toBe('onboarding');
+  });
   test('no registry health yet: healthy reads as ready · unknown as onboarding · an unapproved paid VM is never picked', () => {
     const f = facts({ vmD: { roles: ['review'], health: 'healthy', tags: ['role:codex-mirror'] },
       seedOnly: { roles: ['gate'], tags: ['role:codex-mirror'] },

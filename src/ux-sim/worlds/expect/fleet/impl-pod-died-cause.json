@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-IMPL-POD-DIED-EARLY": {
+      "expect": "green",
+      "reason": "Early pod-died termination records structured cause (signal, rc, memory/time limit) in the run ledger and dispatches per-cause handling.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

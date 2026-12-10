@@ -44,87 +44,163 @@ async function butlerSmart(ctx: { store: import('../../msg/msg-store.js').MsgSto
   } catch { return null; }
 }
 
-/** judge-butler.tick — observe → judge vs done-when → act → verify → report, then voice turns for waiting mail (one tick at a time). */
-const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
-  const processStartMs = Date.now() - Math.round(process.uptime() * 1000); // JUDGE-TICK-COMPLETE: the wall clock the trigger's cap counts
-  const { liveContext, configuredVoiceLlm } = await import('../../judge-butler/live.js');
-  const { wakeButler } = await import('../../judge-butler/agent.js');
-  const { loadCards } = await import('../../judge-butler/cards.js');
-  const { butlerHome, fileMemory } = await import('../../judge-butler/memory.js');
+/** JUDGE-BUTLER-PRESIGN-TIME (review #43868): the tick's outside world — the clock ⊕ agent.yaml ⊕ board / mail / LLM / heartbeat I/O.
+ *  Live = liveJudgeButlerIo(); a scene swaps only these boundaries and runs the SAME runner (judgeButlerTickWith) end to end. */
+export interface JudgeButlerTickIo {
+  nowMs(): number;
+  /** The tick process's start — the trigger's sub-thread cap counts from here. */
+  processStartMs(): number;
+  /** agent.yaml policies before the view is built (collect · wall · tail · sign share · brain turn). */
+  early(): Record<string, number>;
+  compiled(): NonNullable<ReturnType<typeof import('./agent-yaml.js')['lintAgentDir']>['compiled']> | null;
+  lock(home: string): ReturnType<typeof import('../../kit/tick-lock/index.js')['acquireTickLock']>;
+  liveContext(now: Date, opts: import('../../judge-butler/live.js').LiveContextOpts): import('../../judge-butler/live.js').LiveContext;
+  cards(): Awaited<ReturnType<typeof import('../../judge-butler/cards.js')['loadCards']>>;
+  voiceLlm(): import('../../judge-butler/voice.js').VoiceLlm | null;
+  phaseBegin(base: Record<string, number>, stateRoot: string): ReturnType<typeof import('../../kit/op-phase/live.js')['phaseTickBegin']> | null;
+  recovery(stateRoot: string): ReturnType<typeof import('../../kit/op-phase/live.js')['liveRecoveryHold']> | null;
+  smart(ctx: import('../../judge-butler/live.js').LiveContext, llm: import('../../judge-butler/voice.js').VoiceLlm | null): Promise<import('../../judge-butler/smart.js').ButlerSmartInput | null>;
+  inboxPass: typeof import('../own-inbox-pass.js')['liveOwnInboxPass'];
+  beat(input: import('../../kit/heartbeat/index.js').BeatInput): void;
+  liveWaitCells(): Promise<number | null>;
+  journalRollup(): Promise<unknown>;
+  l0(): string;
+}
+
+async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
+  const live = await import('../../judge-butler/live.js');
+  const { loadCards, cardsDir } = await import('../../judge-butler/cards.js');
+  const { lintAgentDir } = await import('./agent-yaml.js');
   const { beatSafe } = await import('../../kit/heartbeat/index.js');
-  const { HOUR_MS } = await import('../../kit/kpi/index.js');
   const { acquireTickLock } = await import('../../kit/tick-lock/index.js');
+  const opPhase = await import('../../kit/op-phase/live.js');
+  const { liveOwnInboxPass } = await import('../own-inbox-pass.js');
+  const { standardsL0 } = await import('../../kit/judge-standards/index.js'); // JUD-LOOP-STANDARDS: the ladder's L0, not a judge tab
+  const compiled = () => { const d = cardsDir(); return lintAgentDir(d, { triggersDir: join(d, '..', '..', 'triggers') }).compiled ?? null; };
+  const phaseOff = process.env.ELANOUS_PHASE_OFF === '1';
+  return {
+    nowMs: () => Date.now(),
+    processStartMs: () => Date.now() - Math.round(process.uptime() * 1000), // JUDGE-TICK-COMPLETE: the wall clock the trigger's cap counts
+    early: () => { try { return (compiled()?.policies ?? {}) as Record<string, number>; } catch { return {}; } },
+    compiled: () => compiled(),
+    lock: home => acquireTickLock(home),
+    liveContext: (now, opts) => live.liveContext(now, opts),
+    cards: () => loadCards(),
+    voiceLlm: () => live.configuredVoiceLlm(),
+    phaseBegin: (base, stateRoot) => phaseOff ? null : opPhase.phaseTickBegin('JUDGE-BUTLER', base, { stateRoot }),
+    recovery: stateRoot => phaseOff ? null : opPhase.liveRecoveryHold(stateRoot),
+    smart: (ctx, llm) => butlerSmart(ctx, llm),
+    inboxPass: liveOwnInboxPass,
+    beat: b => beatSafe(b),
+    liveWaitCells: async () => {
+      // PRINCIPLES-LINT KPI live_wait_cells (goal 0): open live-wait cells without a synthetic E4 proof or an exception row
+      try {
+        const [{ liveWaitCellCount }, { listChecklist }, { activeBoardVersion }] = await Promise.all([import('../../kit/principles-lint/live.js'), import('../../release-loop/checklist.js'), import('../../ops-dashboard/current-version.js')]);
+        return liveWaitCellCount(listChecklist(activeBoardVersion()).items);
+      } catch { return null; /* observation */ }
+    },
+    journalRollup: async () => (await import('../live.js')).liveJournalRollup('judge-butler'), // SUPERVISOR-CORRECTION-JOURNAL
+    l0: () => standardsL0(),
+  };
+}
+
+/** judge-butler.tick — observe → judge vs done-when → act → verify → report, then voice turns for waiting mail (one tick at a time). */
+const judgeButlerTick: KindRunner = async o => judgeButlerTickWith(await liveJudgeButlerIo())(o);
+
+/** The tick runner over its I/O (live: liveJudgeButlerIo). Exported for the runner scene (src/loop-agent/v3/judge-butler-tick.sim.test.ts). */
+export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
+  return async ({ stateRoot }) => {
+  const processStartMs = io.processStartMs();
+  const { wakeButler, voiceOnce } = await import('../../judge-butler/agent.js');
+  const { butlerHome, fileMemory, BUTLER_SEAT } = await import('../../judge-butler/memory.js');
+  const { HOUR_MS } = await import('../../kit/kpi/index.js');
+  const { withPolicies } = await import('../policy-context.js');
   // BUTLER-TICK-CADENCE: one tick at a time (trigger ⊕ manual/stopgap ticks used to race and refuse each other's signs).
   mkdirSync(butlerHome(stateRoot), { recursive: true });
-  const lock = acquireTickLock(butlerHome(stateRoot));
+  const lock = io.lock(butlerHome(stateRoot));
   if (lock.held) return { summary: { skipped: 'tick-running', pid: lock.pid, since: lock.at }, text: `judge-butler tick skipped — another tick is running (pid ${lock.pid} since ${lock.at})` };
   // JUDGE-COLLECT-BUDGET: the view's collect pass reads its budget from agent.yaml policies (read before the view is built)
-  const { cardsDir: earlyCardsDir } = await import('../../judge-butler/cards.js');
-  const { lintAgentDir: earlyLint } = await import('./agent-yaml.js');
-  const early = (() => { try { const d = earlyCardsDir(); return earlyLint(d, { triggersDir: join(d, '..', '..', 'triggers') }).compiled?.policies ?? {}; } catch { return {}; } })() as Record<string, number>;
+  const early = io.early();
+  // JUDGE-BUTLER-PRESIGN-TIME: per-phase wall clock (last-tick.json budget.phases) ⊕ the tick's wall numbers (src/kit/tick-clock)
+  const { createPhaseClock, timedPorts, collectHardBudgetSec, signDeadlineMs } = await import('../../kit/tick-clock/index.js');
+  const pc = createPhaseClock(() => io.nowMs());
+  pc.add('boot', io.nowMs() - processStartMs);
+  const wall = { processStartMs, wallSec: typeof early.tick_wall_budget_sec === 'number' ? early.tick_wall_budget_sec : null,
+    tailSec: typeof early.tick_tail_reserve_sec === 'number' ? early.tick_tail_reserve_sec : 0,
+    signMinSec: typeof early.tick_sign_min_sec === 'number' ? early.tick_sign_min_sec : 0 };
+  // one voice turn ≈ brain_timeout_sec — also the room after collect before the body starts (setup · smart load)
+  const turnSec = typeof early.brain_timeout_sec === 'number' && early.brain_timeout_sec > 0 ? early.brain_timeout_sec : 90;
   const collect = typeof early.collect_budget_sec === 'number' && typeof early.collect_hard_budget_sec === 'number' && typeof early.collect_carry_max_min === 'number'
-    ? { budgetSec: early.collect_budget_sec, hardBudgetSec: early.collect_hard_budget_sec, carryMaxMin: early.collect_carry_max_min } : undefined;
-  let ctx: ReturnType<typeof liveContext>;
-  try { ctx = liveContext(new Date(), collect ? { collect } : {}); } catch (e) { lock.release(); beatSafe({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
+    ? { budgetSec: early.collect_budget_sec, carryMaxMin: early.collect_carry_max_min,
+      hardBudgetSec: collectHardBudgetSec(wall, io.nowMs(), { budgetSec: early.collect_budget_sec, hardBudgetSec: early.collect_hard_budget_sec }, turnSec) } : undefined;
+  let ctx: import('../../judge-butler/live.js').LiveContext;
+  try { ctx = pc.time('collect', () => io.liveContext(new Date(io.nowMs()), collect ? { collect } : {})); } catch (e) { lock.release(); io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   try {
-    const cards = loadCards();
-    const llm = configuredVoiceLlm();
+    const setupT0 = io.nowMs();
+    const cards = io.cards();
+    const llm = io.voiceLlm();
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the tick runs under agent.yaml policies (its own-run caps read through pv())
-    const { withPolicies } = await import('../policy-context.js');
-    const { cardsDir } = await import('../../judge-butler/cards.js');
-    const { lintAgentDir } = await import('./agent-yaml.js');
-    const dir = cardsDir();
-    const compiled = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled;
+    const compiled = io.compiled();
     const basePolicies = compiled?.policies ?? {};
     // OP-PHASE (구독 확장): the butler ticks with its phase knobs (desk_submit_per_tick · sign_every_min) and leaves one observed ⊕
     // capacity row · RECOVERY → the cause's cells / PRs are not signed this tick (view.recovery) · fail-open (base · no hold)
-    const opPhase = await import('../../kit/op-phase/live.js');
-    const phase = process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.phaseTickBegin('JUDGE-BUTLER', basePolicies as Record<string, number>, { stateRoot });
+    const phase = io.phaseBegin(basePolicies as Record<string, number>, stateRoot);
     const policies = phase?.sub ? phase.policies : basePolicies;
-    // JUDGE-TICK-COMPLETE (12-07): the tick's wall clock starts with this process (collect included) — signs stop at the wall budget
-    // minus the tail reserve, so report · state · beat · inbox always run inside the trigger's sub-thread cap (1800 s)
-    const wallSec = typeof early.tick_wall_budget_sec === 'number' ? early.tick_wall_budget_sec : null;
-    const tailSec = typeof early.tick_tail_reserve_sec === 'number' ? early.tick_tail_reserve_sec : 0;
-    const tickDeadlineMs = wallSec !== null ? processStartMs + wallSec * 1000 : null;
-    const view = { ...ctx.view, recovery: process.env.ELANOUS_PHASE_OFF === '1' ? null : opPhase.liveRecoveryHold(stateRoot), signDeadlineMs: tickDeadlineMs !== null ? tickDeadlineMs - tailSec * 1000 : null };
-    const smartIn = await butlerSmart(ctx, llm);
+    // JUDGE-TICK-COMPLETE (12-07): the tick's wall clock starts with this process (collect included) — no new sign and no new voice
+    // turn starts past the wall budget, so report · state · beat always run inside the trigger's sub-thread cap (1800 s)
+    const tickDeadlineMs = wall.wallSec !== null ? processStartMs + wall.wallSec * 1000 : null;
+    const recovery = io.recovery(stateRoot);
+    pc.add('setup', io.nowMs() - setupT0);
+    const smartIn = await pc.time('smart-load', () => io.smart(ctx, llm));
+    // JUDGE-BUTLER-PRESIGN-TIME: the sign deadline is measured from the body start (≥ tick_sign_min_sec · never past the wall)
+    const bodyStartMs = io.nowMs();
+    const view = { ...ctx.view, recovery, signDeadlineMs: signDeadlineMs(wall, bodyStartMs) };
+    const bodyPorts = timedPorts(ctx.ports, pc, ['sign', 'freshFacts', 'readCell', 'runEvidence', 'runSimScene', 'judgeCriterion', 'decomposeCriterion', 'expireHolds', 'post']);
     // LOOP-TAB-PARITY step 2: the butler's own mail goes through the SAME pass as every loop agent (own-inbox-pass.ts — bus read ·
     // delivered → seen · questions first, newest first · one line ⊕ 근거 msg · bus decision/commitment · ✋ outcome · backlog fold),
     // not its private oldest-first inbox (11-30: 21 of 131 questions answered, 0 inside 15 min, 0 receipts). Same voice turn (voiceOnce).
-    const res = await withPolicies(policies, () => wakeButler({ view, ports: ctx.ports, inbox: null, llm, cards, smart: smartIn }));
+    const res = await pc.time('body', () => withPolicies(policies, () => wakeButler({ view, ports: bodyPorts, inbox: null, llm, cards, smart: smartIn })));
     phase?.finish();
-    const { voiceOnce } = await import('../../judge-butler/agent.js');
-    const { liveOwnInboxPass } = await import('../own-inbox-pass.js');
-    const { BUTLER_SEAT } = await import('../../judge-butler/memory.js');
-    const l0 = (await import('../../kit/judge-standards/index.js')).standardsL0(); // JUD-LOOP-STANDARDS: the ladder's L0, not a judge tab
-    // JUDGE-TICK-COMPLETE: voice turns only for the room left (one turn ≈ brain_timeout_sec) — the rest of the mail waits a tick
-    const turnSec = typeof early.brain_timeout_sec === 'number' && early.brain_timeout_sec > 0 ? early.brain_timeout_sec : 90;
-    const inboxMax = tickDeadlineMs === null ? 10 : Math.max(1, Math.min(10, Math.floor((tickDeadlineMs - Date.now()) / 1000 / turnSec)));
-    const inbox = await withPolicies(policies, () => liveOwnInboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, fallback: { address: BUTLER_SEAT, l0 }, l0,
+    const l0 = io.l0();
+    // JUDGE-TICK-COMPLETE ⊕ JUDGE-BUTLER-PRESIGN-TIME (review #43868): voice turns only for the whole turns left before the wall
+    // (one turn ≈ brain_timeout_sec). 0 turns left → no voice LLM call this tick: the report is saved, the mail waits a tick.
+    const inboxMax = tickDeadlineMs === null ? 10 : Math.min(10, Math.floor((tickDeadlineMs - io.nowMs()) / 1000 / turnSec));
+    const inbox = inboxMax <= 0 ? null : await pc.time('inbox', () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, fallback: { address: BUTLER_SEAT, l0 }, l0,
       acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
-      voice: (m) => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, res.tick.frozenHands) }));
+      voice: (m) => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, res.tick.frozenHands) })));
+    const tailT0 = io.nowMs();
     // heartbeat (watchers-check judges DEAD after 2× cadence): saw = yellow cells judged this tick
-    beatSafe({ name: 'judge-butler', saw: ctx.view.cells.filter(c => c.status === 'yellow').length, everyMin: 10, last: new Date().toISOString() });
+    io.beat({ name: 'judge-butler', saw: ctx.view.cells.filter(c => c.status === 'yellow').length, everyMin: 10, last: new Date(io.nowMs()).toISOString() });
     // JUDGE-BUTLER-V3-LISTED: the KPI values agent.yaml `kpis[].from` reads (greens/h = the same count `eln loop butler status` shows)
     const mem = fileMemory(ctx.stateRoot); const st = mem.readState();
     const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
-    // PRINCIPLES-LINT KPI live_wait_cells (goal 0): open live-wait cells without a synthetic E4 proof or an exception row
-    let liveWaitCells: number | null = null;
-    try {
-      const [{ liveWaitCellCount }, { listChecklist }, { activeBoardVersion }] = await Promise.all([import('../../kit/principles-lint/live.js'), import('../../release-loop/checklist.js'), import('../../ops-dashboard/current-version.js')]);
-      liveWaitCells = liveWaitCellCount(listChecklist(activeBoardVersion()).items);
-    } catch { liveWaitCells = null; /* observation */ }
-    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, Date.now(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
+    const liveWaitCells = await io.liveWaitCells();
+    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, io.nowMs(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}) };
-    const summary = { ...res.tick, kpi, kpiLine: ownTickKpiLine(compiled?.kpis[0], butlerHome(ctx.stateRoot), { kpi }), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
+    // JUDGE-BUTLER-PRESIGN-TIME: budget.phases (sec) ⊕ the sign window the body got (deadline − body start, ≥ 0) ⊕ the whole tick.
+    // The report is written, the journal rolled up, then `tail` and `tickSec` are re-measured to that end point and the report
+    // rewritten (budget.measuredTo) — post-processing time is counted, not cut off before it.
+    const assemble = (measuredTo: 'pre-report' | 'journal-rollup') => {
+      const phases = { ...pc.phases(), tail: Math.round((io.nowMs() - tailT0) / 100) / 10 }; // ms → s, one decimal
+      const budget = { ...(res.tick.budget ?? {}), phases,
+        signWindowSec: view.signDeadlineMs != null ? Math.max(0, Math.round((view.signDeadlineMs - bodyStartMs) / 1000)) : null,
+        ...(collect ? { collectHardSec: collect.hardBudgetSec } : {}), ...(inboxMax <= 0 ? { inboxSkipped: 'no-wall-room' } : {}),
+        tickSec: Math.round((io.nowMs() - processStartMs) / 1000), measuredTo };
+      return { ...res.tick, budget, kpi, kpiLine: ownTickKpiLine(compiled?.kpis[0], butlerHome(ctx.stateRoot), { kpi }), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
+    };
     mkdirSync(butlerHome(ctx.stateRoot), { recursive: true });
-    writeFileSync(join(butlerHome(ctx.stateRoot), 'last-tick.json'), JSON.stringify(summary));
-    await (await import('../live.js')).liveJournalRollup('judge-butler'); // SUPERVISOR-CORRECTION-JOURNAL
+    const tickFile = join(butlerHome(ctx.stateRoot), 'last-tick.json');
+    const save = (s: unknown) => { const tmp = `${tickFile}.tmp.${process.pid}`; writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, tickFile); };
+    save(assemble('pre-report'));
+    await io.journalRollup();
+    const summary = assemble('journal-rollup');
+    save(summary);
     const reasons = res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('');
     return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → ${l0} ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${inbox ? `${inbox.answered}/${inbox.read} · ✋ ${inbox.hands.resolved.length + inbox.hands.escalated.length}/${inbox.hands.open} · fold ${inbox.fold.seen}` : res.voice.length}${reasons}` };
-  } catch (e) { beatSafe({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
+  } catch (e) { io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   finally { ctx.close(); lock.release(); }
-};
+  };
+}
 
 /**
  * LAND-STEWARD-TICK-RECORD: persist `<home>/last-tick.json` without disguising locked, skipped, failed,
@@ -209,7 +285,7 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   const { sweepMainCellLinks } = await import('../../land-graph/main-cell-link.js');
   const { liveSweepDeps } = await import('../../land-steward/cell-link-live.js');
   const d = { ...defaultLandDeps(), stateRoot };
-  // LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31) → REVIEW-WAIVER-OWN-TICK (대표 12-06 10:5x): the waiver runs on its own short trigger
+  // LAND-REVIEW-WAIVER-DELEGATION (CEO 12-05 15:31) → REVIEW-WAIVER-OWN-TICK (CEO 12-06 10:5x): the waiver runs on its own short trigger
   // (graphs/triggers/review-waiver.yaml); this tick only reads its last result (a waiver it wrote is already in the ledger the
   // admission reads). While the own tick is stale the waiver runs inline here (policy run.land_tick_fallback). Fail-open.
   let waiverLine = '';
@@ -308,6 +384,15 @@ const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {
   } finally { store.close(); }
 };
 
+/** elan-organ.observe — the live coordinator body (UX/MK/TC-SUPER-ELAN-LIVE): this agent's organ tick ⊕ front red ⊕ prescription row. */
+const elanOrganObserve: KindRunner = async ({ stateRoot, agentId, nowMs }) => {
+  if (!agentId) throw new Error('elan-organ.observe needs the agent id (run it through runAgentBody)');
+  const { observeCoordinatorOrgan } = await import('../../kit/elan-organ/coordinator-observe.js');
+  const o = await observeCoordinatorOrgan({ stateRoot, agentId, ...(nowMs !== undefined ? { now: new Date(nowMs) } : {}) });
+  return { summary: o, outcome: o.outcome,
+    text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}` };
+};
+
 /** risk-report.respond — RISK-REPORT-RESPONDERS: one agentId's own risk-phase respondent address → an unanswered
  *  report request in the active phase closed through recordReport (kit/risk-phase/live.ts). Fail-open by construction. */
 const riskReportRespond: KindRunner = async ({ stateRoot, agentId }) => {
@@ -323,8 +408,14 @@ export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'loop-scale-out.ready': scaleOutReady,
   'loop-scale-out.dispatch': scaleOutDispatch,
   'shadow-agreement.observe': shadowAgreementObserve,
+  'elan-organ.observe': elanOrganObserve,
   'gate-desk.scale': gateDeskScale,
   'risk-report.respond': riskReportRespond,
+  'bottleneck-doctor.diagnose': async ({ stateRoot }) => {
+    const { runDoctorGraph } = await import('../../kit/bottleneck-doctor/node.js');
+    const summary = await runDoctorGraph(stateRoot);
+    return { summary, text: `Bottleneck Doctor: ${summary.outcome}` };
+  },
 };
 
 export interface BodyNodeRun { readonly node: string; readonly kind: string; readonly outcome: 'ok' | 'error' | 'skip'; readonly summary?: unknown; readonly text?: string; readonly error?: string }
@@ -362,7 +453,7 @@ export async function runAgentBody(o: {
   return { runs, failed };
 }
 /**
- * TC-SUPER-AGENT-TICK (대표 12-01 18:4x «TC SUPER AGENT 는 지금 어떻게 결과물을 내고 있나요» — 실측: 틱 0): a walked body whose
+ * TC-SUPER-AGENT-TICK (CEO 12-01 18:4x «TC SUPER AGENT 는 지금 어떻게 결과물을 내고 있나요» — 실측: 틱 0): a walked body whose
  * nodes do not write the goal file themselves (e.g. a shadow agent whose only runnable node is the scale-out dispatch) still leaves
  * ONE tick record — <home>/last-tick.json {at, agent, level, nodes, failed} — so the trigger's goal (file-mtime) is met and
  * `eln loop dump` / `loop view` see the tick (liveness reads its `at`). A node that wrote the file during this tick (judge-butler ·

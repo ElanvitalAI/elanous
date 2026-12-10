@@ -12,8 +12,9 @@ const proof = { kind: 'sim', ref: 'supervisors/PRINCIPLES-DOOR', status: 'exists
 const base: GoalContract = {
   contract: 'goal-contract@1',
   core: [{ id: 'C1', claim: 'A synthetic request is accepted', security4: 'none', proof }],
-  edges: [],
-  edges_none_reason: 'The fixture exercises the single request shape',
+  sim: { device: 'supervisors', status: 'exists' },
+  edges: [{ id: 'E1', case: 'Repeated request', expect: 'pinned', proof }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Submit a synthetic request', proof }],
 };
 const red = (diff: string) => ({ ok: false as const, reason: 'goal-contract', diff });
 
@@ -40,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const claims = core.length ? core : [goal];
       const planned = (row: string) => ({ kind: 'sim' as const, status: 'new' as const, ref: `supervisors/REPLAY-${pr}-${row}` });
       const amended: GoalContract = { ...base, core: claims.map((claim, i) => ({ id: `C${i + 1}`, claim, security4: 'none', proof: planned(`C${i + 1}`) })),
-        edges: edges.map((edge, i) => ({ id: `E${i + 1}`, case: edge, expect: 'fixed', proof: planned(`E${i + 1}`) })) };
+        edges: (edges.length ? edges : ['Repeated request']).map((edge, i) => ({ id: `E${i + 1}`, case: edge, expect: 'fixed', proof: planned(`E${i + 1}`) })) };
       const after = check(String(pr), goal + '\n\n' + contractDocumentBlock(amended));
       if (after.policyProblems.length || after.findings.some(f => f.level === 'refuse')) return red(after.lines.join('\n'));
       // §5 charges one round per unresolved blocking finding outside the contract.

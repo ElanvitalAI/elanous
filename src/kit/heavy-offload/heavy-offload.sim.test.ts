@@ -3,7 +3,7 @@
 // gets), so stdout · stderr · rc are compared against a real local run. Expected values are independent literals.
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as desk from '../gate-desk/index.js';
@@ -261,6 +261,26 @@ describe('HEAVY-OFFLOAD scenes (sim · desk file ledger · remote = detached che
     expect(res).toMatchObject({ rc: 0, where: 'local', why: 'no-snapshot: not-a-repo' });
     expect(h.ledger()[0]).toMatchObject({ where: 'local' });
     expect(cmdHashOf(['a'], '.')).toHaveLength(16);
+  });
+  // OFFLOAD-REMOTE-NO-SILENT-LOCAL (대표 12-09 22:0x «무거운 일은 모두 수출» · OP 22:1x: `--remote` outside the repo ran on the HQ
+  // and the ledger said local@HQ — «exported» in the caller's head, HQ CPU in fact).
+  test('S7b `--remote` outside any repo → refused rc 75 with the why · nothing run anywhere · ledger «refused»', () => {
+    const h = harness({ room: ['minim5'], remote: fakeRemote([]) });
+    const dir = tmp('offload-norepo-');
+    const said: string[] = [];
+    const res = offloadRun({ ...h.base, cmd: ['sh', '-c', 'touch ran-here'], cwd: dir, by: 'A', forceRemote: true, say: (l) => { said.push(l); } });
+    expect(res).toMatchObject({ rc: 75, where: 'refused' });
+    expect(res.why).toContain('--allow-local');
+    expect(said.join('\n')).toContain('not inside a git repo');
+    expect(existsSync(join(dir, 'ran-here'))).toBe(false);
+    expect(h.ledger().at(-1)).toMatchObject({ where: 'refused' });
+  });
+  test('S7c `--remote --allow-local` outside any repo → the explicit local run (counted local on the HQ KPI)', () => {
+    const h = harness({ room: ['minim5'], remote: fakeRemote([]) });
+    const dir = tmp('offload-norepo-');
+    const res = offloadRun({ ...h.base, cmd: ['sh', '-c', 'touch ran-here'], cwd: dir, by: 'A', forceRemote: true, allowLocal: true });
+    expect(res).toMatchObject({ rc: 0, where: 'local', why: 'no-snapshot: not-a-repo' });
+    expect(existsSync(join(dir, 'ran-here'))).toBe(true);
   });
 });
 

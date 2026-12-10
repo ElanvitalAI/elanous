@@ -1,0 +1,9 @@
+schema: 1
+world: release
+scenarios:
+  - id: DEVBUMP-PUSH-TIMEOUT-EVENT
+    module: src/ux-sim/sim-world/release/devbump-push-remote-has-head.ts
+  - id: DEVBUMP-REMOTE-HAS-HEAD
+    module: src/ux-sim/sim-world/release/devbump-push-remote-has-head.ts
+  - id: DEVBUMP-REMOTE-DIFFERS
+    module: src/ux-sim/sim-world/release/devbump-push-remote-has-head.ts

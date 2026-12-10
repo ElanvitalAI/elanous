@@ -3,7 +3,11 @@
 // that FED-SNAPSHOT-SINGLE-FLIGHT ④ made the PR loop's only commit-time path.
 // Expected values are literals; the fake GitRunner counts subprocess calls.
 import { describe, expect, test } from 'bun:test';
-import { commitTimesBatch, type GitRunner } from './git.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { cachedMergeTreeConflicts, commitTimesBatch, prHeadFiles, prHeadSymbols, type GitRunner } from './git.js';
+import { fileHeadFilesCache } from './live.js';
 
 const SHA = (c: string) => c.repeat(40);
 const GIT_OPTS = { input: `${SHA('a')}\n${SHA('b')}\n${SHA('c')}\n`, noLazyFetch: true };
@@ -48,5 +52,92 @@ describe('feature-overlap commit-times batch (main contract)', () => {
     const ms = commitTimesBatch(git, '/tmp/any-repo', [SHA('e')], 30_000);
     expect(calls).toBe(1);
     expect([...ms.entries()]).toEqual([]);
+  });
+});
+
+describe('TRAIN-MANAGER-HEAD-FILES — PR files keyed by head sha, not (main, head)', () => {
+  const diffGit = (calls: string[][]): GitRunner => (_cwd, args) => { calls.push([...args]); return { status: 0, out: 'src/a.ts\nsrc/b.ts\n' }; };
+  test('main moved, head unchanged → second build answers from the file · no second git diff', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'head-files-'));
+    try {
+      const path = join(dir, 'pr-head-files.json'); const calls: string[][] = [];
+      const one = fileHeadFilesCache(path, 1_000, 60_000)!;
+      expect(prHeadFiles(diffGit(calls), '/r', SHA('1'), SHA('a'), 5_000, one.cache)).toEqual(['src/a.ts', 'src/b.ts']);
+      one.save();
+      const two = fileHeadFilesCache(path, 2_000, 60_000)!; // a later tick · main is now SHA('2')
+      expect(prHeadFiles(diffGit(calls), '/r', SHA('2'), SHA('a'), 5_000, two.cache)).toEqual(['src/a.ts', 'src/b.ts']);
+      expect(calls.length).toBe(1);
+      prHeadFiles(diffGit(calls), '/r', SHA('2'), SHA('b'), 5_000, two.cache);
+      two.save();
+      // a consumer over a smaller PR set never drops another's rows (merge on write)
+      const three = fileHeadFilesCache(path, 3_000, 60_000)!;
+      prHeadFiles(diffGit(calls), '/r', SHA('2'), SHA('c'), 5_000, three.cache); three.save();
+      expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')) as object).sort()).toEqual([SHA('a'), SHA('b'), SHA('c')]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test('past the TTL → miss (diffs again) · a failed diff is never cached · ttl 0 = no cache (pre-fix behaviour)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'head-files-'));
+    try {
+      const path = join(dir, 'pr-head-files.json'); const calls: string[][] = [];
+      const one = fileHeadFilesCache(path, 1_000, 60_000)!;
+      prHeadFiles(diffGit(calls), '/r', SHA('1'), SHA('a'), 5_000, one.cache); one.save();
+      const late = fileHeadFilesCache(path, 1_000 + 60_000, 60_000)!;
+      prHeadFiles(diffGit(calls), '/r', SHA('1'), SHA('a'), 5_000, late.cache);
+      expect(calls.length).toBe(2);
+      const failing: GitRunner = () => ({ status: 128, out: '' });
+      const c = fileHeadFilesCache(path, 1_000, 60_000)!;
+      expect(prHeadFiles(failing, '/r', SHA('1'), SHA('f'), 5_000, c.cache)).toBe(null);
+      expect(c.cache.get(SHA('f'))).toBe(undefined);
+      expect(fileHeadFilesCache(path, 1_000, 0)).toBe(null);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test('a cold pass killed mid-way still leaves its flushed heads for the next tick', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'head-files-'));
+    try {
+      const path = join(dir, 'pr-head-files.json'); const calls: string[][] = [];
+      const cold = fileHeadFilesCache(path, 1_000, 60_000)!;
+      const heads = Array.from({ length: 30 }, (_, i) => i.toString(16).padStart(40, '0'));
+      for (const h of heads) prHeadFiles(diffGit(calls), '/r', SHA('1'), h, 5_000, cold.cache); // no save(): the tick was killed
+      const warm = fileHeadFilesCache(path, 2_000, 60_000)!;
+      for (const h of heads) prHeadFiles(diffGit(calls), '/r', SHA('2'), h, 5_000, warm.cache);
+      expect(calls.length).toBe(30 + 5); // 25 flushed · 5 lost with the kill
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('TRAIN-MANAGER-HEAD-SYMBOLS — changed symbols keyed by head sha', () => {
+  test('main moved, head unchanged → cached (no merge-base, no diff -U0) · a failed read is not cached', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'head-syms-'));
+    try {
+      const path = join(dir, 'pr-head-symbols.json'); const calls: string[] = [];
+      const git: GitRunner = (_cwd, args) => { calls.push(args[0]!); return args[0] === 'merge-base' ? { status: 0, out: `${SHA('9')}\n` } : { status: 0, out: '@@ -1 +1 @@ export function landNow(\n+x\n' }; };
+      const one = fileHeadFilesCache(path, 1_000, 60_000)!;
+      const a = prHeadSymbols(git, '/r', SHA('1'), SHA('a'), 5_000, one.cache);
+      expect(a.cached).toBe(false); expect(calls).toEqual(['merge-base', 'diff']); one.save();
+      const two = fileHeadFilesCache(path, 2_000, 60_000)!;
+      const b = prHeadSymbols(git, '/r', SHA('2'), SHA('a'), 5_000, two.cache);
+      expect(b).toEqual({ symbols: a.symbols, cached: true }); expect(calls.length).toBe(2);
+      const failing: GitRunner = () => ({ status: 128, out: '' });
+      expect(prHeadSymbols(failing, '/r', SHA('1'), SHA('f'), 5_000, two.cache)).toEqual({ symbols: null, cached: false });
+      expect(two.cache.get(SHA('f'))).toBe(undefined);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test('merge-tree per head pair: clean [] and conflict lists are cached · exit 128 is not', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pair-tree-'));
+    try {
+      const path = join(dir, 'pr-pair-merge-tree.json'); let calls = 0;
+      const git: GitRunner = (_c, args) => { calls++; return args.includes(SHA('c')) ? { status: 1, out: `${SHA('t')}\0src/x.ts\0\0` } : { status: 0, out: SHA('t') }; };
+      const one = fileHeadFilesCache(path, 1_000, 60_000)!;
+      expect(cachedMergeTreeConflicts(git, '/r', SHA('a'), SHA('b'), 5_000, one.cache)).toEqual([]);
+      expect(cachedMergeTreeConflicts(git, '/r', SHA('a'), SHA('c'), 5_000, one.cache)).toEqual(['src/x.ts']);
+      one.save();
+      const two = fileHeadFilesCache(path, 2_000, 60_000)!;
+      expect(cachedMergeTreeConflicts(git, '/r', SHA('a'), SHA('b'), 5_000, two.cache)).toEqual([]);
+      expect(cachedMergeTreeConflicts(git, '/r', SHA('a'), SHA('c'), 5_000, two.cache)).toEqual(['src/x.ts']);
+      expect(calls).toBe(2);
+      const bad: GitRunner = () => ({ status: 128, out: '' });
+      expect(cachedMergeTreeConflicts(bad, '/r', SHA('d'), SHA('e'), 5_000, two.cache)).toBe(null);
+      expect(two.cache.get(`${SHA('d')}:${SHA('e')}`)).toBe(undefined);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

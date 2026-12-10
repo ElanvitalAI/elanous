@@ -104,7 +104,12 @@ export function scanRepo(root = ROOT): Counts {
   const files: string[] = [];
   walk(join(root, 'src'), files);
   const c = emptyCounts();
-  for (const f of files) countSource(relative(root, f), readFileSync(f, 'utf8'), c);
+  for (const f of files) {
+    const rel = relative(root, f);
+    // Simulated worlds name hosts as scenario data, not as a policy place constant.
+    if (rel.startsWith('src/ux-sim/sim-world/') || rel.startsWith('src/ux-sim/worlds/')) continue;
+    countSource(rel, readFileSync(f, 'utf8'), c);
+  }
   return c;
 }
 

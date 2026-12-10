@@ -99,13 +99,24 @@ const LOCK_STALE_MS = 30 * 60_000;
 const atCommit = (git: GitRun, parent: string, commit: string): GitRun => (args, opts) =>
   git(args.map(a => (a === 'HEAD^' ? parent : a === 'HEAD' ? commit : a.startsWith('HEAD:') ? `${commit}:${a.slice(5)}` : a)), opts);
 
-/** Validate only changed structured files; deletions are intentionally excluded. */
-function invalidStructured(git: GitRun, staged: boolean): FileConflict[] {
+/**
+ * Validate only changed structured files; deletions are intentionally excluded.
+ * REPAIR-STRUCTURED-SCOPE (12-09 · 64 of 107 repairs in 9 h ended «repair child rc null» — the 15-min child timeout): on a merge
+ * of main into a branch 300+ behind, `HEAD^..HEAD` is every file main changed (~500 json/yaml), one `git show` spawn each on a
+ * loaded HQ. A path whose result equals `main`'s blob is main's content, not something this merge produced — only paths that
+ * differ from `main` are read. The scope diff failing reads every candidate (fail-safe, the old cost).
+ */
+function invalidStructured(git: GitRun, staged: boolean, main: string): FileConflict[] {
   const args = staged ? ['diff', '--cached', '--name-only', '--diff-filter=ACMRT', '-z'] : ['diff', 'HEAD^', 'HEAD', '--name-only', '--diff-filter=ACMRT', '-z'];
   const files = git(args);
   if (files.status !== 0) return [{ path: '(unable to inspect structured files)', text: '', hunks: [] }];
+  let candidates = files.stdout.split('\0').filter(structuredPath);
+  if (candidates.length) {
+    const vsMain = git(staged ? ['diff', '--cached', '--name-only', '-z', main] : ['diff', '--name-only', '-z', main, 'HEAD']);
+    if (vsMain.status === 0) { const differs = new Set(vsMain.stdout.split('\0')); candidates = candidates.filter(p => differs.has(p)); }
+  }
   const bad: FileConflict[] = [];
-  for (const path of files.stdout.split('\0').filter(structuredPath)) {
+  for (const path of candidates) {
     const value = git(['show', staged ? `:${path}` : `HEAD:${path}`]);
     if (value.status !== 0 || !validStructured(path, value.stdout)) bad.push({ path, text: '', hunks: [] });
   }
@@ -228,6 +239,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
   if (!tip || tip !== o.head.toLowerCase()) return { result: 'head-moved', why: `branch ${o.branch} is at ${tip?.slice(0, 12) ?? '?'} (expected ${o.head.slice(0, 12)}) — force-pushed or moved` };
   const main = sha(repo(['rev-parse', '--verify', `${mainRef}^{commit}`]));
   if (!main) return { result: 'error', why: `${mainRef} unreadable` };
+  const mainSha: string = main; // narrowed for the hoisted settleStop below
   const head = tip;
   const busy = o.handBusy?.() ?? null;
   if (busy) return { result: 'hand-busy', why: busy };
@@ -287,7 +299,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       const c = sha(repo([...SMART_MERGE_IDENTITY, 'commit-tree', tree, '-p', head, '-p', main, '-m',
         `${subject}\n\n${SMART_MERGE_TRAILER}: merge${o.trailer ? `\n${o.trailer}` : ''}`]));
       if (!c) return { result: 'error', why: 'commit-tree failed' };
-      const bad = invalidStructured(atCommit(repo, head, c), false);
+      const bad = invalidStructured(atCommit(repo, head, c), false, main);
       if (bad.length) return { result: 'conflict', method, card: conflictCard('invalid structured output', bad), remaining: bad };
       return finish(c, []);
     }
@@ -315,7 +327,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
         resolved.push(...l.resolved); left = l.remaining;
       }
       if (left.length) return { result: 'conflict', method, card: conflictCard(what, left), remaining: left };
-      const bad = invalidStructured(w, true);
+      const bad = invalidStructured(w, true, mainSha);
       if (bad.length) return { result: 'conflict', method, card: conflictCard('invalid structured output', bad), remaining: bad };
       const unparsable = unparsableResolved(w, resolved.map(x => x.path));
       if (unparsable.length) {
@@ -335,7 +347,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
         if (refusal) return refusal;
         const r = w([...SMART_MERGE_IDENTITY, ...RERERE_ARGS, 'cherry-pick', '--allow-empty', '--keep-redundant-commits', c]);
         if (r.status === 0) {
-          const bad = invalidStructured(w, false);
+          const bad = invalidStructured(w, false, main);
           if (bad.length) return { result: 'conflict', method, card: conflictCard('invalid structured output', bad), remaining: bad };
           continue;
         }
@@ -369,7 +381,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
         const cm = w([...SMART_MERGE_IDENTITY, ...NO_RERERE_ARGS, 'commit', '--no-verify', '-m', `${subject}\n\n${trailer('merge')}`]);
         if (cm.status !== 0) return { result: 'error', why: `merge commit failed: ${(cm.stderr || cm.stdout).trim().slice(0, 120)}` };
       }
-      const bad = invalidStructured(w, false);
+      const bad = invalidStructured(w, false, main);
       if (bad.length) return { result: 'conflict', method, card: conflictCard('invalid structured output', bad), remaining: bad };
       const c = sha(w(['rev-parse', 'HEAD']));
       if (!c) return { result: 'error', why: 'merge head unreadable' };

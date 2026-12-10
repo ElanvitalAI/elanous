@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/UPDATE-ALL-WAVE-HISTORY": { "expect": "green", "greenSince": "0.4.9", "reason": "Finished wave causes survive the next wave." },
+    "els/UPDATE-ALL-WAVE-IN-PROGRESS": { "expect": "green", "greenSince": "0.4.9", "reason": "Running and waiting writes do not append." },
+    "els/UPDATE-ALL-WAVE-EVENT": { "expect": "green", "greenSince": "0.4.9", "reason": "Two real report steps persist two synthetic waves." }
+  }
+}

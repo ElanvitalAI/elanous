@@ -8,7 +8,7 @@ test('live land train plan delegates to the extracted command and keeps invalid 
   const train = land.commands.find(command => command.name() === 'train');
   const plan = train?.commands.find(command => command.name() === 'plan');
   expect(plan?.options.some(option => option.long === '--json')).toBe(true);
-  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'serve', 'run']);
+  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'status', 'serve', 'run']);
 
   const error = spyOn(console, 'error').mockImplementation(() => {});
   const previousExitCode = process.exitCode;

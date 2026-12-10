@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VM-STEPDOWN-LOCAL": {
+      "expect": "green",
+      "reason": "VM-STEPDOWN-2-USE-LOCAL-1: live nodeStepdown and onDemandWorkers contract steps running on-demand work VMs from 4 (07:00Z baseline) to 2 across step 0 and step 1.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

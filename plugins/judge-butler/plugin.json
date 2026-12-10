@@ -22,7 +22,8 @@
             "judge_queue_median_wait",
             "frozen_hands",
             "hand_answer_sla",
-            "live_wait_cells"
+            "live_wait_cells",
+            "judge_capsule_success_ratio"
           ]
         }
       ]

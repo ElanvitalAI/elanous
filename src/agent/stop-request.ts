@@ -18,7 +18,7 @@ import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { StopOutcome, StopTargetKind } from './stop-door.js';
 
-export const STOP_TARGET_KINDS: readonly StopTargetKind[] = ['agent', 'task', 'shell', 'capsule'];
+export const STOP_TARGET_KINDS: readonly StopTargetKind[] = ['agent', 'task', 'shell', 'capsule', 'worker'];
 
 export interface StopTarget {
   readonly kind: StopTargetKind;
@@ -163,6 +163,26 @@ export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
     capsule: async (id, req) => {
       const { stopDetachedShellCapsuleOutcome } = await import('../turn-capsule/shell-capsule.js');
       return stopDetachedShellCapsuleOutcome(id, req.requester, { ledger: false });
+    },
+    // A registry worker is stopped by the process holding its live handle (worker/stall-door.ts). Here: this process's agent
+    // bridge — its subagents — and the unified registry it was built with (shell · CLI tab · child harness stop handles). The one
+    // `workerStopDoor` reads the row: an ended row answers alreadyEnded, a foreign owner not-owner, a row no holder here has not-owner.
+    worker: async (id, req) => {
+      const [{ getActiveAgentWorkerBridge, bridgeHolder, registryHolder, openSharedWorkerStore }, { workerStopDoor, processWorkerHolders }] = await Promise.all([
+        import('../nexus/worker-registry/agent-worker.js'), import('../worker/stall-door.js')]);
+      // Holders of this process: what it registered (els serve's own registry …) ⊕ the active agent bridge (its subagents and the
+      // registry it was built with). The row is read from the first of their stores that has it, else the shared store:
+      // ended → alreadyEnded · a live row no holder here owns → not-owner · none → not-found.
+      const bridge = getActiveAgentWorkerBridge();
+      const registered = processWorkerHolders();
+      const bridgeRegistry = bridge?.heldRegistry() ?? null;
+      const holders = [...registered.map((r) => r.holder), ...(bridgeRegistry ? [registryHolder(bridgeRegistry)] : []), ...(bridge ? [bridgeHolder(bridge)] : [])];
+      const stores = [...(bridge ? [bridge.store] : []), ...registered.map((r) => r.store)];
+      const local = stores.find((store) => store.getWorker(id));
+      if (local) return workerStopDoor(holders, local)(id, req);
+      const shared = openSharedWorkerStore();
+      if (!shared) return stores[0] ? workerStopDoor(holders, stores[0])(id, req) : { kind: 'worker', id, stopped: false, alreadyEnded: false, refused: 'not-found', ...(req.reason ? { reason: req.reason } : {}) };
+      try { return workerStopDoor(holders, shared)(id, req); } finally { try { shared.close(); } catch { /* closed */ } }
     },
   };
 }

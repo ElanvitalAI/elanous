@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECKLIST-LIST-SLIM": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Real list command reads an isolated checklist ledger and preserves the snapshot apart from optional history."
+    }
+  }
+}

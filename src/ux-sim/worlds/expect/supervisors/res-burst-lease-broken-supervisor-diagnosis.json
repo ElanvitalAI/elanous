@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RES-BURST-LEASE-BROKEN-SUPERVISOR-DIAGNOSIS": {
+      "expect": "green",
+      "greenSince": "2026-12-09 RES-BURST-LEASE-BROKEN-SUPERVISOR-1",
+      "reason": "RES-BURST-LEASE-BROKEN-SUPERVISOR-1: broken res-burst-lease diagnosis is attributable with path redaction, recovery path stays isolated (0 cleanup side effects), isolated restart restores tick within policy cadence, and non-target inputs retain main behavior."
+    }
+  }
+}

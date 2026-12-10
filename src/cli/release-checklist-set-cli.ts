@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { debug } from '../debug/log.js';
 import { releaseLedgerRoot } from '../instance/resolve.js';
+import type { HqDeps } from '../hq/hq.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
 import {
   setItems,
@@ -92,8 +93,16 @@ export async function resolveChecklistWriter(
   return { verdict, by: verdict.seat ?? 'cli' };
 }
 
+export interface ReleaseChecklistSetCliDeps {
+  readonly hq?: HqDeps;
+  readonly ledgerRoot?: string;
+}
+
 /** Only the checklist write leaf; avoids loading release's unrelated command registry. */
-export function registerReleaseChecklistSetCommand(program: Command): void {
+export function registerReleaseChecklistSetCommand(
+  program: Command,
+  deps: ReleaseChecklistSetCliDeps = {},
+): void {
   const checklist = program
     .command('release')
     .description('공개 배포')
@@ -210,7 +219,7 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
             }
           }
         }
-        if (!mayWriteReleaseChecklist(cmd)) return;
+        if (!mayWriteReleaseChecklist(cmd, deps)) return;
         const dispatchKind = opts.kind && !['screen', 'postpub'].includes(opts.kind) ? (opts.kind as ChecklistDispatchKind) : undefined;
         const data = setItems(
           version,

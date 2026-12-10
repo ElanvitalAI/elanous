@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-ROOT-INVALID-ISOLATED": { "expect": "green", "greenSince": "2026-12-09", "reason": "Invalid roots do not suppress valid registry entries" },
+    "supervisors/LOOP-ROOT-ALL-VALID": { "expect": "green", "greenSince": "2026-12-09", "reason": "All supported roots remain visible" },
+    "supervisors/LOOP-ROOT-EVENT": { "expect": "green", "greenSince": "2026-12-09", "reason": "The isolated tree CLI reads the synthetic invalid root" }
+  }
+}

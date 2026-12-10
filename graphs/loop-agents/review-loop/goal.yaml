@@ -26,6 +26,7 @@ rights:
   actions:
     - review
     - settle
+    - slot-reclaim
     - waiver-card
     - over-cap-note
   never_auto:
@@ -53,6 +54,8 @@ policies:
   retry_expire_min: 60
   review_waiting_max: 0
   train_request_max_age_min: 720
+  identity_memo_ttl_min: 180
+  identity_memo_miss_ttl_min: 10
   priority_p0_first: 1
   priority_train_asks_first: 1
   max_per_tick: 8

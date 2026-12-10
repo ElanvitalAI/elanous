@@ -10,7 +10,7 @@ export type SshRun = (
 
 /** Collect one child's output. Past `capBytes` on either stream the child is stopped and the run REJECTS — a truncated
  *  output is never returned as the child's answer (the old execFile maxBuffer failed the same way). */
-export function collectChild(child: ChildProcess, stdin: string | null, opts: { readonly timeoutMs: number; readonly capBytes: number; readonly stop?: AbortSignal; readonly controlStdin?: boolean }):
+export function collectChild(child: ChildProcess, stdin: string | null, opts: { readonly timeoutMs: number; readonly capBytes: number; readonly stop?: AbortSignal; readonly controlStdin?: boolean; readonly keepStdin?: boolean }):
   Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
     let out = '', err = '', overflow: string | null = null;
@@ -47,7 +47,7 @@ export function collectChild(child: ChildProcess, stdin: string | null, opts: { 
       if (stdin !== null) child.stdin?.write(stdin + '\0');
       opts.stop?.addEventListener('abort', stop, { once: true });
       if (opts.stop?.aborted) stop();
-    } else child.stdin?.end(stdin ?? '');
+    } else if (!opts.keepStdin) child.stdin?.end(stdin ?? '');
   });
 }
 

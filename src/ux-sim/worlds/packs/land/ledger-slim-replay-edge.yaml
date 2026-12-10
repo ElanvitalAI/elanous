@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LEDGER-SLIM-REPLAY-EDGE
+    module: src/ux-sim/sim-world/land/ledger-slim-replay-edge.ts

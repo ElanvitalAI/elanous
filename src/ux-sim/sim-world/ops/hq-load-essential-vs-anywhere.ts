@@ -23,7 +23,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
 
     const start = Date.UTC(2026, 0, 1);
-    const sample = { host, at: start, load1: 4, ncpu: 4, processTable: 'eln hq arbiter' };
+    const coordinatorViews = [
+      'eln hq arbiter',
+      'bun src/els/holder-main.ts --state-root /var/lib/elanous --pane p1 --title COS -- bun bin/elanous.mjs loop view steward-mail',
+      'bun bin/elanous.mjs loop view steward-mail --state-root /var/lib/elanous',
+      'bun src/els/holder-main.ts --state-root /var/lib/elanous --pane p2 --title DSP -- bun bin/elanous.mjs loop view dsp',
+      'bun bin/elanous.mjs loop view dsp --state-root /var/lib/elanous',
+    ].join('\n');
+    const sample = { host, at: start, load1: 4, ncpu: 4, processTable: coordinatorViews };
     let receipt: HqLoadReceipt | undefined;
     const minute = 60_000;
     const day = 24 * 60 * minute;
@@ -38,7 +45,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const next = { ...sample, at: receipt.at + minute };
     for (const broken of [
       { ...next, processTable: null },
-      { ...next, processTable: 'eln loop view' },
+      { ...next, processTable: 'bun test src/hq/load-receipt.ts' },
+      { ...next, processTable: 'tsc --noEmit' },
       { ...next, load1: 4.001 },
       { ...next, at: receipt.at + policy.maxGapMs + 1 },
       { ...next, host: worker.host },

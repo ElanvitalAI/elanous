@@ -6,6 +6,8 @@
 //   FAKE_ACP_LLM_HANG=1   initialize is never answered
 //   FAKE_ACP_LLM_STATE=<dir>  scratch dir for «die once» bookkeeping and persisted sessions (resume/load across processes)
 //   FAKE_ACP_LLM_SERVER_SUFFIX=<hex>  agy labels our MCP server `<name>_<hex>` (its rename on a name clash)
+//   FAKE_ACP_LLM_MCP_CALL_SHAPE=agy-1.5.27  agy names an MCP call structurally (captured minim5 12-09): name call_mcp_tool ·
+//                               title «MCP Tool <tool>» · rawInput/args {Arguments, ServerName, ToolName}
 //   FAKE_ACP_LLM_LOAD_ONLY=1  omit session/resume from the synthetic agy capabilities
 //   FAKE_ACP_LLM_FLAVOR=claude  initialize like claude-agent-acp 0.81.2 (mcp http · fork · steering · goal); default = agy 1.5.20
 //                               and, like claude-agent-acp 0.114 / Claude Code 2.1.333 (captured 12-04), read the session's MCP
@@ -100,12 +102,17 @@ async function mcpTool(sid: string, s: FakeSession, name: string, args: Record<s
   }
   // FAKE_ACP_LLM_SERVER_SUFFIX: agy 1.5.22 renames a server whose name a continued session already holds (gcp3 12-03: `mcp_elanous_b5d263fa_MsgList`).
   const shown = process.env.FAKE_ACP_LLM_SERVER_SUFFIX ? `${entry.name}_${process.env.FAKE_ACP_LLM_SERVER_SUFFIX}` : entry.name;
-  const label = CLAUDE ? { title: `mcp__${entry.name}__${name}`, _meta: { claudeCode: { toolName: `mcp__${entry.name}__${name}` } } } : { title: `Run mcp_${shown}_${name}` };
-  upd(sid, { sessionUpdate: 'tool_call', toolCallId, status: 'pending', kind: 'other', ...label });
+  const structured = !CLAUDE && process.env.FAKE_ACP_LLM_MCP_CALL_SHAPE === 'agy-1.5.27';
+  const call = { Arguments: args, ServerName: shown, ToolName: name };
+  const label = CLAUDE ? { title: `mcp__${entry.name}__${name}`, _meta: { claudeCode: { toolName: `mcp__${entry.name}__${name}` } } }
+    : structured ? { title: `MCP Tool ${name}`, name: 'call_mcp_tool', args: call, rawInput: call } : { title: `Run mcp_${shown}_${name}` };
+  upd(sid, { sessionUpdate: 'tool_call', toolCallId, status: 'pending', kind: structured ? 'execute' : 'other', ...label });
   if (!CLAUDE) {
     // agy asks before running an MCP tool.
     const verdict = await ask('session/request_permission', {
-      sessionId: sid, toolCall: { toolCallId, status: 'pending', kind: 'other', title: label.title, rawInput: { ...args, toolSummary: 'x' } },
+      sessionId: sid, toolCall: structured
+        ? { sessionUpdate: 'tool_call', toolCallId, name: 'call_mcp_tool', args: call, status: 'pending', kind: 'execute', title: label.title, rawInput: call }
+        : { toolCallId, status: 'pending', kind: 'other', title: label.title, rawInput: { ...args, toolSummary: 'x' } },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
     }) as { outcome?: { optionId?: string } };
     if (verdict.outcome?.optionId !== 'allow') { upd(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' }); return 'DENIED'; }

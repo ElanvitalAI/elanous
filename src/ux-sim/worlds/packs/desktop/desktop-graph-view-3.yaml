@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-GRAPH-VIEW-3
+    module: src/ux-sim/sim-world/desktop/desktop-graph-view-3.ts

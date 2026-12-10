@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe('COORD-TEMPLATE-MK-UX sim-world conformance', () => {
-  test('registered coordinators share the TC body and observe decisions in their own live space', () => {
+  test('registered coordinators share the TC body and observe their own organ live (No shadow mode)', () => {
     const load = (seat: string) => lintAgentDir(join(REPO, 'graphs/loop-agents', `${seat.toLowerCase()}-super-agent`), {
       triggersDir: join(REPO, 'graphs/triggers'),
     }).compiled;
@@ -33,7 +33,7 @@ describe('COORD-TEMPLATE-MK-UX sim-world conformance', () => {
         space: seat,
         levels: { start: 'live' },
         wake: { registeredAs: id },
-        shadowAgreement: { targetSeat: seat, agreementMinPct: 90 },
+        address: seat,
       });
     }
   });

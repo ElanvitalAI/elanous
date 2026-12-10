@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/llm-supply-account-self-check": {
+      "expect": "green",
+      "greenSince": "2026-12-09 LLM-SUPPLY-ACCOUNT-SELF-CHECK",
+      "reason": "A host account 100% signal produces a spare-account lease row (or provider switch when every codex account is blocked) within one tick, and the watched capsule termination rate stays at or below the unwatched bar."
+    }
+  }
+}

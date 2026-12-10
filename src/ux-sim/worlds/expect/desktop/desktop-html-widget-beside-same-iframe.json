@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-HTML-WIDGET-BESIDE-SAME-IFRAME": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "DESKTOP-HTML-WIDGET-BESIDE-SAME-IFRAME: HtmlArtifactCard preserves the exact HTMLIFrameElement, scroll offset, and input state across card/beside-panel/back without window.open, falls back cleanly on srcdoc same-origin JSON CORS failure, and displays inline address frames or notices for CORS-refused web pages across seeds 1..5."
+    }
+  }
+}

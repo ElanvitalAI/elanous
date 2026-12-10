@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DSP-ASSIGN-CANDIDATE-SKIP-WIP-LEASE
+    module: src/ux-sim/sim-world/supervisors/dsp-assign-candidate-skip-wip-lease.ts

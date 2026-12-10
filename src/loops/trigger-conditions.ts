@@ -1262,7 +1262,7 @@ export function defaultConditionProbes(): ConditionProbes {
     async idleSeats() {
       const [{ spawnSync }, { installedBin }, { idleSeatsFromPanes }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js'), import('../kit/els-idle/index.js')]);
       // The tick runs from cron (PATH=/usr/bin:/bin) — the bare name `els` is not found there; the installed launcher is.
-      const out = spawnSync(installedBin('els'), ['ls', '--json'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
+      const out = spawnSync(installedBin('els'), ['ls', '--json', '--local'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
       if (out.status !== 0) throw new Error(`els ls exit ${out.status}${out.error ? ` (${out.error.message})` : ''}`);
       // Seats are panes (pane.seat), not els workspaces: a space holds many seats and an always-WORKING loops tab.
       return idleSeatsFromPanes((JSON.parse(out.stdout) as { panes?: Parameters<typeof idleSeatsFromPanes>[0] }).panes ?? []);
@@ -1313,7 +1313,7 @@ export function defaultConditionProbes(): ConditionProbes {
     },
     async seatsWithPane() {
       const [{ spawnSync }, { installedBin }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js')]);
-      const out = spawnSync(installedBin('els'), ['ls', '--json'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
+      const out = spawnSync(installedBin('els'), ['ls', '--json', '--local'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
       if (out.status !== 0) throw new Error(`els ls exit ${out.status}${out.error ? ` (${out.error.message})` : ''}`);
       const panes = (JSON.parse(out.stdout) as { panes?: Array<{ workspace?: string }> }).panes ?? [];
       return new Set(panes.map(p => (p.workspace ?? '').toUpperCase()).filter(Boolean)).size;

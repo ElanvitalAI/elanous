@@ -1,0 +1,5 @@
+schema: 1
+world: op
+scenarios:
+  - id: bottleneck-night-1207
+    module: src/ux-sim/sim-world/op/bottleneck-night-1207.ts

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import type { DecomposeCard, FleetDecomposePorts } from './fleet-decompose-graph.js';
 import {
-  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subCellVerdict, subcellContract, subcellGoalText,
+  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subCellVerdict, subcellContractFor, subcellGoalText,
   type DecomposeGoal, type DecomposePlan, type FleetDecomposePolicy, type GoalOutcomeRow, type SubCell,
 } from './fleet-decompose.js';
 
@@ -149,9 +149,8 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       return (await llm.complete(system, user)).text;
     },
     register: async (sub: SubCell, parent: DecomposeGoal) => {
-      const source = contractFromGoal(parent);
-      const contract = 'value' in source ? subcellContract(source.value, sub) : undefined;
-      if (!contract) return { ok: false, detail: 'Sub-cell is missing its parent contract selection' };
+      const contract = subcellContractFor(parent, sub);
+      if (!contract) return { ok: false, detail: 'Sub-cell is missing its parent contract selection (or, for a parent without a contract, a usable «eln sim new <world>/<SCENE>» line)' };
       const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
         '--source', `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`,
         '--body', `sub-cell of ${parent.cellId ?? parent.id} · files ${sub.files.join(', ')} · sim: ${sub.sim}`,
@@ -163,8 +162,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       const dir = mkdtempSync(join(tmpdir(), 'decompose-sub-'));
       try {
         const file = join(dir, 'goals.json');
-        const source = contractFromGoal(parent);
-        const contract = 'value' in source ? subcellContract(source.value, sub) : undefined;
+        const contract = subcellContractFor(parent, sub);
         writeFileSync(file, JSON.stringify([{ contract, id: `${sub.id}#${attempt}`, goal: subcellGoalText(parent, sub, plan), files: sub.files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
         const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000; // not-policy: minutes → ms
         let r: { ok: boolean; out: string };

@@ -137,6 +137,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const upgrade = suw.createUpgradeWatch({ service: 'land-train-serve', probe, policy: upgradePolicy, eventPrefix: 'train', ledger });
         const handoff = managed && probe ? trainWorker({
           identity: probe.running.id, installed: () => probe.installed(), retryMs: upgradePolicy.checkEverySec * 1000, ledger,
+          reserveFile: `${file}.handoff.json`,
         }) : undefined;
         await handoff?.ready;
         const res = await serveLandTrain(policy, paths, {

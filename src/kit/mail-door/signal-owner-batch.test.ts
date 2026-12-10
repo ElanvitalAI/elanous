@@ -103,7 +103,8 @@ test('synthetic clock: 14m no-escalate, 15m unresolved -> 30m batch, loop bus, C
     const ceo = engine.ingest({ id: 'ceo1', kind: 'ceo', from: 'CEO', body: 'immediate directive' });
     const p0 = engine.ingest({ id: 'p0-1', kind: 'p0', from: 'GUARDIAN', body: 'p0 incident' });
     expect(ceo).toEqual({ signalId: 'ceo1', action: 'op_immediate', target: 'OP', wokeOp: true });
-    expect(p0).toEqual({ signalId: 'p0-1', action: 'op_immediate', target: 'OP', wokeOp: true });
+    // seat_reader: organ (OP-SENDERS-REROUTE) — P0 wakes the OP organ through its captain intake (COS · door-tier:urgent)
+    expect(p0).toEqual({ signalId: 'p0-1', action: 'op_immediate', target: 'COS', wokeOp: true });
 
     // Inject loop delay at t+20m -> observed without losing staged decision
     clock += 5 * oneMinute;

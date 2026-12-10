@@ -149,6 +149,14 @@ kinds:
     inputs: [host, provider]
     outputs: [lease verdict]
     example: '{ node_id: lease, kind: "kit:secret-lease", recipe: none, max_visits: 1 }'
+  - kind: kit:cos-capacity
+    source: kit
+    group: code
+    when: 'verify recorded COS intake deliveries and raise missed-deadline cards'
+    avoid: 'sending a second copy of an escalation'
+    inputs: [action]
+    outputs: [KPI snapshot, missing, cards]
+    example: '{ node_id: verify, kind: "kit:cos-capacity", recipe: none, max_visits: 1, input: { action: verify } }'
   - kind: kit:brain-supply
     source: kit
     group: code
@@ -157,6 +165,22 @@ kinds:
     inputs: [action (probe-local · probe-hosts · survey), ping]
     outputs: [rows per host and provider · roles with no brain]
     example: '{ node_id: survey, kind: "kit:brain-supply", recipe: none, max_visits: 1, input: { action: survey } }'
+  - kind: kit:bottleneck-doctor
+    source: kit
+    group: code
+    when: 'rank the first red stage from measured facts'
+    avoid: 'using a language model to rank measured causes'
+    inputs: [action, facts, stateRoot]
+    outputs: [ranked causes and ambiguity]
+    example: '{ node_id: rank, kind: "kit:bottleneck-doctor", recipe: none, max_visits: 1, input: { action: rank, facts: "$observe.facts" } }'
+  - kind: kit:chaos-drill
+    source: kit
+    group: code
+    when: 'inject a catalogued fault (graphs/policies/chaos-monkeys.yaml) in a sim universe and measure who detected and healed it'
+    avoid: 'injecting into the live universe from a graph (live drills go through eln chaos run --window)'
+    inputs: [action, target, stateRoot, sinceH]
+    outputs: [drill results, gap list, self-heal report]
+    example: '{ node_id: drill, kind: "kit:chaos-drill", recipe: none, max_visits: 1, input: { action: run, target: stage1 } }'
   - kind: kit:phase-guard
     source: kit
     group: code

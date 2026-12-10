@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-RUN-DOCTOR-1B065612BBADB36A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-GAP-RUN-DOCTOR-1B065612BBADB36A: handChoices exposes probe-zombie for zombie-working hands in the choice table so run-doctor stops naming it missing."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/BROWSER-EXT-VAULT-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELANOUS-BROWSER-EXT-ACCOUNT-1",
+      "reason": "Vault filling enforces site-scoped consent via liveSiteVault and companion_browser_fill_credential while keeping independent synthetic credentials out of results, logs, and accessibility snapshots."
+    }
+  }
+}

@@ -76,6 +76,7 @@ export const DOCTOR_SYMPTOMS = [
   'too-big',
   'long-run',
   'needs-owner',
+  'canary-zero-rate',
 ] as const;
 
 export type DoctorSymptom = (typeof DOCTOR_SYMPTOMS)[number];
@@ -245,6 +246,55 @@ export function recordParentNeedsOwnerVisit(input: {
   }, input.dir);
   if (outcome.appended) {
     debug.log('run-doctor', 'visit', { runId: input.runId, from: 'parent', symptom: 'needs-owner', stopKey: input.stopKey });
+    return { status: 'recorded' };
+  }
+  if (outcome.result === null) throw new Error(`run-ledger-write-refused: ${input.runId}`);
+  return { status: outcome.result };
+}
+
+/** ELAN-CANARY-MISSION-1 — 카나리 완주율 0 창의 사고 증상. */
+const CANARY_ZERO_RATE_SYMPTOM: DoctorSymptom = 'canary-zero-rate';
+
+/**
+ * ELAN-CANARY-MISSION-1 — 카나리 완주율이 0인 창은 주인(owner)·기한(deadline)이 담긴
+ * 사고 한 행(`event: 'doctor-visit'`)을 런 원장에 남긴다.
+ * 창(window · 멱등 키)마다 정확히 한 행 · 완주율 0이 아니면 어떤 행도 남기지 않는다
+ * (below-threshold) · 원장이 없는 runId 는 사고를 지어내지 않는다(missing-ledger).
+ */
+export function recordCanaryZeroRateIncident(input: {
+  runId: string;
+  /** 카나리 창 표기(멱등 키의 일부 · KST 날짜 '2026-12-08' 등). */
+  window: string;
+  /** 창의 완주율 — 정확히 0일 때만 사고가 된다. */
+  completionRate: number;
+  /** 사고 주인 — 빈 문자열은 거부한다. */
+  owner: string;
+  /** 사고 기한 — ISO timestamp(유한해야 한다). */
+  deadline: string;
+  /** 원장 디렉터리(시험 seam) — 기본 = `runLedgerDir()`. */
+  dir?: string;
+}): { status: 'below-threshold' | 'recorded' | 'already-recorded' | 'missing-ledger' } {
+  if (typeof input.window !== 'string' || !input.window.trim()) throw new Error('invalid-canary-window: window must be a non-empty string');
+  if (typeof input.owner !== 'string' || !input.owner.trim()) throw new Error('invalid-canary-owner: owner must be a non-empty string');
+  if (typeof input.deadline !== 'string' || !Number.isFinite(Date.parse(input.deadline))) throw new Error('invalid-canary-deadline: deadline must be an ISO timestamp');
+  if (typeof input.completionRate !== 'number' || !Number.isFinite(input.completionRate)) throw new Error('invalid-canary-rate: completionRate must be a finite number');
+  if (input.completionRate !== 0) return { status: 'below-threshold' };
+  const outcome = appendRunLedgerEntryChecked(input.runId, (entries) => {
+    if (entries === null) return { append: false, result: 'missing-ledger' as const };
+    if (entries.some((entry) => entry.event === 'doctor-visit' && entry.data.from === 'auto'
+      && entry.data.symptom === CANARY_ZERO_RATE_SYMPTOM && entry.data.window === input.window)) {
+      return { append: false, result: 'already-recorded' as const };
+    }
+    return { append: true, entry: {
+      runId: input.runId,
+      timestamp: new Date().toISOString(),
+      event: 'doctor-visit',
+      data: { from: 'auto', symptom: CANARY_ZERO_RATE_SYMPTOM, rate: 0, window: input.window,
+        owner: input.owner, deadline: input.deadline },
+    } };
+  }, input.dir);
+  if (outcome.appended) {
+    debug.log('run-doctor', 'visit', { runId: input.runId, from: 'auto', symptom: CANARY_ZERO_RATE_SYMPTOM, window: input.window, owner: input.owner });
     return { status: 'recorded' };
   }
   if (outcome.result === null) throw new Error(`run-ledger-write-refused: ${input.runId}`);

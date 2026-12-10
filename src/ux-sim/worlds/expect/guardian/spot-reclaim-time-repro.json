@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SPOT-RECLAIM-TIME-REPRO": {
+      "expect": "green",
+      "greenSince": "0.4.9 SPOT-WATCH-RECLAIM-TIME-1",
+      "reason": "Delayed nodeWatch detection at 16:30 of a 13:17 cloud reclaim reproduces the false mass-preemption hold blocking 16:48 spot offers on origin/main."
+    }
+  }
+}

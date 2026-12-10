@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECEIPT-DELTA-CARRY-PRESERVE": {
+      "expect": "red",
+      "reason": "The real receipt identity path rejects the changed review patch.",
+      "redReason": "review=true code=false receiptCarried=false identity=PR-own diff changed"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-LIVE-PREVIEW-TOGGLE": {
+      "expect": "green",
+      "reason": "DESIGN-LIVE-PREVIEW-OVERLAY-1: applied patches change computed styles, toggle restores the original, revert removes the overlay.",
+      "greenSince": "2026-12-09 DESIGN-LIVE-PREVIEW-OVERLAY-1"
+    }
+  }
+}

@@ -13,10 +13,28 @@ import { STATUS, type StatusWord } from './status-vocab.js';
 import { seatMarks, type SeatMarkInput } from './seat-marks.js';
 import { readMasterTabsPolicy } from './master-tabs.js';
 import { agentEntry, remoteMark } from './agent-entry.js';
-import { heartbeatRow, isLoopTabTitle, loopFoldKey, loopsFoldedByDefault, loopsSubHead, type LoopFacts } from './loop-agents.js';
+import { heartbeatRow, isLoopTabTitle, isOrganTabRow, loopFoldKey, loopsFoldedByDefault, loopsSubHead, type LoopFacts } from './loop-agents.js';
 import { CEO_CROWN_BADGE, formatCeoWaitingAge } from './ceo-badge-failover.js';
 import { WORKER_GROUP_FOLDED_BY_DEFAULT, WORKER_SECTION_KEY, workerGroupKey, workerGroupName, workerGroupSummaryParts, workerSectionSummary } from './side-workers.js';
 import { liveParentPane, PARENT_GONE, type ElsGhost, type ParentSubagentGroup, type SubagentStatusColor, type SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
+
+export interface LoopViewTabRender {
+  readonly id: string;
+  readonly visible: boolean;
+  render(): void;
+}
+
+/** LOOP-VIEW-TAB-CPU-1: hidden loop-view tabs stay subscribed but never render; only the visible tab updates. */
+export function renderLoopViewTabs(tabs: readonly LoopViewTabRender[]): { readonly visible: readonly string[]; readonly hidden: readonly string[] } {
+  const visible: string[] = [];
+  const hidden: string[] = [];
+  for (const tab of tabs) {
+    if (!tab.visible) { hidden.push(tab.id); continue; }
+    tab.render();
+    visible.push(tab.id);
+  }
+  return { visible, hidden };
+}
 
 export interface SpaceTabRow extends PaneRow {
   readonly command?: readonly string[];
@@ -366,14 +384,16 @@ export function nestWorkerChildren<T extends { readonly row: SpaceTabRow }>(entr
 /** SIDETAB-POLISH-1126: stable — the space's coordinator rows first, the rest in their rank order. */
 export function coordinatorFirst<T extends { readonly row: SpaceTabRow }>(list: readonly T[], spaceName: string): T[] {
   // ELS-MASTER-TABS (대표 12-01): the master tabs (OP · CLAUDE-OP) head the group, then the space coordinator, then the rest.
-  const master = list.filter((entry) => entry.row.master);
-  const rest = list.filter((entry) => !entry.row.master);
-  return [...master, ...rest.filter((entry) => isSpaceCoordinatorRow(entry.row, spaceName)), ...rest.filter((entry) => !isSpaceCoordinatorRow(entry.row, spaceName))];
+  // OP-ELAN-VIEW (crown 12-09 12:1x): the organ view tab («OP» · `loop view op-organ`) heads its group, above the master tabs.
+  const organ = list.filter((entry) => isOrganTabRow(entry.row));
+  const master = list.filter((entry) => entry.row.master && !isOrganTabRow(entry.row));
+  const rest = list.filter((entry) => !entry.row.master && !isOrganTabRow(entry.row));
+  return [...organ, ...master, ...rest.filter((entry) => isSpaceCoordinatorRow(entry.row, spaceName)), ...rest.filter((entry) => !isSpaceCoordinatorRow(entry.row, spaceName))];
 }
 
 // Preserve established master/✋ priority; activity words share a rank so the row's position survives state changes.
 function fixedSeatPriority<T extends { readonly row: SpaceTabRow }>(rows: readonly T[]): T[] {
-  return rows.map((entry, index) => ({ entry, index, rank: entry.row.master ? -2 : seatMarks(markInput(entry.row)).needsPerson ? -1 : 0 }))
+  return rows.map((entry, index) => ({ entry, index, rank: isOrganTabRow(entry.row) ? -3 : entry.row.master ? -2 : seatMarks(markInput(entry.row)).needsPerson ? -1 : 0 }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ entry }) => entry);
 }

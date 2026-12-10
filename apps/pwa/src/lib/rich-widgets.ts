@@ -76,6 +76,21 @@ export function parseDecisionJson(text: string): InlineDecision | null {
   try { return parseInlineDecision(JSON.parse(text)); } catch { return null; }
 }
 
+/** A ```decision block may carry one card, a JSON array of cards, or one card per line (JSON lines). Every entry must be a valid
+ *  card, or the whole block stays a plain code block (never a half-rendered set). */
+export function parseDecisionBlock(text: string): InlineDecision[] {
+  const one = parseDecisionJson(text);
+  if (one) return [one];
+  const all = (items: unknown[]): InlineDecision[] => {
+    const cards = items.map(item => parseInlineDecision(item));
+    return cards.length > 0 && cards.every(Boolean) ? cards as InlineDecision[] : [];
+  };
+  try { const v = JSON.parse(text); if (Array.isArray(v)) return all(v); } catch { /* not one JSON value — try lines */ }
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length < 2) return [];
+  try { return all(lines.map(l => JSON.parse(l))); } catch { return []; }
+}
+
 /** A tool's explicit .decisions.json artifact; malformed entries stay out of the transcript widget. */
 export function mcpResultDecisions(raw: unknown): InlineDecision[] {
   const found: InlineDecision[] = [];
@@ -411,6 +426,38 @@ export function scheduleErrorFromOutput(raw: unknown): string | null {
 export function openInBrowserHref(src: string, desktop: boolean): string | null {
   if (!/^https?:\/\//i.test(src)) return null;
   return desktop ? `elanous://open-in-browser?url=${encodeURIComponent(src)}` : src;
+}
+
+/** DESKTOP-DIRECTOR-CHAT — a web link in an answer (a design mock-up · a PR · a preview build) opens in the desktop's
+ *  built-in browser beside the chat, not in another app. The shell's own pages (same origin) and non-web links keep their
+ *  href; on the web every link stays as written. The desktop falls back to the system browser when it has no browser pane. */
+/** DESKTOP-DIRECTOR-CHAT — a file the turn wrote on the daemon's machine (a file:// address · a drive path) is fetched
+ *  from the daemon (`/v1/project-files/raw` · only inside a project folder), so the chat shows it wherever it runs. */
+const PROJECT_FILE_KINDS = /\.(png|jpe?g|gif|webp|svg|pdf|html?)$/i;
+export function projectFileSrc(src: string): string | null {
+  let path = src.trim();
+  const fromFileUrl = /^file:\/\//i.test(path);
+  if (fromFileUrl) {
+    try { path = decodeURIComponent(new URL(path).pathname); } catch { return null; }
+    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+  }
+  // A root-relative address (/assets/logo.png · /tmp/logo.png) is always a web address — no folder-name guessing. A file
+  // on the daemon's machine is said explicitly: a file:// address, or a drive path (C:\\…), which no web path can be.
+  const absolute = (fromFileUrl && path.startsWith('/')) || /^[A-Za-z]:[\\/]/.test(path);
+  if (!absolute || !PROJECT_FILE_KINDS.test(path)) return null;
+  return `/v1/project-files/raw?path=${encodeURIComponent(path)}`;
+}
+
+export function chatLinkHref(href: string | undefined, desktop: boolean, shellOrigin?: string): string | undefined {
+  const local = href ? projectFileSrc(href) : null;
+  if (local) return desktop && shellOrigin ? openInBrowserHref(shellOrigin + local, true) ?? local : local;
+  if (!href || !desktop || !/^https?:\/\//i.test(href)) return href;
+  try {
+    if (shellOrigin && new URL(href).origin === shellOrigin) return href;
+  } catch {
+    return href;
+  }
+  return openInBrowserHref(href, true) ?? href;
 }
 
 /** A file name for «Save» from the picture's address or type. */

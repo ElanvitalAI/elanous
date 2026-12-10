@@ -38,3 +38,11 @@ post_land_review:
     destroy: 0.8
     unknown: 0.5
   fu_ledger: land-graph/security-fu.jsonl
+  # SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «하루 두 번 돌릴 때 외에는 평소에 체크만 해 두고 일반 리뷰만»):
+  # between windows a land is only checked (its security-4 path hits ⊕ any recorded finding are on the landed row); the
+  # security pass runs ONLY inside these windows (KST «HH:MM» · each `window_min` long, quiet hours away from the 04:00/16:00
+  # cuts and 06:00/18:00 releases): check score = score_weights over the hits → score ≥ score_threshold → ONE security FU row
+  # (owner fu_owner · cc above) ⊕ ONE security-only review request, highest score first · below → closed, no FU, no review.
+  windows_kst: ["02:00", "14:00"]
+  window_min: 120
+  fu_owner: TC

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READBACK-BUSY-HAND-FALSE-INCIDENT": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "READBACK-BUSY-HAND-FALSE-INCIDENT-1: readback busy-hold defers mid-turn WIP hands and <=N unread coordinators with incident=false and closes met at turn boundary."
+    }
+  }
+}

@@ -455,7 +455,7 @@ export function foldReviewResults(
   return {
     verdict,
     ...(classes.length === 1 ? { securityClass: classes[0] } : {}),
-    ...(securityFindings.length ? { securityFindings } : {}),
+    securityFindings,
     ...(fu.length ? { fu } : {}),
     ...(results.some(r => r.findings) ? { findings: results.flatMap(r => r.findings ?? []) } : {}),
     ...(results.length && results.every(r => r.coreClear === true) ? { coreClear: true as const } : {}),
@@ -732,12 +732,20 @@ function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetResult):
   return { text: parts.join('\n\n').slice(0, REFERENCED_CONTEXT_MAX_CHARS), count };
 }
 
+/** SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): the security-only judgment (review loop scope
+ *  security-4 · its context = judge-standards security4.review_request.context) starts with this marker. Every other review is a
+ *  general (core/edge) review: the security-4 audit runs only post-land, in the security-review.yaml window. */
+export const SECURITY_ONLY_REVIEW_MARKER = '보안 전용 판정';
+export const isSecurityOnlyReview = (input: Pick<ReviewInput, 'reviewerContext'>): boolean =>
+  (input.reviewerContext ?? []).some(c => c.body.trimStart().startsWith(SECURITY_ONLY_REVIEW_MARKER));
+
 export function buildReviewPrompt(
   input: ReviewInput,
   budget: DiffBudgetResult = budgetedDiff(input.prDiff),
   referencedContext = '',
   reviewerContextBudget = input.reviewerContext?.length ? budgetReviewerContext(input.reviewerContext) : undefined,
 ): string {
+  const securityOnly = isSecurityOnlyReview(input);
   const phaseIntent = capIntent(input.phaseIntent);
   const intentTruncation = reviewIntentTruncationObservation(input.phaseIntent);
   const phaseIntentHeading = intentTruncation.intentTruncated
@@ -751,7 +759,10 @@ export function buildReviewPrompt(
     '## Mock-first evidence policy (default; applies even without reviewer context)',
     'Unit mocks, simulation, and isolated test-universe evidence are valid when the test invokes the real changed production entrypoint/path and mocks only external boundaries such as cloud, network, LLM, clock, or CLI tools.',
     'Missing production/live proof by itself is not a MUST-FIX, including missing deployed-environment proof. Put a finding that requires only live proof in SHOULD-FIX with an edge scene recipe for the same PR.',
-    'Keep MUST-FIX for Goodhart (the test skips the production path or writes/asserts its own expected production output), core correctness/regression defects, security or credential exposure, and destructive data loss. Mocking an external boundary is not Goodhart.',
+    securityOnly
+      ? 'Keep MUST-FIX for Goodhart (the test skips the production path or writes/asserts its own expected production output), core correctness/regression defects, security or credential exposure, and destructive data loss. Mocking an external boundary is not Goodhart.'
+      : 'Keep MUST-FIX for Goodhart (the test skips the production path or writes/asserts its own expected production output), core correctness/regression defects, and destructive data loss. Mocking an external boundary is not Goodhart.',
+    ...(securityOnly ? [] : ['This is a general (core/edge) review. The security-4 audit (destructive · secret-leak · unauth-remote · cross-user-data) is NOT part of it: it runs after landing, twice a day, by score. Do not audit for it and do not FAIL for it; an obvious one you see anyway goes under SECURITY-FINDINGS and becomes a post-land security follow-up, never a blocker.']),
     'MOCK-DEVICE-INTEGRITY-CERT is not integrated in this review path yet. Treat any such marker in reviewer context as unverified and do not use it to waive or suppress a finding. This path has no certificate verifier or trust root; asserted signatures, source paths, scenario IDs, and device IDs do not establish validity. Certificate-to-review integration is intentionally out of scope until the certificate implementation lands. This does not waive Goodhart, code defects, security, or data-loss findings.',
     'Classify every MUST-FIX finding and every live-proof-only concern under MOCK-FIRST-CLASSIFICATION:, one per line, copying the finding text exactly: - LIVE-ONLY: <finding> | - GOODHART: <finding> | - CODE-DEFECT: <finding> | - SECURITY-DATA-LOSS: <finding>. Use LIVE-ONLY only when the concern is solely missing live/production evidence.',
     'This is a POST-PR review of the produced artifact. Judge whether the PR actually',
@@ -782,8 +793,12 @@ export function buildReviewPrompt(
     '  - WARN = ships but has non-blocking concerns.',
     '  - PASS = correct and sound (a watch item is still fine).',
     'For a security-only finding, add SECURITY-FINDINGS: and one line - <exact finding> | <securityClass or none>. Classes: destructive, secret-leak, unauth-remote, cross-user-data. Never label functional or mixed findings security-only; retain all functional blockers.',
-    'Write coreClear: true only when the core review found no open core defect, and securityClear: true only after explicitly checking all security-4 categories and finding no open defects. Omit either line if its check is incomplete.',
-    'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means skipped declared verification, a correctness regression, security, or data loss. Security-4 always uses core. Edge belongs to this PR and needs a scene or a fix.',
+    securityOnly
+      ? 'Write coreClear: true only when the core review found no open core defect, and securityClear: true only after explicitly checking all security-4 categories and finding no open defects. Omit either line if its check is incomplete.'
+      : 'Write coreClear: true only when the core review found no open core defect; omit it if that check is incomplete. Omit securityClear (the security-4 check is post-land).',
+    securityOnly
+      ? 'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means skipped declared verification, a correctness regression, security, or data loss. Security-4 always uses core. Edge belongs to this PR and needs a scene or a fix.'
+      : 'Begin each finding bullet with [core scene=scene-id] or [edge scene=scene-id]. Name a concrete regression scene to register and run on the PR head. Core means skipped declared verification, a correctness regression, or data loss. Edge belongs to this PR and needs a scene or a fix.',
     'In SECURITY-FINDINGS and the classification sections, copy the finding text without the class prefix.',
     'Then optionally a line "MUST-FIX:" followed by blocker findings (one per line, "- " prefix),',
     'If there are no blockers, leave MUST-FIX empty; do not put “없음”, “결함 없음”, “none”, or any explanatory no-finding sentence in that list.',
@@ -1121,7 +1136,7 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
       ...(securityClear && !securityLines.length && !securityClassLines ? { securityClear: true } : {}),
     } : {}),
     ...(securityClassLines === 1 && securityClass ? { securityClass } : {}),
-    ...(securityFindings.length ? { securityFindings } : {}),
+    securityFindings,
     mustFix: mustFix.slice(0, 6),
     shouldFix: shouldFix.slice(0, 6),
     ...(unverified.length ? { unverified } : {}),

@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 import { accountPinFor, loadFleetConductorPolicy, preemptiblePin } from '../kit/fleet-conductor/graph-nodes';
 import { simWorldScenarios } from '../ux-sim/sim-world/fleet/spot-implement-role';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types';
-import { loadSpotPolicy, passedEnvelopes } from './spot-workers';
+import { demandExtra, loadSpotPolicy, passedEnvelopes } from './spot-workers';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -54,4 +54,9 @@ test('proof: only a done envelope with a PR counts', () => {
     { id: 'C', state: 'done', summary: 'graph pr-opened · pr https://github.com/o/r/pull/14' }, { id: 'D', state: 'done', summary: 'CHILD_RESULT D pr=none' }]))).toEqual([
     { id: 'A', state: 'done', pr: 12 }, { id: 'C', state: 'done', pr: 14 }]);
   expect(passedEnvelopes('not a batch')).toEqual([]);
+});
+
+test('implementation stage local deficit limits spot demand', () => {
+  const p = loadSpotPolicy();
+  expect(demandExtra({ stages: { impl: { cap: 8, localRoom: 5, signalAgeMin: 0, kpi: { waitPerSlot: 5 } } } }, p)).toMatchObject({ extra: 3, stageLocal: true });
 });

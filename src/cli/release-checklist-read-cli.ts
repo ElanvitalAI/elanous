@@ -58,7 +58,7 @@ export function readChecklistContext(cmd: Command): { version: string; codenames
   return { version: checklistVersion(opts.version, codenames), codenames, json: opts.json };
 }
 
-export async function checklistOutput(v: string, codenames: Record<string, string>, mode: 'list' | 'status', json?: boolean, owner?: string): Promise<void> {
+export async function checklistOutput(v: string, codenames: Record<string, string>, mode: 'list' | 'status', json?: boolean, owner?: string, includeHistory = false): Promise<void> {
   if (owner !== undefined) parseOwner(owner);
   const snapshot = await readRemoteChecklist(v) ?? listChecklist(v);
   const data = owner === undefined ? snapshot : { ...snapshot, items: snapshot.items.filter((item) => ownerMatches(item.owner, owner)) };
@@ -69,7 +69,13 @@ export async function checklistOutput(v: string, codenames: Record<string, strin
   });
   const result = { ...data, codename: codenames[v] ?? '', ...summary, parity };
   for (const { id, why } of parity) debug.log('release.checklist', 'parity-warning', { version: v, id, why });
-  if (json) { await writeStdoutJson(`${JSON.stringify(result)}\n`); return; }
+  if (json) {
+    if (mode === 'list' && !includeHistory) {
+      const { history: _history, ...slim } = result;
+      await writeStdoutJson(`${JSON.stringify(slim)}\n`);
+    } else await writeStdoutJson(`${JSON.stringify(result)}\n`);
+    return;
+  }
   console.log(`⚠ 짝 경고 ${parity.length}: ${parity.map(({ id }) => id).join(', ') || '없음'}`);
   console.log(`${v}${result.codename ? ` (${result.codename})` : ''} · 공개 ${data.released || '없음'} · 개발 ${data.dev}`);
   if (mode === 'list') {
@@ -609,9 +615,9 @@ export function registerChecklistReadCommands(
   evidenceRunDeps?: ChecklistEvidenceRunDeps,
 ): void {
   const withContext = (cmd: Command) => cmd.option('--version <v>', '판 또는 별칭').option('--json', '결과 JSON').option('--hq-override', '본부 임대 거부를 관측하며 수동 우회');
-  withContext(checklist.command('list').description('모든 칸')).option('--owner <owner>', '자리 또는 하위 자리로 거르기').action(async (opts: { owner?: string }, cmd: Command) => {
+  withContext(checklist.command('list').description('모든 칸')).option('--owner <owner>', '자리 또는 하위 자리로 거르기').option('--history', 'JSON에 변경 이력 포함').action(async (opts: { owner?: string; history?: boolean }, cmd: Command) => {
     const { version, codenames, json } = readChecklistContext(cmd);
-    await checklistOutput(version, codenames, 'list', json, opts.owner);
+    await checklistOutput(version, codenames, 'list', json, opts.owner, opts.history);
   });
   withContext(checklist.command('status').description('상태 요약 (원격: ELANOUS_NEXUS_URL + 0600 ELANOUS_NEXUS_TOKEN_FILE)')).option('--owner <owner>', '자리 또는 하위 자리로 거르기').action(async (opts: { owner?: string }, cmd: Command) => {
     const { version, codenames, json } = readChecklistContext(cmd);

@@ -33,27 +33,30 @@ const sample = (atMs: number, levels: Record<string, string>): PhaseSample => ({
 test('shipped roles.yaml: lint clean with every live actor · the CEO table, both phases', () => {
   const p = shipped();
   const actors = liveRoleActors();
-  expect(['OP', 'TC', 'GUARDIAN', 'COS', 'TC-SUPER-AGENT', 'MEMORY-STEWARD'].every(x => actors.some(a => a.address === x))).toBe(true);
+  expect(['OP', 'TC', 'UX', 'MK', 'GUARDIAN', 'COS', 'MEMORY-STEWARD'].every(x => actors.some(a => a.address === x))).toBe(true);
   expect(lintLlmPack(p, { actors, requireRoles: true })).toEqual([]);
-  // eln OP = codex sol (subscription) · sol on codex credits (no subscription)
-  expect(aliases(p, { address: 'OP' }, 'subscription')).toEqual(['sol']);
-  expect(aliases(p, { address: 'OP' }, 'no-subscription')).toEqual(['sol-credits']);
-  expect(modelForIn(p, { address: 'OP' }, 'no-subscription')!.order[0]).toMatchObject({ provider: 'openai-codex', pays: 'credits' });
-  // coordinator seats = terra / OpenRouter neon
-  // TC-SUPER-AGENT is TC's shadow — the same tier as TC (CEO 12-01 18:3x)
-  for (const a of ['TC', 'UX', 'MK', 'TC-SUPER-AGENT']) {
+  // apex = one chain for OP · COS · GUARDIAN · TC (TC-APEX-TIER · CEO 12-09 17:0x «TC 에 수호자급») — the chain itself is uses.yaml
+  // loop-voice grades.apex (one source · never copied here): the four actors read the same aliases in both phases.
+  for (const ph of ['subscription', 'no-subscription'] as const) {
+    const apex = aliases(p, { address: 'OP' }, ph);
+    expect(Boolean(apex?.length)).toBe(true);
+    for (const a of ['COS', 'GUARDIAN', 'TC']) expect(aliases(p, { address: a }, ph)).toEqual(apex);
+  }
+  // coordinator seats = terra / OpenRouter neon — UX · MK (TC moved to apex)
+  for (const a of ['UX', 'MK']) {
     expect(aliases(p, { address: a }, 'subscription')).toEqual(['terra']);
     expect(aliases(p, { address: a }, 'no-subscription')).toEqual(['gemini-acp', '|', 'grok', 'or-glm', 'or-hydrogen']);   // LLM-HYDROGEN-SUB-FIRST: agy Hydrogen first
   }
-  // super / high / base loops come from the loop-voice grades (LLM-COST-DOWN CEO 12-01 23:1x «상을 grok 구독, 중을 glm 구독, 하를 luna 로»)
-  expect(aliases(p, { address: 'GUARDIAN' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
-  expect(aliases(p, { address: 'GUARDIAN' }, 'subscription')![0]).toBe('route:grok');
-  expect(aliases(p, { address: 'TRAIN-MANAGER' }, 'no-subscription')).toEqual(['route:glm-plan', '|', 'route:grok', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
-  // RUN-DOCTOR is a super loop (CEO 12-01 18:5x — hand-stall diagnosis and approval judgement)
-  expect(aliases(p, { address: 'RUN-DOCTOR' }, 'no-subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
-  expect(aliases(p, { address: 'RUN-DOCTOR' }, 'subscription')).toEqual(['route:grok', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
-  expect(aliases(p, { address: 'ADMIN' }, 'subscription')).toEqual(['route:luna-default', '|', 'route:glm-plan', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
-  expect(aliases(p, { address: 'ADMIN' }, 'no-subscription')).toEqual(['route:glm-plan', '|', 'route:gemini-acp', 'route:glm-openrouter', 'route:luna-openrouter']);
+  // high / base loops come from the loop-voice grades (uses.yaml — one source): every actor of a tier reads that tier's one chain.
+  // (The literal chains this test pinned went stale with the voice-grade edits — the tier membership is what roles.yaml owns.)
+  for (const ph of ['subscription', 'no-subscription'] as const) {
+    const high = aliases(p, { address: 'TRAIN-MANAGER' }, ph);
+    expect(Boolean(high?.length)).toBe(true);
+    for (const a of ['DSP', 'RUN-DOCTOR', 'JUDGE-BUTLER', 'FED-AUDITOR', 'BOTTLENECK-DOCTOR']) expect(aliases(p, { address: a }, ph)).toEqual(high);
+    const base = aliases(p, { address: 'ADMIN' }, ph);
+    expect(Boolean(base?.length)).toBe(true);
+    expect(aliases(p, { address: 'MEMORY-STEWARD' }, ph)).toEqual(base);
+  }
   // hands · review · author
   expect(aliases(p, { use: 'hand-hard' }, 'subscription')).toEqual(['claude-hand', 'terra', '|', 'luna', 'glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen']);
   expect(aliases(p, { use: 'hand-medium' }, 'no-subscription')).toEqual(['glm', 'glm-flash', '|', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen']);
@@ -69,9 +72,9 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
   expect(aliases(p, { use: 'author' }, 'subscription')).toEqual(['sol', '|', 'acp-claude-opus']);
   expect(aliases(p, { use: 'author' }, 'no-subscription')).toEqual(['acp-claude-opus']);
   expect(modelForIn(p, { use: 'author' }, 'no-subscription')!.order[0]).toMatchObject({ provider: 'claude', model: 'opus', channel: 'acp' });
-  // COS (the steward-mail loop) is a super loop — its voice grade keyed by address and by agent id
+  // COS (the steward-mail loop) · GUARDIAN · the TC super Elan ride the apex grade — keyed by address and by agent id
   const agents = composeLoopVoice(p).agents as Record<string, string>;
-  expect([agents.cos, agents['steward-mail'], agents.guardian, agents['train-manager'], agents['memory-steward'], agents['run-doctor']]).toEqual(['super', 'super', 'super', 'high', 'base', 'super']);
+  expect([agents.cos, agents['steward-mail'], agents.guardian, agents['train-manager'], agents['memory-steward'], agents['run-doctor'], agents['tc-super-agent']]).toEqual(['apex', 'apex', 'apex', 'brain-high', 'brain-base', 'brain-high', 'apex']);
 });
 
 test('phase judge: no sample → no-subscription · stale sample = unknown → subscription first · one codex account under L3 → subscription · all at L3 → no-subscription', () => {
@@ -121,7 +124,7 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
   expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash', 'or-glm', 'or-luna'] });
   expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'claude-acp': 50, 'gemini-acp': 50 });
   expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 50, 'claude-acp': 50 });
-  expect(aliases(p, { address: 'TC' }, now.phase)).toEqual(['terra']);
+  expect(aliases(p, { address: 'UX' }, now.phase)).toEqual(['terra']);
   expect(aliases(p, { address: 'OP' }, now.phase)).toEqual(['sol']);
   // authoring: codex back → the role path pinned to sol (then the ACP chain) · codex out → ACP Claude opus only
   const sol = modelForIn(p, { address: 'OP' }, 'subscription')!.order[0]!.model;
@@ -142,7 +145,7 @@ test('lint refusals: eln OP not sol · an actor with no tier / two tiers · a mi
   p = clone();
   expect(lintLlmPack(p, { actors })).toEqual(['roles.yaml roles: actor NEW-LOOP has no tier — exactly one']);
   roles(p).roles.push({ match: { address: 'TC' }, tier: 'loop-base' });
-  expect(lintLlmPack(p, { actors })).toContain('roles.yaml roles: actor TC in 2 tiers (seat · loop-base) — exactly one');
+  expect(lintLlmPack(p, { actors })).toContain('roles.yaml roles: actor TC in 2 tiers (brain-apex · loop-base) — exactly one');
   p = clone(); delete roles(p).tiers.seat!['no-subscription'];
   expect(lintLlmPack(p)).toContain('roles.yaml tiers.seat.no-subscription: missing — every tier defines both phases (order · mix · fallback)');
   p = clone(); roles(p).tiers.author!.subscription = { order: ['or-glm'] };

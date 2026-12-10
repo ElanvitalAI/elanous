@@ -101,6 +101,10 @@ export interface OffloadRunInput {
   readonly toolPath?: string;
   /** Offload even off the HQ (`eln offload run --remote` · a sim · a loop agent that wants it outside). */
   readonly forceRemote?: boolean;
+  /** OFFLOAD-REMOTE-NO-SILENT-LOCAL (대표 12-09 22:0x «무거운 일은 모두 수출»): with forceRemote, a run that cannot go remote is
+   *  refused (rc 75 · why) — only this explicit `--allow-local` lets it run here instead. The shim path (no forceRemote) keeps
+   *  its local run for a command outside any repo. */
+  readonly allowLocal?: boolean;
   readonly stateRoot?: string;
   readonly policy?: OffloadPolicy;
   readonly env?: NodeJS.ProcessEnv;
@@ -164,6 +168,11 @@ export function offloadRun(input: OffloadRunInput): OffloadRunResult {
     const h = cmdHashOf(input.cmd, cwd);
     // a command outside any repo cannot be reproduced remotely: run here (and count it on the HQ KPI) · a repo whose snapshot
     // failed (no HEAD · git add / write-tree / commit-tree error) is an infra failure: not run here, the caller sees why
+    // … unless the caller asked for remote (`--remote`): «I exported it» must never be a silent HQ run (12-09 22:1x: `--remote`
+    // outside the repo ran on the HQ as local@HQ) — refuse with the why; `--allow-local` is the explicit way to run it here.
+    if (snap.why === 'not-a-repo' && input.forceRemote && !input.allowLocal) {
+      return refuse(`--remote asked but ${cwd} is not inside a git repo — nothing to snapshot, so it cannot run remotely; not run on the HQ (cd into the repo, or add --allow-local to run it here)`, null, h);
+    }
     if (snap.why === 'not-a-repo') return local(`no-snapshot: ${snap.why}`, null, h);
     return fallbackOk() ? local(`no-snapshot: ${snap.why}`, null, h) : refuse(`snapshot failed (${snap.why}) — not run on the HQ`, null, h);
   }

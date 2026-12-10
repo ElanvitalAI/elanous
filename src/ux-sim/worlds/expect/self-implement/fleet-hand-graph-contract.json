@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/FLEET-HAND-GRAPH-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "HETERO-M1-VERB-ON-HAND-TAB-5-1: fleet hand graph results preserve collected verb outputs using the shared-hand contract."
+    }
+  }
+}

@@ -220,6 +220,29 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
   const tried = new Set<Reviewer>();
   const decision = i.brain?.decision;
   const order = decision ? [...decision.order, ...decision.fallback] : [];
+  // REVIEW-BUSY-NOT-LIMITED (12-09 06:2x 실측): one review-loop tick dispatched 8 terra PRs; the HQ terra lane holds 2. The other six
+  //   found «no local terra slot» → claude-acp (quota hold · «not signed-in on mshq») → grok (#44408 · #44478) while the codex accounts
+  //   had room. A busy half is not a limited half: before the mix's last resort (a `fallback` reviewer · grok) runs, the call goes
+  //   back to the busy lane and waits for its slot (poll · bounded by wait_max_min). Busy → the OTHER half stays allowed (12-07 scene).
+  let busyLane: Reviewer | undefined;
+  let busySince: number | undefined;
+  let busyWaitEnded = false;
+  const waitBusy = async (next: Reviewer): Promise<boolean> => {
+    if (!busyLane || !decision || decision.order.includes(next) || !decision.fallback.includes(next)) return false;
+    if (d.now() - (busySince ??= d.now()) >= i.policy.waitMaxMin * 60_000) return false;
+    const busyWhy = `${i.localHost}: local ${busyLane} slots busy — busy is not limited · waits for the slot before ${next}`;
+    if (reviewer) tried.add(reviewer);
+    tried.delete(busyLane);
+    reviewer = busyLane;
+    d.log('wait', { why: busyWhy, pollSec: i.policy.waitPollSec, prs, reviewer });
+    if (await d.sleep(i.policy.waitPollSec * 1000) === false) {
+      d.log('wait-interrupted', { prs, why: busyWhy });
+      d.fail?.(`interrupted by SIGTERM · ${busyWhy}`);
+      busyWaitEnded = true;
+      return false;
+    }
+    return true;
+  };
   const blocked = (candidate: Reviewer) => decision?.blocked[candidate] ?? (d.reviewerBlocked?.(candidate) ? 'recent review failures' : undefined);
   const placementFailures: string[] = [];
   const nextReviewer = () => order.find(candidate =>
@@ -350,6 +373,8 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     let why = placed.kind === 'remote' ? [...refusals, ...placed.excluded].join(' · ') : placed.why;
     if (acpException && localBrain) why += ` · ${i.localHost}: no local ${reviewer} slot`;
+    // REVIEW-BUSY-NOT-LIMITED: this reviewer has an account on its HQ lane and every slot is held by its own other reviews — busy.
+    if (acpException && localBrain && i.runLocal && reviewer) busyLane ??= reviewer;
     if (decision) placementFailures.push(`${reviewer}: ${why}`);
     if (reviewer === 'claude-acp') {
       const host = placed.kind === 'remote' ? placed.hosts[0] : i.localHost;
@@ -357,12 +382,16 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         : accountOn(host) ? `no claude-acp slot on ${host}` : `claude-acp not signed-in on ${host}`;
       const next = nextReviewer();
       if (next) {
+        if (await waitBusy(next)) continue;
+        if (busyWaitEnded) return EX_TEMPFAIL;
         advance(next, fallback);
         continue;
       }
     }
     const next = nextReviewer();
     if (next) {
+      if (await waitBusy(next)) continue;
+      if (busyWaitEnded) return EX_TEMPFAIL;
       advance(next, `${reviewer} placement: ${placed.kind === 'wait' ? 'no eligible host' : why}`);
       continue;
     }

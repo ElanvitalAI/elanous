@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: RECEIPT-LEDGER-ONE
+    module: src/ux-sim/sim-world/land/receipt-ledger-one.ts
+  - id: RECEIPT-LEDGER-ONE-EDGE
+    module: src/ux-sim/sim-world/land/receipt-ledger-one.ts

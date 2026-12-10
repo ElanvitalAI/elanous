@@ -15,9 +15,13 @@
 version: 1
 right:
   # Share of the window width the right panel takes when it opens (the app keeps the rest). Drag the divider to change it.
-  width_ratio: 0.42
+  # 대표 12-06 12:5x: the panel is an aside, not half the screen — 0.42 → 0.35 (a 1440 window: 504 px panel, 936 px app).
+  width_ratio: 0.35
   # The app (chat) never gets narrower than this; the right panel never narrower than min_width_px.
-  min_app_width_px: 420
+  # DESKTOP-APP-KEEPS-DESKTOP-LAYOUT (대표 12-06): at least the page's desktop breakpoint (Tailwind md = 768 px) plus room —
+  # below it the app folds into the phone layout (no sidebar · no project sessions · bottom tab bar). A window narrower
+  # than both minimums shares the width by width_ratio.
+  min_app_width_px: 780
   # DESKTOP-SHELL-REDESIGN §6 (대표 17:3x): the side panel stays — Browser · Files · Memo · Work. true = the browser and the
   # files leave it for cells once the page draws cells (DESKTOP-BROWSER-AS-CELL cell mode); false = they stay here.
   replaced_by_cells: false

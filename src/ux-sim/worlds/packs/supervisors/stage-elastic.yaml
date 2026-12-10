@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: M4-ELASTIC-L1-PER-STAGE
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
+  - id: M4-ELASTIC-SHIFT-GATE-LAND
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
+  - id: M4-ELASTIC-SPOT-RECLAIM
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
+  - id: M4-ELASTIC-BUDGET-CAP
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
+  - id: M4-ELASTIC-NO-SUPPLY
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
+  - id: M4-ELASTIC-DAY-1208
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts

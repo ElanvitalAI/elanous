@@ -7,3 +7,7 @@ scenarios:
     module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts
   - id: ELAN-IMMUNE-T0-WIRE-EVENT
     module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts
+  - id: ELAN-IMMUNE-VACCINE-LIVE
+    module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts
+  - id: ELAN-IMMUNE-VACCINE-LIVE-EDGE
+    module: src/ux-sim/sim-world/land/elan-immune-t0-wire.ts

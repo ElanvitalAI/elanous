@@ -1,9 +1,10 @@
 // AGY-ACP-DSP-WORKER (WORKER-UNIFY §19-8 ②) — an ACP-brained worker is spawnable through the fleet and its brain is on the
-// ONE registry row: params.model → the runtime's {model} slot (hand tab · child harness) ⊕ capabilities.model → profile.ts
-// classifies it. Expected values are literals (rule 11), never built from the product's constants.
+// ONE registry row: params.model → the runtime's {model} slot (hand tab) or the child env (child harness · ELANOUS_LLM_MODEL
+// — CHILD-HARNESS-ELN-MODEL-ARGV) ⊕ capabilities.model → profile.ts classifies it. Expected values are literals (rule 11),
+// never built from the product's constants.
 import { afterEach, expect, test } from 'bun:test';
 import { spawn as spawnProcess } from 'node:child_process';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { createChildHarnessFleetDriver } from './fleet-child-harness.js';
 import { createHandFleetDriver, type HandElsRequest } from './fleet-hand.js';
@@ -32,7 +33,9 @@ const caps = (store: WorkerRegistryStore, id: string): Record<string, unknown> =
 test('the repo policy carries the brain runtimes and the two refusal lines', () => {
   const p = loadWorkerFleetPolicy();
   expect(p.drivers.hand!.runtimes['eln-model']).toEqual(['eln', '--provider', 'auto', '--model', '{model}']);
-  expect(p.drivers['child-harness']!.runtimes['eln-model']).toEqual(['eln', '--provider', 'auto', '--model', '{model}', 'agent', '--json', '{goal}']);
+  // CHILD-HARNESS-ELN-MODEL-ARGV: no root-only flags — the brain rides the child env, so the runtime is the plain eln argv
+  expect(p.drivers['child-harness']!.runtimes['eln-model']).toEqual(['eln', 'agent', '--json', '{goal}']);
+  expect(p.drivers['child-harness']!.modelEnvRuntimes).toEqual(['eln-model']);
 });
 
 for (const [model, family] of [['claude:claude-sonnet-5-5', 'acp:claude'], ['agy:gemini-3.5-pro', 'acp:agy']] as const) {
@@ -57,7 +60,28 @@ for (const [model, family] of [['claude:claude-sonnet-5-5', 'acp:claude'], ['agy
   });
 }
 
-test('child harness on claude: argv fills {model} and {goal}; the capsule row carries the brain', async () => {
+test('child harness on claude: the brain rides the child env (ELANOUS_LLM_MODEL); the argv is the plain eln argv; the capsule row carries the brain', async () => {
+  const store = memStore();
+  const started: { argv: string[]; env: Record<string, string> }[] = [];
+  const driver = createChildHarnessFleetDriver({
+    git: (_cwd, args) => (args[0] === 'rev-parse' ? 'abc123\n' : ''),
+    start: (argv, _cwd, env) => { started.push({ argv: [...argv], env: { ...env } }); return spawnProcess('true', [], { stdio: ['ignore', 'pipe', 'pipe'] }); },
+    rssBytes: () => null,
+  });
+  const fleet = createWorkerFleet({ store, drivers: [driver] });
+  const s = await fleet.spawn({ target: 'child-harness', owner: 'DSP', goal: 'fix it', params: { repo: '/repo', runtime: 'eln-model', model: 'claude:claude-sonnet-5-5' } });
+  expect(s.ok).toBe(true);
+  // ELAN-WORKDIR-CONTRACT: `eln` = the parent's own entry (bun + this tree's bin/elanous.mjs + --config-dir <test universe>)
+  expect(started.length).toBe(1);
+  expect(started[0]!.argv.slice(1, 4)).toEqual([join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs'), '--config-dir', normalize(process.env.ELANOUS_STATE_DIR!)]);
+  // CHILD-HARNESS-ELN-MODEL-ARGV: the argv tail is the plain eln runtime — no --provider/--model; the brain rides the env
+  expect(started[0]!.argv.slice(4, -1)).toEqual(['agent', '--json']);
+  expect(started[0]!.argv.at(-1)).toBe(`fix it\n\n<!-- verify_how -->\n${loadWorkerFleetPolicy().brief!.verifyHow}\n<!-- /verify_how -->`);
+  expect(started[0]!.env.ELANOUS_LLM_MODEL).toBe('claude:claude-sonnet-5-5');
+  expect(s.ok && caps(store, s.workerId).model).toBe('claude:claude-sonnet-5-5');
+});
+
+test('child harness eln-model with no params.model is refused (model_env is a named-brain runtime)', async () => {
   const store = memStore();
   const started: string[][] = [];
   const driver = createChildHarnessFleetDriver({
@@ -66,14 +90,9 @@ test('child harness on claude: argv fills {model} and {goal}; the capsule row ca
     rssBytes: () => null,
   });
   const fleet = createWorkerFleet({ store, drivers: [driver] });
-  const s = await fleet.spawn({ target: 'child-harness', owner: 'DSP', goal: 'fix it', params: { repo: '/repo', runtime: 'eln-model', model: 'claude:claude-sonnet-5-5' } });
-  expect(s.ok).toBe(true);
-  // ELAN-WORKDIR-CONTRACT: `eln` = the parent's own entry (bun + this tree's bin/elanous.mjs + --config-dir <test universe>)
-  expect(started.length).toBe(1);
-  expect(started[0]!.slice(1, 4)).toEqual([join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs'), '--config-dir', process.env.ELANOUS_STATE_DIR!]);
-  expect(started[0]!.slice(4, -1)).toEqual(['--provider', 'auto', '--model', 'claude:claude-sonnet-5-5', 'agent', '--json']);
-  expect(started[0]!.at(-1)).toBe(`fix it\n\n<!-- verify_how -->\n${loadWorkerFleetPolicy().brief!.verifyHow}\n<!-- /verify_how -->`);
-  expect(s.ok && caps(store, s.workerId).model).toBe('claude:claude-sonnet-5-5');
+  const s = await fleet.spawn({ target: 'child-harness', owner: 'DSP', goal: 'fix it', params: { repo: '/repo', runtime: 'eln-model' } });
+  expect(s).toEqual({ ok: false, refused: 'child-harness runtime eln-model runs on a named brain — give params.model (e.g. claude:… · agy:… · gpt-…)', selection: null });
+  expect(started).toEqual([]);
 });
 
 test('a bad model id is refused before anything opens', async () => {

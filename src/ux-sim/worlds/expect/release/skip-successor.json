@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-GRAPH-SKIP-RUNS-SUCCESSOR-EARLY": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The live tick starts update-all only after publish and rail finish, and rail targets the active HQ."
+    }
+  }
+}

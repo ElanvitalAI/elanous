@@ -106,3 +106,12 @@ held:
   labels: ['hold:review', 'elanous:do-not-land']
   # Title markers with the same meaning (case-insensitive substrings).
   title_markers: ['[verification · do-not-land]', '[hold:review]']
+
+# RECEIPT-REPAIR-PARK (12-06 · land ledger `receipt.security-repair` ~26/h: the same 15 PRs · same heads · «Receipt source could
+# not be verified» since 12-05 23Z — gate-desk receipts written before #42911 carry no digest, the desk's re-gate for that head
+# is spent, and every tick re-verified ⊕ re-asked the rehome ⊕ wrote a row). After this many identical repairs of one
+# (PR · head · why · receipt source) the head is parked: no verification · no rehome · no row until the head or the receipt
+# source (a new / rewritten same-head receipt dir) changes. One `receipt.security-parked` row ⊕ one line to the author.
+# 0 = never park.
+receipt_security_repair:
+  park_after_identical: 3

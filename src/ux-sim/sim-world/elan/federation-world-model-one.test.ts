@@ -1,0 +1,29 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { runSimWorldPackInProcess } from '../kernel.js';
+
+const packRoot = resolve(import.meta.dir, '../../worlds');
+
+test('federation world model shares lease changes with surviving Elans', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'sim-federation-world-model-'));
+  try {
+    const out = await runSimWorldPackInProcess({
+      world: 'elan',
+      packRoot,
+      only: 'FEDERATION-WORLD-MODEL-ONE',
+      seed: 1,
+      engine: 'both',
+      expectFile: join(packRoot, 'expect/elan/federation-world-model-one.json'),
+      expectBaseFile: null,
+      runDir,
+    });
+    expect(out.rows.map((row) => [row.engine, row.actual, row.verdict, row.diffFirstLine])).toEqual([
+      ['legacy', 'pass', 'pass', null],
+      ['graph', 'pass', 'pass', null],
+    ]);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});

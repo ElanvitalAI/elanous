@@ -796,7 +796,9 @@ function alertHealLoopFailure(state: GraphRunState, summary: string, postOpAlert
       return;
     }
     if (process.env.NODE_ENV === 'test' || process.env.ELANOUS_TEST_HOME) return;
-    const result = spawnElanousSync(['msg', 'post', '--from', 'HARNESS', '--to', 'OP', '--kind', 'alert', '--body', body],
+    // OP-SENDERS-REROUTE (12-09 · eln OP tab retired): a failed heal run is the run doctor's (멈춘 런 = RUN-DOCTOR · liaison-map) —
+    // 135/24h of these sat in OP's box via the remote relay
+    const result = spawnElanousSync(['msg', 'post', '--from', 'HARNESS', '--to', 'RUN-DOCTOR', '--kind', 'alert', '--body', body],
       { executable: 'eln', encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 });
     if (result.error || result.status !== 0) {
       const failureMessage = result.stderr || result.stdout || `eln exit ${result.status}`;

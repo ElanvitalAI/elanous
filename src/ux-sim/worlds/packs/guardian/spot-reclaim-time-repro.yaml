@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: SPOT-RECLAIM-TIME-REPRO
+    module: src/ux-sim/sim-world/guardian/spot-reclaim-time-repro.ts

@@ -18,6 +18,7 @@ import { preapprovedPool } from '../../seat/resource-preapproval.js';
 import { dashboardHosts } from '../../ops-dashboard/operating-dashboard.js';
 import { filterPlacementCandidates, type PlacementSnapshot } from '../../guardian/placement-shadow.js';
 import { resetResourceFactsCache } from './facts.js';
+import { liveHostSpreadPolicy } from './host-spread.js';
 
 let dir = '';
 const saved = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
@@ -77,10 +78,10 @@ test('seed ② minim5 declared off by its owner → every migrated caller drops 
 });
 
 test('seed ③ a new host registered with roles joins the registry-driven callers without a code change; HQ never does', () => {
-  write('studio9', { meta: { roles: ['test', 'gate', 'review', 'hand'], priority: 0 } });
+  write('studio9', { meta: { roles: ['test', 'gate', 'review', 'hand'], priority: 0, registryHealth: 'ready', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb } });
   const joined = none(seen('studio9'));
   // a caller-configured list (land.graph.retryHosts) is the caller's choice and stays as configured.
-  expect(joined.sort()).toEqual(Object.keys(CALLERS).filter(k => k !== 'land-graph-cli retryHosts (configured list)' && !k.startsWith('red-receipt') && k !== 'land-graph-cli retryHosts (default)').sort());
+  expect(joined.sort()).toEqual(Object.keys(CALLERS).filter(k => k !== 'land-graph-cli retryHosts (configured list)').sort());
   expect(none(seen('mshq'))).toEqual([]);
 });
 

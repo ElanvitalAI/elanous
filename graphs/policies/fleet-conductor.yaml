@@ -272,6 +272,7 @@ autopsy:
     - { class: salvage-push-failed, match: 'salvage push failed', action: retry }
     - { class: hq-shipment-uncertain, match: 'HQ shipment outcome is unknown for mission', action: human }
     - { class: hq-unknown, match: '본부는 unknown gen unknown', action: retry }
+    - { class: pod-died, match: '(?i)\bpod-died\b|graph run printed no terminal', action: retry }
     - { class: blocked, match: '(?i)(?<!incomplete )\bblocked\b', action: human }
     - { class: gate-failed, match: 'terminal gate-failed \(failed\)', action: human }
   default_action: human

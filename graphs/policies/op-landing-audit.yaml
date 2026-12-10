@@ -1,0 +1,69 @@
+# OP organ — landing auditor member (OP-ELAN-LANDING-AUDITOR · 내부 문서 `ELAN-COORDINATOR` §4c · §8b S2).
+# Every hour: the last window of refusals (train.jsonl parked/hold/shard-red ⊕ ledger.jsonl refuse/skip decisions) → top N classes →
+# each class runs its healing act on its own (a request row is a row with an owner · never a report only) → the next audit checks
+# whether the first class shrank → it did not: the next owner in the succession takes it (owner → up → up of up → OP think layer).
+# A dead receiver (its tick file older than fresh_min) gets no prescription — the succession row goes to the next owner instead.
+# The one source for every number and every act of this member (src/kit/landing-audit · no literal in code).
+apiVersion: elanous/op-landing-audit@1
+window_min: 60
+top_n: 5
+cleared_ratio: 0.5          # the first class counts at most this share of the previous audit's count → verified
+acts_per_class_max: 3       # PRs acted on per class per audit (the oldest rows first)
+act_timeout_ms: 60000       # one eln door call
+tail_bytes: 4000000         # read only the tail of each ledger (a 60-minute window is ~1 MB on the HQ · 12-09 measurement: 13 MB ledger)
+from: COS                   # every request row is sent by the organ captain (graphs/loop-agents/_organs/op/organ.yaml)
+escalate_to: OP             # the end of the succession = one think-layer card
+receivers:                  # liveness = the mtime of this file under <state>/loop-agents/<agent>/
+  TRAIN-MANAGER: { agent: train-manager, tick_file: train-supervision.json, fresh_min: 30 }
+  GUARDIAN: { agent: guardian, tick_file: last-tick.json, fresh_min: 30 }
+  REVIEW-LOOP: { agent: review-loop, tick_file: last-tick.json, fresh_min: 60 }
+  RUN-DOCTOR: { agent: run-doctor, tick_file: last-tick.json, fresh_min: 30 }
+  FED-AUDITOR: { agent: fed-auditor, tick_file: last-tick.json, fresh_min: 60, consumes_prescriptions: false }  # ELAN-CENSUS-1209 #20: prescriptions unconsumed 1,973 min → its share goes to stand_in
+stand_in: RUN-DOCTOR        # a receiver that is up but does not consume prescriptions hands its share here
+# Classes — first match wins. match.cls = the ledger decision class · match.text = a phrase inside the train row's why (no regex).
+classes:
+  - id: classify-red-hold
+    match: { text: ['classify-red hold', 'not clearly the car'] }
+    owner: TRAIN-MANAGER
+    acts: [reclassify-request]
+  - id: ratchet-violation
+    match: { cls: [ratchet-preflight, rules-and-ratchets], text: ['ratchet=1', 'RATCHET_TEST (fail)'] }
+    owner: TRAIN-MANAGER
+    acts: [repair-one]
+  - id: host-only-red
+    match: { shard_red: true }
+    owner: GUARDIAN
+    acts: [quarantine-request, recheck-other-host]   # recheck = rows that carry a PR (a gate-desk pregate red on one host); a train shard
+                                                     # red reruns on the remaining hosts once the guardian avoids the host
+  - id: repair-lane-conflict
+    match: { cls: [merge-conflict], text: ['repair-lane', 'needs-merge', 'merge-tree conflict'] }
+    owner: TRAIN-MANAGER
+    acts: [repair-one, author-notice]
+  - id: review-hold
+    match: { cls: [review-required, review-must-fix], text: ['review hold', 'review fail'] }
+    owner: REVIEW-LOOP
+    acts: [reviewer-reassign-request]
+  - id: stale-receipt
+    match: { cls: [stale-head] }
+    owner: GATE-DESK
+    acts: [pregate-head]
+  - id: build-red
+    match: { cls: [shard-red] }   # a train build red on every host it ran on — the train bisects it itself; this member only verifies and hands it on
+    owner: TRAIN-MANAGER
+    acts: []
+  - id: ownerless-card
+    match: { ownerless_card: true }
+    owner: FED-AUDITOR
+    acts: [owner-request]
+# Acts — argv for the installed `eln` (src/instance/spawn-elanous.ts). Placeholders: {pr} {head} {head12} {owner} {from} {host} {class} {body} ⊕ {branch} (live).
+# An unclassified first class (`other:…`) has no act: the first class without a rule is a missing organ → escalate_to (think layer).
+acts:
+  repair-one: ['land', 'repair', 'one', '{pr}', '--head', '{head}', '--branch', '{branch}']   # {branch} = the remote branch whose tip is {head} (git ls-remote · live.ts) — unknown = the act is skipped «branch-unknown»
+  recheck-other-host: ['job', 'submit', '--kind', 'pregate-light', '--by', '{from}', '--param', 'pr={pr}', '--param', 'head={head}', '--param', 'avoid_hosts={host}']
+  pregate-head: ['job', 'submit', '--kind', 'pregate-light', '--by', '{from}', '--param', 'pr={pr}', '--param', 'head={head}']   # host admission is the gate desk's (PREGATE-HOSTS ledger)
+  reclassify-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} @{head12} — re-check the same red signature; if main is green and only this car repeats it, rule the car the culprit (train classify) · {body}']
+  quarantine-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] host {host} — red only there while other hosts are green: quarantine it (avoid_hosts) · #{pr} rechecked elsewhere · {body}']
+  author-notice: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} @{head12} — repair lane retried; tell the author if it conflicts again · {body}']
+  reviewer-reassign-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} @{head12} — review hold: assign another reviewer (review-mix) or settle over-strict findings · {body}']
+  owner-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · {class}] #{pr} — a land-graph card went out with no recipient: name its owner (liaison-map events) · {body}']
+  succession: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · succession] {class} is still first and did not shrink — it is yours now · {body}']

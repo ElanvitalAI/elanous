@@ -61,6 +61,9 @@ card:
     - claim-for
     - unclaim
     - release-unhealthy-lease
+    - requeue-stalled-hand   # ELAN-GAP-DSP: a stalled hand with no cell has nothing for unclaim to release — requeue it onto a ready cell
+    - recover-stalled-hand   # ELAN-GAP-DSP-DBA2C892: recover/unclaim+wake a stalled hand (holding a cell or no ready cell to requeue onto) to lift working_hands_ratio
+    - recover-stopped-hand   # ELAN-GAP-DSP-DA7ED0B0: recover stopped/stalled/blocked hands so idle hands return to pair ready cells
     - risk-report-answer   # RISK-REPORT-RESPONDERS (#42264 declared the action without the card right — the shell could not run it)
   wake_events:
     - 손 유휴(idle-seats 변경)
@@ -143,9 +146,9 @@ elan:
   # silence (a counted defect) · blocked_hands has no organ of its own yet (owners answer ✋) → each breach names the gap.
   contract:
     organs:
-      idle_hands_with_ready_cells: [assign, claim-for, unclaim, unassign, release-unhealthy-lease]
+      idle_hands_with_ready_cells: [assign, claim-for, unclaim, unassign, release-unhealthy-lease, requeue-stalled-hand, recover-stopped-hand]
       blocked_hands: []
-      working_hands_ratio: [assign, claim-for, unclaim, release-unhealthy-lease]   # DSP's share (idle-with-work) · stall/supply shares = RUN-DOCTOR · GUARDIAN organs
+      working_hands_ratio: [assign, claim-for, unclaim, release-unhealthy-lease, requeue-stalled-hand, recover-stalled-hand, recover-stopped-hand]   # DSP's share (idle-with-work ⊕ stopped/stalled hands: requeue onto ready cell or recover) · supply share = GUARDIAN
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — supervisorTick 공용 훅이 국면별 값으로 수렴(런타임 카드 max_per_tick 포함 · phaseCard) · observed ⊕ capacity 행 · RECOVERY payload: 원인의 칸 배정 중지(DspDeps.readRecovery)
@@ -250,10 +253,13 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: claim-for, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
   - { id: unclaim, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }
   - { id: release-unhealthy-lease, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }   # ELAN-INTELLIGENCE-CONTRACT
+  - { id: requeue-stalled-hand, channel: self, target: self, serves: [idle_hands_with_ready_cells, working_hands_ratio], cost: $policies.cost_act }   # ELAN-GAP-DSP: stalled, no cell to unclaim
+  - { id: recover-stalled-hand, channel: self, target: self, serves: [working_hands_ratio], cost: $policies.cost_act }   # ELAN-GAP-DSP-DBA2C892: recover stalled hands (release held cell + wake/re-arm) to restore working_hands_ratio
+  - { id: recover-stopped-hand, channel: self, target: self, serves: [idle_hands_with_ready_cells, working_hands_ratio], cost: $policies.cost_act }   # ELAN-GAP-DSP-DA7ED0B0: release blocked lease / wake stopped or stalled hand
   - { id: risk-report-answer, channel: self, target: self, serves: [], cost: $policies.cost_act }   # RISK-REPORT-RESPONDERS: COS 위험 국면 보고 요청 10분 안 자동 응답
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — an untaken hint is claimed for the hand, not hinted again
-  executes: [assign, claim-for, unclaim, release-unhealthy-lease, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손»
-  undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, risk-report-answer: observe-only }
+  executes: [assign, claim-for, unclaim, release-unhealthy-lease, requeue-stalled-hand, recover-stalled-hand, recover-stopped-hand, risk-report-answer]   # unclaim = ASSIGN-ACTIVE ① «턴 없는 대신 잡기 → 다음 손» · requeue-stalled-hand = 칸 없는 멈춘 손 · recover-stalled/stopped-hand = 멈춘·막힌 손 복구
+  undo: { assign: unassign, claim-for: unclaim, unclaim: claim-for, release-unhealthy-lease: claim-for, requeue-stalled-hand: unassign, recover-stalled-hand: unclaim, recover-stopped-hand: unassign, risk-report-answer: observe-only }
   limits: [claim_after_hint_min, claim_hold_min, claim_start_min, max_per_tick, cooldown_min, tick_budget_sec, thread_assign_budget_sec, thread_claim_budget_sec, thread_backlog_ticks, dsp_stall_after_min]
   respect_hold: true   # an active HOLD naming the cell (or a wildcard) → no hint / no claim this tick (journal «held»)
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget

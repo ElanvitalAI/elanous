@@ -1204,10 +1204,15 @@ export function nodePregate(d: ConductorDeps): Out {
     else if (v.verdict === 'merged') r.state = 'merged';   // FLEET-PREGATE-MERGED-IS-DONE: the pass node writes the evidence, never a requeue
     else if (v.verdict === 'closed') r.state = 'closed';
     else if (v.verdict === 'red') r.state = 'red';
+    // PREGATE-INFRA-RED-NOT-REUSED: a red that points at no receipt (a host fault — see pregateVerdict) returns the
+    // 'requeue' verdict, so the row is never sealed red: the faulty host stays in `tried` (added at placement) and the
+    // same head is redispatched to a different host, bounded by requeue_max — the plain requeue line below handles it.
     else if ((v.verdict === 'timeout' || v.verdict === 'requeue') && r.requeues < d.policy.pregate.requeueMax) { r.state = 'queued'; r.requeues += 1; }
     else r.state = 'error';
     finished[String(r.pr)] = `${v.verdict}→${r.state}`;
-    event(d, { kind: 'pregate-done', pr: r.pr, host: r.host, rc: res.rc, verdict: v.verdict, state: r.state });
+    // the verdict's own why (infra red, timeout, …) is the transition's audit trail — it lives on the event, while the
+    // row's why is repurposed below by placement to say the current state (which host it now runs on, or the wait reason)
+    event(d, { kind: 'pregate-done', pr: r.pr, host: r.host, rc: res.rc, verdict: v.verdict, state: r.state, why: v.why });
   }
   const eligible = d.ports.hosts(d.policy.pregate.purpose);
   const facts = Object.fromEntries(eligible.map(h => [h, d.ports.pregateFacts?.(h) ?? null]));

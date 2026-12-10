@@ -1,13 +1,50 @@
 import { readJourneyEdge, recordJourneyEdge } from '../self-dev/graph-journey-route.js';
 import { debug } from '../debug/log.js';
+import { loadNoSpinPolicy } from '../land-graph/no-spin/policy.js';
 
 /** Observed `pr land` refusal reasons. Classification never retries a landing. */
 export type PrLandRefusal = 'draft' | 'head-branch' | 'not-ancestor' | 'review-missing'
   | 'gate-host-busy' | 'gate-merge-conflict' | 'gate-touch-clean' | 'typecheck-drift'
   | 'pr-base-unreadable' | 'public-export-leak' | 'other';
 
+export type PrLandRefusalClass = Exclude<PrLandRefusal, 'other'> | 'baseline-debt' | 'other';
+
+export interface PrLandRefusalVerdict {
+  readonly class: PrLandRefusalClass;
+  readonly label: PrLandRefusal;
+  readonly next: string;
+  readonly owner: string;
+  readonly prFault: boolean;
+}
+
 export type PrLandTypecheckDrift = 'drift' | 'drift-unmeasured' | 'drift-unrelated';
 export type PrLandRefusalContext = { isDraft?: boolean; typecheckDrift?: PrLandTypecheckDrift };
+export type PrLandRefusalResolveContext = PrLandRefusalContext & { refusalClass?: string };
+
+const NEXT_BY_LABEL: Readonly<Record<PrLandRefusal, { readonly next: string; readonly owner: string; readonly prFault: boolean }>> = {
+  'draft': { next: 'mark PR ready for review before landing', owner: 'author', prFault: true },
+  'head-branch': { next: 'checkout PR head branch matching local HEAD', owner: 'author', prFault: true },
+  'not-ancestor': { next: 'fetch and merge main into PR branch', owner: 'author', prFault: true },
+  'review-missing': { next: 'request review on the pinned PR head', owner: 'reviewer', prFault: false },
+  'gate-host-busy': { next: 'wait for a free gate host and retry admission', owner: 'landing-operator', prFault: false },
+  'gate-merge-conflict': { next: 'merge main and resolve merge conflicts', owner: 'author', prFault: true },
+  'gate-touch-clean': { next: 'fix touch-clean tsc diagnostics in changed files', owner: 'author', prFault: true },
+  'typecheck-drift': { next: 'merge main and resolve typecheck drift', owner: 'author', prFault: true },
+  'pr-base-unreadable': { next: 're-verify PR base branch against main', owner: 'landing-operator', prFault: false },
+  'public-export-leak': { next: 'remove private markers from changed public-export files', owner: 'author', prFault: true },
+  'other': { next: 'inspect refusal detail and re-run pr land after clearing blocker', owner: 'landing-operator', prFault: false },
+};
+
+function isBaselineFailingFocused(message: string, context: PrLandRefusalResolveContext): boolean {
+  if (context.refusalClass === 'baseline-failing-focused') return true;
+  if (/\bbaseline-failing-focused\b/i.test(message)) return true;
+  if (/baseline failure-name diff|baseline-name-diff/i.test(message)) return true;
+  return /STOP focused\b[^\n]*[1-9]\d*\s*fail/i.test(message);
+}
+
+function baselineDebtOwner(): string {
+  try { return loadNoSpinPolicy().baselineDebt.owner; } catch { return 'baseline-debt-owner'; }
+}
 
 /** Live repair is allowed only for a measured drift verdict and a bounded launch plan. */
 export function mayLaunchPrLandDriftRepair(input: {
@@ -40,18 +77,49 @@ export function classifyPrLandRefusal(message: string, context: PrLandRefusalCon
   return 'other';
 }
 
+/** Resolve full refusal verdict (class + guaranteed non-empty next action + PR fault attribution). */
+export function resolvePrLandRefusal(message: string, context: PrLandRefusalResolveContext = {}): PrLandRefusalVerdict {
+  const label = classifyPrLandRefusal(message, context);
+  if (label === 'other' && isBaselineFailingFocused(message, context)) {
+    return {
+      class: 'baseline-debt',
+      label,
+      next: 'record baseline-debt against baseline owner and avoid counting against PR fault',
+      owner: baselineDebtOwner(),
+      prFault: false,
+    };
+  }
+  const entry = NEXT_BY_LABEL[label];
+  return { class: label, label, next: entry.next, owner: entry.owner, prFault: entry.prFault };
+}
+
 /** Direct landing failures are observed only when today's refusal shape is recognized. */
 export function observeDirectPrLandRefusal(message: string, context: PrLandRefusalContext = {}): void {
-  if (classifyPrLandRefusal(message, context) === 'other') return;
+  const resolved = resolvePrLandRefusal(message, context);
+  if (resolved.class === 'other') return;
   observePrLandRefusal(message, context);
 }
 
 /** Read the declared recovery edge and observe the refusal. No recovery command runs here. */
 export function observePrLandRefusal(message: string, context: PrLandRefusalContext = {}): void {
   try {
-    const label = classifyPrLandRefusal(message, context);
-    const route = readJourneyEdge('merge', label);
-    if (route.to !== null) recordJourneyEdge(route, route.to, 'pr-land-refused; recovery-execution=none');
-    else debug.log('self-implement', 'graph-edge-unresolved', { from: 'merge', label, reason: 'pr-land-refused; recovery-execution=none' });
+    const resolved = resolvePrLandRefusal(message, context);
+    const route = readJourneyEdge('merge', resolved.label);
+    if (route.to !== null) {
+      recordJourneyEdge(route, route.to, 'pr-land-refused; recovery-execution=none', {
+        refusalClass: resolved.class,
+        next: resolved.next,
+        owner: resolved.owner,
+        prFault: resolved.prFault,
+      });
+    } else {
+      debug.log('self-implement', 'graph-edge-unresolved', {
+        from: 'merge',
+        label: resolved.label,
+        refusalClass: resolved.class,
+        next: resolved.next,
+        reason: 'pr-land-refused; recovery-execution=none',
+      });
+    }
   } catch { /* An observation failure must never change the landing refusal. */ }
 }

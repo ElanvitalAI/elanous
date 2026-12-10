@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/M4-RESERVED-DEVICE-KEEPS-RUNNING": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "RESERVED-R2-CAPSULE-GATE-2: active newWorkHold refuses new admission in runCapsulePregate and capsulePregateAfterDone while allowing admitted:true capsules to finish (synthetic ports · 5 seeds · legacy/graph)."
+    }
+  }
+}

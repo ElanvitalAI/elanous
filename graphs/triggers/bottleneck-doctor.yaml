@@ -1,0 +1,38 @@
+# The agent declares the schedule. The registered run owns the diagnosis commands.
+graph_id: bottleneck-doctor
+version: 1
+supervisors:
+  - { ref: 'loop:bottleneck-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  from_agent: bottleneck-doctor
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, input: { operation: observe }, kind: observe, recipe: 'cmd:bottleneck-doctor-node', max_visits: 1 }
+  - { node_id: rank, kind: 'kit:bottleneck-doctor', recipe: none, max_visits: 1, input: { action: rank, facts: '$observe.facts', stateRoot: '$input.vars.stateRoot?' } }
+  - node_id: decide
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [deterministic, ambiguous]
+      rules:
+        - { when: 'rank_ignite == true', choice: ambiguous, rationale: 'The first red stage has a tie or an unclassified cause' }
+      default_choice: deterministic
+  - { node_id: brain, input: { operation: brain }, kind: agent, recipe: 'cmd:bottleneck-doctor-node', max_visits: 1 }
+  - { node_id: judge, input: { operation: judge }, kind: judge, recipe: 'cmd:bottleneck-doctor-node', max_visits: 1 }
+  - { node_id: act, input: { operation: act }, kind: agent, recipe: 'cmd:bottleneck-doctor-node', max_visits: 1 }
+  - { node_id: verify, input: { operation: verify }, kind: judge, recipe: 'cmd:bottleneck-doctor-node', max_visits: 1 }
+  - { node_id: human, input: { operation: human }, kind: hitl, recipe: 'cmd:bottleneck-doctor-node', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: rank, fail: failed, error: failed } }
+  - { from: rank, on: outcome, map: { ok: decide, fail: failed, error: failed } }
+  - { from: decide, on: outcome, map: { deterministic: judge, ambiguous: brain, failed: failed } }
+  - { from: brain, on: outcome, map: { ok: judge, error: judge } }
+  - { from: judge, on: outcome, map: { ok: act, error: failed } }
+  - { from: act, on: outcome, map: { ok: verify, error: failed } }
+  - { from: verify, on: outcome, map: { ok: done, handoff: human, error: failed } }
+  - { from: human, on: outcome, map: { ok: done, error: failed } }

@@ -1,0 +1,7 @@
+schema: 1
+world: hands
+scenarios:
+  - id: HAND-SPAWN-FIRST-RUN-PASS
+    module: src/ux-sim/sim-world/hands/hand-spawn-first-run-screen.ts
+  - id: HAND-SPAWN-FIRST-RUN-STUCK
+    module: src/ux-sim/sim-world/hands/hand-spawn-first-run-screen.ts

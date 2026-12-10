@@ -1,0 +1,5 @@
+schema: 1
+world: machine-infra
+scenarios:
+  - id: GUARDIAN-SPOT-TAILNET-JOIN-PROOF
+    module: src/ux-sim/sim-world/machine-infra/guardian-spot-tailnet-join-proof.ts

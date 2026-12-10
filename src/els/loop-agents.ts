@@ -187,6 +187,16 @@ export function isDeclaredLoopTabSpace(space: string, declared: string | undefin
 }
 
 export const loopTabTitle = (id: string): string => `${LOOP_MARK} ${id}`;
+/** OP-ELAN-VIEW: an organ view tab heads its space's group in the left list. Its title is the organ's plain name («OP» · crown
+ * 12-09 14:3x), so the tab is known by its command (`… loop view <id>-organ`); the old «★ …» title still counts until renamed. */
+export const ORGAN_TAB_MARK = '★';
+export const isOrganTabTitle = (title: string): boolean => title.startsWith(`${ORGAN_TAB_MARK} `);
+export function isOrganViewCommand(command: readonly string[] | undefined): boolean {
+  if (!command) return false;
+  for (let k = 0; k + 2 < command.length; k++) if (command[k] === 'loop' && command[k + 1] === 'view' && /-organ$/u.test(command[k + 2] ?? '')) return true;
+  return false;
+}
+export const isOrganTabRow = (row: { readonly title: string; readonly command?: readonly string[] }): boolean => isOrganViewCommand(row.command) || isOrganTabTitle(row.title);
 /** The one list tab of a space: «↻ loops (N)». */
 export const loopsListTitle = (count: number): string => `${LOOP_MARK} loops (${count})`;
 const stripBadge = (title: string): string => title.replace(/\s*\[[^\]]*\]\s*$/, '').trim();

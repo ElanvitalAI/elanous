@@ -1,0 +1,65 @@
+# Elan organ — MK (CMO super Elan · UX-MK-SUPER-ELAN-1209 design · cell MK-SUPER-ELAN-LIVE · CEO 12-09 16:5x «손탭 다 은퇴 · 바로 실전»).
+# No shadow mode. MK owns the homepage / marketing asset pipeline · the content calendar · asset generation (nano-banana3 ·
+# higgsfield skills inside the Asset task). The CEO keeps a direct chat surface with MK (DESKTOP-DIRECTOR-CHAT) — CEO words are
+# intake; the organ never overrides or reassigns a CEO-direct task, never publishes an external campaign or runs paid ads.
+# Body = shared kind elan-organ.observe (no per-agent TS).
+apiVersion: elanous/elan-organ@1
+id: mk
+title: "MK 기관 — CMO 슈퍼 엘란이 홈페이지·마케팅 자산·콘텐츠 캘린더를 손·함대·하니스로 공급한다"
+goal: "MK 칸이 아직 컷 안 된 판에서 기다리지 않는다 — 가장 오래 기다린 칸부터 처방(주인 · 문 · 기한 · 검증)이 붙는다"
+level: live  # no shadow mode
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: mk-super-agent, label: MK, duty: "캡틴 · 브랜드·디지털 마케팅·프로모션 주인 · 처방 행 · CEO 직지시 일은 덮지 않음" }
+  - { role: supply, kind: resident, agent: dsp, label: DSP, duty: "배정 — 처방의 문(eln work next --seat MK) 주인" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기" }
+  - { role: content, kind: task, template: mice-analyst, isolation: none, max: $policies.delegates_max, brain: brain-high, label: Content, duty: "콘텐츠 캘린더 · 카피" }
+  - { role: asset, kind: task, template: mission, isolation: none, max: $policies.delegates_max, brain: brain-base, label: Asset, duty: "자산 생성(nano-banana3 · higgsfield) · 출처 기록" }
+  - { role: build, kind: task, template: dev-mission, isolation: worktree, max: $policies.delegates_max, brain: brain-base, label: Build, duty: "홈페이지 코드 · SimKit 검증" }
+form:
+  source: seat-cells:MK  # src/kit/elan-organ/sources.ts — yellow cells owned by MK on every board not yet cut
+  units_at_least: $policies.form_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: false
+  on_budget_exhausted: false
+  idle_min: $policies.idle_min
+budget:
+  elan_runs_max: $policies.delegate_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, supply, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair]
+signals:
+  topics: [mk.front-red, mk.prescription.open, mk.prescription.verified, mk.prescription.failed]
+  subscribers: [convener, supply, doctor]
+contract:
+  kpis:
+    - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max }
+    - { name: oldest_cell_wait_min, at_most: $policies.oldest_cell_wait_max_min }
+  organs:
+    seat_cells_waiting: [split, bind]
+    oldest_cell_wait_min: [bind]
+policies:
+  priority: 3
+  delegates_max: 2
+  form_min: 1
+  window_min: 60
+  idle_min: 1440
+  delegate_runs_max: 4
+  wall_min: 1440
+  members_fresh_min: 30
+  arg_max_edits: 1
+  seat_cells_waiting_max: 10
+  oldest_cell_wait_max_min: 1440

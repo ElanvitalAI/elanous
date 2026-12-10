@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ELAN-GAP-GUARDIAN-8D116FB4D00FFE6B-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-elan-gap-guardian-8d116fb4d00ffe6b-proof.ts

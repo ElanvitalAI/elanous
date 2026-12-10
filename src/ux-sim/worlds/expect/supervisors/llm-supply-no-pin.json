@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-SUPPLY-NO-PIN": {
+      "expect": "green",
+      "greenSince": "2026-12-07 LLM-SUPPLY-NO-PIN",
+      "reason": "No caller pins a brain: the door rotates off a capped account to another account on the same provider, falls to a different provider when every codex account is out, holds an expired host's stale brain, ignores an inherited ELANOUS_CODEX_ACCOUNT pin with a caller-pin-ignored log, and the literal-launch-pin ratchet catches an ELANOUS_CODEX_ACCOUNT pin in a launch path across seeds 1-5 on both engines"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-WATCH-PREGATE-RECEIPT-STALE-3": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-3",
+      "reason": "All four contract scenes run through real exported watch entrypoints: fresh receipt closes the commitment, stale receipt stays open with reason stale-receipt, unreachable host is rejected, and a synthetic stale pregate.receipt event in a temporary test-universe config leaves the commitment open."
+    }
+  }
+}

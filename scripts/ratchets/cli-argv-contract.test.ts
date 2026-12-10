@@ -1,7 +1,9 @@
 // CLI-ARGV-CONTRACT ratchet — every literal `eln` argv in src (spawnElanous*) and graphs (command strings · argv arrays) is parsed by
 // the REAL commander program; unknown subcommands / options may not grow over the frozen baseline. Runs on every land through the
 // ratchet preflight (scripts/ratchets/*.test.ts). Expected values are literals (rule 11).
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, setDefaultTimeout } from 'bun:test';
+// 출처: PREGATE-RED 44577·44564·44576 (12-09) — repo 전체 스캔 래칫이 부하 호스트에서 5.7~11s · bun 기본 5s 거짓 RED · 동작 무변경 · 상한만
+setDefaultTimeout(60_000);
 import { program } from '../../src/index.js';
 import { DYN, extractTsSites, extractYamlSites, fresh, readBaseline, scanViolations, shellWords, violationKey, walkArgv } from './cli-argv-contract';
 

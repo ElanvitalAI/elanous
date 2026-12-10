@@ -8,6 +8,7 @@ loop:
   title: Cloud VM roster watch — ownerless 15m · lease expired · idle 30m → stop
   root: 수호자
   managed_by: trigger-registry
+  lane: reflex   # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09): deterministic sense tick (LLM 0 · ~17 s) — 21:12–23:03 KST every window sat «hq_max − supervisor reserve reached», the snapshot went stale → spot-workers denied every launch «budget pace unknown» while the desk starved
   description: >-
     Every running non-protected cloud VM must hold a lease in RES/graph-state/leases.json (the res-burst-lease ledger).
     No lease and no work for ownerless_min, an expired lease, or idle_min without a work signal stops it through the RES

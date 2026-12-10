@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-otp/RELAY-SITE-BOUND": {
+      "expect": "green",
+      "reason": "Relay accepts synthetic iOS Shortcut, Android, and email OTP events only for their bound site and rejects codes bound to another site.",
+      "greenSince": "2026-12-08 ELANOUS-BROWSER-OTP-PHONE-RELAY-1"
+    }
+  }
+}

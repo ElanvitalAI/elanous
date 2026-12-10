@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-659-RECLAIM": {
+      "expect": "green",
+      "reason": "Fake fleet devices confirm the stalled batch is reclaimed, a replacement batch starts, and pending targets fall from 88 by 6.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

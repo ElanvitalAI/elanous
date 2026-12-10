@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { elanousInvocation } from './spawn-elanous.js';
-import { measureUniverse, universeMismatch } from './resolve.js';
+import { measureUniverse, prodInstanceRoot, universeMismatch } from './resolve.js';
 import { observeEmptyUniverse, observeUniverseMismatch } from './child-scope.js';
 
 describe('spawnElanous 우주 도장', () => {
@@ -13,10 +13,13 @@ describe('spawnElanous 우주 도장', () => {
   });
 
   test('installed executable keeps its command while receiving both universe identity fields', () => {
-    const inv = elanousInvocation(['mission', 'status'], { executable: 'eln', stateDir: '/tmp/u-installed', env: { PATH: '/usr/bin' } });
+    // TEST-UNIVERSE-NO-OPS-ELN (#43686): the installed command is kept only in the ops universe; an isolated
+    // state-dir switches to the tree bin (covered in test-universe-no-ops-eln.test.ts).
+    const prod = prodInstanceRoot();
+    const inv = elanousInvocation(['mission', 'status'], { executable: 'eln', stateDir: prod, env: { PATH: '/usr/bin' } });
     expect(inv.command).toBe('eln');
     expect(inv.args).toEqual(['mission', 'status']);
-    expect(inv.env).toMatchObject({ PATH: '/usr/bin', ELANOUS_STATE_DIR: '/tmp/u-installed',
+    expect(inv.env).toMatchObject({ PATH: '/usr/bin', ELANOUS_STATE_DIR: prod,
       ELANOUS_STATE_DIR_SOURCE: expect.any(String) });
   });
 

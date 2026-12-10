@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: llm-supply-account-self-check
+    module: src/ux-sim/sim-world/guardian/llm-supply-account-self-check.ts

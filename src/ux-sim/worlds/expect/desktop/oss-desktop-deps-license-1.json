@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OSS-DESKTOP-DEPS-LICENSE-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08 OSS-DESKTOP-DEPS-LICENSE-1",
+      "reason": "Desktop bundle license manifest audits all shipped entrypoints, excludes telegram and @cryptography/aes from electron-builder files, and contains zero GPL-3.0 packages."
+    }
+  }
+}

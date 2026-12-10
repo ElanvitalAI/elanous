@@ -15,3 +15,5 @@ scenarios:
     module: src/ux-sim/sim-world/land/hsc-pool.ts
   - id: ELAN-HSC-POOL-6-EVENT
     module: src/ux-sim/sim-world/land/hsc-pool.ts
+  - id: ELAN-HSC-POOL-7
+    module: src/ux-sim/sim-world/land/hsc-pool-7.ts

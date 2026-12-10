@@ -59,21 +59,23 @@ describe('review admission (12-05 incident scenes)', () => {
     expect(reviewAdmission(base({ files: ['src/pty/registry.ts'] }), shipped)).toMatchObject({ admit: false, cls: 'review-required' });
   });
 
-  test('post-land admits path contact without a review but still blocks a known security FAIL', () => {
+  // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): replaces «post-land still blocks a known security
+  // FAIL» and «post-land retains the receipt security checks» — post-land, security never waits or holds before landing.
+  test('post-land: path contact · no-candidate-scan receipt · counted security FAIL all admit · unknown-count FAIL and unreadable receipt still hold', () => {
     const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
     const pathContact = base({ postLand: true });
     expect(reviewAdmission(pathContact, policy)).toMatchObject({ admit: true, via: 'not-required' });
     expect(reviewAdmission({ ...pathContact, postLand: false }, policy)).toMatchObject({ admit: false, cls: 'review-required' });
+    const noScan = { status: 'REVIEW_REQUIRED', candidates: 0, scanned: false } as const;
+    expect(reviewAdmission(base({ postLand: true, pregateSecurity: noScan }), policy)).toMatchObject({ admit: true, via: 'not-required' });
+    expect(reviewAdmission(base({ postLand: false, pregateSecurity: noScan }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
 
-    const fail = { head: H1, verdict: 'fail', reviewer: 'terra', at: '2026-12-07T12:48:00Z', security: 1 };
-    expect(reviewAdmission({ ...pathContact, reviews: [fail] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
-  });
-
-  test('post-land retains the receipt security checks', () => {
-    const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
-    for (const pregateSecurity of ['unreadable', { status: 'PASS', candidates: 0, scanned: false }] as const) {
-      expect(reviewAdmission(base({ postLand: true, pregateSecurity }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
-    }
+    const fail = { head: H1, verdict: 'fail', reviewer: 'terra', at: '2026-12-07T12:48:00Z', security: 1, must: 1 };
+    expect(reviewAdmission({ ...pathContact, reviews: [fail] }, policy)).toMatchObject({ admit: true });
+    expect(reviewAdmission({ ...pathContact, postLand: false, reviews: [fail] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+    const { security: _unknown, ...unknownCount } = fail;
+    expect(reviewAdmission({ ...pathContact, reviews: [unknownCount] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+    expect(reviewAdmission(base({ postLand: true, pregateSecurity: 'unreadable' }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
   });
 
   test('REVIEW_REQUIRED receipt + no review → refused review-required', () => {
@@ -287,7 +289,8 @@ describe('live readers', () => {
       writeReviewWaiver(root, policy, {
         pr: pr.number, head: H1, by: 'DELEGATION:crown-1205-1143-over-strict', reason: 'Overly strict finding', via: 'policy',
       }, waivedAt);
-      const live = createLiveReviewHold({ configRoot: root, stateRoot: root, accept: () => true, carries: NONE, policy: () => policy });
+      // blocking mode pinned: post-land, a counted security FAIL is a security FU and never reopens a hold (SECURITY-REVIEW-POST-LAND-ALIGN)
+      const live = createLiveReviewHold({ configRoot: root, stateRoot: root, accept: () => true, carries: NONE, policy: () => policy, postLand: () => false });
 
       expect(live.admission(pr, root, null)).toMatchObject({ admit: true, via: 'waiver' });
       const oldFingerprint = live.fp(pr);

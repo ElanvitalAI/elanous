@@ -171,3 +171,7 @@ test('a policy ceiling still binding under an open FAST window → card (raising
   expect(r.binding?.serves).toBe('greens_per_hour');
   expect(w.cards[0]!.key).toBe('ceiling:impl');
 });
+
+test('KPI ask cannot override a local-first stage deficit', () => {
+  expect(withCapacityAsk({ extra: 3, why: 'land', stageLocal: true }, { extra: 9, why: 'KPI', until: '2026-12-15T10:00:00Z' })).toEqual({ extra: 3, why: 'land', stageLocal: true });
+});

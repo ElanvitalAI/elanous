@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/IMMUNE-BCELL": { "expect": "green", "reason": "Three treatments produce one fleet goal and memory event without LLM calls.", "greenSince": "2026-12-09" },
+    "land/IMMUNE-BCELL-EDGE": { "expect": "green", "reason": "An open antibody deduplicates; recurrence matures or becomes a HITL candidate.", "greenSince": "2026-12-09" },
+    "land/IMMUNE-BCELL-EVENT": { "expect": "green", "reason": "Three synthetic treatment events produce a fleet goals file in the test universe.", "greenSince": "2026-12-09" }
+  }
+}

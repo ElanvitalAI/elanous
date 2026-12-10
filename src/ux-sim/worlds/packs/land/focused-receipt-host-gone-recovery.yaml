@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FOCUSED-RECEIPT-HOST-GONE-RECOVERY
+    module: src/ux-sim/sim-world/land/focused-receipt-host-gone-recovery.ts

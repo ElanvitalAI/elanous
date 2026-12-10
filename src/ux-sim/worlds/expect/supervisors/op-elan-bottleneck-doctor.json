@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-ELAN-BOTTLENECK-DOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "OP-ELAN-BOTTLENECK-DOCTOR-1: deterministic earliest-red diagnosis, policy-derived drafts, baseline-equivalent nonmatching/empty inputs, and S1/S3/S4 cycle verification."
+    }
+  }
+}

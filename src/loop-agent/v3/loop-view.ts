@@ -110,6 +110,8 @@ export interface LoopViewSnapshot {
   readonly level: string; readonly levelBy: string;
   readonly lastTickAt: string | null; readonly ageMin: number | null; readonly cadenceMin: number; readonly staleAfterMin: number;
   readonly liveness: LoopLiveness; readonly ticks: number;
+  /** ELAN-VIEW-UX-1209: agent.yaml `brain:` (grade · route id) and the one-line role (`description:` first line) · absent = unknown. */
+  readonly brain?: string | null; readonly role?: string | null;
   readonly kpis: ReadonlyArray<{ readonly line: string; readonly ok: boolean | null }>;
   readonly recent: ReadonlyArray<{ readonly at: string; readonly kind: string; readonly subject: string; readonly why: string }>;
   readonly unread: { readonly count: number; readonly rows: readonly LoopMailRow[] } | null;
@@ -218,6 +220,7 @@ export function collectResolvedLoopView(
     level, levelBy: lvl.by === 'default' ? (card ? 'card' : 'agent.yaml') : lvl.by,
     lastTickAt, ageMin, cadenceMin, staleAfterMin: cadenceMin * i.policy.staleAfterCadences,
     liveness: loopLiveness(level, ageMin, cadenceMin, i.policy.staleAfterCadences), ticks: state.ticks,
+    brain: compiled?.brain ?? null, role: compiled?.description?.split('\n').map(l => l.trim()).find(Boolean) ?? null,
     kpis,
     recent: i.light ? [] : mem.cases(i.policy.recentRows).reverse().map(c => ({ at: c.at, kind: c.kind, subject: c.subject, why: c.why })),
     unread: i.mail ? i.mail.unread(addresses, i.policy.mailRows) : null,

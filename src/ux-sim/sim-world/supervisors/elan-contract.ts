@@ -329,6 +329,33 @@ export const elanContractScenarios: readonly SimWorldScenario[] = [
     },
   },
   {
+    id: 'GOAL-ELAN-GAP-DSP-3824CD2B53862FFD-PROOF',
+    title: '6 stalled hands (9 working) with no lease to unclaim → the table offers requeue-stalled-hand and never names run-doctor',
+    async run(ctx) {
+      const stalled = ['HAND-01', 'HAND-02', 'HAND-03', 'HAND-04', 'HAND-05', 'HAND-06'];
+      const working = ['HAND-07', 'HAND-08', 'HAND-09', 'HAND-10', 'HAND-11', 'HAND-12', 'HAND-13', 'HAND-14', 'HAND-15'];
+      const hands: Hand[] = [
+        ...stalled.map(seat => ({ seat, state: 'idle' as const, since: at(-40).getTime() })),
+        ...working.map(seat => ({ seat, state: 'working' as const, since: at(-20).getTime(), cell: `CELL-${seat}` })),
+      ];
+      const w = dspWorld({
+        hands,
+        cells: [{ id: 'READY-CELL', title: 'ready cell', status: 'yellow', priority: 'P0', owner: 'OP', coordinatorHeld: true, paths: [] }],
+      });
+      w.deps.readStalledHands = () => stalled;
+      w.deps.readActivePool = () => null;
+      const h = dspHarness(ctx, 'dsp-gap', w, {});
+      const { report } = await supervisorTick(h.card, h.body, h.ports, T0);
+      const acted = report.acted.join(' ');
+      const named = JSON.stringify({ acted: report.acted, refused: report.refused, failed: report.failed, deferred: report.deferred ?? [] });
+      const moved = w.hints['READY-CELL']?.seat === 'HAND-01';
+      const silent = !named.includes('run-doctor') && !acted.includes('run-doctor');
+      // A stalled hand holds no cell, so unclaim has no lease to release. The KPI moves by the requeue hint.
+      return check('stalled-requeue', [w.unclaimed, moved, silent, report.acted.includes('requeue-stalled-hand:READY-CELL@HAND-01')],
+        [[], true, true, true]) ?? { ok: true };
+    },
+  },
+  {
     id: 'EIC-JEV-TIMEOUT-FALLBACK',
     title: 'Jev hangs → rule fallback recorded («jev unavailable: timeout») · the rule still releases a 40-min erroring holder',
     async run(ctx) {

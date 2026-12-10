@@ -1,0 +1,370 @@
+// kit/landing-audit — the OP organ's landing auditor member (OP-ELAN-LANDING-AUDITOR · 내부 문서 `ELAN-COORDINATOR` §4c · §8b S2).
+//
+// S: the train ledger (train.jsonl) and the land graph ledger (ledger.jsonl) name every refusal; the train's own supervisor
+//    (src/land-graph/train/refusals.ts) opens a pattern per code inside the train.
+// C: 12-06~12-09 Claude OP counted the top-5 refusals by hand every :23, sent the first one to its owner and re-measured the next
+//    hour. A prescription ignored twice never moved to anyone else, a card with no recipient stayed buried (#43719 · 2 days), and
+//    a dead receiver was prescribed to all the same.
+// Q: how does the OP organ triage the last hour of refusals, heal each class itself, verify the effect and hand it on — alone?
+// A: one pure audit over normalized refusal rows: classes (graphs/policies/op-landing-audit.yaml · first match · no regex) → top N
+//    → per class its acts on the oldest PRs not acted on at that head yet → the first class is compared with the previous audit
+//    (cleared_ratio) → not shrunk = the next owner of the succession (owner → up → up of up → escalate_to) · a receiver that is
+//    down (tick file stale) or does not consume prescriptions gets no act — its share goes to the next owner / the stand-in.
+//
+// Three faces: observe = one audit row (<state>/elan/organs/op/landing-audit.jsonl) with top · first · verify · acts (rc) /
+//   judgement basis = the window rows ⊕ the policy ⊕ receiver liveness / repair & hand-off = acts on owner rows ⊕ succession.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+
+export const POLICY_PATH = join(import.meta.dir, '../../../graphs/policies/op-landing-audit.yaml');
+const MIN_MS = 60_000; // not-policy: unit conversion
+
+export interface ClassRule {
+  readonly id: string;
+  readonly match: { readonly cls?: readonly string[]; readonly text?: readonly string[]; readonly shard_red?: boolean; readonly ownerless_card?: boolean };
+  readonly owner: string;
+  readonly acts: readonly string[];
+}
+export interface Receiver { readonly agent: string; readonly tick_file: string; readonly fresh_min: number; readonly consumes_prescriptions?: boolean }
+export interface AuditPolicy {
+  readonly window_min: number; readonly top_n: number; readonly cleared_ratio: number; readonly acts_per_class_max: number;
+  readonly act_timeout_ms: number; readonly tail_bytes: number; readonly from: string; readonly escalate_to: string; readonly stand_in: string;
+  readonly receivers: Readonly<Record<string, Receiver>>;
+  readonly classes: readonly ClassRule[];
+  readonly acts: Readonly<Record<string, readonly string[]>>;
+}
+
+export function loadAuditPolicy(path = POLICY_PATH): AuditPolicy {
+  const d = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  const num = (k: string): number => {
+    const v = d[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`op-landing-audit: ${k} must be a non-negative number`);
+    return v;
+  };
+  const str = (k: string): string => { const v = d[k]; if (typeof v !== 'string' || !v) throw new Error(`op-landing-audit: ${k} required`); return v; };
+  const classes = Array.isArray(d.classes) ? d.classes as ClassRule[] : [];
+  const acts = (d.acts ?? {}) as Record<string, string[]>;
+  for (const c of classes) for (const a of c.acts) if (!acts[a]) throw new Error(`op-landing-audit: class ${c.id} names unknown act ${a}`);
+  if (!acts.succession) throw new Error('op-landing-audit: acts.succession required');
+  return {
+    window_min: num('window_min'), top_n: num('top_n'), cleared_ratio: num('cleared_ratio'), acts_per_class_max: num('acts_per_class_max'),
+    act_timeout_ms: num('act_timeout_ms'), tail_bytes: num('tail_bytes'), from: str('from'), escalate_to: str('escalate_to'), stand_in: str('stand_in'),
+    receivers: (d.receivers ?? {}) as Record<string, Receiver>, classes, acts,
+  };
+}
+
+/** One refusal, whichever ledger said it. */
+export interface RefusalRow {
+  readonly at: number; readonly pr: number | null; readonly head: string | null; readonly source: 'train' | 'ledger';
+  readonly cls: string | null; readonly text: string; readonly host: string | null; readonly shardRed: boolean; readonly ownerlessCard: boolean;
+  /** a train shard red: the build commit and the cars riding it (train.build / train.check `cars`) — the culprit when known. */
+  readonly train?: TrainAttribution;
+}
+/** Who rode a red build: `culprit` = a car (one-car train · the train's own classify culprit · the shard detail names it) or
+ *  «unattributed» said out loud (a multi-car train nobody singled out · a commit with no build/check row in the tail). */
+export interface TrainAttribution {
+  readonly commit: string; readonly cars: readonly number[]; readonly culprit: number | 'unattributed';
+  readonly by: 'single-car' | 'classify' | 'detail' | 'no-build-row' | null;
+}
+type Raw = Record<string, unknown>;
+const s = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+/** train.jsonl ⊕ ledger.jsonl → refusal rows inside [fromMs, toMs). Train: parked · hold · a red shard on a host. Ledger: a refuse or
+ *  skip decision · a card with no recipient. Everything else (lands · intakes · green shards) is not a refusal. */
+export function refusalRows(train: readonly Raw[], ledger: readonly Raw[], fromMs: number, toMs: number): RefusalRow[] {
+  const out: RefusalRow[] = [];
+  const inWin = (r: Raw): number | null => { const t = Date.parse(String(r.at ?? '')); return Number.isFinite(t) && t >= fromMs && t < toMs ? t : null; };
+  const prOf = (r: Raw): number | null => (typeof r.pr === 'number' ? r.pr : null);
+  const attribute = trainAttribution(train);
+  // a shard red is «host-only» only when the same build commit was green for the same shard on another host in the window —
+  // red on every host it ran on is the build's own red (the train's business), counted as `shard-red`, never quarantined.
+  const greens = new Map<string, Set<string>>();
+  for (const r of train) {
+    if (r.event === 'train.shard' && r.verdict === 'green' && s(r.host) && inWin(r) !== null) {
+      const k = `${String(r.commit)}|${String(r.shard)}`; const g = greens.get(k) ?? new Set<string>(); g.add(String(r.host)); greens.set(k, g);
+    }
+  }
+  for (const r of train) {
+    const at = inWin(r); if (at === null) continue;
+    if (r.event === 'train.parked' || r.event === 'train.hold') {
+      out.push({ at, pr: prOf(r), head: s(r.head), source: 'train', cls: null, text: String(r.why ?? ''), host: null, shardRed: false, ownerlessCard: false });
+    } else if (r.event === 'train.shard' && r.verdict === 'red' && s(r.host)) {
+      const others = [...(greens.get(`${String(r.commit)}|${String(r.shard)}`) ?? [])].filter(h => h !== r.host);
+      const hostOnly = others.length > 0;
+      out.push({ at, pr: prOf(r), head: s(r.commit), source: 'train', cls: hostOnly ? null : 'shard-red',
+        text: `${String(r.shard ?? '')} red on ${String(r.host)}${hostOnly ? ` · green on ${others.join(',')}` : ' · red wherever it ran'}`,
+        host: hostOnly ? s(r.host) : null, shardRed: hostOnly, ownerlessCard: false, train: attribute(String(r.commit ?? ''), String(r.detail ?? ''), at) });
+    }
+  }
+  for (const r of ledger) {
+    const at = inWin(r); if (at === null || r.synthetic) continue;
+    if (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip')) {
+      out.push({ at, pr: prOf(r), head: s(r.head), source: 'ledger', cls: s(r.cls), text: String(r.why ?? ''), host: null, shardRed: false, ownerlessCard: false });
+    } else if (r.event === 'card' && (!Array.isArray(r.to) || r.to.length === 0) && !String(r.why ?? '').startsWith('incident mail')) {
+      // `to: []` with «incident mail (case …)» is not ownerless: the case ledger names the owner and its clock (INCIDENT-ONE-OWNER-CLOCK ·
+      // 12-09 HQ: 2,955 of 2,968 empty-`to` cards) — only a card that reached nobody at all is ownerless.
+      out.push({ at, pr: prOf(r), head: s(r.head), source: 'ledger', cls: s(r.cls), text: String(r.why ?? ''), host: null, shardRed: false, ownerlessCard: true });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+const carsOf = (r: Raw): number[] => (Array.isArray(r.cars) ? r.cars.filter((c): c is number => typeof c === 'number') : []);
+const HEAD_IN_DETAIL = /\bhead=([0-9a-f]{7,40})/u;
+/** A build commit → its cars (every train.build row ⊕ any other train row carrying `commit` + `cars` ⊕ the `head=` of a train.check detail — the whole tail, not the window: the
+ *  build row precedes its shards) → the culprit: one car · a later `train.classify` culprit among the cars · a car the detail names. */
+export function trainAttribution(train: readonly Raw[]): (commit: string, detail: string, atMs: number) => TrainAttribution {
+  const byCommit = new Map<string, { cars: number[]; at: number }>();
+  const put = (commit: string, cars: number[], at: number) => { if (commit && cars.length && !byCommit.has(commit)) byCommit.set(commit, { cars, at }); };
+  for (const r of train) {
+    const at = Date.parse(String(r.at ?? ''));
+    if (r.event === 'train.build') put(String(r.commit ?? ''), carsOf(r), at);
+  }
+  // a speculative / prefix / carried build names its cars on its own row (train.speculate · train.prefix · train.shard-confirm …)
+  for (const r of train) if (r.event !== 'train.build' && typeof r.commit === 'string') put(r.commit, carsOf(r), Date.parse(String(r.at ?? '')));
+  for (const r of train) {
+    if (r.event !== 'train.check') continue;
+    const head = HEAD_IN_DETAIL.exec(String(r.detail ?? ''))?.[1];
+    if (head && ![...byCommit.keys()].some(k => k.startsWith(head))) put(head, carsOf(r), Date.parse(String(r.at ?? '')));
+  }
+  const culprits = train.filter(r => r.event === 'train.classify' && r.choice === 'culprit' && typeof r.pr === 'number')
+    .map(r => ({ pr: r.pr as number, at: Date.parse(String(r.at ?? '')) }));
+  return (commit, detail, atMs) => {
+    const hit = byCommit.get(commit) ?? [...byCommit.entries()].find(([k]) => commit.length >= 7 && (k.startsWith(commit) || commit.startsWith(k)))?.[1];
+    const c12 = commit.slice(0, 12);
+    if (!hit) return { commit: c12, cars: [], culprit: 'unattributed', by: 'no-build-row' };
+    const cars = hit.cars;
+    if (cars.length === 1) return { commit: c12, cars, culprit: cars[0]!, by: 'single-car' };
+    const ruled = culprits.find(x => cars.includes(x.pr) && x.at >= hit.at && x.at >= atMs - 3_600_000); // not-policy: one train life
+    if (ruled) return { commit: c12, cars, culprit: ruled.pr, by: 'classify' };
+    const named = cars.filter(car => new RegExp(`(^|[^0-9])${car}([^0-9]|$)`, 'u').test(detail));
+    if (named.length === 1) return { commit: c12, cars, culprit: named[0]!, by: 'detail' };
+    return { commit: c12, cars, culprit: 'unattributed', by: null };
+  };
+}
+
+/** PRs some ledger row acted on after `sinceMs` (not a refusal: parked · hold · refuse/skip) — a prescription's owner consumed it. */
+export function actedPrsSince(train: readonly Raw[], ledger: readonly Raw[], sinceMs: number): Set<number> {
+  const out = new Set<number>();
+  for (const r of [...train, ...ledger]) {
+    const t = Date.parse(String(r.at ?? ''));
+    if (!(t > sinceMs) || typeof r.pr !== 'number' || r.synthetic) continue;
+    if (r.event === 'train.parked' || r.event === 'train.hold' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip'))) continue;
+    out.add(r.pr);
+  }
+  return out;
+}
+
+/** First matching class id · unmatched = `other:<cls | first words>` (counted, never acted on). */
+export function classOf(row: RefusalRow, p: AuditPolicy): string {
+  for (const c of p.classes) {
+    const m = c.match;
+    if (m.ownerless_card) { if (row.ownerlessCard) return c.id; continue; }
+    if (row.ownerlessCard) continue;
+    if (m.shard_red) { if (row.shardRed) return c.id; continue; }
+    if (row.cls && m.cls?.includes(row.cls)) return c.id;
+    if (m.text?.some(t => row.text.includes(t))) return c.id;
+  }
+  return `other:${row.cls ?? (row.text.split(/[:·(]/u)[0]?.trim().slice(0, 40) || 'unknown')}`;
+}
+
+export interface TopClass {
+  readonly id: string; readonly count: number; readonly prs: readonly number[];
+  /** red builds of this class: cars ⊕ culprit (or «unattributed») · `reds` = red shard rows of that commit in the window */
+  readonly trains?: readonly (TrainAttribution & { readonly reds: number })[];
+}
+export type ReceiverState = 'up' | 'down' | 'no-consume' | 'unobserved' | 'not-landed';
+/** A receiver observed through its own ledger (not a tick file): COS intake · OP ceo ticks. */
+export interface ObservedReceiver {
+  readonly state: 'up' | 'down' | 'not-landed'; readonly ledger: string; readonly ageMin: number | null;
+  /** COS: a routed row (an owner named) inside this window */
+  readonly prescription?: boolean;
+}
+export interface ActRow {
+  readonly class: string; readonly act: string; readonly pr: number | null; readonly head: string | null; readonly host: string | null;
+  readonly owner: string; readonly argv: readonly string[]; rc?: number | null; out?: string;
+}
+export interface SuccessionRow { readonly class: string; readonly from: string; readonly to: string; readonly why: string; readonly argv: readonly string[]; rc?: number | null }
+export interface AuditRow {
+  readonly at: string; readonly window_min: number; readonly total: number;
+  readonly top: readonly TopClass[];
+  readonly first: { readonly class: string; readonly count: number; readonly owner: string | null; readonly step: number } | null;
+  /** prev = the previous row's #1 · now = this row's #1 · reduced = now.count < prev.count (null without a previous row) ·
+   *  prevClass/nowCount/cleared = the previous #1 class counted again now (the succession step). */
+  readonly verify: {
+    readonly prev: { readonly class: string; readonly count: number } | null; readonly now: { readonly class: string; readonly count: number } | null;
+    readonly reduced: boolean | null;
+    readonly prevClass: string | null; readonly prevCount: number | null; readonly nowCount: number | null; readonly cleared: boolean | null;
+  } | null;
+  readonly receivers: Readonly<Record<string, ReceiverState>>;
+  readonly observed?: Readonly<Record<string, ObservedReceiver>>;
+  /** the previous prescription's owner: consumed (a row on a prescribed PR since) or not → handed to the stand-in */
+  readonly consumed?: { readonly owner: string; readonly class: string; readonly consumed: boolean; readonly why: string } | null;
+  /** notices recorded on the organ ledger (the organ captain reads its own row — no self-mail) */
+  readonly notices?: readonly { readonly to: string; readonly why: string }[];
+  readonly acts: readonly ActRow[];
+  readonly succession: readonly SuccessionRow[];
+  readonly escalate: { readonly to: string; readonly why: string } | null;
+}
+
+export interface AuditInput {
+  readonly rows: readonly RefusalRow[];
+  readonly prev: readonly AuditRow[];
+  readonly nowMs: number;
+  readonly policy: AuditPolicy;
+  /** liaison-map `up` of an address (null at the top). */
+  readonly upOf: (address: string) => string | null;
+  /** receiver address → its tick file age in minutes (null = no tick file). */
+  readonly tickAgeMin: (address: string) => number | null;
+  /** receivers seen through their own ledgers (COS · OP) — beats «unobserved» */
+  readonly observed?: Readonly<Record<string, ObservedReceiver>>;
+  /** PRs a ledger row acted on since the previous audit (actedPrsSince) — absent = the consumption check is skipped */
+  readonly actedPrs?: ReadonlySet<number>;
+}
+
+const fill = (argv: readonly string[], v: Readonly<Record<string, string>>): string[] =>
+  argv.map(a => a.replace(/\{([a-z0-9]+)\}/gu, (m, k: string) => (k in v ? v[k]! : m)));
+
+/** The audit: pure — the caller runs `acts[].argv` / `succession[].argv` and records the rc on the same row. */
+export function auditLanding(i: AuditInput): AuditRow {
+  const { policy: p, nowMs } = i;
+  const counts = new Map<string, { count: number; prs: Set<number>; rows: RefusalRow[] }>();
+  for (const r of i.rows) {
+    const id = classOf(r, p);
+    const c = counts.get(id) ?? { count: 0, prs: new Set<number>(), rows: [] };
+    c.count++; if (r.pr !== null) c.prs.add(r.pr); for (const car of r.train?.cars ?? []) c.prs.add(car); c.rows.push(r);
+    counts.set(id, c);
+  }
+  const top = [...counts.entries()].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0])).slice(0, p.top_n)
+    .map(([id, c]): TopClass => {
+      const trains = new Map<string, TrainAttribution & { reds: number }>();
+      for (const r of c.rows) if (r.train) { const t = trains.get(r.train.commit); if (t) t.reds++; else trains.set(r.train.commit, { ...r.train, reds: 1 }); }
+      return { id, count: c.count, prs: [...c.prs].sort((a, b) => a - b), ...(trains.size ? { trains: [...trains.values()] } : {}) };
+    });
+
+  const receivers: Record<string, ReceiverState> = {};
+  const state = (addr: string): ReceiverState => {
+    if (receivers[addr]) return receivers[addr]!;
+    const rc = p.receivers[addr];
+    const seen = i.observed?.[addr];
+    if (!rc && seen) { receivers[addr] = seen.state; return seen.state; }
+    const age = i.tickAgeMin(addr);
+    receivers[addr] = !rc ? 'unobserved' : age === null || age > rc.fresh_min ? 'down' : rc.consumes_prescriptions === false ? 'no-consume' : 'up';
+    return receivers[addr]!;
+  };
+  for (const addr of Object.keys(p.receivers)) state(addr);
+
+  // Verify the previous audit's first class · did its owner consume the prescription? (a row on a prescribed PR since)
+  const last = i.prev.length ? i.prev[i.prev.length - 1]! : null;
+  let consumed: AuditRow['consumed'] = null;
+  const notices: { to: string; why: string }[] = [];
+  const handoffs: SuccessionRow[] = [];
+  if (last?.first && i.actedPrs && last.first.owner && last.first.owner !== p.escalate_to && p.receivers[last.first.owner] && state(last.first.owner) === 'up') {
+    const o = last.first.owner;
+    const mine = last.acts.filter(a => a.owner === o && a.pr !== null);
+    const delivered = mine.filter(a => a.rc === 0);
+    const took = delivered.filter(a => i.actedPrs!.has(a.pr!));
+    const ok = mine.length === 0 || took.length > 0;
+    const why = mine.length === 0 ? `${o} had no PR act at ${last.at} — live tick counts`
+      : ok ? `${o} acted on #${took.map(a => a.pr).join(',#')} since ${last.at}`
+      : `${o} did not consume the ${last.at} prescription (${delivered.length}/${mine.length} delivered · no row on #${mine.map(a => a.pr).join(',#')} since)`;
+    consumed = { owner: o, class: last.first.class, consumed: ok, why };
+    if (!ok) {
+      receivers[o] = 'no-consume'; // its share this hour goes to the stand-in (chain)
+      const to = o === p.stand_in ? p.escalate_to : p.stand_in;
+      handoffs.push({ class: last.first.class, from: o, to, why, argv: [] });
+      notices.push({ to: p.from, why: `${why} → ${to}` });
+    }
+  }
+
+  // The succession chain of an owner: owner → up → up of up → escalate_to. A no-consume receiver is replaced by the stand-in.
+  const chain = (owner: string): string[] => {
+    const out: string[] = [];
+    let a: string | null = owner;
+    while (a && !out.includes(a) && a !== p.escalate_to) { out.push(a); a = i.upOf(a); }
+    out.push(p.escalate_to);
+    return out.map(x => (state(x) === 'no-consume' ? p.stand_in : x));
+  };
+  /** the first live owner at or after `step` in the chain (a down one is skipped with a succession row). */
+  const succession: SuccessionRow[] = [];
+  const liveOwner = (cls: string, owner: string, step: number): { owner: string; step: number } => {
+    const c = chain(owner);
+    let k = Math.min(step, c.length - 1);
+    while (k < c.length - 1 && state(c[k]!) === 'down') {
+      succession.push({ class: cls, from: c[k]!, to: c[k + 1]!, why: `${c[k]} is down (tick file stale)`, argv: [] });
+      k++;
+    }
+    return { owner: c[k]!, step: k };
+  };
+
+  let firstStep = 0;
+  const nowTop = top[0] ? { class: top[0].id, count: top[0].count } : null;
+  let verify: AuditRow['verify'] = { prev: null, now: nowTop, reduced: null, prevClass: null, prevCount: null, nowCount: null, cleared: null };
+  if (last?.first) {
+    const nowCount = counts.get(last.first.class)?.count ?? 0;
+    const cleared = nowCount <= last.first.count * p.cleared_ratio;
+    verify = { prev: { class: last.first.class, count: last.first.count }, now: nowTop, reduced: (nowTop?.count ?? 0) < last.first.count,
+      prevClass: last.first.class, prevCount: last.first.count, nowCount, cleared };
+    if (!cleared && top[0]?.id === last.first.class) firstStep = last.first.step + 1;
+  }
+  succession.push(...handoffs);
+
+  // an act already done (rc 0) is never repeated: same class · act · PR · head (no same-head re-gate) — a host act once per host
+  const actKey = (cls: string, act: string, pr: number | null, head: string | null, host: string | null): string =>
+    (host && pr === null ? `${cls}|${act}|host|${host}` : `${cls}|${act}|${pr}|${head ?? ''}|${host ?? ''}`);
+  const acted = new Set<string>();
+  for (const a of i.prev) for (const x of a.acts) if (x.rc === 0) acted.add(actKey(x.class, x.act, x.pr, x.head, x.host));
+  const acts: ActRow[] = [];
+  let first: AuditRow['first'] = null;
+  let escalate: AuditRow['escalate'] = null;
+  for (const [n, t] of top.entries()) {
+    const rule = p.classes.find(c => c.id === t.id);
+    if (!rule) {
+      // the first class has no rule = a missing organ: nobody owns it — the think layer decides (one escalation · no act)
+      if (n === 0) { first = { class: t.id, count: t.count, owner: p.escalate_to, step: 0 }; escalate = { to: p.escalate_to, why: `first class ${t.id} has no rule (${t.count} in ${p.window_min}m) — missing organ` }; }
+      continue;
+    }
+    const { owner, step } = liveOwner(t.id, rule.owner, n === 0 ? firstStep : 0);
+    if (n === 0) {
+      first = { class: t.id, count: t.count, owner, step };
+      if (firstStep > 0 && owner !== rule.owner) {
+        succession.push({ class: t.id, from: chain(rule.owner)[Math.max(0, step - 1)]!, to: owner,
+          why: `${t.id} first again (${verify?.prevCount} → ${verify?.nowCount}) — not shrunk`, argv: [] });
+      }
+    }
+    if (owner === p.escalate_to) {
+      if (n === 0) escalate = { to: p.escalate_to, why: `${t.id} stayed first through the succession (${t.count} in ${p.window_min}m)` };
+      continue; // the think layer decides — no mechanical act on its behalf
+    }
+    const rows = counts.get(t.id)!.rows;
+    const seen = new Set<string>();
+    let done = 0;
+    for (const r of rows) {
+      if (done >= p.acts_per_class_max) break;
+      const key = r.shardRed ? `host|${r.host}` : `${r.pr}|${r.head ?? ''}|${r.host ?? ''}`; // one quarantine per host
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let any = false;
+      for (const act of rule.acts) {
+        if (acted.has(actKey(t.id, act, r.pr, r.head, r.host))) continue;
+        if ((act.includes('host') && !r.host) || (act !== 'owner-request' && act !== 'quarantine-request' && r.pr === null)) continue;
+        const actOwner = owner;
+        const v = { pr: String(r.pr ?? ''), head: r.head ?? '', head12: (r.head ?? '').slice(0, 12), owner: actOwner, from: p.from, host: r.host ?? '',
+          class: t.id, body: `${t.count}× in ${p.window_min}m · ${t.prs.length} PR · ${r.text.slice(0, 160)}` };
+        acts.push({ class: t.id, act, pr: r.pr, head: r.head, host: r.host, owner: actOwner, argv: fill(p.acts[act]!, v) });
+        any = true;
+      }
+      if (any) done++;
+    }
+  }
+  for (const sRow of succession) {
+    (sRow as { argv: readonly string[] }).argv = fill(p.acts.succession!, { from: p.from, owner: sRow.to, class: sRow.class, body: sRow.why });
+  }
+  return {
+    at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length, top, first, verify, receivers,
+    ...(i.observed ? { observed: i.observed } : {}), consumed, notices, acts, succession, escalate,
+  };
+}
+
+export const WINDOW_MS = (p: AuditPolicy): number => p.window_min * MIN_MS;

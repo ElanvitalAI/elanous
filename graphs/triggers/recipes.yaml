@@ -26,6 +26,9 @@ trigger-bulletin-write:
 trigger-watch-sweep:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" watch-sweep'
   timeout_ms: 110000 # Waker files + local ledger probes; network probes (gh pr view) only for unexpired pr/review watches.
+trigger-fire-request:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" fire-request'
+  timeout_ms: 30000 # one registry row (requestFire) ⊕ one receipt line. tune-boost stays out (PR #41254 must-fix).
 trigger-decision-bus-sync:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" decision-bus-sync'
   timeout_ms: 90000 # One ledger read, git log/show over a day of docs commits, ≤ max_per_tick bus appends, one msg write.
@@ -332,6 +335,13 @@ brd-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent brd tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (situation.json ⊕ rights table) + ≤1 rights turn (2 context reads ≤ 60 s · one LLM call ≤ 120 s · ≤6 eln commands ≤ 60 s each) + own-inbox pass.
 # WORLD-REGISTRY (src/resource-ledger/world-*.ts) — the guardian's world-ledger sweep (LLM 0 · writes as loop:guardian).
+# SIGNAL-TICK-EXTERNAL-RECEPTORS (graphs/triggers/signal-tick.yaml · src/kit/signal-receptors): every due receptor once · LLM 0.
+signal-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/signal-receptors/index.ts" tick'
+  timeout_ms: 600000 # feeds ≤ 20 s each (10 sources) ⊕ one omni-crawl call ≤ 120 s at most once a day.
+signal-judge:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/signal-receptors/index.ts" judge'
+  timeout_ms: 180000 # one batched role-llm call (policy judge.timeout_s 90) ⊕ one ledger append.
 world-sweep-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" world sweep --by loop:guardian --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # One probe per host (ssh ≤ 25 s each, 6 hosts) + listAllLoops + one els pane list (≤ 15 s).
@@ -353,6 +363,12 @@ stage-slots-tick:
   # 12-06: ~8 s of work on a quiet host, but 45–123 s on the HQ under load 76–84 / 18 cores (runs 02:46–03:21Z) — 120 s killed one tick
   # in four. 240 s stays inside the */5 window, so a slow tick ends before the next one starts (no overlap · the snapshot is one writer).
   timeout_ms: 240000 # three local ledger reads (signals · RES leases · gh-governor) + the registry facts + ≤ one incident write per lane host.
+op-ceo-tick-run:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/op-mandate/live.ts"'
+  timeout_ms: 180000 # one `eln fed kpi` ⊕ a few file stats ⊕ one door call (60 s bound each).
+op-ceo-tick-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/op-mandate/live.ts" verify'
+  timeout_ms: 30000 # one file read.
 # UPDATE-ALL-GRAPH (graphs/triggers/els-update-all.yaml · src/els/update-all-graph-node.ts <step>): each node prints its own
 # {"outcome": …} line from the wave ledger (<stateRoot>/els/update-all/wave.json) · no LLM.
 els-update-all-actor:
@@ -514,6 +530,15 @@ land-repair-organ-verify:
 land-repair-organ-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" autopsy land-repair'
   timeout_ms: 30000 # one file read ⊕ one row append.
+op-landing-audit-run:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/landing-audit/live.ts"'
+  timeout_ms: 900000 # ≤ top_n × acts_per_class_max (15) eln door calls × act_timeout_ms 60 s (graphs/policies/op-landing-audit.yaml)
+op-landing-audit-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/landing-audit/live.ts" verify'
+  timeout_ms: 30000 # one file read.
+op-landing-audit-autopsy:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/landing-audit/live.ts" autopsy'
+  timeout_ms: 30000 # one row append.
 
 knowhow-harvest:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/knowhow/harvest-live.ts"'
@@ -522,3 +547,7 @@ knowhow-harvest:
 plugin-scout-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/plugins/scout/plugin-scout.ts"'
   timeout_ms: 30000 # Read and inspect the local candidate feed, then atomically publish the report.
+
+bottleneck-doctor-node:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/bottleneck-doctor/node.ts"'
+  timeout_ms: 105000 # Three bounded subscription turns and command startup.

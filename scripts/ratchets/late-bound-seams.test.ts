@@ -2,7 +2,9 @@
 // TypeScript program (the chain cuts' radius win) and from type checking of that call. They stay rare and declared:
 // graphs/policies/late-bound-seams.yaml lists every chain-cut seam (file · constant · target · the test that pins it). This test only
 // checks that the registry rows are true; it does not cap the number of sites (대표 12-04 05:33 — no simple ceiling ratchets).
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, setDefaultTimeout } from 'bun:test';
+// 출처: PREGATE-RED 44577·44564·44576 (12-09) — repo 전체 스캔 래칫이 부하 호스트에서 5.7~11s · bun 기본 5s 거짓 RED · 동작 무변경 · 상한만
+setDefaultTimeout(60_000);
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { parse } from 'yaml';

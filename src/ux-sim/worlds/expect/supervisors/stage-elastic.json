@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/M4-ELASTIC-L1-PER-STAGE": {
+      "expect": "green",
+      "reason": "Each wired stage holds its cap until the wait has lasted its sustain_min, then expands alone at that first eligible tick; no other stage moves at any tick.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
+    "supervisors/M4-ELASTIC-SHIFT-GATE-LAND": {
+      "expect": "green",
+      "reason": "Scope = gate ⊕ land. Gate = the stage the shipped policy routes to the pregate lane, fed by the real gate-desk producer: queue 40 → gate alone grows; every minute of its cooldown the queue keeps arriving → gate holds each tick; on the shift tick the gate queue clears with host-overload refusals while land has waited sustain_min → in that same tick the gate steps down and land alone grows. review · release · impl · author flat on every tick.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
+    "supervisors/M4-ELASTIC-SPOT-RECLAIM": {
+      "expect": "green",
+      "reason": "Seven reclaimed workers are replenished on the next tick.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
+    "supervisors/M4-ELASTIC-BUDGET-CAP": {
+      "expect": "green",
+      "reason": "Over budget the real guardian graph denies the launch (no launch · no lease) and the real kpi-capacity graph, reading that run's spot facts and the real gate snapshot blocked on host room, raises exactly one card (host-room:test); the same chain under budget raises none.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
+    "supervisors/M4-ELASTIC-NO-SUPPLY": {
+      "expect": "green",
+      "reason": "Three PRs loop in review rounds through the real review stage ledger; the allocator's producer (recordAllocatorSignals) writes the review row from that ledger (waiting 3) and stageSlotsTick with no supply keeps review and land at 0 with a blocked reason every tick. Counterfactual without the rounds: the review row reads waiting 0.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
+    "supervisors/M4-ELASTIC-DAY-1208": {
+      "expect": "green",
+      "reason": "The trigger tick is suspended on its probe for 5 h while the real gate producer writes 60 rows into the real signal ledger; the tick then completes, and the first stage tick after resume grows the gate on that sustained queue while land (last row 5 h old) is blocked no-signal and every other stage holds.",
+      "greenSince": "pending: contract target, not a prior green"
+    }
+  }
+}

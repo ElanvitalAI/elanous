@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createCeoChannel, type CeoInbound } from '../../../els/ceo-channel.js';
 import { simWorldScenarios } from './ceo-tg-to-els-op-live.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { lintSimWorldYaml } from '../world-yaml-schema.js';
@@ -20,6 +21,9 @@ test('pack yaml declares the three seeds, passes the world yaml linter, and the 
   expect(lint.scenarioCount).toBe(3);
   for (const id of ['CEO-TG-ELS-OP-1', 'CEO-TG-ELS-OP-2', 'CEO-TG-ELS-OP-3']) expect(text).toContain(`id: ${id}`);
   expect(text).toContain('module: src/ux-sim/sim-world/ops/ceo-tg-to-els-op-live.ts');
+  // Cell attribution: this pack is the implementation PR for CEO-TG-TO-ELS-OP-LIVE-2
+  // (the -1 scene landed in #44053 and does not satisfy this cell).
+  expect(text).toContain('CEO-TG-TO-ELS-OP-LIVE-2');
   expect(simWorldScenarios.map(scenario => scenario.id)).toEqual(['CEO-TG-ELS-OP-1', 'CEO-TG-ELS-OP-2', 'CEO-TG-ELS-OP-3']);
 });
 
@@ -45,6 +49,33 @@ test('seed 1: the CEO telegram round trip runs the whole door without throwing',
     const outcome = await simWorldScenarios[0]!.run(ctxFor(root));
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) throw new Error(outcome.diff);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 90000);
+
+test('CEO-TG-TO-ELS-OP-LIVE-2 edge: empty and oversized synthetic inputs are observed, not thrown', async () => {
+  const root = mkdtempSync('/tmp/ceo-tg-els-op-edge-');
+  try {
+    const observed: string[] = [];
+    const channel = createCeoChannel({
+      stateDir: join(root, 'edge'),
+      allow: () => ['chat-op'],
+      now: () => 1_000_000,
+      arm: () => ({ cancel: () => {} }),
+      log: () => {},
+      post: () => undefined,
+      sendReply: async () => true,
+    });
+    const base = { source: 'telegram' as const, chatId: 'chat-op', senderId: 'ceo-1', threadId: '777', at: 999_000 };
+    const empty: CeoInbound = { ...base, messageId: 'm-empty', text: '' };
+    const large: CeoInbound = { ...base, messageId: 'm-large', text: 'x'.repeat(64 * 1024) };
+    const emptyResult = await channel.receive(empty);
+    observed.push(`empty:${emptyResult.status}`);
+    const largeResult = await channel.receive(large);
+    observed.push(`large:${largeResult.status}:${large.text.length}`);
+    // The door accepts both and stores a bounded slice (TEXT_BOUND = 3800), so a 64KiB input is observed, not thrown.
+    const stored = channel.counts();
+    expect(observed).toEqual(['empty:accepted', `large:accepted:${64 * 1024}`]);
+    expect(stored.waiting).toBe(2);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 90000);
 

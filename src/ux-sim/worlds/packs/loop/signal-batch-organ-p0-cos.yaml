@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: SIGNAL-BATCH-ORGAN-P0-COS
+    module: src/ux-sim/sim-world/loop/signal-batch-organ-p0-cos.ts

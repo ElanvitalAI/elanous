@@ -4,7 +4,8 @@
 // Fail-closed: a target owned by someone else, or an owner that cannot be compared with the
 // requester, is refused — never stopped.
 
-export type StopTargetKind = 'agent' | 'task' | 'shell' | 'capsule';
+/** `worker` = a Nexus worker-registry row (WORKER-UNIFY-STALL-DOOR-ONE) — its door lives with the registry that holds its stop handle. */
+export type StopTargetKind = 'agent' | 'task' | 'shell' | 'capsule' | 'worker';
 
 export type StopRefusal = 'not-found' | 'not-owner' | 'requester-unknown' | 'missing-id';
 

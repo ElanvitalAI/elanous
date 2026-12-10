@@ -125,3 +125,97 @@ export function runContractAtNode(contract: RunContract, env: NodeJS.ProcessEnv 
 export function completionFloorFor(contract: Pick<RunContract, 'substrate'>): 'pr' | null {
   return contract.substrate === 'pod' ? 'pr' : null;
 }
+
+/** Output captured from a single verb node executed on a fleet hand tab. */
+export interface SharedHandVerbOutput {
+  readonly nodeId: string;
+  readonly verb: string;
+  readonly outcome: string;
+  readonly result?: unknown;
+  readonly undo?: unknown;
+  readonly evidence?: Readonly<Record<string, unknown>>;
+}
+
+/** Input node record compatible with `verb-on-hand-tab` handler results. */
+export interface SharedHandVerbNodeRecord {
+  readonly nodeId: string;
+  readonly outcome: string;
+  readonly result?: unknown;
+  readonly undo?: unknown;
+  readonly evidence?: Readonly<Record<string, unknown>>;
+}
+
+/** Result envelope returned by a fleet hand graph run under the shared-hand `RunContract`. */
+export interface SharedHandGraphResult {
+  readonly ok: boolean;
+  readonly outcome: string;
+  readonly graphId: string;
+  readonly runId: string;
+  readonly runtime: string;
+  readonly pane?: string;
+  readonly workerId?: string;
+  readonly contract: RunContract;
+  readonly verbOutputs: readonly SharedHandVerbOutput[];
+  readonly tail?: string;
+}
+
+function cloneJsonValue<T>(value: T): T {
+  if (value === undefined || value === null || typeof value !== 'object') return value;
+  return structuredClone(value);
+}
+
+/** Collects and freezes verb outputs from executed graph nodes, preserving nested `result`, `undo`, and `evidence`. */
+export function collectSharedHandVerbOutputs(records: readonly SharedHandVerbNodeRecord[]): readonly SharedHandVerbOutput[] {
+  const out: SharedHandVerbOutput[] = [];
+  for (const record of records) {
+    const nodeId = record.nodeId.trim();
+    const outcome = record.outcome.trim();
+    const verbRaw = record.evidence && typeof record.evidence.verb === 'string' ? record.evidence.verb.trim() : '';
+    if (!nodeId || !outcome || !verbRaw) {
+      throw new Error(`shared-hand verb output requires non-empty nodeId, outcome, and evidence.verb: ${record.nodeId}`);
+    }
+    out.push({
+      nodeId,
+      verb: verbRaw,
+      outcome,
+      ...(record.result !== undefined ? { result: cloneJsonValue(record.result) } : {}),
+      ...(record.undo !== undefined ? { undo: cloneJsonValue(record.undo) } : {}),
+      ...(record.evidence !== undefined ? { evidence: cloneJsonValue(record.evidence) } : {}),
+    });
+  }
+  return out;
+}
+
+/** Builds a fleet hand graph result envelope that preserves collected verb outputs alongside the shared-hand contract. */
+export function preserveSharedHandGraphResult(input: {
+  readonly ok: boolean;
+  readonly outcome: string;
+  readonly graphId: string;
+  readonly runId: string;
+  readonly runtime: string;
+  readonly pane?: string;
+  readonly contract: RunContract;
+  readonly collectedNodes: readonly SharedHandVerbNodeRecord[];
+  readonly tail?: string;
+}): SharedHandGraphResult {
+  const graphId = input.graphId.trim();
+  const runId = input.runId.trim();
+  const outcome = input.outcome.trim();
+  const runtime = input.runtime.trim();
+  if (!graphId || !runId || !outcome || !runtime) {
+    throw new Error('shared-hand graph result requires non-empty graphId, runId, outcome, and runtime');
+  }
+  const pane = input.pane?.trim();
+  const verbOutputs = collectSharedHandVerbOutputs(input.collectedNodes);
+  return {
+    ok: input.ok,
+    outcome,
+    graphId,
+    runId,
+    runtime,
+    ...(pane ? { pane, workerId: `worker-${pane}` } : {}),
+    contract: cloneJsonValue(input.contract),
+    verbOutputs,
+    ...(input.tail !== undefined ? { tail: input.tail } : {}),
+  };
+}

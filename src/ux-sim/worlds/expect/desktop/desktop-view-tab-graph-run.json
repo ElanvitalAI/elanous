@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-VIEW-TAB-GRAPH-RUN": {
+      "expect": "green",
+      "reason": "view@1 graph-run center tab renders 4 nodes with edges, status colors, and current-node highlight; duplicate runId opens deduplicate by viewTabKey to 1 tab; malformed inputs with viewOpenErrors render a single-line error without throwing.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

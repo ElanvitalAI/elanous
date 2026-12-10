@@ -1,8 +1,13 @@
 // The HQ batch owns the cell claim. The selected worker owns capsule execution and cleanup.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { remoteHomePath, shellQuote } from '../kit/fleet-conductor/index.js';
+import type { BatchEnvelope, BatchRemoteDispatch } from './fleet-batch.js';
+import { loadFleetPoolPolicy } from './fleet-pool.js';
+import { loadRemoteUniversePolicy } from './remote-universe.js';
 import type { FleetCollect, FleetSpawnRequest } from './fleet.js';
 import { runFleetBatch, liveBatchHost, loadFleetBatchPolicy, type BatchFleet, type RunFleetBatchInput } from './fleet-batch.js';
-import { createLiveSubagentOverflow, type LiveOverflowOptions } from './subagent-overflow.js';
+import { collectChild, createLiveSubagentOverflow, type LiveOverflowOptions } from './subagent-overflow.js';
 
 const capsuleCommand = 'run-capsule';
 
@@ -111,4 +116,76 @@ export async function runRemoteFleetCapsule(
     control.removeListener('error', disconnect);
     control.pause();
   }
+}
+
+export function liveBatchRemote(origin: string, timeoutMs: number): BatchRemoteDispatch {
+  const { leaseTtlS, tickS } = loadFleetPoolPolicy();
+  const { repoDir, meshProbeTimeoutS } = loadRemoteUniversePolicy();
+  const leaseMs = leaseTtlS * 1000;
+  const probeMs = meshProbeTimeoutS * 1000;
+  // Compare the Git blob identity so an origin containing credentials stays on HQ.
+  const url = Buffer.from(origin + '\n');
+  const identity = createHash('sha1').update(`blob ${url.length}\0`).update(url).digest('hex');
+  const enterRepo = `cd ${remoteHomePath(repoDir)} && test "$(git config --get remote.origin.url | git hash-object --stdin)" = ${identity}`;
+  const ssh = (host: string, script: string, signal?: AbortSignal) => {
+    if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host)) throw new Error('Invalid batch host name');
+    return spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${meshProbeTimeoutS}`,
+      '-o', `ServerAliveInterval=${Math.min(tickS, meshProbeTimeoutS)}`, '-o', 'ServerAliveCountMax=1',
+      host, `bash -lc ${shellQuote(script)}`], { stdio: ['pipe', 'pipe', 'pipe'], signal });
+  };
+
+  return {
+    leaseMs,
+    async ready(host, signal) {
+      const result = await collectChild(ssh(host, `${enterRepo} && command -v eln`, signal), null, { timeoutMs: probeMs, capBytes: 64 * 1024 });
+      return result.code === 0;
+    },
+    async run(host, goal, signal, renewClaim) {
+      // HQ owns the cell claim. The worker gets the goal without a second cell claim.
+      const { cellId: _cellId, ...payload } = goal;
+      // Enable job control so the background CLI handles SIGINT for stop/cleanup.
+      // Keep the SSH stdin open as an attempt lease. EOF or a missed renewal ends it.
+      const script = [
+        `${enterRepo} || exit 1`,
+        `IFS= read -r -t ${leaseTtlS} goal || exit 255`,
+        'set -m',
+        'eln fleet batch --goals-file - --json <<< "$goal" &',
+        'batch=$!',
+        `while kill -0 "$batch" 2>/dev/null; do
+          if ! IFS= read -r -t ${leaseTtlS} renewal; then
+            kill -INT "$batch" 2>/dev/null
+            wait "$batch"
+            exit 255
+          fi
+        done`,
+        'wait "$batch"',
+      ].join('\n');
+
+      const child = ssh(host, script, signal);
+      const output = collectChild(child, null,
+        { keepStdin: true,
+         timeoutMs: timeoutMs + leaseMs, capBytes: 16 * 1024 * 1024 });
+      const beat = () => { if (!child.stdin.writableNeedDrain) child.stdin.write('\n'); };
+      child.stdin.write(JSON.stringify([payload]) + '\n');
+      let timer: ReturnType<typeof setTimeout>;
+      const renew = () => {
+        if (renewClaim && !renewClaim()) { child.kill(); return; }
+        beat();
+        timer = setTimeout(renew, tickS * 1000);
+      };
+      timer = setTimeout(renew, tickS * 1000);
+      const result = await output.finally(() => clearTimeout(timer));
+      if (result.code === null || result.code === 255) return { state: 'lost', detail: 'worker connection closed' };
+      try {
+        const envelope = (JSON.parse(result.stdout) as { envelopes?: BatchEnvelope[] }).envelopes?.[0];
+        if (envelope && envelope.id === goal.id && typeof envelope.summary === 'string' && Array.isArray(envelope.left)) {
+          return { state: 'finished', envelope };
+        }
+      } catch { /* missing or invalid worker receipt */ }
+      return { state: 'finished', envelope: {
+        id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'failed', left: [],
+        summary: `worker batch exited ${result.code} without a valid receipt${result.stderr.trim() ? `: ${result.stderr.trim().slice(-500)}` : ''}`,
+      } };
+    },
+  };
 }

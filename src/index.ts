@@ -125,6 +125,10 @@ const registerCopilotCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full_
 const registerFleetCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'fleet'
   ? (() => undefined)
   : (require('./cli/fleet-cli.js') as typeof import('./cli/fleet-cli.js')).registerFleetCommands) as typeof import('./cli/fleet-cli.js').registerFleetCommands;
+// RECEIPT-LEDGER-ONE — `eln receipt put` (the one receipt-ledger write door · graphs/policies/receipt-ledger.yaml).
+const registerReceiptCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
+  ? (() => undefined)
+  : (require('./cli/receipt-cli.js') as typeof import('./cli/receipt-cli.js')).registerReceiptCommands) as typeof import('./cli/receipt-cli.js').registerReceiptCommands;
 const registerPrivateLedgerCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
   ? (() => undefined)
   : (require('./cli/private-ledger-commands.js') as typeof import('./cli/private-ledger-commands.js')).registerPrivateLedgerCommands) as typeof import('./cli/private-ledger-commands.js').registerPrivateLedgerCommands;
@@ -367,6 +371,9 @@ const registerRelayCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'relay'
 const registerIncidentCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'incident'
   ? (() => undefined)
   : (require('./cli/incident-cli.js') as typeof import('./cli/incident-cli.js')).registerIncidentCommand) as typeof import('./cli/incident-cli.js').registerIncidentCommand;
+const registerCaseResolveCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'case'
+  ? (() => undefined)
+  : (require('./cli/case-resolve-cli.js') as typeof import('./cli/case-resolve-cli.js')).registerCaseResolveCommand) as typeof import('./cli/case-resolve-cli.js').registerCaseResolveCommand;
 
 
 import { Command, Option } from 'commander';
@@ -3905,6 +3912,7 @@ coordCmd.command('events')
   });
 
 registerIncidentCommand(program);
+registerCaseResolveCommand?.(program);
 
 const selfCmd = program.command('self').description('Self-awareness memory — 외부 도구(Claude Code/Codex)가 구현/변경 이력을 elanous 기억에 주입·회상');
 selfCmd.command('repair-commit-export <pr> <base-head> <child-output> <repo> <outbox>')
@@ -7308,6 +7316,7 @@ program.command('ad [input...]')
 registerDocsCommands(program);
 registerPrivateLedgerCommands(program);
 registerFleetCommands(program);
+registerReceiptCommands(program);
 registerCopilotCommands(program);
 
 // ── ops (운영 관측 — 지금 뭐 도나·이상 없나·상태 전이) ──
@@ -9336,6 +9345,7 @@ if (!INDEX_FAST_ROOT) (require('./cli/work-canvas-cli.js') as typeof import('./c
 if (!INDEX_FAST_ROOT) (require('./cli/autopilot-goal-cli.js') as typeof import('./cli/autopilot-goal-cli.js')).registerAutopilotGoalCommands(program);
 // ANNOUNCE-UPTAKE — `announce status`: per-seat uptake of one federation announce.
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'announce') (require('./cli/announce-cli.js') as typeof import('./cli/announce-cli.js')).registerAnnounceCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'chaos') (require('./cli/chaos-cli.js') as typeof import('./cli/chaos-cli.js')).registerChaosCommands(program);
 // COMMITMENT-CLOSE — `commitment list|done|blocked`: the CLI twin of the CommitmentClose seat tool.
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'commitment') (require('./cli/commitment-cli.js') as typeof import('./cli/commitment-cli.js')).registerCommitmentCommands(program);
 registerStatuslineCommands(program);

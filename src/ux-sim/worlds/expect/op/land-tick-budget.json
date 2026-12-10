@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/land-tick-budget": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "Each refusal class heals itself with an owner row, the next audit verifies the first class, the succession climbs to the think layer, and a dead receiver gets a succession row."
+    }
+  }
+}

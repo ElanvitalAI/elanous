@@ -3,13 +3,36 @@ title: goal-contract@1
 type: object
 required: [contract, core]
 anyOf:
-  - required: [edges]
+  - required: [sim, edges, universe]
     properties:
       edges: { minItems: 1 }
+    not: { required: [edges_none_reason] }
+  # The lint door checks the target paths and the link/map scene for this exception.
   - required: [edges_none_reason]
 properties:
   contract: { const: goal-contract@1 }
   goal: { $ref: '#/$defs/text' }   # stable goal id (cell id · goal doc id · mission id) — the goal life ledger key · core/edge ids are unique inside it
+  sim:
+    type: object
+    required: [device, status]
+    properties:
+      device: { $ref: '#/$defs/text' } # membership in SIM_WORLD_IDS checked by the parser
+      status: { enum: [exists, new] }
+  universe:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      required: [id, universe, event, proof]
+      properties:
+        id: { $ref: '#/$defs/text' }
+        universe: { enum: [test, ops-synthetic] }
+        event: { $ref: '#/$defs/text' }
+        proof:
+          allOf:
+            - { $ref: '#/$defs/proof' }
+            - properties:
+                kind: { enum: [sim, synthetic] }
   core:
     type: array
     minItems: 1

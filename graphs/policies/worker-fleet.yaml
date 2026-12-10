@@ -67,13 +67,19 @@ drivers:
       # SPOT-SHIP-VIA-HQ: a capsule on a preemptible host (ship_to_hq below) — same graph, no PR · its work stays on a local branch HQ ships
       graph-ship: [eln, self, implement, --no-open-pr, --json, --base, 'elanous:default-branch', --feature-file, '{goal_file}']
       eln: [eln, agent, --json, '{goal}']
-      eln-model: [eln, --provider, auto, --model, '{model}', agent, --json, '{goal}']
+      # CHILD-HARNESS-ELN-MODEL-ARGV (12-04 gcp4 → 12-08): the child-harness eln-model runtime keeps no root-only
+      # --provider/--model in the argv — the selected brain rides the child's env as ELANOUS_LLM_MODEL (the one door the
+      # workdir contract sanitizes; eln refuses a --provider before `agent`). params.model stays the registry row's brain.
+      eln-model: [eln, agent, --json, '{goal}']
       # HETERO-M1-WORKGRAPH-RUNTIME (hetero-body@1 · graphs/contracts/hetero-body.yaml work_graph.runtime): a non-code body walks its
       # completion's work graph (graphs/work/<completion>.yaml · missing → the completion's default composition) in its plain work dir
       # — no PR, GitHub never asked (ELAN-DOCUMENT-BODY) · {work_graph} = that file · {work_input} = the graph-run envelope
       # {ask, context, prior}. At its end the body writes elanous/handoff@1 (partial on a goal timeout). Replaces the one-turn
       # `document` agent runtime (no dual path). The brain rides the contract env (ELANOUS_LLM_MODEL).
       work-graph: [eln, graph, run, '{work_graph}', --json, --input, '{work_input}']
+    # runtimes whose brain rides the child env (ELANOUS_LLM_MODEL) instead of an argv {model} slot — the door's brain pick
+    # and the runtime-needs-model refusal treat them the same as an argv slot.
+    model_env: [eln-model]
     # the generic body selector: the deliverable kind an Elan declares (task.organs.deliverable · default code) → the runtime its
     # child-harness body runs. A template names only its kind; which body makes that kind is decided here, for every organ.
     deliverable_runtime:
@@ -208,6 +214,20 @@ refusals:
 observe:
   # one observe call returns at most this many contract events (older ones stay in the watch ledger).
   max_events: 200
+
+
+# WORKER-UNIFY-STALL-DOOR-ONE (§2-7 · #42891 연계) — a stalled registry worker is recovered through the ONE stop door
+# (`worker:<id>` · src/worker/stall-door.ts · one stop-ledger row) by the process that holds its live handle (els serve ·
+# the agent bridge's process); a row another process holds is refused not-owner. Auto-reap takes only a worker that has
+# beaten (a tool step touched its row) on a kind that beats every step — a shell · CLI tab · child harness has no beat, so
+# its quiet long command is never read as a stall.
+stall_door:
+  # Nexus worker kinds whose tool steps are heartbeats (nexus/worker-registry/agent-worker.ts touchWorker).
+  reap_kinds: [inline-agent, pane-agent]
+  # working with no beat for this long = stalled for the door (twice profile.heartbeat_stale_min: the badge warns first).
+  reap_after_min: 40
+  # how often a holding process sweeps (one nexus beat).
+  sweep_every_sec: 60
 
 # WORKER-UNIFY-V2 profile (§19 · 대표 12-03 «워커 통합» — 12-03 incident: ACP hands on gcp3/aws2 read as eln grok tabs, so DSP
 # refused them «grok cap reached» while 93 ready cells waited). Every supervisor (DSP · RUN-DOCTOR · GUARDIAN · OP · KPIs) reads a

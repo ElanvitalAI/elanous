@@ -157,6 +157,7 @@ scenarios:
   - { id: SUP-REVIEW-BOTH-BLOCKED, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   - { id: SUP-REVIEW-NO-RESULT, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   - { id: SUP-REVIEW-ADOPT-STALE, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-HOL-ROUND-CAP, module: src/ux-sim/sim-world/supervisors/review-loop.ts }   # REVIEW-LOOP-HOL-ROUND-CAP
   # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): security-4 judgment ⊕ veto by the judge butler ⊕ the review loop (independent model)
   - { id: JK-SEC-LOOP, module: src/ux-sim/sim-world/supervisors/jud-kingdom-loop.ts }
   - { id: SUP-PLATFORM-KITS-TICK-LOCK, module: src/ux-sim/sim-world/supervisors/platform-kits-consolidate.ts }
@@ -410,6 +411,8 @@ scenarios:
   - { id: SUP-HAND-USAGE-WINDOW, module: src/ux-sim/sim-world/supervisors/hand-usage-window.ts }
   # LAND-STACK-BASE-WAIT (0.4.3 P0) — stacked PRs wait on base (0 base-not-main refuse, 0 incidents), auto-retarget to main + rebuild after base lands, closed base emits close-candidate card
   - { id: LAND-STACK-BASE-WAIT, module: src/ux-sim/sim-world/supervisors/land-stack-base-wait.ts }
+  # CONFLICT-REWORK-AUTO-DISPATCH (OP 12-09 LAND-30) — a semantic-conflict rework head becomes a fleet land-repair goal through the real cell door
+  - { id: CONFLICT-REWORK-AUTO-DISPATCH, module: src/ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.ts }
   # COS-MAIL-TICK-V4 (LOOP-AGENT-V4 · 대표 12-01 «COS 도 v4») — the COS mail tick's ten edges (budget · per-tick cap · wait age · stale info)
   - { id: COS-V4-E1, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
   - { id: COS-V4-E2, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }

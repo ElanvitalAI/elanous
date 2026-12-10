@@ -1,0 +1,7 @@
+apiVersion: elanous/immune@1
+bodies:
+  - { kind: capsule, normal: 'Capsule progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
+  - { kind: ta-pod, normal: 'Pod progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
+  - { kind: hand-tab, normal: 'Hand tab progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
+  - { kind: harness-child, normal: 'Harness child progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }
+  - { kind: subagent, normal: 'Subagent progresses or has a living owner.', thresholdMinutes: 30, owner: GUARDIAN }

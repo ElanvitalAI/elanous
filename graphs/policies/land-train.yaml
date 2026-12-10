@@ -30,6 +30,10 @@ train:
 verify:
   read_retries: 3
   read_retry_sec: 10
+  # TRAIN-INFRA-OUTAGE-NOT-PR-STRIKE (12-09 23:2x KST HQ Wi-Fi/DNS loss: 299 loop-backoff · 70 cards · landed 0 for 50 min):
+  # this many PRs failing a transient read in one pick (or one train's verify) with none readable = ONE outage — no PR strike,
+  # no card · the first readable pick releases the transient-read backoffs. Absent = the old per-PR strike.
+  outage_min_prs: 3
 
 # 12-07 실측에서 낡은 차량의 타입 오류와 병합 충돌이 탑승 뒤 드러나, 합성 전에 신선도를 확인한다.
 freshness:
@@ -43,6 +47,21 @@ freshness:
   # and re-ran the same tsc. 600 s = above the measured tail, under the runner's bound (the runner still answers first when stuck).
   # Each tsc attempt row now carries `sec` (wall time) so this value is re-read from the ledger, not guessed.
   pretsc_timeout_sec: 600
+  # TRAIN-PRETSC-HOST-FIT (12-08 20:39 착지 감사 1위 · src/land-graph/train/pretsc-fit.ts): 1h hold 7 «pre-tsc@minih rc=124» (+3 parked).
+  # train.jsonl 12h pre-tsc: minih 38 attempts · green 23 (p50 244 s · p90 899 s) · timeout 12 · minim5 last 1h green 2–47 s. The pick was
+  # capacity ⊕ RAM order only and a host left the pool per car (2 unmeasured for the SAME car) → every new car paid minih's timeout again.
+  #   fit    = host pre-tsc p90 (green ⊕ red ⊕ timed-out wall time over window_min · ≥ min_samples) ≤ pretsc_timeout_sec · fit_ratio
+  #            keeps its place · unfit hosts ride behind the fit ones by p90 ascending (never dropped · fewer samples = keeps its place)
+  #   bench  = last bench_after pre-tsc attempts on a host all timed out (attempt row rc 124 · older rows: ran the whole budget) → out of the pre-tsc pool for bench_min after the last one
+  #            (all benched → pool unchanged · ledger `train.pretsc-host-fit` allBenched)
+  #   repick = a timed-out pre-tsc (rc 124) re-runs on the next host in the same tick, this many times, before the car is held
+  pretsc_host_fit:
+    window_min: 60
+    min_samples: 3
+    fit_ratio: 0.8
+    bench_after: 2
+    bench_min: 30
+    repick: 1
   # TRAIN-BEHIND-REFRESH (SMART-RECEIPT §4.6 · 12-07 18:38 1h 이탈 26 중 behind 10 · age 4): refresh = a car only behind / old (no
   # conflict) rides — the train merges main ⊕ car, pre-tsc checks it, the same head's receipt stands (no author main merge · no new
   # head · no re-pregate / re-review). Pre-tsc red → pretsc-red divert (a real semantic conflict). divert = the old diversion.

@@ -1,0 +1,17 @@
+# JUDGE-SIGN-PARALLEL — judge butler criterion assessment concurrency policy.
+# Every signing concurrency and failure-degradation number lives here (never hardcoded in TS).
+schema: judge-sign-parallel-policy/1
+version: 1
+
+# Concurrent criterion evaluations per tick (bounded to min_concurrency..max_concurrency).
+concurrency: 4
+min_concurrency: 1
+max_concurrency: 8
+
+# Failure-rate threshold (strictly between 0 and 1): if completed assessments failing with
+# degrade_on reasons exceed this share, degrade concurrency to degrade_concurrency for the remainder of the tick.
+failure_rate_threshold: 0.25
+degrade_concurrency: 1
+degrade_on:
+  - judge_unavailable
+  - judgment_untrusted

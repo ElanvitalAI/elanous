@@ -5,7 +5,9 @@ import { fileMemory } from '../../../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from '../../../guardian-agent/body.js';
 import { runResidentPulse, type PulseDeps } from '../../../guardian-agent/pulse.js';
 import { moveCase, openCase, readCases } from '../../../kit/case-ledger/index.js';
-import { readQueueTreatmentEvents } from '../../../kit/immune/memory-ledger.js';
+import { readMemory, readQueueTreatmentEvents } from '../../../kit/immune/memory-ledger.js';
+import { parseVaccines, vaccineEvents } from '../../../kit/immune/vaccine.js';
+import { parse as parseYaml } from 'yaml';
 import { emptyTrainResult } from '../../../land-graph/train/body.js';
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 import { parseQueue, serveQueue, type QueueLine } from '../../../land-graph/train/queue.js';
@@ -18,6 +20,11 @@ const sourceAt = '2026-12-08T00:00:00.000Z';
 const replaySha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
 
 async function run(ctx: SimWorldScenarioContext, edge: boolean): Promise<SimWorldScenarioOutcome> {
+  return runWith(ctx, edge, null);
+}
+
+/** vaccine = 'shipped' (immune.yaml vaccines[] as shipped) · 'unproven' (same row, proof sha not in history) — no prior case. */
+async function runWith(ctx: SimWorldScenarioContext, edge: boolean, vaccine: 'shipped' | 'unproven' | null): Promise<SimWorldScenarioOutcome> {
   const root = ctx.universeRoot;
   const dir = join(root, 'land-graph');
   const queueFile = join(dir, 'train', 'hq-lane.queue');
@@ -30,13 +37,17 @@ async function run(ctx: SimWorldScenarioContext, edge: boolean): Promise<SimWorl
   writeFileSync(queueFile, edge ? `${pr}|fixture\n` : '');
   // a prior recovery of another car, delivered the live way: an immune-queue receipt case the pulse folds into T-memory
   const prior = String(pr + 1_000_000); const priorAt = new Date('2026-12-07T00:00:00.000Z');
-  openCase(root, { domain: 'immune-queue', id: `queue:${prior}:fixture`, subject: 'fixture prior recovery', owner: 'TRAIN-MANAGER', slaMin: 60, by: 'GUARDIAN', why: 'fixture prior recovery',
+  if (!vaccine) openCase(root, { domain: 'immune-queue', id: `queue:${prior}:fixture`, subject: 'fixture prior recovery', owner: 'TRAIN-MANAGER', slaMin: 60, by: 'GUARDIAN', why: 'fixture prior recovery',
     meta: { signature: { zone: 'queue', antigen: 'car-left-queue', cause: 'unloaded', target: prior }, treatment: { action: 'requeue', target: prior, undo: 'drop-row' }, outcome: 'success', at: priorAt.toISOString(), eventId: 'fixture-prior-recovery', reason: 'fixture prior recovery', simReplaySha: replaySha } }, priorAt);
-  moveCase(root, 'immune-queue', `queue:${prior}:fixture`, 'resolved', { by: 'GUARDIAN', why: 'fixture' }, priorAt);
+  if (!vaccine) moveCase(root, 'immune-queue', `queue:${prior}:fixture`, 'resolved', { by: 'GUARDIAN', why: 'fixture' }, priorAt);
+  // ELAN-IMMUNE-OBSERVE-PATROL: a fresh federation has no memory — the shipped vaccine is the only thing that arms it
+  const shipped = parseVaccines(parseYaml(readFileSync(join(repo, 'graphs/policies/immune.yaml'), 'utf8'))).vaccines;
+  const vaccines = vaccine === 'unproven' ? shipped.map(v => ({ ...v, proof_sha: 'f'.repeat(40) })) : shipped;
+  const vaccineRows = () => (vaccine ? vaccineEvents(vaccines) : []);
   const memory = fileMemory(root, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   const view: GuardianView = { now: at, probes: [], procs: new Map(), registry: new Map(), ready: { total: 0, p0: 0 }, hands: [] };
   const ports: GuardianPorts = { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post: () => 1, audit: () => {} };
-  const deps: PulseDeps = { stateRoot: root, now: at, memory, probes: () => [], fuelSnapshot: () => null, credentials: () => [], scanSecrets: () => [], refreshFuel: () => {}, supervisors: () => [], post: () => 1, heavy: () => ({ view, ports, close: () => {} }), beat: () => {}, onlySub: 'patrol', treatmentEvents: () => readQueueTreatmentEvents(root) };
+  const deps: PulseDeps = { stateRoot: root, now: at, memory, probes: () => [], fuelSnapshot: () => null, credentials: () => [], scanSecrets: () => [], refreshFuel: () => {}, supervisors: () => [], post: () => 1, heavy: () => ({ view, ports, close: () => {} }), beat: () => {}, onlySub: 'patrol', treatmentEvents: () => [...vaccineRows(), ...readQueueTreatmentEvents(root)] };
   let patrolRan = false;
   const patrol = () => { const result = runResidentPulse(deps); patrolRan = result.spawned.includes('patrol') && !!result.subResult; };
   if (edge) {
@@ -70,6 +81,15 @@ async function run(ctx: SimWorldScenarioContext, edge: boolean): Promise<SimWorl
       && after.some(c => c.meta.decision === 'refused' && c.meta.reason === 'subsequently-landed')
       && parseQueue(readFileSync(queueFile, 'utf8')).every(q => q.pr !== pr);
   }
+  if (vaccine) {
+    const armed = readMemory(root).some(r => r.kind === 't-memory' && String(r.body.eventId ?? '').startsWith('vaccine:'));
+    const unarmedRefusal = matching.some(c => c.meta.decision === 'refused' && c.meta.reason === 'replay-unverified');
+    const okV = patrolRan && armed && (vaccine === 'shipped'
+      ? queue.filter(q => q.pr === pr).length === 1 && rawCount === 1 && !!receipt && originalEvidence && verifiedReceipt
+      : rawCount === 0 && !receipt && unarmedRefusal);
+    ctx.recorder.event('immune.vaccine', { pr, vaccine, patrolRan, armed, queued: rawCount, cases: matching.length, verifiedReceipt, unarmedRefusal });
+    return okV ? { ok: true } : { ok: false, reason: 'guardian-immune-vaccine', diff: `vaccine=${vaccine} ran=${patrolRan} armed=${armed} queued=${rawCount} cases=${matching.length} verifiedReceipt=${verifiedReceipt} unarmedRefusal=${unarmedRefusal}` };
+  }
   const ok = patrolRan && (edge ? refused && !receipt && rawCount === 0 : queue.filter(q => q.pr === pr).length === 1 && rawCount === 1 && !!receipt
     && originalEvidence && verifiedReceipt && (ctx.scenarioId !== 'ELAN-IMMUNE-T0-WIRE' || staleRefused));
   ctx.recorder.event('immune.queue-patrol', { pr, edge, patrolRan, queued: rawCount, cases: matching.length, originalEvidence, verifiedReceipt, refused, staleRefused });
@@ -80,4 +100,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'ELAN-IMMUNE-T0-WIRE', title: 'Guardian restores a lost requeued car', engines: ['graph'], run: ctx => run(ctx, false) },
   { id: 'ELAN-IMMUNE-T0-WIRE-EDGE', title: 'Guardian leaves an in-flight car alone', engines: ['graph'], run: ctx => run(ctx, true) },
   { id: 'ELAN-IMMUNE-T0-WIRE-EVENT', title: 'Test-universe completion and queue loss', engines: ['graph'], run: ctx => run(ctx, false) },
+  { id: 'ELAN-IMMUNE-VACCINE-LIVE', title: 'Empty memory armed by the shipped vaccine restores the first lost car', engines: ['graph'], run: ctx => runWith(ctx, false, 'shipped') },
+  { id: 'ELAN-IMMUNE-VACCINE-LIVE-EDGE', title: 'An unproven vaccine leaves the memory unarmed — no treatment', engines: ['graph'], run: ctx => runWith(ctx, false, 'unproven') },
 ];

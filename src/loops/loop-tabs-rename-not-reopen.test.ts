@@ -96,7 +96,7 @@ test('E4: synthetic loop & trigger count changes keep tab IDs invariant via in-p
   ]);
 
   // Pass 1: triggers increased 1 -> 2 and loops increased 1 -> repo agent count -> both tabs rename in place!
-  const pass1 = await reconcileLoopTabs(repoRoot, stateRoot, { els: fake.els, policyPath });
+  const pass1 = await reconcileLoopTabs(repoRoot, stateRoot, { els: fake.els, policyPath, organViewPolicyPath: null });
   expect(pass1.open).toEqual([]);
   expect(pass1.close).toEqual([]);
   expect(pass1.rename?.length).toBe(2);
@@ -118,7 +118,7 @@ test('E4: synthetic loop & trigger count changes keep tab IDs invariant via in-p
     db2.close();
   }
 
-  const pass2 = await reconcileLoopTabs(repoRoot, stateRoot, { els: fake.els, policyPath });
+  const pass2 = await reconcileLoopTabs(repoRoot, stateRoot, { els: fake.els, policyPath, organViewPolicyPath: null });
   expect(pass2.open).toEqual([]);
   expect(pass2.close).toEqual([]);
   expect(pass2.rename).toEqual([{ tab: 'tab-triggers-stable', kind: 'triggers', count: 3, title: '⏱ triggers (3)' }]);
@@ -126,7 +126,7 @@ test('E4: synthetic loop & trigger count changes keep tab IDs invariant via in-p
   expect(fake.panes().find((p) => p.tab === 'tab-triggers-stable')?.title).toBe('⏱ triggers (3)');
 
   // Pass 3: already in sync -> zero renames, zero opens, zero closes!
-  const pass3 = await reconcileLoopTabs(repoRoot, stateRoot, { els: fake.els, policyPath });
+  const pass3 = await reconcileLoopTabs(repoRoot, stateRoot, { els: fake.els, policyPath, organViewPolicyPath: null });
   expect(pass3.open).toEqual([]);
   expect(pass3.close).toEqual([]);
   expect(pass3.rename).toBeUndefined();

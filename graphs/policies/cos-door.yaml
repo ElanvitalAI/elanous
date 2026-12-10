@@ -20,6 +20,12 @@ stale_after_min: 15
 # opens `loop-stalled:steward-mail`. Stale past stale_open_after_min (or never ticked) → the old fail-open (every row to OP).
 stale_mode: first-class
 stale_open_after_min: 120
+# OP-ELAN-TERMINAL-RETIRE T3b (대표 12-09 08:5x «eln OP 탭 은퇴» · seat-state/OP/OP-SUPER-ELAN-1209.md): who reads OP's box.
+#   tab   = the eln OP seat tab reads it (today): ① urgent · an unknown wake-now · no router verdict stay at OP.
+#   organ = no tab — those rows go to COS at once (door-tier:urgent · the OP organ's captain intake → owner / CEO tick). Only crown
+#           mail stays at OP = the Director's box (Claude OP reads `eln msg list --to OP`) ⊕ the pass senders' cards ⊕ the stale-steward
+#           first-class lane (lost 0 while COS is down). T4 flips this line in the same tick the tab closes (els pane close).
+seat_reader: organ
 urgent_reasons: [crown, p0]
 important_reasons: [hand, decision, hq-reason]
 # senders whose mail to OP always passes (OP itself · the steward and its old address · CLAUDE-OP = the CEO's proxy seat)
@@ -48,9 +54,7 @@ signal_owner_batch:
   batch_window_min: 30
   loop_bus_kinds: [commitment, status]
   immediate_wake_reasons: [crown, p0]
-  kpi_targets:
-    op_inbound_per_hour_max: 10
-    mail_trigger_turn_ratio_max: 0.30
+  kpi_targets: cos-capacity
   ceo_baselines:
     op_inbound_per_hour: 33
     mail_trigger_turn_ratio: 0.67

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-SPAWN-FIRST-RUN-PASS": {
+      "expect": "green",
+      "greenSince": "HAND-SPAWN-FIRST-RUN-AUTO",
+      "reason": "Actual spawnHand advances the dialogs before sending the first prompt."
+    },
+    "hands/HAND-SPAWN-FIRST-RUN-STUCK": {
+      "expect": "green",
+      "greenSince": "HAND-SPAWN-FIRST-RUN-AUTO",
+      "reason": "Actual spawnHand declines collection and refuses an unchanging dialog."
+    }
+  }
+}

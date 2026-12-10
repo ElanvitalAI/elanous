@@ -3,6 +3,7 @@
 // is the record). Every port fails soft: a broken policy file returns null (the caller keeps its pre-incident behavior and
 // says so), a failed mail is retried by the next tick only if the clock climbs again (the case row keeps the step).
 import type { IncidentIo, IncidentMailKind, IncidentNotice } from './index.js';
+import { recordIntake } from '../cos-capacity/live.js';
 import { loadIncidentPolicy } from './index.js';
 
 export interface IncidentMailMeta {
@@ -97,7 +98,7 @@ export function msgStoreMail(from: string): (key: string, to: string, body: stri
 export function liveIncidentIo(
   stateRoot: string,
   mail: (key: string, to: string, body: string, meta?: IncidentMailMeta) => unknown,
-  opts: { domain?: string; card?: (n: IncidentNotice) => void } = {},
+  opts: { domain?: string; card?: (n: IncidentNotice) => void; intakeSender?: string; intake?: boolean } = {},
 ): IncidentIo | null {
   const { policy } = loadIncidentPolicy();
   if (!policy) return null;
@@ -105,13 +106,25 @@ export function liveIncidentIo(
     notify(n) {
       try {
         if (n.kind === 'card') (opts.card ?? spawnIncidentCard)(n);
-        else mail(n.dedupeKey, n.to, n.body, {
-          mailKind: n.mailKind,
-          actionRequired: n.actionRequired,
-          ...(n.deadlineAt ? { deadlineAt: n.deadlineAt } : {}),
-          threadRef: n.threadRef,
-          incidentKey: n.key,
-        });
+        else {
+          const row = n.to === 'OP' && n.role === 'owner' && opts.intake !== false ? recordIntake(stateRoot, {
+            id: n.dedupeKey, at: Date.now(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
+            kind: n.key, incident_key: n.key, body: n.body,
+          }) : null;
+          // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
+          // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
+          // ownerless row (no real liaison actor) keeps the original recipient instead of an unread placeholder inbox.
+          const owner = row && row.decision !== 'op' && row.reason !== 'ownerless' && row.owner && row.owner !== n.to ? row.owner : null;
+          const to = owner ?? n.to;
+          const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
+          mail(n.dedupeKey, to, to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`, {
+            mailKind: n.mailKind,
+            actionRequired: n.actionRequired,
+            ...(n.deadlineAt ? { deadlineAt: n.deadlineAt } : {}),
+            threadRef: n.threadRef,
+            incidentKey: n.key,
+          });
+        }
       } catch { /* fail-soft */ }
     },
     fanout(e) { liaisonBusFanout(stateRoot, e); } };

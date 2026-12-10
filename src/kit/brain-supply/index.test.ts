@@ -1,0 +1,98 @@
+// BRAIN-SUPPLY-RECEIPT scenes — the one launch ticket: seed ⊕ one-tool ping → receipt · the next brain on a failed ping ·
+// refusal with every reason · the paid path never tried. Expectations are literals, not product constants.
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { brainLadder, issueBrainReceipt, parseSupplyContract, receiptLive, supplyContractsPath, type BrainEntry, type PingResult, type Requisition, type SupplyContract } from './index';
+import { resolveBrain } from './live';
+
+const CONTRACT = `
+version: 1
+shapes:
+  code: { brain: { needs: [tools], ladder: [r-opus, r-gem, r-codex] }, receipt_ttl_min: 20 }
+  paid: { brain: { needs: [tools], ladder: [r-credits] }, receipt_ttl_min: 20 }
+ping_timeout_s: 5
+default_shape: code
+`;
+// a fake route table (the live resolver reads the LLM catalog)
+const ROUTES: Record<string, BrainEntry> = {
+  'r-opus': { name: 'r-opus', model: 'agy:opus-x', billing: 'subscription' },
+  'r-gem': { name: 'r-gem', model: 'agy:gem-x', billing: 'subscription' },
+  'r-codex': { name: 'r-codex', model: 'codex-x', provider: 'openai-codex', billing: 'subscription' },
+  'r-credits': { name: 'r-credits', model: 'codex-x', provider: 'openai-codex', billing: 'credit' },
+};
+const contract = (): SupplyContract => { const r = parseSupplyContract(CONTRACT); expect(r.errors).toEqual([]); return r.contract!; };
+const NOW = Date.parse('2026-12-09T01:00:00Z');
+function port(results: Record<string, PingResult>) {
+  const pinged: string[] = [];
+  return { pinged, port: {
+    resolve: (name: string) => ROUTES[name] ?? (/^agy:/.test(name) ? { name, model: name, billing: 'subscription' } : null),
+    seed: (b: BrainEntry) => ({ ELANOUS_LLM_MODEL: b.model, ...(b.provider ? { ELANOUS_LLM_PROVIDER: b.provider } : {}) }),
+    ping: async (b: BrainEntry) => { pinged.push(b.model); return results[b.model] ?? { ok: false, toolCalls: 0, reason: 'not signed in' }; },
+    now: () => NOW,
+  } };
+}
+const req = (over: Partial<Requisition> = {}): Requisition => ({ who: 'fleet-batch@msb1#1', what: 'g1', shape: 'code', how_many: 1, ...over });
+
+describe('brain supply receipt', () => {
+  test('preferred agy brain reaches a tool call → receipt with its seed env, short-lived', async () => {
+    const p = port({ 'agy:opus-x': { ok: true, toolCalls: 1 } });
+    const r = await issueBrainReceipt(req({ brain: 'agy:opus-x' }), contract(), p.port);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect([r.receipt.brain.model, r.receipt.env, r.receipt.expiresAt, p.pinged]).toEqual(['agy:opus-x', { ELANOUS_LLM_MODEL: 'agy:opus-x' }, '2026-12-09T01:20:00.000Z', ['agy:opus-x']]);
+    expect([receiptLive(r.receipt, NOW + 19 * 60_000), receiptLive(r.receipt, NOW + 21 * 60_000)]).toEqual([true, false]);
+  });
+
+  test('12-09 scene: agy answers text but calls no tool → next brain in the same launch, every reason kept', async () => {
+    const p = port({ 'agy:opus-x': { ok: true, toolCalls: 0 }, 'agy:gem-x': { ok: false, toolCalls: 0, reason: 'weekly limit' }, 'codex-x': { ok: true, toolCalls: 1 } });
+    const r = await issueBrainReceipt(req({ brain: 'r-opus' }), contract(), p.port);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.receipt.env).toEqual({ ELANOUS_LLM_MODEL: 'codex-x', ELANOUS_LLM_PROVIDER: 'openai-codex' });
+    expect(r.receipt.attempts.map((a) => [a.model, a.ok, a.reason])).toEqual([
+      ['agy:opus-x', false, 'tool calls 0 — the brain answered but never called a tool'],
+      ['agy:gem-x', false, 'weekly limit'],
+      ['codex-x', true, 'ping reached a tool call'],
+    ]);
+  });
+
+  test('no brain reaches a tool → refused with every attempt (the launch does not start)', async () => {
+    const r = await issueBrainReceipt(req({ brain: 'nope' }), contract(), port({}).port);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.attempts.map((a) => [a.model, a.reason])).toEqual([
+      ['nope', 'unknown brain (not an LLM catalog route or an ACP ref)'],
+      ['agy:opus-x', 'not signed in'], ['agy:gem-x', 'not signed in'], ['codex-x', 'not signed in'],
+    ]);
+    expect(r.refused).toContain('no brain supplied for code');
+    expect(r.requisitionId).toMatch(/^req-[0-9a-f]{12}$/);
+  });
+
+  test('the paid path is never taken — a credit brain is not pinged even when it is the only one', async () => {
+    const p = port({ 'codex-x': { ok: true, toolCalls: 1 } });
+    const r = await issueBrainReceipt(req({ shape: 'paid' }), contract(), p.port);
+    expect([r.ok, p.pinged]).toEqual([false, []]);
+  });
+
+  test('ladder: preferred first, each once · unknown shape → default', () => {
+    expect(brainLadder(req({ shape: 'nope', brain: 'r-gem' }), contract()).names).toEqual(['r-gem', 'r-opus', 'r-codex']);
+  });
+
+  test('the shipped contract parses and every ladder route resolves in the LLM catalog, first rung on a subscription', () => {
+    const r = parseSupplyContract(readFileSync(supplyContractsPath(), 'utf8'));
+    expect(r.errors).toEqual([]);
+    for (const s of Object.values(r.contract!.shapes)) {
+      const brains = s.ladder.map((n) => resolveBrain(n));
+      expect(brains.every((b) => b !== null)).toBe(true);
+      expect(brains[0]!.billing).toBe('subscription');
+    }
+  });
+
+  test('resolver: an ACP catalog route rides as its ACP ref · a cli route as model ⊕ provider', () => {
+    const acp = resolveBrain('agy-claude-opus')!;
+    expect([acp.model.startsWith('agy:'), acp.provider, acp.billing]).toEqual([true, undefined, 'subscription']);
+    const codex = resolveBrain('terra')!;
+    expect([codex.provider, codex.billing]).toEqual(['openai-codex', 'subscription']);
+    expect(resolveBrain('no-such-route')).toBeNull();
+  });
+});

@@ -1,0 +1,34 @@
+# HQ-GIT-FETCH-OFFLOAD (0.4.9 P0 · owner GUARDIAN · 대표 12-09 00:3x «0순위로 안착되게»). ONE reader: src/kit/hq-git-offload/index.ts.
+#
+# S: 12-09 00:2x mshq (18 cores) load 66–118 · git = #1 CPU consumer (avg 220% over a 6-min ps sample). Top sources:
+#    land train / train-manager pure git reads (diff --name-only A...B · merge-base · rev-list --count) re-run every wake for
+#    the same (main, head) pair · HQ `git push <host>:mirror/elanous-agent.git <sha>:refs/elanous/gate/<sha>` packing the
+#    whole history for fresh spot mirrors (pack-objects 60–70% each, many at once) · /tmp/git-smart-* repair worktrees.
+# C: every remote host already fetches GitHub itself (its repo.git / source clones point at the forge); only the gate mirror
+#    (~/mirror/elanous-agent.git, no remote) is fed by HQ pushes. A commit SHA is immutable, so a git read keyed by SHAs
+#    has one answer forever.
+# Q: can the HQ stop being a git server for the fleet and stop recomputing answers it already had?
+# A: (1) mirror_seed — before the HQ pushes gate refs, the host fetches those SHAs from the forge into its own mirror and
+#        writes the gate refs itself; the HQ pushes only what the forge does not have (HQ-only commits).
+#    (2) git_memo — pure git reads (whitelisted shapes, every revision resolved to a SHA) ride the existing shared git-read
+#        cache (kit/git-read-cache): one process computes, the others wait, later callers reuse it.
+# 세 얼굴: 관측 = debug log `hq-git-offload` (seed.forge / seed.push-rest) ⊕ `git-read-cache` computed (pure-git:<key>) / 판단 근거 = this file /
+#          수복과 인계 = a forge fetch that fails falls back to the old HQ push for the rest (never worse than before) · a memo
+#          read error is a miss · enabled:false turns either off without a release.
+version: 1
+
+mirror_seed:
+  enabled: true
+  # Forge URL = https://<git-hygiene.yaml fetch.forge_host>/<repos.repo_root.forge_repo>.git (one source of the forge name).
+  fetch_timeout_ms: 300000
+
+git_memo:
+  enabled: true
+  # Store = the shared git-read cache (src/kit/git-read-cache · single-flight across processes) · TTL = its policy.yaml
+  # ttl_ms.pure_git (disk hygiene only — a SHA-keyed answer never changes).
+  max_output_bytes: 1048576      # larger answers are not stored (they pass through)
+  sweep_every_writes: 200        # one expiry sweep per this many cache writes
+  commands:                      # the only shapes cached (args after `git -C <repo>`) — every positional is a revision
+    merge-base: { flags: ['--is-ancestor'] }
+    rev-list: { flags: ['--count'], require: ['--count'] }
+    diff: { flags: ['--name-only', '--numstat', '--name-status', '-U0', '--no-color', '--no-ext-diff', '--shortstat'] }

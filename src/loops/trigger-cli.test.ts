@@ -94,7 +94,9 @@ describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.ya
   const decl = (graphId: string, owner: string): TriggerDecl => ({ graphId, file: `graphs/${graphId}.yaml`, owner, cron: '*/5 * * * *',
     goal: { kind: 'file-mtime', path: '/tmp/x' }, goalDeadlineMin: 10, maxAttempts: 1, backoffSec: [60], cutoverAfter: 1, staleAfterMin: 30 });
   const seed = (): void => { const db = openTriggerRegistry(dir); try { registerTrigger(db, decl('op-pulse', 'OP')); registerTrigger(db, decl('space-advisor-tc', 'TC')); } finally { db.close(); } };
-  const lsOf = (panes: unknown[], workspaces: unknown[]) => JSON.stringify({ hosts: [], workspaces, remoteWorkspaces: [], tabs: [], panes });
+  // OP-ELAN-VIEW-FU: the OP organ tab (auto_open in graphs/policies/organ-view.yaml) is already open in these worlds — kept, not reopened
+  const ORGAN_TAB = { tab: 'o', title: 'OP', workspace: 'OP', address: 'els:wop/o/p9', command: ['eln', 'loop', 'view', 'op-organ'] };
+  const lsOf = (panes: unknown[], workspaces: unknown[]) => JSON.stringify({ hosts: [], workspaces, remoteWorkspaces: [], tabs: [], panes: [...panes, ORGAN_TAB] });
   const run = async (ls: string, args: string[]): Promise<{ calls: string[][]; errors: string[] }> => {
     const calls: string[][] = [];
     const errors: string[] = [];
@@ -103,7 +105,7 @@ describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.ya
     const prior = process.exitCode;
     try {
       const p = new Command().exitOverride();
-      registerTriggerCommands(p.command('loop'), { root: resolve(import.meta.dir, '../..'), stateRoot: dir, els: (a) => { calls.push(a); return a[0] === 'ls' ? { status: 0, stdout: ls, stderr: '' } : { status: 0, stdout: '', stderr: '' }; } });
+      registerTriggerCommands(p.command('loop'), { root: resolve(import.meta.dir, '../..'), stateRoot: dir, hqHere: true, els: (a) => { calls.push(a); return a[0] === 'ls' ? { status: 0, stdout: ls, stderr: '' } : { status: 0, stdout: '', stderr: '' }; } });
       await p.parseAsync(['loop', 'trigger', 'tabs', ...args], { from: 'user' });
     } finally { console.error = origErr; process.exitCode = prior ?? 0; }
     return { calls, errors };

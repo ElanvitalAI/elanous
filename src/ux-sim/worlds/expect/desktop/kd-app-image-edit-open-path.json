@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KD-APP-IMAGE-EDIT-OPEN-PATH": {
+      "expect": "green",
+      "reason": "pasteImagePath validates and attaches existing pasted photo paths (PNG/JPEG) through the shared image token contract and rejects missing or spoofed files.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

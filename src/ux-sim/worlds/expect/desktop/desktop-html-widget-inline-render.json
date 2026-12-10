@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-HTML-WIDGET-INLINE-RENDER": {
+      "expect": "green",
+      "reason": "An agent's HTML report renders its result in the chat card itself: the card reads the report's HTML and draws it as a sandboxed srcdoc (never allow-same-origin), spans the chat width and follows the page's reported height between the policy bounds (graphs/policies/desktop-html-widget.yaml); when the HTML cannot be read it shows the daemon's headless snapshot PNG with «Open beside chat for detail» (never a blank box); a refused web page is framed by its address; in the desktop's minimal chat a tool's HTML report sits right under the answer instead of vanishing.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

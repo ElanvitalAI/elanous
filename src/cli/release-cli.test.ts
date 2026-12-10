@@ -712,7 +712,9 @@ describe('release checklist CLI', () => {
           security4: 'none',
           proof: { kind: 'test', ref: 'src/cli/release-cli.test.ts', status: 'exists' },
         }],
-        edges_none_reason: 'This fixture covers cross-version title validation.',
+        edges: [{ id: 'E1', case: 'A version without a target path line', expect: 'pinned', proof: { kind: 'test', ref: 'src/cli/release-cli.test.ts', status: 'exists' } }],
+        sim: { device: 'supervisors', status: 'exists' },
+        universe: [{ id: 'U1', universe: 'test', event: 'Retitle the shared cell through the CLI', proof: { kind: 'synthetic', ref: 'bun test src/cli/release-cli.test.ts', status: 'exists' } }],
       }));
       await run('9.9.9', 'add', 'SHARED', '대상 경로: src/release-loop/checklist.ts', '--kind', 'code', '--allow-duplicate-id', '--contract', contractPath);
       await expect(run('9.9.8', 'retitle', 'SHARED', '운영 새 제목', '--strict')).rejects.toThrow('첫 줄 대상 경로');

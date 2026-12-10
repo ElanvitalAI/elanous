@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "landing-repair/NIGHT-CHAIN-DISPOSITION": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "LAND-REPAIR-41102-1: main intent comparison detects repair-required vs superseded and prevents redundant pushes."
+    }
+  }
+}

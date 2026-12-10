@@ -54,7 +54,7 @@ edges:
   - { from: actor, on: outcome, map: { ok: install, busy: done, idle: done, exhausted: report, refused: failed, fail: failed, error: failed } }
   - { from: install, on: outcome, map: { ok: enumerate, fail: report, error: report } }
   - { from: enumerate, on: outcome, map: { ok: remote, fail: report, error: report } }
-  - { from: remote, on: outcome, map: { ok: migrate, fail: report, error: report } }
+  - { from: remote, on: outcome, map: { ok: migrate, fail: migrate, error: report } }
   # BATON-RETURN-NOT-TIED-TO-UPDATE-ALL (대표 12-01 10:2x): every migrate exit — finished · sliced · failed · crashed (error) — passes
   # the baton node, so an OP acting lease handed by this wave is checked for return on every path (and by the server probe).
   - { from: migrate, on: outcome, map: { ok: baton, waiting: baton, fail: baton, error: baton } }

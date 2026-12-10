@@ -1,6 +1,8 @@
 // LLM-CATALOG-LITERALS ratchet (LLM-CATALOG-ONE · CEO 12-03 05:5x) — scanner literals + the tree may not grow over the frozen baseline.
 // Runs on every land through the ratchet preflight (scripts/ratchets/*.test.ts).
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, setDefaultTimeout } from 'bun:test';
+// 출처: PREGATE-RED 44577·44564·44576 (12-09) — repo 전체 스캔 래칫이 부하 호스트에서 5.7~11s · bun 기본 5s 거짓 RED · 동작 무변경 · 상한만
+setDefaultTimeout(60_000);
 import { BASELINE_PATH, countSource, EXEMPT_FILES, growth, readBaseline, scanRepo, shrink, total } from './llm-catalog-literals';
 
 describe('llm-catalog-literals scanner', () => {

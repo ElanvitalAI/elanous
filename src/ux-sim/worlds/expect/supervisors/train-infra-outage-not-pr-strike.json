@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-INFRA-OUTAGE-NOT-PR-STRIKE": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Transient-read outage logs one train.infra-outage with 0 PR strikes, releases transient-read backoffs on first readable pick, and keeps single-PR backoff when below outage threshold."
+    }
+  }
+}

@@ -120,7 +120,7 @@ export function registerGuardianCommands(loop: Command): void {
                 agentId: GUARDIAN_ID, address: 'GUARDIAN', supervisor: 'OP', now: d.now,
                 kpi: { name: 'subs_kpi_breached', target: gp('subs_kpi_breached_max'), dir: 'at_most', unit: '서브' },
                 value: r.elan.value, unobservable: r.elan.unobservable, facts: r.elan.facts, facet: r.elan.facet, acted: r.elan.acted,
-                actions: ['assign-proposal', 'review-cap-raise', 'register-graph', 'flap-hold', 'catalog-mark', 'lease-close', 'swarm-reclaim', 'input-cut', 'vm-burst', 'route-away', 'reap', 'refresh-key', 'refresh-fuel', 'mirror-push', 'lease-renew', ...Object.keys(spec.contract?.graphOrgans ?? {})],
+                actions: ['assign-proposal', 'review-cap-raise', 'register-graph', 'flap-hold', 'catalog-mark', 'lease-close', 'swarm-reclaim', 'input-cut', 'vm-burst', 'route-away', 'reap', 'refresh-key', 'refresh-fuel', 'mirror-push', 'lease-renew', ...(await import('../kit/res-organs/world-rows.js')).WORLD_ACTIONS, ...Object.keys(spec.contract?.graphOrgans ?? {})],
               }, d.stateRoot);
               const post = withVoiceDoor(def.compiled?.voice.door ?? null, ['OP'], d.post);
               for (const i of res.incidents) post(`${i.key}:${d.now.toISOString().slice(0, 10)}`, i.owner, i.detail);
@@ -145,6 +145,109 @@ export function registerGuardianCommands(loop: Command): void {
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   // GUARDIAN-V4: one sub as its own process — the detached pulse launches this; the last stdout line is the result JSON
+  // GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL: one world door action as its own process (the pulse never waits on ssh / onboarding) —
+  // the steps of graphs/policies/guardian-world-rows.yaml with the vars the pulse filled · the result row lands in world-actions.jsonl
+  g.command('world-door <action>').description('GUARDIAN-SUPER-ELAN child: run one world door action (guardian-world-rows.yaml) with --vars JSON; result → world-actions.jsonl')
+    .requiredOption('--vars <json>').option('--json')
+    .action(async (action: string, o: { vars: string; json?: boolean }) => {
+      const wl = await import('../kit/res-organs/world-rows-live.js');
+      const root = stateRoot();
+      const vars = JSON.parse(o.vars) as Record<string, string>;
+      const policy = wl.loadWorldRowsPolicy();
+      const door = policy.doors[action];
+      const wr = await import('../kit/res-organs/world-rows.js');
+      // PIPELINE-OUTPUT-DROP-ESCALATION: a suspicion runs its hypotheses (verify → act on the confirmed · none = the owner gets it)
+      const sus = action === 'suspect' ? wr.hypothesesFor(policy, vars.target ?? '') : null;
+      const r = action === 'suspect'
+        ? (sus ? ((x) => ({ ok: x.confirmed.length > 0, line: x.line, failed: x.confirmed.length ? [] : ['unconfirmed'] }))(wr.runSuspect(sus.hypotheses, { ...vars, owner: sus.owner, graph: (vars.target ?? '').replace(/^tick:/u, ''), measure: (vars.target ?? '').replace(/^pipeline:/u, '') }, policy.forbidArgv, wl.liveDoorExec, policy.pipeline.verifyTimeoutSec, policy.pipeline.unconfirmed))
+          : { ok: false, line: `가설 없음 ${vars.target}`, failed: [action] })
+        : door ? wl.runDoor(door, vars, policy.forbidArgv, wl.liveDoorExec) : { ok: false, line: `문 없음 ${action}`, failed: [action] };
+      const at = new Date().toISOString();
+      if (action === 'spot-onboard' && vars.target) wl.recordOnboard(root, vars.target, at, r.ok, r.failed);
+      wl.appendAct(root, { at, action, target: vars.target ?? '', ok: r.ok, line: `[door] ${r.line}`.slice(0, 300), via: 'auto' });
+      console.log(o.json ? JSON.stringify({ action, ...r }) : `${action} ${vars.target ?? ''} ${r.ok ? 'ok' : 'fail'} — ${r.line}`);
+      if (!r.ok) process.exitCode = 1;
+    });
+  // WORKTREE-CHURN-FSEVENTS (P0 · 대표 12-09 09:3x): the guardian's worktree reclaimer (kit/reap/worktree-reclaim) — idle · clean ·
+  // merged · old trees only · `git worktree remove` (never --force) · dry without --apply · one ledger row per run
+  g.command('worktree-reclaim').description('WORKTREE-CHURN-FSEVENTS: return idle · clean · merged · old git worktrees (guardian-world-rows.yaml worktrees:) — dry unless --apply')
+    .option('--apply').option('--json')
+    .action(async (o: { apply?: boolean; json?: boolean }) => {
+      const wl = await import('../kit/res-organs/world-rows-live.js');
+      const wt = await import('../kit/reap/worktree-reclaim.js');
+      const p = wl.loadWorldRowsPolicy().worktrees;
+      const run = wt.reclaimWorktrees({ repoGit: p.repoGit, originMain: p.originMain, stateRoot: stateRoot(), apply: !!o.apply, nowMs: Date.now(),
+        policy: { minAgeH: p.minAgeH, maxPerRun: p.maxPerRun, keepPrefixes: p.keepPrefixes, countMax: p.countMax } });
+      console.log(o.json ? JSON.stringify(run) : `worktrees ${run.total} · judged ${run.judged} · ${run.apply ? 'removed' : 'would remove'} ${run.removed.length} · kept ${Object.entries(run.kept).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
+    });
+  // LAUNCH-ON-LIVE-SUPPLY (P0 · body half): a launch door asks for a body receipt before it starts anything on a host — receipt or refusal
+  // (수호자 항원) is one line in {stateRoot}/supply/ledger.jsonl · exit 3 = refused (the door must not launch)
+  g.command('body-receipt').description('LAUNCH-ON-LIVE-SUPPLY: issue a body receipt for (host, purpose) from the live supply facts — exit 3 = refused')
+    .requiredOption('--host <h>').requiredOption('--purpose <p>').option('--verify <id>', 'verify an issued receipt for this host instead').option('--json')
+    .action(async (o: { host: string; purpose: string; verify?: string; json?: boolean }) => {
+      const br = await import('../kit/res-organs/body-receipt.js');
+      if (o.verify) { const v = br.verifyBodyReceipt(stateRoot(), o.verify, o.host, Date.now()); console.log(o.json ? JSON.stringify(v) : v.ok ? 'ok' : v.why); if (!v.ok) process.exitCode = 3; return; }
+      const wl = await import('../kit/res-organs/world-rows-live.js');
+      const wt = await import('../kit/reap/worktree-reclaim.js');
+      const { resRoot } = await import('../res-graphs/burst.js');
+      const { seatStateRoot } = await import('../loop-agent/bodies/run-lifecycle-shared.js');
+      const policy = wl.loadWorldRowsPolicy();
+      const nowMs = Date.now();
+      const host = wl.liveHostViews(stateRoot(), resRoot(seatStateRoot()), nowMs).find(h => h.host === o.host) ?? null;
+      const worktrees = (() => { try { return { total: wt.listWorktrees(policy.worktrees.repoGit).length }; } catch { return null; } })();
+      const r = br.judgeBody({ host, worktrees, purpose: o.purpose, nowMs }, policy, policy.bodyReceipt);
+      br.appendSupply(stateRoot(), r);
+      console.log(o.json ? JSON.stringify(r) : r.kind === 'body-receipt' ? `${r.id} ${r.host} ${r.purpose} ~${r.expiresAt}` : `항원 ${r.host} ${r.purpose}: ${r.failed.join(' · ')}`);
+      if (r.kind !== 'body-receipt') process.exitCode = 3;
+    });
+  // GUARDIAN-QUARTERMASTER ⊕ SUPPLY-REQUISITION-SPEC (대표 12-09 10:2x–10:3x): the supply bill — who · what · shape · how_many (⊕ spot_ok ·
+  // brain) → the shape preset (graphs/policies/supply-contracts.yaml) → paired receipts (body ⊕ brain) under one requisition id. One
+  // refusal reason: shape 없음/모름. A body that fails its judge is a 항원 line; a brain on the credit path or off the ladder is refused.
+  g.command('requisition').description('GUARDIAN-QUARTERMASTER: supply bill (who · what · shape · how_many) → paired body ⊕ brain receipts (supply-contracts.yaml) — exit 3 = not supplied')
+    .requiredOption('--who <seat>').requiredOption('--what <id>').requiredOption('--shape <preset>').option('--how-many <n>', 'concurrent bodies', '1')
+    .option('--no-spot', 'no spot bodies').option('--brain <ref>', 'one brain preference').option('--json')
+    .action(async (o: { who: string; what: string; shape: string; howMany: string; spot: boolean; brain?: string; json?: boolean }) => {
+      const { readFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const rq = await import('../kit/res-organs/requisition.js');
+      const br = await import('../kit/res-organs/body-receipt.js');
+      const wl = await import('../kit/res-organs/world-rows-live.js');
+      const wt = await import('../kit/reap/worktree-reclaim.js');
+      const { resRoot } = await import('../res-graphs/burst.js');
+      const { seatStateRoot } = await import('../loop-agent/bodies/run-lifecycle-shared.js');
+      const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
+      const root = stateRoot(); const nowMs = Date.now();
+      const contracts = rq.parseSupplyContracts(readFileSync(join(import.meta.dir, '../../graphs/policies/supply-contracts.yaml'), 'utf8'));
+      const f = rq.fillRequisition({ who: o.who, what: o.what, shape: o.shape, howMany: Number(o.howMany), spotOk: o.spot, ...(o.brain ? { brain: o.brain } : {}) }, contracts, nowMs);
+      const ledger = (row: Record<string, unknown>): void => { const { appendFileSync, mkdirSync } = require('node:fs') as typeof import('node:fs'); mkdirSync(join(root, 'supply'), { recursive: true }); appendFileSync(br.supplyLedgerPath(root), `${JSON.stringify({ ...row, by: 'GUARDIAN' })}\n`); };
+      if ('refused' in f) { ledger({ at: new Date(nowMs).toISOString(), kind: 'requisition-refused', who: o.who, what: o.what, shape: o.shape, why: f.refused }); console.log(o.json ? JSON.stringify(f) : f.refused); process.exitCode = 3; return; }
+      ledger({ at: f.at, kind: 'requisition', id: f.id, who: f.who, what: f.what, shape: f.shape, howMany: f.howMany, spotOk: f.spotOk, brain: f.brain, estCalls: f.preset.estCalls });
+      const policy = wl.loadWorldRowsPolicy();
+      const worktrees = (() => { try { return { total: wt.listWorktrees(policy.worktrees.repoGit).length }; } catch { return null; } })();
+      const views = wl.liveHostViews(root, resRoot(seatStateRoot()), nowMs);
+      const judged = views.map(h => ({ h, r: br.judgeBody({ host: h, worktrees: f.preset.body.worktree ? worktrees : { total: 0 }, purpose: f.preset.body.purpose, nowMs }, policy, { ...policy.bodyReceipt, ttlMin: f.preset.receiptTtlMin }) }));
+      const hosts = rq.pickBodies(judged.filter(x => x.r.kind === 'body-receipt').map(x => ({ host: x.h.host, spot: x.h.spot, loadPerCpu: x.h.load1 !== null && x.h.ncpu ? x.h.load1 / x.h.ncpu : null })), f);
+      const out: Array<Record<string, unknown>> = [];
+      for (const host of hosts) {
+        const body = judged.find(x => x.h.host === host)!.r as import('../kit/res-organs/body-receipt.js').BodyReceipt;
+        const bodyRow = { ...body, requisition: f.id }; ledger({ ...bodyRow, side: 'body' });
+        let brain: Record<string, unknown> = { ok: true, why: 'no brain for this shape' };
+        if (f.preset.brain.use !== 'none') {
+          const r = spawnElanousSync(['llm', 'pick', '--use', f.preset.brain.use, '--host', host, '--json', ...(f.brain ? ['--provider', f.brain.split(':')[0]!] : [])], { encoding: 'utf8', timeout: 60_000 });
+          let pick: { provider?: string; account?: string; model?: string; verdict?: string; why?: string } = {};
+          try { pick = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop() ?? '{}'); } catch { pick = {}; }
+          const allowed = rq.brainAllowed(f.preset, pick.provider ?? null);
+          const subscription = pick.verdict === 'subscription';
+          brain = { ok: allowed.ok && subscription, provider: pick.provider ?? null, account: pick.account ?? null, model: pick.model ?? null, verdict: pick.verdict ?? null, why: !subscription ? `verdict ${pick.verdict ?? '?'} — not the subscription path (${pick.why ?? ''})`.slice(0, 160) : allowed.why };
+        }
+        ledger({ at: new Date(nowMs).toISOString(), kind: brain.ok ? 'brain-receipt' : 'antigen', side: 'brain', requisition: f.id, host, ...brain });
+        out.push({ host, body: body.id, brain });
+      }
+      const supplied = out.filter(x => (x.brain as { ok: boolean }).ok).length;
+      const res = { requisition: f.id, shape: f.shape, howMany: f.howMany, supplied, bodies: out, refusedHosts: judged.filter(x => x.r.kind !== 'body-receipt').length };
+      console.log(o.json ? JSON.stringify(res) : `${f.id} ${f.shape} ×${f.howMany} → ${supplied} supplied ${out.map(x => `${x.host}(${(x.brain as { ok: boolean; account?: string }).ok ? (x.brain as { account?: string }).account ?? 'no-brain' : '두뇌 거절'})`).join(' · ')}`);
+      if (supplied < f.howMany) process.exitCode = 3;
+    });
   g.command('sub <id>').description('GUARDIAN-V4 child: run ONE sub-agent of agent.yaml and print its result {kpi, actions} as the last line (the pulse harvests it)')
     .action(async (id: string) => {
       const { livePulseDeps, runResidentPulse } = await import('./pulse.js');

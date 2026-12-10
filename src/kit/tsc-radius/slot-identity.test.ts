@@ -28,3 +28,23 @@ test('file ledger exposes actual process identity where proc is available', () =
     if (process.platform === 'linux') expect(pidIdentity(process.pid)).toMatch(/^[^:]+:\d+$/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// TSC-SLOT-LEAK-RECLAIM (12-09 22:5x KST): minim5 held 41 of 48 GB for protected entries whose launchers died before its boot —
+// every train tsc shard waited wait_sec then «no-free-slot». Inside the lease a protected dead owner still holds (descendants);
+// past it the plain rule applies: dead = reclaimed · alive with a proven different identity = reclaimed · unknown = retained.
+test('protected entry: held inside the lease, reclaimed past it when the owner is dead or proven reused', () => {
+  const kept: SlotEntry = { ...entry, retainOnOwnerDeath: true };
+  expect(liveEntries([kept], 1, () => false, policy, () => undefined)).toEqual([kept]);
+  expect(liveEntries([kept], expired, () => false, policy, () => undefined)).toEqual([]);
+  expect(liveEntries([kept], expired, () => false, policy)).toEqual([]);
+  expect(liveEntries([kept], expired, () => true, policy, () => 'boot:new')).toEqual([]);
+  expect(liveEntries([kept], expired, () => true, policy, () => 'boot:start')).toEqual([kept]);
+  expect(liveEntries([kept], expired, () => true, policy, () => undefined)).toEqual([kept]);
+  expect(liveEntries([kept], expired, () => true, policy)).toEqual([kept]);
+});
+
+test('process identity is stable for a live pid on this platform', () => {
+  const a = pidIdentity(process.pid);
+  expect(a).toBeDefined();
+  expect(pidIdentity(process.pid)).toBe(a);
+});

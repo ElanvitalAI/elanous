@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/LIVE-OUTCOME-DONE-WHEN-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "LIVE-OUTCOME-DONE-WHEN-1: rejects simulation-only, non-zero-hint, mismatched-head, and non-passing receipts while accepting real-host zero-hint PR-head passes."
+    }
+  }
+}

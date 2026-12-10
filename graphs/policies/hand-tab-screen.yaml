@@ -45,5 +45,31 @@ classes:
   no-work:
     - "일감 0"
 
+# First-run dialogs handled only by hand spawn. Keys use els pane send-keys.
+first_run:
+  max_transitions: 8
+  prompt_signatures: ["›", "Type your message", "Ask anything"]
+  screens:
+    first-run-data-collection-yes-selected:
+      signatures: ["❯ Yes\n  No", "› Yes\n  No"]
+      requires: ["Help improve", "data collection", "usage statistics"]
+      keys: [Down, Enter]
+    first-run-data-collection-no-selected:
+      signatures: ["  Yes\n❯ No", "  Yes\n› No"]
+      requires: ["Help improve", "data collection", "usage statistics"]
+      keys: [Enter]
+    first-run-data-collection-unknown:
+      signatures: ["Help improve", "data collection", "usage statistics"]
+      keys: []
+    first-run-terms:
+      signatures: ["Terms of Service", "terms of service"]
+      keys: [Enter]
+    first-run-theme:
+      signatures: ["Choose a theme", "Select a theme"]
+      keys: [Enter]
+    first-run-onboarding:
+      signatures: ["Press Enter to continue", "Welcome to Antigravity"]
+      keys: [Enter]
+
 # llm-error-stopped 손탭에 치는 이어가기 한 줄.
 resume_text: "직전 요청이 Could not process 로 멈췄습니다. 하던 칸을 이어서 진행하세요."

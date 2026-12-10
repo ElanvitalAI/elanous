@@ -34,14 +34,16 @@ export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy
 
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
  *  a landed head the judge butler asked a security-only judgment for (`scope: security-4` · `cell` = the cell it judges). */
-export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string }
+export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string
+  /** REVIEW-LOOP-HOL-ROUND-CAP: a judge-butler request on a landed head (no open PR to rework) · absent = an open PR's wait. */
+  readonly postLand?: true }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the ONE review ledger (scope security-4) that still need a
  *  review — requested, or a result that reviewed nothing (failed · overload: the loop's retry/overload rules bound them) — oldest first. */
 export function judgeRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>): ReviewWait[] {
   return proj.list
     .filter(e => e.scope === 'security-4' && (e.state === 'requested' || (e.state === 'result' && !e.reviewed)))
-    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, scope: 'security-4', ...(e.cell ? { cell: e.cell } : {}) }))
+    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, scope: 'security-4', postLand: true as const, ...(e.cell ? { cell: e.cell } : {}) }))
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
@@ -107,6 +109,22 @@ export function reviewWaitsFromLedger(rows: ReadonlyArray<{ at?: string; pr?: nu
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
+/** REVIEW-CAP-ZERO-1209 E3 (12-09 22:0x · #44540@cef71 reviewed 4× in 30 min: the land graph's last decision named the old head
+ *  d379, the loop dispatched d379 every ~10 min, `self review` reviewed the current head each time). A wait whose head is a PR's
+ *  recorded stale `old` head is keyed by the head that run reviewed (the PR's current head) · the land graph deciding on any other
+ *  head drops the entry (returned `keep` = the entries still in force). Pure. */
+export function rekeyStaleWaits<W extends { pr: number; head: string }>(waits: readonly W[], headNow: Readonly<Record<string, { old: string; now: string; at: string }>> | undefined):
+  { waits: W[]; keep: Record<string, { old: string; now: string; at: string }> } {
+  const keep: Record<string, { old: string; now: string; at: string }> = {};
+  const out = waits.map(w => {
+    const e = headNow?.[String(w.pr)];
+    if (!e || !(w.head.startsWith(e.old) || e.old.startsWith(w.head))) return w;
+    keep[String(w.pr)] = e;
+    return { ...w, head: e.now };
+  });
+  return { waits: out, keep };
+}
+
 export const runKey = (pr: number, head: string, identity?: string | null): string => `${pr}@${identity ? `id:${identity}` : head.slice(0, 12)}`;
 
 export interface RunRow {
@@ -143,6 +161,14 @@ export interface ReviewLoopState {
   /** TRAIN-REVIEW-SELF-DISPATCH: pr@head12 whose review the door refuses over the r5 cap without an OP allow-list grant — one OP line
    *  each, never a dispatch. */
   overCapNoted?: string[];
+  /** REVIEW-LOOP-HOL-ROUND-CAP (12-10 03:3x: #43890 · #44096 · #44292 dispatched every tick all night — the door refused each
+   *  `waiver-needed` (r5 cap), the settle did not charge a retry, the next tick picked the same three heads again · 0 reviews ran):
+   *  run key (PR-own diff identity) → the door's own cap refusal of that head. The plan skips it without a slot, routes it to its
+   *  owner once (over-cap-note · overCapNoted) and reviews again only when a new PR-own diff gives the PR a new key. */
+  capHeld?: Record<string, { pr: number; head: string; at: string; why: string }>;
+  /** REVIEW-CAP-ZERO-1209 E3: PR → the head a stale-head run actually reviewed (`old` = the head the land graph's last decision
+   *  named). A wait still on `old` is keyed by `now` (the PR's current head) — never re-dispatched on the old head. */
+  headNow?: Record<string, { old: string; now: string; at: string }>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
   kpi?: { review_waiting: number; running: number; cap: number | null };
@@ -165,11 +191,47 @@ export function writeReviewLoopState(home: string, s: ReviewLoopState): boolean 
   } catch { return false; }
 }
 
+/**
+ * REVIEW-LOOP-STATE-LOCK (12-09 · #44647 review): every writer of review-loop.json (observe · review · settle · over-cap · waiver,
+ * in this tick or an overlapping one) does its read-modify-write inside ONE lock — a mkdir lock dir next to the state file. A holder
+ * whose pid is gone (same host) or whose lock is older than `staleMs` is broken (archived by rename, never silently reused). Waits up to
+ * `waitMs`, then throws — the caller reports «state busy» and the next tick retries; it never writes outside the lock.
+ */
+export function withReviewLoopStateLock<T>(home: string, fn: () => T, o: { waitMs?: number; staleMs?: number; now?: () => number } = {}): T {
+  const now = o.now ?? Date.now;
+  if (!existsSync(home)) mkdirSync(home, { recursive: true });
+  const dir = `${reviewLoopStatePath(home)}.lock.d`;
+  const { hostname } = require('node:os') as typeof import('node:os');
+  const host = hostname();
+  const deadline = now() + (o.waitMs ?? 15_000);
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'owner.json'), JSON.stringify({ pid: process.pid, host, at: now() }));
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      let owner: { pid?: number; host?: string; at?: number } = {};
+      try { owner = JSON.parse(readFileSync(join(dir, 'owner.json'), 'utf8')) as typeof owner; } catch { /* torn or not yet written */ }
+      const dead = owner.host === host && typeof owner.pid === 'number' && (() => { try { process.kill(owner.pid!, 0); return false; } catch { return true; } })();
+      const old = typeof owner.at === 'number' && now() - owner.at > (o.staleMs ?? 120_000);
+      if (dead || old) { try { renameSync(dir, `${dir}.broken-${now()}-${process.pid}`); } catch { /* another waiter broke it first */ } continue; }
+      if (now() > deadline) throw new Error('review-loop state lock busy');
+      Atomics.wait(nap, 0, 0, 20);
+    }
+  }
+  try { return fn(); } finally {
+    try { const { rmSync } = require('node:fs') as typeof import('node:fs'); rmSync(dir, { recursive: true, force: true }); } catch { /* the stale rule frees it */ }
+  }
+}
+
 /** What a saved review result says (review-results/pr-<PR>-<head12>.json · a completed review only). */
 export interface ReviewResultView extends ReviewProof {
   readonly verdict: string; readonly reviewer: string; readonly fallback?: string;
   /** Security-4 findings (structured securityFindings · securityClass · security-4 category findings without disposition). */
   readonly security: readonly string[];
+  readonly securityReviewed?: boolean;
   readonly mustFix: readonly string[]; readonly shouldFix: readonly string[];
 }
 
@@ -305,7 +367,9 @@ export type Step =
   | { readonly action: 'waiver-card'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string }
   // TRAIN-REVIEW-SELF-DISPATCH: the review door refuses this head over the r5 cap and the PR is not on the OP allow list — one line to
   // the L0 (OP) per head, no dispatch (a dispatch would only be refused again).
-  | { readonly action: 'over-cap-note'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string };
+  // REVIEW-LOOP-HOL-ROUND-CAP: `route` = where the one line goes — `repair` = the PR's rework path (a LAND-REPAIR cell · open PR) ·
+  // `supervisor` = the L0 (a landed head · or the door's prediction with no refusal yet). Absent = supervisor (old steps).
+  | { readonly action: 'over-cap-note'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string; readonly route?: 'repair' | 'supervisor' };
 
 export interface PlanInput {
   readonly waits: readonly ReviewWait[];
@@ -327,7 +391,9 @@ export interface PlanInput {
   readonly overCap?: (pr: number, head: string) => string | null;
 }
 export interface HeldWait { readonly target: string; readonly pr: number; readonly why: string }
-export interface RetryReset { readonly target: string; readonly count: number; readonly reason: 'legacy-counter' | 'train-reask' | 'expired' }
+export interface RetryReset { readonly target: string; readonly count: number; readonly reason: 'legacy-counter' | 'train-reask' | 'expired'
+  /** The failure time the plan saw (compare-and-set: a newer failure recorded since the plan is never wiped). */
+  readonly failedAt?: string }
 export interface Plan { readonly retryResets: RetryReset[]; readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[] }
 
 /** Classify a retry budget using the same reset policy as dispatch. */
@@ -365,7 +431,15 @@ export function planReviewTick(i: PlanInput): Plan {
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
     const count = i.state.retries[k] ?? 0;
     const { exhausted, resetReason } = classifyReviewRetry(count, i.state.retryFailedAt?.[k], w.trainAskedAt, i.now, i.policy);
-    if (resetReason) retryResets.push({ target: k, count, reason: resetReason });
+    if (resetReason) retryResets.push({ target: k, count, reason: resetReason, ...(i.state.retryFailedAt?.[k] ? { failedAt: i.state.retryFailedAt[k] } : {}) });
+    // REVIEW-LOOP-HOL-ROUND-CAP: the door already refused this PR-own diff over its round cap → no slot, no dispatch (the queue
+    // behind it keeps moving) · one owner route per key · a new PR-own diff = a new key = reviewed again.
+    const capped = i.state.capHeld?.[k] ?? Object.entries(i.state.capHeld ?? {}).find(([ck, c]) => c.pr === w.pr && (c.head === w.head || (!ck.includes('@id:') && same(c.head))))?.[1];
+    if (capped) {
+      lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — 리뷰 문이 상한으로 거절(${capped.why}) · 새 PR 고유 diff 전까지 건너뜀`);
+      if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: capped.why, route: w.postLand ? 'supervisor' : 'repair' });
+      waiting += 1; continue;
+    }
     const over = i.overCap?.(w.pr, w.head) ?? null;
     if (over) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — ${over}`);

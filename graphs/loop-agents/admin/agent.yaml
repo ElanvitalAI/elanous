@@ -130,5 +130,8 @@ memory:
 budget:
   llm_turns_per_hour: 2
 levels:
-  start: live
+  # OP 12-09 19:0x: the trigger admin-agent was retired by the 12-09 census (zombie — 0 subjects: the obligations ledger link
+  # points at a file that does not exist) · the agent says so here (lint trigger-retired-live-agent). Back to live = an obligations
+  # ledger exists ⊕ `eln loop trigger revive admin-agent --yes`.
+  start: off
   values: [live, L1, shadow, off]

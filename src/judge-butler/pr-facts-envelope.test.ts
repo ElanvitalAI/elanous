@@ -8,7 +8,10 @@ test('PR facts envelope checks its identity, current inputs, reasons and result'
   try {
     const input: PrFactsInput = { pr: 42, head: 'a'.repeat(40), old: null, policyHash: 'd'.repeat(64), build: 'b'.repeat(40), main: 'c'.repeat(40) };
     expect(prFactsJobInput(prFactsJobParams(input))).toEqual(input);
-    expect(prFactsJobParams({ ...input, build: input.main }).policy).not.toBe(prFactsJobParams(input).policy);
+    // SMART-RECEIPT-ONE: the job identity is the rule hash ⊕ the measured main — a new build (rail install) is the same job.
+    expect(prFactsJobParams({ ...input, build: 'e'.repeat(40) }).policy).toBe(prFactsJobParams(input).policy);
+    expect(prFactsJobParams({ ...input, main: 'e'.repeat(40) }).policy).not.toBe(prFactsJobParams(input).policy);
+    expect(readVerifiedEnvelope(home, { ...input, build: 'e'.repeat(40) })).toEqual({ status: 'miss' });
     expect(readVerifiedEnvelope(home, input)).toEqual({ status: 'miss' });
     const envelope: PrFactsEnvelope = { ...input, schema: 1, kind: 'pr-facts', inputFp: makeInputFp(input),
       host: 'worker', jobKey: 'pr-facts-key', attempt: 1, result: { ownChangeOk: true, ownScenes: [], diffScenes: [] },

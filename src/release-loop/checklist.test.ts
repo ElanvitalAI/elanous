@@ -8,10 +8,11 @@ import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { debug } from '../debug/log.js';
 import { CliUserError } from '../cli/cli-user-error.js';
-import { addItem, assignItem, cellsReferencingDoc, claimItem, checklistEvidenceChain, checklistGate, checklistHistory, cutChecklistGate, devVersion, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseChecklistTargetPaths, parseOwner, parityGap, refRoots, postP0StallAlerts, removeItem, renderRefsStatus, seedFromRoadmap, setItem, setMust, summarize, summarizeChecklist } from './checklist.js';
+import { addItem, assignItem, cellsReferencingDoc, claimItem, checklistEvidenceChain, checklistGate, checklistHistory, cutChecklistGate, devVersion, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseChecklistTargetPaths, parseOwner, parityGap, refRoots, postP0StallAlerts, removeItem, renderRefsStatus, seedFromRoadmap, setItem, setItems, setMust, summarize, summarizeChecklist } from './checklist.js';
 import { registerReleaseCommands } from '../cli/release-cli.js';
 import { collectChecklistEvidenceStages, registerReleaseChecklistReadCommands, type ChecklistEvidenceCommandRunner, type ChecklistEvidenceReader } from '../cli/release-checklist-read-cli.js';
 import * as features from './feature-store.js';
+import type { GoalContract } from '../kit/goal-contract/index.js';
 import { MsgStore } from '../msg/msg-store.js';
 
 const roots: string[] = [];
@@ -297,6 +298,62 @@ describe('release checklist ledger', () => {
     }
   });
 
+  test('contract-only patches preserve saved completion fields', () => {
+    root();
+    const doneProof = { universe: 'test', command: 'bun test first.test.ts second.test.ts' } as const;
+    addItem('9.9.9', { id: 'KEEP', title: 'Existing card', doneCriterion: 'Existing criterion', doneProof });
+    const proof = { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } as const;
+    const contract: GoalContract = {
+      contract: 'goal-contract@1',
+      sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'Contract claim', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof }],
+    };
+    setItem('9.9.9', 'KEEP', { contract }, 'OP');
+    expect(listChecklist('9.9.9').items[0]).toMatchObject({ contract, doneCriterion: 'Existing criterion', doneProof });
+    setItem('9.9.9', 'KEEP', { contract, doneCriterion: 'Replacement', doneProof: null }, 'OP');
+    expect(listChecklist('9.9.9').items[0]).toMatchObject({ doneCriterion: 'Replacement' });
+    expect(listChecklist('9.9.9').items[0]?.doneProof).toBeUndefined();
+  });
+
+  test('a new sim device does not turn the cell completion into the device build (#43818 review r3)', () => {
+    root();
+    const proof = { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } as const;
+    addItem('9.9.9', { id: 'NEWDEV', title: 'New device cell', contract: {
+      contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'new' },
+      core: [{ id: 'C1', claim: 'The real work', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof }],
+    } as GoalContract });
+    const item = listChecklist('9.9.9').items.find((i) => i.id === 'NEWDEV')!;
+    expect(item.contract?.core.map((row) => row.id)).toEqual(['C0', 'C1']);
+    expect(item.doneCriterion).toBe('The real work (+1 core with its own proof in contract)'); // C0 keeps its own build proof
+    expect(item.doneProof).toEqual({ universe: 'sim', command: "eln sim run 'supervisors/GOAL-CONTRACT-DOOR'" });
+  });
+
+  test('a bulk contract-only set keeps each card\'s own completion fields (#43818 review: the patch is per card)', () => {
+    root();
+    const proofA = { universe: 'test', command: 'bun test a.test.ts' } as const;
+    const proofB = { universe: 'sim', command: 'eln sim run supervisors/GOAL-CONTRACT-DOOR' } as const;
+    addItem('9.9.9', { id: 'BULK-A', title: 'A', doneCriterion: 'A criterion', doneProof: proofA });
+    addItem('9.9.9', { id: 'BULK-B', title: 'B', doneCriterion: 'B criterion', doneProof: proofB });
+    addItem('9.9.9', { id: 'BULK-C', title: 'C' });
+    const proof = { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } as const;
+    const contract: GoalContract = {
+      contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'Contract claim', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof }],
+    };
+    setItems('9.9.9', ['BULK-A', 'BULK-B', 'BULK-C'], { contract }, 'OP');
+    const by = new Map(listChecklist('9.9.9').items.map((i) => [i.id, i]));
+    expect(by.get('BULK-A')).toMatchObject({ doneCriterion: 'A criterion', doneProof: proofA, contract });
+    expect(by.get('BULK-B')).toMatchObject({ doneCriterion: 'B criterion', doneProof: proofB, contract });
+    // a card with no completion takes the contract's own completion, and only that card
+    expect(by.get('BULK-C')).toMatchObject({ doneCriterion: 'Contract claim', contract });
+  });
+
   test('CELL-PATH-GATE: shadow warning names missing origin/main paths and existing title/ref/merged PR candidates', () => {
     const existing = new Set(['src/real.ts', 'src/ref.ts', 'src/merged.ts', 'src/view.vue', 'bin/eln', 'Makefile']);
     const deps = {
@@ -364,7 +421,7 @@ describe('release checklist ledger', () => {
     addItem('9.9.9', { id: 'TWO', title: 'two cores', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [
       { id: 'C1', claim: 'First claim', security4: 'none', proof: proof('src/release-loop/checklist.test.ts') },
       { id: 'C2', claim: 'Second claim', security4: 'none', proof: proof('src/release-loop/feature-store.test.ts') },
-    ], edges: [], edges_none_reason: 'Two-core projection fixture' } });
+    ], sim: { device: 'supervisors', status: 'exists' }, edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }], universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }] } });
     const two = listChecklist('9.9.9').items.find((item) => item.id === 'TWO')!;
     expect(two.doneProof).toEqual({ universe: 'test', command: "bun test 'src/release-loop/checklist.test.ts'" });
     expect(two.doneCriterion).toBe('First claim (+1 core with its own proof in contract)');
@@ -372,15 +429,25 @@ describe('release checklist ledger', () => {
     addItem('9.9.9', { id: 'SHARED', title: 'shared proof', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [
       { id: 'C1', claim: 'First claim', security4: 'none', proof: proof('src/release-loop/checklist.test.ts') },
       { id: 'C2', claim: 'Second claim', security4: 'none', proof: proof('src/release-loop/checklist.test.ts') },
-    ], edges: [], edges_none_reason: 'Shared-proof projection fixture' } });
+    ], sim: { device: 'supervisors', status: 'exists' }, edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }], universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }] } });
     expect(listChecklist('9.9.9').items.find((item) => item.id === 'SHARED')?.doneCriterion).toBe('First claim · Second claim');
+    const withCommand = (command: string) => ({ ...proof('src/release-loop/checklist.test.ts'), command });
+    addItem('9.9.9', { id: 'CMD', title: 'same file, other command', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [
+      { id: 'C1', claim: 'First claim', security4: 'none', proof: withCommand("bun test src/release-loop/checklist.test.ts -t 'first'") },
+      { id: 'C2', claim: 'Second claim', security4: 'none', proof: withCommand("bun test src/release-loop/checklist.test.ts -t 'second'") },
+    ], sim: { device: 'supervisors', status: 'exists' }, edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }], universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }] } });
+    const cmd = listChecklist('9.9.9').items.find((item) => item.id === 'CMD')!;
+    expect(cmd.doneCriterion).toBe('First claim (+1 core with its own proof in contract)');
+    expect(cmd.doneProof?.command).toBe("bun test src/release-loop/checklist.test.ts -t 'first'");
   });
 
   test('CELL-PATH-GATE: dispatch kind persists apart from screen/postpub and leaves release gates unchanged', () => {
     root();
     addItem('9.9.9', { id: 'SCREEN', title: 'screen', kind: 'screen', dispatchKind: 'ops' });
     addItem('9.9.9', { id: 'POST', title: 'postpub', kind: 'postpub', dispatchKind: 'measure', priority: 'P0', doneProof: { universe: 'ops-synthetic', command: 'eln sim run postpub' } });
-    addItem('9.9.9', { id: 'CODE', title: 'code', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'The fixture completes', security4: 'none', proof: { kind: 'test', ref: 'src/release-loop/checklist.test.ts', status: 'exists' } }], edges: [], edges_none_reason: 'Single fixture branch' } });
+    addItem('9.9.9', { id: 'CODE', title: 'code', dispatchKind: 'code', contract: { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'The fixture completes', security4: 'none', proof: { kind: 'test', ref: 'src/release-loop/checklist.test.ts', status: 'exists' } }], sim: { device: 'supervisors', status: 'exists' },
+      edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }] } });
     setItem('9.9.9', 'SCREEN', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
     setItem('9.9.9', 'CODE', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
     const rows = listChecklist('9.9.9').items;

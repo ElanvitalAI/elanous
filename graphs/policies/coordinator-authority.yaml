@@ -1,0 +1,23 @@
+# Coordinator authority (TC · UX · MK super Elans · src/kit/elan-organ/coordinator-observe.ts) — what each organ may decide, through
+# which door, how often, how it is undone and verified. CEO 12-09 17:0x «TC 에 수호자급 능력과 결정권 · 연방 항상성을 위한 길».
+# Homeostasis: every decision is one Rx row (kit/elan-ledger) — verify predicate on the organ's KPI · due · succession
+# <organ> → OP → DIRECTOR (an unverified row climbs to OP = the OP audit) · a door that touches hosts · brains · spot is the
+# guardian's (mode guardian: the organ writes the Rx to GUARDIAN, never acts) · per_hour_max caps the organ's own rows.
+# mode: prescribe = an Rx row to the door's owner (live) · act = the organ runs the door itself (needs a door contract — none yet)
+#       guardian = Rx to GUARDIAN only.
+organs:
+  tc:
+    decisions:
+      assign:        { mode: prescribe, owner: DSP, door: 'eln work next --seat TC', per_hour_max: 30, undo: 'eln release checklist unassign <cell>', verify: 'oldest_cell_wait_min / seat_cells_waiting back under target' }
+      decompose:     { mode: prescribe, owner: TC, door: 'elan captain decompose (eln elan organs --run tc --mission)', per_hour_max: 6, undo: 'drop the piece cells', verify: 'first piece lands within 24 h' }
+      relaunch:      { mode: prescribe, owner: RUN-DOCTOR, door: 'eln mission relaunch', per_hour_max: 10, undo: 'cancel the relaunch', verify: 'progress signal within 30 min' }
+      brain-swap:    { mode: guardian, owner: GUARDIAN, door: 'guardian brain route', per_hour_max: 4, undo: 'restore the route', verify: 'guardian Rx ledger' }
+      reviewer-swap: { mode: prescribe, owner: REVIEW-LOOP, door: 'review-loop reviewer', per_hour_max: 10, undo: 'original reviewer', verify: 'verdict on the same head' }
+      land-repair:   { mode: prescribe, owner: TRAIN-MANAGER, door: 'land repair lane', per_hour_max: 10, undo: 'revert the repair commit', verify: 'same-head receipt ⊕ ready' }
+      close:         { mode: prescribe, owner: TC, door: 'eln git / release checklist close', per_hour_max: 20, undo: 'reopen', verify: 'no recurrence in 24 h' }
+  ux:
+    decisions:
+      assign:        { mode: prescribe, owner: DSP, door: 'eln work next --seat UX', per_hour_max: 10, undo: 'eln release checklist unassign <cell>', verify: 'oldest_cell_wait_min / seat_cells_waiting back under target' }
+  mk:
+    decisions:
+      assign:        { mode: prescribe, owner: DSP, door: 'eln work next --seat MK', per_hour_max: 6, undo: 'eln release checklist unassign <cell>', verify: 'oldest_cell_wait_min / seat_cells_waiting back under target' }

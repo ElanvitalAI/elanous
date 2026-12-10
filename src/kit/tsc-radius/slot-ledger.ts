@@ -7,12 +7,15 @@ export type SlotVerdict = { ok: true; why: string; capGb: number; usedGb: number
 /** Legacy ports use lease expiry; identity-aware ports retain uncertain holders and reclaim only a proven reused PID. */
 export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (pid: number) => boolean, policy: TscRadiusPolicy['slots'], identity?: (pid: number) => string | undefined): SlotEntry[] {
   return entries.filter((e) => {
-    // A dead or reused launcher PID says nothing about surviving compiler descendants.
-    // Protected entries require explicit release, or operator recovery after verifying the whole process tree.
-    if (e.retainOnOwnerDeath) return true;
+    // A dead or reused launcher PID says nothing about surviving compiler descendants — inside the lease.
+    // TSC-SLOT-LEAK-RECLAIM (12-09 22:5x KST · TRAIN-MERGE-STALL-1209): «protected forever» leaked every killed / rebooted
+    // launcher's slot (macOS has no /proc identity): minim5 held 41 of 48 GB for pids dead since before its boot · msb1 167 GB ·
+    // every train tsc shard waited the full wait_sec → no-free-slot → re-host (≈18 min per train · 2 merges/h). A compiler
+    // descendant is bounded by its runner's timeout (≤ lease), so past the lease a protected entry is the plain rule below.
+    if (e.retainOnOwnerDeath && now - e.startedAt < policy.leaseSec[e.kind] * 1000) return true;
     if (!alive(e.pid)) return false;
     if (now - e.startedAt < policy.leaseSec[e.kind] * 1000) return true;
-    if (!identity) return false;
+    if (!identity) return e.retainOnOwnerDeath === true;
     const current = identity(e.pid);
     return !e.processIdentity || !current || current === e.processIdentity;
   });

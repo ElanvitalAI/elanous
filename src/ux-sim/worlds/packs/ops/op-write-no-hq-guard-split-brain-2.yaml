@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN-2
+    module: src/ux-sim/sim-world/ops/op-write-no-hq-guard-split-brain-2.ts

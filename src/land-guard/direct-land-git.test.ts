@@ -10,6 +10,7 @@ import {
   classifyGhQuotaFailure,
   directLandQuotaIncidentPath,
   executeDirectLandGitFirst,
+  defaultDirectLandGit,
   readPrMetaViaGit,
   type DirectLandQuotaIncident,
 } from './direct-land-git.js';
@@ -352,6 +353,36 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
 
     expect(classifyGhQuotaFailure(1, '', 'HTTP 400: GraphQL rate limit quota exceeded').isQuota).toBe(true);
     expect(classifyGhQuotaFailure(1, '', 'merge conflict on branch').isQuota).toBe(false);
+  });
+
+  test('PREFLIGHT-FETCH-LOCK: one «cannot lock ref» is retried; a persistent lock is requeue, never refused', () => {
+    const { repo, headSha } = setupPrRepo(44755);
+    let locks = 1;
+    const git = (cwd: string, args: readonly string[], timeoutMs: number) => {
+      if (args[0] === 'fetch' && locks > 0) {
+        locks -= 1;
+        return { ok: false, status: 1, stdout: '', stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at abc" };
+      }
+      return defaultDirectLandGit(cwd, args, timeoutMs);
+    };
+    const once = readPrMetaViaGit({ repo, pr: 44755, expectedHead: headSha, snapshotRow: null, git });
+    expect(once.ok).toBe(true);
+    expect(locks).toBe(0);
+
+    const stuck = (_cwd: string, args: readonly string[]) => args[0] === 'fetch'
+      ? { ok: false, status: 1, stdout: '', stderr: "error: cannot lock ref 'refs/remotes/origin/main'" }
+      : { ok: true, status: 0, stdout: `${headSha}\trefs/pull/44755/head\n`, stderr: '' };
+    const held = readPrMetaViaGit({ repo, pr: 44755, expectedHead: headSha, snapshotRow: null, git: stuck });
+    expect(held.ok).toBe(false);
+    if (!held.ok) {
+      expect(held.hold).toBe(true);
+      expect(held.code).toBe('fetch-failed');
+    }
+    const land = executeDirectLandGitFirst({
+      repo, pr: 44755, expectedHead: headSha, snapshotRow: null, git: stuck, hqDeps: holderDeps(),
+    });
+    expect(land.ok).toBe(false);
+    if (!land.ok) expect(land.outcome).toBe('requeue');
   });
 
   test('fail-closed on non-main base and head mismatch with 0 gh calls', () => {

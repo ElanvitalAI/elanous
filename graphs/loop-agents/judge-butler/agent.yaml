@@ -79,6 +79,10 @@ policies:
   # sign starts (the rest runs first next tick · state.signCarry); voice turns get the room left (≈ brain_timeout_sec each).
   tick_wall_budget_sec: 1440
   tick_tail_reserve_sec: 300
+  # JUDGE-BUTLER-PRESIGN-TIME (12-07 11:33Z last-tick: queue 192 · body 559 s · 95 signs deferred — ~14 min went before the body):
+  # the sign pass's share measured from the body start. Collect's hard budget shrinks so the body starts with this ⊕ tail left;
+  # the sign deadline = body start + this (≥ wall − tail · ≤ wall). budget.phases in last-tick.json names the slow phase.
+  tick_sign_min_sec: 600
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40

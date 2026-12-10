@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: IMMUNE-TKILLER
+    module: src/ux-sim/sim-world/land/immune-tkiller.ts
+  - id: IMMUNE-TKILLER-EDGE
+    module: src/ux-sim/sim-world/land/immune-tkiller.ts
+  - id: IMMUNE-TKILLER-EVENT
+    module: src/ux-sim/sim-world/land/immune-tkiller.ts

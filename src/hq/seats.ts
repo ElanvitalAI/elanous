@@ -22,6 +22,11 @@ function hqRoot(home = process.env.HOME): string {
   return join(home, 'elanous-hq');
 }
 
+/** OP-ELAN-VIEW-FU: a seat's detached worktree folder (`<hq>/seats/<ROLE>` · the `eln hq seat` layout) · ELANOUS_HQ_ROOT overrides the root. */
+export function hqSeatPath(role: string, env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.ELANOUS_HQ_ROOT || hqRoot(env.HOME), 'seats', role);
+}
+
 // A first fetch or checkout of the real monorepo takes minutes; only fetch gets the long ceiling.
 function git(cwd: string, ...args: string[]): string {
   const result = runGitCommand(cwd, args, { encoding: 'utf8', timeout: args.includes('fetch') ? 1_800_000 : 600_000 });

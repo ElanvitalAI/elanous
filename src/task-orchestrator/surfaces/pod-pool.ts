@@ -802,6 +802,19 @@ export class PodPoolScheduler {
     // The callback only observes the placement — a throwing observer must not leak the slot it was told about.
     try { mode.onPlacement?.(placement); }
     catch (error) { debug.log('pod.pool', 'placement-observer-failed', { member: chosen.member.context, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
+    // RESERVED-R2-CAPSULE-GATE-3 — the observer runs while the placement is still observed: it may flip a hold
+    // (a burst withdraw sets the cloud member's capacity to 0) right as we are about to admit onto it. The
+    // post-observation re-check refuses admission with a reason instead of returning a member whose slot is
+    // already withdrawn — the inflight slot is returned, the waiter keeps its place, and the acquire is null.
+    const afterHold = this.memberList.find(item => item.context === chosen.member.context);
+    if (!afterHold || afterHold.capacity <= 0) {
+      this.inflight.set(chosen.member.context, Math.max(0, (this.inflight.get(chosen.member.context) ?? 0) - 1));
+      const reason = `배치 관측 후 hold: ${chosen.member.context} 상한이 ${afterHold?.capacity ?? 0} — 새 입장 거절(관측 중 철회)`;
+      debug.log('pod.pool', 'placement-hold-refused', { member: chosen.member.context, capacity: afterHold?.capacity ?? null, placement: placement.reason });
+      onEmpty?.(reason);
+      if (mode.waiterId && !mode.signal?.aborted) this.waitingRequestIds.add(mode.waiterId);
+      return null;
+    }
     return chosen.member;
   }
   release(member: PodPoolMember): void {

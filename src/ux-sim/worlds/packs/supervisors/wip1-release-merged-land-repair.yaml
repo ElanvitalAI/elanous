@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WIP1-RELEASE-MERGED-LAND-REPAIR
+    module: src/ux-sim/sim-world/supervisors/wip1-release-merged-land-repair.ts

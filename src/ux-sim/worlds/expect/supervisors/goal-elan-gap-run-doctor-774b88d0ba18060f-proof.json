@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-RUN-DOCTOR-774B88D0BA18060F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-GAP-RUN-DOCTOR-774B88D0BA18060F: run-doctor exposes diagnose in elan choice/organ tables during re_success_ratio breach and stops naming it missing."
+    }
+  }
+}

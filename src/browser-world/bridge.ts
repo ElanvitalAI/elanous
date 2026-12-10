@@ -37,6 +37,11 @@ export interface MemberPublishRequest {
 export interface WorldPorts {
   /** Publish browser text through the member file publisher. */
   publishMemberPage?(request: MemberPublishRequest): Promise<ToolRun>;
+  /** True when the person pressed Stop — every sharing action is paused until they resume (ELANOUS-BROWSER-EXT-ACCOUNT-8). */
+  stopped?(): boolean;
+  /** Live receipts required before member publishing (ELANOUS-BROWSER-EXT-ACCOUNT-8): account pairing and a vault fill for the handle.
+   *  Absent = this surface does not track live receipts (no gate). */
+  memberPublishReceipts?(handle: string): Promise<{ accountPairing: boolean; vaultFill: boolean }>;
   /** One daemon MCP tool (POST /v1/mcp tools/call). */
   callTool(tool: string, args: Record<string, unknown>): Promise<ToolRun>;
   /** The daemon's MCP tool names, or null when no daemon answers. */
@@ -263,9 +268,20 @@ export class WorldBridge {
           handoff = result.ok && result.handoff === true && /^https?:\/\//i.test(ctx.url);
         }
       } else if (verb.via === 'member-publish') {
-        run = this.o.ports.publishMemberPage
-          ? await this.o.ports.publishMemberPage({ handle: ctx.input?.trim() ?? '', text: values.selection || values.page })
-          : { ok: false, code: 'publisher-unavailable', text: 'Member file publishing is unavailable on this surface.' };
+        if (this.o.ports.stopped?.()) {
+          run = { ok: false, code: 'stopped', text: 'Stop is active — page sharing is paused. Press Stop again to resume.' };
+        } else {
+          const handle = ctx.input?.trim() ?? '';
+          const receipts = this.o.ports.memberPublishReceipts ? await this.o.ports.memberPublishReceipts(handle) : null;
+          if (receipts && (!receipts.accountPairing || !receipts.vaultFill)) {
+            const missing = [!receipts.accountPairing ? 'account pairing' : '', !receipts.vaultFill ? 'vault fill' : ''].filter(Boolean).join(' and ');
+            run = { ok: false, code: 'missing-receipt', text: `Cannot publish — no live ${missing} receipt for «${handle}».` };
+          } else {
+            run = this.o.ports.publishMemberPage
+              ? await this.o.ports.publishMemberPage({ handle, text: values.selection || values.page })
+              : { ok: false, code: 'publisher-unavailable', text: 'Member file publishing is unavailable on this surface.' };
+          }
+        }
       } else {
         const argv = splitArgv(values.input);
         run = argv.length === 0 ? { ok: false, code: 'bad-request', text: 'Nothing to run — select a command first.' } : await this.o.ports.runLocal(argv);

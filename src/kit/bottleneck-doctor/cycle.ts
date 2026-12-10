@@ -1,0 +1,172 @@
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { acquireTickLock } from '../tick-lock/index.js';
+import { MINUTE, recovered, type Candidate, type DoctorPolicy, type Draft, type Facts } from './index.js';
+
+export interface Episode extends Draft {
+  id: string;
+  opened: number;
+  failures: number;
+  checked: number | null;
+  notified?: boolean;
+  state: 'open' | 'ongoing' | 'verified' | 'failed';
+  hosts: string[];
+}
+interface State {
+  episodes: Episode[];
+  sample: { id: string; first: number; covered: boolean; missed: boolean } | null;
+  missed: number;
+  throttles?: Record<string, { since: number; suppressed: number }>;
+}
+export interface Ports {
+  prescribe(row: Episode): void;
+  settle(row: Episode): void;
+  notice(key: string, to: string, body: string): void;
+  /** the due passed and the owner did not close it: the same tick hands it to the stand-in (absent = no succession port) */
+  succeed?(row: Episode): void;
+}
+export const doctorHome = (root: string) => join(root, 'loop-agents', 'bottleneck-doctor');
+
+function readState(home: string): State {
+  try { return JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) as State; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return { episodes: [], sample: null, missed: 0, throttles: {} };
+  }
+}
+export function ongoingCandidate(root: string, options: readonly Candidate[]): Candidate | undefined {
+  const state = readState(doctorHome(root));
+  return options.find(option => state.episodes.some(row => row.cause_key === option.cause_key && row.state !== 'verified'));
+}
+
+function write(home: string, name: string, value: unknown) {
+  const path = join(home, name);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value));
+  renameSync(tmp, path);
+}
+
+export function cycle(root: string, facts: Facts, candidate: Candidate | undefined, draft: Draft | null, policy: DoctorPolicy, ports: Ports) {
+  const home = doctorHome(root);
+  mkdirSync(home, { recursive: true });
+  const lock = acquireTickLock(home, new Date());
+  if (lock.held) throw new Error('Bottleneck Doctor cycle is already running');
+  try {
+    const state = readState(home);
+    const { at } = facts;
+    const ownerWindow = policy.owner_window_min * MINUTE;
+    state.episodes = state.episodes.filter(row => row.state !== 'verified' || at - row.opened < ownerWindow);
+    const throttles = state.throttles ??= {};
+    for (const [owner, throttle] of Object.entries(throttles)) {
+      if (at - throttle.since >= ownerWindow) delete throttles[owner];
+    }
+    // a check the doctor observed as null (its source missing or stale) is its own observation defect: one notice per metric per day to
+    // the source owner — never a silent null (a key the observer does not provide at all is absent, not null)
+    const day = new Date(at).toISOString().slice(0, 10);
+    for (const metric of Object.keys(policy.checks)) {
+      if (facts.metrics[metric] === null) ports.notice(`doctor:unobserved:${metric}:${day}`, policy.unobserved_owner ?? 'COS', `Observation defect · ${metric} unobserved (no fresh source) — the doctor cannot judge this stage; connect or refresh its source.`);
+    }
+    const anyThroughputRed = Object.entries(policy.checks).some(([metric, check]) =>
+      check.target && facts.metrics[metric] != null && facts.metrics[metric]! < (facts.metrics[`target:${metric}`] ?? -Infinity));
+    const coveredSample = anyThroughputRed ? facts.throughputAt : null;
+    if (state.sample && !state.sample.covered && !state.sample.missed && at - state.sample.first >= policy.missed_after_min * MINUTE) {
+      ports.notice(`doctor:missed:${state.sample.id}`, 'COS', `Missed KPI drop. Throughput sample ${state.sample.id} has no prescription or ongoing cause.`);
+      state.sample.missed = true;
+      state.missed++;
+    }
+    if (coveredSample && state.sample?.id !== coveredSample) state.sample = { id: coveredSample, first: at, covered: false, missed: false };
+
+    let outcome = 'clear';
+    let latency: number | null = null;
+    if (candidate && !draft) {
+      ports.notice(`doctor:ownerless:${candidate.cause_key}`, 'ORG-SENSOR', `ownerless · ${candidate.stage} · ${candidate.cause_key}`);
+      outcome = 'ownerless';
+    }
+    if (draft) {
+      const existing = state.episodes.find(row => row.cause_key === draft.cause_key && row.state !== 'verified');
+      if (existing) {
+        if (existing.state === 'open') {
+          ports.settle({ ...existing, state: 'ongoing' });
+          existing.state = 'ongoing';
+        }
+        outcome = 'ongoing';
+      } else if (throttles[draft.owner] || state.episodes.some(row =>
+        row.owner === draft.owner && at - row.opened < ownerWindow)) {
+        const throttle = throttles[draft.owner] ??= { since: at, suppressed: 0 };
+        if (throttle.suppressed < policy.storm_stop_after) {
+          throttle.suppressed++;
+          if (throttle.suppressed === policy.storm_stop_after) {
+            ports.notice(`doctor:storm:${draft.owner}:${throttle.since}`, 'COS',
+              `OP card · Bottleneck Doctor paused new deliveries to ${draft.owner} until ${new Date(throttle.since + ownerWindow).toISOString()}.`);
+          }
+        }
+        outcome = throttle.suppressed >= policy.storm_stop_after ? 'stopped' : 'narrowed';
+      } else {
+        const row: Episode = { ...draft, id: `${draft.cause_key}@${new Date(at).toISOString()}`, opened: at,
+          failures: 0, checked: null, state: 'open', hosts: facts.overloadedHosts };
+        ports.prescribe(row);
+        state.episodes.push(row);
+        latency = state.sample ? (at - state.sample.first) / MINUTE : 0;
+        outcome = 'prescribed';
+      }
+    }
+    if (coveredSample && state.sample && (outcome === 'prescribed' || outcome === 'ongoing')) state.sample.covered = true;
+    const hold = state.episodes.some(row => row.metric === 'host_load_per_cpu' && row.state !== 'verified');
+    write(home, 'delegation-hold.json', { hold, hosts: hold ? facts.overloadedHosts : [], at: new Date(at).toISOString() });
+    const report = { at: new Date(at).toISOString(), outcome, cause: candidate?.cause_key ?? null,
+      kpi: { bottleneck_detect_to_prescription_min: latency, missed_kpi_drops: state.missed } };
+    write(home, 'state.json', state);
+    appendFileSync(join(home, 'observations.jsonl'), JSON.stringify({ ...report, metrics: facts.metrics, throughputAt: facts.throughputAt }) + '\n');
+    return report;
+  } finally { lock.release(); }
+}
+
+export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: Ports) {
+  const home = doctorHome(root);
+  const lock = acquireTickLock(home, new Date());
+  if (lock.held) throw new Error('Bottleneck Doctor cycle is already running');
+  try {
+    const state = readState(home);
+    for (const row of state.episodes) {
+      if (row.state === 'verified' || facts.at < Date.parse(row.due_at) + policy.remeasure_min * MINUTE) continue;
+      if (facts.metrics[row.metric] == null) continue;
+      if (recovered(row, facts)) {
+        ports.settle({ ...row, state: 'verified' });
+        row.state = 'verified';
+        continue;
+      }
+      if (row.state === 'failed' || (row.checked !== null && facts.at < row.opened + policy.ongoing_min * MINUTE)) continue;
+      row.checked = facts.at;
+      row.failures++;
+      // 12-09 09:50 audit: due 09:28 passed with failures 1 · ongoing and nobody took it — the first miss hands it on in the same tick
+      if (row.failures === 1) ports.succeed?.(row);
+      if (row.failures >= policy.failures_before_card) {
+        // The human node owns the COS handoff. Keep the failed episode until measured recovery.
+        ports.settle({ ...row, state: 'failed' });
+        row.state = 'failed';
+      }
+    }
+    const hold = state.episodes.some(row => row.metric === 'host_load_per_cpu' && row.state !== 'verified');
+    write(home, 'delegation-hold.json', { hold, hosts: hold ? facts.overloadedHosts : [], at: new Date(facts.at).toISOString() });
+    write(home, 'state.json', state);
+    return state.episodes.filter(row => row.state === 'failed' && !row.notified);
+  } finally { lock.release(); }
+}
+
+export function handoff(root: string, rows: readonly Episode[], ports: Ports) {
+  if (!rows.length) return;
+  const home = doctorHome(root);
+  const lock = acquireTickLock(home, new Date());
+  if (lock.held) throw new Error('Bottleneck Doctor cycle is already running');
+  try {
+    const state = readState(home);
+    const pending = new Set(rows.map(row => row.id));
+    for (const row of state.episodes) {
+      if (!pending.has(row.id) || row.state !== 'failed' || row.notified) continue;
+      ports.notice(`doctor:failed:${row.stage}:${row.id}`, 'COS',
+        `OP card · What ${row.owner} missed: ${row.stage} did not recover after ${row.failures} checks. ${row.action}. Verify ${row.verify}. Due ${row.due_at}.`);
+      row.notified = true;
+    }
+    write(home, 'state.json', state);
+  } finally { lock.release(); }
+}

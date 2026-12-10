@@ -11,7 +11,7 @@ import { coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } 
 //    files, the waiver ledger, the pregate receipt's `security` block.
 // 세 얼굴: 관측 = decision cls review-required / review-must-fix / held ⊕ train.review-blocked · 판단 근거 = the YAML ⊕ ledgers ·
 //          수복과 인계 = new head ⊕ review, or `eln land graph waive-review` (CROWN / OP).
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { security4Hits } from '../judge-butler/done-when.js';
@@ -57,6 +57,9 @@ export interface ReviewHoldPolicy {
   readonly headExactVia: readonly string[];
   readonly heldLabels: readonly string[];
   readonly heldTitleMarkers: readonly string[];
+  /** RECEIPT-REPAIR-PARK: identical receipt-security repairs of one (PR · head · why · receipt source) before the head is parked
+   *  (no more verification · rehome · ledger rows until the head or the receipt source changes) · 0 / absent = never park. */
+  readonly securityRepairParkAfter?: number;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -117,6 +120,13 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
     headExactVia: waiver.head_exact_via === undefined ? [] : strs(waiver, 'head_exact_via', 'waiver.'),
     heldLabels: strs(held, 'labels', 'held.'),
     heldTitleMarkers: strs(held, 'title_markers', 'held.').map(s => s.toLowerCase()),
+    securityRepairParkAfter: (() => {
+      const r = p.receipt_security_repair;
+      if (r === undefined) return 0;
+      const n = isObj(r) ? r.park_after_identical : undefined;
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) throw new Error('land-review-hold policy: receipt_security_repair.park_after_identical must be an integer ≥ 0');
+      return n;
+    })(),
   };
 }
 
@@ -175,7 +185,9 @@ export interface ReviewHoldFacts {
   readonly landHold: string | null;
   /** null = no receipt (the land graph waits on the receipt itself) · 'unreadable' = named but unreadable → review required. */
   readonly pregateSecurity: PregateSecurity | null;
-  /** Skip the security-4 path contact wait while the security-review policy is advisory. */
+  /** SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-07 21:5x · 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): while the security-review policy
+   *  is post-land, security never asks for or waits on a review before landing — no path-contact wait, no «no candidate scan»
+   *  wait, and a FAIL counting security-4 findings leaves a post-land security FU instead of a hold. */
   readonly postLand?: boolean;
   /** Every completed review of this PR, any head, oldest first. */
   readonly reviews: readonly ReviewRecord[];
@@ -216,6 +228,9 @@ export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'fil
   }
   const s = f.pregateSecurity;
   if (s === 'unreadable') return 'pregate receipt security block unreadable (fail closed)';
+  // SECURITY-REVIEW-POST-LAND-ALIGN: post-land = the receipt's security block is a check (information), never a pre-land review ask
+  // (12-09: 24 of 28 `review-required` waits that day were «no candidate scan» on gate-desk light receipts).
+  if (f.postLand) return null;
   if (securityNotApplicable(f.files, policy)) return null;
   if (s && s.scanned === false) return 'Security review required because the receipt has no candidate scan';
   if (s && policy.requireStatuses.includes(s.status) && s.candidates >= policy.minCandidates) return `pregate security=${s.status} (${s.candidates} candidates)`;
@@ -246,7 +261,10 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   // A FAIL on this head (or an equal-identity head) blocks it whether or not the receipt asked for a review.
   const verdict = (r: ReviewRecord) => r.verdict.toLowerCase();
   // REVIEW-FAIL-SECURITY-ONLY: a FAIL with a counted 0 security-4 findings is a non-blocking FAIL — it clears like a WARN.
-  const nonSecurityFail = (r: ReviewRecord) => r.proof === undefined && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r)) && r.security === 0;
+  // SECURITY-REVIEW-POST-LAND-ALIGN: post-land, a counted security-4 finding is a post-land security FU too (an unknown count still blocks).
+  const postLandSecurityFail = (r: ReviewRecord) => f.postLand === true && typeof r.security === 'number' && r.security > 0;
+  const nonSecurityFail = (r: ReviewRecord) => r.proof === undefined && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r))
+    && (r.security === 0 || postLandSecurityFail(r));
   // SEC4-REVIEW-PATH-ONLY: a classified PASS/WARN with 0 security-4 findings clears when the policy says so (core proof → FU).
   // Only a counted 0 clears — an unknown count (no securityFindings on the row) blocks, fail closed like nonSecurityFail.
   const proofClear = (r: ReviewRecord) => !!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && r.security === 0;
@@ -269,15 +287,32 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
     const c = carriedOf('review-fail', f0.head);
     return { admit: false, cls: 'review-fail', why: `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — blocks until a new PR-own diff clears (or a CROWN/OP waiver)${need ? ` · ${need}` : ''}`.slice(0, 240), ...(c ? { carried: c } : {}) };
   }
-  if (!need) return { admit: true, via: 'not-required', why: 'review not required' };
-  // An unreadable receipt security block is not cleared by a review either: re-run pregate (or a CROWN/OP waiver above).
-  if (f.pregateSecurity === 'unreadable') return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
   const clears = mine.filter(r => r.proof ? r.settled === true || proofClear(r) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
   const clear = [...clears].reverse().find(r => r.head === f.head) ?? clears.at(-1);
+  if (!need) {
+    // When post-land advisory skips path contact (`!need`), a cleared non-security FAIL already on file still needs
+    // `nonBlockingFailure: true` so land-graph `decide()` honors `fail_blocks_security_only` instead of refusing mustFix.
+    if (clear && nonSecurityFail(clear)) {
+      const c = carriedOf('review-clear', clear.head);
+      const fu = ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)`;
+      return {
+        admit: true,
+        via: 'not-required',
+        why: `review not required · review ${clear.verdict}${fu} by ${clear.reviewer}`.slice(0, 240),
+        ...(c ? { carried: c } : {}),
+        nonBlockingFailure: true,
+      };
+    }
+    return { admit: true, via: 'not-required', why: 'review not required' };
+  }
+  // An unreadable receipt security block is not cleared by a review either: re-run pregate (or a CROWN/OP waiver above).
+  if (f.pregateSecurity === 'unreadable') return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
   if (clear) {
     const c = carriedOf('review-clear', clear.head);
     const nonBlockingFailure = nonSecurityFail(clear);
-    const fu = nonBlockingFailure ? ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)` : '';
+    const fu = !nonBlockingFailure ? '' : postLandSecurityFail(clear)
+      ? ` (security-4 findings ${clear.security} · post-land · must ${clear.must ?? '?'} → security FU)`
+      : ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)`;
     const evidence = nonBlockingFailure ? { nonBlockingFailure: true as const } : {};
     return c
       ? { admit: true, via: 'carried', why: `${need} · review ${clear.verdict}${fu} by ${clear.reviewer} on ${clear.head.slice(0, 12)} carried (PR-own diff unchanged · ${c.via})`.slice(0, 240), carried: c, ...evidence }
@@ -411,18 +446,29 @@ export function createReviewIndex(configRoot: string, accept: Accept,
 }
 
 /** Waiver rows of one PR from `<stateRoot>/<policy.waiver.ledger>`. */
+// LAND-DECIDE-HOLD-CHANGED-COST (12-09 21:3x 실측: review-waivers.jsonl 169 KB re-read and re-parsed for every PR, twice per decide —
+// the review-hold fingerprint ⊕ the admission — 8.8 ms of a PR's fixed cost): one parse per file version (size ⊕ mtime), indexed by PR.
+// A new waiver row changes the size, so the next read sees it (same rows, same order as the full read).
+const waiverIndex = new Map<string, { key: string; byPr: Map<number, ReviewWaiver[]> }>();
 export function readReviewWaivers(stateRoot: string, policy: ReviewHoldPolicy, pr: number): ReviewWaiver[] {
   const p = join(stateRoot, policy.waiverLedger);
-  if (!existsSync(p)) return [];
-  return readFileSync(p, 'utf8').split('\n').flatMap((l) => {
+  let key: string;
+  try { const st = statSync(p); key = `${st.size}:${st.mtimeMs}`; } catch { return []; }
+  const hit = waiverIndex.get(p);
+  if (hit && hit.key === key) return [...(hit.byPr.get(pr) ?? [])];
+  const byPr = new Map<number, ReviewWaiver[]>();
+  for (const l of readFileSync(p, 'utf8').split('\n')) {
     try {
       const j = JSON.parse(l) as Record<string, unknown>;
-      return j.pr === pr && typeof j.head === 'string' && typeof j.by === 'string'
-        ? [{ pr, head: j.head, by: j.by, reason: String(j.reason ?? ''), at: String(j.at ?? ''), ...(typeof j.via === 'string' ? { via: j.via } : {}), ...(typeof j.ref === 'string' ? { ref: j.ref } : {}),
-          ...(j.reasonSource === 'ai' || j.reasonSource === 'custom' || j.reasonSource === 'template' ? { reasonSource: j.reasonSource } : {}),
-          ...(typeof j.aiDraft === 'string' ? { aiDraft: j.aiDraft } : {}) }] : [];
-    } catch { return []; }
-  });
+      if (typeof j.pr !== 'number' || typeof j.head !== 'string' || typeof j.by !== 'string') continue;
+      const w: ReviewWaiver = { pr: j.pr, head: j.head, by: j.by, reason: String(j.reason ?? ''), at: String(j.at ?? ''), ...(typeof j.via === 'string' ? { via: j.via } : {}), ...(typeof j.ref === 'string' ? { ref: j.ref } : {}),
+        ...(j.reasonSource === 'ai' || j.reasonSource === 'custom' || j.reasonSource === 'template' ? { reasonSource: j.reasonSource } : {}),
+        ...(typeof j.aiDraft === 'string' ? { aiDraft: j.aiDraft } : {}) };
+      const l2 = byPr.get(j.pr); if (l2) l2.push(w); else byPr.set(j.pr, [w]);
+    } catch { /* a torn line is skipped, as before */ }
+  }
+  waiverIndex.set(p, { key, byPr });
+  return [...(byPr.get(pr) ?? [])];
 }
 
 /** Append one waiver row (CROWN / OP only — the policy's actors). Full 40-hex head required: a waiver is for exactly one head. */
@@ -511,6 +557,83 @@ export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchRece
   } catch { return { kind: 'repair', why: 'Receipt or its source record is unreadable' }; }
 }
 
+// RECEIPT-REPAIR-PARK (12-06 · land ledger: `receipt.security-repair` ~26/h for 12-05 23Z → the same 15 PRs · same heads · same
+// why «Receipt source could not be verified»). The gate-desk light pregate wrote SUMMARY.json without the receipt digest before
+// #42911 (12-06 09:29 KST); those receipt dirs can never verify, the desk's re-gate for that pr ⊕ head is spent (dedupe), and the
+// tick re-verified · re-requested the rehome · wrote a row for each of them every tick, forever (tick budget spent 5/h).
+// A: after `receipt_security_repair.park_after_identical` identical repairs of one (PR · head · why · receipt source) the head
+//    is parked: one admission line «Parked …», no verification, no rehome, no ledger row — until the head or the receipt source
+//    (a new or rewritten same-head receipt dir) changes. The land graph writes ONE `receipt.security-parked` row ⊕ one line to the
+//    PR author / landing owner.
+// 세 얼굴: 관측 = land ledger `receipt.security-parked` ⊕ decision why «Parked …» · 판단 근거 = land-review-hold.yaml ⊕ the park
+//          book (land-graph/security-repair-park.json) · 수복과 인계 = a new head or a fresh same-head pregate (gate desk) unparks.
+export const SECURITY_REPAIR_PARKED = 'Parked';
+export function isParkedRepairWhy(why: string | undefined): boolean { return !!why && why.startsWith(`${SECURITY_REPAIR_PARKED} after `); }
+
+export interface RepairParkEntry {
+  readonly head: string; readonly why: string; readonly source: string; readonly attempts: number; readonly parkedAt?: string;
+}
+/** One entry per PR (the latest head it was judged on) · a file-backed book in live, a Map in tests. */
+export interface RepairParkStore {
+  get(pr: number): RepairParkEntry | null;
+  /** true = the book now holds `e` (confirmed write) · false = the write failed (the caller must not act as if it parked). */
+  set(pr: number, e: RepairParkEntry | null): boolean;
+}
+
+/** Pure: is this head parked for this receipt source? */
+export function repairParked(e: RepairParkEntry | null, head: string, source: string): boolean {
+  return !!e?.parkedAt && e.head === head && e.source === source;
+}
+
+/** Pure: the book entry after one more repair · `parkedNow` = this repair reached the threshold. */
+export function nextRepairPark(prev: RepairParkEntry | null, r: { head: string; why: string; source: string }, after: number, nowIso: string):
+  { entry: RepairParkEntry; parkedNow: boolean } {
+  const same = !!prev && prev.head === r.head && prev.why === r.why && prev.source === r.source;
+  const attempts = same ? prev!.attempts + 1 : 1;
+  if (same && prev!.parkedAt) return { entry: prev!, parkedNow: false };
+  const park = after > 0 && attempts >= after;
+  return { entry: { head: r.head, why: r.why, source: r.source, attempts, ...(park ? { parkedAt: nowIso } : {}) }, parkedNow: park };
+}
+
+/** The admission line of a parked head (the decide/rehome/tick readers key on its prefix · isParkedRepairWhy). */
+export function parkedRepairWhy(e: RepairParkEntry): string {
+  return `${SECURITY_REPAIR_PARKED} after ${e.attempts} identical failures: ${e.why}. Re-run the checks for this commit (a new receipt unparks it) or push a new head.`;
+}
+
+/** Live book: one JSON file `{ "<pr>": entry }` under the land state root (best effort — an unwritable book never parks). */
+export function fileRepairParkStore(file: string): RepairParkStore {
+  let cache: { mtime: number; book: Record<string, RepairParkEntry> } | null = null;
+  const load = (): Record<string, RepairParkEntry> => {
+    let mtime = -1;
+    try { mtime = statSync(file).mtimeMs; } catch { return (cache = { mtime: -1, book: {} }).book; }
+    if (cache && cache.mtime === mtime) return cache.book;
+    try { const j = JSON.parse(readFileSync(file, 'utf8')) as unknown; cache = { mtime, book: isObj(j) ? j as Record<string, RepairParkEntry> : {} }; }
+    catch { cache = { mtime, book: {} }; }
+    return cache.book;
+  };
+  return {
+    get: pr => load()[String(pr)] ?? null,
+    set(pr, e) {
+      const book = { ...load() };
+      if (e) book[String(pr)] = e; else if (book[String(pr)]) delete book[String(pr)]; else return true;
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        const tmp = `${file}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(book));
+        renameSync(tmp, file);
+        cache = { mtime: statSync(file).mtimeMs, book };
+        return true;
+      } catch { return false; /* unwritable book: the caller keeps retrying (never parks without a record) */ }
+    },
+  };
+}
+
+/** The receipt source of one head: every same-head receipt dir with its receipt / summary mtimes (a re-gate or a rewrite changes it). */
+export function receiptSourceFp(dirs: readonly string[]): string {
+  const mt = (f: string) => { try { return Math.trunc(statSync(f).mtimeMs); } catch { return 0; } };
+  return [...new Set(dirs)].sort().map(d => `${d.split('/').pop()}:${mt(join(d, 'receipt.json'))}:${mt(join(d, 'SUMMARY.json'))}`).join(',');
+}
+
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
 export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers'>, policy: ReviewHoldPolicy): string {
   return `rh:${JSON.stringify([heldMark(f, policy),
@@ -520,8 +643,9 @@ export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels
 
 /** The live gate both writers share (land graph tick · land train intake/review): ledgers read through cached indexes. */
 export interface LiveReviewHold {
+  /** `alt` = the other same-head receipt dirs (a sibling whose source verifies stands for the security block · RECEIPT-REPAIR-PARK). */
   admission(pr: { readonly number: number; readonly head: string; readonly title: string; readonly labels?: readonly string[]; readonly files: readonly string[] },
-    receiptDir: string | null, landHold: string | null): ReviewAdmission;
+    receiptDir: string | null, landHold: string | null, alt?: readonly string[]): ReviewAdmission;
   fp(pr: { readonly number: number; readonly title: string; readonly labels?: readonly string[] }): string;
 }
 export function createLiveReviewHold(o: {
@@ -530,38 +654,80 @@ export function createLiveReviewHold(o: {
   readonly fetchReceiptSource?: FetchReceiptSource;
   readonly verifiedSmartMergeCarry?: (pr: number, oldHead: string, head: string) => boolean;
   readonly onReceiptSecurity?: (pr: number, head: string, result: ReceiptSecurityRecovered | ReceiptSecurityRepair) => void;
+  /** RECEIPT-REPAIR-PARK: the park book (absent = never park) ⊕ the parked sink (called once when a head is parked). */
+  readonly repairPark?: RepairParkStore;
+  readonly onRepairParked?: (pr: number, head: string, e: RepairParkEntry) => void;
+  /** The park book refused a write: the head is NOT parked (it keeps being re-judged) · observation sink. */
+  readonly onRepairParkWriteFailed?: (pr: number, head: string, e: RepairParkEntry | null) => void;
+  readonly nowIso?: () => string;
   /** `receipt.carried` sink (called on every admission resting on an older head's receipt · dedupe in the sink). */
   readonly onCarried?: (pr: number, head: string, c: CarriedReceipt) => void;
+  /** Is the security-review policy post-land this tick? (absent = graphs/policies/security-review.yaml, live) */
+  readonly postLand?: () => boolean;
 }): LiveReviewHold {
   const reviews = createReviewIndex(o.configRoot, o.accept);
   const pol = o.policy ?? (() => loadReviewHoldPolicy());
   return {
-    admission(pr, receiptDir, landHold) {
+    admission(pr, receiptDir, landHold, alt = []) {
       const policy = pol();
       let security: PregateSecurity = 'unreadable';
       if (receiptDir) {
-        const verified = verifyReceiptSecurity(receiptDir, pr.number, o.fetchReceiptSource);
-        const verification: ReceiptSecurityVerification = verified.kind !== 'repair' && verified.head !== pr.head &&
-          !o.verifiedSmartMergeCarry?.(pr.number, verified.head, pr.head) &&
-          !o.carries('pregate-green', verified.head, pr.head, pr.number).same
-          ? { kind: 'repair', why: 'Receipt does not match this commit or a verified earlier commit' }
-          : verified;
+        const parkAfter = policy.securityRepairParkAfter ?? 0;
+        const book = parkAfter > 0 ? o.repairPark : undefined;
+        const source = book ? receiptSourceFp([receiptDir, ...alt]) : '';
+        const parked = book ? book.get(pr.number) : null;
+        if (book && parked && repairParked(parked, pr.head, source)) {
+          const mark = heldMark(pr, policy);
+          if (mark || landHold) return { admit: false, cls: 'held', why: `Held (${mark ?? landHold})` };
+          return { admit: false, cls: 'receipt-security-repair', why: parkedRepairWhy(parked) };
+        }
+        const verifyOne = (dir: string): ReceiptSecurityVerification => {
+          const verified = verifyReceiptSecurity(dir, pr.number, o.fetchReceiptSource);
+          return verified.kind !== 'repair' && verified.head !== pr.head &&
+            !o.verifiedSmartMergeCarry?.(pr.number, verified.head, pr.head) &&
+            !o.carries('pregate-green', verified.head, pr.head, pr.number).same
+            ? { kind: 'repair', why: 'Receipt does not match this commit or a verified earlier commit' }
+            : verified;
+        };
+        let verification = verifyOne(receiptDir);
+        // RECEIPT-REPAIR-PARK: the chosen receipt (preferred for its local focused raw) may be an unverifiable desk receipt while a
+        // same-head sibling's source verifies — the sibling's security block stands for this head (the same commit's scan).
+        if (verification.kind === 'repair') {
+          for (const d of alt) {
+            if (d === receiptDir) continue;
+            const v = verifyOne(d);
+            if (v.kind !== 'repair') { verification = v; break; }
+          }
+        }
         if (verification.kind === 'refetched') {
           o.onReceiptSecurity?.(pr.number, pr.head, { kind: 'refetched', security: verification.security });
         }
         if (verification.kind === 'repair') {
           o.onReceiptSecurity?.(pr.number, pr.head, verification);
+          let why = `${verification.why}. Restore the original receipt or re-run the checks for this commit.`;
+          if (book) {
+            const next = nextRepairPark(parked, { head: pr.head, why: verification.why, source }, parkAfter, (o.nowIso ?? (() => new Date().toISOString()))());
+            let wrote = false;
+            try { wrote = book.set(pr.number, next.entry) === true; } catch { wrote = false; }
+            if (!wrote) { try { o.onRepairParkWriteFailed?.(pr.number, pr.head, next.entry); } catch { /* observation only */ } }
+            // Park only on a confirmed write: an unrecorded park would stop the tick's re-judge/rehome with no book to unpark from.
+            if (next.parkedNow && wrote) {
+              try { o.onRepairParked?.(pr.number, pr.head, next.entry); } catch { /* observation only */ }
+              why = parkedRepairWhy(next.entry);
+            }
+          }
           const mark = heldMark(pr, policy);
           if (mark || landHold) return { admit: false, cls: 'held', why: `Held (${mark ?? landHold})` };
-          return { admit: false, cls: 'receipt-security-repair', why: `${verification.why}. Restore the original receipt or re-run the checks for this commit.` };
+          return { admit: false, cls: 'receipt-security-repair', why };
         }
+        if (book && parked) book.set(pr.number, null);
         security = verification.security;
       }
       const a = reviewAdmission({
         pr: pr.number, head: pr.head, title: pr.title, labels: pr.labels ?? [], files: pr.files, landHold,
         // No receipt named = unreadable (fail closed): the land graph waits on the receipt before it reads this anyway.
         pregateSecurity: security,
-        postLand: policy.security4PathContact && liveSecurityReviewState(new Date()).advisory,
+        postLand: (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))(),
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
       }, policy);

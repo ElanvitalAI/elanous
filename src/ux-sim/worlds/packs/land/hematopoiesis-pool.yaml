@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HEMATOPOIESIS-POOL
+    module: src/ux-sim/sim-world/land/hematopoiesis-pool.ts

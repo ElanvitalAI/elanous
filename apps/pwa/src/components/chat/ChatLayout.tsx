@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { MoreHorizontal } from 'lucide-react';
 import Link from 'next/link';
 import { useCompactMode } from '@/lib/compact-mode';
+import { CONDUCTOR_NOTE_EVENT, conductorNoteFor, useConductorTurnMeta } from '@/lib/conductor-view';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { ChatApprovalsChip } from './ChatApprovalsChip';
 import { MemberProposalCard } from './MemberProposalCard';
@@ -155,6 +156,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   }, [moreOpen]);
   useEffect(() => { if (!compact) setMoreOpen(false); }, [compact]);
   const { client, config, sessionId, setSessionId } = useDaemon();
+  const conductorTurnMeta = useConductorTurnMeta();
   // DESKTOP-PROJECT-CHAT-BIND — arriving at /chat?project=<id> (e.g. the Project panel's «Back to chat», a client-side
   // navigation, so the provider already holds the general conversation) switches to that project's own conversation.
   useEffect(() => {
@@ -192,6 +194,17 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     window.addEventListener('elanous:browser-rfp-result', receive);
     return () => window.removeEventListener('elanous:browser-rfp-result', receive);
   }, [shell.desktop]);
+  // DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — a conductor result (cells.summary · cells.send) joins the conversation it was made
+  // in; another open conversation ignores it.
+  useEffect(() => {
+    const receive = (event: Event): void => {
+      const note = conductorNoteFor((event as CustomEvent).detail, sessionId);
+      if (!note) return;
+      setMessages((prev) => prev.some((message) => message.id === note.id) ? prev : [...prev, { id: note.id, role: 'assistant', text: note.text, timestamp: Date.now() }]);
+    };
+    window.addEventListener(CONDUCTOR_NOTE_EVENT, receive);
+    return () => window.removeEventListener(CONDUCTOR_NOTE_EVENT, receive);
+  }, [sessionId]);
   const [projectBinding, setProjectBinding] = useState<{ session: string; project: string } | null>(null);
   const [projectTab, setProjectTab] = useState('Chat');
   useEffect(() => {
@@ -944,6 +957,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             signal: ac.signal,
             ...(userContentBlocks ? { userContent: userContentBlocks } : {}),
             ...(drawerOpen ? { debugTap: true } : {}),
+            conductor: conductorTurnMeta(),
             onPartial,
             onPartialBlocks,
           })

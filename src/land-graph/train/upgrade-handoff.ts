@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
@@ -28,6 +29,29 @@ type FromWorker =
   | { kind: 'cancel' };
 
 const emptyReservations = (): TrainReservations => ({ files: [], prs: [] });
+
+/**
+ * TRAIN-DRAIN-RELEASE (12-09): the transfer's reservation is the retiring worker's snapshot at release, held until it exits (12-08
+ * drains 37–3947 s · the 18:06Z one held 27 PRs 2137 s → the successor composed 1-car trains). The retiring worker keeps a live row
+ * next to the queue (`<queue>.handoff.json`) — what it still holds — through a file, because the supervisor that relays IPC is the
+ * long-lived process an install never replaces. The successor takes the intersection: a live row only gives back, never reserves
+ * a car or a file the transfer did not name. No row · another release's row · an unreadable row = the transfer (the old rule).
+ */
+type HandoffId = Pick<Transfer, 'from' | 'to' | 'releasedAt'>;
+export function writeLiveReservations(file: string, id: HandoffId, reserved: TrainReservations): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ from: id.from, to: id.to, releasedAt: id.releasedAt, files: reserved.files, prs: reserved.prs }));
+  renameSync(tmp, file);
+}
+
+export function liveReservations(transfer: HandoffId & { reserved: TrainReservations }, file: string): TrainReservations {
+  let row: { from?: unknown; to?: unknown; releasedAt?: unknown; files?: unknown; prs?: unknown };
+  try { row = JSON.parse(readFileSync(file, 'utf8')); } catch { return transfer.reserved; }
+  if (row.from !== transfer.from || row.to !== transfer.to || row.releasedAt !== transfer.releasedAt
+    || !Array.isArray(row.files) || !Array.isArray(row.prs)) return transfer.reserved;
+  const files = new Set(row.files); const prs = new Set(row.prs);
+  return { files: transfer.reserved.files.filter((f) => files.has(f)), prs: transfer.reserved.prs.filter((p) => prs.has(p)) };
+}
 
 /** One supervisor owns the scheduling baton. A warming worker cannot access the
  * queue. A retiring worker only finishes its existing trains and repairs. */
@@ -160,6 +184,8 @@ export function trainWorker(o: {
   installed: () => { id: string; versionDir: string } | undefined;
   retryMs: number;
   ledger: (row: Record<string, unknown>) => void;
+  /** TRAIN-DRAIN-RELEASE: the live reservation row both workers share (absent = the transfer snapshot only). */
+  reserveFile?: string;
 }) {
   let retireFor: UpgradePending | undefined;
   let requested = false;
@@ -205,7 +231,16 @@ export function trainWorker(o: {
 
   return {
     ready, get wake() { return wake; },
-    reserve: () => reserved,
+    reserve: (): TrainReservations => {
+      if (!o.reserveFile || !transfer || (!reserved.files.length && !reserved.prs.length)) return reserved;
+      return liveReservations({ ...transfer, reserved }, o.reserveFile);
+    },
+    /** Retiring: what this worker still holds (a finished train · a car given back to the queue leaves it). */
+    update(live: TrainReservations): void {
+      if (!o.reserveFile || !outgoing) return;
+      try { writeLiveReservations(o.reserveFile, outgoing, live); }
+      catch (e) { o.ledger({ event: 'train.upgrade-error', error: `live reservation: ${String(e).slice(0, 200)}` }); }
+    },
     pending(upgrade: UpgradePending | null): UpgradePending | null {
       if (retireFor) {
         if (o.installed()?.id === retireFor.to) return retireFor;

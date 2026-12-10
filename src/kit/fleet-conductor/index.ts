@@ -632,8 +632,20 @@ export function pregateVerdict(rc: number, lastLine: string, p: FleetConductorPo
   if (notOpen) return { verdict: p.pregate.doneStates.includes(notOpen) ? 'merged' : 'closed', head, why };
   if (rc === p.pregate.timeoutExit) return { verdict: 'timeout', head, why: `exit ${rc} (timeout)` };
   if (rc === 0 && status === p.pregate.passStatus && head) return { verdict: 'pass', head, why: status };
-  if (status === p.pregate.redStatus) return { verdict: 'red', head, why: status };
+  if (status === p.pregate.redStatus) {
+    // PREGATE-INFRA-RED-NOT-REUSED (12-08 #44174: a host-fault RED was sealed as a final verdict — a same-head resubmit
+    // never redispatched): a real focused RED reports the worker's receipt pointer (receipt · receiptSha256, the shape every
+    // worker summary carries); an infra RED (release-worker-failed · a summary that never reached a receipt) has a reason
+    // but no receipt pointer. A red that points at no receipt is unmeasured — a host fault, not a code verdict → requeue.
+    const reason = (lastLine.slice(i >= 0 ? i : 0).match(/"reason"\s*:\s*"([^"]+)"/) ?? [])[1];
+    const hasReceipt = /"(?:receipt|receiptSha256)"\s*:/.test(lastLine);
+    if (!hasReceipt) return { verdict: 'requeue', head, why: `infra red: ${reason ?? why}` };
+    return { verdict: 'red', head, why: status };
+  }
   if (p.pregate.requeueExits.includes(rc)) return { verdict: 'requeue', head, why };
+  // PREGATE-INFRA-RED-NOT-REUSED (same cell): a run that ended with no receipt pointer at all (RECEIPT_SYNC_RED · a
+  // dead launcher's rc-only result) is unmeasured — never a sealed error. It requeues like the requeue exits above.
+  if (status === 'RECEIPT_SYNC_RED' || (status === '' && !lastLine.trim())) return { verdict: 'requeue', head, why: `infra red: ${why || status || 'no output'}` };
   return { verdict: 'error', head, why: why || `exit ${rc}` };
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/ALL-ELANOUS-DIFF-LIVE-ARM-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ALL-ELANOUS-DIFF-LIVE-2: identical goals remain scoped independently per plain-folder arm across three arms, blocking cross-arm traversals, escaping symlinks, and boundary metadata."
+    }
+  }
+}

@@ -3,7 +3,7 @@
  * a fake ssh runner. No real auth file, keychain, network or ssh is touched.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -348,7 +348,12 @@ describe('remote host seam (fake ssh)', () => {
     const remoteFile = join(fakeHome, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
     expect(statSync(remoteFile).mode & 0o777).toBe(0o600);
     expect(readFileSync(remoteFile, 'utf8')).not.toContain(REFRESH);
-    revokeCodexLease({ leaseId: lease.leaseId }, deps);
+    expect((await issueCodexLease({ to: 'msb1', renew: true }, deps)).action).toBe('fresh');
+    unlinkSync(remoteFile);
+    const repaired = await issueCodexLease({ to: 'msb1', renew: true }, deps);
+    expect(repaired.action).toBe('renewed');
+    expect(JSON.parse(readFileSync(remoteFile, 'utf8')).providers['openai-codex'].lease.leaseId).toBe(repaired.leaseId);
+    revokeCodexLease({ leaseId: repaired.leaseId }, deps);
     const after = JSON.parse(readFileSync(remoteFile, 'utf8')) as { providers: Record<string, any> };
     expect(after.providers['openai-codex'].lease.revokedAt).toBe(clock.t);
     expect(after.providers['openai-codex'].tokens.accessToken).toBe('');

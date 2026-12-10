@@ -76,6 +76,8 @@ export interface TasksCliDeps {
   reasonCodeFor?: (runId: string) => string;
   /** 과제 카드 상태 파일(시험 주입). 기본 = `effectiveInstanceRoot()/task-agent-actions.json`. */
   taskStatePath?: string;
+  /** External PR metadata and receipt readers for settlement. */
+  cardSettlementReads?: Pick<import('../land-graph/land-graph.js').LandDeps, 'stateRoot' | 'prNow' | 'receipt' | 'security'>;
   /** 조합 선택 시험에서만 그래프 저장소 루트를 바꾼다. */
   taskCompositionRoot?: string;
   /** Isolated task hand launch-door injection; production uses the hand's instance-scoped default. */

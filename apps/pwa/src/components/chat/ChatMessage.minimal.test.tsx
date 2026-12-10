@@ -56,7 +56,7 @@ describe('minimal chat fake stream', () => {
       { kind: 'tool_progress', blockId: 'progress-1', stream: 'stdout', lines: ['debug output'], done: false },
       { kind: 'debug_session', blockId: 'debug-1', lines: [] },
     ] });
-    expect(summaryText(html)).toBe('⋯1 step· Search');
+    expect(summaryText(html)).toBe('Looking things up…· 1 step'); // quiet chat: a phase, not the tool name
     expect(html.split('<details')[0]).not.toContain('검색 중');
     expect(html.split('<details')[0]).not.toContain('Search');
     expect(html.split('<details')[0]).not.toContain('debug output');
@@ -195,7 +195,7 @@ describe('minimal chat fake stream', () => {
       { kind: 'tool_use', id: 'a', name: 'Read', status: 'done' },
       { kind: 'tool_use', id: 'b', name: 'Bash', status: 'running' },
     ] });
-    expect(summaryText(live)).toBe('⋯2 steps· Bash');
+    expect(summaryText(live)).toBe('Running a command…· 2 steps'); // quiet chat: a phase, not the tool name
     const plain = render({ ...base, text: '최종 답', finalTextStart: 0, blocks: [{ kind: 'agent_status', blockId: 's', agentId: 'agent', status: 'done' }] } as ChatMessage);
     expect(summaryText(plain)).toBe('Details');
     expect(plain).not.toContain('data-elanous-steps-capsule');
@@ -213,5 +213,29 @@ describe('minimal chat fake stream', () => {
     expect(debug.split('>')[0]).not.toContain(' open');
     expect(debug).toMatch(/<summary[^>]*>Debug log \(<!-- -->1<!-- -->\)<\/summary>|<summary[^>]*>Debug log \(1\)<\/summary>/);
     expect(debug).toContain('chat.tool-result');
+  });
+});
+
+describe('quiet chat — a reloaded answer (DESKTOP-DIRECTOR-CHAT)', () => {
+  it('folds the stored `🔧 <name>` lines into the steps capsule and shows only the answer', () => {
+    const html = render({ ...base, text: '보드를 봅니다.\n🔧 Bash\n🔧 Bash\n착지 11/h · 막힘 4.', blocks: [] } as ChatMessage);
+    expect(html.split('<details')[0]).toContain('착지 11/h');
+    expect(html.split('<details')[0]).not.toContain('🔧');
+    expect(html).toContain('data-elanous-step-count="2"');
+    // opening the steps shows each stored call
+    expect((html.split('<details')[1] ?? '').match(/🔧 Bash/g)?.length).toBe(2);
+  });
+  it('a resumed answer with an indented code block of the stored form keeps it whole', () => {
+    const html = render({ ...base, text: '저장 꼴:\n\n    🔧 Bash\n\n끝.', blocks: [] } as ChatMessage);
+    expect(html).not.toContain('data-elanous-steps-capsule');
+    expect(html).toContain('저장 꼴:');
+    expect(html).toContain('🔧 Bash');
+  });
+  it('a resumed answer with a code example of the stored form keeps the code whole', () => {
+    const text = '저장 꼴은 이렇습니다.\n\n```\n```not-close\n🔧 Bash\n```\n끝.';
+    const html = render({ ...base, text, blocks: [] } as ChatMessage);
+    expect(html).not.toContain('data-elanous-steps-capsule');
+    expect(html).toContain('🔧 Bash');
+    expect(html).toContain('저장 꼴은 이렇습니다.');
   });
 });

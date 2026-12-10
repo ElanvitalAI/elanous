@@ -105,6 +105,29 @@ export function proveReviewCarry(cwd: string, oldHead: string, newHead: string, 
     return result.status === 0 && !result.error ? result.stdout.trim() : null;
   };
   const parents = read(['rev-list', '--parents', '-n', '1', newHead])?.split(/\s+/);
+  if (parents?.length === 2 && parents[0]?.toLowerCase() === newHead.toLowerCase()
+    && parents[1]?.toLowerCase() === oldHead.toLowerCase()) {
+    const raw = run(['diff', '--raw', '--no-renames', '--no-abbrev', '-z', oldHead, newHead]);
+    const fields = raw.stdout?.split('\0') ?? [];
+    const mode = /^:100644 100644 [0-9a-f]{40} [0-9a-f]{40} M$/i;
+    if (raw.status === 0 && !raw.error && fields.length === 3 && mode.test(fields[0]!) && fields[1] === 'review.md') {
+      const before = run(['show', `${oldHead}:review.md`]);
+      const after = run(['show', `${newHead}:review.md`]);
+      const original = before.stdout;
+      const updated = after.stdout;
+      if (before.status === 0 && after.status === 0 && !before.error && !after.error
+        && original.endsWith('\n') && !original.includes('\0') && updated.startsWith(original)
+        && /^[^\r\n\0]+\n$/.test(updated.slice(original.length))) {
+        const diff = run(['diff', '--no-ext-diff', '--no-renames', '--binary', oldHead, newHead]);
+        const patchId = diff.status === 0 && !diff.error ? stablePatchId((args, opts) => {
+          const result = run([...args], undefined, opts?.input);
+          return { status: result.error ? null : result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+        }, diff.stdout) : null;
+        if (patchId) return { ok: true, oldBase: oldHead.toLowerCase(), newBase: oldHead.toLowerCase(), patchId,
+          pathsModesHash: createHash('sha256').update(JSON.stringify(['M\0' + '100644\0' + '100644\0review.md'])).digest('hex') };
+      }
+    }
+  }
   if (!parents || parents.length !== 3 || parents[0]?.toLowerCase() !== newHead.toLowerCase()
     || parents[1]?.toLowerCase() !== oldHead.toLowerCase() || !SHA.test(parents[2] ?? '')) {
     return { ok: false, reason: 'carry-not-direct-main-merge' };

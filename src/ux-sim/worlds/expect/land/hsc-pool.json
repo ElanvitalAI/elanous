@@ -1,12 +1,67 @@
 {
   "schema": 1,
   "entries": {
-    "land/HSC-POOL-PLAN": { "expect": "green", "reason": "Three needs-merge cars: stem target 3, three smart-merge differentiations on fleet cells, the HQ cell refused, and the repair edge records plan + cold-fallback per car while the cold child still runs.", "greenSince": "2026-12-07" },
-    "land/HSC-POOL-POLICY-BROKEN": { "expect": "green", "reason": "A broken policy records elan.stem.plan-error and the cold smart-merge child still runs.", "greenSince": "2026-12-07" },
-    "land/HSC-POOL-IDLE-SHRINK": { "expect": "green", "reason": "No demand for idle_zero_minutes shrinks stem to its min and heavy lineages to 0; busy cells stay.", "greenSince": "2026-12-07" },
-    "land/HSC-POOL-RUNAWAY": { "expect": "green", "reason": "One PR re-sent with new heads past runaway_max in the window is refused with elan.stem.runaway and the cold child is not run again.", "greenSince": "2026-12-07" },
-    "land/ELAN-HSC-POOL-6": { "expect": "green", "reason": "Twenty needs-merge requests grow the code pool; thirty continuous idle minutes return it to its minimum.", "greenSince": "2026-12-08", "values": { "initial": 1, "growth": 20, "before_idle": 20, "after_idle": 1 } },
-    "land/ELAN-HSC-POOL-6-EDGE": { "expect": "green", "reason": "Growth respects both host and budget room without lowering the minimum.", "greenSince": "2026-12-08", "values": { "initial": 1, "host_capped": 3, "budget_capped": 4, "shared_host_capped": 3, "shared_host_browser": 1, "shared_budget_capped": 3, "shared_budget_browser": 1 } },
-    "land/ELAN-HSC-POOL-6-EVENT": { "expect": "green", "reason": "Twenty synthetic demand events within an hour and thirty minutes of idle traverse the declared graph trigger and return the pool to its minimum.", "greenSince": "2026-12-08", "values": { "initial": 1, "growth": 20, "before_idle": 20, "after_idle": 1, "demand_events": 20 } }
+    "land/HSC-POOL-PLAN": {
+      "expect": "green",
+      "reason": "Three needs-merge cars: stem target 3, three smart-merge differentiations on fleet cells, the HQ cell refused, and the repair edge records plan + cold-fallback per car while the cold child still runs.",
+      "greenSince": "2026-12-07"
+    },
+    "land/HSC-POOL-POLICY-BROKEN": {
+      "expect": "green",
+      "reason": "A broken policy records elan.stem.plan-error and the cold smart-merge child still runs.",
+      "greenSince": "2026-12-07"
+    },
+    "land/HSC-POOL-IDLE-SHRINK": {
+      "expect": "green",
+      "reason": "No demand for idle_zero_minutes shrinks stem to its min and heavy lineages to 0; busy cells stay.",
+      "greenSince": "2026-12-07"
+    },
+    "land/HSC-POOL-RUNAWAY": {
+      "expect": "green",
+      "reason": "One PR re-sent with new heads past runaway_max in the window is refused with elan.stem.runaway and the cold child is not run again.",
+      "greenSince": "2026-12-07"
+    },
+    "land/ELAN-HSC-POOL-6": {
+      "expect": "green",
+      "reason": "Twenty needs-merge requests grow the code pool; thirty continuous idle minutes return it to its minimum.",
+      "greenSince": "2026-12-08",
+      "values": {
+        "initial": 1,
+        "growth": 20,
+        "before_idle": 20,
+        "after_idle": 1
+      }
+    },
+    "land/ELAN-HSC-POOL-6-EDGE": {
+      "expect": "green",
+      "reason": "Growth respects both host and budget room without lowering the minimum.",
+      "greenSince": "2026-12-08",
+      "values": {
+        "initial": 1,
+        "host_capped": 3,
+        "budget_capped": 4,
+        "shared_host_capped": 3,
+        "shared_host_browser": 1,
+        "shared_budget_capped": 3,
+        "shared_budget_browser": 1
+      }
+    },
+    "land/ELAN-HSC-POOL-6-EVENT": {
+      "expect": "green",
+      "reason": "Twenty synthetic demand events within an hour and thirty minutes of idle traverse the declared graph trigger and return the pool to its minimum.",
+      "greenSince": "2026-12-08",
+      "values": {
+        "initial": 1,
+        "growth": 20,
+        "before_idle": 20,
+        "after_idle": 1,
+        "demand_events": 20
+      }
+    },
+    "land/ELAN-HSC-POOL-7": {
+      "expect": "green",
+      "reason": "Pool and repair edge scenes: three needs-merge cars differentiate one idle cell each, two returning cells hold the pool at demand without spawn or shrink, idle shrinkage returns stem to its min, apoptosis replacement re-spawns the dead minimum, an HQ-class cell is refused, and a repeated recipe+input past runaway_max is suppressed.",
+      "greenSince": "2026-12-08"
+    }
   }
 }

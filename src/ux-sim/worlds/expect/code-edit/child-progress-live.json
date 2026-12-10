@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "code-edit/CHILD-PROGRESS-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELS-SUBAGENT-PROGRESS-STREAM-1",
+      "reason": "Real AgentRegistry -> wireElsChildProducer -> dispatchChild delivers live tool-call progress to the virtual child pane scrollback while task.state is still running."
+    }
+  }
+}

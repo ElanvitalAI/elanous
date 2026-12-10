@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fed-org/ORG-FROM-REGISTRY": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The org command projects the isolated registry one to one across a restart, reports bodyless definitions and unregistered document cells, and distinguishes an empty registry from a failed read."
+    }
+  }
+}

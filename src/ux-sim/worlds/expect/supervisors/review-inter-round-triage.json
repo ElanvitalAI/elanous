@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-INTER-ROUND-TRIAGE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 REVIEW-INTER-ROUND-TRIAGE",
+      "reason": "The 18 round-cap PRs of 12-08~12-09 replayed into a test-universe state root are read by readSavedRounds and judged by triageRound (security-only 1 · continue 6 · split 5 · prove 1 · brain-swap 2 · delegate 3); a capped PR in the real green intake writes one train.round-cap-verdict row and one card across two intakes; a DELEGATION head releases the cap; scope/edge findings split and the same core finding over brain_swap_same_core_rounds swaps the brain."
+    }
+  }
+}

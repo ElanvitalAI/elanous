@@ -1,0 +1,15 @@
+# ELAN-MISSING-ORGAN-TO-CELL (GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL ④ · 대표 12-09 09:2x) — an organ every Elan's brain keeps naming
+# becomes a board cell (= fleet goal supply · dispatchKind code). Read by src/kit/elan-organ/dev-task.ts registerNextMissingOrgan.
+#
+# S: 12-09 the guardian brain named credential-renew 49× · host-revive 49× · registry-reconcile 14× … — no cell, no goal, no PR: the
+#    board door only took the dev-mission Elan's gaps (organ:dev-mission · elan-dev-mission-N).
+# C: lessons and missing-organ rows piled up (130 lessons · 400+ names) while nothing changed — the gap never reached a builder.
+# Q: when does a repeated gap of ANY Elan become a cell, without flooding the board with one cell per synonym?
+# A: a gap the brain itself named (source brain — not the contract's «<kpi>:unassigned» bookkeeping) repeated repeat_min times inside
+#    window_h → one cell ELAN-GAP-<AGENT>-<hash> · at most open_per_agent_max open gap cells per Elan (the next waits until one closes) ·
+#    one per tick (the train-manager tick) · the dev-mission gaps keep their own ELAN-DEV-GAP-* path unchanged.
+schema: 1
+repeat_min: 2
+window_h: 24
+sources: [brain]
+open_per_agent_max: 5

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/LOOP-TICK-KILL-RESUME": {
+      "expect": "green",
+      "reason": "LOOP-TICK-BUDGET-INCREMENTAL C2: checkpoint (done fingerprint + heartbeat + cursor) is written after every item; a tick killed mid-walk (exit 137 on 8th dirty item) keeps the 7 completed items and the next tick resumes to finish all 20 within 2 ticks at 2 min budget.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

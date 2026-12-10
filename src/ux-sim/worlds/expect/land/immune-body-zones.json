@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/IMMUNE-BODY-ZONES": { "expect": "green", "reason": "Five body kinds produce findings and live owners suppress them.", "greenSince": "2026-12-09" },
+    "land/IMMUNE-BODY-ZONES-EDGE": { "expect": "green", "reason": "Missing progress is incomplete observation, not a treatment.", "greenSince": "2026-12-09" },
+    "land/IMMUNE-BODY-ZONES-EVENT": { "expect": "green", "reason": "A synthetic actor ledger capsule produces a finding.", "greenSince": "2026-12-09" }
+  }
+}

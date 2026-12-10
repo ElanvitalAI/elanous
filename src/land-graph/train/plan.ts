@@ -20,6 +20,9 @@ export interface FreshnessPolicy {
    *  commits is stale (`behind` → refresh / pre-tsc) · at or under = fresh whatever its behind / age · absent (`touch_commits` omitted)
    *  or an unmeasured touch count (files unknown) = the old behind / age axis. */
   touchCommits?: number;
+  /** TRAIN-PRETSC-HOST-FIT (12-08 20:39): pre-tsc host fitness ⊕ bench ⊕ re-pick from the train ledger's measured attempts
+   *  (src/land-graph/train/pretsc-fit.ts) · absent = the old pick (capacity ⊕ RAM order · the car held on a timeout). */
+  pretscHostFit?: import('./pretsc-fit.js').PretscHostFitPolicy;
 }
 
 export interface LandTrainPolicy {
@@ -43,7 +46,7 @@ export interface LandTrainPolicy {
     recheckNextHosts?: boolean };
   /** TRAIN-VERIFY-RECEIPT-TRANSIENT: a receipt re-verify whose PR / head read failed (transient) is read again this many times, this
    *  many seconds apart, before the car goes back · absent = 0 (the old one-read rule). */
-  verify?: { readRetries: number; readRetrySec: number };
+  verify?: { readRetries: number; readRetrySec: number; outageMinPrs?: number };
   /** TRAIN-BUNDLE-FIRST KPI (fed kpi line): cars per landing train ≥ this is the target. */
   kpi?: { carsPerLandingMin: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
@@ -100,6 +103,19 @@ function staleAction(v: unknown): 'refresh' | 'divert' {
   throw new Error('land-train policy: freshness.stale_action must be refresh or divert');
 }
 
+function pretscHostFitOf(v: unknown): NonNullable<FreshnessPolicy['pretscHostFit']> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('land-train policy: freshness.pretsc_host_fit must be a mapping');
+  const o = v as Record<string, unknown>;
+  const int = (k: string, min: number): number => {
+    const n = need(o[k], 'freshness.pretsc_host_fit.' + k, min);
+    if (!Number.isInteger(n)) throw new Error(`land-train policy: freshness.pretsc_host_fit.${k} must be an integer`);
+    return n;
+  };
+  const fitRatio = need(o.fit_ratio, 'freshness.pretsc_host_fit.fit_ratio');
+  if (fitRatio <= 0 || fitRatio > 1) throw new Error('land-train policy: freshness.pretsc_host_fit.fit_ratio must be in (0, 1]');
+  return { windowMin: int('window_min', 1), minSamples: int('min_samples', 1), fitRatio, benchAfter: int('bench_after', 0), benchMin: int('bench_min', 1), repick: int('repick', 0) };
+}
+
 export function parseLandTrainPolicy(source: string): LandTrainPolicy {
   const d = parse(source) as Record<string, any> | null;
   if (!d || d.schema !== 1) throw new Error('land-train policy: schema 1 required');
@@ -118,6 +134,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       pretscTimeoutSec: Math.floor(bounded(f.pretsc_timeout_sec, 'pretsc_timeout_sec', 1)),
       staleAction: staleAction(f.stale_action),
       ...(f.touch_commits === undefined ? {} : { touchCommits: Math.floor(bounded(f.touch_commits, 'touch_commits')) }),
+      ...(f.pretsc_host_fit === undefined ? {} : { pretscHostFit: pretscHostFitOf(f.pretsc_host_fit) }),
     },
     train: { maxCars: need(d.train?.max_cars, 'train.max_cars', 1), targetGreen: need(d.train?.target_green, 'train.target_green'), receiptMaxAgeMin: need(d.train?.receipt_max_age_min, 'train.receipt_max_age_min', 1),
       ...(d.train?.min_cars === undefined ? {} : { minCars: need(d.train.min_cars, 'train.min_cars', 1) }),
@@ -143,7 +160,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       hostRedStreak: d.check?.host_red_streak === undefined ? 0 : need(d.check?.host_red_streak, 'check.host_red_streak'),
       unmeasuredKeepBundle: d.check?.unmeasured_keep_bundle === undefined ? 0 : need(d.check?.unmeasured_keep_bundle, 'check.unmeasured_keep_bundle'),
       recheckNextHosts: d.check?.recheck_next_hosts === true },
-    ...(d.verify === undefined ? {} : { verify: { readRetries: need(d.verify?.read_retries, 'verify.read_retries'), readRetrySec: need(d.verify?.read_retry_sec, 'verify.read_retry_sec') } }),
+    ...(d.verify === undefined ? {} : { verify: { readRetries: need(d.verify?.read_retries, 'verify.read_retries'), readRetrySec: need(d.verify?.read_retry_sec, 'verify.read_retry_sec'), ...(d.verify?.outage_min_prs === undefined ? {} : { outageMinPrs: need(d.verify.outage_min_prs, 'verify.outage_min_prs') }) } }),
     // no target in the policy = no target named (the fed kpi line prints «?»), never an invented 1
     ...(d.kpi?.cars_per_landing_min === undefined ? {} : { kpi: { carsPerLandingMin: need(d.kpi?.cars_per_landing_min, 'kpi.cars_per_landing_min', 1) } }),
     classes: {

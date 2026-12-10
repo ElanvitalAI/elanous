@@ -171,3 +171,33 @@ test('stale remotes: salvage patches = the capsule commits only (2), not the def
     expect(readdirSync(join(repo, '.worktrees', 'capsule-salvage', s.ref)).filter((f) => f.endsWith('.patch')).length).toBe(2);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+// LAUNCH-ON-LIVE-SUPPLY (CAPSULE-CHILD-BRAIN-LEASE 12-09): the batch's brain receipt rides the capsule child's env — exactly the
+// brain that answered the one-tool ping, overriding whatever brain the parent's env carried (12-09: the default/exhausted one).
+test('capsule child rides the brain receipt env (model ⊕ provider), not the parent env brain', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'child-brain-'));
+  const seen: Array<Record<string, string | undefined>> = [];
+  const base = loadWorkerFleetPolicy();
+  const prevModel = process.env.ELANOUS_LLM_MODEL;
+  process.env.ELANOUS_LLM_MODEL = 'gpt-6.1-sol';
+  try {
+    const driver = createChildHarnessFleetDriver({
+      git: (_cwd, args) => args[0] === 'rev-parse' ? 'base0\n' : '',
+      start: (_argv, _cwd, env) => {
+        seen.push({ model: env.ELANOUS_LLM_MODEL, provider: env.ELANOUS_LLM_PROVIDER });
+        const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
+        child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
+        setTimeout(() => child.emit('close', 1), 1);
+        return child as unknown as ChildProcess;
+      },
+      rssBytes: () => null,
+    }, { salvagePushPolicy: null, afterDone: null });
+    const pol = base.drivers['child-harness']!;
+    await driver.spawn({ goal: 'fix it', owner: 'test', params: { repo, brainEnv: { ELANOUS_LLM_MODEL: 'agy:claude-opus-5-5' }, brainReceipt: 'brain-x' } }, pol, () => {}, base);
+    await driver.spawn({ goal: 'fix it', owner: 'test', params: { repo, brainEnv: { ELANOUS_LLM_MODEL: 'gpt-6.1-terra', ELANOUS_LLM_PROVIDER: 'openai-codex' } } }, pol, () => {}, base);
+    expect(seen).toEqual([{ model: 'agy:claude-opus-5-5', provider: undefined }, { model: 'gpt-6.1-terra', provider: 'openai-codex' }]);
+  } finally {
+    if (prevModel === undefined) delete process.env.ELANOUS_LLM_MODEL; else process.env.ELANOUS_LLM_MODEL = prevModel;
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/LOOP-TICK-FAILED-ITEM-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "E2: a failing item throws during tick 1 without being marked done, the remaining 19 items finish, and tick 2 retries and completes only the failed item."
+    }
+  }
+}

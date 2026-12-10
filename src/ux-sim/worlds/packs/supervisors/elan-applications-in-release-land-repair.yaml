@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-APPLICATIONS-IN-RELEASE-LAND-REPAIR
+    module: src/ux-sim/sim-world/supervisors/elan-applications-in-release-land-repair.ts

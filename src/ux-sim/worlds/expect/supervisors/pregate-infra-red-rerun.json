@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-INFRA-RED-RERUN": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "An infra RED / ERROR lane is host evidence: the same head resubmit runs a fresh job on another host; code RED stays refused"
+    }
+  }
+}

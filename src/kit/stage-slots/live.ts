@@ -230,9 +230,17 @@ export function liveReviewUnblocked(stateRoot = elanousStateRoot()): ReviewInput
     const m = require('../review-mix/live.js') as typeof import('../review-mix/live.js');
     const d = m.liveReviewDecision(1, { stateRoot });
     const ix = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
-    // The weighted reviewers this decision can run now (a weight-0 / fallback-only reviewer is not review room).
-    return { unblocked: ix.MIX_REVIEWERS.filter((r) => d.order.includes(r) && ix.loadReviewMixPolicy().mix[r] > 0) };
+    return { unblocked: reviewRoomReviewers(d.order, ix.loadReviewMixPolicy().mix) };
   } catch { return null; }
+}
+
+/** The reviewers that are review room now: the weighted halves the decision can run · when none is (both halves blocked), the
+ *  fallback reviewers the decision routes to instead. REVIEW-CAP-ZERO-1209 (12-09 20:4x P0): terra on a failure streak ⊕ claude-acp
+ *  out of accounts → room 0 → the review stage cap 0 («리뷰 계정 여유 0») while gemini-acp — the policy's fallback before grok — could
+ *  think. A weight-0 reviewer is still not room while a weighted half runs (it only takes the blocked half's PRs). */
+export function reviewRoomReviewers(order: readonly string[], mix: Readonly<Record<string, number>>): string[] {
+  const weighted = order.filter((r) => (mix[r] ?? 0) > 0);
+  return weighted.length ? weighted : order.filter((r) => !/glm|z-?ai|zhipu/iu.test(r));
 }
 
 /** The allocator's own rows before it measures (live tick only): a carried land row while the land tick holds its lock and wrote
@@ -281,8 +289,10 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
   const testP = policy.stages.test;
   const implP = policy.stages.impl;
   const landHosts = land?.remoteLane ? liveLaneHosts(land.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : [];
-  const testHosts = testP?.remoteLane ? liveLaneHosts(testP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : landHosts;
-  const implHosts = implP?.remoteLane ? (() => { try { return liveLaneHosts(implP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin); } catch { return undefined; } })() : undefined;
+  // GUARDIAN-CLAMP-PER-HOST: an overloaded host the guardian clamped gives no room in that stage's lane (a spare host opens instead)
+  const hc = { now, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}) };
+  const testHosts = withHostClamps('test', testP?.remoteLane ? liveLaneHosts(testP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : landHosts, hc);
+  const implHosts = implP?.remoteLane ? (() => { try { return withHostClamps('impl', liveLaneHosts(implP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin), hc); } catch { return undefined; } })() : undefined;
   const r = stageSlotsTick({ now, policy, signalRows, prev: readJson(stageSlotsSnapshotPath(opts.stateRoot)),
     hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
     review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null, landActiveTick,
@@ -319,7 +329,7 @@ export function writeStageSlotsSnapshot(s: StageSlotsSnapshot & { stage?: string
 
 export const laneIncidentKey = (host: string): string => `land-lane-host-dropped:${host}`;
 /** The eligibility why of a host the guardian took out for its maintenance window (maintStateEvent healthNote). */
-export const isMaintenanceDrop = (why: string): boolean => why === 'reserved (maintenance window)';
+export const isMaintenanceDrop = (why: string): boolean => why === 'reserved (maintenance window)' || why.startsWith(GUARDIAN_HOST_CLAMP_WHY);
 
 /** One incident per dropped lane host (kit/incident · idempotent per key) · resolve the key of every host open again. */
 export function raiseLaneIncidents(m: Pick<StageSlotsMeasure, 'dropped' | 'open' | 'policy'>, opts: { now?: Date; stateRoot?: string } = {}): string[] {
@@ -407,14 +417,46 @@ export function liveTestSlots(opts: { now?: number; stateRoot?: string } = {}): 
 /** GUARDIAN-FULL-ELAN ladder ② (input cut): the guardian's live clamp on a stage (kit/res-organs stage-clamp.json · its expiry is
  *  the undo) lowers what the consumer reads — GATE-DESK pregate concurrency (test) · DSP hand assignment (impl). No snapshot =
  *  no slots read (the clamp never invents a cap). Fail-open: an unreadable clamp file = the allocator's cap. */
-export function withGuardianClamp<T extends { cap: number; why: string } | null>(stage: string, slots: T, opts: { now?: number; stateRoot?: string } = {}): T {
+export function withGuardianClamp<T extends { cap: number; hostOrder: string[]; why: string } | null>(stage: string, slots: T, opts: { now?: number; stateRoot?: string } = {}): T {
   if (!slots) return slots;
   try {
     const ro = require('../res-organs/index.js') as typeof import('../res-organs/index.js');
-    const c = ro.activeClamps(opts.stateRoot ?? elanousStateRoot(), opts.now ?? Date.now())[stage];
-    return typeof c === 'number' && c < slots.cap ? ({ ...slots, cap: c, why: `${slots.why} · 수호자 입력 줄이기 ${slots.cap}→${c}` } as T) : slots;
+    const root = opts.stateRoot ?? elanousStateRoot(); const now = opts.now ?? Date.now();
+    // GUARDIAN-CLAMP-PER-HOST: a clamp never cuts below the stage floor · a clamp whose knob row was reverted / frozen is lifted
+    const floor = (() => { try { return liveStageSlotsPolicy().stages[stage as Stage]?.floor ?? 1; } catch { return 1; } })();
+    const lifted = clampKnobLifted(root);
+    const hosted = ro.applyHostClamps(slots as NonNullable<T>, ro.activeHostClamps(root, now, lifted)[stage] ?? [], floor);
+    const c0 = ro.activeClamps(root, now, lifted)[stage];
+    const c = typeof c0 === 'number' ? Math.max(floor, c0) : undefined;
+    return (typeof c === 'number' && c < hosted.cap ? { ...hosted, cap: c, why: `${hosted.why} · 수호자 입력 줄이기 ${hosted.cap}→${c}` } : hosted) as T;
   } catch { return slots; }
 }
+
+/** GUARDIAN-CLAMP-PER-HOST: the guardian's clamp knob rows (kit/elan-ledger · elan/guardian/knobs.jsonl) — a knob whose latest row is
+ *  reverted (no effect / harm at verify_at) or frozen no longer holds its clamp. Unreadable ledger = nothing lifted (the expiry still undoes). */
+export function clampKnobLifted(stateRoot: string): (knob: string) => boolean {
+  try {
+    const el = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
+    const latest = new Map<string, string>();
+    for (const r of el.readKnobs(el.knobPath(stateRoot, 'GUARDIAN', el.loadElanLedgerPolicy()))) latest.set(r.id, r.status);
+    return (knob) => { const s = latest.get(knob); return s === 'reverted' || s === 'frozen'; };
+  } catch { return () => false; }
+}
+
+/** GUARDIAN-CLAMP-PER-HOST: the allocator's lane read — a host the guardian clamped for this stage gives no room (not routable,
+ *  the why says so) so the plan opens a spare host instead of shrinking the stage. */
+export function withHostClamps(stage: string, hosts: LaneHost[], opts: { now?: number; stateRoot?: string } = {}): LaneHost[] {
+  try {
+    const ro = require('../res-organs/index.js') as typeof import('../res-organs/index.js');
+    const root = opts.stateRoot ?? elanousStateRoot(); const now = opts.now ?? Date.now();
+    const rows = ro.readHostClamps(root).filter(c => c.stage === stage && Date.parse(c.until) > now);
+    const lifted = clampKnobLifted(root);
+    const live = new Map(rows.filter(c => !(c.knob && lifted(c.knob))).map(c => [c.host, c] as const));
+    if (!live.size || hosts.every(h => !h.ok || live.has(h.host))) return hosts;   // every routable host clamped → the stage clamp decides
+    return hosts.map(h => { const c = live.get(h.host); return c && h.ok ? { ...h, ok: false, why: `${GUARDIAN_HOST_CLAMP_WHY} ~${c.until.slice(11, 16)}Z (${c.why.slice(0, 60)})` } : h; });
+  } catch { return hosts; }
+}
+export const GUARDIAN_HOST_CLAMP_WHY = 'reserved (guardian host clamp)';
 
 /** Impl stage (hand pool) consumer read: cap & host order when fresh · null when stale/absent. */
 export function liveImplSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof implSlotsFrom> {

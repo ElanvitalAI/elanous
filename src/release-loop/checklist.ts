@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -797,7 +798,7 @@ function validateDoneProof(value: unknown): void {
  *  with the cell as it stands. Rollover copies are not new cells and do not pass it. */
 export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' | 'dispatchKind' | 'doneCriterion' | 'doneProof' | 'contract' | 'title' | 'body' | 'origin'> & { existingCard?: boolean }, op: 'add' | 'set' = 'add'): void {
   const doneProof = input.doneProof ?? (input.contract?.core[0] ? contractCompletion(input.contract).doneProof : undefined);
-  principlesDoor(['cell-door', op === 'add' ? 'cell-add' : 'cell-set'], { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
+  principlesDoor(['cell-door', op === 'add' ? 'cell-add' : 'cell-set'], { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, targetPaths: parseChecklistTargetPaths(input.title), goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
     ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(doneProof ? { doneProof } : {}), ...(input.origin ? { origin: input.origin } : {}) });
 }
 
@@ -836,20 +837,25 @@ function validateAddInput(input: ChecklistAddInput, door = true): string[] | und
  *  criterion names only the core claims that proof covers (same kind ⊕ ref) — a core with its own proof stays in the cell's
  *  `contract` (the settlement reads every core there) instead of riding on core[0]'s run. */
 function contractCompletion(contract: GoalContract): { doneCriterion: string; doneProof: DoneProof } {
-  const { kind, ref } = contract.core[0]!.proof;
+  // the reserved C0 «build sim device» row (a new device) is not the work's completion — project the first real core row
+  const lead = contract.core.find(row => !(row.id === 'C0' && row.proof.ref.endsWith('/BUILD-SIM-DEVICE'))) ?? contract.core[0]!;
+  const { kind, ref, command } = lead.proof;
   const quoted = "'" + ref.replaceAll("'", "'\"'\"'") + "'";
-  const covered = contract.core.filter(row => row.proof.kind === kind && row.proof.ref === ref);
+  const covered = contract.core.filter(row => row.proof.kind === kind && row.proof.ref === ref && row.proof.command === command);
   const own = contract.core.length - covered.length;
   return {
     doneCriterion: covered.map(row => row.claim).join(' · ') + (own ? ` (+${own} core with its own proof in contract)` : ''),
-    doneProof: kind === 'synthetic' ? { universe: 'ops-synthetic', command: ref }
-      : kind === 'test' ? { universe: 'test', command: `bun test ${quoted}` }
-        : { universe: 'sim', command: `eln sim run ${quoted}` },
+    doneProof: kind === 'synthetic' ? { universe: 'ops-synthetic', command: command ?? ref }
+      : kind === 'test' ? { universe: 'test', command: command ?? `bun test ${quoted}` }
+        : { universe: 'sim', command: command ?? `eln sim run ${quoted}` },
   };
 }
 
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
-  if (input.contract) input = { ...contractCompletion(input.contract), ...input };
+  if (input.contract) {
+    const contract = requireChecklistContract(input.contract);
+    input = { ...contractCompletion(contract), ...input, contract };
+  }
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
   return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
@@ -1148,7 +1154,7 @@ export function noteDispatchSkip(v: string, id: string, reason: string, expected
 }
 
 /** Apply a measured verdict only while the release cell is still the snapshot that was judged. */
-export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion'>>, attribution?: GreenAttribution): Checklist {
+export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract'>>, attribution?: GreenAttribution): Checklist {
   const before = patch.status === 'green' ? expected : null;
   const out = setItemGuarded(v, id, patch, by, expected);
   // A measured green is a green fact too (the judge-butler signs through here) — attribution names the decider and the doer.
@@ -1167,7 +1173,7 @@ export function appendEvidenceLine(v: string, id: string, line: string, by: stri
   try { setItemIfSnapshot(v, id, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence }); return true; } catch { return false; }
 }
 
-function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion'>>): Checklist {
+function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract'>>): Checklist {
   return setItemsGuarded(v, [id], patch, by, expected);
 }
 
@@ -1193,7 +1199,7 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
   }
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion'>>): Checklist {
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract'>>): Checklist {
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
   ids.forEach(assertNoOuterWhitespaceCellId);
   const replays = new Map<string, { snapshot: ChecklistItem; evidence: string; receipt: string }>();
@@ -1218,7 +1224,8 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       let patch = originalPatch;
       const item = data.items.find((i) => i.id === id);
       if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
-      if (expected && (item.title !== expected.title || item.status !== expected.status || item.evidence !== expected.evidence || (Object.hasOwn(expected, 'doneCriterion') && item.doneCriterion !== expected.doneCriterion)))
+      if (expected && (item.title !== expected.title || item.status !== expected.status || item.evidence !== expected.evidence || (Object.hasOwn(expected, 'doneCriterion') && item.doneCriterion !== expected.doneCriterion) ||
+        (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract))))
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');
       if (patch.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(patch.status)) throw new CliUserError(`잘못된 상태: ${patch.status}`);
       if (patch.disposition !== undefined && !['move', 'known-issue', 'block'].includes(patch.disposition)) throw new CliUserError(`잘못된 처분: ${patch.disposition}`);
@@ -1301,7 +1308,16 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         }
       }
       validateDoneProof(patch.doneProof);
-      if (patch.contract !== undefined) patch = { ...contractCompletion(requireChecklistContract(patch.contract)), ...patch };
+      if (patch.contract !== undefined) {
+        const contract = requireChecklistContract(patch.contract);
+        const completion = contractCompletion(contract);
+        patch = {
+          ...patch,
+          ...(patch.doneCriterion === undefined && !item.doneCriterion ? { doneCriterion: completion.doneCriterion } : {}),
+          ...(patch.doneProof === undefined && !item.doneProof ? { doneProof: completion.doneProof } : {}),
+          contract,
+        };
+      }
       validateCellNature(patch.nature);
       if (patch.dataPointer !== undefined && patch.dataPointer !== null) validateCellDataPointer(patch.dataPointer);
       // PRINCIPLES-LINT cell door on a done-when change: the cell as it will be (owner only when this write sets it).

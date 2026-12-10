@@ -1075,4 +1075,39 @@ describe('REVIEW-WAIVER-BUDGET · bounded run · fair order · admission cache �
     expect(readReviewWaiverAttempt(w.stateRoot)).toMatchObject({ status: 'blocked', holder: { pid: process.pid } });
     expect(readReviewWaiverAttempt(w.stateRoot)!.why).toContain(`pid ${process.pid}`);
   });
+
+  test('REVIEW-WAIVER-RACE-AI-FALLBACK-1: card FAIL vs current FAIL ordering governs eligibility (not raisedAt) and AI error keeps untagged template delegation', async () => {
+    const newerPreRaiseFail = new Date(NOW.getTime() - 5 * 60_000).toISOString();
+    let failAt = FAIL_AT;
+    const { w, id: firstId } = await cardWorld({
+      review: () => ({ ...SEC(), failAt }),
+      callLLM: async () => { throw new Error('provider outage'); },
+    });
+    expect(Date.parse(newerPreRaiseFail)).toBeLessThan(Date.parse(w.ledger.show(firstId).raisedAt!));
+    await tapAs(w, firstId, 'a:rd');
+    failAt = newerPreRaiseFail;
+    const superseded = await run(w);
+    expect(superseded.signed).toEqual([]);
+    expect(superseded.voided).toMatchObject([{ decision: firstId }]);
+    const secondCard = w.ledger.list({ status: 'open' })[0]!;
+    expect(secondCard.refs).toContain(`review-fail-at:${newerPreRaiseFail}`);
+
+    await w.service.tick();
+    await tapAs(w, secondCard.id, 'a:rd');
+    const signed = await run(w);
+    expect(signed.signed).toHaveLength(1);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toHaveLength(1);
+
+    const eligiblePr = 42902;
+    const w2 = world({
+      prs: [pr(eligiblePr)],
+      comments: () => [{ ...RATIONALE, text: '[review-over-strict] Untouched existing behavior without class tags.' }],
+      callLLM: async () => { throw new Error('provider outage'); },
+    });
+    const delegated = await run(w2);
+    expect(delegated.waived).toHaveLength(1);
+    expect(delegated.repair).toEqual([]);
+    expect(readReviewWaivers(w2.stateRoot, HOLD, eligiblePr)).toMatchObject([{ pr: eligiblePr, reasonSource: 'template' }]);
+    expect(w2.comments[0]!.body).toContain('[Unclassified] Missing edge-case test for an empty list');
+  });
 });

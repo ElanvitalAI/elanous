@@ -16,6 +16,7 @@
 //          수복과 인계 = a rejected plan is planned again with the reasons · exhausted → 대표 decision card · a sub-cell that fails
 //          twice blocks the parent with the autopsy (who failed · how often · last words), never a silent partial.
 import { contractFromGoal, type GoalContract } from '../kit/goal-contract/index.js';
+import { SIM_WORLD_IDS } from '../ux-sim/sim-world/types.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -432,12 +433,40 @@ function ordered(subs: readonly SubCell[], a: string, b: string): boolean {
   return false;
 }
 
+/** A sub-cell's slice of the parent contract. When the parent has edges the sub-cell must name its edge_ids explicitly — an omitted
+ *  list is not «no edge applies» (#43790 review) and a code sub-cell carries at least one parent edge (#43818 review r3). */
 export function subcellContract(parent: GoalContract, sub: SubCell): GoalContract | undefined {
   const core = parent.core.find(row => row.id === sub.coreId);
+  // every code sub-cell carries ≥1 parent edge when the parent has edges (the code-cell door refuses an edge-less contract)
+  if (parent.edges.length && !sub.edgeIds?.length) return undefined;
   const edgeIds = sub.edgeIds ?? [];
   const edges = parent.edges.filter(row => edgeIds.includes(row.id));
   if (!core || edges.length !== edgeIds.length) return undefined;
-  return { ...parent, core: [core], edges, ...(!edges.length ? { edges_none_reason: 'No parent edge applies to this sub-cell' } : {}) };
+  return { ...parent, core: [core], edges, ...(!edges.length ? { edges_none_reason: 'The parent contract has no edge rows' } : {}) };
+}
+
+/** A sub-cell of a parent with no goal-contract@1 (a legacy cell): the contract is its own done-when ⊕ the planned scene its sim line
+ *  names (status new — written by the sub-cell). Every sub-cell is a code cell, and the cell and launch doors require a complete
+ *  contract, so a legacy parent's split keeps working instead of failing at register (#43818 review). undefined = no usable sim line. */
+export function legacySubcellContract(sub: SubCell): GoalContract | undefined {
+  const m = /^eln sim new ([\w-]+)\/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)\b/.exec(sub.sim);
+  const device = SIM_WORLD_IDS.find((id) => id === m?.[1]);
+  if (!m || !device || !sub.doneWhen) return undefined;
+  const scene = { kind: 'sim' as const, ref: `${device}/${m[2]}`, status: 'new' as const };
+  return {
+    contract: 'goal-contract@1',
+    core: [{ id: 'C1', claim: sub.doneWhen, security4: 'none', proof: scene }],
+    sim: { device, status: 'exists' },
+    edges: [{ id: 'E1', case: `${sub.title}: the input boundary the sub-cell scene pins`, expect: 'pinned', proof: scene }],
+    universe: [{ id: 'U1', universe: 'test', event: `Run ${scene.ref} at the sub-cell entry point`, proof: scene }],
+  };
+}
+
+/** The sub-cell contract to register and launch: the parent's slice when the parent has a contract, the legacy promotion when it has none. */
+export function subcellContractFor(parent: { goal: string; contract?: unknown }, sub: SubCell): GoalContract | undefined {
+  const source = contractFromGoal(parent);
+  if ('value' in source) return subcellContract(source.value, sub);
+  return 'missing' in source && source.missing ? legacySubcellContract(sub) : undefined;
 }
 
 export interface PlanVerdict { readonly ok: boolean; readonly reasons: readonly string[]; readonly order: readonly string[] }
@@ -468,7 +497,7 @@ export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
     }
     if (!s.doneWhen) reasons.push(`${s.id}: no done-when`);
     else if (countDoneWhenClauses(s.doneWhen) > 1) reasons.push(`${s.id}: more than one done-when clause`);
-    if (contract && !subcellContract(contract, s)) reasons.push(`${s.id}: choose one parent core_id and valid parent edge_ids`);
+    if (contract && !subcellContract(contract, s)) reasons.push(`${s.id}: choose one parent core_id and at least one parent edge_id it carries`);
     if (!s.sim.startsWith('eln sim new ')) reasons.push(`${s.id}: no sim line («eln sim new <world>/<SCENE-ID> …»)`);
     for (const d of s.dependsOn) if (!ids.includes(d)) reasons.push(`${s.id}: depends_on unknown ${d}`);
     if (s.dependsOn.includes(s.id)) reasons.push(`${s.id}: depends on itself`);
@@ -643,7 +672,7 @@ export function decomposePrompt(goal: DecomposeGoal, size: SizeVerdict, policy: 
   ].join('\n');
   const contract = contractFromGoal(goal);
   const user = [
-    ...('value' in contract ? ['Name one parent core_id and relevant parent edge_ids on each subcell.', JSON.stringify(contract.value)] : []),
+    ...('value' in contract ? ['Name one parent core_id and the parent edge_ids it carries on each subcell (at least one when the parent has edges).', JSON.stringify(contract.value)] : []),
     `Parent cell id: ${goal.cellId ?? goal.id}`,
     `Size: ${size.reasons.join(' · ') || 'small'} · files named: ${size.files.join(', ') || 'none'}`,
     ...(candidates.length ? ['Repo files that match the cell (pick sub-cell files from these, or a NEW file inside one of their directories):', ...candidates.map((f) => `- ${f}`)] : []),

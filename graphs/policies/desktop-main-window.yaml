@@ -1,0 +1,18 @@
+# DESKTOP-WINDOW-DEFAULT-SIZE (mbpo 12-08 실기 W1: the main window opened at a fixed 1200×850 every launch — 47%×59% of a
+# 2560×1440 display — and never remembered the size the person gave it). Every number of the main window's first size and
+# its remembered bounds lives here (apps/desktop/src/main-window-bounds.ts). A malformed file throws at load.
+version: 1
+
+main_window:
+  # First launch (nothing remembered): this share of the primary display's work area, centred.
+  first_run_work_area_pct: 80
+  # The window never gets smaller than this (a remembered size below it is raised).
+  min_width_px: 750
+  min_height_px: 560
+  # A remembered position counts as visible when at least this much of the window (both ways) lies on one display's work
+  # area; otherwise the remembered size opens centred on the primary display (an unplugged monitor never hides it).
+  visible_min_px: 120
+  # Last size/position live in ~/.elanous/desktop/<this>.
+  state_file: main-window.json
+  # Moves/resizes are written this long after the last one (a drag writes once).
+  save_debounce_ms: 400

@@ -40,7 +40,7 @@ type IncidentMailPort = (key: string, to: string, body: string, meta?: import('.
 export function kpiDropIncidentIo(stateRoot: string, priority: number, mail?: IncidentMailPort): import('../incident/index.js').IncidentIo | null {
   const live = require('../incident/live.js') as typeof import('../incident/live.js');
   const port: IncidentMailPort = mail ?? live.msgStoreMail('THROUGHPUT');
-  return live.liveIncidentIo(stateRoot, (key, to, body, meta) => port(key, to, body, { ...(meta ?? {}), priority }));
+  return live.liveIncidentIo(stateRoot, (key, to, body, meta) => port(key, to, body, { ...(meta ?? {}), priority }), { intakeSender: 'THROUGHPUT', intake: mail === undefined });
 }
 
 /** Is the KPI-drop incident open now (and since when)? null = unreadable. */

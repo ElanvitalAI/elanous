@@ -27,6 +27,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
+import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
+import { classifyPodDiedCause, handlePodDiedByCause, recordPodDiedStop } from '../self-implement/pod-died-cause.js';
+import { RUN_STOP_EVENT } from '../self-implement/run-stop.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import {
   endAfterSalvage, isGoalTimeoutStop, loadSalvagePushPolicy, needsSalvagePush, salvageCheckout, salvagePush, type SalvagePushPolicy,
@@ -154,6 +157,7 @@ interface Capsule {
   timeoutSalvageFailure: { readonly path: string; readonly reason: string } | null;
   /** HETERO-M1-WORKGRAPH-RUNTIME: the plain body's elanous/handoff@1 manifest (null = none written). */
   handoff: HandoffReference | null;
+  peakRssBytes: number | null;
   ended: Promise<ChildHarnessContinueResult>;
 }
 
@@ -328,9 +332,22 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           ...(hetero && handoffIn ? { [hetero.handoff.envIn]: handoffIn } : {}) };
       } else {
         template = withContractEln(body, fillRuntimeArgv(argv, { goal: '{goal}', model: typeof params.model === 'string' ? params.model : null }));
-        // the end-line instruction rides the child's harness policy (system prompt) — the goal argv stays the goal
+        // CHILD-HARNESS-ELN-MODEL-ARGV: the selected brain rides the child's env as ELANOUS_LLM_MODEL — the eln-model
+        // runtime argv carries no root-only --provider/--model flags (12-04 gcp4: eln refuses a --provider before `agent`).
+        // The workdir contract's sanitized env is the one door the brain goes through, so it is set here, never inherited.
         const parentPolicy = process.env[HARNESS_POLICY_ENV];
-        env = { ...body.env, [HARNESS_POLICY_ENV]: parentPolicy ? `${parentPolicy}\n\n${CHILD_HARNESS_END_INSTRUCTION}` : CHILD_HARNESS_END_INSTRUCTION };
+        const modelEnv: Record<string, string> = {};
+        if (typeof params.model === 'string' && params.model) modelEnv.ELANOUS_LLM_MODEL = params.model;
+        env = { ...body.env, ...modelEnv, [HARNESS_POLICY_ENV]: parentPolicy ? `${parentPolicy}\n\n${CHILD_HARNESS_END_INSTRUCTION}` : CHILD_HARNESS_END_INSTRUCTION };
+      }
+      // LAUNCH-ON-LIVE-SUPPLY (CAPSULE-CHILD-BRAIN-LEASE): the batch's brain receipt — the child rides the brain that answered the
+      // one-tool ping (only the two brain names the workdir allowlist keeps · never a credential)
+      const brainEnv = params.brainEnv && typeof params.brainEnv === 'object' ? params.brainEnv as Record<string, unknown> : null;
+      if (brainEnv) {
+        for (const k of ['ELANOUS_LLM_MODEL', 'ELANOUS_LLM_PROVIDER'] as const) {
+          const v = brainEnv[k];
+          if (typeof v === 'string' && v.trim()) env[k] = v; else delete env[k];
+        }
       }
       if (typeof params.askRunId === 'string' && params.askRunId.trim()) {
         env.ELANOUS_PARENT_RUN_ID = params.askRunId;
@@ -352,9 +369,9 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const capsule = {
         id, repo, worktree, plain, salvageDir: plain ? join(dirname(worktree), 'salvage') : join(body.salvageRoot!, id), baseSha,
         workdir: { ...body, base: { ref: repair ? `${repairPolicy!.remote}/${repair.branch}` : baseRef, sha: baseSha || null } },
-        current: null, out: '', engine, stopReason: null, end: null, outputPr: null, timeoutSalvageFailure: null, handoff: null,
+        current: null, out: '', engine, stopReason: null, end: null, outputPr: null, timeoutSalvageFailure: null, handoff: null, peakRssBytes: null,
       } as Omit<Capsule, 'ended'> as Capsule;
-      const runTurn = async (turnArgv: readonly string[]): Promise<{ out: string; exitCode: number | null }> => {
+      const runTurn = async (turnArgv: readonly string[]): Promise<{ out: string; exitCode: number | null; exitSignal: NodeJS.Signals | null }> => {
         turnNo += 1;
         let child: ChildProcess;
         try {
@@ -369,12 +386,12 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         let out = '';
         child.stdout?.on('data', (d: Buffer) => { out += d.toString(); capsule.out += d.toString(); });
         child.stderr?.on('data', (d: Buffer) => { emit({ kind: 'output', stream: 'stderr', text: d.toString() }); });
-        const exitCode = await new Promise<number | null>((resolveExit) => {
-          child.once('error', () => resolveExit(null));
-          child.once('close', (code) => resolveExit(code));
+        const exit = await new Promise<{ exitCode: number | null; exitSignal: NodeJS.Signals | null }>((resolveExit) => {
+          child.once('error', () => resolveExit({ exitCode: null, exitSignal: null }));
+          child.once('close', (code, signal) => resolveExit({ exitCode: code, exitSignal: signal ?? null }));
         });
         capsule.current = null;
-        return { out, exitCode };
+        return { out, exitCode: exit.exitCode, exitSignal: exit.exitSignal };
       };
       const runGraphOnce = async (): Promise<ChildHarnessContinueResult> => {
         emit({ kind: 'output', stream: 'stdout', text: `child harness graph run started (${runGraphFile})\n` });
@@ -402,7 +419,37 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           const last = path?.at(-1);
           if (end.stage === null && last && terminals![last]) end = { ...end, stage: last };
         } catch { /* observation never changes the end */ }
-        const judged = judgeGraphRunEnd(end, ran.exitCode, terminals!, capsule.stopReason, kinds);
+        if (end.stage === null && end.runId) {
+          try {
+            const ledgerDir = runLedgerDir(body.stateRoot);
+            const existing = loadRunLedger(end.runId, ledgerDir);
+            if (!existing?.some((entry) => entry.event === RUN_STOP_EVENT)) {
+              const costRssMb = policy.cost?.rssMb ?? null;
+              const rssExceeded = capsule.peakRssBytes !== null && costRssMb !== null && capsule.peakRssBytes > costRssMb * 1024 * 1024;
+              const terminationCause = classifyPodDiedCause({
+                signal: ran.exitSignal,
+                rc: ran.exitCode,
+                oomKilled: rssExceeded || (ran.exitSignal === 'SIGKILL' && rssExceeded),
+                deadlineExceeded: isGoalTimeoutStop(capsule.stopReason),
+                detail: capsule.stopReason ?? (ran.exitSignal ? `signal ${ran.exitSignal}` : ran.exitCode !== null ? `rc ${ran.exitCode}` : undefined),
+              });
+              const handling = handlePodDiedByCause(terminationCause);
+              recordPodDiedStop({
+                runId: end.runId,
+                site: 'fleet-child-harness',
+                class: handling.class,
+                cause: `capsule child terminated (${terminationCause.kind}${terminationCause.signal ? `:${terminationCause.signal}` : terminationCause.limit ? `:${terminationCause.limit}` : terminationCause.rc !== undefined ? `:${terminationCause.rc}` : ''})`,
+                evidenceRef: `run-ledger:${end.runId}:stop`,
+                nextMove: handling.nextMove,
+                terminationCause,
+              }, (entry) => appendRunLedgerEntry(entry, ledgerDir));
+            }
+          } catch { /* ledger persistence never changes capsule outcome */ }
+        }
+        const rawJudged = judgeGraphRunEnd(end, ran.exitCode, terminals!, capsule.stopReason, kinds);
+        const judged = end.stage === null && ran.exitCode === null && ran.exitSignal && capsule.stopReason === null
+          ? { ...rawJudged, reason: `graph run printed no terminal (exit ${ran.exitSignal})` }
+          : rawJudged;
         const prRef = end.prNumber !== null ? String(end.prNumber) : (end.prUrl ? prRefInReply(end.prUrl) : null);
         // a work graph's «done» is the runtime's artifact (envelope) · si-pipeline's is per terminal (pr)
         const artifact = workGraph ? doneArtifact : end.stage ? engineSettings.doneArtifact.graph[end.stage] ?? null : null;
@@ -544,6 +591,12 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       c.stopReason = reason;
       const child = c.current;
       if (child) {
+        if (child.pid) {
+          try {
+            const rss = host.rssBytes(child.pid);
+            if (rss !== null) c.peakRssBytes = Math.max(c.peakRssBytes ?? 0, rss);
+          } catch { /* fail-soft */ }
+        }
         try {
           if (!child.pid) throw new Error('no pid');
           process.kill(-child.pid, 'SIGTERM');

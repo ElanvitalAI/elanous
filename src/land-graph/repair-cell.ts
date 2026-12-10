@@ -19,6 +19,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import type { GoalContract } from '../kit/goal-contract/index.js';
 import type { ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import type { PrInfo, TickResult } from './land-graph.js';
@@ -70,8 +71,9 @@ export function loadRepairCellPolicy(path = repairCellPolicyPath()): RepairCellP
   return parseRepairCellPolicy(readFileSync(path, 'utf8'));
 }
 
-/** One refused decision of this tick. `finisher` = the finisher kind that owns the refusal (decision next «finisher <kind>») · null = none. */
-export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null }
+/** One refused decision of this tick. `finisher` = the finisher kind that owns the refusal (decision next «finisher <kind>») · null = none.
+ *  `rework` = a repair-lane `skip · merge-conflict` verdict (semantic conflict · «the author reworks») — no finisher runs on that head. */
+export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null; rework?: boolean }
 
 export type RepairCellPlan =
   | { pr: number; kind: 'add'; id: string; input: ChecklistAddInput; deadEnd: string }
@@ -106,7 +108,8 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     if (r.finisher && !dead.length) { out.push({ pr: pr.number, kind: 'skip', why: `finisher ${r.finisher} owns it` }); continue; }
     if (adds >= p.perTickMax) { out.push({ pr: pr.number, kind: 'skip', why: `per_tick_max ${p.perTickMax} reached` }); continue; }
     adds++;
-    const deadEnd = dead.length ? dead.map(j => `${j.kind} ${j.state}: ${(j.why ?? '').slice(0, 200)}`).join(' · ') : `no finisher kind for ${r.cls}`;
+    const deadEnd = dead.length ? dead.map(j => `${j.kind} ${j.state}: ${(j.why ?? '').slice(0, 200)}`).join(' · ')
+      : r.rework ? `repair lane rework verdict (${r.cls}) · the author is the only repairer` : `no finisher kind for ${r.cls}`;
     const h12 = pr.head.slice(0, 12);
     const body = [
       `PR: #${pr.number} «${pr.title.trim()}»`,
@@ -120,18 +123,47 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     out.push({
       pr: pr.number, kind: 'add', id, deadEnd,
       input: { id, title: `land repair #${pr.number}: ${r.cls} — ${pr.title.trim()}`.slice(0, 160), owner: p.cell.owner, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
-        doneCriterion: `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}` },
+        doneCriterion: `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}`,
+        contract: repairCellContract(id, pr.number, r.cls) },
     });
   }
   return out;
 }
 
-/** The land tick's port (LandDeps.repairCell): policy · the current board's ids · `checklist add` (live only). */
-export interface RepairCellDeps { policy(): RepairCellPolicy; board(): { version: string; ids: ReadonlySet<string> } | null; add(version: string, input: ChecklistAddInput): void;
+/**
+ * CONFLICT-REWORK-AUTO-DISPATCH (OP 12-09 21:3x · LAND-30 funnel): every LAND-REPAIR cell carries a complete goal-contract@1.
+ * S: 158 open PRs sat «semantic conflict — the author reworks» (53 of them with a same-head GREEN receipt) while the authors
+ *    (hands · capsules) were gone. The repair-cell pass planned their cells every tick, and every add died at the cell door:
+ *    «principles-lint core-edge-proof @cell-door · Incomplete contract: sim, edges, universe» — so no cell, no fleet goal
+ *    (fleet-conductor.yaml `LAND-REPAIR-` = kind land-repair, the capsule works on the PR branch), no hand, ever.
+ * A: the generator writes the contract the door asks for (same shape as the gate-timeout owner cell): the core, the edge and
+ *    the synthetic event all name the cell's planned proof scene `supervisors/GOAL-LAND-REPAIR-<PR>-PROOF` (status new — the
+ *    repairing hand writes it, or the cell-link sweep closes the cell when the PR lands). A planned scene never runs green
+ *    before the repair, so the cell cannot settle on paper.
+ * 세 얼굴: 관측 = TickResult.repairCells `added` (was `add-failed`) / 판단 근거 = the cell door accepting the contract /
+ *          수복과 인계 = the LAND-REPAIR cell → fleet conductor land-repair goal on the PR branch → pregate → the train.
+ */
+export function repairCellContract(id: string, pr: number, cls: string): GoalContract {
+  const scene = { kind: 'sim' as const, ref: `supervisors/GOAL-${id}-PROOF`, status: 'new' as const };
+  return {
+    contract: 'goal-contract@1',
+    core: [{ id: 'C1', claim: `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`, security4: 'none', proof: scene }],
+    sim: { device: 'supervisors', status: 'exists' },
+    edges: [{ id: 'E1', case: `The merged head of #${pr} still conflicts or turns red on main's new definitions`, expect: 'pinned', proof: scene }],
+    universe: [{ id: 'U1', universe: 'test', event: `A land tick reads #${pr}'s repaired head with a green same-head receipt`, proof: scene }],
+  };
+}
+
+/** The land tick's port (LandDeps.repairCell): policy · the current board's ids · `checklist add` (live only) — `reuse` = the id
+ *  already lives on another board: re-register it on this board (`--allow-duplicate-id`), the old board keeps its history row. */
+export interface RepairCellDeps { policy(): RepairCellPolicy; board(): { version: string; ids: ReadonlySet<string> } | null; add(version: string, input: ChecklistAddInput, o?: { reuse?: boolean }): void;
   /** LAND-REFUSAL-SELF-HEAL ④: the red line of a PREGATE-RED step (receipt dir · step) for the cell body · null = unreadable. */
   redLine?(dir: string, step: string): string | null }
 /** TickResult.repairCells — added · would-add · add-failed · skip with why · error = policy / board unreadable. */
-export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'added' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
+export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'added' | 'reused' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
+
+/** The checklist door's cross-board collision («다른 판에 이미 있는 칸» · addItem without --allow-duplicate-id). */
+const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on another board/u;
 
 /** LAND-REPAIR-CELL-AUTO: plan this tick's repair cells and (live) register them · every failure is reported, never thrown. */
 export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean, red?: ReadonlyMap<number, { dir: string; steps: readonly string[] }>): RepairCellTick {
@@ -143,6 +175,8 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   const refused: RefusedPr[] = [];
   for (const x of decisions) {
     const pr = prs.get(x.pr);
+    // CONFLICT-REWORK-SKIP-VERDICT: the repair lane's rework verdict is `skip · merge-conflict` (not `refuse`) — it is read here
+    // like a refusal. Only the PR's CURRENT head counts (a newer head is re-decided) · closed / merged PRs are skipped by the plan.
     if (x.action === 'land' || !x.cls || !pr || pr.head !== x.head) continue;
     // LAND-AUTOFIX-ON-MERGE-CONFLICT: an old PR with many conflicting files got a close-proposal card instead of a hand's cell.
     if (x.next?.action === CLOSE_PROPOSAL_ACTION) continue;
@@ -150,14 +184,21 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     // LAND-REFUSAL-SELF-HEAL ④: a pregate RED goes to the fleet repair capsule with the red line itself, not only the step name.
     const r = x.cls === 'pregate-red' ? red?.get(x.pr) : undefined;
     const lines = r && rc.redLine ? r.steps.flatMap(s => { try { const l = rc.redLine!(r.dir, s); return l ? [`${s}: ${l}`] : []; } catch { return []; } }) : [];
-    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin });
+    const rework = x.action === 'skip' && x.cls === 'merge-conflict' && x.next?.owner === 'author';
+    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(rework ? { rework } : {}) });
   }
   const outcomes: RepairCellTick['outcomes'] = [];
   for (const p of planRepairCells(refused, jobs, board.ids, policy)) {
     if (p.kind === 'skip') { outcomes.push({ pr: p.pr, action: 'skip', why: p.why }); continue; }
     if (!live) { outcomes.push({ pr: p.pr, id: p.id, action: 'would-add', why: p.deadEnd }); continue; }
     try { rc.add(board.version, p.input); outcomes.push({ pr: p.pr, id: p.id, action: 'added', why: p.deadEnd }); }
-    catch (e) { outcomes.push({ pr: p.pr, id: p.id, action: 'add-failed', why: String(e).slice(0, 200) }); }
+    catch (e) {
+      // CONFLICT-REWORK-SKIP-VERDICT: the id lives on another board (an older release's cell for this PR) — reuse the id on the
+      // current board instead of failing every tick (12-10 01:48: «#43271 다른 판에 이미 있는 칸» ate a slot each tick).
+      if (!OTHER_BOARD.test(String(e))) { outcomes.push({ pr: p.pr, id: p.id, action: 'add-failed', why: String(e).slice(0, 200) }); continue; }
+      try { rc.add(board.version, p.input, { reuse: true }); outcomes.push({ pr: p.pr, id: p.id, action: 'reused', why: `id on another board — re-registered on ${board.version} · ${p.deadEnd}`.slice(0, 300) }); }
+      catch (e2) { outcomes.push({ pr: p.pr, id: p.id, action: 'add-failed', why: String(e2).slice(0, 200) }); }
+    }
   }
   return { version: board.version, outcomes };
 }

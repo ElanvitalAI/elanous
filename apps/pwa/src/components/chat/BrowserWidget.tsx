@@ -9,28 +9,12 @@
 // side browser open (the desktop says so), the card shrinks to the one line.
 // Data = lib/browser-activity.ts BrowserWidgetData (shared widget pieces — value chips · crop · source line — plug in there).
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { debugLog } from '@/lib/debug';
-import { BROWSER_SIDE_EVENT, BROWSER_SIDE_FLAG, browserWidgetLine, sideBrowserOpen, durationWords, requestChatStop, type BrowserWidgetData } from '@/lib/browser-activity';
+import { browserWidgetLine, durationWords, requestChatStop, type BrowserWidgetData } from '@/lib/browser-activity';
+import { useSideBrowserOpen } from './use-side-browser-open';
 import { useIsDesktopApp } from './use-stage-link';
-
-/** The desktop's side browser state: the window flag it keeps current, re-read on its event (a card made later still knows). */
-function subscribeSide(onChange: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
-  const win = window;
-  // The event's own { open } is the news; it is kept on the window flag so a card made later reads it too.
-  const on = (e: Event) => {
-    const open = (e as CustomEvent<{ open?: unknown }>).detail?.open;
-    if (typeof open === 'boolean') (win as unknown as Record<string, unknown>)[BROWSER_SIDE_FLAG] = open;
-    onChange();
-  };
-  win.addEventListener(BROWSER_SIDE_EVENT, on);
-  return () => win.removeEventListener(BROWSER_SIDE_EVENT, on);
-}
-function useSideBrowserOpen(): boolean {
-  return useSyncExternalStore(subscribeSide, () => sideBrowserOpen(), () => false);
-}
 
 export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; streaming: boolean }) {
   const desktop = useIsDesktopApp();

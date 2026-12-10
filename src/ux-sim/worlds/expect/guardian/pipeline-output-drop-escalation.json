@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/PIPELINE-OUTPUT-DROP-ESCALATION": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "PIPELINE-OUTPUT-DROP-ESCALATION: tick stall/drop/zero suspicion within 10m, 3+ hypothesis verification, COS+GUARDIAN joint capacity ledger, lands/h recovery, and read/write failure recording."
+    }
+  }
+}

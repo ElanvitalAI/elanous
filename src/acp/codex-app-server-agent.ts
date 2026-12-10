@@ -812,6 +812,8 @@ export class CodexAppServerAgent {
    *  Settings; if a session never reported a model we omit
    *  collaborationMode entirely (server-side default fallback). */
   private readonly sessionModels = new Map<SessionId, string>();
+  /** REVIEW-CAP-ZERO-1209: the model selectSessionModel chose — sent as `turn/start.model` on every turn of the session. */
+  private readonly sessionModelOverrides = new Map<SessionId, string>();
   /** M4' · host-side MCP policies keyed by sessionId. Default = absence
    *  = allow-all. Cleared on stop(); v0 is in-memory only (persistence
    *  is a follow-up — JSON shape on `CasThreadIndexEntry` is backward-
@@ -1112,6 +1114,7 @@ export class CodexAppServerAgent {
     // sessionToThread/threadToSession.
     this.sessionModes.clear();
     this.sessionModels.clear();
+    this.sessionModelOverrides.clear();
     // M4' · per-session MCP policies — wiped on stop for parity with
     // sessionToThread/threadToSession.
     this.sessionMcpPolicies.clear();
@@ -1528,13 +1531,10 @@ export class CodexAppServerAgent {
             threadId: string;
             input: unknown;
             collaborationMode?: CodexCollaborationMode;
+            model?: string;
           },
           { turn?: { id?: string }; turnId?: string }
-        >('turn/start', {
-          threadId,
-          input,
-          ...(collaborationMode ? { collaborationMode } : {}),
-        })
+        >('turn/start', codexTurnStartParams(threadId, input, collaborationMode, this.sessionModelOverrides.get(sessionId)))
         .then((resp) => {
           // Capture the live turnId so `steer()` can target it. codex v2
           // returns `{ turn: { id } }`; tolerate a flat `{ turnId }` too.
@@ -1664,6 +1664,18 @@ export class CodexAppServerAgent {
    *  emit — no envelope = server default mode). */
   getSessionMode(sessionId: SessionId): CodexModeKind {
     return this.sessionModes.get(sessionId) ?? 'default';
+  }
+
+  /** REVIEW-CAP-ZERO-1209 (12-09 P0 · terra reviews over the ACP channel failed «agent.selectSessionModel is not a function» → terra
+   *  out on a failure streak → review stage cap 0): the AcpAgent surface the reviewer/implementer call. codex app-server has no
+   *  per-session model list; the model rides `turn/start.model` («override the model for this turn and subsequent turns» · v2
+   *  turn.rs TurnStartParams.model) from the next turn on. Returns the model it will send (the server rejects an unknown id). */
+  async selectSessionModel(sessionId: SessionId, modelId: string): Promise<{ modelId: string; name: string } | null> {
+    const id = modelId.trim();
+    if (!id || !this.sessionToThread.has(sessionId)) return null;
+    this.sessionModelOverrides.set(sessionId, id);
+    this.sessionModels.set(sessionId, id);
+    return { modelId: id, name: id };
   }
 
   /** Read the captured model for a session (or undefined when none
@@ -2315,4 +2327,10 @@ export class CodexAppServerSessionNotFoundError extends Error {
     this.name = 'CodexAppServerSessionNotFoundError';
     this.sessionId = sessionId;
   }
+}
+
+/** REVIEW-CAP-ZERO-1209: the `turn/start` params — `model` only when the session selected one (absent = the thread's model). */
+export function codexTurnStartParams(threadId: string, input: unknown, collaborationMode: CodexCollaborationMode | undefined, model: string | undefined):
+  { threadId: string; input: unknown; collaborationMode?: CodexCollaborationMode; model?: string } {
+  return { threadId, input, ...(collaborationMode ? { collaborationMode } : {}), ...(model ? { model } : {}) };
 }

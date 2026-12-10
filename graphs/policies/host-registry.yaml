@@ -62,6 +62,9 @@ axes:
   # A subscription body's sign-in state on this host (`eln body login` · graphs/policies/body-login.yaml registry).
   body:
     pattern: '^(agy|claude|codex|grok)=(ok|needs-login|blocked)$'
+  # An operator machine whose login shell reads API keys from cache files (graphs/policies/secret-ssot.yaml · SECRETS-SSOT-GCP).
+  shell:
+    values: [keys]
 
 # Implications, applied when tags are read (never written back). The legacy route roles (types.ts HOST_ROLES) read as
 # role:<r> without a rule. role:gate → role:test-shard keeps today's land-train shard pool (hostsFor('tsc')) unchanged.
@@ -114,6 +117,11 @@ topics:
     select: 'role:golden-image'
     consumer: guardian daily golden image (graphs/triggers/guardian-*.yaml · inventory row)
     effect: the one host the daily golden image is cut from.
+  shell-keys:
+    # Any health: a machine that is «down» for work routing still gets its shell keys refreshed when it is reachable.
+    select: 'shell:keys health:ready|health:degraded|health:down|health:onboarding'
+    consumer: the ssot shell-sync door (src/cli/secret-ssot-cli.ts · graphs/policies/secret-ssot.yaml)
+    effect: receives <cache_dir>/<file> (0600) for every key in secret-ssot.yaml from the HQ mirror of the GCP SSOT.
   cost:
     select: 'billing:spot | billing:ondemand'
     consumer: guardian cost reports (src/resource-ledger/host-cost-per-hour.ts)

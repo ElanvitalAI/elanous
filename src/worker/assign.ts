@@ -25,7 +25,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { parse as parseYaml } from 'yaml';
 import {
-  acquireLease, activeLease, foldLeases, releaseLease,
+  acquireLease, activeLease, foldLeases, recordLeaseReceipt, releaseLease,
   type CellWriterLease, type LeaseAssignment, type LeaseStore,
 } from '../nexus/cell-writer-lease.js';
 import { workerProfilePolicyPath, type WorkerBilling, type WorkerProfile } from './profile.js';
@@ -270,7 +270,7 @@ export interface ClaimInput {
   readonly cell: OfferCell;
   /** The lease seat — the worker itself (pull · wake) or the spawning owner (fleet · mission). */
   readonly seat: string;
-  readonly assignment: LeaseAssignment;
+  readonly assignment?: LeaseAssignment;
   readonly worktree?: string;
   readonly head?: string;
 }
@@ -401,8 +401,9 @@ export interface DoorParts { readonly policy: AssignPolicy; readonly store: Leas
 /** The fleet's hooks on this door (src/worker/fleet.ts FleetDoor, structural): brain · claim · bind · release. */
 export function fleetDoor(parts: DoorParts): {
   brain(request: { readonly params?: Readonly<Record<string, unknown>> }): string | null;
-  claim(request: { readonly cellId?: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>> }, model: string | null): { readonly ok: true } | { readonly ok: false; readonly detail: string };
+  claim(request: { readonly cellId?: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>>; readonly coordinated?: boolean }, model: string | null): { readonly ok: true } | { readonly ok: false; readonly detail: string };
   bind(request: { readonly cellId?: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>> }, registryId: string, model: string | null): void;
+  renew(request: { readonly cellId?: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>> }): boolean;
   release(request: { readonly cellId?: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>> }): void;
 } {
   const families = (p?: Readonly<Record<string, unknown>>): string[] | undefined => (Array.isArray(p?.families) ? strList(p!.families) : undefined);
@@ -414,7 +415,7 @@ export function fleetDoor(parts: DoorParts): {
   return {
     brain: (r) => spawnBrain(parts.policy, families(r.params))?.model ?? null,
     claim: (r, model) => {
-      const got = claimCell(parts.store, { cell: cellFor(r), seat: r.owner, assignment: { worker: 'fleet:pending', brain: model, host: host(r), door: 'fleet-spawn' } },
+      const got = claimCell(parts.store, { cell: cellFor(r), seat: r.owner, assignment: r.coordinated ? undefined : { worker: 'fleet:pending', brain: model, host: host(r), door: 'fleet-spawn' } },
         { nowMs: parts.now(), silenceMin: parts.silenceMin, policy: parts.policy });
       return got.ok ? { ok: true } : { ok: false, detail: got.detail };
     },
@@ -422,6 +423,11 @@ export function fleetDoor(parts: DoorParts): {
       const c = cellFor(r);
       acquireLease(parts.store, { version: c.version, cell: c.id, seat: r.owner, worktree: '', head: 'unknown', nowMs: parts.now(),
         assignment: { worker: registryId, brain: model, host: host(r), door: 'fleet-spawn' } }, parts.silenceMin);
+    },
+    renew: (r) => {
+      const c = cellFor(r);
+      return recordLeaseReceipt(parts.store, { version: c.version, cell: c.id, seat: r.owner,
+        nowMs: parts.now(), receipt: 'Remote batch heartbeat' }) !== undefined;
     },
     release: (r) => { const c = cellFor(r); releaseLease(parts.store, { version: c.version, cell: c.id, seat: r.owner, nowMs: parts.now() }); },
   };

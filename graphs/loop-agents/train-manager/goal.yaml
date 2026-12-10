@@ -72,6 +72,9 @@ policies:
   retro_every_h: 6
   cost_act: 0
   tick_budget_sec: 600
+  decide_budget_sec: 180
+  decide_main_independent: [no-receipt, pregate-red, review-must-fix]
+  decide_main_log_window: 1000
   desk_retry_backoff_base_ticks: 1
   desk_retry_backoff_max_ticks: 4
   desk_fail_incident_after: 3

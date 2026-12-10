@@ -32,6 +32,12 @@ describe('elan rows · fences', () => {
     // oldest first: J (45 min · not errored → no release) then C (31 min · host down · WIP · carded)
     expect(rows.map(r => handChoices(r, P).map(c => c.action))).toEqual([['retarget-hand', 'deadline-card'], ['release-lease', 'escalate-stall']]);
   });
+  test('zombie-working exposes probe-zombie in the choice table during ordered ladder and after rules spend', () => {
+    const [probing] = elanHandRows([hand({ seat: 'Z', kind: 'zombie-working', minutes: 8, ruleStep: 'probe-zombie' })]);
+    expect(handChoices(probing!, P).map(c => c.action)).toEqual(['probe-zombie']);
+    const [spent] = elanHandRows([hand({ seat: 'Z', kind: 'zombie-working', minutes: 35, ruleStep: null, heldCells: ['W-1'] })]);
+    expect(handChoices(spent!, P).map(c => c.action)).toEqual(['probe-zombie', 'release-lease', 'quarantine-zombie']);
+  });
 });
 
 describe('facet · KPIs · resolve', () => {

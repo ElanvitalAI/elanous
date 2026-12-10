@@ -1,0 +1,5 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: LIVE-OUTCOME-DONE-WHEN-1
+    module: src/ux-sim/sim-world/self-implement/live-outcome-done-when-1.ts

@@ -2,3 +2,4 @@ schema: 1
 world: supervisors
 scenarios:
   - { id: LOOP-PRELAUNCH-GATE-MEMO, module: src/ux-sim/sim-world/supervisors/loop-prelaunch-gate-memo.ts }
+  - { id: MEMO-SKIP-KEEPS-SIGNAL-FRESH, module: src/ux-sim/sim-world/supervisors/memo-skip-keeps-signal-fresh.ts }

@@ -139,8 +139,35 @@ export async function runPluginMake(request: string, opts: { name?: string; dir?
   }
 }
 
-export function registerPluginCommands(program: Command): void {
+export function registerPluginCommands(program: Command, deps: {
+  readOrgRegistry?: typeof import('../org/org-registry.js').readOrgRegistry;
+} = {}): void {
   const plugin = program.command('plugin').description('Install and manage Elanous plugins');
+  plugin.command('map').description('Generate the organization chart from registered instances')
+    .requiredOption('--org', 'Show organization authority levels')
+    .option('--json', 'Print organization cells and diagnostics as JSON')
+    .option('--lint-doc <path>', 'Check organization cell markers in a Markdown document')
+    .action(async (opts: { json?: boolean; lintDoc?: string }) => {
+      try {
+        const { buildOrgChart, loadOrgPolicy, renderOrgChart } = await import('../org/org-chart.js');
+        const readRegistry = deps.readOrgRegistry ?? (await import('../org/org-registry.js')).readOrgRegistry;
+        const snapshot = await readRegistry(elanousStateRoot());
+        const doc = opts.lintDoc === undefined ? '' : readFileSync(opts.lintDoc, 'utf8');
+        const chart = buildOrgChart(snapshot, loadOrgPolicy(), doc);
+        if (opts.json) stdout.write(JSON.stringify(chart) + '\n');
+        else {
+          console.log(renderOrgChart(chart));
+          for (const finding of chart.diagnostics) {
+            console.error(`${finding.severity} ${finding.code}: ${finding.id}`);
+          }
+        }
+        if (chart.diagnostics.length) process.exitCode = 1;
+      } catch (error) {
+        console.error(`Organization map failed: ${redactSecretText(error instanceof Error ? error.message : String(error))}`);
+        process.exitCode = 1;
+      }
+    });
+
   plugin.command('ground <capability>').description('Ground a missing ARG capability in installed Claude/Codex marketplaces and raise an approval card')
     .option('--json', 'Print the decision reference as JSON')
     .action(async (capability: string, opts: { json?: boolean }) => {

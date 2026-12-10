@@ -48,6 +48,7 @@ export type CellBlockRow = {
   readonly by: string;
   /** The awaited seat. */
   readonly on: string;
+  readonly reroutedFrom?: string;
   readonly reason?: string;
   /** WORK-BLOCK-KIND — what the block waits for (graphs/policies/work-pull.yaml `block.kinds` · absent = before kinds). */
   readonly kind?: string;
@@ -123,6 +124,7 @@ export type BlockTargetPane = 'live' | 'no-pane' | 'unknown';
 export interface WorkBlockDeps {
   /** Pane observation for the explicitly named seat. Incomplete observation is unknown. */
   readonly targetPane?: BlockTargetPane;
+  readonly isKnownSeat?: (seat: string) => boolean;
   readonly now: () => number;
   readonly version: string;
   readonly cells: () => readonly { readonly id: string; readonly status: string; readonly owner?: string; readonly writer?: { readonly seat: string }; readonly dispatchKind?: string }[];
@@ -177,15 +179,17 @@ export function workBlock(
   deps: WorkBlockDeps,
 ): WorkBlockResult {
   const seat = ownerSeat(seatRaw) || seatRaw.trim().toUpperCase();
-  const on = input.on.trim().toUpperCase();
+  const requestedOn = input.on.trim().toUpperCase();
+  const reroutedFrom = requestedOn && deps.isKnownSeat?.(requestedOn) === false ? input.on : undefined;
+  const on = reroutedFrom ? deps.scopeOf(seat).trim().toUpperCase() || 'OP' : requestedOn;
   const reason = input.reason.replace(/\s+/g, ' ').trim().slice(0, 200);
   // WORK-BLOCK-KIND — the kind is a structured field (never read from the reason text): a return is refused before any write.
   const kind = (input.kind ?? '').trim().toLowerCase() || deps.defaultKind || 'question';
   const refused = deps.refuseKind?.(kind, cellId);
   if (refused) return { code: 2, line: refused };
-  if (!on || !reason) return { code: 2, line: 'work block: --on <seat> and --reason <text> are required' };
-  if (on === seat) return { code: 2, line: 'work block: --on names the awaited seat, not yourself' };
-  if (deps.targetPane === 'no-pane') {
+  if (!requestedOn || !reason) return { code: 2, line: 'work block: --on <seat> and --reason <text> are required' };
+  if (requestedOn === seat) return { code: 2, line: 'work block: --on names the awaited seat, not yourself' };
+  if (!reroutedFrom && deps.targetPane === 'no-pane') {
     return { code: 2, line: `work block: ${on} has no live pane. Retry with --on <coordinator> so the coordinator can answer via eln work answer.` };
   }
   let wip: string | undefined;
@@ -212,13 +216,14 @@ export function workBlock(
   // Once per cell × awaited seat while the block stays open: a repeat block refreshes the row, not the mail.
   let mailId = prior && prior.on === on ? prior.mailId : undefined;
   let mailed = false;
-  const coordinatorOf = deps.scopeOf(on).trim().toUpperCase() || on;
+  const coordinatorOf = reroutedFrom ? on : deps.scopeOf(on).trim().toUpperCase() || on;
   const toHq = deps.hq !== undefined && coordinatorOf === deps.hq.trim().toUpperCase();
-  if (!(prior && prior.on === on) && !toHq) {
+  if (!(prior && prior.on === on) && (!toHq || reroutedFrom)) {
     const coordinator = coordinatorOf;
     try {
-      mailId = deps.mail({ to: coordinator, refs: [`cell:${cellId}`, `blocked-on:${on}`, `steward:${board}`],
+      mailId = deps.mail({ to: coordinator, refs: [`cell:${cellId}`, `blocked-on:${on}`, `steward:${board}`, ...(reroutedFrom ? [`rerouted-from:${reroutedFrom}`] : [])],
         body: [`[행정관 · ${board}] 칸 ${cellId} 이(가) ${on} 을(를) 기다립니다 — ${seat} 는 다음 칸으로 갑니다`,
+          ...(reroutedFrom ? [`- ${reroutedFrom} 은 조직표에 없음 → ${on}`] : []),
           `- 사유: ${reason}`,
           `- ${on} 이(가) ${seat} 또는 ${board} 에 답하면(이 우편에 회신) 칸은 ${seat} 에게 먼저 돌아갑니다.`].join('\n') });
       mailed = mailId !== undefined;
@@ -236,6 +241,7 @@ export function workBlock(
     cell: cellId,
     by: seat,
     on,
+    ...(reroutedFrom ? { reroutedFrom } : {}),
     reason,
     kind,
     ...(about ? { about } : {}),
@@ -246,5 +252,5 @@ export function workBlock(
     ...(mailId !== undefined ? { mailId } : {}),
     ...(swapped.parkedRevision !== undefined ? { parkedRevision: swapped.parkedRevision } : {}),
   });
-  return { code: 0, board, mailed, line: `blocked ${cellId} on ${on} — back on the ${board} board · now run \`eln work next\`` };
+  return { code: 0, board, mailed, line: `${reroutedFrom ? `${reroutedFrom} 은 조직표에 없음 → ${on} · ` : ''}blocked ${cellId} on ${on} — back on the ${board} board · now run \`eln work next\`` };
 }

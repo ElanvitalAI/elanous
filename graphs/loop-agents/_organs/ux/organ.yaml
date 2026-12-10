@@ -1,0 +1,64 @@
+# Elan organ — UX (CXO super Elan · UX-MK-SUPER-ELAN-1209 design · cell UX-SUPER-ELAN-LIVE · CEO 12-09 16:5x «손탭 다 은퇴 · 바로 실전»).
+# No shadow mode. UX owns surface contracts · the Figma-first design flow · desktop UX cells · supplying UX work to hands/fleet/harness.
+# Members reuse existing Elans (Occam): DSP (assignment) · RUN-DOCTOR · a Plan task (UX flow ⊕ Figma brief) · a Build task
+# (dev-mission · worktree). Design units go to the live elanous-design organ. The CEO's direct words are intake — the organ never
+# overrides or reassigns a CEO-direct task. Body = shared kind elan-organ.observe (no per-agent TS).
+apiVersion: elanous/elan-organ@1
+id: ux
+title: "UX 기관 — CXO 슈퍼 엘란이 표면 계약·Figma 먼저 디자인 흐름·데스크톱 UX 칸을 손·함대·하니스로 공급한다"
+goal: "UX 칸이 아직 컷 안 된 판에서 기다리지 않는다 — 가장 오래 기다린 칸부터 처방(주인 · 문 · 기한 · 검증)이 붙는다"
+level: live  # no shadow mode
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: ux-super-agent, label: UX, duty: "캡틴 · 표면 계약 주인 · 처방 행 · CEO 직지시 일은 덮지 않음" }
+  - { role: supply, kind: resident, agent: dsp, label: DSP, duty: "배정 — 처방의 문(eln work next --seat UX) 주인" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기" }
+  - { role: plan, kind: task, template: mice-analyst, isolation: none, max: $policies.delegates_max, brain: brain-high, label: Plan, duty: "UX 흐름 ⊕ Figma 먼저 시안 브리프" }
+  - { role: build, kind: task, template: dev-mission, isolation: worktree, max: $policies.delegates_max, brain: brain-base, after: [plan], label: Build, duty: "확정 시안을 코드로 · SimKit 검증" }
+form:
+  source: seat-cells:UX  # src/kit/elan-organ/sources.ts — yellow cells owned by UX on every board not yet cut
+  units_at_least: $policies.form_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: false
+  on_budget_exhausted: false
+  idle_min: $policies.idle_min
+budget:
+  elan_runs_max: $policies.delegate_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, supply, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: make }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair]
+signals:
+  topics: [ux.front-red, ux.prescription.open, ux.prescription.verified, ux.prescription.failed]
+  subscribers: [convener, supply, doctor]
+contract:
+  kpis:
+    - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max }
+    - { name: oldest_cell_wait_min, at_most: $policies.oldest_cell_wait_max_min }
+  organs:
+    seat_cells_waiting: [split, bind]
+    oldest_cell_wait_min: [bind]
+policies:
+  priority: 2
+  delegates_max: 2
+  form_min: 1
+  window_min: 60
+  idle_min: 1440
+  delegate_runs_max: 4
+  wall_min: 1440
+  members_fresh_min: 30
+  arg_max_edits: 1
+  seat_cells_waiting_max: 30
+  oldest_cell_wait_max_min: 1440

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/FEDERATION-WORLD-MODEL-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "Each surviving resident Elan receives the dead Elan and its deputy on the next tick, and the world model CLI resolves the dependency."
+    }
+  }
+}

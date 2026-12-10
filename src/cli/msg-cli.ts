@@ -48,6 +48,8 @@ import { debug } from '../debug/log.js';
 import { ANNOUNCE_KIND, announceRefs, newAnnounceId, normalizeAnnounceId, normalizeAnnounceScope, parseApplyField, recordAnnounceApply } from '../msg/announce.js';
 import { ackDigestInputs, recordAckDigest, type AckDigestInput, type AckDigestPorts } from '../msg/msg-ack-digest.js';
 import { isProxySeat } from '../msg/proxy-lane.js';
+import { assertMsgPostLedgerWriteAllowed, MsgHqGuardError } from '../msg/ledger-write-hq-guard.js';
+import type { HqDeps } from '../hq/hq.js';
 import {
   BUS_DEFAULT_SPACE, busBodySha256, classifyPollutedDirective, isBusCrownId, readBus, verifyBusCrownProvenance,
 } from '../op-context-bus/bus.js';
@@ -169,6 +171,10 @@ export interface MsgCliDeps {
   cwd?: () => string;
   /** MSG-FILTERS-RELAX bulk-ack digest saver (default: the `eln memory add` store). */
   saveAckDigest?: AckDigestPorts['save'];
+  /** HQ fence dependencies for guarding non-HQ ledger writes in `msg post`. */
+  hq?: HqDeps;
+  /** Target state root for the operational msg store (defaults to `elanousStateRoot()`). */
+  ledgerRoot?: string;
 }
 
 type CommonOptions = { json?: boolean };
@@ -588,7 +594,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     try { await action(); }
     catch (error) {
       out.error(`msg: ${error instanceof Error ? error.message : String(error)}`);
-      setExitCode(2);
+      setExitCode(error instanceof MsgHqGuardError ? error.exitCode : 2);
     }
   };
   const withStore = <T>(action: (store: MsgStore) => T): T => {
@@ -792,6 +798,11 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
     .option('--at <time>', 'MSG-POST-AT-ONE-SHOT: schedule one-shot mail delivery at ISO-8601 · local HH:MM · +<n>m|h (survives restart, fires once)')
     .option('--json')
     .action((body: string | undefined, opts: CommonOptions & { watch?: string; at?: string; from?: string; to?: string; kind?: string; verb?: string; body?: string; bodyFile?: string; replyTo?: string | false; originKey?: string; agentReply?: string; rejectUndeclared?: boolean; intent?: string; ref?: string[]; deadline?: string; done?: string; needsAck?: boolean; needsReply?: boolean; crownDirective?: string; urgency?: string; goal?: string; priority?: string; dedupe?: boolean; announce?: string | boolean; announceScope?: string; apply?: string; expires?: string; standing?: boolean; expiry?: boolean; retracts?: string; coalesce?: boolean }) => run(async () => {
+      assertMsgPostLedgerWriteAllowed({
+        ...(deps.hq ? { hq: deps.hq } : {}),
+        customStore: deps.openStore !== undefined,
+        ...(deps.ledgerRoot !== undefined ? { ledgerRoot: deps.ledgerRoot } : {}),
+      });
       // MSG-WAIT-CONTRACT — `--no-reply-to` arrives as replyTo === false (commander negation).
       const noReplyTo = opts.replyTo === false;
       const replyToOpt = typeof opts.replyTo === 'string' ? opts.replyTo : undefined;

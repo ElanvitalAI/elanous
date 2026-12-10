@@ -22,9 +22,27 @@ export interface PrMeta { readonly head: string | null; readonly files: readonly
   /** SIM-SCENES-OWN-DIFF: the registered scene ids in the PR-own change lines of `ownScenesHead` (cached · a merged head never changes). */
   readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string; readonly ownScenesScoped?: boolean;
   /** JUDGE-SCENE-FROM-PR-DIFF: the scenes the PR-own change registers under sim_evidence.scene_paths at `diffScenesHead` (cached). */
-  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string; readonly diffScenesScoped?: boolean }
+  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string; readonly diffScenesScoped?: boolean;
+  /** JUDGE-GREEN-ZERO-1209: the scene registry (`sceneIndexStamp`) the two cached scene sets were read against — a merged head
+   *  never changes, but the registry does: a PR whose own pack row was not yet in the installed build's registry cached `[]`
+   *  forever (#44562 · #44585 «PR diff 에 등록 장면 없음» for 14h while their scenes were registered). Absent = read again. */
+  readonly ownScenesIndex?: string; readonly diffScenesIndex?: string }
+
+/** JUDGE-GREEN-ZERO-1209: a stable stamp of the registered scene ids (size ⊕ FNV-1a of the sorted ids). */
+const stamps = new WeakMap<ReadonlyMap<string, string>, string>();
+function sceneIndexStamp(index: ReadonlyMap<string, string>): string {
+  const memo = stamps.get(index);
+  if (memo) return memo;
+  let h = 0x811c9dc5;
+  for (const id of [...index.keys()].sort()) for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  const stamp = `${index.size}:${h.toString(16)}`;
+  stamps.set(index, stamp);
+  return stamp;
+}
 export type ReceiptIn = ReceiptFacts;
 export interface CollectorDeps {
+  /** SECURITY-REVIEW-POST-LAND-ALIGN: is graphs/policies/security-review.yaml post-land now? (absent = no → the blocking rule) */
+  readonly securityPostLand?: () => boolean;
   /** PRs merged on origin/main (number → merge sha). */
   readonly merged: ReadonlyMap<number, string>;
   /** The head that landed per the land-graph ledger («landed» rows). */
@@ -40,6 +58,7 @@ export interface CollectorDeps {
   readonly receiptDelta?: (pr: number, oldHead: string, head: string) => PrFacts['receiptDelta'];
   readonly security: (pr: number, head: string) => string[];
   /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
+  readonly contractReview?: (pr: number, head: string) => { reviewCoreClear: boolean; securityClear: boolean };
   readonly terra?: (pr: number, head: string) => { readonly verdict: string } | null;
   readonly cacheDir?: string;
   /** JUDGE-GREEN-PR-BINDING: the release's cells (ids for the «칸»/title/branch match · `source` «PR #N» = registered from it). Absent → every PR unbound. */
@@ -117,6 +136,8 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
     lastFlush = clock();
   };
   const pass = { fresh: 0, carried: 0, overBudgetFresh: 0, deferred: 0 };
+  // SECURITY-REVIEW-POST-LAND-ALIGN: the security-review switch, read once per collect pass (absent probe = blocking rule).
+  const postLand = (() => { try { return d.securityPostLand?.() === true; } catch { return false; } })();
   // stalest first: never-read PRs, then the oldest read — a pass cut by the budget refreshes a different tail next time
   const order = [...new Set(prs)];
   if (b) order.sort((x, y) => (stored[String(x)]?.at ?? -1) - (stored[String(y)]?.at ?? -1));
@@ -129,7 +150,8 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       const head = d.landedHead(pr); // carry only against the ledger's landed head — an unconfirmed head is read fresh (Terra #43107)
       if (over && row && head && row.facts.landedHead === head && clock() - row.at <= b.carryMaxMs && meta) {
         const own = !d.cells ? null : bindingOf(pr, meta, { cells: d.cells, ...(d.pipelineCells ? { pipeline: d.pipelineCells } : {}), ...(d.trail ? { trail: d.trail } : {}), ...(d.policy ? { policy: d.policy } : {}) });
-        out.set(pr, { ...row.facts, binding: own });
+        const { securityPostLand: _was, ...carried } = row.facts;
+        out.set(pr, { ...carried, binding: own, ...(postLand ? { securityPostLand: true } : {}) });
         pass.carried++;
         continue;
       }
@@ -167,17 +189,18 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
     // touches — a body that names other PRs' scenes in prose (a status line · a projection · a copied body) bound them too
     // («GRD-FUEL-ALL-DRY · JB-SIM-CARRY-MERGE 영수 없음» on #40715 · «C4·C6·GRD…» on SIM-RECEIPT-CARRY).
     const index = simSceneIndex();
+    const stamp = sceneIndexStamp(index);
     let ownText: string | null | undefined; // read once per PR per call (undefined = not read)
     const readOwn = (head: string): string | null => { if (ownText === undefined) ownText = (() => { try { return d.ownChange!(pr, head); } catch { return null; } })(); return ownText; };
     let scenes = meta.body ? scenesNamed(meta.body, index) : [];
     if (scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
-      let own: readonly string[] | null = row?.ownScenesHead === landedHead && row.ownScenesScoped === true && Array.isArray(row.ownScenes) ? row.ownScenes : null;
+      let own: readonly string[] | null = row?.ownScenesHead === landedHead && row.ownScenesScoped === true && row.ownScenesIndex === stamp && Array.isArray(row.ownScenes) ? row.ownScenes : null;
       if (attempt?.reread || !own) {
         if (!attempt?.reread) {
           const text = envelope?.ownScenes === undefined ? readOwn(landedHead) : null;
           immutable.own = envelope?.ownScenes ?? (text === null ? null : scenesInOwnDiff(text, index));
-          if (immutable.own && row) { cache[String(pr)] = { ...row, ownScenes: immutable.own, ownScenesHead: landedHead, ownScenesScoped: true }; dirty = true; }
+          if (immutable.own && row) { cache[String(pr)] = { ...row, ownScenes: immutable.own, ownScenesHead: landedHead, ownScenesScoped: true, ownScenesIndex: stamp }; dirty = true; }
         }
         own = immutable.own ?? null;
       }
@@ -190,7 +213,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
     let diffReadFailed = false;
     if (!scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
-      let ds: readonly string[] | null = row?.diffScenesHead === landedHead && row.diffScenesScoped === true && Array.isArray(row.diffScenes) ? row.diffScenes : null;
+      let ds: readonly string[] | null = row?.diffScenesHead === landedHead && row.diffScenesScoped === true && row.diffScenesIndex === stamp && Array.isArray(row.diffScenes) ? row.diffScenes : null;
       if (attempt?.reread) {
         ds = immutable.diff ?? null;
         diffReadFailed = immutable.diff === null;
@@ -198,7 +221,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
         diffReads++;
         const text = envelope?.diffScenes === undefined ? readOwn(landedHead) : null;
         ds = envelope?.diffScenes ?? (text === null ? null : diffScenesOf(text, index, simPolicy));
-        if (ds && row) { cache[String(pr)] = { ...row, diffScenes: ds, diffScenesHead: landedHead, diffScenesScoped: true }; dirty = true; }
+        if (ds && row) { cache[String(pr)] = { ...row, diffScenes: ds, diffScenesHead: landedHead, diffScenesScoped: true, diffScenesIndex: stamp }; dirty = true; }
         else if (!ds) diffReadFailed = true;
       }
       if (!attempt?.reread && (ds || diffReadFailed)) immutable.diff = ds;
@@ -208,7 +231,8 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
     // (JUDGE-MAIN-RED-NOT-BLOCKING: a focused stage red only on main-also failures passed · FOCUSED_PREEXISTING_ONLY)
     const simTests = receipt ? simTestsInReceipt(meta.files, receipt.focusedList, receipt.focused, receipt.focusedExit, simPolicy, receipt.focusedBaseline) : [];
     const terraVerdict = landedHead && d.terra && meta.files && security4Hits(meta.files).length ? (() => { try { return d.terra!(pr, landedHead)?.verdict ?? null; } catch { return null; } })() : null;
-    const facts: PrFacts = { pr, merged: true, landedHead, ...(ledgerHead ? { ledgerHead } : {}), receipt, files: meta.files, securityFindings, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
+    const review = landedHead ? d.contractReview?.(pr, landedHead) : undefined;
+    const facts: PrFacts = { pr, merged: true, landedHead, ...(ledgerHead ? { ledgerHead } : {}), receipt, files: meta.files, securityFindings, ...review, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(postLand ? { securityPostLand: true } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}), ...(meta.body !== undefined ? { body: meta.body } : {}), ...(meta.headRef !== undefined ? { headRef: meta.headRef } : {}) };
     out.set(pr, facts);
     if (b && landedHead) { const { binding: _b, ...keep } = facts; stored[String(pr)] = { at: clock(), facts: keep }; factsDirty = true; }
   }

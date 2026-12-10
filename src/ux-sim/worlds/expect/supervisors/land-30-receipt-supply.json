@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-30-RECEIPT-SUPPLY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 LAND-30-RECEIPT-SUPPLY",
+      "reason": "A ready non-draft PR with no same-head receipt, and one whose only receipt is an older head, each get one pregate-light desk job from the real land tick; the next tick reuses it; a spent identity is not submitted again; heads past receipt_rehome_per_tick_max wait for the next tick; a desk throw is recorded as an error outcome."
+    }
+  }
+}

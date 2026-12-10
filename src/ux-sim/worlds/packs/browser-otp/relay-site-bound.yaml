@@ -1,0 +1,5 @@
+schema: 1
+world: browser-otp
+scenarios:
+  - id: RELAY-SITE-BOUND
+    module: src/ux-sim/sim-world/browser-otp/relay-site-bound.ts

@@ -8,6 +8,7 @@ entry_node: pool-admit
 terminal_nodes: [done, rework, needs-human, failed]
 nodes:
   - node_id: pool-admit
+    role: observer
     group: dispatch-pod
     journey_stage: dispatch
     kind: gate
@@ -19,6 +20,7 @@ nodes:
       tools: read-only
       outputs: [pool_member, result, evidence]
   - node_id: image-sync
+    role: observer
     group: dispatch-pod
     journey_stage: dispatch
     kind: gate
@@ -30,6 +32,7 @@ nodes:
       tools: read-only
       outputs: [image_current, result, evidence]
   - node_id: credential-refresh
+    role: observer
     group: dispatch-pod
     journey_stage: dispatch
     kind: observe
@@ -40,10 +43,10 @@ nodes:
       inputs: [pool_member]
       tools: read-only
       outputs: [usable_accounts, result, evidence]
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: done, role: observer, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rework, role: observer, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, role: observer, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, role: observer, kind: observe, recipe: none, max_visits: 1 }
 edges:
   - { from: pool-admit, on: outcome, map: { done: image-sync, rework: rework, needs-human: needs-human, failed: failed } }
   - { from: image-sync, on: outcome, map: { done: credential-refresh, rework: rework, needs-human: needs-human, failed: failed } }

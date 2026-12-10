@@ -87,8 +87,9 @@ describe('pregate pool room', () => {
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));
       let fact = { cpus: 2 * gateCost.cpu, load1: 0, ramFreeMb: 65536, observedAt: '2026-01-01T00:00:00Z' };
       let done = new Set<number>();
-      const ports = { hosts: () => ['h'], pregateFacts: () => fact, pregatePoll: (pr: number) => done.has(pr) ? { rc: 1, lastLine: '{"status":"RED","head":"abc"}' } : null,
-        pregateStart: () => ({ ok: true, detail: 'ok' }) } as unknown as ConductorPorts;
+      const started: Array<[number, string]> = [];
+      const ports = { hosts: () => ['h'], pregateFacts: () => fact, pregatePoll: (pr: number) => done.has(pr) ? { rc: 1, lastLine: '{"status":"RED","head":"abc","receipt":"/worker/receipt.json","receiptSha256":"' + 'a'.repeat(8) + '"}' } : null,
+        pregateStart: (pr: number, h: string) => { started.push([pr, h]); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
       const d: ConductorDeps = { dir, now: new Date('2026-01-01T00:00:01Z'), runId: 'test', policy: loadFleetConductorPolicy(), ports };
       const count = () => Object.values(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates).filter((r: any) => r.state === 'running').length;
       nodePregate(d);
@@ -101,13 +102,49 @@ describe('pregate pool room', () => {
       fact = { ...fact, load1: 0, ramFreeMb: 65536, observedAt: '2026-01-01T00:00:08Z' };
       nodePregate({ ...d, now: new Date('2026-01-01T00:00:09Z') });
       expect(count()).toBe(2);
-      // a gate finishing frees its reservation
+      // a gate finishing frees its reservation — and a focused-fail RED (with its receipt pointer) seals as red, never requeued
       const first = Object.values(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates).find((r: any) => r.state === 'running') as { pr: number };
       done = new Set([first.pr]);
       nodePregate({ ...d, now: new Date('2026-01-01T00:00:11Z') });
       expect(count()).toBe(2);
-      expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates[String(first.pr)].state).not.toBe('running');
+      const sealed = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates[String(first.pr)];
+      expect(sealed.state).toBe('red');
+      expect(sealed.requeues).toBe(0);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  // PREGATE-INFRA-RED-NOT-REUSED: a RED without a receipt pointer (host fault — receipt-sync, dead launcher, plain rc-only
+  // line) is never sealed: it requeues and the faulty host is avoided, so the same head runs as a new job elsewhere.
+  test('infra red (no receipt pointer) requeues and the faulty host is avoided', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-infra-red-'));
+    try {
+      const rows: Record<string, unknown> = {
+        1: { pr: 1, cell: null, world: null, version: null, state: 'running', host: 'faulty', tried: ['faulty'], requeues: 0, at: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z', head: 'c'.repeat(40) },
+      };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));
+      const started: Array<[number, string]> = [];
+      const ports = { hosts: () => ['faulty', 'good'], pregateFacts: () => roomy, pregatePoll: () => ({ rc: 1, lastLine: '{"status":"RED","head":"' + 'c'.repeat(40) + '","reason":"release-worker-failed"}' }),
+        pregateStart: (pr: number, h: string) => { started.push([pr, h]); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
+      const d: ConductorDeps = { dir, now: new Date('2026-01-01T00:01:00Z'), runId: 'test', policy: loadFleetConductorPolicy(), ports };
+      nodePregate(d);
+      const r1 = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates['1'];
+      expect(r1.state).toBe('running');
+      expect(r1.host).toBe('good');
+      expect(r1.requeues).toBe(1);
+      // the verdict's why (infra red) is the transition's audit trail on the pregate-done event; the row's why is
+      // repurposed by placement to name the current state (the host it now runs on)
+      const evts = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x) as { kind?: string; why?: string });
+      const done = evts.find(e => e.kind === 'pregate-done');
+      expect(done?.why).toContain('infra red');
+      expect(started).toEqual([[1, 'good']]);
+      // a second infra red keeps requeuing up to requeue_max, then seals error (never a false code-red)
+      for (let i = 0; i < 3; i++) {
+        nodePregate({ ...d, now: new Date(`2026-01-01T00:${String(2 + i).padStart(2, '0')}:00Z`) });
+        const r = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates['1'];
+        if (r.state === 'running') continue;
+        expect(r.state).toBe('error');
+        break;
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   });
   test('one cycle reserves all starts and records wait and placement reasons', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pregate-room-'));

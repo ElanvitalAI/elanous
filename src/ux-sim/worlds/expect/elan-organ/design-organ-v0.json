@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/DESIGN-ORGAN-V0": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "Per-slug elan-organ/design-organ-v0 loads without a shared index and executes formation, captain decomposition, and dissolution across seeds 1..5."
+    }
+  }
+}

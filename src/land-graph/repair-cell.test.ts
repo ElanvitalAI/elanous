@@ -1,9 +1,10 @@
 // LAND-REPAIR-CELL-AUTO — refused PRs whose finisher path is exhausted become LAND-REPAIR-<PR> cells.
 // Expectations are literals (rule 11): ids, owners, priorities and reasons are written out, never rebuilt from the product.
 import { describe, expect, test } from 'bun:test';
-import type { ChecklistAddInput } from '../release-loop/checklist.js';
+import { cellDoor, type ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import type { PrInfo, TickResult } from './land-graph.js';
+import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.js';
 import { loadRepairCellPolicy, parseRepairCellPolicy, planRepairCells, repairCellPass, type RefusedPr } from './repair-cell.js';
 
 const YAML = `
@@ -135,5 +136,65 @@ describe('repairCellPass (tick wiring)', () => {
   test('a finisher-owned decision reads its kind from next.action', () => {
     const d2: TickResult['decisions'] = [{ pr: 1001, head: p.head, action: 'refuse', cls: 'merge-conflict', why: 'conflict', next: { owner: 'land-graph', action: 'finisher refresh' } }];
     expect(repairCellPass(deps([]), d2, prs, [], true).outcomes).toEqual([{ pr: 1001, action: 'skip', why: 'finisher refresh owns it' }]);
+  });
+});
+
+describe('CONFLICT-REWORK-AUTO-DISPATCH — the cell carries goal-contract@1', () => {
+  const origin = { by: 'generator', generator: 'land-graph', purpose: 'work' } as const;
+  test('a merge-conflict cell passes the real cell door (before: core-edge-proof · Incomplete contract: sim, edges, universe)', () => {
+    const [plan] = planRepairCells([ref(pr(43271), 'merge-conflict')], [], new Set(), P);
+    if (plan!.kind !== 'add') throw new Error('expected add');
+    expect(plan!.input.contract).toEqual({
+      contract: 'goal-contract@1',
+      core: [{ id: 'C1', claim: '#43271 merges origin/main keeping both behaviours and is no longer refused for merge-conflict', security4: 'none', proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
+      sim: { device: 'supervisors', status: 'exists' },
+      edges: [{ id: 'E1', case: "The merged head of #43271 still conflicts or turns red on main's new definitions", expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
+      universe: [{ id: 'U1', universe: 'test', event: "A land tick reads #43271's repaired head with a green same-head receipt", proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
+    });
+    expect(() => cellDoor({ ...plan!.input, origin })).not.toThrow();
+    const { contract: _c, ...bare } = plan!.input;
+    expect(() => cellDoor({ ...bare, origin })).toThrow('core-edge-proof');
+  });
+  test('the CONFLICT-REWORK-AUTO-DISPATCH scene is green on seeds 1..3', async () => {
+    for (const seed of [1, 2, 3]) {
+      const events: unknown[] = [];
+      const out = await simWorldScenarios[0]!.run({ seed, recorder: { event: (_k: string, v: unknown) => events.push(v) } } as never);
+      expect(out).toEqual({ ok: true });
+      expect(events).toEqual([{ pr: 44000 + seed, cell: `LAND-REPAIR-${44000 + seed}`, fleetKind: 'land-repair' }, { added: 3, reused: 1, skipped: ['closed', 'older-head'] }]);
+    }
+  });
+});
+
+describe('CONFLICT-REWORK-SKIP-VERDICT — repair-lane rework verdicts (skip · merge-conflict) become cells', () => {
+  const rework = (n: number, head: string): TickResult['decisions'][number] => ({ pr: n, head, action: 'skip', cls: 'merge-conflict',
+    why: 'repair lane: semantic conflict — the author reworks (own-file hunks left: src/a.ts)', next: { owner: 'author', action: 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)' } });
+  const board = (ids: string[] = []) => ({ version: '0.4.10', ids: new Set(ids) });
+  test('three rework verdicts with no finisher job → three LAND-REPAIR cells citing the rework verdict', () => {
+    const prs = new Map([pr(2001), pr(2002), pr(2003)].map(p => [p.number, p]));
+    const added: ChecklistAddInput[] = [];
+    const out = repairCellPass({ policy: () => P, board: () => board(), add: (_v, i) => { added.push(i); } }, [...prs.values()].map(p => rework(p.number, p.head)), prs, [], true);
+    expect(out.outcomes).toEqual([
+      { pr: 2001, id: 'LAND-REPAIR-2001', action: 'added', why: 'repair lane rework verdict (merge-conflict) · the author is the only repairer' },
+      { pr: 2002, id: 'LAND-REPAIR-2002', action: 'added', why: 'repair lane rework verdict (merge-conflict) · the author is the only repairer' },
+      { pr: 2003, action: 'skip', why: 'per_tick_max 2 reached' },
+    ]);
+    expect(added.map(i => i.contract?.contract)).toEqual(['goal-contract@1', 'goal-contract@1']);
+  });
+  test('an id on another board is re-registered on the current board (reused) — not add-failed every tick', () => {
+    const p = pr(43271);
+    const calls: Array<boolean | undefined> = [];
+    const out = repairCellPass({ policy: () => P, board: () => board(), add: (_v, _i, o) => { calls.push(o?.reuse); if (!o?.reuse) throw new Error('CliUserError: 다른 판에 이미 있는 칸: LAND-REPAIR-43271'); } },
+      [rework(43271, p.head)], new Map([[43271, p]]), [], true);
+    expect(calls).toEqual([undefined, true]);
+    expect(out.outcomes).toEqual([{ pr: 43271, id: 'LAND-REPAIR-43271', action: 'reused', why: 'id on another board — re-registered on 0.4.10 · repair lane rework verdict (merge-conflict) · the author is the only repairer' }]);
+  });
+  test('a closed PR · a verdict on an older head · an id already on this board → no cell', () => {
+    const closed = pr(2101, { state: 'MERGED' }), moved = pr(2102), has = pr(2103);
+    const prs = new Map([closed, moved, has].map(p => [p.number, p]));
+    const added: ChecklistAddInput[] = [];
+    const out = repairCellPass({ policy: () => P, board: () => board(['LAND-REPAIR-2103']), add: (_v, i) => { added.push(i); } },
+      [rework(2101, closed.head), rework(2102, 'b'.repeat(40)), rework(2103, has.head)], prs, [], true);
+    expect(out.outcomes).toEqual([{ pr: 2101, action: 'skip', why: 'PR merged' }, { pr: 2103, action: 'skip', why: 'LAND-REPAIR-2103 already on the board' }]);
+    expect(added).toEqual([]);
   });
 });

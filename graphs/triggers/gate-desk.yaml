@@ -9,8 +9,11 @@ loop:
   title: 수호자 · 게이트 접수처 — 의뢰(job) 줄을 수호자 room 안에서 원격 실행으로 디스패치
   root: 수호자
   managed_by: trigger-registry
+  # GATE-DESK-UNDERFILL-1209 — a desk pass is deterministic (LLM 0) and seconds long: reflex lane (own cap, never behind hq_max
+  # LLM turns · trigger-registry.yaml reflex_lane) at a 1-min floor, so a finished run's slot refills within a minute.
+  lane: reflex
   description: >-
-    Fires when the desk's events change (a submit · a finished run · a busy host) and at least every 2 min. LLM 0. Reaps running
+    Fires when the desk's events change (a submit · a finished run · a busy host) and at least every 1 min. LLM 0. Reaps running
     jobs whose runner died or ran past timeout_min + lost_grace_min (→ lost · the requester re-submits once), launches queued
     jobs by priority · min_share · age on hosts with room (kit/stage-slots liveLaneHosts ⊕ hostRoom · HQ never) as detached
     `eln job run <key>` runners, removes collected jobs after keep_done_min, and writes {stateRoot}/gate-desk/last-dispatch.json.
@@ -20,7 +23,7 @@ loop:
     condition:
       predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/gate-desk/events.jsonl' }] }
       cooldown_min: 0
-      max_wait_min: 2
+      max_wait_min: 1
       on_max_wait: fire
   goal:
     kind: file-mtime

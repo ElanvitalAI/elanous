@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-MODEL-CORE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-09 DESIGN-MODEL-CORE-2",
+      "reason": "DESIGN-MODEL-CORE-2: synthetic design.board.flow.requested events persist boards per project via handleDesignBoardEvent and reload identically in a new DesignStore instance."
+    }
+  }
+}

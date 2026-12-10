@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CAPSULE-DROPS-NEW-POLICY-YAML": {
+      "expect": "green",
+      "reason": "A test-read new policy YAML is committed, and an omitted YAML fails the capsule.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

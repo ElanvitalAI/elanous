@@ -1137,12 +1137,64 @@ export function classifyMainMergeOnlyCapExemptHead(
   return head.toLowerCase();
 }
 
+/** What releases the green-intake round cap for this head (REVIEW-INTER-ROUND-TRIAGE · round-cap defects ② ③). */
+export type RoundCapRelease = 'pass-on-head' | 'main-merge-over-pass' | 'delegated' | 'main-merge-over-delegated';
+export interface RoundCapReleaseFacts {
+  /** Heads that carry a DELEGATION review-waiver row (the standing over-strict delegation · review-waivers ledger). */
+  readonly delegatedHeads?: ReadonlySet<string>;
+  /** git in the PR's repository and the current main oid — needed only to recognise a main-merge-only head. */
+  readonly git?: (args: string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
+  readonly baseRefOid?: string;
+}
+
+/** A head the review loop cleared: a saved PASS/WARN model round on it, or the review loop's triage file says `clear`. */
+export function reviewClearedHeads(pr: number, root: string): Set<string> {
+  const dir = join(root, 'review-results');
+  const out = new Set<string>();
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return out; }
+  for (const name of names) {
+    if (!name.toLowerCase().endsWith('.json') || !name.includes(`-${pr}-`)) continue;
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    const head = typeof row.headCommit === 'string' && COMMIT_OID.test(row.headCommit) ? row.headCommit.toLowerCase() : undefined;
+    if (!head) continue;
+    const triage = REVIEW_TRIAGE_FILE.test(name);
+    if (triage ? row.verdict === 'clear'
+      : String(row.pr) === String(pr) && row.reviewed === true && typeof row.verdict === 'string' && ['pass', 'warn'].includes(row.verdict.toLowerCase())) out.add(head);
+  }
+  return out;
+}
+
+/** Null = the cap binds. A pass on this head, a delegation on it, or a main merge on top of a cleared/delegated head releases it. */
+export function greenIntakeRoundCapRelease(pr: number, head: string, root: string, facts: RoundCapReleaseFacts = {}): RoundCapRelease | null {
+  const h = head.toLowerCase();
+  const cleared = reviewClearedHeads(pr, root);
+  const delegated = new Set([...(facts.delegatedHeads ?? [])].map(x => x.toLowerCase()));
+  if (cleared.has(h)) return 'pass-on-head';
+  if (delegated.has(h)) return 'delegated';
+  const base = classifyMainMergeOnlyCapExemptHead(savedReviewEvidence(String(pr), root).records, head, 'main', facts.baseRefOid, facts.git) === h
+    ? latestReviewedHead(pr, root) : undefined;
+  if (base && cleared.has(base)) return 'main-merge-over-pass';
+  if (base && delegated.has(base)) return 'main-merge-over-delegated';
+  return null;
+}
+
+function latestReviewedHead(pr: number, root: string): string | undefined {
+  const records = savedReviewEvidence(String(pr), root).records;
+  return records.reduce<{ head: string; reviewedAt: number } | undefined>((a, r) => !a || r.reviewedAt > a.reviewedAt ? r : a, undefined)?.head.toLowerCase();
+}
+
 /** Read the same saved rounds counted by the review door. An existing verdict on the fifth head needs no sixth round. */
-export function greenIntakeReviewOverCap(pr: number, head: string, root: string): boolean {
+export function greenIntakeReviewOverCap(pr: number, head: string, root: string, facts?: RoundCapReleaseFacts): boolean {
   const evidence = savedReviewEvidence(String(pr), root);
   const previousReviewCount = evidence.heads.length + evidence.unreadableFiles.length;
-  return previousReviewCount > REVIEW_CAP_R5_LIMIT || (previousReviewCount === REVIEW_CAP_R5_LIMIT && !evidence.heads.includes(head));
+  const over = previousReviewCount > REVIEW_CAP_R5_LIMIT || (previousReviewCount === REVIEW_CAP_R5_LIMIT && !evidence.heads.includes(head));
+  return over && greenIntakeRoundCapRelease(pr, head, root, facts) === null;
 }
+
+/** The review loop's triage verdict file (`triage-<pr>-<head12>.json`) is a disposition of a round, never a round of its own. */
+const REVIEW_TRIAGE_FILE = /^triage-\d+-[0-9a-f]+\.json$/i;
 
 function savedReviewEvidence(
   pr: string,
@@ -1166,6 +1218,8 @@ function savedReviewEvidence(
   const unreadableFiles: string[] = [];
   for (const name of names) {
     if (!name.toLowerCase().endsWith('.json')) continue;
+    // Round-cap defect ①: the triage file carries no `pr` and was counted as an unreadable round (#43013 · #42944 capped at 4).
+    if (REVIEW_TRIAGE_FILE.test(name)) continue;
     const nameSuggestsPr = matchingPrInName.test(name);
     try {
       const raw: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'));
@@ -2705,19 +2759,41 @@ export function requestSavedClassification(input: {
 export async function persistReviewedResult(input: {
   enriched: Record<string, unknown>; pinnedHead: string; pr: string | number; canonicalResultPath: string;
   normalized: { result: Record<string, unknown>; count: number };
+  /** Optional stage ledger binding so `review-results/pr-*` shares `ledgerId` and `reviewId` with `stage-ledger/review.jsonl`. */
+  stageReview?: { reviewer: string; fallback?: string; resultsDir?: string };
+  ledgerId?: string;
   /** r16 — Terra r15b ①: 원장 상태 디렉터리 주입(없으면 제품 기본값) — 통합 시험 격리용 seam. */
   lessonOptions?: TurnSignalAsyncOptions;
   /** r22 — JUD-C #128865/OP #128881: false 이면 must-fix 신호를 발화하지 않는다 — 믹스 lane 자식의
    *  --save 저장처럼 같은 head 의 발화 주체가 다른 경로(믹스 집계)에 있을 때 이중 발화를 막는다. */
   lessonSignal?: boolean;
 }): Promise<void> {
-  const { enriched, pinnedHead, pr, canonicalResultPath, normalized, lessonOptions, lessonSignal = true } = input;
+  const { enriched, pinnedHead, pr, canonicalResultPath, normalized, stageReview, lessonOptions, lessonSignal = true } = input;
   mkdirSync(dirname(canonicalResultPath), { recursive: true });
   if (enriched.headCommit !== pinnedHead || enriched.stale === true
     || enriched.currentHeadCommit !== pinnedHead) {
     throw new Error('review result is not pinned to the confirmed current PR head');
   }
-  const output: Record<string, unknown> = { ...normalized.result, classificationAudit: classificationAudit(normalized.result) };
+  const stageMeta = stageReview
+    ? recordSavedReviewStage(
+      String(pr),
+      pinnedHead,
+      stageReview.reviewer,
+      normalized.result,
+      stageReview.fallback,
+      stageReview.resultsDir ?? dirname(canonicalResultPath),
+    )
+    : undefined;
+  const resolvedLedgerId = stageMeta?.ledgerId ?? input.ledgerId;
+  const securityFindings = normalized.result.reviewed === true
+    ? (Array.isArray(normalized.result.securityFindings) ? normalized.result.securityFindings : [])
+    : normalized.result.securityFindings;
+  const baseResult: Record<string, unknown> = {
+    ...normalized.result,
+    ...(securityFindings !== undefined ? { securityFindings } : {}),
+    ...(resolvedLedgerId ? { ledgerId: resolvedLedgerId, reviewId: resolvedLedgerId } : {}),
+  };
+  const output: Record<string, unknown> = { ...baseResult, classificationAudit: classificationAudit(baseResult) };
   // LAND-SMART-MERGE-NOT-REFUSE ③(c) REVIEW-LOOP: the overlap record's smart-merge forecast rides on the review result —
   // semantic = one (non-binding) finding for the author · auto = a line. A PR with no record gets nothing. Never fails a save.
   try {
@@ -2764,13 +2840,20 @@ function normalizeSavedReviewMustFix(result: Record<string, unknown>): { result:
   };
 }
 
-function recordSavedReviewStage(pr: string, head: string, reviewer: string, resultOutput: Record<string, unknown>, fallback?: string): void {
+function recordSavedReviewStage(
+  pr: string,
+  head: string,
+  reviewer: string,
+  resultOutput: Record<string, unknown>,
+  fallback?: string,
+  resultsDir?: string,
+): { ledgerId: string; reviewId: string } | undefined {
   // REVIEW-STAGE-ONE-LEDGER: direct `eln self review` also writes its completed result into the ONE review stage ledger
   // (and acquires/releases a ReviewSlotLedger slot when ELANOUS_REVIEW_SLOT_ROOT is set without a parent slot token).
   try {
     const { liveReviewIo, liveReviewSlotPort } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
     const { recordReviewResult, requestReview, assignReview, startReviewRun } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
-    const rio = liveReviewIo(reviewLedgerRoot()); // REVIEW-REMOTE-OUTBOX: a placed body writes its rows to the call outbox
+    const rio = liveReviewIo(reviewLedgerRoot(), resultsDir ? { resultsDir } : {}); // REVIEW-REMOTE-OUTBOX: a placed body writes its rows to the call outbox
     const prNum = Number(pr);
     if (rio && Number.isInteger(prNum) && prNum > 0) {
       const actor = (process.env.ELANOUS_TRACK ?? process.env.ELANOUS_ACTOR ?? 'SELF-REVIEW').trim().toUpperCase();
@@ -2789,11 +2872,13 @@ function recordSavedReviewStage(pr: string, head: string, reviewer: string, resu
           startReviewRun(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, pid: process.pid }, now);
         }
         const normRes = resultOutput as { securityFindings?: unknown[]; mustFix?: unknown[]; shouldFix?: unknown[] };
-        const secList = legacyReviewSecurity(resultOutput);
+        const legacySec = legacyReviewSecurity(resultOutput);
+        // reviewed-with-none (array) vs not reviewed (undefined) stays distinct for settlement (SETTLED-FORMULA-ONE)
+        const secList = Array.isArray(normRes.securityFindings) || legacySec.length > 0 ? legacySec : undefined;
         const mustList = Array.isArray(normRes.mustFix) ? normRes.mustFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
         const edgeList = Array.isArray(normRes.shouldFix) ? normRes.shouldFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
         const responded = resultOutput.respondedModel;
-        recordReviewResult(rio, {
+        const recorded = recordReviewResult(rio, {
           pr: prNum, head, actor, via: existingToken ? 'review-loop' : 'self-review',
           reviewer, model: String(responded ?? resultOutput.model ?? reviewer),
           ...(fallback ? { reason: `fallback: ${fallback}` } : {}),
@@ -2801,11 +2886,13 @@ function recordSavedReviewStage(pr: string, head: string, reviewer: string, resu
           ...readReviewProof(resultOutput),
           securityFindings: secList, must: mustList, edge: edgeList,
         }, now);
+        if (recorded.ok) return { ledgerId: recorded.id, reviewId: recorded.id };
       } finally {
         if (directToken) { try { liveReviewSlotPort().release(directToken, { by: actor, pr: prNum, head }); } catch { /* best effort */ } }
       }
     }
   } catch { /* stage ledger write never breaks canonical CLI save */ }
+  return undefined;
 }
 
 /** Apply the placed lane through the existing ACP/native adapters. Explicit flags stay intact unless placement fell back. */
@@ -3018,9 +3105,15 @@ export async function runSelfReviewCliCommand(
               // r22 — JUD-C #128865/OP #128881: 믹스 집계가 이 head 의 유일한 canonical 저장·발화
               // 주체다 — lane 자식(r21 이후 persistReviewedResult 진입)은 reviewerMixPrimaryLane
               // 플래그로 canonical 저장을 건너뛰므로 여기가 정확히 1회만 저장·발화한다.
-              await persistReviewedResult({ enriched, pinnedHead, pr, canonicalResultPath, normalized,
-                ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
-              if (placed) recordSavedReviewStage(pr, pinnedHead, placed.reviewer, normalized.result, placed.fallback);
+              await persistReviewedResult({
+                enriched, pinnedHead, pr, canonicalResultPath, normalized,
+                stageReview: {
+                  reviewer: placed?.reviewer ?? String(enriched.reviewer ?? enriched.model ?? 'review'),
+                  fallback: placed?.fallback,
+                  resultsDir: dirname(canonicalResultPath),
+                },
+                ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}),
+              });
               capAttempt.markSaved?.();
               const classificationStatus = requestSavedClassification({ path: canonicalResultPath, pr, head: pinnedHead,
                 result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
@@ -3414,9 +3507,12 @@ async function runSelfReviewCliCommandPinned(
         if (!opts.reviewerMixPrimaryLane) {
           const canonicalResultPath = join(effectiveInstanceRoot(), 'review-results', `pr-${pr}-${next.headCommit.slice(0, 12)}.json`);
           try {
-            await persistReviewedResult({ enriched: result, pinnedHead: next.headCommit, pr, canonicalResultPath,
-              normalized: normalizeSavedReviewMustFix(result), lessonSignal: false });
-            recordSavedReviewStage(pr, next.headCommit, String(result.reviewer ?? result.model), result);
+            await persistReviewedResult({
+              enriched: result, pinnedHead: next.headCommit, pr, canonicalResultPath,
+              normalized: normalizeSavedReviewMustFix(result),
+              stageReview: { reviewer: String(result.reviewer ?? result.model ?? 'review'), resultsDir: dirname(canonicalResultPath) },
+              lessonSignal: false,
+            });
           } catch (error) {
             deps.error(`PR ${pr}: 엣지 판정 저장 실패: ${String(error)}`);
             failed += 1;
@@ -4488,8 +4584,12 @@ async function runSelfReviewCliCommandPinned(
         // A successful review replaces an earlier error artifact for the same PR head.
         await persistReviewedResult({ enriched: resultOutput, pinnedHead: diffRead.headCommit, pr,
           canonicalResultPath: path, normalized,
+          stageReview: {
+            reviewer: placedBrain?.reviewer ?? selectedModel,
+            fallback: placedBrain?.fallback,
+            resultsDir: dirname(path),
+          },
           ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
-        recordSavedReviewStage(pr, diffRead.headCommit, placedBrain?.reviewer ?? selectedModel, normalized.result, placedBrain?.fallback);
         capAttempt.markSaved?.();
         const classificationStatus = requestSavedClassification({ path, pr, head: diffRead.headCommit,
           result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,

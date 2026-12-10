@@ -1338,6 +1338,7 @@
       "reason": "250-PR incremental decide cache reuses 247 unchanged PRs and evaluates only 3 dirty PRs (head-changed, main-touched-files, receipt-changed) with decideMs <= 60000ms, and smart-merge push triggers immediate single-PR re-decide flipping graph status from stale merge-conflict to newHead (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-HAND-USAGE-WINDOW": {"expect": "green", "greenSince": "2026-12-01 HAND-USAGE-WINDOW (this PR)", "reason": "graphs/policies/hand-usage-window.yaml + src/kit/hand-usage-window: synthetic usage_limit(resetAt=+2h) -> allocation 0 before reset, earliest-reset ordering & overage=0, resume candidate 1 at resetAt (0 duplicates), claimed by another instance -> resume 0, >24h horizon -> reassign (5 seeds · legacy+graph)"},
+    "supervisors/CONFLICT-REWORK-AUTO-DISPATCH": {"expect": "green", "greenSince": "2026-12-09 CONFLICT-REWORK-AUTO-DISPATCH (this PR)", "reason": "a merge-conflict rework refusal whose refresh finisher ended in conflict → repairCellPass adds LAND-REPAIR-<PR> through the real cell door (goal-contract@1 attached) → fleet-conductor policy reads it as land-repair on that PR · the contract-less cell stays refused (5 seeds · legacy+graph)"},
     "supervisors/LAND-STACK-BASE-WAIT": {
       "expect": "green",
       "greenSince": "LAND-STACK-BASE-WAIT (this PR)",

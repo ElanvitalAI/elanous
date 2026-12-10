@@ -179,7 +179,7 @@ export function formatSetupReport(doctor: DoctorReport, steps: SetupStep[], nonI
 }
 
 const CLI_SKILLS = {
-  gh: 'github', gws: 'google-workspace', op: '1password', himalaya: 'himalaya',
+  gh: 'github', gws: 'google-workspace', himalaya: 'himalaya',
 } as const;
 
 function formatCliSkillStatus(status: CliAuthStatus, enabled: boolean, reason?: string): string {

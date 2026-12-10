@@ -1,0 +1,6 @@
+schema: 1
+world: land
+scenarios:
+  - {id: HSC-BODIES, module: src/ux-sim/sim-world/land/hsc-bodies.ts}
+  - {id: HSC-BODIES-EDGE, module: src/ux-sim/sim-world/land/hsc-bodies.ts}
+  - {id: HSC-BODIES-EVENT, module: src/ux-sim/sim-world/land/hsc-bodies.ts}

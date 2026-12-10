@@ -40,3 +40,11 @@ export function loadRemoteLsPolicy(path?: string): RemoteLsPolicy {
   if (!path) cached = policy;
   return policy;
 }
+
+/** State-scoped lookup: prefers `<stateRoot>/graphs/policies/els-remote-ls.yaml` or `<stateRoot>/els-remote-ls.yaml` when present. */
+export function loadRemoteLsPolicyForState(stateRoot: string, fallbackPath?: string): RemoteLsPolicy {
+  for (const candidate of [join(stateRoot, 'graphs', 'policies', 'els-remote-ls.yaml'), join(stateRoot, 'els-remote-ls.yaml')]) {
+    if (existsSync(candidate)) return parseRemoteLsPolicy(readFileSync(candidate, 'utf8'));
+  }
+  return loadRemoteLsPolicy(fallbackPath);
+}

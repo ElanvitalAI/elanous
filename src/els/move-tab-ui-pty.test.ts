@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { requestEls } from './client.js';
+import { requestEls } from './public-client.js';
 import { elsSocketPath } from './server.js';
 import { mockSeatPtySequence } from '../ux-sim/mock-seat-pty-sequence.js';
 

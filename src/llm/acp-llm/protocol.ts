@@ -8,10 +8,13 @@ import type { LLMUsage } from '../../prompt-cache/types.js';
 export type AcpCallEvent =
   | { type: 'text'; delta: string }
   | { type: 'thought' }
-  | { type: 'tool'; id: string; status: string | null; label: string | null }
+  | { type: 'tool'; id: string; status: string | null; label: string | null; mcp?: AcpMcpCall }
   | { type: 'usage_window'; used: number; size: number }
   | { type: 'rate_limit'; status: string; resetAt?: string; utilization?: number }
   | { type: 'ignored'; update: string };
+
+/** One MCP tool call named structurally (server ⊕ tool) — agy ≥ 1.5.27 shape, see `mcpCallOf`. */
+export interface AcpMcpCall { readonly server: string; readonly tool: string }
 
 function rec(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -29,9 +32,11 @@ export function readSessionUpdate(update: unknown): AcpCallEvent[] {
     }
     case 'agent_thought_chunk': return [{ type: 'thought' }];
     case 'tool_call':
-    case 'tool_call_update':
+    case 'tool_call_update': {
       if (typeof u.toolCallId !== 'string') return [];
-      return [{ type: 'tool', id: u.toolCallId, status: typeof u.status === 'string' ? u.status : null, label: toolLabelOf(u) }];
+      const mcp = mcpCallOf(u.rawInput ?? u.args);
+      return [{ type: 'tool', id: u.toolCallId, status: typeof u.status === 'string' ? u.status : null, label: toolLabelOf(u), ...(mcp ? { mcp } : {}) }];
+    }
     case 'usage_update': {
       const out: AcpCallEvent[] = [];
       if (typeof u.used === 'number' && typeof u.size === 'number') out.push({ type: 'usage_window', used: u.used, size: u.size });
@@ -52,6 +57,17 @@ export function toolLabelOf(toolCall: Record<string, unknown> | undefined, meta?
   const claude = rec(rec(meta ?? toolCall?._meta)?.claudeCode);
   if (typeof claude?.toolName === 'string') return claude.toolName;
   return typeof toolCall?.title === 'string' ? toolCall.title : null;
+}
+
+/** CAPSULE-CHILD-BRAIN-LEASE (12-09 minim5 · msb1 live, agy 1.5.27): agy stopped titling an MCP call «Run mcp_<server>_<tool>»
+ *  — the call is now `name: "call_mcp_tool"` · title «MCP Tool <tool>» · `rawInput` (= `args`)
+ *  `{ ServerName, ToolName, Arguments }`. Every one of our MCP tools then read as a vendor tool and was refused: 89 capsule
+ *  implement children ended «tool calls 0» on a signed-in, answering agy. The structured names are read here (null when absent). */
+export function mcpCallOf(rawInput: unknown): AcpMcpCall | null {
+  const r = rec(rawInput);
+  const server = r?.ServerName ?? r?.serverName;
+  const tool = r?.ToolName ?? r?.toolName;
+  return typeof server === 'string' && server && typeof tool === 'string' && tool ? { server, tool } : null;
 }
 
 /** Steering extension request (claude-agent-acp advertises it as initialize `_meta.steering.supported`). */

@@ -268,3 +268,73 @@ test('12-09 00:1x: terra reviews on the HQ lane with the account that has room �
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// REVIEW-BUSY-NOT-LIMITED · 12-09 06:2x KST (실측): the review loop dispatched 8 terra PRs in one tick (21:22:59Z); the HQ terra lane
+// holds 2. The other six found «no local terra slot» → «terra placement: no eligible host» → claude-acp (on quota hold, «not signed-in
+// on mshq») → grok — #44408 · #44478 reviewed by grok while terra (team 73 % · third 21 %) had room. A busy lane is not a limited one:
+// the call waits for the HQ terra slot (bounded by wait_max_min) and only a lane with no account falls to the next reviewer.
+test('12-09 06:2x: a third terra call while both HQ terra slots are busy waits for a slot — never falls to grok', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-terra-busy-'));
+  const path = join(dir, 'events.jsonl');
+  const at = Date.parse('2026-12-09T06:22:59+09:00');
+  const reset = Date.parse('2026-12-10T07:37:26Z');
+  const placement = loadReviewPlacementPolicy();
+  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 } };
+  const usage = [
+    { provider: 'codex', account: 'default', status: 'ok', usedPercent: 100, resetsAt: reset },
+    { provider: 'codex', account: 'team', status: 'ok', usedPercent: 73, resetsAt: reset },
+    { provider: 'codex', account: 'third', status: 'ok', usedPercent: 21, resetsAt: reset },
+  ];
+  const door = new BrainDoor({ ledgerPath: path, now: () => at, gradeSteps: () => [],
+    append: fact => appendFileSync(path, JSON.stringify(fact) + '\n'),
+    buildFacts: () => ({ usage, caps: { 'codex:default': 100, 'codex:team': 100, 'codex:third': 100 }, defaultCapPct: 95, pace: {}, routerUses: {}, routerRoutes: {} }) as never });
+  for (const { host } of hosts) door.signin(host, 'codex', true, '12-09 scene', 'default');
+  for (const account of ['team', 'third']) door.signin('mshq', 'codex', true, '12-09 scene (per-account probe)', account);
+  door.signin('mshq', 'claude', false, '12-09 scene (quota hold)');
+  door.signin('msb1', 'grok', true, '12-09 scene');
+  const remote: string[] = [];
+  const local: PlacedReviewBrain[] = [];
+  const rows: { event: string; data: Record<string, unknown> }[] = [];
+  const finishers: (() => void)[] = [];
+  let slept = 0;
+  const deps: PlacementRunDeps = {
+    hosts: () => ({ localCap: 0, hosts: hosts.slice(1) }),
+    isHq: () => true,
+    brainChoices: () => { const rows2 = door.status(); return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows2, reviewer === 'grok'); },
+    claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
+    ssh: (host, command) => { if (command.includes(' self review ')) remote.push(`${host} ${command.includes('"reviewer":"grok"') ? 'grok' : 'other'}`); return { rc: 0 }; },
+    localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
+    mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene-1209-busy',
+    // one poll later the first review is done and its slot is free
+    sleep: async () => { slept += 1; finishers.shift()?.(); await new Promise(r => setTimeout(r, 10)); return true; },
+    fail: () => {}, log: (event, data) => rows.push({ event, data: data as Record<string, unknown> }), now: () => at,
+  };
+  const run = (pr: number) => {
+    const decision = decideReviewer({ pr, policy, signals: null });
+    return placeSelfReview({ localHost: 'mshq', reviewArgv: [String(pr), '--json'], prArgs: [String(pr)], env: {}, policy: placement,
+      brain: { reviewer: 'terra', decision: { ...decision, primary: 'terra', reviewer: 'terra', order: ['terra', 'claude-acp'], fallback: ['grok'] } },
+      runLocal: async brain => { local.push(brain); await new Promise<void>(resolve => finishers.push(resolve)); return 0; },
+    }, deps);
+  };
+  const active: Promise<number | null>[] = [];
+  try {
+    active.push(run(44310), run(43890));
+    expect(local.map(b => b.reviewer)).toEqual(['terra', 'terra']);
+    const third = run(44478);
+    active.push(third);
+    await new Promise(r => setTimeout(r, 50));
+    finishers.splice(0).forEach(f => f());
+    expect(await third).toBe(0);
+    expect(remote).toEqual([]); // no grok body anywhere
+    // the other half is tried (claude-acp · not signed-in on the HQ) — the last resort grok never is
+    expect(rows.filter(r => r.event === 'fallback').map(r => r.data.reviewer)).toEqual(['claude-acp']);
+    expect(slept).toBeGreaterThan(0);
+    expect(local.map(b => b.reviewer)).toEqual(['terra', 'terra', 'terra']);
+    expect(rows.find(r => r.event === 'wait')?.data.why).toContain('local terra slots busy — busy is not limited · waits for the slot before grok');
+    console.log(`[synthetic] #44478 ${rows.find(r => r.event === 'wait')?.data.why} → terra on mshq`);
+  } finally {
+    finishers.splice(0).forEach(f => f());
+    await Promise.allSettled(active);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

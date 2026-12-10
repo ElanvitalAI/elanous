@@ -65,6 +65,11 @@
       "expect": "green",
       "greenSince": "2026-12-02 QA-UP-JUDGE-SIGN-REFUSED-B5545E (this PR)",
       "reason": "시험 우주 4h 창 sign-refused 주입 → 진짜 원장 사슬이 구조 필드·답 표·주인을 기록하고 집계가 receipt.json 에 남는다(jq 기준 PASS) · 근거 읽기 실패와 빈 구조 필드는 실행 결과에 남음"
+    },
+    "judging/JUD-RETIRED-SECURITY4-SIGN-ROUTE": {
+      "expect": "green",
+      "greenSince": "0.4.7",
+      "reason": "The review loop takes over a legacy security escalation, and the judge butler signs only after a clear landed-head review."
     }
   }
 }

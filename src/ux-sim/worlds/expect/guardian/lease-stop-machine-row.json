@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LEASE-STOP-MACHINE-ROW": {
+      "expect": "green",
+      "reason": "A successful lease stop records one stopped host change.",
+      "greenSince": "2026-12-09"
+    },
+    "guardian/LEASE-STOP-FAIL-NO-ROW": {
+      "expect": "green",
+      "reason": "A failed stop records no host change.",
+      "greenSince": "2026-12-09"
+    },
+    "guardian/LEASE-STOP-MACHINE-EVENT": {
+      "expect": "green",
+      "reason": "A ready-failed lease stop is visible in the isolated world's host changes.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

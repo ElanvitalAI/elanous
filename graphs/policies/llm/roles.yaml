@@ -112,12 +112,13 @@ tiers:
 # model (CROWN is a person · CLAUDE-OP is a Claude Code session).
 exempt: { kinds: [person, coach] }
 roles:
-  - { match: { address: [OP, COS, GUARDIAN] }, tier: brain-apex }
-  # TC-SUPER-AGENT = TC's shadow (agreement ≥ 90% measured · shadow) — the same model as TC keeps the comparison fair (대표 18:3x).
-  # MK-SUPER-AGENT · UX-SUPER-AGENT = the same coordinator template as TC-SUPER-AGENT (COORD-TEMPLATE-MK-UX · shadows of MK · UX)
-  # → the same tier as their sibling and their coordinator (the shadow comparison stays fair).
-  - { match: { address: [TC, UX, MK, JUD, TC-ADV, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT] }, tier: seat }
-  - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET] }, tier: brain-high }
+  # TC-APEX-TIER (OP 12-09 20:5x · CEO 17:0x «TC 에 수호자급 능력과 결정권»): the addresses TC · UX · MK are the super Elans now
+  # (seat tabs retired · tc/ux/mk-super-agent identity.address). TC = CTO with guardian-grade authority → the apex chain like OP ·
+  # COS · GUARDIAN. UX · MK stay on the coordinator tier (terra) until their organ KPIs show the apex is worth it.
+  - { match: { address: [OP, COS, GUARDIAN, TC] }, tier: brain-apex }
+  - { match: { address: [UX, MK, JUD, TC-ADV] }, tier: seat }
+  # FED-AUDITOR · BOTTLENECK-DOCTOR (OP organ sensing members · judgement over the stage board) had no tier (lint «no tier»).
+  - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET, FED-AUDITOR, BOTTLENECK-DOCTOR] }, tier: brain-high }
   - { match: { address: REVIEW-LOOP }, tier: loop-super }
   # GATE-DESK (LOOP-AGENT-V4-FANOUT · the guardian room's intake desk) — demand arithmetic ⊕ hysteresis ⊕ request rows, no judgement
   # (the guardian executes) → base loop.

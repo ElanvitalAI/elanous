@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CAP-CLAIM-ROLLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "REVIEW-CAP-CLAIM-ROLLBACK-1: verifies interrupted extra re-review rolls back cap-override claim so retry succeeds while E1 over-cap/duplicate refusals hold."
+    }
+  }
+}

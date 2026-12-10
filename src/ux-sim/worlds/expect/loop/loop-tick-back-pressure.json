@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/LOOP-TICK-BACK-PRESSURE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "E1: 50 dirty items against 120 s review-loop budget (20/tick) raise one back-pressure line after 2 consecutive over-budget ticks and clear it on the draining tick."
+    }
+  }
+}

@@ -202,12 +202,77 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   const ownPrs = (): readonly { pr: number; cell: string }[] => {
     try { return ownPrCells(seat, ctx.openPrs(), boardCells(), writerPolicy(), canonSeat); } catch { return []; }
   };
+  let openPrNumsMemo: ReadonlySet<number> | null | undefined;
+  const openPrNums = (): ReadonlySet<number> => {
+    if (openPrNumsMemo !== undefined) return openPrNumsMemo ?? new Set();
+    try { openPrNumsMemo = new Set(ctx.openPrs().map((pr) => pr.number)); } catch { openPrNumsMemo = null; }
+    return openPrNumsMemo ?? new Set();
+  };
+  let landedPrsMemo: ReadonlySet<number> | undefined;
+  const landedPrSet = (): ReadonlySet<number> => {
+    if (landedPrsMemo !== undefined) return landedPrsMemo;
+    const set = new Set<number>();
+    try {
+      const ledgerFile = join(effectiveInstanceRoot(), 'land-graph', 'ledger.jsonl');
+      if (existsSync(ledgerFile)) {
+        for (const line of readFileSync(ledgerFile, 'utf8').split('\n')) {
+          if (!line.includes('"landed"')) continue;
+          try {
+            const row = JSON.parse(line) as { event?: string; pr?: number };
+            if (row.event === 'landed' && typeof row.pr === 'number' && row.pr > 0) set.add(row.pr);
+          } catch { /* ignore malformed row */ }
+        }
+      }
+    } catch { /* fail open */ }
+    landedPrsMemo = set;
+    return set;
+  };
+  const mergedPrCache = new Map<number, boolean>();
+  let localLandedCtxMemo: {
+    target: import('../../kit/gh-governor/open-pr-snapshot.js').SnapshotTarget;
+    repo: string;
+    policy: import('../../kit/gh-governor/index.js').GhGovernorPolicy;
+    detect: typeof import('../../kit/gh-governor/open-pr-snapshot.js').detectLocalPrLanded;
+  } | null | undefined;
+  const localLandedCtx = () => {
+    if (localLandedCtxMemo !== undefined) return localLandedCtxMemo;
+    try {
+      const gov = require('../../kit/gh-governor/index.js') as typeof import('../../kit/gh-governor/index.js');
+      const snap = require('../../kit/gh-governor/open-pr-snapshot.js') as typeof import('../../kit/gh-governor/open-pr-snapshot.js');
+      const { resolveGhTarget, liveGhTargetDeps } = require('./sources.js') as typeof import('./sources.js');
+      const { snapshotTargetOf, DEFAULT_LATEST_CHECKOUT } = require('../../kit/work-pull/autopark-live.js') as typeof import('../../kit/work-pull/autopark-live.js');
+      const policy = gov.liveGhGovernorPolicy();
+      const target = snapshotTargetOf(resolveGhTarget(undefined, liveGhTargetDeps()));
+      const repo = target.cwd && existsSync(target.cwd) ? target.cwd : DEFAULT_LATEST_CHECKOUT;
+      localLandedCtxMemo = policy && existsSync(repo)
+        ? { target, repo, policy, detect: snap.detectLocalPrLanded }
+        : null;
+    } catch { localLandedCtxMemo = null; }
+    return localLandedCtxMemo;
+  };
+  const prMerged = (pr: number): boolean => {
+    if (mergedPrCache.has(pr)) return mergedPrCache.get(pr)!;
+    if (landedPrSet().has(pr)) { mergedPrCache.set(pr, true); return true; }
+    if (openPrNumsMemo !== null && openPrNums().has(pr)) { mergedPrCache.set(pr, false); return false; }
+    let merged = false;
+    try {
+      const c = localLandedCtx();
+      if (c) {
+        const res = c.detect(c.target, pr, { stateRoot: effectiveInstanceRoot(), repo: c.repo, now: () => now, policy: c.policy });
+        merged = res.ok && res.landed;
+      }
+    } catch { merged = false; }
+    mergedPrCache.set(pr, merged);
+    return merged;
+  };
   const restrictionRequest = (() => {
     try { return { ok: true as const, bound: bindRestrictionRequest(join(import.meta.dir, '../../../graphs/policies/judging.yaml'), new Date(now)) }; }
     catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
   })();
   const out: WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } = {
     ownPrCells: ownPrs,
+    prMerged,
+    openPrNumbers: openPrNums,
     ...(ctx.hostDisk ? { hostDisk: ctx.hostDisk } : {}),
     restrictionOf: (hand, cell) => restrictionRequest.ok
       ? { version: restrictionRequest.bound.version, ids: restrictionRequest.bound.matching({ hand, cell }).map((entry) => entry.id) }
@@ -583,9 +648,30 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   if (badRef) { console.error(`work block: --ref ${badRef} is not pr:<n> · run:<id> · cell:<id>`); return 2; }
   const { liveBlockTargetPane } = await import('../../kit/work-pull/block-target.js');
   const targetPane = await liveBlockTargetPane(opts.on ?? '');
+  const { readSeatRegistryV2, seatRegistryPath } = await import('../../loops/seat-registry.js');
+  const { defaultSeatStateRoot } = await import('../../knowledge/docs-roots.js');
+  const { canonicalSeatId } = await import('../../msg/msg-store.js');
+  const { readWorkspaceFile, dynamicHandSeatIds } = await import('../../els/workspace-config.js');
+  const registry = readSeatRegistryV2(seatRegistryPath(defaultSeatStateRoot()));
+  const workspace = readWorkspaceFile(process.cwd(), homedir()).config;
+  const known = new Set<string>(registry.status === 'ready' ? registry.registry.seats.map((row) => row.address) : []);
+  if (workspace) {
+    if ('hq' in workspace && workspace.hq?.coordinator) known.add(workspace.hq.coordinator.toUpperCase());
+    for (const space of Object.values(workspace.spaces)) {
+      if (space.coordinator) known.add(space.coordinator.toUpperCase());
+      for (const member of space.seats) known.add(member.toUpperCase());
+    }
+    for (const member of Object.keys(workspace.seats)) known.add(member.toUpperCase());
+    for (const member of dynamicHandSeatIds(workspace)) known.add(member.toUpperCase());
+  }
+  const isKnownSeat = (s: string): boolean => {
+    try { return known.has(canonicalSeatId(s)); } catch { return false; }
+  };
+  let effectiveOn = (opts.on ?? '').trim().toUpperCase();
   const result = withCellBlockLedger(blocksFile, (record) => workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '', ...(opts.kind ? { kind: opts.kind } : {}), ...(about ? { about } : {}), ...(refs.length ? { refs } : {}) }, {
     hq: ladder.hq,
     targetPane,
+    isKnownSeat,
     refuseWip: (s, id) => blockWipRefusal(s, id, liveSeatWip(s, id, version), pull),
     refuseKind: (kind, id) => blockKindRefusal(kind, id, pull),
     defaultKind: pull.blockDefaultKind,
@@ -600,9 +686,9 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
       const store = openMsgStore(defaultMsgStorePath());
       try { return store.append({ from: BLOCK_MAIL_SENDER, to, body, kind: 'steward-exception', intent: 'request', refs }).id; } finally { store.close(); }
     },
-    record,
+    record: (row) => { record(row); effectiveOn = row.on; },
   }));
-  if (result.code === 0) recordFact({ ...workEventFact({ seat, cell: cellId, event: 'blocked', source: 'work-block' }), to: (opts.on ?? '').toUpperCase(), kind: (opts.reason ?? '').slice(0, 120) });
+  if (result.code === 0) recordFact({ ...workEventFact({ seat, cell: cellId, event: 'blocked', source: 'work-block' }), to: effectiveOn, kind: (opts.reason ?? '').slice(0, 120) });
   if (result.code === 0) onHandWorkEnded({ seat, cell: cellId, event: 'blocked' }); // HAND-RELEASE-SANITIZE — a shared hand returns to the pool
   // HOLD-AUTO-REGISTER (rail 80 · the HOLD ledger stayed empty 4 cycles): a block that names a HOLD by another seat registers
   // it on that cell (owner = the seat it waits on · 2 h · fail-open) unless a registered HOLD of that owner already covers it.
@@ -610,7 +696,7 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
     try {
       const hl = await import('../../hold-ledger/hold-ledger.js');
       const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
-      const root = effectiveInstanceRoot(); const owner = opts.on.trim().toUpperCase(); const now = new Date();
+      const root = effectiveInstanceRoot(); const owner = effectiveOn; const now = new Date();
       if (!hl.holdsCovering(hl.readHolds(root, now), cellId, now).some(h => h.owner === owner)) {
         const h = hl.addHold(root, { owner, cells: [cellId], reason: `auto from work block by ${seat}: ${(opts.reason ?? '').slice(0, 160)}`, unlock: `${owner} lifts it (eln hold lift)`, by: 'HOLD-AUTO' }, { now });
         if (!opts.json) console.log(`HOLD registered ${h.id} (${owner} · ${cellId} · until ${h.expiresAt.slice(11, 16)}Z) — eln hold ls --cell ${cellId}`);
@@ -621,7 +707,7 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   // B receipt standard · C writer · D launch path · crown stakes → one wake to the recipient · no rule → it waits).
   let answer: Awaited<ReturnType<typeof import('../../kit/mail-route/block-answer-live.js')['answerAtBlockDoor']>> = null;
   // BLOCK-ANSWER-RUNNER-STATUS — a lookup topic (--about runner · board) is answered at the door whatever the awaited seat.
-  if (result.code === 0 && (answerPolicy.answerFor.has((opts.on ?? '').trim().toUpperCase()) || (about !== '' && answerPolicy.lookups[about] !== undefined))) {
+  if (result.code === 0 && (answerPolicy.answerFor.has(effectiveOn) || (about !== '' && answerPolicy.lookups[about] !== undefined))) {
     try { answer = (await import('../../kit/mail-route/block-answer-live.js')).answerAtBlockDoor(cellId, version); } catch { answer = null; }
   }
   if (opts.json) console.log(JSON.stringify(answer ? { ...result, answer: answer.decision } : result));

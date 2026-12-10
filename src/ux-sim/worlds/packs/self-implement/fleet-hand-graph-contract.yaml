@@ -1,0 +1,5 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: FLEET-HAND-GRAPH-CONTRACT
+    module: src/ux-sim/sim-world/self-implement/fleet-hand-graph-contract.ts

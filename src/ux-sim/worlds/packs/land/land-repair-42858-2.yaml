@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-REPAIR-42858-2
+    module: src/ux-sim/sim-world/land/land-repair-42858-2.ts

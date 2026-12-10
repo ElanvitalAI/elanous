@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
+import { SIM_WORLD_IDS, type SimWorldPackId } from '../../ux-sim/sim-world/types.js';
 
 export interface GoalProof {
   kind: 'sim' | 'synthetic' | 'test';
@@ -13,14 +14,26 @@ export interface GoalContract {
   goal?: string;
   core: { id: string; claim: string; security4: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss'; proof: GoalProof }[];
   edges: { id: string; case: string; expect: 'fixed' | 'pinned'; proof: GoalProof; from_catalogue?: string }[];
+  sim?: { device: SimWorldPackId; status: GoalProof['status'] };
+  universe?: { id: string; universe: 'test' | 'ops-synthetic'; event: string; proof: GoalProof }[];
   edges_none_reason?: string;
   proof_budget?: { scenes_max?: number; seeds?: number };
 }
-export type ContractResult = { value: GoalContract; legacy?: true } | { error: string; missing?: true };
+export type ContractResult = { value: GoalContract; legacy?: true; incomplete?: ContractBlock[] } | { error: string; missing?: true };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const oneOf = (v: unknown, choices: readonly string[]) => typeof v === 'string' && choices.includes(v);
 const proof = (v: unknown) => record(v) && oneOf(v.kind, ['sim', 'synthetic', 'test']) && text(v.ref) && (v.command === undefined || text(v.command)) && oneOf(v.status, ['exists', 'new']);
+
+export type ContractBlock = 'sim' | 'edges' | 'universe';
+
+export function missingContractBlocks(contract: GoalContract): ContractBlock[] {
+  const missing: ContractBlock[] = [];
+  if (!contract.sim) missing.push('sim');
+  if (!contract.edges.length || contract.edges_none_reason) missing.push('edges');
+  if (!contract.universe?.length) missing.push('universe');
+  return missing;
+}
 
 export function parseGoalContract(raw: unknown): ContractResult {
   if (typeof raw === 'string') {
@@ -38,19 +51,38 @@ export function parseGoalContract(raw: unknown): ContractResult {
   const edges = raw.edges === undefined ? [] : raw.edges;
   if (raw.edges_none_reason !== undefined && !text(raw.edges_none_reason)) return { error: 'edges_none_reason must be a non-empty reason' };
   if (!Array.isArray(edges)) return { error: 'edges must be a list' };
-  if (!edges.length && !text(raw.edges_none_reason)) return { error: 'Add edge rows or explain edges_none_reason' };
   for (const row of edges) {
     if (!record(row) || !text(row.id) || !text(row.case) || !oneOf(row.expect, ['fixed', 'pinned']) || !proof(row.proof)) {
       return { error: 'Every edge needs an id, case, expect (fixed or pinned) and proof' };
     }
     if (row.from_catalogue !== undefined && !text(row.from_catalogue)) return { error: 'from_catalogue must name a catalogue row' };
   }
-  const ids = [...raw.core, ...edges].map(row => row.id);
+  if (raw.sim !== undefined && (!record(raw.sim) || !oneOf(raw.sim.device, SIM_WORLD_IDS) || !oneOf(raw.sim.status, ['exists', 'new']))) {
+    return { error: 'sim needs a registered device and status (exists or new)' };
+  }
+  const universe = raw.universe === undefined ? [] : raw.universe;
+  if (!Array.isArray(universe) || universe.some(row => !record(row) || !text(row.id) ||
+    !oneOf(row.universe, ['test', 'ops-synthetic']) || !text(row.event) || !proof(row.proof) || (row.proof as GoalProof).kind === 'test')) {
+    return { error: 'Every universe row needs an id, universe (test or ops-synthetic), event and sim or synthetic proof' };
+  }
+  const ids = [...raw.core, ...edges, ...universe].map(row => row.id);
   if (new Set(ids).size !== ids.length) return { error: 'Contract row IDs must be unique' };
   if (raw.proof_budget !== undefined && (!record(raw.proof_budget) || Object.values(raw.proof_budget).some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1))) {
     return { error: 'proof_budget values must be positive integers' };
   }
-  return { value: { ...raw, edges } as unknown as GoalContract };
+  const value = { ...raw, edges } as unknown as GoalContract;
+  if (value.sim?.status === 'new') {
+    const { device } = value.sim;
+    const build: GoalContract['core'][number] = {
+      id: 'C0', claim: `build sim device ${device}`, security4: 'none',
+      proof: { kind: 'sim', ref: `${device}/BUILD-SIM-DEVICE`, status: 'new' },
+    };
+    const existing = value.core.find(row => row.id === build.id);
+    if (existing ? !isDeepStrictEqual({ ...existing, proof: { ...existing.proof, status: 'new' } }, build) : ids.includes(build.id)) return { error: 'C0 is reserved for building the sim device' };
+    if (!existing) value.core = [build, ...value.core];
+  }
+  const incomplete = missingContractBlocks(value);
+  return { value, ...(incomplete.length ? { incomplete } : {}) };
 }
 
 export function contractFromDocument(document: string): ContractResult {
@@ -70,7 +102,8 @@ export function contractFromDocument(document: string): ContractResult {
   if (sections.length > 1) return { error: 'Only one ## CONTRACT section is allowed' };
   const body = document.slice(sections[0]);
   const block = /^\s*```ya?ml[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*\r?$/m.exec(body);
-  return block && block.index === 0 ? parseGoalContract(block[1]) : { error: 'Expected fenced YAML immediately under ## CONTRACT' };
+  // A CRLF document leaves a lone \r after the last YAML line (the closing fence ate its \n) — yaml reads it as a scalar.
+  return block && block.index === 0 ? parseGoalContract(block[1]!.replace(/\r$/u, '')) : { error: 'Expected fenced YAML immediately under ## CONTRACT' };
 }
 
 /** Fleet rows carry the contract object; prompts can carry the same object as a fenced block. */
@@ -84,6 +117,13 @@ export function contractFromGoal(row: { goal: string; contract?: unknown }): Con
 }
 
 /** A legacy card proof keeps its universe: sim → the named scene · test → the test path · anything else → the synthetic command. */
+function testFileToken(command: string): string | undefined {
+  const at = /\bbun\s+test\b/.exec(command);
+  if (!at) return undefined;
+  const tokens = [...command.slice(at.index + at[0].length).matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3]!);
+  return tokens.find(token => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(token));
+}
+
 export function legacyProof(done: { universe: string; command: string }): GoalProof {
   const command = done.command.trim();
   if (done.universe === 'sim') {
@@ -91,7 +131,8 @@ export function legacyProof(done: { universe: string; command: string }): GoalPr
     return { kind: 'sim', ref: scene ?? command, command: done.command, status: 'exists' };
   }
   if (done.universe === 'test') {
-    const path = /\bbun\s+test\s+['"]?([^\s'"]+\.(?:test|spec)\.[cm]?[jt]sx?)\b/.exec(command)?.[1];
+    // options may precede the path (`bun test --timeout 120000 src/x.test.ts`) — the first test-file token after `bun test`
+    const path = testFileToken(command);
     return { kind: 'test', ref: path ?? command, command: done.command, status: 'exists' };
   }
   return { kind: 'synthetic', ref: command, command: done.command, status: 'exists' };
@@ -104,6 +145,7 @@ export function contractFromCard(row: { contract?: unknown; doneCriterion?: stri
   }
   return {
     legacy: true,
+    incomplete: ['sim', 'edges', 'universe'],
     value: {
       contract: 'goal-contract@1',
       core: [{ id: 'C1', claim: row.doneCriterion, security4: 'none', proof: legacyProof(row.doneProof) }],
@@ -116,3 +158,5 @@ export function contractFromCard(row: { contract?: unknown; doneCriterion?: stri
 export function contractDocumentBlock(contract: GoalContract): string {
   return '## CONTRACT\n```yaml\n' + JSON.stringify(contract, null, 2) + '\n```';
 }
+
+export { settledFromContract, type SettlementEvidence } from './settled.js';

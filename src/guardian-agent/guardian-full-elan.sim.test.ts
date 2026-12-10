@@ -14,7 +14,8 @@ import { guardianDef, resetGuardianDef } from './def.js';
 import type { HostProbe } from './hosts.js';
 import { runResidentPulse, type PulseDeps, type PulseReport } from './pulse.js';
 import { fireReceiptsPath, fireStatePath, readFireState } from '../kit/fire/index.js';
-import { activeClamps, readSwarm, type CloudState } from '../kit/res-organs/index.js';
+import { activeClamps, activeHostClamps, readSwarm, type CloudState } from '../kit/res-organs/index.js';
+import { readKnobs } from '../kit/elan-ledger/index.js';
 import { discoverWorkers, type PaneRow, type RegistryWorkerRow } from '../kit/elan-resident/discovery.js';
 import { buildWorkerCensus, type WorkerCensus } from '../worker/census.js';
 import { loadWorkerProfilePolicy } from '../worker/profile.js';
@@ -30,7 +31,7 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetGuardianDe
 interface HandLedgers { readonly registry: readonly RegistryWorkerRow[]; readonly panes: readonly PaneRow[] | null }
 interface World {
   probes: HostProbe[]; cloud: Map<string, CloudState> | null; ledgers: HandLedgers | null; ready: number;
-  caps: Record<string, number>; posts: Array<{ key: string; to: string; body: string }>; spawns: Array<{ template: string; goal: string }>;
+  caps: Record<string, number>; queues?: Record<string, number>; lanes?: Record<string, string[]>; posts: Array<{ key: string; to: string; body: string }>; spawns: Array<{ template: string; goal: string }>;
 }
 const resRoot = () => join(dir, 'res');
 function world(o: Partial<World> = {}): World {
@@ -52,6 +53,8 @@ const leases = (): Array<Record<string, unknown>> => JSON.parse(readFileSync(joi
 function deps(w: World, now: Date): PulseDeps {
   const state = join(dir, 'state'); mkdirSync(join(state, 'loop-agents', 'guardian'), { recursive: true });
   writeFileSync(join(state, 'loop-agents', 'guardian', 'hand-pool.json'), JSON.stringify({ waiting: { ready: w.ready } }));
+  // the world guide refresh is live in this world (#42814 made a missing world-guide.json an observation defect — the world must carry it)
+  writeFileSync(join(state, 'loop-agents', 'guardian', 'world-guide.json'), JSON.stringify({ ageMin: 0, at: now.toISOString() }));
   const memory = fileMemory(state, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   const post = (key: string, to: string, body: string): number | null => { if (w.posts.some(p => p.key === key)) return 0; w.posts.push({ key, to, body }); return w.posts.length; };
   return {
@@ -61,6 +64,8 @@ function deps(w: World, now: Date): PulseDeps {
     resRoot: () => resRoot(), cloudStates: () => w.cloud, census: () => census(w.ledgers, now),
     spawnElan: (template, goal) => { w.spawns.push({ template, goal }); return { ok: true, line: `pid ${1000 + w.spawns.length}` }; },
     stageCap: (stage) => w.caps[stage] ?? null,
+    stageQueue: (stage) => (w.queues ?? { test: 6, impl: 6 })[stage] ?? null,
+    ...(w.lanes ? { stageHosts: (stage: string) => w.lanes?.[stage] ?? null } : {}),
   };
 }
 const pulse = (w: World, m: number): PulseReport => runResidentPulse(deps(w, at(m)));
@@ -110,7 +115,7 @@ describe('GUARDIAN-FULL-ELAN — the real pulse', () => {
     expect(onlyFirstClassToOp(w)).toBe(true);
   });
 
-  test('S2 one local host full → route-away cannot act → input cut (test 4→3 · impl 6→5) → still hot → VM burst inside the budget · a child Elan · reclaimed at TTL', () => {
+  test('S2 one local host full → route-away cannot act → input cut closes THAT host (no stage cut · GUARDIAN-CLAMP-PER-HOST) → still hot → VM burst inside the budget · a child Elan · reclaimed at TTL', () => {
     writeRes([{ host: 'host-cheap', kind: 'cloud', ramGiB: 128, cpu: 16, ratePerHourUsd: 0.1, source: 'discovered' }], []);
     const w = world({ probes: [{ host: 'host-x', reachable: true, load1: 30, ncpu: 10 }], cloud: new Map([['host-cheap', 'stopped']]) });
     // the burst takes the load off host-x (new work goes to the VM) → the next recovery check sees it recovered
@@ -118,7 +123,8 @@ describe('GUARDIAN-FULL-ELAN — the real pulse', () => {
     const acts = receipts().filter(r => r.action).map(r => [r.action, r.ok]);
     expect(acts).toEqual([['route-away', false], ['input-cut', true], ['vm-burst', true]]);
     expect(receipts().filter(r => r.outcome).map(r => r.outcome)).toEqual(['recovered']);
-    expect(activeClamps(join(dir, 'state'), at(40).getTime())).toEqual({ test: 3, impl: 5 });
+    expect(activeClamps(join(dir, 'state'), at(40).getTime())).toEqual({});
+    expect(activeHostClamps(join(dir, 'state'), at(40).getTime())).toEqual({ test: ['host-x'], impl: ['host-x'] });
     const g = leases().filter(l => l.requester === 'GUARDIAN');
     expect(g.map(l => [l.host, l.state, l.ttlMin])).toEqual([['host-cheap', 'requested', 120]]);
     expect(w.spawns.map(s => s.template)).toEqual(['vm-burst']);
@@ -131,6 +137,63 @@ describe('GUARDIAN-FULL-ELAN — the real pulse', () => {
     expect(leases().find(l => l.requester === 'GUARDIAN')?.requesterDone).toBe(true);
     expect(readSwarm(join(dir, 'state'))[0]!.reclaimedAt).toBe(at(170).toISOString());
     expect(w.posts.filter(p => p.to === 'OP')).toHaveLength(0);
+  });
+
+  test('12-09 03:5x a pr-facts spot host overloads OUTSIDE the pregate/impl lanes → input cut leaves test/impl alone (no clamp) · a lane host still cuts', () => {
+    // 출처: 12-09 03:5x KST — five spot-aws-12090241-* hosts (test-run lane · pr-facts 953 queued) overloaded; each fire cut test one
+    // step (6→1) and impl (16→4) though the pregate/impl lanes open only minih · minim5 · msb1 → pregate room 0 · 12 PRs waiting 30 min.
+    writeRes([], []);
+    const lanes = { test: ['minih', 'minim5', 'msb1'], impl: ['minih', 'minim5', 'msb1'] };
+    const spot = world({ probes: [{ host: 'spot-a', reachable: true, load1: 30, ncpu: 4 }], lanes });
+    for (let m = 0; m <= 12; m += 2) pulse(spot, m);
+    expect(receipts().filter(r => r.action).map(r => [r.action, r.ok]).slice(0, 2)).toEqual([['route-away', false], ['input-cut', false]]);
+    expect(activeClamps(join(dir, 'state'), at(12).getTime())).toEqual({});
+    rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
+    writeRes([], []);
+    const lane = world({ probes: [{ host: 'msb1', reachable: true, load1: 30, ncpu: 10 }], lanes });
+    for (let m = 0; m <= 12; m += 2) pulse(lane, m);
+    // GUARDIAN-CLAMP-PER-HOST: a lane host's overload closes that host only — the stage caps stay
+    expect([activeClamps(join(dir, 'state'), at(12).getTime()), activeHostClamps(join(dir, 'state'), at(12).getTime())]).toEqual([{}, { test: ['msb1'], impl: ['msb1'] }]);
+  });
+
+  test('12-09 19:46 KST one lane host overloaded (load 60/18) → only that host closes · test stays 6 (no whole-stage clamp) · every lane host overloaded → the stage is cut, never below its floor · each clamp is one GUARDIAN knob row', () => {
+    // 출처: 12-09 10:46Z stage-clamp.json «test 6→4 · impl 16→14 · host:minim5 host-overload» until 11:46Z — msb1 and the spots idle.
+    writeRes([], []);
+    const lanes = { test: ['lane-a', 'lane-b'], impl: ['lane-a', 'lane-b'] };
+    const w = world({ probes: [{ host: 'lane-a', reachable: true, load1: 60, ncpu: 18 }], lanes, caps: { test: 6, impl: 16 }, queues: { test: 20, impl: 4 } });
+    for (let m = 0; m <= 12; m += 2) pulse(w, m);
+    const st = join(dir, 'state');
+    expect([activeClamps(st, at(12).getTime()), activeHostClamps(st, at(12).getTime())]).toEqual([{}, { test: ['lane-a'], impl: ['lane-a'] }]);
+    const knobs = readKnobs(join(st, 'elan', 'guardian', 'knobs.jsonl'));
+    expect(knobs.map(k => [k.knob, k.from, k.to, k.revert_if])).toEqual([['guardian.clamp.test.host.lane-a', 1, 0, 'test.queue > 20'], ['guardian.clamp.impl.host.lane-a', 1, 0, 'impl.queue > 4']]);
+    // the second lane host overloads too → now every lane host is clamped → the stage cut (floor 1 · step 1)
+    w.probes = [{ host: 'lane-b', reachable: true, load1: 60, ncpu: 10 }];
+    for (let m = 14; m <= 30; m += 2) pulse(w, m);
+    expect(activeHostClamps(st, at(30).getTime())).toEqual({ test: ['lane-a', 'lane-b'], impl: ['lane-a', 'lane-b'] });
+    expect(activeClamps(st, at(30).getTime())).toEqual({ test: 5, impl: 15 });
+    expect(readKnobs(join(st, 'elan', 'guardian', 'knobs.jsonl')).filter(k => k.knob.endsWith('.cap')).map(k => [k.knob, k.from, k.to, k.clamp])).toEqual([['guardian.clamp.test.cap', 6, 5, [1, 6]], ['guardian.clamp.impl.cap', 16, 15, [1, 16]]]);
+  });
+
+  test('a stage at its floor is never cut below it · an unknown queue (nothing to verify on) cuts nothing', () => {
+    writeRes([], []);
+    const lanes = { test: ['lane-a'], impl: ['lane-a'] };
+    const w = world({ probes: [{ host: 'lane-a', reachable: true, load1: 60, ncpu: 10 }], lanes, caps: { test: 3, impl: 4 } });
+    const d0 = (m: number) => runResidentPulse({ ...deps(w, at(m)), stageFloor: (s: string) => (s === 'test' ? 3 : 1) });
+    for (let m = 0; m <= 12; m += 2) d0(m);
+    expect(activeClamps(join(dir, 'state'), at(12).getTime())).toEqual({ impl: 3 });
+    rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); writeRes([], []);
+    const q = world({ probes: [{ host: 'lane-a', reachable: true, load1: 60, ncpu: 10 }], lanes, queues: {} });
+    for (let m = 0; m <= 12; m += 2) pulse(q, m);
+    expect([activeClamps(join(dir, 'state'), at(12).getTime()), activeHostClamps(join(dir, 'state'), at(12).getTime())]).toEqual([{}, {}]);
+  });
+
+  test('12-09 07:54 the stage-slots snapshot is stale (stageCap unknown) → input cut never invents a floor clamp (no «test ?→1»)', () => {
+    // 출처: 12-09 22:54Z gate:all input-flood fired while stage-slots.json was 28 min old → «입력 줄이기 test ?→1 · impl ?→1» for an hour.
+    writeRes([], []);
+    const w = world({ probes: [{ host: 'host-x', reachable: true, load1: 30, ncpu: 10 }], caps: {} });
+    for (let m = 0; m <= 12; m += 2) pulse(w, m);
+    expect(receipts().filter(r => r.action).map(r => [r.action, r.ok]).slice(0, 2)).toEqual([['route-away', false], ['input-cut', false]]);
+    expect(activeClamps(join(dir, 'state'), at(12).getTime())).toEqual({});
   });
 
   test('S3 the month cap is spent → no VM · input cut only · exactly one first-class OP card (the ladder\'s last)', () => {

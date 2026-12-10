@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SPOT-RECLAIM-TIME-ACTUAL": {
+      "expect": "green",
+      "greenSince": "0.4.9 SPOT-WATCH-RECLAIM-TIME-2",
+      "reason": "nodeWatch stores cloud reclaim transition time separately as t from seenAt, policy holds read only t so 16:48 spot offers stay open, and missing cloud time records t=seenAt with source=seen."
+    }
+  }
+}

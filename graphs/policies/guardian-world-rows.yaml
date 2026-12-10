@@ -1,0 +1,149 @@
+# GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL (대표 12-09 09:2x «수호자·COS 는 제대로 동작이 같이 되어야 한다») — the guardian brain's
+# REQUIRED world rows and its door actions. One source: src/kit/res-organs/world-rows.ts reads every number and every door here.
+#
+# S: 12-09 the brain took 58 turns in 24 h and acted twice — its table said «수요 0» while the desk test-run queue was 437 and the
+#    desk's scale-up asks went unanswered 828 min; aws2 was stopped by its own lease graph but stayed «ready»; 9 broken spots stayed
+#    lane candidates; a clamp cut «test ?→1» from a 28-min-old snapshot; new spots ran codex on the exhausted default account.
+# C: none of those facts was a row in the brain's table — no row, no choice; a family it could not read was silence.
+# Q: which rows must the brain always see, and which door does each bad row offer?
+# A: five families (desk · spot graph · hosts · accounts · clamps) — unreadable / older than the age below = one incident ·
+#    each bad row = one closed choice running the door below (the pulse runs the brain's pick next tick · {target} = the row).
+#
+# 세 얼굴: 관측 = brain facts «세계 표 …» ⊕ loop-agents/guardian/world-actions.jsonl (act ⊕ outcome rows) / 판단 근거 = thresholds /
+#   수복과 인계 = doors (each with its undo) · an unobservable family = elan contradiction → OP.
+schema: 1
+thresholds:
+  desk_max_age_min: 30            # the desk's last-scale.json / the usage snapshot older than this = stale (incident)
+  ask_unfilled_min: 30            # a lane over room whose scale-up asks stayed unfilled this long → spot-launch
+  spot_graph_max_age_min: 30      # the spot fleet graph's last run older than this while asks are unfilled = incident (12-09: hq_max deferral)
+  host_seen_stale_min: 30         # a lane host no probe reached for this long (or never) → host-quarantine
+  lane_health: [ready, healthy, degraded]   # health values the gate-desk / lane selectors pick
+  broken_health: [unhealthy, down]          # a spot row in this health still listed active → spot-retire
+  account_high_pct: 90            # a host's leased account at or above this → lease the healthiest account
+  account_switch_max_pct: 70      # … only to an account at or below this
+  account_lease_min_left_h: 2     # a host lease with less left → renew to the healthiest account
+  clamp_input_max_age_min: 10     # a clamp cut from a reading older than this (or unknown · from null) → clamp-clear
+  clamp_harm_queue_growth: 0.25   # the clamped stage's queue grew by more than this ratio while its lane is not overloaded → undo now
+  hq_load_per_cpu_max: 1.5        # the HQ host above this load/ncpu = incident (G13)
+  outcome_after_min: 20           # each act is judged after this: healed (its row left) · no-effect · failed
+  choices_per_action_max: 4       # one table stays readable — the rest of an action's rows wait for the next pulse (the demand counts all)
+# A door step whose filled argv holds one of these words is refused (never release / cut / push / delete from here).
+forbid_argv: [release, cut, push --force, --force, merge, waive-review, terminate, delete, rm]
+# argv[0]: `eln` = this install's CLI (the pulse's own binary) · `ssh` = ssh to {target}. Vars: {target} {why} {account} {provider} {repo}.
+doors:
+  spot-launch:
+    undo: "스팟은 idle_min 뒤 함대 그래프가 스스로 내린다 · 지금 내리려면 eln world host retire <스팟>"
+    steps:
+      - { argv: [eln, graph, run, '{repo}/graphs/triggers/guardian-spot-workers.yaml', --launch-key, 'guardian-world:{why}'], detach: true }
+  spot-retire:
+    undo: "eln world host restore <host> --by GUARDIAN"
+    steps:
+      - { argv: [eln, world, host, retire, '{target}', --by, GUARDIAN, --reason, '{why}'], timeout_sec: 60 }
+  host-quarantine:
+    undo: "eln world host set <host> --health ready --by GUARDIAN (탐침이 다시 닿으면)"
+    steps:
+      - { argv: [eln, world, host, set, '{target}', --health, down, --by, GUARDIAN, --reason, '{why}'], timeout_sec: 60 }
+  account-lease:
+    undo: "같은 문을 이전 계정으로 다시 · eln secret oauth-lease codex --account PREV_ACCOUNT --to HOST --ttl 24h"
+    steps:
+      - { argv: [eln, secret, oauth-lease, codex, --account, '{account}', --to, '{target}', --ttl, 24h], timeout_sec: 120 }
+      - { argv: [eln, agent-mission, mirror, push, '{target}'], timeout_sec: 180 }
+  # Spot full onboarding (OP 09:3x: new spots had «hq seen never» · no gh · codex on the default account's credit path). Every check
+  # must pass — the last one asserts the account a real child would run on IS the leased account on the subscription path.
+  spot-onboard:
+    undo: "편입 검사만 · 실패면 다음 맥박 host-quarantine 후보"
+    steps:
+      - { argv: [eln, agent-mission, mirror, push, '{target}'], timeout_sec: 180 }
+      - { argv: [ssh, '{target}', 'bash -lc "eln hq heartbeat --json >/dev/null 2>&1; eln hq seen"'], timeout_sec: 60 }
+      - { argv: [ssh, '{target}', 'bash -lc "gh auth status"'], timeout_sec: 30 }
+      - { argv: [ssh, '{target}', 'bash -lc "eln llm pick --use implement --provider {provider} --json"'], expect: '"account":"{account}"', timeout_sec: 60 }
+      - { argv: [ssh, '{target}', 'bash -lc "eln llm pick --use implement --provider {provider} --json"'], expect: '"verdict":"subscription"', timeout_sec: 60 }
+  worktree-reclaim:
+    undo: "git worktree add <경로> <가지> — 가지와 커밋은 남는다 (병합된 깨끗한 트리만 돌려준다)"
+    steps:
+      - { argv: [eln, loop, guardian, worktree-reclaim, --apply, --json], timeout_sec: 600 }
+  body-sweep:
+    undo: "읽기만(발견 sweep) — 되돌릴 것 없음"
+    steps:
+      - { argv: [eln, world, sweep, --by, GUARDIAN], timeout_sec: 300 }
+  registry-reconcile:
+    undo: "원장 행은 감사 줄과 함께 남는다 · eln world host restore <host>"
+    steps:
+      - { argv: [eln, world, host, reconcile, --apply], timeout_sec: 180 }
+# PIPELINE-OUTPUT-DROP-ESCALATION (GUARDIAN P0 · 대표 12-09 09:3x «이벤트를 정확히 안 보고 의심하지 않는 구조가 문제 · 파이프라인 출력이 떨어지면
+# 윗단계(수호자)가 인지 · COS 와 수호자 둘이서 전체 파이프라인 용량 결정과 집행»). 12-09: the train manager stalled 71 min and no Elan
+# suspected anything. A stage below its expected output · zero output · a supervising loop whose last successful tick is too old =
+# one «suspect» choice: every hypothesis is verified (read-only argv · a substring confirms it) and a confirmed one is acted on
+# (COS = demand · priority · slot decisions · GUARDIAN = supply · execution — the act names who). None confirmed = the owner gets the
+# suspicion with what was ruled out. Vars: {target} {owner} {hypothesis} {graph} {measure}.
+pipeline:
+  snapshot_max_age_min: 45          # pipeline-check last.json older than this = blind (its trigger runs every 30 min)
+  verify_timeout_sec: 120
+  unconfirmed: [eln, msg, post, --from, GUARDIAN, --to, '{owner}', --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 원인 미확인 · 주인 확인 필요 (PIPELINE-OUTPUT-DROP-ESCALATION)']
+  expect:
+    - measure: lands_60m
+      at_least: 20                  # throughput-targets: lands 20/h floor (30/h goal)
+      owner: TRAIN-MANAGER
+      hypotheses:
+        - { id: H1-gate, text: "착지 영수(같은 head GREEN) 부족 — 게이트가 병목", verify: [eln, pipeline, check, --json], confirm: '"bottleneck":"gate"', act: [eln, graph, run, '{repo}/graphs/triggers/guardian-spot-workers.yaml', --launch-key, 'suspect-{target}-gate'] }
+        - { id: H2-land, text: "열차·착지 단계 자체가 병목(거절·정지)", verify: [eln, pipeline, check, --json], confirm: '"bottleneck":"land"', act: [eln, msg, post, --from, GUARDIAN, --to, TRAIN-MANAGER, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 착지 단계 수리'] }
+        - { id: H3-review, text: "리뷰 결과 공급이 병목", verify: [eln, pipeline, check, --json], confirm: '"bottleneck":"review"', act: [eln, msg, post, --from, GUARDIAN, --to, COS, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 리뷰 용량 결정(COS) · 수호자는 계정·호스트 공급'] }
+        - { id: H4-supply, text: "구현 공급(골·손)이 병목", verify: [eln, pipeline, check, --json], confirm: '"bottleneck":"supply"', act: [eln, msg, post, --from, GUARDIAN, --to, DSP, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 공급'] }
+    - measure: pregate_greens_30m
+      at_least: 5
+      owner: GATE-DESK
+      hypotheses:
+        - { id: H1-room, text: "작업대 레인 room 부족(증설 미응답)", verify: [eln, job, capacity, --json], confirm: '빈 후보 호스트 없음', act: [eln, graph, run, '{repo}/graphs/triggers/guardian-spot-workers.yaml', --launch-key, 'suspect-{target}-room'] }
+        - { id: H2-desk-stall, text: "작업대 dispatch 정지(launch 0)", verify: [eln, job, capacity, --json], confirm: '"running":0', act: [eln, msg, post, --from, GUARDIAN, --to, RUN-DOCTOR, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨'] }
+        - { id: H3-red, text: "게이트가 RED 를 쏟는다(결함)", verify: [eln, pipeline, check, --json], confirm: '"bottleneck":"gate"', act: [eln, msg, post, --from, GUARDIAN, --to, TC, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 게이트 결함 확인'] }
+    - measure: review_results_30m
+      at_least: 1
+      owner: JUDGE-BUTLER
+      hypotheses:
+        - { id: H1-accounts, text: "리뷰 두뇌 계정 소진", verify: [eln, usage], confirm: '100%', act: [eln, msg, post, --from, GUARDIAN, --to, COS, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 리뷰 혼합 비율 결정(COS)'] }
+        - { id: H2-judge-stall, text: "판정 집사 루프 정지", verify: [eln, loop, trigger, fires, judge-butler, --json], confirm: 'retry-wait', act: [eln, msg, post, --from, GUARDIAN, --to, COS, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 감독 루프 슬롯 결정(COS)'] }
+        - { id: H3-review-red, text: "리뷰 단계가 병목", verify: [eln, pipeline, check, --json], confirm: '"bottleneck":"review"', act: [eln, msg, post, --from, GUARDIAN, --to, JUDGE-BUTLER, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨'] }
+  # supervising loops whose last SUCCESSFUL tick (graph_trigger_fires status done) is older than max_age_min = stalled
+  ticks:
+    - graph: train-manager-agent
+      max_age_min: 20
+      owner: TRAIN-MANAGER
+      hypotheses: &tick-hyps
+        - { id: H1-slots, text: "트리거 슬롯 포화(run_concurrency.hq_max) — 루프가 줄에서 밀린다", verify: [eln, loop, trigger, fires, '{graph}', --json], confirm: 'run_concurrency.hq_max', act: [eln, msg, post, --from, GUARDIAN, --to, COS, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 감독 루프 예약 차선 결정(COS) · 수호자는 집행'] }
+        - { id: H2-failing, text: "루프 실행이 실패한다", verify: [eln, loop, trigger, fires, '{graph}', --json], confirm: '"status":"failed"', act: [eln, msg, post, --from, GUARDIAN, --to, RUN-DOCTOR, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 실패 원인 수리'] }
+        - { id: H3-hung, text: "루프 실행이 멈춰 있다(running 장기)", verify: [eln, loop, trigger, fires, '{graph}', --json], confirm: '"status":"running"', act: [eln, msg, post, --from, GUARDIAN, --to, RUN-DOCTOR, --kind, coord, --body, '[수호자 · 의심 사건 {target}] {hypothesis} — 확인됨 · 멈춘 런'] }
+    - { graph: judge-butler, max_age_min: 30, owner: JUDGE-BUTLER, hypotheses: *tick-hyps }
+    - { graph: pipeline-check, max_age_min: 45, owner: OP, hypotheses: *tick-hyps }
+    - { graph: guardian-spot-workers, max_age_min: 30, owner: GUARDIAN, hypotheses: *tick-hyps }
+    - { graph: dsp-agent, max_age_min: 30, owner: DSP, hypotheses: *tick-hyps }
+# BODY-WIDE (대표 09:2x «몸 = 엘란이 기거하는 곳 전부 — 캡슐 · TA · Pod · 손탭 · 하니스 자식 · 서브에이전트(+호스트·worktree·자격)»): the world
+# ledger's body kinds the guardian watches (eln world ls · anomalies) · over the line = incident · a stale sweep = body-sweep.
+bodies:
+  kinds: [pane, run, test-universe, process, hand-workspace, vm, host, credential, llm-account, seat, loop]
+  zombie_max: 0
+  unregistered_max: 0
+  no_owner_max: 0
+  sweep_max_age_min: 60
+# WORKTREE-CHURN-FSEVENTS (P0 · 대표 12-09 09:3x «몸 종류별 worktree 회수(병합·clean·24h·프로세스 없음)»): 09:3x HQ repo.git 260 trees ·
+# 125 under seats/OP/.claude/wt · each checkout ≈ 30k files · fseventsd 118–186 %. A tree goes back only when it is not a seat root,
+# unlocked, no process cwd inside, no tracked change, HEAD in origin/main, older than min_age_h — `git worktree remove` (never --force).
+worktrees:
+  repo_git: '{hq}/repo.git'          # {hq} = the headquarters root (the parent of the seat-state root)
+  origin_main: refs/remotes/origin/main
+  count_max: 120
+  min_age_h: 3                    # merged ⊕ clean ⊕ no process = the work is over · 12-09 dry run: 160 of 259 trees were < 24 h old (24 h reclaimed 2)
+  max_per_run: 40
+  keep_prefixes: ['{hq}/seats/OP', '{hq}/seats/OPC', '{hq}/seats/MK', '{hq}/seats/TC', '{hq}/seats/UX']
+# LAUNCH-ON-LIVE-SUPPLY (P0 · 주인 수호자 · body half — the brain half is CAPSULE-CHILD-BRAIN-LEASE): `eln loop guardian body-receipt --host
+# <h> --purpose <p>` → receipt (live · lane health · lease not stopped · load · spot fully onboarded · a worktree slot) or refusal
+# (항원) — one line in {stateRoot}/supply/ledger.jsonl · a launch door verifies with `--verify <id>` (exit 3 = do not launch).
+body_receipt:
+  ttl_min: 30
+  load_per_cpu_max: 1.5
+# memory → reflex (CHAOS-ARMY reinjection · «수호자 맥박이 사건 뒤 기억을 안 씀 → 재주입 MTTR 감소 0»): every healed outcome = one lesson
+# `world:<action>` in the guardian's lessons.jsonl · promote_after of the same action = one knowhow/learned.md item · a learned action in
+# reflex_actions runs at once on its row the next time (no brain turn) — still judged after outcome_after_min. Money / cloud acts
+# (spot-launch · account-lease) stay brain picks.
+learn:
+  promote_after: 1                  # one healed outcome on a reversible act is enough — the reinjected incident heals a pulse earlier
+  reflex_actions: [host-quarantine, clamp-clear, spot-onboard, body-sweep, worktree-reclaim, registry-reconcile, spot-retire, suspect]

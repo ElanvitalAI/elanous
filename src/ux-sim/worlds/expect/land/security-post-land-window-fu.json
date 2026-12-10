@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SECURITY-POST-LAND-WINDOW-FU": {
+      "expect": "green",
+      "reason": "A security-4 PR whose light receipt says REVIEW_REQUIRED (no candidate scan) lands in the first tick; outside the twice-daily window no security review is requested; inside it the land with check score >= threshold gets exactly one FU (owner fu_owner) and one review request, the one below closes with none.",
+      "greenSince": "0.4.10 SECURITY-REVIEW-POST-LAND-ALIGN"
+    }
+  }
+}

@@ -40,7 +40,7 @@ export function writeSituation(
       const { policy } = k.loadIncidentPolicy();
       if (policy) openIncidents = k.readIncidents({ stateRoot, policy }).filter(i => i.state !== 'resolved').length;
     } catch { openIncidents = null; }
-    let reviewWaiting: number | null = null; let reviewSlots: number | null = null;
+    let reviewWaiting: number | null = null; let reviewDeadRows: number | null = null; let reviewSlots: number | null = null;
     try {
       const { liveReviewSlots } = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
       reviewSlots = options.reviewCap ? options.reviewCap() : liveReviewSlots({ stateRoot })?.cap ?? null;
@@ -82,12 +82,18 @@ export function writeSituation(
         return classifyReviewRetry(state.retries[k] ?? 0, state.retryFailedAt?.[k], w.trainAskedAt ?? undefined, new Date(tp.now), policy);
       };
       if (reviewQueue && reviewProjection) {
-        const waiting = stage.readReviewQueueSummary({ ...reviewProjection, list: reviewProjection.list.filter(w => !dead(w)) }, opts).waiting;
+        const pending = reviewProjection.list.filter(w => w.state === 'requested' || w.state === 'assigned' || w.state === 'running' || (w.state === 'result' && !w.reviewed));
+        const live = pending.filter(w => !dead(w));
+        const waiting = stage.readReviewQueueSummary({ ...reviewProjection, list: live }, opts).waiting;
         reviewQueue = { ...reviewQueue, waiting };
         reviewWaiting = waiting;
+        reviewDeadRows = pending.length - live.length;
       } else {
         const rows = readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-        reviewWaiting = reviewWaitsFromLedger(rows).filter(w => !dead(w)).length;
+        const waits = reviewWaitsFromLedger(rows);
+        const live = waits.filter(w => !dead(w));
+        reviewWaiting = live.length;
+        reviewDeadRows = waits.length - live.length;
       }
     } catch { /* unknown ledger or retry state leaves the original read unchanged */ }
     // RAIL-ACTOR-LEDGER: «마지막 설치 · 행위자» from the rail stage ledger (fail-open: unread → no line)
@@ -152,13 +158,29 @@ export function writeSituation(
       if (typeof tick.kpi?.goals_to_pr_ratio === 'number') fleetGoalsToPrRatio = tick.kpi.goals_to_pr_ratio;
     } catch { /* conductor has not reported */ }
     const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
-      ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, ...pipe,
+      ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);
     writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(dir, SITUATION_FILE));
+    unmeasuredKpiRx(stateRoot, s as unknown as Record<string, unknown>, new Date(Number.isFinite(nowMs) ? nowMs : Date.now()));
     return s;
   } catch { return null; }
+}
+
+/** KPI-TREE-NO-NULL-MEASURE (ELAN-V2 V2 · «unknown = red»): every KPI tree node whose measure is null — or read null on this
+ *  situation — opens one «unmeasured» Rx to its owner per day (kit/elan-ledger · <stateRoot>/elan/kpi-tree/rx.jsonl); the same
+ *  read sweeps that ledger (measured → verified · a day unmeasured → OP → DIRECTOR). Best-effort: the situation is already written. */
+export function unmeasuredKpiRx(stateRoot: string, situation: Readonly<Record<string, unknown>>, now: Date): number {
+  try {
+    const el = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
+    const map = loadLiaisonMap();
+    if (!map) return 0;
+    const p = el.loadElanLedgerPolicy(); const file = el.rxPath(stateRoot, 'kpi-tree', {}, p);
+    const measureOf = new Map(map.kpiTree.stages.map(st => [st.kpi, st.measure]));
+    el.sweepRxFile(file, now, kpi => { const m = measureOf.get(kpi); const v = m ? situation[m] : null; return typeof v === 'number' && Number.isFinite(v) ? v : null; }, p);
+    return el.appendRxOnce(file, el.unmeasuredRx(map.kpiTree.stages, m => situation[m], now, p)).length;
+  } catch { return 0; }
 }
 
 /** HQ-STANDBY-READINESS-GRAPH — the situation's hq_standby row from <stateRoot>/hq-standby/ready.json (null = not written / unreadable). */

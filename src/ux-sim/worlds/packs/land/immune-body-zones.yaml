@@ -1,0 +1,6 @@
+schema: 1
+world: land
+scenarios:
+  - { id: IMMUNE-BODY-ZONES, module: src/ux-sim/sim-world/land/immune-body-zones.ts }
+  - { id: IMMUNE-BODY-ZONES-EDGE, module: src/ux-sim/sim-world/land/immune-body-zones.ts }
+  - { id: IMMUNE-BODY-ZONES-EVENT, module: src/ux-sim/sim-world/land/immune-body-zones.ts }

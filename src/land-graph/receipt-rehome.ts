@@ -79,12 +79,17 @@ export interface ReceiptRehome {
 export type RehomeAction = 'requested' | 'in-flight' | 'capped' | 'spent' | 'not-stranded' | 'error';
 export interface RehomeOutcome { readonly pr: number; readonly head: string; readonly action: RehomeAction; readonly why: string; readonly key?: string }
 
-/** One head: reuse an open job; security repair explicitly needs a new receipt even if its host is available. */
-export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string): RehomeOutcome {
+/** One head: reuse an open job; security repair explicitly needs a new receipt even if its host is available.
+ *  LAND-30-RECEIPT-SUPPLY (대표 12-09 20:3x «왜 착지 30 을 못 가나»): `supplyWhy` = a ready (non-draft · base main) head with NO
+ *  same-head receipt at all — 12-09 20:2x 173 of 381 open non-draft PRs had never been pregated (hand PRs opened ready without a
+ *  pregate; the triage pregates drafts only) while the desk pregate lane ran 2 of 4 slots. The same one-job-per-head identity
+ *  (spent after it) applies, so a RED or failed run is never re-submitted here. */
+export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string, supplyWhy?: string): RehomeOutcome {
   try {
     const open = r.open(pr, head);
     if (open) return { pr, head, action: 'in-flight', why: `re-gate ${open.key} ${open.status}${open.host ? ` on ${open.host}` : ''}`, key: open.key };
-    const s = securityRepairWhy !== undefined ? { stranded: true, why: securityRepairWhy } : r.stranded(pr, head);
+    const s = securityRepairWhy !== undefined ? { stranded: true, why: securityRepairWhy }
+      : supplyWhy !== undefined ? { stranded: true, why: supplyWhy } : r.stranded(pr, head);
     if (!s.stranded) return { pr, head, action: 'not-stranded', why: s.why };
     if (requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
     const sub = securityRepairWhy !== undefined ? r.submit(pr, head, s.why, { security: true }) : r.submit(pr, head, s.why);

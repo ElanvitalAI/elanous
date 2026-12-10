@@ -310,6 +310,35 @@ export class WorkerRegistryStore {
     return this.getWorker(id);
   }
 
+  /**
+   * WORKER-UNIFY-STALL-DOOR-ONE — the stall decision as ONE conditional write: working ∧ no beat since `cutoffIso` → stalled.
+   * A beat from any process that lands first keeps the row working (changes 0 · false); one that lands after finds it stalled.
+   * A row already stalled and still silent is claimable again — a stop that never landed (and whose release failed) is retried.
+   */
+  claimStalled(id: string, cutoffIso: string): boolean {
+    return this.atomic(() => {
+      const before = this.getWorker(id);
+      if (!before) return false;
+      if (this.db.query("UPDATE workers SET actual_state = 'stalled', updated_at = updated_at WHERE id = ? AND actual_state IN ('working', 'stalled') AND updated_at < ?")
+        .run(id, cutoffIso).changes !== 1) return false;
+      this.appendEventInTransaction({ workerId: id, type: 'state', fromState: before.actualState, toState: 'stalled',
+        paneId: before.paneId, eventId: before.eventId });
+      return true;
+    });
+  }
+
+  /** WORKER-UNIFY-STALL-DOOR-ONE — a stall claim whose stop did not land goes back to working (updated_at kept: the next sweep retries). */
+  releaseStalled(id: string): boolean {
+    return this.atomic(() => {
+      const before = this.getWorker(id);
+      if (!before) return false;
+      if (this.db.query("UPDATE workers SET actual_state = 'working' WHERE id = ? AND actual_state = 'stalled'").run(id).changes !== 1) return false;
+      this.appendEventInTransaction({ workerId: id, type: 'state', fromState: 'stalled', toState: 'working',
+        paneId: before.paneId, eventId: before.eventId });
+      return true;
+    });
+  }
+
   /** SUBAGENT-WIP-INVISIBLE — a live worker's heartbeat: updated_at only (no watch event · like heartbeatHost). */
   touchWorker(id: string): void {
     this.db.query('UPDATE workers SET updated_at = ? WHERE id = ?').run(nowIso(this.now), id);
@@ -518,6 +547,11 @@ export class WorkerRegistryStore {
     };
     this.pending!.push(event);
     return event;
+  }
+
+  /** WORKER-UNIFY-STALL-DOOR-ONE — has this worker ever recorded a watch event of this type (indexed by worker_id). */
+  hasEvent(workerId: string, type: WorkerWatchEvent['type']): boolean {
+    return Boolean(this.db.query('SELECT 1 FROM worker_watch WHERE worker_id = ? AND type = ? LIMIT 1').get(workerId, type));
   }
 
   eventsSince(seq: number): WorkerWatchEvent[] {

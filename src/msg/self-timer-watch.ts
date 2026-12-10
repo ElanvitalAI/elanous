@@ -935,13 +935,13 @@ export function defaultWaitProbes(stateRoot?: string): WaitProbes {
     },
     async seatIdle(seat) {
       // The els journal answer (one socket call · no screen reading): every pane of the seat reports idle.
-      const listed = spawnJson(['els', 'ls', '--json']) as { panes?: { seat?: string | null; state?: string; status?: { state?: string } | null }[] };
+      const listed = spawnJson(['els', 'ls', '--json', '--local']) as { panes?: { seat?: string | null; state?: string; status?: { state?: string } | null }[] };
       const panes = (listed.panes ?? []).filter((p) => (p.seat ?? '').toUpperCase() === seat);
       return panes.length > 0 && panes.every((p) => (p.status?.state ?? p.state ?? '').toUpperCase() === 'IDLE');
     },
     async seatPane(seat) {
       // One els journal read (no screen scrape): the seat's pane state and title.
-      const listed = spawnJson(['els', 'ls', '--json']) as { panes?: { seat?: string | null; state?: string; title?: string | null; status?: { state?: string; detail?: string | null } | null }[] };
+      const listed = spawnJson(['els', 'ls', '--json', '--local']) as { panes?: { seat?: string | null; state?: string; title?: string | null; status?: { state?: string; detail?: string | null } | null }[] };
       const panes = (listed.panes ?? []).filter((p) => (p.seat ?? '').toUpperCase() === seat.toUpperCase());
       if (panes.length === 0) return null;
       return panes.map((p) => `${(p.status?.state ?? p.state ?? '?').toUpperCase()}${p.status?.detail ? ` ${p.status.detail}` : p.title ? ` ${p.title}` : ''}`).join(' | ').slice(0, 240);

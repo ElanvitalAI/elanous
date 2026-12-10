@@ -5,7 +5,8 @@ import type { SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { loadAlwaysRatchetPatterns } from '../../../scripts/ratchets/always-ratchets.js';
 import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
@@ -21,6 +22,13 @@ import type { RemoteRunOutcome } from '../../self-implement/gate-remote.js';
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const jobKindsPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'job-kinds.yaml');
 export const loadJobKinds = (path = jobKindsPath()): JobKinds => parseJobKinds(readFileSync(path, 'utf8'));
+
+/** HOST-HEALTH-ONE-WRITER-GUARDIAN: the desk's transport observations go to the guardian's one stream (never a health write). */
+function observeHostLive(o: { host: string; signal: 'push' | 'ssh'; ok: boolean; rc: number | null; detail: string }): void {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const ob = require('../host-liveness/observations.js') as typeof import('../host-liveness/observations.js');
+  ob.recordHostObservations([ob.hostObservation({ ...o, source: 'gate-desk', by: 'gate-desk' })]);
+}
 import { deskRoot } from './paths.js';
 export { deskRoot } from './paths.js';
 export const liveDeskStore = (stateRoot: string): DeskStore => fileDeskStore(deskRoot(stateRoot));
@@ -36,7 +44,8 @@ export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string): 
     const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
     const headroom = g.gp('scale_headroom');
     // a host's room is also bounded by its gate-remote slot cap (flock slots ON the host · shared with the land / pregate runs)
-    const base = sl.liveLaneHosts(lane, nowMs).map((h) => ({ host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom }), gr.gateRemoteHostCap(settings, h.host)) })).filter((h) => h.free > 0);
+    // GATE-DESK-UNDERFILL-1209: measured room and slot pool travel apart — dispatchLaneRoom takes the desk's runs off the pool only
+    const base = sl.liveLaneHosts(lane, nowMs).map((h) => { const slotCap = gr.gateRemoteHostCap(settings, h.host); return { host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom }), slotCap), slotCap }; }).filter((h) => h.free > 0);
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
     const known = new Set(sl.liveLaneHosts(lane, nowMs).map((h) => h.host));
     return [...base, ...leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known)];
@@ -121,7 +130,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
   const kinds = phase.kinds(loadJobKinds());
   const capacity = liveDispatchRoom(stateRoot, nowMs);
   const report = dispatchOnce(store, kinds, {
-    nowMs, runnerHost: hostname(), held: phase.held,
+    nowMs, runnerHost: hostname(), observeHost: observeHostLive, held: phase.held,
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { process.kill(pid, 'SIGTERM'); },
     ...capacity,
@@ -422,10 +431,22 @@ export function parsePregateLightPolicy(src: string): { ratchet: PregateRatchet 
   return { ratchet: { tests: r.tests as string[], timeoutSec: r.timeout_sec, onMissing: r.on_missing === 'record' ? 'record' : 'fail' } };
 }
 const pregateLightPolicyPath = () => resolve(import.meta.dir, '../../../graphs/policies/pregate-light.yaml');
-export const loadPregateRatchet = (path = pregateLightPolicyPath()): PregateRatchet | null => {
+export const loadPregateRatchet = (path = pregateLightPolicyPath(), root = repoRoot()): PregateRatchet | null => {
   if (!existsSync(path)) return null; // the file is the switch: absent = the old three steps
-  return parsePregateLightPolicy(readFileSync(path, 'utf8')).ratchet;
+  return parsePregateLightPolicy(withSharedRatchetTests(readFileSync(path, 'utf8'), root)).ratchet;
 };
+/** PREGATE-TRAIN-RATCHET-PARITY: `ratchet.tests_from: always-ratchets` = the test list is graphs/policies/always-ratchets.yaml (the set
+ *  the RES pregate and the train's RATCHET_PREFLIGHT run) — read through its one resolver, never copied. A list here as well = refused
+ *  (two sources drift: 12-09 this file lacked ci-isolation-hardcode-gate). No tests_from = the policy text unchanged. */
+export function withSharedRatchetTests(src: string, root: string): string {
+  const d = parseYaml(src) as Record<string, any> | null;
+  const from = d?.ratchet?.tests_from;
+  if (from === undefined) return src;
+  if (from !== 'always-ratchets') throw new Error(`pregate-light policy: ratchet.tests_from must be always-ratchets (got ${JSON.stringify(from)})`);
+  if (d!.ratchet.tests !== undefined) throw new Error('pregate-light policy: ratchet.tests and ratchet.tests_from both set — one source only');
+  const { tests_from: _shared, ...ratchet } = d!.ratchet;
+  return stringifyYaml({ ...d, ratchet: { ...ratchet, tests: loadAlwaysRatchetPatterns(root) } });
+}
 
 /** Remote script run inside the isolated checkout at exact commit `head` (no merge with origin/main so merged PR heads never hit merge conflict). */
 export function buildPregateLightScript(ratchet: PregateRatchet | null = null): string {
@@ -682,7 +703,7 @@ export function liveClaim(stateRoot: string, key: string, nowMs = Date.now()): D
   const kinds = liveDeskPhase(stateRoot, nowMs).kinds(loadJobKinds());
   const only: DeskStore = { ...store, list: () => store.list().filter((j) => j.status === 'running' || j.key === key) };
   return dispatchOnce(only, kinds, {
-    nowMs, runnerHost: hostname(),
+    nowMs, runnerHost: hostname(), observeHost: observeHostLive,
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { if (pid !== process.pid) process.kill(pid, 'SIGTERM'); },
     ...liveDispatchRoom(stateRoot, nowMs),
@@ -840,13 +861,37 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   return report;
 }
 
+/**
+ * GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09 21:39–23:0x KST: the guardian refused «scale-up test-run +4 · 빈 후보 호스트 없음» every
+ * 10 min for 80 min while pr-facts sat 135–140 queued — every refusal was a row nobody read). Pure: the lanes whose refused scale-ups
+ * inside the window reached the count → one incident each (owner GUARDIAN · the incident ladder's deadline) — never silent.
+ * 세 얼굴: 관측 = capacity.jsonl response rows / 판단 근거 = job-kinds.yaml capacity.refusal_incident / 수복과 인계 = the incident
+ * ladder (GUARDIAN → its coordinator) · the key is per lane per KST day so a fresh refusal run the next day is a new case.
+ */
+export interface RefusalIncidentPolicy { readonly count: number; readonly windowMin: number }
+export function parseRefusalIncidentPolicy(text: string): RefusalIncidentPolicy | null {
+  const c = (parseYaml(text) as { capacity?: { refusal_incident?: { count?: unknown; window_min?: unknown } } } | null)?.capacity?.refusal_incident;
+  const count = Number(c?.count); const windowMin = Number(c?.window_min);
+  return Number.isFinite(count) && count >= 1 && Number.isFinite(windowMin) && windowMin > 0 ? { count, windowMin } : null;
+}
+export function refusalStreaks(rows: readonly CapRow[], nowMs: number, p: RefusalIncidentPolicy): Array<{ lane: string; key: string; refused: number; whys: string[] }> {
+  const by = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.type !== 'response' || r.requestKind !== 'scale-up' || r.decision !== 'refused') continue;
+    const t = Date.parse(r.at);
+    if (!Number.isFinite(t) || t > nowMs || nowMs - t > p.windowMin * 60_000) continue; // not-policy: unit conversion
+    by.set(r.lane, [...(by.get(r.lane) ?? []), r.why]);
+  }
+  const day = new Date(nowMs + 9 * 3_600_000).toISOString().slice(0, 10); // not-policy: KST offset for the day key
+  return [...by].filter(([, whys]) => whys.length >= p.count).map(([lane, whys]) => ({ lane, key: `gate-desk-scale-refused:${lane}:${day}`, refused: whys.length, whys: [...new Set(whys.map((w) => w.slice(0, 120)))] }));
+}
+
 /** The guardian pulse's answer pass: every unanswered desk request → one response (signed plan · budget · flap cooldown · lease). */
 export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): CapacityDecision | null {
   const rows = readCapRows(capacityLedgerPath(stateRoot));
   if (!rows.length) return null;
   const policy = loadCapacityPolicy();
   const burst = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
-  const cap = require('../../res-graphs/capacity.js') as typeof import('../../res-graphs/capacity.js');
   const spendKit = require('../../res-graphs/spend.js') as typeof import('../../res-graphs/spend.js');
   const route = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js');
   const { seatStateRoot } = require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js');
@@ -855,9 +900,21 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
   const lanes = [...new Set([...loadJobKinds().kinds.values()].map((k) => k.lane))];
   // GUARDIAN-FULL-ELAN: a host the guardian holds (flapping · a start that failed for a known reason) is no lease candidate
   const held = (() => { try { return (require('../res-organs/index.js') as typeof import('../res-organs/index.js')).activeHolds(root, nowMs); } catch { return new Map(); } })();
-  const catalog = cap.loadCatalog(root).filter((h) => h.kind === 'cloud' && h.leasable !== false && !held.has(h.host));
-  const paidFor = new Map(lanes.map((l) => [l, new Set(route.isRoutePurpose(l) ? route.paidHostsFor(l) : [])]));
-  const candidates: LeaseCandidate[] = catalog.map((h) => ({ host: h.host, ratePerHourUsd: h.ratePerHourUsd, lanes: lanes.filter((l) => paidFor.get(l)?.has(h.host)) })).filter((c) => c.lanes.length);
+  // GUARDIAN-SCALE-CANDIDATES-LEDGER-1209 · HOST-SOURCE-ONE-LEDGER: candidates come from the ONE host door (host@1 rows of the world
+  // ledger) — never the RES catalog's code list (DEFAULT_HOSTS · a sold host stayed there) ∩ resource-facts code seeds (12-09: the
+  // intersection was one provider-absent VM → «빈 후보 0» for 80 min). The catalog is a price sheet behind the door, not membership.
+  const hs = require('../host-source/index.js') as typeof import('../host-source/index.js');
+  const hostRows = (() => { try { return hs.hostList(); } catch { return []; } })();
+  const dropped = new Map<string, Record<string, number>>();
+  const byHost = new Map<string, LeaseCandidate>();
+  for (const l of lanes) {
+    if (!route.isRoutePurpose(l)) continue;
+    const r = hs.leaseCandidatesFor(hostRows, route.PURPOSE_ROLE[l], new Set(held.keys()));
+    dropped.set(l, r.dropped);
+    for (const h of r.candidates) byHost.set(h.id, { host: h.id, ratePerHourUsd: h.costPerHourUsd!, lanes: [...(byHost.get(h.id)?.lanes ?? []), l] });
+  }
+  const candidates: LeaseCandidate[] = [...byHost.values()];
+  const catalog = candidates.map((c) => ({ host: c.host, ratePerHourUsd: c.ratePerHourUsd }));
   const ready = burst.loadReady(root);
   const failures = [...leases.filter((l) => l.state === 'failed').map((l) => ({ host: l.host, at: l.stoppedAt ?? l.startedAt ?? l.requestedAt })),
     ...Object.values(ready).filter((r) => r.state === 'failed').map((r) => ({ host: r.host, at: r.verifiedAt }))];
@@ -872,7 +929,8 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
     const v = plan?.plans[active.phase]?.['GATE-DESK']?.scale_slots_max;
     planCapSlots = typeof v === 'number' ? v : null;
   } catch { planCapSlots = null; }
-  const decision = decideCapacity({ rows, policy, nowMs, candidates, failures, planCapSlots,
+  const paidHostCounts = new Map(lanes.map((l) => [l, Object.values(dropped.get(l) ?? {}).reduce((a, b) => a + b, 0) + candidates.filter((c) => c.lanes.includes(l)).length]));
+  const decision = decideCapacity({ rows, policy, nowMs, candidates, paidHostCounts, failures, planCapSlots,
     leases: leases.map((l) => ({ id: l.id, host: l.host, state: l.state, at: l.stoppedAt ?? l.startedAt ?? l.requestedAt, endsAt: l.endsAt ?? null })),
     spend: { estKrw: month.estKrw, capKrw: month.capKrw, usdKrw: month.usdKrw } }, {
     requestLease: (host, ttlMin, reason) => burst.requestLease(root, { host, ttlMin, reason, requester: 'GATE-DESK', ratePerHourUsd: catalog.find((h) => h.host === host)?.ratePerHourUsd ?? null }, new Date(nowMs)).id,
@@ -883,5 +941,15 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
   const prev = latestRoom(rows);
   const keep = decision.rows.filter((r) => r.type !== 'room' || JSON.stringify(r.lanes) !== JSON.stringify(prev?.lanes ?? {}));
   appendCapRows(stateRoot, keep);
+  // repeated refusals → one incident to GUARDIAN (deduped by the incident kit on its key) — the spot fleet reads the same ask (deskAsk)
+  try {
+    const rp = parseRefusalIncidentPolicy(readFileSync(jobKindsPath(), 'utf8'));
+    if (rp && decision.responses.some((r) => r.decision === 'refused')) {
+      const op = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
+      for (const s of refusalStreaks([...rows, ...keep], nowMs, rp)) {
+        op.raiseCard(stateRoot, s.key, 'GUARDIAN', 'GATE-DESK', `[작업대 · 증설 거부 반복] ${s.lane} 증설 요청 ${s.refused}회 거부(${rp.windowMin}분 안) — ${s.whys.join(' | ')} · 확인: eln job capacity --json · 스팟 함대(guardian-spot-workers) deskAsk 거부 사유 · 원장 후보(eln world host ls)`, new Date(nowMs));
+      }
+    }
+  } catch { /* the incident is a side channel — the answer rows are already written */ }
   return decision;
 }

@@ -1,0 +1,95 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { budgetUsd, loadSpotPolicy, nodeDecide, nodeFacts, nodeGuard, nodeLaunch } from '../../../res-graphs/spot-workers.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { spotWorld } from './guardian-spot-workers.js';
+
+const cheap = { 'aws-spot-r8g-2xl-a': 0.05, 'aws-spot-r8g-2xl-b': 0.05, 'aws-spot-r8g-2xl-c': 0.05 };
+const launchCount = (calls: string[]) => calls.filter(call => call.startsWith('launch:')).length;
+const result = (ctx: SimWorldScenarioContext, observed: unknown, expected: unknown): SimWorldScenarioOutcome => {
+  ctx.recorder.event('m4-stage-supply.receipt', { observed, expected });
+  return JSON.stringify(observed) === JSON.stringify(expected) ? { ok: true } : { ok: false, diff: `expected ${JSON.stringify(expected)}; observed ${JSON.stringify(observed)}` };
+};
+
+async function shortfall(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const world = spotWorld(ctx.universeRoot, { prices: cheap, stageSlots: () => ({ stages: { land: { cap: 8, localRoom: 5, signalAgeMin: 0, kpi: { waitPerSlot: 2 } } } }) });
+  try {
+    world.setPressure(false);
+    await world.walk('guardian-spot-workers');
+    return result(ctx, { launched: launchCount(world.calls), receipts: world.events().filter(e => e.kind === 'launch').length }, { launched: 3, receipts: 3 });
+  } finally { world.restoreEnv(); }
+}
+
+async function reclaim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const world = spotWorld(ctx.universeRoot, { prices: { ...cheap, 'aws-spot-r8g-2xl-a': 99, 'aws-spot-r8g-2xl-b': 99 }, stageSlots: () => ({ stages: { test: { cap: 7, localRoom: 0, signalAgeMin: 0, queueDepth: 40, kpi: { waitPerSlot: 40 / 7 } } } }) });
+  try {
+    world.setPressure(false);
+    await world.walk('guardian-spot-workers');
+    const initial = world.events().filter(e => e.kind === 'launch').length;
+    const facts = JSON.parse(readFileSync(join(world.root, 'spot-workers', 'facts.json'), 'utf8')) as { demand?: { why?: string } };
+    const queueObserved = facts.demand?.why?.includes('queue 40') ?? false;
+    const workers = world.fleet().workers;
+    const pools = new Set(workers.map(w => w.offerId)).size;
+    const hosts = workers.map(w => w.host);
+    for (const host of hosts) {
+      world.cloud[host] = { state: 'gone', reason: 'Server.SpotInstanceTermination' };
+      world.notices[host] = JSON.stringify({ notice: { action: 'terminate', time: world.now.toISOString(), source: 'Server.SpotInstanceTermination' } });
+    }
+    world.tick(1);
+    await world.walk('guardian-spot-watch');
+    await world.walk('guardian-spot-workers');
+    const duringHold = world.events().filter(e => e.kind === 'launch').length;
+    const notices = world.events().filter(e => e.kind === 'going-away').length;
+    world.tick(loadSpotPolicy().massPreemption.holdMin + 1);
+    await world.walk('guardian-spot-workers');
+    const afterHold = world.events().filter(e => e.kind === 'launch').length;
+    const receipts = world.events().filter(e => e.kind === 'launch').length;
+    return result(ctx, { queueObserved, initial, pools, notices, duringHold, afterHold, receipts }, { queueObserved: true, initial: 7, pools: 1, notices: 7, duringHold: 7, afterHold: 14, receipts: 14 });
+  } finally { world.restoreEnv(); }
+}
+
+async function budget(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const world = spotWorld(ctx.universeRoot, { stageSlots: () => ({ stages: { land: { cap: 8, localRoom: 5, signalAgeMin: 0, kpi: { waitPerSlot: 2 } } } }) });
+  const cards: string[] = [];
+  const deps = { ...world.deps(), raiseCard: (card: { key: string }) => { cards.push(card.key); return true; } };
+  try {
+    world.setPressure(false);
+    await nodeFacts(deps); nodeGuard(deps); await nodeDecide(deps); await nodeLaunch(deps);
+    const first = launchCount(world.calls);
+    await nodeLaunch(deps);
+    const daily = { first, after: launchCount(world.calls), cards: cards.length, receipts: world.events().filter(e => e.kind === 'budget-card').length };
+    const monthlyWorld = spotWorld(join(ctx.universeRoot, 'monthly'), { monthSpendUsd: budgetUsd(loadSpotPolicy()), stageSlots: () => ({ stages: { land: { cap: 8, localRoom: 5, signalAgeMin: 0, kpi: { waitPerSlot: 2 } } } }) });
+    const monthlyCards: string[] = [];
+    try {
+      monthlyWorld.setPressure(false);
+      const monthlyDeps = { ...monthlyWorld.deps(), raiseCard: (card: { key: string }) => { monthlyCards.push(card.key); return true; } };
+      await nodeFacts(monthlyDeps);
+      nodeGuard(monthlyDeps);
+      nodeGuard(monthlyDeps);
+      return result(ctx, { daily, monthly: { launches: launchCount(monthlyWorld.calls), cards: monthlyCards.length, receipts: monthlyWorld.events().filter(e => e.kind === 'budget-card').length } },
+        { daily: { first: 2, after: 2, cards: 1, receipts: 1 }, monthly: { launches: 0, cards: 1, receipts: 1 } });
+    } finally { monthlyWorld.restoreEnv(); }
+  } finally { world.restoreEnv(); }
+}
+
+async function localFirst(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  let localRoom = 0;
+  const world = spotWorld(ctx.universeRoot, { stageSlots: () => ({ stages: { land: { cap: 1, localRoom, signalAgeMin: 0, kpi: { waitPerSlot: 2 } } } }) });
+  try {
+    world.setPressure(false);
+    await world.walk('guardian-spot-workers');
+    localRoom = 1;
+    await world.walk('guardian-spot-workers');
+    world.tick(120);
+    await world.walk('guardian-spot-workers');
+    return result(ctx, { launches: launchCount(world.calls), returns: world.events().filter(e => e.kind === 'retire').length }, { launches: 1, returns: 1 });
+  } finally { world.restoreEnv(); }
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: 'M4-SPOT-STAGE-SHORTFALL', title: 'Local stage shortfall leases only its deficit', run: shortfall },
+  { id: 'M4-SPOT-RELAUNCH-AFTER-RECLAIM', title: 'Reclaimed spots relaunch after the hold', run: reclaim },
+  { id: 'M4-SPOT-BUDGET-CARD', title: 'Stage budget stops leases and raises one card', run: budget },
+  { id: 'M4-SPOT-LOCAL-FIRST', title: 'Local capacity returns idle spots', run: localFirst },
+  { id: 'M4-SPOT-RECLAIM-7', title: 'Seven synthetic termination notices with gate pressure', run: reclaim },
+];

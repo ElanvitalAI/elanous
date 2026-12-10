@@ -15,6 +15,7 @@ export const FEATURE_MATURITY = {
     '/setup/done': { pwa: 'stable' },
     '/chat': { pwa: 'stable' },
     '/board': { pwa: 'stable' },
+    '/automations': { pwa: 'beta', desktop: 'beta' },
     '/member/invite': { pwa: 'stable' },
     '/signup': { pwa: 'stable' },
     '/signup/complete': { pwa: 'stable' },

@@ -59,8 +59,10 @@ export async function verifyHostScheduleFailure(dir: string, observe: (event: st
       clock += 30_000;
     }
     await tickTriggers(db, deps);
-    const exceptions = cards.filter(card => card.owner === 'GUARDIAN' || card.body.startsWith('[graph-trigger exception]'));
+    const exceptions = cards.filter(card => card.body.startsWith('[graph-trigger exception]'));
     assert.equal(exceptions.length, 1);
+    // OP-SENDERS-REROUTE: the moved line's owner is GUARDIAN — the repeated-failure (memo) alarm pages the guardian too, never OP
+    assert(cards.every(card => card.owner === 'GUARDIAN'), `every card goes to GUARDIAN: ${cards.map(c => c.owner).join(',')}`);
     const [exception] = exceptions;
     assert(exception, 'expected the GUARDIAN exception card');
     assert.equal(exception.owner, 'GUARDIAN');

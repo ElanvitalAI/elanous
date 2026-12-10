@@ -14,6 +14,11 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { LauncherPicker, launcherLabel } from '@/components/terminal/LauncherPicker';
 import { XtermViewLazy as XtermView } from '@/components/terminal/XtermView.lazy';
 import { debugLog } from '@/lib/debug';
+import { getPeerId } from '@/lib/peer-id';
+import { ConductorBar } from './ConductorBar';
+import {
+  chatViewFor, conductorContext, conductorPolicy, conductorTurnMeta, ConductorTurnContext, CONDUCTOR_NOTE_EVENT,
+} from '@/lib/conductor-view';
 import {
   CENTER_TERMINAL_EVENT,
   centerTerminalPolicy,
@@ -185,6 +190,8 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const [folderReady, setFolderReady] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0, windowW: 0 });
   const [statuses, setStatuses] = useState<ReadonlyMap<string, CellPaneStatus>>(new Map());
+  /** Each terminal pane's latest lines (the Overview's tail) — the conductor's «last line». */
+  const [tails, setTails] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
   /** An app asked to open with every cell taken and no app cell to give its place: said in one line (DESKTOP-APPS-FIND-RUN). */
   const [appRefused, setAppRefused] = useState<string | null>(null);
   const areaRef = useRef<HTMLDivElement>(null);
@@ -277,11 +284,18 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     let live = true;
     // One read at a time (a slow answer can never land after a newer one), and a pane the answer leaves out keeps its word.
     const tick = serialPoll(
-      () => client.fetchJson<{ panes?: Array<{ terminalId?: unknown; state?: unknown; reason?: unknown }> }>(DESKTOP_OVERVIEW_PATH),
+      () => client.fetchJson<{ panes?: Array<{ terminalId?: unknown; state?: unknown; reason?: unknown; tail?: unknown }> }>(DESKTOP_OVERVIEW_PATH),
       (body) => {
         if (!live) return;
         const read = cellPaneStatuses(body.panes);
         setStatuses((prev) => mergeCellPaneStatuses(prev, read));
+        setTails((prev) => {
+          const next = new Map(prev);
+          for (const pane of body.panes ?? []) {
+            if (typeof pane.terminalId === 'string' && Array.isArray(pane.tail)) next.set(pane.terminalId, pane.tail.filter((l): l is string => typeof l === 'string'));
+          }
+          return next;
+        });
         const s = stateRef.current;
         if (!s) return;
         const marked = applyCellAttention(s, read);
@@ -584,6 +598,23 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const logLine = layout ? cellLayoutLogLine(layout) : '';
   useEffect(() => { if (logLine) debugLog('desktop.cells.layout', { line: logLine }); }, [logLine]);
 
+  // DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — the open terminal cells as the conductor sees them; a Terminal-mode turn carries
+  // them (lib/chat-runtime reads the published snapshot), a Chat-mode turn does not.
+  const conductor = useMemo(() => conductorContext(desktopSpaceCells('terminal', state?.cells ?? []),
+    (id) => statuses.get(id)?.state, (id) => tails.get(id)), [state, statuses, tails]);
+  // The chat this shell holds reads the snapshot when it sends (a ref: always the latest, no re-render of the chat).
+  const turnMetaRef = useRef<ReturnType<typeof conductorTurnMeta>>(null);
+  turnMetaRef.current = desktopSpaces ? conductorTurnMeta(chatViewFor(space), conductor) : null;
+  const readTurnMeta = useCallback(() => turnMetaRef.current, []);
+  const writeCell = useCallback(async (terminalId: string, data: string): Promise<void> => {
+    if (!sessionId) throw new Error('no conversation');
+    await client.connectAcp({ sessionId }).send('terminal/input', { sessionId, terminalId, data, peerId: getPeerId() });
+  }, [client, sessionId]);
+  const conductorNote = useCallback((text: string): void => {
+    if (!sessionId) return;
+    window.dispatchEvent(new window.CustomEvent(CONDUCTOR_NOTE_EVENT, { detail: { id: `m-conductor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text, sessionId } }));
+  }, [sessionId]);
+
   // The focus | strip divider: drag = the focus share (clamped by the policy, remembered per project).
   const onDividerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const el = areaRef.current;
@@ -664,6 +695,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   };
 
   const cells = state?.cells ?? [];
+  const chatView = chatViewFor(space);
   const focusedApp = cells.find((cell) => cell.id === state?.focus && cell.kind === 'app');
   const displayCells = desktopSpaces ? desktopSpaceCells('terminal', cells)
     : chatOpen ? cells : [...cells, { id: CHAT_CELL_ID, kind: 'chat' } as const];
@@ -754,9 +786,10 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
               {displayCells.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">Choose a session or open a terminal</p>}
             </div>
           </div>
-          <section aria-label="Conversation" data-chat-placement={view.chatPlacement} data-conversation-id={sessionId}
-            className="relative col-start-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
-            {children}
+          <section aria-label="Conversation" data-chat-placement={view.chatPlacement} data-chat-view={chatView} data-conversation-id={sessionId}
+            className="relative col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-hidden">
+            <ConductorBar view={chatView} context={conductor} emptyNote={conductorPolicy().emptyNote} write={writeCell} onFocus={focus} onNote={conductorNote} />
+            <div className="relative min-h-0 flex-1"><ConductorTurnContext.Provider value={readTurnMeta}>{children}</ConductorTurnContext.Provider></div>
             {!terminalMode && focusedApp && <div className="absolute inset-0 flex flex-col bg-background">
               <button type="button" className="self-end px-3 py-1 text-sm" onClick={() => close(focusedApp.id)}>Close {label(focusedApp)}</button>
               <div className="relative min-h-0 flex-1">{renderBody(focusedApp)}</div>

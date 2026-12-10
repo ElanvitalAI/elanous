@@ -2,23 +2,36 @@ import { basename, join } from 'node:path';
 import { readFileSync, statSync, watch, watchFile, unwatchFile } from 'node:fs';
 import { indexPregateReceiptDirs, readPregateReceipt } from '../../kit/receipt/index.js';
 import { fileQueueStore, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
+import type { RoundTriage } from '../../kit/review-loop/inter-round.js';
+import type { IdentityMatch, RecordedPatchId } from '../../kit/receipt-identity/index.js';
 
-type Receipt = { pr: number; head: string; receipt: string; at: number };
-export type GreenPr = { head: string; state: string; draft: boolean; roundCap: boolean };
+/** `recorded` = the PR-own patch-id the pregate wrote into the receipt (`patchIdVerbatim`) — decides a carry when the old head is gone. */
+type Receipt = { pr: number; head: string; receipt: string; at: number; recorded?: RecordedPatchId };
+/**
+ * SMART-RECEIPT-ONE slice 1: «does a GREEN of `receiptHead` stand for the PR's `head` now?» is asked of the ONE validity door
+ * (kit/receipt-identity `carries('pregate-green', …)` · policy land-review-hold.yaml `identity.carry.pregate_green`) — the same door
+ * the train's verifyReceipt already uses for the car it boards. Before: the intake alone keyed on the head sha, so a main-merge head
+ * with an unchanged own diff read «stale-head» at the door while the train would have carried it. Absent port = same-head only.
+ */
+export type GreenCarries = (pr: number, receiptHead: string, head: string, recorded?: RecordedPatchId) => IdentityMatch;
+/** `roundVerdict` = REVIEW-INTER-ROUND-TRIAGE: what the capped PR's last round decided — the intake executes it instead of only skipping. */
+export type GreenPr = { head: string; state: string; draft: boolean; roundCap: boolean; roundVerdict?: RoundTriage | null };
 type Skip = 'draft' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap';
 /** `reserved` = an admission whose intent is in the ledger but whose commit is not (yet): its repeat is already counted. */
 type History = { departed?: number; departedHead?: string; admitted?: number; repeats?: number; card?: boolean; cardPending?: boolean; cardAttempt?: number;
-  reserved?: { receipt: string; head: string; at: number; repeats: number; prior: number } };
+  reserved?: { receipt: string; head: string; at: number; repeats: number; prior: number };
+  /** The head whose round-cap verdict was already prescribed (once per PR@head). */
+  prescribedHead?: string };
 
-export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | undefined, times: History, cap: number): Skip | 'admit' | undefined {
+/** `carried` = the smart-receipt door said this older-head receipt stands for `pr.head` (identity equal). */
+export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | undefined, times: History, cap: number, carried = false): Skip | 'admit' | undefined {
   if (pr.state === 'MERGED') return 'landed';
   if (pr.state !== 'OPEN') return;
   if (pr.draft) return 'draft';
-  if (r.head !== pr.head) return 'stale-head';
+  if (r.head !== pr.head && !carried) return 'stale-head';
   if (pr.roundCap) return 'round-cap';
-  const head = pr.head.slice(0, 12);
   const previous = line?.note.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.slice(0, 12).toLowerCase();
-  if (previous === head) return 'in-queue';
+  if (previous === pr.head.slice(0, 12) || previous === r.head.slice(0, 12)) return 'in-queue';
   if (r.at <= (times.admitted ?? -1) || (r.head === times.departedHead && r.at <= (times.departed ?? -1))) return;
   return (times.repeats ?? 0) >= cap ? 'repeat-cap' : 'admit';
 }
@@ -28,6 +41,7 @@ type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
   dir: string;
   facts(prs: readonly number[], checkRounds?: boolean): Promise<ReadonlyMap<number, GreenPr>>;
   readCurrent(pr: number): Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined;
+  carries?: GreenCarries;
   ledgerFile: string;
   now?: () => number;
 };
@@ -38,7 +52,22 @@ export function greenReceiptIn(path: string, pr: number): Receipt | null {
   if (!row || row.mtimeMs === undefined || !/^[a-f0-9]{40}$/i.test(row.head) || !/^[\w.-]+$/.test(receipt)
     || !receipt.startsWith(`${pr}-${row.head.slice(0, 12)}-`)
     || !['GATES_PASS_REVIEW_REQUIRED', 'LIGHT_PASS_NOT_FULL_GATE'].includes(row.status ?? '')) return null;
-  return { pr, head: row.head, receipt, at: row.mtimeMs };
+  return { pr, head: row.head, receipt, at: row.mtimeMs, ...(row.patchIdVerbatim ? { recorded: { patchId: row.patchIdVerbatim, whitespaceCounts: true } } : {}) };
+}
+
+/** One door call per (receipt head → PR head) in a sweep · same head = no call · no port / unmeasured = not carried (fail closed). */
+function carryMemo(carries: GreenCarries | undefined) {
+  const memo = new Map<string, IdentityMatch | null>();
+  return (r: Receipt, head: string): IdentityMatch | null => {
+    if (r.head === head || !carries) return null;
+    const k = `${r.pr}\0${r.head}\0${head}`;
+    if (!memo.has(k)) {
+      let m: IdentityMatch | null;
+      try { m = carries(r.pr, r.head, head, r.recorded); } catch { m = null; }
+      memo.set(k, m);
+    }
+    return memo.get(k)!;
+  };
 }
 
 function receipts(dir: string, seen?: ReadonlyMap<string, number>, since = -Infinity): Receipt[] {
@@ -57,14 +86,15 @@ function receipts(dir: string, seen?: ReadonlyMap<string, number>, since = -Infi
   return out.sort((a, b) => b.at - a.at);
 }
 
-export async function greenOutsideQueue(d: Pick<GreenIntakeDeps, 'facts' | 'dir' | 'queue'>, since: number): Promise<number> {
+export async function greenOutsideQueue(d: Pick<GreenIntakeDeps, 'facts' | 'dir' | 'queue' | 'carries'>, since: number): Promise<number> {
   const queued = new Set(parseQueue(d.queue.snapshot()).map(q => q.pr));
   const outside = receipts(d.dir, undefined, since).filter(r => !queued.has(r.pr));
   if (!outside.length) return 0;
   const facts = await d.facts([...new Set(outside.map(r => r.pr))], false);
+  const carried = carryMemo(d.carries);
   return new Set(outside.filter(r => {
     const pr = facts.get(r.pr);
-    return pr?.state === 'OPEN' && pr.head === r.head;
+    return pr?.state === 'OPEN' && (pr.head === r.head || carried(r, pr.head)?.same === true);
   }).map(r => r.pr)).size;
 }
 
@@ -80,7 +110,8 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   try { log = readFileSync(d.ledgerFile, 'utf8'); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   for (const line of log.split('\n')) {
-    if (!line.includes('train.green-') && !line.includes('train.stale-divert') && !line.includes('train.parked') && !line.includes('train.human')) continue;
+    if (!line.includes('train.green-') && !line.includes('train.stale-divert') && !line.includes('train.parked') && !line.includes('train.human')
+      && !line.includes('train.round-cap-verdict')) continue;
     let row: Record<string, unknown>;
     try { row = JSON.parse(line); } catch { continue; }
     if (typeof row.pr !== 'number') continue;
@@ -107,6 +138,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       h.card = true;
       h.cardPending = row.cardPending === true;
     }
+    if (row.event === 'train.round-cap-verdict' && typeof row.head === 'string') h.prescribedHead = row.head;
     if (row.event === 'train.green-intake-card-failed') h.cardPending = true;
     if (row.event === 'train.green-intake-card-sent') h.cardPending = false;
   }
@@ -129,6 +161,19 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     h.departedHead = head;
     d.ledger({ event: 'train.green-departure', pr, head, departed });
   };
+  /** REVIEW-INTER-ROUND-TRIAGE: the cap executes the round's verdict — one prescription row (actor · door · due · verify) and one
+   *  card to the actor per PR@head, instead of a silent skip on every sweep. AUTHOR = the PR's owner → the loop owner's inbox. */
+  const prescribe = (r: Receipt, h: History, t: RoundTriage | null | undefined) => {
+    const head = r.head.slice(0, 12);
+    if (!t || h.prescribedHead === head) return;
+    h.prescribedHead = head;
+    const { actor, door, due, verify } = t.prescription;
+    d.ledger({ event: 'train.round-cap-verdict', pr: r.pr, head, verdict: t.verdict, why: t.why, actor, door, due, verify, facts: t.facts });
+    if (!d.card) return;
+    const to = actor === 'AUTHOR' ? d.loopOwner?.() ?? 'TRAIN-MANAGER' : actor;
+    try { d.card(to, `PR #${r.pr} @${head} reached the review round cap — verdict ${t.verdict} (${t.why}). Door: ${door}. Due ${due}. Verify: ${verify}.`, `round-cap:${r.pr}:${head}`); }
+    catch (error) { d.ledger({ event: 'train.round-cap-verdict-card-failed', pr: r.pr, head, to, error: String(error) }); }
+  };
   const sweep = async (busy: ReadonlySet<number> = new Set(), parked: ReadonlyMap<number, string> = new Map()) => {
     const at = now();
     const since = at - policy.windowMs;
@@ -137,13 +182,15 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     const handled = new Set<number>();
     if (!pending.length) return handled;
     const facts = await d.facts([...new Set(pending.map(r => r.pr))]);
+    const carry = carryMemo(d.carries);
+    const carriedFor = (r: Receipt, pr: GreenPr) => carry(r, pr.head)?.same === true;
     // The current-PR recheck (a GitHub read) runs before the queue lock, only for receipts the snapshot would admit.
     const snapshotQueue = new Map(parseQueue(d.queue.snapshot()).map(q => [q.pr, q]));
     const current = new Map<number, Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined>();
     for (const r of pending) {
       const pr = facts.get(r.pr);
       if (!pr || current.has(r.pr) || seen.get(r.receipt) === r.at) continue;
-      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap) === 'admit') current.set(r.pr, d.readCurrent(r.pr));
+      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr)) === 'admit') current.set(r.pr, d.readCurrent(r.pr));
     }
     const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; repeats?: number }[] = [];
     if (!d.queue.transact(before => {
@@ -155,7 +202,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         if (!pr) continue;
         const h = state(r.pr);
         const line = queue.get(r.pr);
-        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap);
+        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, carriedFor(r, pr));
         if (why === 'admit') {
           if (!current.has(r.pr)) continue; // the queue changed since the snapshot — the next sweep rechecks it
           const live = current.get(r.pr);
@@ -198,9 +245,13 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         h.admitted = r.at;
         h.repeats = repeats;
         delete h.reserved;
-        d.ledger({ event: 'train.green-intake', pr: r.pr, head: r.head.slice(0, 12), receipt: r.receipt, receiptAt: r.at, repeats: h.repeats });
+        // 관측: a carried admission names the head it stands for and how (the train's verifyReceipt carries it the same way).
+        const m = carry(r, facts.get(r.pr)?.head ?? r.head);
+        d.ledger({ event: 'train.green-intake', pr: r.pr, head: r.head.slice(0, 12), receipt: r.receipt, receiptAt: r.at, repeats: h.repeats,
+          ...(m?.same ? { carriedTo: facts.get(r.pr)!.head.slice(0, 12), via: m.via } : {}) });
       } else if (why) {
         d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why });
+        if (why === 'round-cap') prescribe(r, h, facts.get(r.pr)?.roundVerdict);
         if (why !== 'repeat-cap' || !d.card || (h.card && !h.cardPending)
           || at - (h.cardAttempt ?? -Infinity) < policy.tickMs) continue;
         const owner = d.loopOwner?.() ?? 'TRAIN-MANAGER';

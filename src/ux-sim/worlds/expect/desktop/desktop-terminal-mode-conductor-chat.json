@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT": {
+      "expect": "green",
+      "reason": "In the Terminal mode a turn carries the open cells (needs-you first, capped with +n more, same conversation); Send writes one line to each chosen cell once; Summary gives one line per cell; Suggest offers one item and runs nothing; no cell turns the tools off; the Chat mode keeps the conversation with no tools and no cell context.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

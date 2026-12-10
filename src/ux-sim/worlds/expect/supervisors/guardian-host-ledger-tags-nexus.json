@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-HOST-LEDGER-TAGS-NEXUS": {
+      "expect": "green",
+      "greenSince": "2026-12-09 GUARDIAN-HOST-LEDGER-TAGS-NEXUS-1",
+      "reason": "GUARDIAN-HOST-LEDGER-TAGS-NEXUS-1: host add/tag/untag/rm updates ledger row tags and emits one deterministic audit line per mutation across JSONL reload."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "train-manager/NO-PROGRESS-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-09 (TRAIN-NO-PROGRESS-20M-DETECT-2)",
+      "reason": "Live train monitoring opens one incident for an inherited queue-lock stall by the 20m deadline, deduplicates repeat ticks, and resolves on landing across seeds 1-5."
+    }
+  }
+}

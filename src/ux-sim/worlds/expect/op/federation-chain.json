@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/federation-chain": { "expect": "green", "greenSince": "2026-12-09", "reason": "OP CEO tick (op-mandate) scene." }
+  }
+}

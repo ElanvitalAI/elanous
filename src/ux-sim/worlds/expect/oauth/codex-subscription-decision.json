@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "oauth/CODEX-SUBSCRIPTION-DECISION": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "TOS-SUBSCRIPTION-PATHS-REVIEW-3: live Codex multi-account rotation yields a credential-free decision record distinguishing observed operation from owner-approval decisions."
+    }
+  }
+}

@@ -1,0 +1,40 @@
+# CELL-DOOR-PROOF-SCAFFOLD (OP 12-09 21:0x · 대표 «칸 등록 시에도 절차를 엘라누스가 가이드나 정책으로, 유틸이나 장치로») — owner TC
+# S: 12-09 greens 0/h — 24 goal-contract@1 cells pointed at sim scenes (status: new) that no PR ever wrote (0/24) · 12 more had no
+#    E4 proof command. The cell-door lint (core-edge-proof) passes a planned scene when its world exists; nothing asks the PR to
+#    write it, so the judge can never settle the cell.
+# C: contract YAMLs were hand-written · scene ids were names only · the E4 command was typed by hand (or not at all).
+# Q: how does the right path become the easy path?
+# A: `eln cell new` writes the contract from this policy, scaffolds every planned scene (SimKit · red until real) and the E4
+#    command · `eln cell check` refuses a PR whose cell names a scene that is not registered (or still red) on its head ·
+#    `eln cell proof-gaps` lists the board's open gaps by owner. Lists, never a numeric ceiling.
+schema: 1
+# Which proof kinds a cell of each dispatch kind may name (`--proof <kind>:<ref>`). `new-scene` = a planned scene the cell's PR writes.
+proof_kinds:
+  default: [scene, new-scene, test, synthetic]
+  code: [scene, new-scene, test, synthetic]
+  ops: [scene, new-scene, synthetic]
+  measure: [scene, new-scene, synthetic]
+  decision: [synthetic, test]
+  umbrella: [scene, test, synthetic]
+# 대표 11-30: a synthetic event in the test / ops-synthetic universe is a green proof (no live wait).
+synthetic_counts_green: true
+# 대표 12-07 21:5x · #44674: the security-4 review comes after landing (score → FU) — never a pre-land slot of this door.
+security4: post-land
+# The scene registry the door reads: SimKit packs ⊕ expect shards under this path of the repo the PR targets (its head checkout).
+scene_registry: src/ux-sim/worlds
+# A scene proof is settled only when its expect row is green on the PR head (a scaffold is red until the author makes it real).
+scene_expect_green: true
+# The E4 (completion proof) command the door writes into done-when — {world} {scene} {cell} {ref} are filled in.
+# `scene` is the argv after the CLI name (the door prefixes the CLI it runs as · `eln`): `sim run` is a lazily dispatched group the
+# cli-argv-contract ratchet cannot walk, so a literal `eln sim run … --cell` string here would read as an unknown option.
+e4:
+  cli: eln
+  scene: "sim run {world}/{scene} --cell {cell}"
+  test: "bun test {ref}"
+# OP 12-09 22:0x (186/188 open contract cells named scenes nobody wrote): a code claim is proved by a landed PR's passed focused test
+# (the judge already counts test proofs from the bound PR's receipt · kit/requirement-judge/contract-evidence.ts) — a new scene is
+# owed only for behavior · live · edge claims. `eln work cell proof-gaps --retarget` rewrites these rows; edges keep their scene.
+retarget:
+  test_proves: [core, universe]
+# Default world for a planned scene when `--world` is not given (a contract's sim.device wins).
+default_world: supervisors

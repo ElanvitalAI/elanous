@@ -24,16 +24,39 @@ export const elnArgv = (argv: readonly string[]): string[] => [process.execPath,
 const fill = (s: string, id: string) => s.replaceAll('{id}', id);
 
 /** Spawn a product door detached (the watchdog never waits on a tick). */
-export function spawnDoor(argv: readonly string[], stateRoot: string, tag: string): { ok: boolean; line: string } {
+/** `capSec` (HOMEOSTASIS-RETICK-CAP · OP 12-09 20:2x KST): a run cap for a door that is one bounded run (a tick) — the same cap the
+ *  trigger registry gives that agent's run. Past it the run gets SIGTERM (the CLI watchdog then stops its whole group). The inner
+ *  re-tick had none: 12-09 a train-manager tick spawned here ran 89 min holding the tick lock. Omit for a long-lived door (the
+ *  inner sidecar itself). */
+export function spawnDoor(argv: readonly string[], stateRoot: string, tag: string, capSec?: number): { ok: boolean; line: string } {
   try {
     const log = join(homeoRoot(stateRoot), 'doors', `${tag}.log`); mkdirSync(join(homeoRoot(stateRoot), 'doors'), { recursive: true });
     const fd = openSync(log, 'a');
-    const [cmd, ...args] = elnArgv(argv);
+    const eln = elnArgv(argv);
+    const capped = capSec !== undefined && Number.isFinite(capSec) && capSec > 0;
+    // sh: run · a sleeper that TERMs it at the cap · the run's own exit code
+    const [cmd, ...args] = capped
+      ? ['/bin/sh', '-c', `"$@" & p=$!; ( sleep ${Math.ceil(capSec)}; kill -TERM "$p" 2>/dev/null ) & w=$!; wait "$p"; c=$?; kill "$w" 2>/dev/null; exit $c`, 'door', ...eln]
+      : eln;
     let c: ReturnType<typeof spawn>;
     try { c = spawn(cmd!, args, { detached: true, stdio: ['ignore', fd, fd], env: process.env }); } finally { closeSync(fd); } // the child holds its own copy
     c.unref();
-    return { ok: true, line: `spawned pid ${c.pid} · eln ${argv.join(' ')}` };
+    return { ok: true, line: `spawned pid ${c.pid} · eln ${argv.join(' ')}${capped ? ` · cap ${Math.ceil(capSec)}s` : ''}` };
   } catch (e) { return { ok: false, line: e instanceof Error ? e.message : String(e) }; }
+}
+
+/** The trigger registry's run cap for an agent's tick (trigger-registry.yaml run_timeout ⊕ agent.yaml failure.goal_deadline_min) ·
+ *  undefined = unreadable (the door then runs uncapped, as before). */
+export function registryTickCapSec(agent: string, trigger: string | null): number | undefined {
+  try {
+    const tl = require('../../loops/trigger-launch.js') as typeof import('../../loops/trigger-launch.js');
+    let goal: number | undefined;
+    try {
+      const y = (require('yaml') as typeof import('yaml')).parse(readFileSync(join(REPO, 'graphs', 'loop-agents', agent, 'agent.yaml'), 'utf8')) as { wake?: { failure?: { goal_deadline_min?: unknown } } } | null;
+      const g = y?.wake?.failure?.goal_deadline_min; if (typeof g === 'number' && g > 0) goal = g;
+    } catch { /* default cap */ }
+    return tl.runTimeoutSec(tl.loadRunTimeoutPolicy(), trigger ?? `${agent}-agent`, goal);
+  } catch { return undefined; }
 }
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
@@ -104,7 +127,7 @@ export function innerPorts(spec: HomeostasisSpec, stateRoot = liveStateRoot()): 
       try { process.kill(pid, 'SIGTERM'); return { ok: true, line: `SIGTERM pid ${pid} (turn lock holder)` }; } catch (e) { return { ok: false, line: (e as Error).message }; }
     },
     fold: () => liveFold(spec, stateRoot, new Date()),
-    door: argv => spawnDoor(argv, stateRoot, `${spec.agent}-inner`),
+    door: argv => spawnDoor(argv, stateRoot, `${spec.agent}-inner`, registryTickCapSec(spec.agent, spec.trigger)),
     readState: () => readJson<InnerState>(statePath),
     writeState: s => writeJsonAtomic(statePath, s),
     heartbeat: hb => { writeJsonAtomic(heartbeatPath(stateRoot, spec.agent), hb); try { (require('../heartbeat/index.js') as typeof import('../heartbeat/index.js')).beat(`homeostasis:${spec.agent}`, { everyMin: Math.max(1, Math.ceil(spec.inner.sampleSec / 60)), saw: hb.duties.filter(d => d.state === 'late').length, last: hb.status, root: stateRoot }); } catch { /* beats ledger optional */ } },
@@ -237,7 +260,7 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       const [l, c] = (r.out.trim().split('\n').pop() ?? '').split(' ').map(Number);
       return r.ok && Number.isFinite(l) && Number.isFinite(c) && c! > 0 ? l! / c! : null;
     },
-    retick: agent => spawnDoor(['loop', 'agent', agent, 'tick'], stateRoot, `${agent}-kit`),
+    retick: agent => spawnDoor(['loop', 'agent', agent, 'tick'], stateRoot, `${agent}-kit`, registryTickCapSec(agent, null)),
     deputy(agent) {
       const { spec } = loadAgentHomeostasis(agent);
       if (!spec?.deputy) return { ok: false, line: `${agent}: no deputy declared` };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "config/CFG-DEFAULT-AUTOCOMPACT-R2-2": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "CFG-DEFAULT-AUTOCOMPACT-R2-2: chat config uses loadChatAutoCompactPolicy and module-local booleans without retired config reads."
+    }
+  }
+}

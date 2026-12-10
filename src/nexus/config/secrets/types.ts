@@ -2,8 +2,9 @@
 //
 // PR μ shipped a single FileBackend (`~/.elanous/secrets.json`). PR σ
 // generalises the interface so PR υ can plug in Keychain / AWS Secrets
-// Manager / GCP Secret Manager / 1Password without touching any
-// caller. The default selection stays 'file' for zero-cost migration.
+// Manager / GCP Secret Manager without touching any caller
+// (1Password removed 12-09 · 대표 «1Password 내용은 없애라» · SSOT = GCP).
+// The default selection stays 'file' for zero-cost migration.
 //
 // Two access shapes:
 //   - **Async** (canonical): every backend supports get/set/delete/list
@@ -17,8 +18,7 @@ export type SecretBackendId =
   | 'file'
   | 'keychain'
   | 'aws'
-  | 'gcp'
-  | '1password';
+  | 'gcp';
 
 export function isAppSecretId(id: string): boolean {
   return id.startsWith('app/');

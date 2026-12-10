@@ -981,13 +981,18 @@ export function registerElsCommands(program: Command): void {
   side.command('ls')
     .description('List workspaces, tabs and panes as JSON: this host and the hosts in els/hosts.json (a host that does not answer is listed as down)')
     .option('--json', 'JSON (always on for els ls)')
+    .option('--local', 'ELS-SIDEBAR-INCREMENTAL: this host\'s local socket only — no federation fan-out (the automatic callers use this)')
     .option('--older', 'only panes older by self-reported, unauthenticated build and desired SHA')
     .option('--state <states>', `only panes in these seat states, comma separated (${SEAT_STATES.join(', ')})`)
     .option('--ws <workspace>', 'only panes of this workspace')
-    .action(async (opts: { older?: boolean; state?: string; ws?: string }) => {
+    .action(async (opts: { local?: boolean; older?: boolean; state?: string; ws?: string }) => {
       const states = opts.state === undefined ? undefined : parseStateFilter(opts.state);
       if (states && !states.ok) { process.stderr.write(`${states.message}\n`); process.exitCode = 2; return; }
-      const listedRaw = await federation().list();
+      // ELS-SIDEBAR-INCREMENTAL: `--local` answers from this host's els socket alone — no CLI boot cost on the
+      // federation hosts, no fan-out wait. The full listing stays the default for a person at a terminal.
+      const listedRaw = opts.local
+        ? await requestEls(elsSocketPath(), { op: 'ls' })
+        : await federation().list();
       // REMOTE-PANE-SIZE: each pane carries its PTY size; the viewer's own area rides along so a mismatch is obvious.
       const terminal = viewerTerminal();
       const answer = listedRaw.exitCode === 0 && terminal
@@ -1290,6 +1295,35 @@ export function registerElsCommands(program: Command): void {
       const lv = await import('../loop-agent/v3/loop-view.js');
       const { cardsRoot } = await import('../loop-agent/card.js');
       const { loadOrgMap } = await import('../org/org-map.js');
+      // OP-ELAN-VIEW: an organ (OP · op-organ) opens its organ tab «★ <title>» — heading its space's group in the left list.
+      const ov = await import('../loop-agent/v3/organ-view.js');
+      let organ: import('../loop-agent/v3/organ-view.js').OrganViewDecl | null = null;
+      try { organ = ov.findOrganView(ov.loadOrganViewPolicy(), agent); } catch (error) { process.stderr.write(`els loop open: organ-view policy refused — ${error instanceof Error ? error.message : String(error)}\n`); }
+      if (organ) {
+        const ws = opts.ws ?? organ.space;
+        const stateRoot = effectiveInstanceRoot();
+        const listing = (await federationListing()) ?? { panes: [], workspaces: [] };
+        const root = resolvePath(import.meta.dir, '../..');
+        const currentBin = join(root, 'bin', 'elanous.mjs');
+        const id = ov.organViewTarget(organ); const title = ov.organTabTitle(organ);
+        const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
+        const plan = lv.planLoopViewTabs([{ agent: id, ws }], elsListing, new Map([[id, title]]), { currentBin });
+        lv.writeLoopViewTab(stateRoot, { agent: id, ws });
+        for (const one of plan.close) {
+          const closed = await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab: one.tab, confirmed: true }));
+          if (closed.exitCode !== 0) process.stderr.write(`els loop open: close ${one.tab} refused — ${closed.message}\n`);
+        }
+        if (!plan.open.length) {
+          const kept = lv.keptLoopViewPane(id, ws, elsListing, currentBin);
+          const keptPane = kept?.pane ?? kept?.address?.split('/').pop();
+          if (keptPane && insideElsPane(process.env, elsSocketPath())) await requestEls(elsSocketPath(), { op: 'seat-focus', pane: keptPane });
+          emit({ exitCode: 0, message: `els loop open: ${title} already open in ${ws}${keptPane ? ` (${keptPane})` : ''}` });
+          return;
+        }
+        // OP-ELAN-VIEW-FU: the organ tab runs in its seat folder (git_cwd) — the folder whose branch its header shows
+        const cwd = organ.gitCwd && existsSync(organ.gitCwd) ? organ.gitCwd : root;
+        return createPane({ ws, cwd, title }, [process.execPath, currentBin, 'loop', 'view', id, '--state-root', stateRoot], false);
+      }
       let target: ReturnType<typeof lv.resolveLoopTarget>;
       try { target = lv.resolveLoopTarget(cardsRoot(), agent, loadOrgMap().org); } catch (error) { emit({ exitCode: 2, message: `els loop open: ${error instanceof Error ? error.message : String(error)}` }); return; }
       const ws = opts.ws ?? target.member.space;

@@ -2,7 +2,7 @@
 
 import { OrganRunCard } from './OrganRunCard';
 import { useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { MARKDOWN_REMARK_PLUGINS } from '@/lib/markdown-render';
 import { extractElanousCards } from '@/lib/elanous-card';
 import { ElanousCard } from './ElanousCard';
@@ -14,11 +14,13 @@ import type { ChatBlock, ChatMessage as ChatMessageT } from '@/lib/chat-runtime'
 import type { SourceUsage } from '@/lib/source-usage';
 import { CollapsibleCodeBlock } from '@/components/agent/CollapsibleCodeBlock';
 import { ThinkingPill } from './blocks/ThinkingPill';
+import { foldPersistedToolMarkers, phaseWords } from '@/lib/chat-quiet-steps';
 import { StatusChip } from './blocks/StatusChip';
 import { PlanBlock } from './blocks/PlanBlock';
 import { DiffBlock } from './blocks/DiffBlock';
 import { SearchHitList } from './blocks/SearchHitList';
 import { ToolProgressCard } from './blocks/ToolProgressCard';
+import { WorkTimeline } from './blocks/WorkTimeline';
 import { PerfTickSparkline } from './blocks/PerfTickSparkline';
 import { McpAppBlock } from './blocks/McpAppBlock';
 import { CreativeWidgetCard } from './blocks/CreativeWidgetCard';
@@ -30,7 +32,8 @@ import { FoundValuesCard } from './blocks/FoundValues';
 import { GoogleSheetWidget, WorkbookWidget } from './blocks/WorkbookWidget';
 import { googleSheetLink } from '@/lib/workbook';
 import { extractLanguage, extractText } from '@/lib/code-block-preview';
-import { parseDecisionJson, pdfHref, sheetSourceOfLanguage } from '@/lib/rich-widgets';
+import { chatLinkHref, parseDecisionBlock, projectFileSrc, pdfHref, sheetSourceOfLanguage } from '@/lib/rich-widgets';
+import { isDesktopUserAgent } from '@/lib/desktop-menu-tree';
 import { InlineDecisionCard } from './blocks/InlineDecisionCard';
 import { PdfCard } from './blocks/PdfCard';
 import { HtmlArtifactCard } from './blocks/HtmlArtifactCard';
@@ -42,17 +45,21 @@ import { TerminalRunWidget } from './blocks/TerminalRunWidget';
 
 // 근거 URL 인용은 새 탭으로 연다 — 같은 탭 이동이면 bare 웹채팅(대화 상태 메모리뿐)이 사라진다.
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const external = typeof href === 'string' && /^https?:\/\//i.test(href);
+  const external = typeof href === 'string' && (/^https?:\/\//i.test(href) || projectFileSrc(href) !== null);
+  // DESKTOP-DIRECTOR-CHAT — on the desktop a web link (or a page the turn wrote) opens in the built-in browser beside the chat.
+  const desktop = typeof navigator !== 'undefined' && isDesktopUserAgent(navigator.userAgent);
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
   return external
-    ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+    ? <a href={chatLinkHref(href, desktop, origin)} target="_blank" rel="noopener noreferrer">{children}</a>
     : <a href={href}>{children}</a>;
 }
 /** DESKTOP-CHAT-RICH-WIDGETS — a ```csv / ```tsv block in an answer is a sheet, not code. */
 function RichPre({ children }: { children?: ReactNode }) {
   const language = extractLanguage(children);
   if (language === 'decision') {
-    const card = parseDecisionJson(extractText(children));
-    if (card) return <InlineDecisionCard card={card} />;
+    const cards = parseDecisionBlock(extractText(children));
+    if (cards.length === 1) return <InlineDecisionCard card={cards[0]!} />;
+    if (cards.length > 1) return <>{cards.map((card, i) => <InlineDecisionCard key={card.id ?? i} card={card} />)}</>;
   }
   const source = sheetSourceOfLanguage(language);
   if (source) return <SheetWidget text={extractText(children)} source={source} />;
@@ -61,7 +68,9 @@ function RichPre({ children }: { children?: ReactNode }) {
 /** DESKTOP-CHAT-RICH-WIDGETS — a markdown picture opens in the same viewer as a tool's picture. */
 function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   if (typeof src !== 'string' || !src) return null;
-  return <ImageGallery images={[{ src, mediaType: 'image/*', ...(alt ? { alt } : {}) }]} />;
+  // DESKTOP-DIRECTOR-CHAT — a picture the turn saved on the daemon's machine comes from the daemon.
+  const shown = projectFileSrc(src) ?? src;
+  return <ImageGallery images={[{ src: shown, mediaType: 'image/*', ...(alt ? { alt } : {}) }]} />;
 }
 /** DESKTOP-CHAT-RICH-WIDGETS round 2 — a paragraph that is only a Google Sheets link shows the sheet under the link (from
  *  the answer's structure: the paragraph's one child is that link). A link inside a sentence stays a link. */
@@ -114,12 +123,19 @@ function CardTextBody({ text, showCards }: { text: string; showCards: boolean })
   );
 }
 
+/** DESKTOP-DIRECTOR-CHAT — a file:// address of a viewable project file survives the markdown URL filter (the picture and
+ *  link components then fetch it from the daemon); every other address keeps the default safe filter. */
+function chatUrlTransform(url: string): string {
+  return projectFileSrc(url) ? url : defaultUrlTransform(url);
+}
+
 function MarkdownBody({ text }: { text: string }) {
   return (
     <div className="prose prose-sm max-w-none break-words [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:rounded [&_code]:font-mono [&_code]:text-xs [&_p]:my-1 [&_table]:text-xs">
       <ReactMarkdown
         remarkPlugins={MARKDOWN_REMARK_PLUGINS}
         components={MARKDOWN_COMPONENTS}
+        urlTransform={chatUrlTransform}
       >
         {text}
       </ReactMarkdown>
@@ -318,6 +334,14 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
         if (block.kind === 'pdf') return <PdfCard key={`pdf-${idx}`} href={block.href} pages={block.pages} />;
         if (block.kind === 'html') return <HtmlArtifactCard key={`html-${idx}`} href={block.href} {...(block.title ? { title: block.title } : {})} />;
         if (block.kind === 'tool_use') {
+          if (idx > 0 && blocks[idx - 1]?.kind === 'tool_use') return null;
+          const run: Extract<ChatBlock, { kind: 'tool_use' }>[] = [block];
+          for (let next = idx + 1; next < blocks.length; next++) {
+            const candidate = blocks[next]!;
+            if (candidate.kind !== 'tool_use') break;
+            run.push(candidate);
+          }
+          if (run.length > 1) return <WorkTimeline key={`${block.id}-${idx}`} blocks={run} />;
           return (
             <div key={`${block.id}-${idx}`}>
               <ToolPill block={block} mobileSimple={mobileSimple} {...(mobileSimple && block.sources?.length ? { children: <ContextSourcesCard sources={block.sources} /> } : {})} />
@@ -376,6 +400,10 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
  * Display only — the blocks, the transcript and the TUI renderer are untouched.
  */
 function StepsSummary({ steps, running, streaming, workedMs = null }: { steps: number; running?: string; streaming: boolean; workedMs?: number | null }) {
+  // DESKTOP-DIRECTOR-CHAT quiet chat — while the turn runs: one calm phase line (a soft pulse that stops under «reduce
+  // motion»), no tool names; the steps stay folded until the person opens them.
+  if (streaming) return <span data-elanous-quiet-progress role="status" aria-live="polite"
+    className="animate-pulse motion-reduce:animate-none">{`${phaseWords(running)}…`}{steps > 0 && <span className="ml-1 text-muted-foreground/70">{`· ${steps} ${steps === 1 ? 'step' : 'steps'}`}</span>}</span>;
   if (steps === 0) return <>Details</>;
   // DESKTOP-SIMPLE-MODE — a finished turn reads «Worked for 57s · 3 steps ▸» (the steps unfold below).
   return <>
@@ -397,10 +425,15 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   // does not know whether text is narration before a tool call, so it keeps its streaming text folded as before.
   const liveKnown = !!message.streaming && message.finalTextStart !== undefined;
   const split = completed || liveKnown;
-  const finalText = split ? message.text.slice(message.finalTextStart ?? 0) : '';
-  const priorText = split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
+  // DESKTOP-DIRECTOR-CHAT quiet chat — a reloaded answer carries its tool calls as `🔧 <name>` lines: fold them like a live turn.
+  const persisted = completed && message.finalTextStart === undefined && !blocks.some((block) => block.kind === 'tool_use')
+    ? foldPersistedToolMarkers(message.text) : null;
+  const finalText = persisted ? persisted.final : split ? message.text.slice(message.finalTextStart ?? 0) : '';
+  const priorText = persisted ? persisted.prior : split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
+  // DESKTOP-HTML-WIDGET-INLINE-RENDER — an HTML report (and a PDF) a tool made is a result surface: it shows right under the
+  // answer, never folded (it used to fall in neither list and vanish from the chat).
   const visible = blocks.filter((block) =>
-    block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
+    block.kind === 'html' || block.kind === 'pdf' || block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
     || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error',
   );
   const hidden = blocks.filter((block) =>
@@ -426,8 +459,10 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
     .filter((block): block is Extract<ChatBlock, { kind: 'text' }> => block.kind === 'text' && block.text !== message.text)
     .map((block) => extractElanousCards(block.text).text)
     .filter((text) => text.trim().length > 0);
-  const hasDetails = hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0 || !!message.incomplete;
+  const hasDetails = hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0 || !!message.incomplete
+    || (persisted?.steps ?? 0) > 0;
   const toolSteps = blocks.filter((block): block is Extract<ChatBlock, { kind: 'tool_use' }> => block.kind === 'tool_use');
+  const stepCount = toolSteps.length || persisted?.steps || 0;
   const running = message.streaming ? toolSteps.filter((block) => block.status === 'running').at(-1)?.name : undefined;
   // DESKTOP-SIMPLE-MODE — the agent's browser work as one card (null when the turn never used the browser).
   const browser = browserWidget(blocks, !!message.streaming, Date.now());
@@ -447,15 +482,20 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
       {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} previewDiff />}
       {cards.map((card, index) => <ElanousCard key={`stream-card-${index}`} card={card} />)}
       {hasDetails && <details className="group text-xs text-muted-foreground" data-elanous-minimal-details
-        {...(toolSteps.length > 0 ? { 'data-elanous-steps-capsule': '', 'data-elanous-step-count': String(toolSteps.length) } : {})}>
-        <summary className={cn('cursor-pointer select-none', toolSteps.length > 0
+        {...(stepCount > 0 ? { 'data-elanous-steps-capsule': '', 'data-elanous-step-count': String(stepCount) } : {})}>
+        <summary className={cn('cursor-pointer select-none', stepCount > 0
           && 'inline-flex w-fit list-none items-center rounded-full border border-border bg-muted/40 px-2 py-0.5 [&::-webkit-details-marker]:hidden')}>
-          <StepsSummary steps={toolSteps.length} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />
+          <StepsSummary steps={stepCount} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />
         </summary>
         <div className="mt-2 flex flex-col gap-2">
           {message.incomplete && message.meta?.stopReason && <p>{message.meta.stopReason}</p>}
           {/* In the steps capsule the steps come first, in order; interim text, plan and status follow. */}
-          {toolSteps.length > 0 && <BlocksBody blocks={toolSteps} showCards={false} mobileSimple={mobileSimple} />}
+          {blocks.map((block, index) => {
+            if (block.kind !== 'tool_use' || (index > 0 && blocks[index - 1]?.kind === 'tool_use')) return null;
+            const run: ChatBlock[] = [block];
+            for (let next = index + 1; next < blocks.length && blocks[next]?.kind === 'tool_use'; next++) run.push(blocks[next]!);
+            return <BlocksBody key={index} blocks={run} showCards={false} mobileSimple={mobileSimple} />;
+          })}
           {priorText.trim() && <MarkdownBody text={priorText} />}
           {hiddenResultText.map((text, index) => <MarkdownBody key={`result-text-${index}`} text={text} />)}
           <BlocksBody blocks={hidden.filter((block) => block.kind !== 'debug_session' && block.kind !== 'tool_use')}
@@ -545,7 +585,8 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
     // `data-elanous-message` / `-streaming`: stable hooks for the one-session web chat E2E (WEB-CHAT-ONE-SESSION-STABLE).
     return <div className="flex justify-start px-4 py-3" data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
       {/* Assistant text sits on the page, unboxed (DESKTOP-THEME-BRAND-POLISH). */}
-      <div className="w-full max-w-3xl text-sm text-foreground">
+      {/* DESKTOP-HTML-WIDGET-INLINE-RENDER W2 — a message carrying an HTML report spans the chat (globals.css · data-elanous-message-body). */}
+      <div data-elanous-message-body="" className="w-full max-w-3xl text-sm text-foreground">
         <MinimalAssistantBody message={message} mobileSimple={mobileSimple} />
         {message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
       </div>
@@ -556,6 +597,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
   return (
     <div className={cn('flex gap-3 px-4 py-3', isUser ? 'justify-end' : 'justify-start')} data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
       <div
+        {...(!isUser ? { 'data-elanous-message-body': '' } : {})}
         className={cn(
           'text-sm',
           isUser

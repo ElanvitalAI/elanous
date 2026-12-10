@@ -65,6 +65,14 @@ policies:
   escalate_after_min: 15
   heartbeat_every_min: 5
   subject_lost_ticks: 3
+  tick_budget_sec: 90
+  heavy_floor_sec: 15
+  thread_observe_budget_sec: 45
+  thread_ladder_budget_sec: 30
+  thread_observe_lag_target_min: 10
+  thread_ladder_lag_target_min: 15
+  thread_backlog_ticks: 3
+  canary_stall_after_min: 15
 authority:
   executes:
     - restart
@@ -80,4 +88,10 @@ authority:
     - max_per_tick
     - cooldown_min
     - restart_settle_min
+    - tick_budget_sec
+    - heavy_floor_sec
+    - thread_observe_budget_sec
+    - thread_ladder_budget_sec
+    - thread_backlog_ticks
+    - canary_stall_after_min
   respect_hold: true

@@ -1,0 +1,28 @@
+graph_id: land-stage-organ
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:train-manager@1', role: observer, scope: run, authority: [hitl] }
+loop:
+  title: 착지 단계 캡틴 — 슬롯과 순서 결정
+  root: 판정국
+  managed_by: trigger-registry
+  description: 착지 원장과 슬롯 신호를 관측하고 결정과 영수를 기록한다. 열차 실행은 TRAIN-MANAGER가 소유한다.
+  owner: RUN-DOCTOR
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '{stateRoot}/elan/organs/land-stage/decisions.jsonl' }
+  failure: { goal_deadline_min: 10, max_attempts: 1, backoff_sec: [60] }
+entry_node: captain
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: captain
+    kind: subgraph
+    recipe: none
+    call: land-stage-captain@1
+    max_visits: 1
+    budget: { inner_steps: 5 }
+    contract: { inputs: [], tools: none, outputs: [] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: captain, on: outcome, map: { done: done, failed: failed } }

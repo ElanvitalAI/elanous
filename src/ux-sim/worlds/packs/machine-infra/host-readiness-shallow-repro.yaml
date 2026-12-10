@@ -1,0 +1,5 @@
+schema: 1
+world: machine-infra
+scenarios:
+  - id: HOST-READINESS-SHALLOW-REPRO
+    module: src/ux-sim/sim-world/machine-infra/host-readiness-shallow-repro.ts

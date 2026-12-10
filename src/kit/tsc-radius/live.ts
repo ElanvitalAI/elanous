@@ -94,8 +94,14 @@ export function pidAlive(pid: number): boolean {
   catch (cause) { return (cause as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-/** Linux boot id plus process start ticks; unavailable identity fails closed (retain slot). */
+/** Linux boot id plus process start ticks · elsewhere (macOS check hosts) the process start time from `ps` (TSC-SLOT-LEAK-RECLAIM:
+ *  without it a reused PID kept a dead launcher's slot forever) · unavailable identity fails closed (retain slot). */
 export function pidIdentity(pid: number): string | undefined {
+  if (process.platform !== 'linux') {
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 });
+    const start = r.status === 0 ? (r.stdout ?? '').trim().replace(/\s+/g, ' ') : '';
+    return start ? `ps:${start}` : undefined;
+  }
   try {
     const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -167,22 +173,27 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
   };
 }
 
+/** Optional dependency injection seam for fake-port live-slot verification tests. */
+export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts }
+
 /**
- * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue · optional_wait_sec for `optional`). `ELANOUS_TSC_SLOTS=0` = no
- * ledger (unit tests of callers). Policy, lock and ledger errors refuse admission rather than running unaccounted.
+ * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue · optional_wait_sec for `optional`,
+ * or an explicit wait override in seconds). `ELANOUS_TSC_SLOTS=0` = no ledger (unit tests of callers). Policy, lock and ledger
+ * errors refuse admission rather than running unaccounted.
  */
-export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: 'tsc' | 'tsgo' = 'tsc', wait: 'required' | 'optional' = 'required'): T | { refused: string } {
-  if (process.env.ELANOUS_TSC_SLOTS === '0') return body();
+export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: 'tsc' | 'tsgo' = 'tsc', wait: 'required' | 'optional' | number = 'required', deps: WithTscSlotDeps = {}): T | { refused: string } {
+  if (!deps.ports && process.env.ELANOUS_TSC_SLOTS === '0') return body();
   let policy: TscRadiusPolicy;
   let ports: SlotPorts;
   let got: ReturnType<typeof acquireSlot>;
   try {
-    policy = loadTscRadiusPolicy();
+    policy = deps.policy ?? loadTscRadiusPolicy();
     // Keep the historical diagnostic port behavior; admission must fail closed.
-    ports = fileSlotPorts(policy.slots, log, true);
+    ports = deps.ports ?? fileSlotPorts(policy.slots, log, true);
     const gb = compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
-    // optional = the caller has a cheaper path when refused (.d.ts emit → in-place program) — wait only optional_wait_sec.
-    got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots, wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec);
+    // optional = the caller has a cheaper path when refused (.d.ts emit → in-place program) — wait only optional_wait_sec (or explicit seconds).
+    const waitSec = typeof wait === 'number' ? wait : wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec;
+    got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots, waitSec);
   } catch (cause) {
     const why = `ledger-error: ${String(cause).slice(0, 160)}`;
     log(`TSC_SLOT refused kind=${kind} owner=${owner} reason=${why}`);

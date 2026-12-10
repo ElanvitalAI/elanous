@@ -1,0 +1,6 @@
+# Coordinator organs (TC · UX · MK super Elans · src/kit/elan-organ/sources.ts seat-cells:<SEAT>) — which cells the organ reads.
+# S: the source read every uncut board, so the front red was a far-future board cell (0.4.16 · 0.4.18) and seat_cells_waiting
+#    counted the whole roster (499 TC cells) — always breached, prescriptions aimed at work nobody needs yet.
+# A: the board window = the current board and the next (uncut boards in cut order) · order = board → priority (P0 first) → wait.
+board_window: 2          # current..current+1 (OP 12-09 18:5x)
+priority_order: [P0, P1, P2]   # an unset or unknown priority sorts after these

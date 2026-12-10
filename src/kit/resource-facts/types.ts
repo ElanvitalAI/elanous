@@ -125,6 +125,8 @@ export interface Caps {
 }
 
 export interface ResourceFacts {
+  /** Current HQ identity from the lease or federation declaration. */
+  readonly activeHqHost?: string;
   /** Active hosts only (HOSTS-FROM-REGISTRY-TAGS: a retired / removed host disappears from every consumer). */
   readonly hosts: readonly HostFact[];
   /** Retired / removed hosts (kept for audit · cost · reconcile — never routed). */

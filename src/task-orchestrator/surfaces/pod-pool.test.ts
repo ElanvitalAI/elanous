@@ -1633,3 +1633,38 @@ test('generic Pod path keeps pod.pool — harness.podPool does not leak into it'
   expect(genericConfigPodPool({ pod: { pool: 'generic:2' }, harness: { podPool: 'harness:20' } })).toBe('generic:2');
   expect(genericConfigPodPool({ harness: { podPool: 'harness:20' } })).toBeUndefined();
 });
+
+describe('RESERVED-R2-CAPSULE-GATE-3 — hold re-check after placement observation', () => {
+  test('a hold activated during placement observation refuses admission with a reason', async () => {
+    // Source: 내부 문서 `pod-federation-mapreduce` §2 — a full local member forces the cloud candidate.
+    const pool = new PodPoolScheduler([
+      { context: 'full', sshHost: 'aws3', capacity: 1, k3dCluster: 'full', federationRole: 'task' },
+      { context: 'cloud', sshHost: 'aws2', capacity: 4, k3dCluster: 'cloud', federationRole: 'cloud' },
+    ], { occupancy: () => ({ full: { occupied: 1 }, cloud: { occupied: 0 } }) });
+    let refusal = '';
+    const got = await pool.tryAcquire(undefined, (reason) => { refusal = reason; }, {
+      onPlacement: () => { pool.disableCloudMember('cloud'); }, // the hold flips DURING the placement observation
+    });
+    expect(got).toBeNull();                       // admission refused — the slot it was about to take is withdrawn
+    expect(refusal).toContain('배치 관측 후 hold');
+    expect(refusal).toContain('cloud');
+    expect(pool.snapshot()).toEqual({ full: 0, cloud: 0 });   // the inflight slot was returned, not leaked
+    // The member stays withdrawn for the next caller too (drain state), and a normal acquire is refused the plain way.
+    expect(await pool.tryAcquire(undefined, (reason) => { refusal = reason; })).toBeNull();
+    expect(refusal).toContain('no free slot');
+  });
+
+  test('an observer that leaves the member untouched still admits normally', async () => {
+    const pool = new PodPoolScheduler([
+      { context: 'full', sshHost: 'aws3', capacity: 1, k3dCluster: 'full', federationRole: 'task' },
+      { context: 'cloud', sshHost: 'aws2', capacity: 4, k3dCluster: 'cloud', federationRole: 'cloud' },
+    ], { occupancy: () => ({ full: { occupied: 1 }, cloud: { occupied: 0 } }) });
+    let saw = '';
+    const got = await pool.tryAcquire(undefined, undefined, { onPlacement: (p) => { saw = p.reason; } });
+    expect(got?.context).toBe('cloud');
+    expect(saw).toContain('cloud');
+    expect(pool.snapshot()).toEqual({ full: 0, cloud: 1 });
+    pool.release(got!);
+    expect(pool.snapshot()).toEqual({ full: 0, cloud: 0 });
+  });
+});

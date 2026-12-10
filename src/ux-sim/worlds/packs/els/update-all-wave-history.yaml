@@ -1,0 +1,9 @@
+schema: 1
+world: els
+scenarios:
+  - id: UPDATE-ALL-WAVE-HISTORY
+    module: src/ux-sim/sim-world/els/update-all-wave-history.ts
+  - id: UPDATE-ALL-WAVE-IN-PROGRESS
+    module: src/ux-sim/sim-world/els/update-all-wave-history.ts
+  - id: UPDATE-ALL-WAVE-EVENT
+    module: src/ux-sim/sim-world/els/update-all-wave-history.ts

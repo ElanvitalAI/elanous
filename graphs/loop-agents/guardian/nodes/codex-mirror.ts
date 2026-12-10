@@ -37,19 +37,22 @@ const writeJson = (p: string, v: unknown) => { mkdirSync(dirname(p), { recursive
 const readRun = (root: string): MirrorRun | null => { try { return JSON.parse(readFileSync(runPath(root), 'utf8')) as MirrorRun; } catch { return null; } };
 
 /** Pure-ish: the targets now = active · ready hosts the YAML topic selector picks, never an HQ host (the token owner). */
-export function mirrorTargets(facts: ResourceFacts, schema: HostTagSchema): { selector: string; targets: string[] } {
+export function mirrorTargets(facts: ResourceFacts, schema: HostTagSchema): { selector: string; targets: string[]; skipped: Array<{ host: string; reason: 'hq' }> } {
   const topic = schema.topics[TOPIC];
   if (!topic) throw new Error(`host-registry.yaml has no topics.${TOPIC}`);
   const hq = new Set(facts.hosts.filter(h => h.hq).map(h => h.host));
-  return { selector: topic.select, targets: hostsByTag(topic.select, { facts, schema }).filter(h => !hq.has(h)) };
+  const selected = hostsByTag(topic.select, { facts, schema });
+  // CODEX-MIRROR-TARGETS-DROP-TAGGED-HOST-1: an HQ host the selector picked is skipped with a reason, never silently dropped.
+  const skipped = selected.filter(h => hq.has(h)).map(h => ({ host: h, reason: 'hq' as const }));
+  return { selector: topic.select, targets: selected.filter(h => !hq.has(h)), skipped };
 }
 
 export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   if (step === 'targets') {
-    const { selector, targets } = mirrorTargets(d.facts(), d.schema());
+    const { selector, targets, skipped } = mirrorTargets(d.facts(), d.schema());
     const at = d.now().toISOString();
     writeJson(runPath(d.stateRoot), { runId: `cm-${at}`, at, selector, targets } satisfies MirrorRun);
-    return { outcome: targets.length ? 'ok' : 'none', selector, targets };
+    return { outcome: targets.length ? 'ok' : 'none', selector, targets, skipped };
   }
   const run = readRun(d.stateRoot);
   if (step === 'autopsy') {

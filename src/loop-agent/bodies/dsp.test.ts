@@ -5,10 +5,12 @@ import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
 import { loadCard } from '../card.js';
 import { emptyAgentState, fileAgentMemory } from '../memory.js';
+import { withPolicies } from '../policy-context.js';
 import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
 import { loadIncidentPolicy, readIncidents } from '../../kit/incident/index.js';
 import { isActionAnswer, tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, pairs, parseTarget, target, type Cell, type Hand, type DspDeps, type Hint } from './hand-steward.js';
+import { buildWorkerCensus } from '../../worker/census.js';
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const T0 = new Date('2026-11-27T10:00:00Z');
@@ -66,7 +68,7 @@ describe('dsp card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('dsp');
     expect(c).toMatchObject({ id: 'dsp', address: 'DSP', supervisor: 'OP', name: 'DSP (배정자)', kpi: { name: 'idle_hands_with_ready_cells', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'risk-report-answer']);
+    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'risk-report-answer']);
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/dsp/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'DSP').length).toBeGreaterThanOrEqual(3);
   });
@@ -93,8 +95,10 @@ describe('dsp sim: idle hand → wake → pull hint → KPI', () => {
       // hinted hands are in progress: KPI already counts only unhinted pairs
       let t = T0.getTime(); let r = r1;
       for (let i = 0; i < 4 && (r.kpiOk !== true || i === 0); i++) { h.step(); t += 10 * 60_000; r = await tickAgent(h.card, h.body, h.ports, new Date(t)); }
-      expect(r.kpi).toBe(0); expect(r.kpiOk).toBe(true);
-      expect(h.spoken.some(l => l.startsWith('✅'))).toBe(true);
+      // DSP-KPI-NOT-GREEN-WHEN-EMPTY: with every hand working, a leftover backlog is still demand (red), not min-to-zero
+      const leftover = Math.max(0, h.nReady - want);
+      expect(r.kpi).toBe(leftover); expect(r.kpiOk).toBe(leftover === 0);
+      if (leftover === 0) expect(h.spoken.some(l => l.startsWith('✅'))).toBe(true);
       expect(h.cells.filter(c => c.owner && c.id.startsWith('RDY-')).length).toBe(want);
       expect(h.cells.find(c => c.id.startsWith('UMB-'))!.owner).toBeUndefined();
       expect(h.cells.find(c => c.id.startsWith('BLOCKED-'))!.owner).toBeUndefined();
@@ -111,6 +115,30 @@ describe('dsp sim: idle hand → wake → pull hint → KPI', () => {
     const l0 = h.posts.filter(p => p.key.startsWith('kpi-breach'));
     expect(l0.length).toBe(1); expect(l0[0]!.to).toBe('OP');
     expect(h.memory.cases(200).some(c => c.kind === 'act-failed')).toBe(true);
+  });
+  // DSP-KPI-NOT-GREEN-WHEN-EMPTY: a zero-idle pool with a ready backlog must go RED (min(0, 600) = 0 → green is the bug)
+  // and the actor must not stand silent — the one action left is a supply request to the supervisor (hands-short).
+  test('zero idle hands · 600 ready cells → KPI red · supply request ≥ 1', async () => {
+    const h = harness(7);
+    h.hands.length = 0; // no idle hands — the pool is starved
+    // in-place: h.cells is the closure the body's readCells reads — never reassign the array reference
+    for (let k = h.cells.length - 1; k >= 0; k--) if (h.cells[k]!.id.startsWith('RDY-')) h.cells.splice(k, 1); // only the synthetic backlog waits
+    for (let i = 0; i < 600; i++) h.cells.push({ id: `W-${i}`, title: `wait ${i}`, status: 'yellow', priority: i % 10 ? 'P1' : 'P0', paths: [] });
+    let t = T0.getTime(); const r1 = await tickAgent(h.card, h.body, h.ports, new Date(t));
+    expect(r1.kpi).toBe(600);         // the backlog IS the demand — min() must not bury it
+    expect(r1.kpiOk).toBe(false);     // RED, not green-on-empty
+    expect(r1.breach).toBe('new');
+    expect(r1.escalated).toBe(true);  // the supply request escalated to the supervisor on the very first tick
+    t += 10 * 60_000; const r2 = await tickAgent(h.card, h.body, h.ports, new Date(t));
+    const supply = h.posts.filter(p => p.key.startsWith('dsp:hands-short'));
+    expect(supply.length).toBeGreaterThanOrEqual(1); // 행동: 공급(증원) 요청 1회 이상 (일 중복 억제로 두 번째 틱은 조용)
+    expect(supply[0]!.to).toBe('OP');
+    expect(r2.kpi).toBe(600);         // the red holds while the backlog waits
+    // control: a worker surplus (idle > 0 · ready 0) is still 0 / green — nothing waits
+    const g = harness(7);
+    for (let k = g.cells.length - 1; k >= 0; k--) if (!/^(BUSY|UMB|BLOCKED)/u.test(g.cells[k]!.id)) g.cells.splice(k, 1); // in-place — keep the closure array
+    const rg = await tickAgent(g.card, g.body, g.ports, T0);
+    expect(rg.kpi).toBe(0); expect(rg.kpiOk).toBe(true);
   });
 });
 
@@ -225,5 +253,156 @@ describe('dsp voice escalate «to» (decision routing)', () => {
     expect(h.posts.filter(p => p.key.startsWith('voice-esc:')).map(p => p.to)).toEqual(['TC', 'OP', 'OP', 'OP']);
     expect(system).toContain('조율자 몫이면 "to":"<주인>"');
     expect(system).toContain('→TC');
+  });
+});
+
+describe('recover-stalled-hand (ELAN-GAP-DSP-DBA2C892D719345E)', () => {
+  test('offers recover-stalled-hand when census reports 6 stalled + 6 working (ratio 0.5) and recovers stalled hands', async () => {
+    const h = harness(9);
+    const stalled = ['STALL-1', 'STALL-2', 'STALL-3', 'STALL-4', 'STALL-5', 'STALL-6'];
+    const working = ['WORK-1', 'WORK-2', 'WORK-3', 'WORK-4', 'WORK-5', 'WORK-6'];
+    const cells: Cell[] = [
+      { id: 'HELD-1', title: 'held 1', status: 'yellow', owner: 'STALL-1', paths: [] },
+      { id: 'HELD-2', title: 'held 2', status: 'yellow', owner: 'STALL-2', paths: [] },
+      ...working.map(s => ({ id: `WORK-CELL-${s}`, title: s, status: 'yellow' as const, owner: s, paths: [] })),
+    ];
+    let currentHands: Hand[] = [
+      { seat: 'STALL-1', state: 'working', cell: 'HELD-1', since: T0.getTime() - 10 * 60_000 },
+      { seat: 'STALL-2', state: 'working', cell: 'HELD-2', since: T0.getTime() - 10 * 60_000 },
+      { seat: 'STALL-3', state: 'working', since: T0.getTime() - 10 * 60_000 },
+      { seat: 'STALL-4', state: 'working', since: T0.getTime() - 10 * 60_000 },
+      { seat: 'STALL-5', state: 'working', since: T0.getTime() - 10 * 60_000 },
+      { seat: 'STALL-6', state: 'working', since: T0.getTime() - 10 * 60_000 },
+      ...working.map(s => ({ seat: s, state: 'working' as const, cell: `WORK-CELL-${s}`, since: T0.getTime() - 5 * 60_000 })),
+    ];
+    let stalledSet = new Set(stalled);
+    const unclaimed: string[] = [];
+    const woken: string[] = [];
+    const policy = {
+      brains: [{ match: 'gpt', family: 'codex', billing: 'subscription' as const, pacedBy: 'own-window' as const }],
+      unknownBrain: { billing: 'metered' as const, pacedBy: 'active-pool' as const },
+      heartbeatStaleMin: 15,
+      assignable: [{ body: 'hand' as const, familyPrefix: null }],
+    };
+    const deps: DspDeps = {
+      ...h.deps,
+      readHands: () => currentHands,
+      readCells: () => ({ version: '0.4.10', cells }),
+      unclaim: (cell, seat) => {
+        const c = cells.find(x => x.id === cell && x.owner?.toUpperCase() === seat.toUpperCase());
+        if (!c) return false;
+        delete (c as { owner?: string }).owner;
+        unclaimed.push(`${cell}@${seat}`);
+        return true;
+      },
+      wake: (seat) => { woken.push(seat); stalledSet.delete(seat.toUpperCase()); return 'wake typed'; },
+      readCensus: () => buildWorkerCensus({
+        hands: [
+          ...stalled.map((seat, i) => ({
+            seat,
+            home: 'OP',
+            state: (stalledSet.has(seat) ? 'working' : 'idle') as 'working' | 'idle',
+            ...(stalledSet.has(seat) && i < 2 ? { cell: `HELD-${i + 1}` } : {}),
+            model: 'gpt-6.1-terra',
+            stalled: stalledSet.has(seat),
+          })),
+          ...working.map(seat => ({
+            seat,
+            home: 'OP',
+            state: 'working' as const,
+            cell: `WORK-CELL-${seat}`,
+            model: 'gpt-6.1-terra',
+          })),
+        ],
+        discovery: null,
+        registry: [],
+        policy,
+        census: null,
+        now: T0.getTime(),
+      }),
+    };
+    const body = createBody({ stateRoot: h.root, card: h.card }, deps);
+    const state = emptyAgentState();
+    const obsCtx = { card: h.card, state, now: T0, recall: null, level: 'L1' as const };
+    const obs1 = await withPolicies(h.card.policies, () => Promise.resolve(body.observe(obsCtx))) as {
+      elan?: { kpis?: Array<{ name: string; reading: { kind: string; value?: number } }>; organChoices?: Array<{ action: string; target: string }> };
+    };
+    const kpiBefore = obs1.elan?.kpis?.find(k => k.name === 'working_hands_ratio')?.reading;
+    expect(kpiBefore).toEqual({ kind: 'value', value: 0.5 });
+    const recoverChoices = obs1.elan?.organChoices?.filter(c => c.action === 'recover-stalled-hand') ?? [];
+    expect(recoverChoices.map(c => c.target).sort()).toEqual([
+      'HAND-POOL@STALL-3', 'HAND-POOL@STALL-4', 'HAND-POOL@STALL-5', 'HAND-POOL@STALL-6',
+      'HELD-1@STALL-1', 'HELD-2@STALL-2',
+    ]);
+    const tick = await tickAgent(h.card, body, h.ports, T0);
+    expect(tick.acted.filter(a => a.startsWith('recover-stalled-hand:'))).toHaveLength(6);
+    expect(unclaimed.sort()).toEqual(['HELD-1@STALL-1', 'HELD-2@STALL-2']);
+    expect(woken.sort()).toEqual(stalled);
+    expect(stalledSet.size).toBe(0);
+    currentHands = currentHands.map(x => stalled.includes(x.seat) ? { seat: x.seat, state: 'idle', since: T0.getTime() } : x);
+    const obs2 = await withPolicies(h.card.policies, () => Promise.resolve(body.observe({ ...obsCtx, now: new Date(T0.getTime() + 60_000) }))) as {
+      elan?: { kpis?: Array<{ name: string; reading: { kind: string; value?: number } }> };
+    };
+    expect(obs2.elan?.kpis?.find(k => k.name === 'working_hands_ratio')?.reading).toEqual({ kind: 'value', value: 0.75 });
+  });
+});
+
+describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
+  test('offers recover-stopped-hand for stopped/stalled/blocked hands when idle=0 and clears breach after recovery', async () => {
+    const h = harness(7);
+    const stalled = ['HAND-01', 'HAND-02', 'HAND-03', 'HAND-04', 'HAND-05', 'HAND-07'];
+    const stoppedSet = new Set<string>([...stalled, 'HAND-06']);
+    let hands: Hand[] = [
+      ...stalled.map(seat => ({ seat, state: 'no-pane' as const })),
+      { seat: 'HAND-06', state: 'working' as const, cell: 'CELL-BLOCKED' },
+    ];
+    const cells: Cell[] = [
+      { id: 'CELL-BLOCKED', title: 'Blocked cell', status: 'yellow', priority: 'P0', owner: 'HAND-06', paths: [] },
+      { id: 'CELL-READY-1', title: 'Ready cell 1', status: 'yellow', priority: 'P0', paths: [] },
+    ];
+    const unclaimed: string[] = [];
+    const woken: string[] = [];
+    const deps: DspDeps = {
+      ...h.deps,
+      readHands: () => hands,
+      readCells: () => ({ version: '0.4.10', cells }),
+      readStuck: () => ({
+        line: '막힌 손 1(최장 HAND-06 62m)',
+        fuel: [],
+        tally: { count: 1, oldest: { seat: 'HAND-06', owner: 'OP', ageMs: 62 * 60_000, sources: ['hand'], why: 'blocked 62m' },
+          owners: [['OP', 1]], unobserved: [], hands: [{ seat: 'HAND-06', owner: 'OP', ageMs: 62 * 60_000, sources: ['hand'], why: 'blocked 62m' }] },
+      }),
+      unclaim: (cell, seat) => {
+        const c = cells.find(x => x.id === cell && x.owner === seat);
+        if (!c) return false;
+        delete (c as { owner?: string }).owner;
+        unclaimed.push(`${cell}@${seat}`);
+        return true;
+      },
+      wake: (seat) => { stoppedSet.delete(seat.toUpperCase()); woken.push(seat.toUpperCase()); return 'woke'; },
+    };
+    const body = createBody({ stateRoot: h.root, card: h.card }, deps);
+    const obs1 = await withPolicies(h.card.policies, () => Promise.resolve(body.observe({ card: h.card, state: emptyAgentState(), now: T0, recall: null, level: 'L1' }))) as {
+      kpi: number | null;
+      elan?: { organChoices?: Array<{ action: string; target: string }> };
+    };
+    expect(obs1.kpi).toBe(1);
+    const choices = obs1.elan?.organChoices?.filter(c => c.action === 'recover-stopped-hand') ?? [];
+    expect(choices.map(c => c.target)).toContain('CELL-BLOCKED@HAND-06');
+    expect(choices).toHaveLength(7);
+
+    const t1 = await tickAgent(h.card, body, h.ports, T0);
+    expect(t1.acted.filter(a => a.startsWith('recover-stopped-hand:'))).toHaveLength(7);
+    expect(unclaimed).toEqual(['CELL-BLOCKED@HAND-06']);
+    expect(woken.sort()).toEqual([...stalled, 'HAND-06'].sort());
+
+    hands = woken.map(seat => ({ seat, state: 'idle' as const, since: T0.getTime() }));
+    const t2 = await tickAgent(h.card, body, h.ports, new Date(T0.getTime() + 60_000));
+    expect(t2.acted.some(a => a.startsWith('assign:'))).toBe(true);
+    // Once woken hands claim their assigned cells, the next observe drops demand to 0
+    for (const c of cells) (c as { owner?: string }).owner ??= woken[0];
+    hands = woken.map(seat => ({ seat, state: 'working' as const }));
+    const t3 = await tickAgent(h.card, body, h.ports, new Date(T0.getTime() + 120_000));
+    expect(t3.kpi).toBe(0);
   });
 });

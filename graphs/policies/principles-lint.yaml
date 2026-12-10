@@ -62,7 +62,7 @@ baseline:
     principle: "Declare core claims, edge cases and runnable proof before launch"
     check: core-edge-proof
     stages: { goal: refuse, cell-door: refuse, launch: refuse, claim: warn }
-    fix: "Add goal-contract@1 with core claims, explicit security4, edge rows or edges_none_reason, and resolvable proof refs"
+    fix: "Add goal-contract@1 with core claims, explicit security4, a sim device, edge rows and a universe with a synthetic event"
   core-edge:
     principle: "코어/엣지 나누기 — 필수만 이번 PR · 엣지는 리젝 또는 근거 줄 (CEO 11-21 · 11-29 17:0x · 11-30 06:2x)"
     enforced_by: "graphs/policies/judging.yaml split.must ⊕ src/kit/dev-review pre-impl/post-impl ⊕ src/self-dev/goal-precheck"

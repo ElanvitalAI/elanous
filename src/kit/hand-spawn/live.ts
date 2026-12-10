@@ -316,7 +316,10 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   const dir = `${f.home}/${hqDirName()}/seats/${seat}`;
   const hqRoot = `${f.home}/${hqDirName()}`;
   const offloadShimDir = hqOffloadShimDir(opts.host, f.home);
-  const launch = launchScript({ seat, host: opts.host, dir, home: f.home, platform: f.platform, plan, ...(account ? { account } : {}), ...(hands.claude ? { claude: hands.claude } : {}), ...(f.agy?.path ? { agyBin: f.agy.path } : {}), ...(offloadShimDir ? { offloadShimDir } : {}) }, policy);
+  const launchInput = { seat, host: opts.host, dir, home: f.home, platform: f.platform, plan, ...(account ? { account } : {}), ...(hands.claude ? { claude: hands.claude } : {}), ...(f.agy?.path ? { agyBin: f.agy.path } : {}), ...(offloadShimDir ? { offloadShimDir } : {}) };
+  const launch = plan.runtime === 'agy'
+    ? launchScript(launchInput, { ...policy, prompt: '' }).replace(" -i ''", '')
+    : launchScript(launchInput, policy);
   if (opts.dryRun) {
     return { ...who, outcome: 'dry-run', refusals: [], notes, steps, launch,
       line: `dry-run ${seat}@${opts.host} · ${opts.model}${account ? ` · ${account}` : ''} · ${verdict.cap?.line ?? ''}` };
@@ -385,20 +388,69 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
     return { ...who, address, outcome: gate ? 'refused' : 'failed', refusals: [why], notes, steps, launch, line: `${gate ? 'refused' : 'failed'} ${seat}@${opts.host} · ${short(why, 140)}` };
   }
   step('gate ok');
-  // ⑥ the screen — a credits-mode screen (usage credits) is closed before the hand takes a cell
-  if (policy.firstTurn.refuseScreen.length) {
+  // ⑥ screen: paid credits are never touched, including after a first-run transition.
+  if (policy.firstTurn.refuseScreen.length || plan.runtime === 'agy') {
+    const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/hand-tab-screen.yaml'), 'utf8')) as {
+      first_run: { max_transitions: number; prompt_signatures: string[]; screens: Record<string, { signatures: string[]; requires?: string[]; keys: string[] }> };
+    };
+    const firstRun = doc.first_run;
+    if (!firstRun || !Number.isInteger(firstRun.max_transitions) || firstRun.max_transitions < 1 || !Array.isArray(firstRun.prompt_signatures) || !firstRun.screens) throw new Error('hand-tab-screen: invalid first_run policy');
     await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
-    const screen = await deps.readScreen(address);
-    const cls = screen ? deps.screenClass(screen) : null;
-    if (cls && policy.firstTurn.refuseScreen.includes(cls)) {
-      closePane(`screen ${cls}`);
-      return { ...who, address, outcome: 'refused', refusals: [`the first screen is ${cls} — the hand would not run on the subscription`], notes, steps, launch, line: `refused ${seat}@${opts.host} · screen ${cls}` };
+    let transitions = 0;
+    let pendingScreen: string | undefined;
+    let pendingReads = 0;
+    for (;;) {
+      const screen = await deps.readScreen(address);
+      const cls = screen ? deps.screenClass(screen) : null;
+      if (cls && policy.firstTurn.refuseScreen.includes(cls)) {
+        closePane(`screen ${cls}`);
+        return { ...who, address, outcome: 'refused', refusals: [`the first screen is ${cls} — the hand would not run on the subscription`], notes, steps, launch, line: `refused ${seat}@${opts.host} · screen ${cls}` };
+      }
+      if (plan.runtime !== 'agy') {
+        step(`screen ${screen === null ? 'unread' : cls ?? 'ok'}`);
+        break;
+      }
+      const lines = screen?.split(/\r?\n/).map(line => line.trim()) ?? [];
+      const selection = lines.some(line => /^(?:❯|›)\s*\S/.test(line));
+      const match = screen ? Object.entries(firstRun.screens).find(([, rule]) => rule.signatures.some(s => screen.includes(s)) && (!rule.requires || rule.requires.some(s => screen.includes(s)))) : undefined;
+      const screenGroup = match?.[0].replace(/-(?:yes-selected|no-selected|unknown)$/, '');
+      // A banner is not authority to accept the selected option on a different dialog.
+      const safeSelection = screenGroup === 'first-run-data-collection' &&
+        lines.filter(line => line.includes('?')).every(line => match?.[1].requires?.some(s => line.includes(s)));
+      const unsafeDialog = (selection && !safeSelection) ||
+        (screenGroup === 'first-run-onboarding' && (!screen?.includes('Press Enter to continue') || lines.some(line => line.includes('?'))));
+      if (unsafeDialog) {
+        const why = `first-run-stuck: ${short(screen?.split('\n')[0] ?? 'screen unread', 120)} — inspect the pane and retry`;
+        step(why); closePane('first-run-stuck');
+        return { ...who, address, outcome: 'refused', refusals: [why], notes, steps, launch, line: `refused ${seat}@${opts.host} · ${why}` };
+      }
+      if (match && screenGroup === pendingScreen && ++pendingReads < firstRun.max_transitions) {
+        await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
+        continue;
+      }
+      if (match && screenGroup !== pendingScreen && match[1].keys.length > 0 && transitions < firstRun.max_transitions) {
+        const [name, rule] = match;
+        step(`screen ${name}`);
+        const sent = deps.run([deps.elsBin, 'pane', 'send-keys', address, ...rule.keys], undefined, 60_000);
+        if (sent.status !== 0) { closePane(`screen ${name}`); return { ...who, address, outcome: 'failed', refusals: [`first-run key send failed: ${name}`], notes, steps, launch, line: `failed ${seat}@${opts.host} · first-run key send` }; }
+        transitions++;
+        pendingScreen = screenGroup;
+        pendingReads = 0;
+        await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
+        continue;
+      }
+      const prompt = lines.some(line => firstRun.prompt_signatures.includes(line));
+      if (match || !screen || selection || !prompt) {
+        const why = `first-run-stuck: ${short(screen?.split('\n')[0] ?? 'screen unread', 120)} — inspect the pane and retry`;
+        step(why); closePane('first-run-stuck');
+        return { ...who, address, outcome: 'refused', refusals: [why], notes, steps, launch, line: `refused ${seat}@${opts.host} · ${why}` };
+      }
+      step(`screen ${screen === null ? 'unread' : cls ?? 'ok'}`);
+      break;
     }
-    step(`screen ${screen === null ? 'unread' : cls ?? 'ok'}`);
   }
-  // An eln tab starts with an empty prompt (codex · claude · agy take the first prompt on their command line): type the same first
-  // line into it, or the hand waits for an idle knock (12-02 live: two eln hands had no claim in 5 min until a line was typed).
-  if (plan.runtime === 'eln') {
+  // eln and agy start without a prompt; type it only after checking the screen.
+  if (plan.runtime === 'eln' || plan.runtime === 'agy') {
     const first = fill(policy.prompt, { seat, model: plan.word, host: opts.host, account: account ? ` · 계정 ${account}` : '' }).trim();
     const typed = deps.run([deps.elsBin, 'do', address, first], undefined, 60_000);
     step(typed.status === 0 ? 'first line typed' : `first line not typed (els do exit ${typed.status}: ${short(typed.stderr || typed.stdout, 80)})`);

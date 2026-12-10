@@ -1,0 +1,44 @@
+// RECEIPT-LEDGER-ONE — `eln receipt put`: the one door that writes a receipt row (pregate · review · …) into the receipt ledger
+// (<state>/land-graph/receipts.jsonl · graphs/policies/receipt-ledger.yaml). Prints the row id, so a GREEN report names its row.
+import type { Command } from 'commander';
+import { CliUserError } from './cli-user-error.js';
+import { writeStdoutJson } from './stdout-json.js';
+
+export interface ReceiptPutOptions { kind: string; pr: string; odi: string; head: string; goal: string; status?: string; ref?: string; ledger?: string; json?: boolean }
+
+export async function runReceiptPut(opts: ReceiptPutOptions, deps: { stateRoot?: () => string; print?: (line: string) => void } = {}): Promise<number> {
+  const { putReceiptRow } = await import('../kit/receipt/index.js');
+  const { loadReceiptLedgerShape, receiptLedgerPath } = await import('../kit/receipt/ledger-policy.js');
+  const shape = loadReceiptLedgerShape();
+  const pr = Number(opts.pr);
+  if (!Number.isSafeInteger(pr) || pr <= 0) throw new CliUserError('--pr must be a positive PR number');
+  if (!opts.goal?.trim()) throw new CliUserError('--goal is required: the contract goal id, or «none» when the PR has no contract');
+  const stateRoot = deps.stateRoot ?? (() => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot());
+  const ledger = opts.ledger ?? receiptLedgerPath(stateRoot(), shape);
+  let out;
+  try {
+    out = putReceiptRow(ledger, {
+      kind: opts.kind, goal: opts.goal.trim() === 'none' ? null : opts.goal.trim(), pr, odi: opts.odi.trim().toLowerCase(), head: opts.head.trim().toLowerCase(),
+      ...(opts.status ? { status: opts.status } : {}), ...(opts.ref ? { ref: opts.ref } : {}),
+    }, shape);
+  } catch (error) { throw new CliUserError(error instanceof Error ? error.message : String(error)); }
+  if (opts.json) await writeStdoutJson(`${JSON.stringify({ ledger, ...out })}\n`);
+  else (deps.print ?? console.log)(`${out.id}${out.twin ? ' (twin · already held)' : ''}${out.duplicateOf.length ? ` · same own diff as #${out.duplicateOf.join(' #')}` : ''}`);
+  return 0;
+}
+
+export function registerReceiptCommands(program: Command): void {
+  const receipt = program.command('receipt').description('Receipt ledger (land-graph/receipts.jsonl) — one write door per receipt row');
+  receipt.command('put')
+    .description('Write one receipt row (kinds: graphs/policies/receipt-ledger.yaml) · prints its row id · twins fold · same own diff on another PR is marked')
+    .requiredOption('--kind <kind>', 'a receipt kind declared in graphs/policies/receipt-ledger.yaml')
+    .requiredOption('--pr <n>', 'PR number')
+    .requiredOption('--odi <sha>', 'own-diff identity (40-hex patch id)')
+    .requiredOption('--head <sha>', 'head the receipt measured')
+    .requiredOption('--goal <id>', 'goal id from the PR contract · «none» = the caller knows the PR has no contract')
+    .option('--status <s>', 'receipt status (e.g. GREEN · RED · pass)')
+    .option('--ref <path>', 'raw receipt/review file this row points at (the file stays where it is)')
+    .option('--ledger <path>', 'ledger file (default: <state>/land-graph/receipts.jsonl)')
+    .option('--json', 'JSON outcome {ledger, id, written, twin, duplicateOf}')
+    .action(async (opts: ReceiptPutOptions) => { process.exitCode = await runReceiptPut(opts); });
+}

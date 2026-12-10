@@ -98,7 +98,7 @@ refusals:
     judge:       # 판정
       r: JUDGE-BUTLER
       act: repair
-      codes: [pregate-red, baseline-failing-focused, gate-red]
+      codes: [pregate-red, baseline-failing-focused, gate-red, decide-budget]
     host:        # 호스트 · 슬롯 (원장 health) — 그 호스트는 배치에서 뺀다
       r: GUARDIAN
       act: reroute
@@ -117,7 +117,7 @@ refusals:
       r: TRAIN-MANAGER
       act: repair
       organ: land-repair   # 충돌 · 마무리 = 착지 수리 기관(smart-merge 로 못 푼 것)
-      codes: [merge-conflict, stale-base-revert, main-moved-overlap, needs-finisher, train.conflict]
+      codes: [merge-conflict, stale-base-revert, main-moved-overlap, needs-finisher, train.conflict, owner-misassigned]
   cross_check: [FED-AUDITOR]   # 진단 교차(C) — 신호를 같이 듣는다
   # 호스트 범주 코드가 이 수 이상의 호스트에서 동시에 나면 호스트 탓이 아니라 검사기 탓(12-06 슬롯 프로브 Linux 전용 · macOS 호스트 전부 unmeasured)
   multi_host: { at_least: 2, category: code }

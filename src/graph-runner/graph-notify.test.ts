@@ -333,3 +333,31 @@ test('the CLI start path never loads bun:ffi — graph-notify has no top-level F
   expect(notify).not.toMatch(/^const \w+ = dlopen\(/m);
   expect(cli).not.toMatch(/^import[^\n]*'\.\/graph-notify\.js'/m);
 });
+
+test('recurring detections in separate runs deliver within 120 minutes while retrying an already sent run stays deduplicated', async () => {
+  const { root, graphsDir } = fixture();
+  const runDir = join(root, 'graph-runs', 'notice');
+  const secondStatePath = join(runDir, 'run-2.json');
+  const delivered: string[] = [];
+  const opts = { root, graphsDir, send: (_message: string, event: { runId: string; nodeId: string }) => {
+    delivered.push(`${event.runId}:${event.nodeId}`);
+  } };
+
+  expect(await notifyGraphEvents(opts)).toHaveLength(2);
+  expect(await notifyGraphEvents(opts)).toEqual([]);
+
+  const secondState: GraphRunState = {
+    graphId: 'notice', runId: 'run-2', status: 'awaiting-approval', path: ['hidden', 'announce', 'gate'],
+    nodes: [
+      { nodeId: 'hidden', ok: true, exit: 0, executed: true },
+      { nodeId: 'announce', ok: true, exit: 0, executed: true },
+    ],
+    pending: { nodeId: 'gate', message: 'Publish recurring detection?', since: '2026-01-01T00:30:00Z' },
+    executed: 2, dryRun: false, statePath: secondStatePath,
+  };
+  writeFileSync(secondStatePath, JSON.stringify(secondState));
+
+  expect(await notifyGraphEvents(opts)).toHaveLength(2);
+  expect(await notifyGraphEvents(opts)).toEqual([]);
+  expect(delivered).toEqual(['run-1:announce', 'run-1:gate', 'run-2:announce', 'run-2:gate']);
+});

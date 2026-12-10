@@ -1,6 +1,8 @@
 // runSelfImplement — Fix A rework 루프(gate 실패 시 clean 에러 재주입 self-heal) 테스트
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, test, expect, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, test, expect, spyOn, setDefaultTimeout } from 'bun:test';
+// 출처: PREGATE-RED 44559 — 부하 호스트(minim5·spot·msb1)마다 다른 다회 런 테스트가 5.4~8.3s 로 기본 5s 초과 · 동작 무변경 · 상한만
+setDefaultTimeout(20_000);
 beforeAll(async () => {
   await Promise.all([import('./graph-stage-units.js'), import('../task-orchestrator/surfaces/self-implement.js'),
     import('../task-orchestrator/surfaces/pod-failure-reason.js')]);
@@ -14,7 +16,7 @@ import type { ReviewArtifactInput } from '../agent-substrate/review-artifact.js'
 import { MAX_OFF_DIFF_EVIDENCE_RESULT_CHARS } from './off-diff-evidence.js';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { defaultSeams, preservationHasChanges, parseBehindCount, removeMatchingGoalCopy, toReviewIntentInput } from './seams.js';
@@ -32,6 +34,7 @@ import { disableLandingFreeze, enableLandingFreeze } from '../release-loop/landi
 import { instanceNameForStateDir } from '../instance-identity.js';
 import { getAskUserQuestionResolver, setAskUserQuestionResolver } from '../ask-user-question/tool.js';
 import { setUserConfigOverlay } from '../user-config.js';
+import { decideInterRoundStop, loadInterRoundStopPolicy, setInterRoundStopPolicyForTesting } from '../graph-runner/review-inter-round-handler.js';
 import { createSession, subscribeSession } from '../session/index.js';
 import { DEFAULT_STEP_TIMEOUTS, collectRunFacts, completionIntentOf, federationObservation, GATE_TIMEOUT_UNMEASURED_MERGE_REASON, mainSyncObservation, postSyncGateObservation, appendGoalExecutionRecord, assembleBlockedDraftPrBody, BLOCKED_DRAFT_UNCLASSIFIED_CLASSIFICATION, blockedDraftClassificationRecord, formatBlockedDraftClassificationSection, assessQuotaExhaustion, attachAbandonedClassification, boundReadableText, buildImplementAbortRecord, buildRefutationGuidance, citedReviewSymbols, clarificationResolverSkipHint, countDocsMarkdownDeletions, DECLARED_SCOPE_OUTSIDE_NAME_CAP, DECOMPOSITION_FALLBACK_PATHS_OBSERVATION_LIMIT, decompositionFallbackObservation, declaredScopeUnmadeLine, detectDeclaredScopeDiff, decideGateFailureDisposition, extractSupervisorReason, formatImplementAbortProgressLine, incrementRunAttemptOrdinal, inferDecompositionShadow, GITHUB_PR_BODY_MAX_CHARS, IMPLEMENT_ABORT_REASON_MAX_CHARS, isShardSiblingLookupEligible, loopTtlMin, makeRunObserver, MAX_TRACKED_RUN_ATTEMPT_ORDINALS, normalizeReviewFindingKey, observeRunOutcome, persistImplementAbortChildSummary, queryStructuredChildProviderErrors, readRunAttemptOrdinal, repeatedBlockingFindingIds, resolveDecisionSignalPress, reworkBudgetRecurrenceDisagreementObservation, reviewFindingKey, reviewerCanSelfReadObservation, goalChecklistIds, prTitle, routePodMergeToHost, runSelfImplement as runSelfImplementProduction, RUN_START_FEATURE_MAX_CHARS, shortNormalizedReviewFindingHash, slugifyFeature, SUPERVISOR_REASON_RECORD_MAX_CHARS, UNMEASURED_ATTEMPT_ORDINAL, withStepTimeout, withRefreshedRunFacts, StepTimeoutError, MAX_CITED_REVIEW_SYMBOL_CHARS, MAX_CITED_REVIEW_SYMBOLS_PER_RUN, MAX_DIFF_EVIDENCE_CHARS, type GoalExecutionRecord, type ReviewDiffContext, type SelfImplementReview, type SelfImplementSeams, quotaSignalAppliesTo } from './orchestrator.js';
 import * as orchestratorModule from './orchestrator.js';
@@ -939,6 +942,12 @@ describe('goal-only implementation rework', () => {
 
 // STOP-AUTOHEAL 의 «프로세스 안 한 번» 기억(#24915)은 런 id 로 남는다 — 같은 런 id 를 다시 쓰는 시험이 앞 시험의 기억을 물려받지 않게 비운다.
 beforeEach(() => { resetAutohealProcessMemory(); });
+// INTER-ROUND-VERDICT-DRIVES-STOP: the suites below pin the stop's OTHER observations (decomposition · recurrence · provider
+// verdicts) at the first unconvergeable stop — a cap of 0 makes a `continue` verdict stop there on a draft PR, as before.
+// The verdict-driven extension itself is the scene at the end of this file (it clears this override).
+const STOP_AT_FIRST_UNCONVERGEABLE = { continueExtraRounds: 1, hardCapRounds: 0, draftPrBeforeStop: true } as const;
+beforeEach(() => { setInterRoundStopPolicyForTesting(STOP_AT_FIRST_UNCONVERGEABLE); });
+afterEach(() => { setInterRoundStopPolicyForTesting(null); });
 
 // 이 파일의 재작업 기계 시험은 «예산 기본값»이 아니라 «기계»를 잰다 — 2026-09-24 대표 결정으로 기본값이
 //   { shadowStop:false, maxRounds:3 } 이 됐으므로, 옛 기본(판정만 기록 · 상한 6)을 여기서 고정한다.
@@ -948,10 +957,17 @@ const REVIEW_GOAL_TEXT = '# Goal\n- GoalId: ee1733e0ae11fea7\n\n## PROBLEM\nA re
 const REVIEW_GOAL_DIRECTORY = mkdtempSync(join(tmpdir(), 'elanous-review-goal-fixture-'));
 const REVIEW_GOAL_FILE = join(REVIEW_GOAL_DIRECTORY, 'GOAL-review.txt');
 const PRIVATE_REVIEW_GOAL = 'docs/goals/GOAL-atomic-backlink-updates-prevent-stuck-inheritance-6a9a7f40-2026-07-31.txt';
-const reviewGoalFile = () => existsSync(PRIVATE_REVIEW_GOAL) ? PRIVATE_REVIEW_GOAL : REVIEW_GOAL_FILE;
 const PRIVATE_BUDGET_GOAL = 'docs/goals/GOAL-base-expose-base-red-status-after-child-test-fixes-827c21cc-2026-07-31.txt';
-const budgetGoalFile = () => existsSync(PRIVATE_BUDGET_GOAL) ? PRIVATE_BUDGET_GOAL : REVIEW_GOAL_FILE;
-beforeAll(() => { writeFileSync(REVIEW_GOAL_FILE, REVIEW_GOAL_TEXT); });
+// 골 정정(GOAL-REVISE)이 골 파일에 덧붙이므로 저장소 사본을 임시 폴더로 복사해 쓴다 — 작업 트리 무변경(PREGATE-RED 44559 SOURCE_MUTATED_DURING_GATE)
+const PRIVATE_REVIEW_COPY = join(REVIEW_GOAL_DIRECTORY, 'GOAL-private-review.txt');
+const PRIVATE_BUDGET_COPY = join(REVIEW_GOAL_DIRECTORY, 'GOAL-private-budget.txt');
+const reviewGoalFile = () => existsSync(PRIVATE_REVIEW_COPY) ? PRIVATE_REVIEW_COPY : REVIEW_GOAL_FILE;
+const budgetGoalFile = () => existsSync(PRIVATE_BUDGET_COPY) ? PRIVATE_BUDGET_COPY : REVIEW_GOAL_FILE;
+beforeAll(() => {
+  writeFileSync(REVIEW_GOAL_FILE, REVIEW_GOAL_TEXT);
+  if (existsSync(PRIVATE_REVIEW_GOAL)) copyFileSync(PRIVATE_REVIEW_GOAL, PRIVATE_REVIEW_COPY);
+  if (existsSync(PRIVATE_BUDGET_GOAL)) copyFileSync(PRIVATE_BUDGET_GOAL, PRIVATE_BUDGET_COPY);
+});
 afterAll(() => { rmSync(REVIEW_GOAL_DIRECTORY, { recursive: true, force: true }); });
 beforeEach(() => {
   setUserConfigOverlay((config) => ({
@@ -4768,7 +4784,7 @@ describe('runSelfImplement — Fix A rework', () => {
       rmSync(symlinkExternalDir, { recursive: true, force: true });
       rmSync(symlinkOtherGitDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000); // 여러 런(성공·차단 × 골 유무 + 심링크 사례)을 한 시험에서 돈다 — 느린 스팟 게이트에서 기본 5s 를 넘었다(PREGATE-RED 44559 spot-aws)
 
   // ★ I-9 (리뷰 4R) — 수확본이 **미주입·공백**일 때도 PR 본문이 거짓말하지 않아야 한다.
   //    파서는 요약으로 폴백하는데 PR 본문만 "(없음)" 이라 적으면 **두 소스 규칙이 갈린다**.
@@ -6274,11 +6290,20 @@ describe('runSelfImplement — traversal shadow wiring', () => {
 
     const disabled = await run(false);
     const enabled = await run(() => {});
-      expect(enabled.result).toEqual(disabled.result);
+      // 같은 런 id 의 두 번째 걸음은 자기 그래프 원장 id(`si-<run>-2`)를 받는다(freeGraphRunId · #42370) — 그 id 만 빼고 같다.
+      const { graphRunId: enabledWalk, ...enabledResult } = enabled.result;
+      const { graphRunId: disabledWalk, ...disabledResult } = disabled.result;
+      expect(enabledResult).toEqual(disabledResult);
+      expect(disabledWalk).toBe('si-run-pipeline-invariance');
+      expect(enabledWalk).toMatch(/^si-run-pipeline-invariance-\d+$/u);
       const legacyObservations = (entries: typeof enabled.existing) => entries.filter(({ category }) => category !== 'git-fs.io');
+      // 그래프 러너 관측은 걸음마다 자기 원장 id(`si-<run>-2` …)와 벽시계(at·seconds)를 싣는다 — 그 둘만 걷어내고 나머지는 그대로 같아야 한다.
+      const walkNeutral = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (key, field: unknown) =>
+        key === 'at' || key === 'seconds' ? undefined
+          : typeof field === 'string' ? field.replace(/si-run-pipeline-invariance(?:-\d+)?/gu, 'si-run-pipeline-invariance') : field));
       const withoutTerminalSequence = (entries: typeof enabled.existing) => legacyObservations(entries).map(({ data, ...entry }) => {
         const { terminalSeq: _terminalSeq, ...existingData } = data;
-        return { ...entry, data: existingData };
+        return walkNeutral({ ...entry, data: existingData });
       });
       expect(withoutTerminalSequence(enabled.existing)).toEqual(withoutTerminalSequence(disabled.existing));
       expect(enabled.pipelineEvents.filter(({ event }) => event !== 'graph-visit-budget')).toEqual([
@@ -6304,8 +6329,11 @@ describe('runSelfImplement — traversal shadow wiring', () => {
       feature: 'observer baseline', runId: 'run-observer-fail-soft', memory: false,
       seams: seams({ observePipeline: () => { throw new Error('observer unavailable'); } }),
     });
-    expect(rejected).toEqual(baseline);
-    expect(thrown).toEqual(baseline);
+    // 같은 런 id 의 걸음마다 그래프 원장 id 는 새로 잡힌다(freeGraphRunId · #42370) — 그 id 만 빼고 같다.
+    const withoutWalk = ({ graphRunId: _walk, ...rest }: typeof baseline) => rest;
+    expect(withoutWalk(rejected)).toEqual(withoutWalk(baseline));
+    expect(withoutWalk(thrown)).toEqual(withoutWalk(baseline));
+    expect(new Set([baseline.graphRunId, rejected.graphRunId, thrown.graphRunId]).size).toBe(3);
   });
 
   test('unexpected errors rethrow unchanged after exactly one unclassifiable traversal record', async () => {
@@ -9480,7 +9508,7 @@ describe('runSelfImplement — review-gated merge', () => {
     } finally {
       (debug as { log: typeof debug.log }).log = original;
     }
-  });
+  }, 15_000); // 출처: 부하 호스트 5.4s 실측 12-09(PREGATE-RED 44559 minim5) — 기본 5s 초과 · 동작 무변경 · 상한만
 
   test('actual abandoned orchestration paths use the injected rotation authority and retain account grounds', async () => {
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
@@ -12685,7 +12713,9 @@ describe('runSelfImplement — rework budget judgment', () => {
         evidence: {
           observations: {
             goal: { state: 'present', value: expect.any(String) },
-            outcome: { state: 'empty', value: { 'rework-budget': { ok: true, output: 'EXTEND', durationMs: expect.any(Number) } } },
+            // 판정 «때»의 스냅숏이다 — 그래프 실행기는 노드마다 새 outputs 를 넘긴다(WF-CALLERS-RETIRE · #41253). 옛 기대값은
+            // 같은 객체가 판정 뒤에 채워지던 별칭(aliasing)을 읽었다.
+            outcome: { state: 'empty', value: {} },
             history: { state: 'empty', value: [] },
             kind: { state: 'present', value: 'gate' },
           },
@@ -13913,7 +13943,7 @@ describe('runSelfImplement — rework budget judgment', () => {
       expect(ledger.filter(({ event }) => event === 'rework-budget-unresolved-fallback').map(({ data }) => data.consecutive)).toEqual([1, 2]);
       expect(ledger.filter(({ event }) => event === 'rework-blocked-draft-pr')).toHaveLength(1);
     } finally { rmSync(repo, { recursive: true, force: true }); }
-  });
+  }, 15_000); // 출처: 부하 호스트 3.6s 실측 12-09(PREGATE-RED 44559 minim5) — 두 런 · 기본 5s 경계 · 동작 무변경 · 상한만
 
   test('an explicitly unsupported class error uses the same bounded fallback', async () => {
     const features: string[] = [];
@@ -18703,7 +18733,8 @@ describe('SELFIMPL-NODE-SEAMS-BACK — 생산 진입점이 등록 부품을 해�
       graphId: 'self-implement',
       runId: 'run-node-seams-back-observation',
       units: expect.arrayContaining([
-        expect.objectContaining({ stage: 'implement', unitId: 'implement', exits: ['done', 'rework', 'failed'] }),
+        // 부품 출구는 IMPLEMENT_STAGE_UNITS 와 같다 — sync·open 은 #42424 가 맞춘 main-sync·open-pr 간선이다.
+        expect.objectContaining({ stage: 'implement', unitId: 'implement', exits: ['done', 'rework', 'failed', 'sync', 'open'] }),
         expect.objectContaining({ stage: 'landing', unitId: 'landing', exits: ['merged', 'refused'] }),
       ]),
     });
@@ -18774,4 +18805,108 @@ describe('SELFIMPL-NODE-SEAMS-BACK — 생산 진입점이 등록 부품을 해�
     expect(resolveRunStageNodeContext({ graphId: 'research-loop', graphVersion: 'v', graphsDir, runId: 'r', attempts: 1 }))
       .toEqual({ reason: 'no-unit-resolved' });
   });
+});
+
+// ── INTER-ROUND-VERDICT-DRIVES-STOP (0.4.11 P0 · owner TC) — sim scene: the review «unconvergeable» stop obeys the inter-round verdict.
+// run-a5bcc544 (fleet capsule · msb1) logged `continue · converging → AUTHOR: one delta review round` and stopped anyway with PR 0.
+//   S1 verdict continue → the stop does not run · round 3 is reviewed
+//   S2 continue verdicts reach the policy cap (stop_override.hard_cap_rounds) → stop on a draft PR (never PR 0)
+//   S3 a non-continue verdict → stop on a draft PR, even when draft-on-stop would only keep a salvage branch
+describe('INTER-ROUND-VERDICT-DRIVES-STOP scene', () => {
+  beforeEach(() => { setInterRoundStopPolicyForTesting(null); });
+  const irvGit = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.stderr);
+    return r.stdout.trim();
+  };
+
+  // One distinct core finding per round (no shared tokens) → the triage reads «converging» → continue.
+  const DISTINCT = [
+    'Parser drops trailing semicolon tokens',
+    'Ledger writer forgets fsync before rename',
+    'Cursor offset overflows beyond buffer bounds',
+    'Banner shows stale version string',
+    'Scheduler skips midnight boundary jobs',
+    'Exporter emits duplicate header rows',
+    'Matcher ignores unicode casefold rules',
+    'Metric gauge never decrements counts',
+  ];
+  // Only over-strict findings every round → delegate (a non-continue verdict) → stop.
+  const OVER_STRICT = ['wording of the helper comment only'];
+
+  async function irvScene(name: string, findings: (call: number) => string[]) {
+    const root = mkdtempSync(join(tmpdir(), `irv-${name}-`));
+    const verdicts: Array<Record<string, unknown>> = [];
+    const off = debug.registerSink({ name: `irv-${name}`, emit: ({ event, data }) => { if (event === 'review-round-verdict') verdicts.push(data as Record<string, unknown>); } });
+    const previousSubstrate = process.env.ELANOUS_SUBSTRATE;
+    delete process.env.ELANOUS_SUBSTRATE;
+    let reviews = 0;
+    const opened: Array<Record<string, unknown>> = [];
+    try {
+      irvGit(root, 'init', '-b', 'main');
+      irvGit(root, 'config', 'user.email', 'test@example.com');
+      irvGit(root, 'config', 'user.name', 'Test');
+      writeFileSync(join(root, 'README.md'), 'base\n');
+      irvGit(root, 'add', 'README.md');
+      irvGit(root, 'commit', '-m', 'base');
+      irvGit(root, 'checkout', '-b', 'test/irv');
+      const result = await runSelfImplement({
+        feature: 'target paths: change.ts\nFix the target', maxReworkRounds: 2, reworkBudgetShadowStop: false, memory: false,
+        seams: baseSeams({
+          createWorktree: async () => ({ path: root, branch: 'test/irv', resolvedBase: irvGit(root, 'rev-parse', 'main') }),
+          implement: async () => { writeFileSync(join(root, 'change.ts'), `export const fixed = ${reviews};\n`); return { ok: true, summary: 'implemented' }; },
+          changedFilesForGateRoute: () => ['change.ts'],
+          preservationHasChanges: () => true,
+          draftOnStopMode: () => 'needs-owner-only',
+          reviewDiff: async () => { const mustFix = findings(reviews++); return { verdict: 'fail', mustFix, shouldFix: [], reviewed: true, summary: 'blocked' }; },
+          diagnose: async () => 'BUDGET: UNCONVERGEABLE\nREASON: the reviewer keeps finding something',
+          judgmentCallLLM: async () => 'UNCONVERGEABLE',
+          openPr: async (o) => { opened.push(o as Record<string, unknown>); return { url: 'https://example.test/pr/77', number: 77 }; },
+        }),
+      });
+      return { result, reviews, opened, verdicts };
+    } finally {
+      if (previousSubstrate === undefined) delete process.env.ELANOUS_SUBSTRATE;
+      else process.env.ELANOUS_SUBSTRATE = previousSubstrate;
+      off();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test('decideInterRoundStop: continue extends within the cap · cap reached stops on a draft · other verdicts stop · prove proves', () => {
+    const policy = loadInterRoundStopPolicy();
+    expect(policy.continueExtraRounds).toBeGreaterThanOrEqual(1);
+    expect(decideInterRoundStop({ verdict: 'continue', effectiveMax: 2, policy })).toMatchObject({ action: 'extend', effectiveMax: Math.min(policy.hardCapRounds, 2 + policy.continueExtraRounds) });
+    expect(decideInterRoundStop({ verdict: 'continue', effectiveMax: policy.hardCapRounds, policy })).toMatchObject({ action: 'stop', draftPr: true });
+    expect(decideInterRoundStop({ verdict: 'prove', effectiveMax: 2, policy })).toMatchObject({ action: 'prove', draftPr: true });
+    for (const v of ['split', 'delegate', 'brain-swap', 'reroll', 'security-only', 'unmeasured'] as const) {
+      expect(decideInterRoundStop({ verdict: v, effectiveMax: 2, policy })).toMatchObject({ action: 'stop', draftPr: true });
+    }
+  });
+
+  test('S1 ⊕ S2: verdict continue → the stop does not run, round 3 is reviewed · the cap reached → draft PR opened', async () => {
+    const policy = loadInterRoundStopPolicy();
+    const { result, reviews, opened, verdicts } = await irvScene('continue', (call) => [DISTINCT[call % DISTINCT.length]!]);
+    // the continue verdict was obeyed at least once: the run kept going past the old stop point
+    expect(verdicts.some((v) => v.verdict === 'continue' && v.action === 'extend')).toBe(true);
+    expect(reviews).toBeGreaterThanOrEqual(4); // initial review ⊕ rework rounds 1..3 at least
+    // the run never passed the policy cap and still left the work on a draft PR
+    expect(reviews).toBeLessThanOrEqual(policy.hardCapRounds + 1);
+    expect(result.stage).toBe('review-blocked');
+    expect(result.prNumber).toBe(77);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ draft: true });
+  }, 60_000);
+
+  test('S3: verdict delegate (not continue) → stop on a draft PR even in needs-owner-only draft-on-stop mode', async () => {
+    const { result, opened, verdicts } = await irvScene('stop', () => [...OVER_STRICT]);
+    const taken = verdicts.at(-1);
+    expect(taken?.action).toBe('stop');
+    expect(taken?.verdict).not.toBe('continue');
+    expect(result.stage).toBe('review-blocked');
+    expect(result.prNumber).toBe(77);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ draft: true });
+    expect(String(result.detail)).toContain(`round verdict ${String(taken?.verdict)}`);
+  }, 60_000);
 });

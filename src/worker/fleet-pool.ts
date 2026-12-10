@@ -153,9 +153,15 @@ export function bodyFactFromYaml(raw: unknown, path: string, errors: string[]): 
   const cli = kind === 'hetero-cli' ? str('cli') as HeteroCli : undefined;
   const payer = kind === 'hetero-cli' ? str('payer') : undefined;
   if (cli !== undefined && !HETERO_CLIS.includes(cli)) errors.push(`${path}.cli: unsupported CLI`);
+  const hold = typeof r.new_work_hold === 'string' && r.new_work_hold.trim()
+    ? r.new_work_hold.trim()
+    : r.new_work_hold === true
+      ? true
+      : undefined;
   const fact: BodyFact = {
     ...(cli !== undefined ? { cli, payer } : {}),
     id: str('id'), kind, host: str('host'), universe: typeof r.universe === 'string' ? r.universe : 'prod', online: r.online !== false,
+    ...(hold !== undefined ? { newWorkHold: hold } : {}),
     ...(opt('ram_total_mb') !== undefined ? { ramTotalMb: opt('ram_total_mb') } : {}),
     ...(opt('ram_free_mb') !== undefined ? { ramFreeMb: opt('ram_free_mb') } : {}),
     ...(opt('cpus') !== undefined ? { cpus: opt('cpus') } : {}),
@@ -187,6 +193,8 @@ export interface BodyFact {
   readonly online: boolean;
   /** A «going away soon» fact (spot preemption notice · maintenance) — no new work; running attempts checkpoint and hand back. */
   readonly goingAway?: boolean;
+  /** An active new-work hold on the host (reserved · maintenance · drain) — no new work placed; running attempts finish. */
+  readonly newWorkHold?: string | boolean;
   /** Host RAM / CPU facts (bodies on one host share them). */
   readonly ramTotalMb?: number;
   readonly ramFreeMb?: number;
@@ -370,6 +378,16 @@ function accountWait(payer: string | null, live: number, gate: AccountGate): str
   return live >= allowed ? `account ${payer} paced (${live}/${allowed} live · factor ${gate.factor})` : undefined;
 }
 
+/** Pure: active new-work hold reason for a body, or undefined when placement is allowed. */
+export function newWorkHoldReason(hold: BodyFact['newWorkHold']): string | undefined {
+  if (!hold) return undefined;
+  if (typeof hold === 'string') {
+    const trimmed = hold.trim();
+    return trimmed || undefined;
+  }
+  return 'host new-work hold';
+}
+
 export function placeTask(input: {
   readonly env: PoolEnvelope;
   readonly bodies: readonly BodyFact[];
@@ -379,10 +397,13 @@ export function placeTask(input: {
   readonly gate: AccountGate | null;
   readonly account?: (payer: string) => { readonly gate: AccountGate; readonly live: number };
   readonly cliHold?: (body: BodyFact) => string | undefined;
+  readonly newWorkHold?: (body: BodyFact) => string | boolean | undefined;
   readonly skip?: (body: BodyFact, reason: string) => void;
   readonly policy: FleetPoolPolicy;
 }): Placement {
   const { env, policy } = input;
+  const hostHold = (body: BodyFact): string | undefined =>
+    newWorkHoldReason(input.newWorkHold?.(body)) ?? newWorkHoldReason(body.newWorkHold);
   const pinnedWait = input.gate && accountWait(env.payer, input.payerLive, input.gate);
   const order = shapeOrder(env, policy);
   const empty: HostLoad = { ramMb: 0, cpu: 0, byBody: {} };
@@ -406,9 +427,11 @@ export function placeTask(input: {
       for (const body of input.bodies) {
         if (body.kind !== kind) continue;
         const room = bodyRoom(body, input.loads.get(body.host) ?? empty, policy);
+        const hold = hostHold(body);
         const reason = body.universe !== env.universe ? 'different universe'
           : body.cliProbe?.reason ?? input.cliHold?.(body)
           ?? (!body.online ? 'offline' : body.goingAway ? 'host going away'
+          : hold ? hold
           : input.avoid.has(body.host) || env.avoidHosts?.includes(body.host) ? 'host avoided'
           : !body.cli || !body.payer ? 'missing CLI or payer'
           : env.payer && env.payer !== body.payer ? `requires payer ${env.payer}`
@@ -441,7 +464,9 @@ export function placeTask(input: {
     const cands = input.bodies.flatMap((b) => {
       if (b.kind !== kind) return [];
       const room = bodyRoom(b, input.loads.get(b.host) ?? empty, policy);
+      const hold = hostHold(b);
       const unavailable = !b.online ? 'offline' : b.goingAway ? 'host going away'
+        : hold ? hold
         : b.universe !== env.universe ? 'different universe' : undefined;
       if (!unavailable) sawUniverse = true;
       const reason = unavailable ?? (input.avoid.has(b.host) || env.avoidHosts?.includes(b.host) ? 'host avoided'
@@ -627,8 +652,11 @@ class PoolImpl implements FleetPool {
     // liveness: a pool with nothing running always admits one task on an online in-process body (a loaded host never deadlocks)
     if (p.kind === 'wait' && this.attempts.size === 0 && !p.reason.startsWith('account')) {
       const order = shapeOrder(row.env, this.policy);
-      const b = order.includes('in-process') ? bodies.find((x) => x.kind === 'in-process' && x.online && !x.goingAway && x.universe === row.env.universe) : undefined;
-      if (b && !avoid.has(b.host) && !row.env.avoidHosts?.includes(b.host)) p = { kind: 'run', body: b };
+      const retryAllowed = this.ports.now() - row.queuedAt >= this.policy.tickS * 1000;
+      const b = order.includes('in-process') ? bodies.find((x) =>
+        x.kind === 'in-process' && x.online && !x.goingAway && !newWorkHoldReason(x.newWorkHold) && x.universe === row.env.universe
+        && !row.env.avoidHosts?.includes(x.host) && (retryAllowed || !avoid.has(x.host))) : undefined;
+      if (b) p = { kind: 'run', body: b };
     }
     if (p.kind === 'wait') this.ports.event?.({ kind: 'wait', taskId, reason: p.reason });
     return p;
@@ -663,12 +691,15 @@ class PoolImpl implements FleetPool {
 
   beat(id: number): void {
     const a = this.attempts.get(id);
-    if (a) a.leaseUntil = this.ports.now() + this.policy.leaseTtlS * 1000;
+    if (!a) return;
+    if (this.ports.now() > a.leaseUntil) { this.lose(a, 'lease-expired'); this.pump(); return; }
+    a.leaseUntil = this.ports.now() + this.policy.leaseTtlS * 1000;
   }
 
   saveCheckpoint(id: number, step: string, state: unknown): void {
     const a = this.attempts.get(id);
     if (!a || a.row.live !== a) return;
+    if (this.ports.now() > a.leaseUntil) { this.lose(a, 'lease-expired'); this.pump(); return; }
     const index = (a.row.checkpoint?.index ?? 0) + 1;
     const ref = this.ports.store(`${a.row.env.taskId}/checkpoint/${index}`, JSON.stringify({ step, state }));
     a.row.checkpoint = { step, index, ref };
@@ -687,6 +718,7 @@ class PoolImpl implements FleetPool {
     const a = this.attempts.get(id);
     if (!a) { attemptOwner.delete(id); this.duplicatesDropped++; this.pump(); return; }   // a lost / reclaimed / cancelled attempt answering late
     attemptOwner.delete(id);
+    if (this.ports.now() > a.leaseUntil) { this.lose(a, 'lease-expired'); this.duplicatesDropped++; this.pump(); return; }
     const row = a.row;
     if (result === null && (err instanceof BodyLostError || a.preemptAt !== null)) { this.lose(a, err instanceof BodyLostError ? 'offline' : 'preempted'); this.pump(); return; }
     this.endAttempt(a);

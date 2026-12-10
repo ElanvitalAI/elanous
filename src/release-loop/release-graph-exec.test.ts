@@ -15,7 +15,7 @@ import {
 const CLOCK = { rehearsalAt: '2026-11-25T13:00:00.000Z', cutAt: '2026-11-25T19:00:00.000Z', publishAt: '2026-11-25T21:00:00.000Z' };
 const V = '0.3.36';
 const SHA = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
-const OPTS = { seatState: '/hq/seat-state', uid: 501, cli: 'elanous', repo: '/r', instanceRoot: '/i', pregateHosts: ['minim5', 'gcp3', 'msb1'] };
+const OPTS = { railHqHost: null, seatState: '/hq/seat-state', uid: 501, cli: 'elanous', repo: '/r', instanceRoot: '/i', pregateHosts: ['minim5', 'gcp3', 'msb1'] };
 
 let root: string;
 let now: Date;
@@ -74,14 +74,15 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'release-graph-'));
   mail = []; started = []; exits = {}; exitLogs = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; nextNotes = '## What you get\nA benefit\n'; procs.clear();
   at('2026-11-25T12:00:00.000Z');
-  createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, now);
+  createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, now, OPTS);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL and OP', async () => {
   exits['dev-bump'] = 1;
   exitLogs['dev-bump'] = 'pr land --hold: write failed (exit 1)\n';
-  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now);
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now, OPTS);
+  markDone(root, V, 'cut-push', 'REL', 'cut pushed', now, OPTS);
   await tickFor('live', 5);
   const state = loadRun(root, V)!;
   expect(state.steps['dev-bump']!.status).toBe('failed');
@@ -104,6 +105,16 @@ test('empty What you get emits one advisory and does not stop cut', async () => 
   expect(loadRun(root, V)!.hardStop).toBeFalsy();
 });
 
+test('failed active HQ rail blocks restart and update-all', async () => {
+  exits.rail = 1;
+  resumeFrom(root, V, 'rail', 'REL', now, OPTS);
+  await tickFor('live', 10);
+  expect(loadRun(root, V)!.hardStop?.step).toBe('rail');
+  expect(started).toContain('rail');
+  expect(started).not.toContain('els-restart');
+  expect(started).not.toContain('update-all');
+});
+
 test('populated What you get does not emit the empty-section advisory', async () => {
   nextNotes = '# Next\n## What you get\n- A user benefit\n\n## Feat\n';
   await tickFor('live', 10 * 60);
@@ -116,7 +127,7 @@ test('rollover follows actual cut, retries failure, and does not wait for publis
   const d = { ...deps('live'), rolloverAtCut: () => { calls++; if (calls === 1) throw Error('temporary'); return ['C']; } };
   await tickRelease(V, d);
   expect(calls).toBe(0);
-  markDone(root, V, 'cut', 'REL', 'cut receipt', now);
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now, OPTS);
   await tickRelease(V, d);
   expect(calls).toBe(1);
   expect(loadRun(root, V)!.steps.publish!.status).not.toBe('done');
@@ -129,7 +140,7 @@ test('rollover follows actual cut, retries failure, and does not wait for publis
 test('rejects a missing required clock before creating a run', () => {
   for (const field of ['rehearsalAt', 'cutAt', 'publishAt'] as const) {
     const clock = { ...CLOCK, [field]: undefined } as unknown as typeof CLOCK;
-    expect(() => createRun(root, { version: '0.3.37', quick: true, clock }, now)).toThrow(`${field} must be an ISO time`);
+    expect(() => createRun(root, { version: '0.3.37', quick: true, clock }, now, OPTS)).toThrow(`${field} must be an ISO time`);
     expect(loadRun(root, '0.3.37')).toBeNull();
   }
 });
@@ -140,7 +151,7 @@ test('rejects unordered or equal required times without creating a run', () => {
     { ...CLOCK, publishAt: CLOCK.cutAt },
     { ...CLOCK, rehearsalAt: CLOCK.publishAt },
   ]) {
-    expect(() => createRun(root, { version: '0.3.37', quick: true, clock }, now))
+    expect(() => createRun(root, { version: '0.3.37', quick: true, clock }, now, OPTS))
       .toThrow('expected rehearsalAt < cutAt < publishAt');
     expect(loadRun(root, '0.3.37')).toBeNull();
   }
@@ -151,7 +162,7 @@ test('creating an existing version preserves the original clock and state', () =
   const result = createRun(root, {
     version: V, quick: false,
     clock: { rehearsalAt: '2027-01-01T00:00:00Z', cutAt: '2027-01-01T01:00:00Z', publishAt: '2027-01-01T02:00:00Z' },
-  }, new Date('2027-01-01T00:00:00Z'));
+  }, new Date('2027-01-01T00:00:00Z'), OPTS);
   expect(result).toEqual(existing);
   expect(loadRun(root, V)).toEqual(existing);
   expect(readLedger(root, V).filter(event => event.kind === 'created')).toHaveLength(1);
@@ -165,7 +176,7 @@ test('retry recovers the creation record after interruption following state publ
   // Another operation may have appended after the interrupted creator; recovery must preserve it.
   const later = { at: '2026-11-25T12:01:00.000Z', kind: 'recovery-test-marker' };
   appendFileSync(ledgerPath, `${JSON.stringify(later)}\n`);
-  const result = createRun(root, { version: V, quick: true, clock: CLOCK }, now);
+  const result = createRun(root, { version: V, quick: true, clock: CLOCK }, now, OPTS);
   expect(result).toEqual(existing);
   const rows = readLedger(root, V);
   expect(rows.filter(event => event.kind === 'created')).toHaveLength(1);
@@ -186,9 +197,9 @@ describe('plan', () => {
     expect(full.filter(s => !s.quick).map(s => s.id)).toEqual(['rehearsal-hard', 'telemetry']);
   });
 
-  test('stops only on build/publish steps; update-all waits for the els restart', () => {
+  test('hard-stops on build, publish, and rail failure; update-all waits for the els restart', () => {
     const steps = stepsFor(loadRun(root, V)!, OPTS);
-    expect(steps.filter(s => s.hard).map(s => s.id)).toEqual(['cut', 'prepare', 'publish', 'npm', 'dev-bump']);
+    expect(steps.filter(s => s.hard).map(s => s.id)).toEqual(['cut', 'prepare', 'publish', 'npm', 'rail', 'dev-bump']);
     expect(steps.find(s => s.id === 'update-all')!.needs).toEqual(['els-restart']);
     expect(steps.find(s => s.id === 'publish')!.needs).toEqual(['prepare', 'go', 'notes-public']);
     expect(steps.filter(s => s.always).map(s => s.id)).toEqual(['traffic-restore']);
@@ -233,11 +244,11 @@ describe('plan', () => {
   });
 
   test('tail hosts follow release.graph config (cloud HQ: gcp3 pregate · local docs · cloud rail)', () => {
-    const cloud = { ...OPTS, pregateHost: 'gcp3', pagesHost: 'local', railHosts: 'local aws2 gcp3' };
+    const cloud = { ...OPTS, pregateHost: 'gcp3', pagesHost: 'local', railHqHost: 'gcp3', railHosts: 'local aws2 gcp3' };
     const byId = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, cloud).map(s => [s.id, s.cmd]));
     expect(byId.get('pregate')).toContain('pregate.py --host gcp3 --light ');
     expect(byId.get('pregate')).not.toContain('minim5');
-    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS='local aws2 gcp3' zsh /hq/seat-state/OP/tools/rail-now.sh");
+    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS='gcp3 local aws2' zsh /hq/seat-state/OP/tools/rail-now.sh");
     expect(byId.get('docs')).toContain(' && bun website/scripts/deploy-pages.ts --yes; rc=$?; ');
     expect(byId.get('docs')).not.toContain('--remote');
     const remote = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, { ...OPTS, pagesHost: 'aws2' }).map(s => [s.id, s.cmd]));
@@ -274,7 +285,7 @@ describe('plan', () => {
     expect(npmCmd).toContain('rm -rf "$T"');
     expect(byId.get('cut-push')).toBe('cd /r/.claude/wt/release-0.3.36 && git push -q origin HEAD:refs/heads/release/0.3.36');
     expect(byId.get('els-restart')).toBe('case "$(uname -s)" in Darwin) launchctl kickstart -k gui/501/dev.elanous.els ;; Linux) systemctl --user restart dev.elanous.els.service ;; *) echo "els-restart: unsupported OS $(uname -s)" >&2; exit 1 ;; esac');
-    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS='local mbp msb1 minim5' zsh /hq/seat-state/OP/tools/rail-now.sh");
+    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS=local zsh /hq/seat-state/OP/tools/rail-now.sh");
     expect(byId.get('traffic-restore')).toBe('if [ -d /r/.claude/wt/release-0.3.36 ]; then cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/traffic-node.ts traffic-prep --version 0.3.36 --restore; else elanous release traffic-prep --version 0.3.36 --restore; fi');
     expect(byId.get('update-all')).toBe('(cd /hq/seats/OP 2>/dev/null || cd "$HOME") && ELANOUS_TRACK=OP els update-all');
     expect(byId.get('docs')).toBe('cd /r && git fetch -q origin main && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; exit $rc');
@@ -394,7 +405,7 @@ describe('live', () => {
     expect(mail.filter(m => m.to === 'REL').length).toBe(1);
     expect(mail.filter(m => m.to === 'OP' && m.body.startsWith('[release graph NO-GO')).length).toBe(1);
     delete exits.prepare;
-    resumeFrom(root, V, 'prepare', 'REL', now);
+    resumeFrom(root, V, 'prepare', 'REL', now, OPTS);
     await tickFor('live', 4 * 60);
     expect(loadRun(root, V)!.done).toBe(true);
     expect(started.filter(x => x === 'prepare').length).toBe(2);
@@ -406,16 +417,16 @@ describe('live', () => {
     exits['dev-bump'] = 1;
     await tickFor('live', 10 * 60);
     expect(loadRun(root, V)!.hardStop?.step).toBe('dev-bump');
-    expect(() => skipStep(root, V, 'dev-bump', 'OP', 'main precondition false; post-cut bump', now)).toThrow(/needs the PR/);
+    expect(() => skipStep(root, V, 'dev-bump', 'OP', 'main precondition false; post-cut bump', now, OPTS)).toThrow(/needs the PR/);
     delete exits['dev-bump'];
     // 0.4.5: a resume from an unrelated step used to mark the failed dev-bump done (markedDone) — the bump never landed.
-    const resumed = resumeFrom(root, V, 'traffic-restore', 'OP', now);
+    const resumed = resumeFrom(root, V, 'traffic-restore', 'OP', now, OPTS);
     expect(resumed.steps['dev-bump']!.status).toBe('pending');
     await tickFor('live', 4 * 60);
     expect(loadRun(root, V)!.steps['dev-bump']!.status).toBe('done');
     expect(started.filter(x => x === 'dev-bump').length).toBe(2);
     // with the carrying PR named, a skip is still surgery-allowed
-    expect(() => skipStep(root, V, 'dev-bump', 'OP', 'carried by #43600', now)).not.toThrow();
+    expect(() => skipStep(root, V, 'dev-bump', 'OP', 'carried by #43600', now, OPTS)).not.toThrow();
   }, 30_000);
 
   test('security-4 marker written by a step stops the run at that step', async () => {
@@ -432,7 +443,7 @@ describe('live', () => {
     await tickFor('live', 10 * 60);
     expect(started).toEqual(['traffic-restore']);
     expect(loadRun(root, V)!.hardStop!.reason).toBe('security-4 secret: token in bundle');
-    resumeFrom(root, V, 'cli-fresh', 'OP', now);
+    resumeFrom(root, V, 'cli-fresh', 'OP', now, OPTS);
     expect(loadRun(root, V)!.hardStop).toBe(null);
   });
 
@@ -474,7 +485,7 @@ describe('live', () => {
 
   test('mark by phase: REL marks L-4 by hand, the graph continues downstream', async () => {
     at('2026-11-25T19:00:00.000Z');
-    markDone(root, V, 'L-4', 'REL', 'receipt QP-01', now);
+    markDone(root, V, 'L-4', 'REL', 'receipt QP-01', now, OPTS);
     await tickFor('live', 3 * 60);
     expect(started).not.toContain('prepare');
     expect(started).not.toContain('rehearsal');
@@ -483,13 +494,13 @@ describe('live', () => {
   });
 
   test('resume from rail: only rail and its descendants run (⊕ the never-run dev-bump · RELEASE-DEV-BUMP-AFTER-TAG)', async () => {
-    resumeFrom(root, V, 'rail', 'REL', now);
+    resumeFrom(root, V, 'rail', 'REL', now, OPTS);
     await tickFor('live', 10 * 60);
     expect([...started].sort()).toEqual(['dev-bump', 'els-restart', 'rail', 'update-all']);
   });
 
   test('mark refuses without --ref', () => {
-    expect(() => markDone(root, V, 'cut', 'REL', '', now)).toThrow('--by and --ref are required');
+    expect(() => markDone(root, V, 'cut', 'REL', '', now, OPTS)).toThrow('--by and --ref are required');
   });
 
   test('a finished shadow run still records REL actual on later ticks', async () => {
@@ -520,7 +531,7 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
   const tickR = async (minutes: number) => { for (let m = 0; m < minutes; m += 1) { await tickRelease(RK, deps('live')); advance(1); } };
 
   test('11 steps, none hard, nothing after the dry-runs; rehearsal ref and its own instance root', () => {
-    const r = createRehearsal(root, { version: V, clock: CLOCK }, now);
+    const r = createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
     expect(rehearsalKey(V)).toBe(RK);
     const steps = stepsFor(r, OPTS);
     expect(steps.map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild', 'prepare', 'rehearsal', 'notes-public']);
@@ -536,7 +547,7 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
   });
 
   test('live: fires at rehearsalAt, runs once, writes an ok receipt', async () => {
-    createRehearsal(root, { version: V, clock: CLOCK }, now);
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
     await tickR(60);
     expect(started).toEqual([]); // 12:00–13:00: before rehearsalAt
     await tickR(60);
@@ -551,7 +562,7 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
 
   test('a failing prepare in the rehearsal never stops it; the receipt says ok=false', async () => {
     exits.prepare = 1;
-    createRehearsal(root, { version: V, clock: CLOCK }, now);
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
     at('2026-11-25T13:00:00.000Z');
     await tickR(60);
     const r = loadRun(root, RK)!;

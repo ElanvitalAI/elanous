@@ -506,7 +506,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       async runChecks({ doc, act, settle }) {
         const header = doc.querySelector('header');
         const rawRailLinks = [...doc.querySelectorAll('aside nav a')].map((a) => a.getAttribute('href') ?? '');
-        const railLinks = rawRailLinks.map((href) => href.replace(/^\/app(?=\/)/, '').replace(/\/+$/, ''));
+        const railLinks = rawRailLinks.map((href) => href.replace(/^\/app(?=\/)/, '').replace(/\/+$/, '').split('?')[0]!.replace(/\/+$/, ''));
         const cmdPaletteBtn = doc.querySelector('button[aria-label="Search commands"]');
         const joinForm = doc.querySelector('form[aria-label="Join a company space"]');
         const spaceHome = doc.querySelector('[data-testid="space-home"]');
@@ -514,7 +514,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         check(
           '/space renders inside the desktop AppShell with desktop rail, command palette, and company join form',
           Boolean(header)
-            && railLinks.includes('/overview')
+            && railLinks.includes('/home')
             && railLinks.includes('/chat')
             && railLinks.includes('/settings')
             && Boolean(cmdPaletteBtn)

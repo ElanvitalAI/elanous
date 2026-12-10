@@ -1,38 +1,39 @@
-# COORD-TEMPLATE-MK-UX (0.4.7): TC coordinator graph with MK scope.
+# MK 슈퍼 엘란 (mk-super-agent · 주소 MK) — CMO 조율자 · LOOP-AGENT v3 YAML plugin (에이전트별 TS 0).
+# MK-SUPER-ELAN-LIVE (CEO 12-09 16:4x «슈퍼 엘란으로» · 16:5x «손탭 다 은퇴 · 셋 다 바로 실전») — No shadow mode.
+# 몸통 = 공용 kind elan-organ.observe (src/kit/elan-organ/coordinator-observe.ts): 자기가 캡틴인 기관(graphs/loop-agents/_organs/mk)의
+# form.source(seat-cells:MK) → 기관 틱 → 가장 앞 빨강 → 처방 행(주인 · 문 · 기한 · 검증) → loop-scale-out.dispatch(손·함대·하니스 공급).
+# 옛 shadow-agreement.observe(그림자 일치율 승격 관문)는 CEO 지시로 관문 생략 — 자리(손탭) 은퇴 뒤 주소 MK 를 이 엘란이 승계한다.
+# 설계 = ~/elanous-hq/seat-state/OP/UX-MK-SUPER-ELAN-1209.md
 apiVersion: elanous/loop-agent@3
 authority: super
 manifest:
   name: mk-super-agent
-  version: 1.0.0
-  description: "MK coordinator for scoped work and decision agreement"
+  version: 2.0.0
+  description: "MK(CMO) 슈퍼 엘란 — 홈페이지·마케팅 자산 파이프라인 · 콘텐츠 캘린더 · 자산 생성 공급 · CEO 직통 채팅 면은 유지"
   requires:
     executor: loop-agent@3.2
     kits: [kpi, loop-scale-out]
-    node_kinds: [shadow-agreement.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
+    node_kinds: [elan-organ.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: mk-super-agent
-    kpis: [shadow_agreement_pct, shadow_agreement_samples, capsule_reassignments]
+    kpis: [organ_contract_breaches, capsule_reassignments]
     nodes: []
 identity:
   id: mk-super-agent
-  address: MK-SUPER-AGENT
+  address: MK
   rank: sub-coordinator
   soul: soul.md
 supervisor:
   duty: escalation-parent
 space: MK
-goal: "Coordinate MK work and measure agreement with MK decisions."
+goal: "MK 칸이 아직 컷 안 된 판에서 기다리지 않는다 — MK 기관(_organs/mk)이 가장 오래 기다린 칸에 처방(주인 · 문 · 기한 · 검증)을 붙여 손·함대·하니스로 보낸다"
 policies:
-  scope_assignments: 1
-  shadow_agreement_min_pct: 90
-  shadow_min_samples: 30
+  scope_assignments: 1   # scale-out leases only cells this seat owns (COORD-TEMPLATE-MK-UX)
+  organ_contract_breaches_max: 0   # the targets themselves live in the organ's contract (_organs/mk/organ.yaml policies) — one source
   capsule_reassignments_max: 5
   cost_act: 1
   max_per_tick: 5
-  shadow_window_h: 24
-  shadow_max_per_tick: 10
-  shadow_min_model_interval_min: 15
   cooldown_min: 5
   escalate_after_min: 60
   heartbeat_every_min: 10
@@ -59,22 +60,24 @@ scale:
   shard_by: cell+head
   lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
-  - { name: shadow_agreement_pct, at_least: $policies.shadow_agreement_min_pct, unit: "%", from: { file: shadow-agreement.json, path: report.agreementPct } }
-  - { name: shadow_agreement_samples, at_least: $policies.shadow_min_samples, unit: "count", from: { file: shadow-agreement.json, path: report.inScopeTotal } }
-  - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "count" }
+  - { name: organ_contract_breaches, at_most: $policies.organ_contract_breaches_max, unit: "건", from: { file: organ-observe.json, path: kpi.breaches } }
+  - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
 never_auto: &never
-  - "Assign or interfere with cells outside MK."
-  - "Merge pull requests or sign release evidence directly."
-  - "Publish external campaigns or run paid ads."
+  - "MK 밖 칸을 배정·간섭하지 않는다"
+  - "PR 머지·발행 영수 서명을 직접 하지 않는다"
+  - "외부 캠페인 게시·유료 광고 집행을 하지 않는다"
+  - "CEO 직지시 일(홈페이지 등)을 덮어쓰거나 재배정하지 않는다"
 soul:
-  purpose: "Coordinate MK work and record decision agreement."
+  purpose: "MK 도메인의 조율자 — 가장 오래 기다린 칸부터 처방을 붙여 손·함대·하니스로 공급하고, 실행 문은 조력 엘란에게 둔다"
   values:
-    - "Use the shared coordinator graph and scoped policy."
+    - "에이전트별 TS 0 — 공용 kind 와 YAML 선언만으로 동작한다"
+    - "처방 행(주인 · 문 · 기한 · 검증)만 쓰고 행동 문은 그 문의 주인 엘란 단독"
+    - "CEO 의 말은 접수(intake) — 직지시 일은 덮지 않는다"
   do_not: *never
-  voice: "Report sample count, agreement, excluded work, and capsule status."
+  voice: "짧고 사실 중심 한국어 · 기다리는 칸 수 · 가장 오래 기다린 칸 · 처방 · 주인 · 기한"
   serves:
-    - "MK coordinator"
-    - "OP escalation"
+    - "MK 브랜드·디지털 마케팅·프로모션 주인"
+    - "OP (L0)"
 wake:
   registered_as: mk-super-agent
   owner: MK
@@ -88,43 +91,32 @@ wake:
       max_wait_min: 10
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
-shadow_agreement:
-  target_seat: MK
-  in_scope_categories: [campaign, content, channel]
-  out_of_scope_owners: { assign: DSP }
-  sources:
-    - { kind: seat-mail, category: campaign }
-  min_samples: $policies.shadow_min_samples
-  agreement_min_pct: $policies.shadow_agreement_min_pct
-  window_h: $policies.shadow_window_h
-  max_per_tick: $policies.shadow_max_per_tick
-  min_model_interval_min: $policies.shadow_min_model_interval_min
 body:
-  entry_node: shadow
+  entry_node: organ
   terminal_nodes: [done]
   nodes:
-    - { node_id: shadow, kind: shadow-agreement.observe, max_visits: 1 }
+    - { node_id: organ, kind: elan-organ.observe, max_visits: 1 }
     - { node_id: dispatch, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: act, kind: loop-agent.act, max_visits: 1 }
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
-    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }
+    - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS
     - { node_id: reflect, kind: reflect, optional: true }
     - { node_id: plan, kind: plan, optional: true }
     - { node_id: learn_kh, kind: learn-knowhow, optional: true }
     - { node_id: retro, kind: retro, optional: true }
     - { node_id: done, kind: gate }
   edges:
-    - { from: shadow, on: outcome, map: { ok: dispatch, breach: dispatch, unknown: dispatch, off: finish, error: finish } }
+    - { from: organ, on: outcome, map: { ok: dispatch, breach: dispatch, unknown: dispatch, off: finish, error: finish } }
     - { from: dispatch, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
     - { from: finish, on: outcome, map: { ok: risk-respond } }
-    - { from: risk-respond, on: outcome, map: { ok: done } }
+    - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:
-  - { id: record-shadow, channel: self, target: self, serves: [shadow_agreement_pct], cost: $policies.cost_act, default: true }
+  - { id: prescribe-front-red, channel: self, target: self, serves: [organ_contract_breaches], cost: $policies.cost_act, default: true }
   - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }
 voice:
   channel: loop:mk-super-agent

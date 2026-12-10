@@ -11,7 +11,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Missing design entry is visible as a failure',
   async run(ctx) {
     const table = readSimWorldExpectTable(expectFile);
-    const expectation = resolveSimWorldExpectation(table, null, 'design', 'DESIGN-PICK-TO-LAYER', ctx.engine);
+    const tableWithoutEntry = {
+      ...table,
+      entries: Object.fromEntries(Object.entries(table.entries).filter(([key]) => key !== entry)),
+    };
+    const expectation = resolveSimWorldExpectation(tableWithoutEntry, null, 'design', 'DESIGN-PICK-TO-LAYER', ctx.engine);
     const verdict = judgeSimWorldScenario({ ...expectation, actual: 'pass', observedReason: null });
     ctx.recorder.step('design-entry-expectation');
     ctx.recorder.event('design.entry-verdict', { entry, expected: expectation.expected, verdict });

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-TIMELINE-WIRED": { "expect": "green", "reason": "Three consecutive tools render a timeline with statuses.", "greenSince": "2026-12-09" },
+    "desktop/CHAT-TIMELINE-SINGLE-PILL": { "expect": "green", "reason": "A single tool keeps its pill.", "greenSince": "2026-12-09" },
+    "desktop/CHAT-TIMELINE-EVENT": { "expect": "green", "reason": "ACP tool updates reach the real chat renderer.", "greenSince": "2026-12-09" }
+  }
+}

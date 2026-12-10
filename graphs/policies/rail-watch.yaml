@@ -1,0 +1,13 @@
+# rail-watch (graphs/triggers/rail-watch.yaml · src/land-graph/rail-watch.ts) — RAIL-WATCH-ROLLBACK (OP 12-09 19:1x).
+# S: rail-canary (auto rollback of a regressed installed build) was retired by the 12-09 census; rail-watch already detected the
+#    regression and wrote revert commands but never acted — detect and act lived in two places, and the act had no owner.
+# A: rail-watch acts too — confirm on the same build → roll back to install.json previous (the existing self-update door) → Rx row
+#    → the next tick verifies. Only a rail install rolls back; a person's manual install is never touched. No service restart here
+#    (installed services follow install.json through their own upgrade watch) — never a land-train-serve kickstart.
+rollback:
+  enabled: true
+  confirm_reads: 2          # Source: rail-canary confirm_reads (two re-reads before a rollback) — a flake never rolls back
+  max_per_day: 2            # Source: rail-canary «빌드당 되돌림 1회» ⊕ the 2-hourly rail — two bad rails in a day is a card, not a third rollback
+  cooldown_min: 60          # Source: one rail interval apart (2-hourly rail ÷ 2) — a second rollback right after the first is a card
+  verify_min: 10            # Source: rail-canary goal «실패 확인 후 10분 안에» — the next tick (10-min cron) must verify
+  rail_source_pattern: 'rail-edge'   # install.json `source` of a rail install (the rail's work tree) — anything else = manual

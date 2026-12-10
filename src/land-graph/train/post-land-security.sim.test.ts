@@ -9,7 +9,9 @@ import { runLandTrain, type TrainPorts } from './body.js';
 import { livePorts, loadLandTrainPolicyFile } from './live.js';
 import { parseLandTrainPolicy, type Car } from './plan.js';
 
-test('three train lands feed two post-land reviews and one security FU', async () => {
+// SECURITY-REVIEW-POST-LAND-ALIGN: the window pass scores each land first — #102 (no security-4 file) closes below the threshold
+// without a review (was: reviewed anyway); the window itself is proven in land/SECURITY-POST-LAND-WINDOW-FU.
+test('three train lands feed one check-scored post-land review and one security FU', async () => {
   const root = mkdtempSync(join(tmpdir(), 'train-security-fu-'));
   try {
     // The only merge command runs this fixture. The scratch repo has no remote.
@@ -70,6 +72,7 @@ test('three train lands feed two post-land reviews and one security FU', async (
       terra: pr => reviews.get(pr) ?? null,
       postLandPolicy: { ...sec.postLand, receiptLine: sec.receiptLine },
       postLandReview: pr => { requested.push(pr); return `review-${pr}`; },
+      postLandWindow: () => true,
       post: (_, body) => { posts.push(body); },
       land: async () => { throw new Error('post-land cannot merge'); },
       record: () => {},
@@ -79,21 +82,21 @@ test('three train lands feed two post-land reviews and one security FU', async (
       event: 'landed', why: 'resumed: merged before crash',
     });
     await tickLand(deps);
-    expect(requested.sort()).toEqual([101, 102]);
+    expect(requested.sort()).toEqual([101]);
     expect(readLedger(root)).toContainEqual(expect.objectContaining({
       event: 'post-land-review-recovered', pr: 102, head: queue[1]!.head, why: `${sec.receiptLine} · land-train`,
     }));
-    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 2 · 보안 FU 대기 0 · 최고 점수 0');
+    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 1 · 보안 FU 대기 1 · 최고 점수 1');
     reviews.set(101, { verdict: 'fail', securityFindings: ['auth: missing guard', 'auth: unchecked target'] });
     reviews.set(102, { verdict: 'fail', securityFindings: ['unclassified finding'] });
     await tickLand(deps);
     await tickLand(deps);
-    expect(requested.sort()).toEqual([101, 102]);
+    expect(requested.sort()).toEqual([101]);
     expect(readLedger(root).filter(r => r.event === 'post-land-reviewed').map(r => [r.pr, r.why]).sort()).toEqual([
-      [101, 'security-fu score 1'], [102, 'clear · verdict fail · score 0.5'],
+      [101, 'security-fu score 1'], [102, 'clear · check score 0 < 0.6 · no security review'],
     ]);
     expect(readSecurityFuQueue(root)).toEqual([expect.objectContaining({
-      pr: 101, head: queue[0]!.head, score: 1, findingsRef: `101@${queue[0]!.head}`, owner: 'author', cc: 'OP', state: 'open',
+      pr: 101, head: queue[0]!.head, score: 1, findingsRef: `101@${queue[0]!.head}`, owner: 'TC', author: 'author', cc: 'OP', state: 'open',
     })]);
     expect(posts.filter(body => /revert|post-land security/i.test(body))).toEqual([]);
     expect(readLedger(root).filter(r => r.pr === 102 && r.event === 'landed')).toHaveLength(1);

@@ -1,0 +1,40 @@
+# OP organ — landing auditor member, live on the HQ (OP-ELAN-LANDING-AUDITOR · graphs/policies/op-landing-audit.yaml · no shadow mode).
+# Every hour at :23 (the minute Claude OP's hand audit ran — it is removed from Claude OP's cron when this lands): the last window of
+# refusals → top classes → each class heals itself through its owner's door (repair lane · request rows · pregate elsewhere) →
+# the next audit verifies the first class → not shrunk = the succession. One audit row per run in
+# {stateRoot}/elan/organs/op/landing-audit.jsonl. Nodes: agent (cmd) = the audit · judge = this run wrote its row · autopsy = a failed
+# run's class row.
+graph_id: op-landing-auditor
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:steward-mail@1', role: observer, scope: run, authority: [hitl] }
+loop:
+  title: OP 기관 착지 감사 — 거절 상위 → 분류별 힐링 → 다음 감사 검증 → 승계
+  root: OP
+  managed_by: trigger-registry
+  description: >-
+    Every hour: the OP organ's landing auditor reads the last window of the train and land-graph ledgers, heals each refusal class
+    through its owner's door, verifies the previous first class and hands a class that did not shrink to the next owner.
+  owner: COS
+  trigger:
+    cron: '23 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/elan/organs/op/landing-audit.jsonl'
+  failure:
+    goal_deadline_min: 15
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: run
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: run, kind: agent, recipe: 'cmd:op-landing-audit-run', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:op-landing-audit-verify', max_visits: 1 }
+  - { node_id: autopsy, kind: agent, recipe: 'cmd:op-landing-audit-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
+  - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

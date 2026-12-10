@@ -21,6 +21,10 @@ export interface StemPolicy {
   readonly hosts: readonly string[];
   readonly refuseHosts: readonly string[];
   readonly maxJobsPerCell: number;
+  /** pool.reset_on_release: the reset steps a cell runs between jobs (sequential reuse needs them). */
+  readonly resetOnRelease: readonly string[];
+  /** pool.reset_failure: what happens when a reset step fails — 'terminate' (apoptosis) is the only legal value. */
+  readonly resetFailure: 'terminate';
   readonly idleZeroMinutes: number;
   readonly runawayMax: number;
   readonly runawayWindowMin: number;
@@ -51,8 +55,13 @@ export function stemPolicyFrom(p: HematopoiesisPolicy): StemPolicy {
     if (!lineages[r.lineage]) throw new Error(`Invalid hematopoiesis recipe ${r.id}: lineage ${r.lineage} is not declared`);
     recipes[r.id] = r.lineage;
   }
+  const resetOnRelease = pool.reset_on_release as string[];
+  if (!Array.isArray(resetOnRelease) || resetOnRelease.length === 0) throw new Error('Invalid hematopoiesis pool.reset_on_release: expected a non-empty list of reset steps');
+  const resetFailure = pool.reset_failure;
+  if (resetFailure !== 'terminate') throw new Error(`Invalid hematopoiesis pool.reset_failure: expected terminate, got ${String(resetFailure)}`);
   return {
     hosts: pool.hosts as string[], refuseHosts: pool.refuse_hosts as string[], maxJobsPerCell: num(pool.max_jobs_per_cell, 'pool.max_jobs_per_cell', 1),
+    resetOnRelease, resetFailure,
     idleZeroMinutes: num(cyto.idle_zero_minutes, 'cytokines.idle_zero_minutes'),
     runawayMax: num(pool.runaway_max, 'pool.runaway_max', 1), runawayWindowMin: num(pool.runaway_window_min, 'pool.runaway_window_min', 1),
     lineages, recipes,
@@ -259,6 +268,38 @@ export async function runCytokineTick(ports: CytokineTickPorts): Promise<{ reado
   }
   if (run.status !== 'done' || run.path.at(-1) !== 'done') throw new Error(`cytokine graph failed: ${run.status} ${run.path.join(' → ')}`);
   return { path: run.path };
+}
+
+// ── cell reset on release: sequential reuse · apoptosis on reset failure (ELAN-HSC-POOL-4) ───────────────────────────────
+
+export type ResetStepFn = (cell: StemCell, step: string) => Promise<void> | void;
+
+export interface ResetOutcome {
+  readonly cellId: string;
+  /** 'reused' = every reset step ran · 'apoptosis' = a reset step failed and reset_failure:terminate killed the cell. */
+  readonly outcome: 'reused' | 'apoptosis';
+  readonly failedStep?: string;
+  readonly error?: string;
+}
+
+/**
+ * pool.reset_on_release — the price of sequential recipe reuse: a differentiated cell runs every reset step
+ * (clean_worktree · revoke_temporary_credentials · record_state) between jobs before it may take another recipe.
+ * A reset step that throws ⇒ pool.reset_failure:terminate ⇒ apoptosis — the cell is removed, never reused,
+ * and the failure is reported (never swallowed: a cell that cannot clean itself is not a warm cell anymore).
+ */
+export async function resetCell(c: StemCell, policy: StemPolicy, step: ResetStepFn, ledger?: (row: Record<string, unknown>) => void): Promise<ResetOutcome> {
+  for (const s of policy.resetOnRelease) {
+    try {
+      await step(c, s);
+    } catch (e) {
+      const error = String(e instanceof Error ? e.message : e).slice(0, 240);
+      ledger?.({ event: 'elan.stem.apoptosis', cell: c.id, lineage: c.lineage, step: s, error });
+      return { cellId: c.id, outcome: 'apoptosis', failedStep: s, error };
+    }
+  }
+  ledger?.({ event: 'elan.stem.reset', cell: c.id, lineage: c.lineage, steps: policy.resetOnRelease });
+  return { cellId: c.id, outcome: 'reused' };
 }
 
 // ── the train's needs-merge repair edge (intake.repair_body) ──────────────────────────────────────────────────────────────

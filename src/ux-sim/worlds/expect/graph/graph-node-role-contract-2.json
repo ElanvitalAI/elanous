@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-NODE-ROLE-CONTRACT-2": {
+      "expect": "green",
+      "reason": "Entry and dispatch-pod declare explicit observer roles consistent with their read-only behavior and reject driver mislabeling.",
+      "greenSince": "2026-12-08 GRAPH-NODE-ROLE-CONTRACT-2"
+    }
+  }
+}

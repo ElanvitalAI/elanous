@@ -1,0 +1,9 @@
+apiVersion: elanous/immune@1
+antibody:
+  treatments_min: 3
+  window_days: 7
+  maturity_max: 3
+  owner: GUARDIAN
+  cell: immune
+  files:
+    - src/kit/immune

@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GhGovernorRefusal, activeCooldown, governorHome, type GhGovernorPolicy } from './index.js';
+import { memoizeGit } from '../hq-git-offload/index.js';
 
 export interface OpenPrRecord {
   readonly number: number; readonly headRefOid: string; readonly headRefName?: string; readonly baseRefName?: string;
@@ -305,7 +306,8 @@ export function sleepSync(ms: number): void {
 export interface LocalGitRun { readonly status: number | null; readonly stdout: string; readonly stderr: string }
 export type LocalGitRunner = (cwd: string, args: readonly string[], timeoutMs: number) => LocalGitRun;
 
-export const defaultLocalGitRunner: LocalGitRunner = (cwd, args, timeoutMs) => {
+// HQ-GIT-FETCH-OFFLOAD ②: pure SHA-keyed reads (diff A...B · merge-base · rev-list --count) ride the shared git-read cache.
+export const defaultLocalGitRunner: LocalGitRunner = memoizeGit((cwd: string, args: readonly string[], timeoutMs?: number) => {
   const r = spawnSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -316,7 +318,7 @@ export const defaultLocalGitRunner: LocalGitRunner = (cwd, args, timeoutMs) => {
     stdout: String(r.stdout ?? ''),
     stderr: `${r.stderr ?? ''}${r.error ? String(r.error) : ''}`,
   };
-};
+}) as LocalGitRunner;
 
 export interface LocalGitFailureRecord { readonly at: number; readonly reason: string }
 export interface LocalGitRecoveryRecord { readonly at: number; readonly fromFailureAt: number; readonly previousReason: string }

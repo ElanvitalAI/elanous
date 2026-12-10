@@ -1,0 +1,106 @@
+# elan-contract@2 — the `v2:` block every Elan (loop agent · organ · plugin elan) declares.
+# Design = 내부 문서 `ELAN-V2` §5 (cell ELAN-AUTONOMY-CONTRACT-V2). Numbers live in $policies only.
+# Structural checks are here; the cross-file lint (V1 KPI tree node · V7 door registry · V8 liaison-map actor ·
+# V13 world ledger) belongs to the kernel lint `eln elan lint --v2` (child cell ELAN-V2-LINT-KERNEL).
+$schema: https://json-schema.org/draft/2020-12/schema
+title: elan-contract@2
+type: object
+required: [kpi, perception, triage, actors, succession, memory, brain, body_scope]
+additionalProperties: false
+properties:
+  kpi:
+    type: object
+    required: [target_ref, counts]
+    additionalProperties: false
+    properties:
+      target_ref: { type: string, pattern: '^kpi-tree:\S+$' }  # V1 — the target comes from the parent node · never self-set
+      counts: { type: array, minItems: 1, items: { $ref: '#/$defs/text' } }  # V3 — proof/receipt kinds · bulk sources are refused by the lint
+      local_knobs:
+        type: array
+        items:
+          type: object
+          required: [name, clamp, budget]
+          additionalProperties: false
+          properties:
+            name: { $ref: '#/$defs/text' }
+            clamp: { $ref: '#/$defs/policyRef' }  # V4
+            budget:
+              type: object
+              required: [max_changes, window_min, freeze_after_no_effect]
+              additionalProperties: false
+              properties:
+                max_changes: { $ref: '#/$defs/countOrPolicy' }
+                window_min: { $ref: '#/$defs/countOrPolicy' }
+                freeze_after_no_effect: { $ref: '#/$defs/countOrPolicy' }
+  perception:
+    type: object
+    required: [required_inputs]
+    additionalProperties: false
+    properties:
+      required_inputs:  # V5 — a stale or missing input is an observation defect, never a green
+        type: array
+        minItems: 1
+        items:
+          type: object
+          required: [id, max_age_min]
+          additionalProperties: false
+          properties:
+            id: { $ref: '#/$defs/text' }
+            max_age_min: { $ref: '#/$defs/countOrPolicy' }
+  triage:
+    type: object
+    required: [vocabulary, fix_layer]
+    additionalProperties: false
+    properties:
+      vocabulary:  # V6 — fixed buckets per organ · must carry `unknown`
+        type: array
+        minItems: 2
+        contains: { const: unknown }
+        items: { type: string, pattern: '^[a-z0-9][a-z0-9.-]*$' }
+      fix_layer: { const: required }  # every triage row carries plugin-def | system | both
+  actors:
+    type: object
+    required: [doors]
+    additionalProperties: false
+    properties:
+      doors:  # V7 — action door ids this elan owns · empty = it can only diagnose (its prescriptions go to others)
+        type: array
+        items:
+          oneOf:
+            - { type: string, pattern: '^[a-z0-9][a-z0-9.-]*$' }
+            - type: object
+              required: [id, treg_guard]
+              additionalProperties: false
+              properties:
+                id: { type: string, pattern: '^[a-z0-9][a-z0-9.-]*$' }
+                treg_guard: { enum: [none, destructive, paid, security] }  # V10
+  succession:  # V9 — role addresses (liaison-map actor keys) · ends at OP or DIRECTOR · no self
+    type: array
+    minItems: 1
+    items: { type: string, pattern: '^[A-Z][A-Z0-9-]*$' }
+  memory:
+    type: object
+    required: [write_hook]
+    additionalProperties: false
+    properties:
+      write_hook: { $ref: '#/$defs/text' }  # V11
+  brain:  # V12
+    type: object
+    additionalProperties: false
+    oneOf:
+      - { required: [tier], not: { required: [reflex_only] } }
+      - { required: [reflex_only], properties: { reflex_only: { const: true } }, not: { required: [tier] } }
+    properties:
+      tier: { $ref: '#/$defs/text' }  # uses.yaml grade (brain-base · brain-high · apex)
+      reflex_only: { type: boolean }
+  body_scope:  # V13 — `body:` already means the graph body; this is what the elan owns in the world ledger
+    type: array
+    minItems: 1
+    items: { type: string, pattern: '^[a-z-]+:\S+$' }
+$defs:
+  text: { type: string, pattern: '\S' }
+  policyRef: { type: string, pattern: '^\$policies\.\S+$' }
+  countOrPolicy:
+    oneOf:
+      - { type: integer, minimum: 1 }
+      - { $ref: '#/$defs/policyRef' }

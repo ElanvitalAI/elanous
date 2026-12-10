@@ -5,6 +5,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { actualGatePodImageDigest, gateBaselineReceipt, gateEnvFingerprint, gateGraphPins, gateSourcePins } from './gate-baseline-receipt';
+import { loadNoSpinPolicy } from '../../src/land-graph/no-spin/policy';
+import { createShardCarry, type CarryCar } from '../../src/land-graph/no-spin/verdict-carry';
+import { createReceiptIdentity, loadReceiptIdentityPolicy } from '../../src/kit/receipt-identity';
+import { gitAt } from '../../src/git-fs/smart-run';
 
 const roots: string[] = [];
 const sha = 'a'.repeat(40);
@@ -110,6 +114,52 @@ test('an unresolved failure attribution recheck cannot mint or mislabel a reusab
       baselineResult: 'completed', targetFiles: ['src/a.test.ts'] } }))
     .toMatchObject({ valid: false, reason: 'failure attribution unresolved after baseline recheck (completed): summary=39, observed=78, identified=39',
       attributionRecheck: { summary: 39, observed: 78, identified: 39, baselineResult: 'completed', targetFiles: ['src/a.test.ts'] } });
+});
+
+test('verdict receipts reuse the same own-diff identity and invalidate changed identities or base touches', () => {
+  const repo = root();
+  const git = (...args: string[]) => {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test');
+  mkdirSync(join(repo, 'src'));
+  writeFileSync(join(repo, 'src/feature.ts'), 'base\n');
+  git('add', '.'); git('commit', '-qm', 'base');
+  const main1 = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', main1);
+  writeFileSync(join(repo, 'src/feature.ts'), 'base\nchange\n');
+  git('add', '.'); git('commit', '-qm', 'old');
+  const oldHead = git('rev-parse', 'HEAD');
+  git('commit', '--amend', '-qm', 'same patch, new commit');
+  const sameDiffHead = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'src/feature.ts'), 'base\ndifferent\n');
+  git('add', '.'); git('commit', '--amend', '-qm', 'changed patch');
+  const changedDiffHead = git('rev-parse', 'HEAD');
+  git('checkout', '--detach', '-q', main1);
+  writeFileSync(join(repo, 'src/feature.ts'), 'base\nbase touch\n');
+  git('add', '.'); git('commit', '-qm', 'base touch');
+  const main2 = git('rev-parse', 'HEAD');
+  const identity = createReceiptIdentity({ git: gitAt(repo), policy: loadReceiptIdentityPolicy });
+  expect(sameDiffHead).not.toBe(oldHead);
+  const cars = (head: string): CarryCar[] => [{ pr: 17, head, files: ['src/feature.ts'] }];
+  const make = () => createShardCarry({
+    policy: () => loadNoSpinPolicy().carry,
+    sameIdentity: (_pr, oldValue, newValue) => identity.carries('pregate-green', oldValue, newValue).same,
+    baseChanged: (oldBase, newBase) => git('diff', '--name-only', oldBase, newBase).split('\n').filter(Boolean),
+  });
+  const record = (carry: ReturnType<typeof make>) => carry.record('tsc', main1, '6'.repeat(40), cars(oldHead),
+    { verdict: 'green', detail: 'measured' }, 0);
+
+  const unchanged = make();
+  record(unchanged);
+  expect(unchanged.lookup('tsc', main1, cars(sameDiffHead), 1)?.via).toBe('same-main');
+  expect(unchanged.lookup('tsc', main1, cars(changedDiffHead), 1)).toBeNull();
+
+  const touched = make();
+  record(touched);
+  expect(touched.lookup('tsc', main2, cars(sameDiffHead), 1)).toBeNull();
 });
 
 test('graph and recipe pins come from the exact release graph run state', () => {

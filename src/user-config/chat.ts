@@ -1,4 +1,4 @@
-import { loadAutoCompactPolicy } from './auto-compact-policy.js';
+import { loadChatAutoCompactPolicy } from './chat-auto-compact-policy.js';
 import { clampNum, positiveIntOr, str } from './coercion.js';
 
 // ── Chat presentation ───────────────────────────────────────────────
@@ -156,7 +156,12 @@ export const CHAT_DEFAULTS: ChatConfig = {
     retentionDays: 7,
     previewLines: 8,
   },
-  autoCompact: loadAutoCompactPolicy(),
+  autoCompact: {
+    enabled: true,
+    partial: true,
+    workingBudgetTokens: 256_000,
+    ...loadChatAutoCompactPolicy(),
+  },
   compact: {
     verifyProbe: false,
     archiveEnabled: true,

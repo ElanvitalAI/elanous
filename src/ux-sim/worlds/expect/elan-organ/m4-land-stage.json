@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M4-LAND-STAGE-STALE-DIVERT": {
+      "expect": "green",
+      "reason": "A real trigger tick records main-first and a slot decision with a receipt.",
+      "greenSince": "2026-12-08"
+    },
+    "elan-organ/M4-LAND-STAGE-OWNERSHIP": {
+      "expect": "green",
+      "reason": "E1: TRAIN-MANAGER owns execution — the captain's real trigger tick leaves the train ledger byte-identical and writes one decision row.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

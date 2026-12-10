@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-RUNNER-OWN-TREE-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-09 LAND-RUNNER-OWN-TREE-1 (this PR)",
+      "reason": "Records the exported runDocsLand RED caller-checkout regression baseline and preserves literal validation rejections (mismatched docs branch / published tag) using isolated temp repositories and CommandRunner doubles across seeds 1..5"
+    }
+  }
+}

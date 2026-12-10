@@ -27,7 +27,8 @@ kinds:
     slots: 1
     timeout_min: 10
     priority: 2.5
-    min_share: 1
+    min_share: 4               # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09 22:5x · queue 140 · running 0–1): pregate (2) took every shared host slot
+                               # past one pr-facts launch a pass — the judge lane starved with room 10. ~1-min runs · 4 a pass keeps the butler fed.
     retry_after_min: 60
     max_attempts: 2
     host_registry: true
@@ -161,6 +162,9 @@ capacity:
   request_ttl_min: 10          # an unanswered request expires by itself (the guardian writes «expired»)
   lease_ttl_min: 120           # one granted lease (the lease graph drains it at its end · a scale-down hands it back earlier)
   slots_per_host: 2            # slots one leased host adds to the lane room
+  refusal_incident:            # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09 21:39–23:0x: «빈 후보 호스트 없음» every 10 min · nobody escalated):
+    count: 3                   # this many refused scale-ups of one lane …
+    window_min: 30             # … inside this window = one incident to GUARDIAN (owner · ladder deadline) — never silent
   flap:                        # 12-01: a cloud host whose issue window closed failed its ready check again and again
     fails_max: 2               # this many come-up failures of one host inside window_min …
     window_min: 60

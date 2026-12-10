@@ -1,0 +1,19 @@
+graph_id: land-stage-captain
+version: 1
+unit: { inputs: [], outputs: [], exits: [done, failed] }
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, kind: agent, recipe: 'cmd:organ-stage-observe', max_visits: 1 }
+  - node_id: receipt
+    kind: kit:receipt
+    recipe: none
+    max_visits: 1
+    input:
+      action: append
+      details: '$observe.result'
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: receipt, error: failed } }
+  - { from: receipt, on: outcome, map: { ok: done, fail: failed } }

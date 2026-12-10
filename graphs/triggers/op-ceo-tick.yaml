@@ -1,0 +1,35 @@
+# OP organ — the CEO tick, live on the HQ (OP-ELAN-THINK-LAYER · graphs/policies/op-mandate.yaml · no shadow mode).
+# Every 15 min: observe the required inputs (the guardian's diagnosis first) → the largest deviation → one heal inside the mandate
+# through its door (an order to the owner · a report request · a missing-organ cell · a crown card only when irreversible) → the next
+# tick verifies it and climbs the ladder on a repeat. One row per tick in {stateRoot}/elan/organs/op/ceo-ticks.jsonl.
+graph_id: op-ceo-tick
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: OP 기관 CEO 틱 — 관측 → 인지 → 힐링(위임장) → 다음 틱 검증
+  root: OP
+  managed_by: trigger-registry
+  description: >-
+    Every 15 min the OP organ reads the guardian's diagnosis, the KPI tree and every Elan's report, picks the largest deviation and
+    runs one action inside its mandate through a real door; the next tick verifies it.
+  owner: OP
+  trigger:
+    cron: '*/15 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/elan/organs/op/ceo-ticks.jsonl'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: run
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: run, kind: agent, recipe: 'cmd:op-ceo-tick-run', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:op-ceo-tick-verify', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: verify, fail: verify, error: failed } }
+  - { from: verify, on: outcome, map: { ok: done, fail: failed, error: failed } }

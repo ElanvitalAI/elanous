@@ -6,6 +6,11 @@
       "greenSince": "LOOP-V4-WAVE2",
       "reason": "a stopped GUARDIAN pulse opens exactly one RUN-DOCTOR incident at the duty deadline"
     },
+    "guardian/LOOP-V4-WAVE2-GUARDIAN": {
+      "expect": "green",
+      "greenSince": "LOOP-V4-WAVE2-GUARDIAN",
+      "reason": "GUARDIAN completes main pulse inside pulse_budget_sec (deferring late inline subs and never waiting in sub_detached=1 mode), executes subs as detached child jobs with visible budget/jobs/KPI state on last-pulse.json, and opens one RUN-DOCTOR incident when stalled across seeds 1-5"
+    },
     "guardian/GRD-PATROL-ZOMBIE": {
       "expect": "green",
       "greenSince": "2026-11-28 GUARDIAN-SUBS sim (this PR)",

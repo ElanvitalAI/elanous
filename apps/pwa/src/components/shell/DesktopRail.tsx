@@ -1,0 +1,151 @@
+'use client';
+
+// DESKTOP-RAIL-EMOJI-MENU (polish goal · Figma xq2JyLt9… Page 1 · 5:55 · 11:75) — the desktop window's left rail, drawn in the
+// order graphs/policies/desktop-menu-tree.yaml `rail:` lists it: Home · Chat · Terminal · Browser · Design · Rooms (disabled)
+// · Apps · Utilities · Automations · Settings. No code constant decides the order, the glyphs or which item is inert.
+// Older destinations (Overview · Work · Copilot · Project · Agents · Space) are kept INSIDE their rail item (`inside:`) and
+// list under it while you are in that item; the Utilities registry lists under Utilities the same way.
+// Stable ids: data-el="desktop.rail.<id>" on every row · data-el="desktop.rail.<id>.inside.<child id>" on what is inside.
+import Link from 'next/link';
+import { LayoutGrid, type LucideIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
+import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
+import { desktopModeView, DESKTOP_MODE_QUERY, SELECT_DESKTOP_MODE_EVENT, type DesktopSpace } from '@/lib/desktop-space';
+import { PinnedApps } from '@/components/apps/PinnedApps';
+import { desktopRailOwner, desktopRailRows, desktopRailTarget, type DesktopRailEntry, type DesktopRailRow } from '../../../../../src/maturity/desktop-menu-tree';
+import { shownUtilities, utilityHref } from '../../../../../src/maturity/desktop-utilities';
+import { DESKTOP_RAIL_EXTRA_ITEMS, SIDEBAR_NAV_ITEMS } from './sidebar-nav-items';
+
+/** An item without an emoji (an advanced route) keeps its screen icon. */
+const SCREEN_ICON: ReadonlyMap<string, LucideIcon> = new Map([...DESKTOP_RAIL_EXTRA_ITEMS, ...SIDEBAR_NAV_ITEMS].map((item) => [item.href, item.icon]));
+
+interface Props {
+  current: string;
+  search: string;
+  compact: boolean;
+  advanced: boolean;
+  enterprise: boolean;
+  desktopMode: DesktopSpace;
+  needsYou: number;
+  onNavigate?: () => void;
+  onAction: (entry: DesktopRailEntry) => void;
+}
+
+const plainClick = (event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }): boolean =>
+  event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+
+export function DesktopRail({ current, search, compact, advanced, enterprise, desktopMode, needsYou, onNavigate, onAction }: Props) {
+  const context = { advanced, enterprise };
+  const rows = desktopRailRows(DESKTOP_MENU_TREE, context);
+  const utilities = shownUtilities(DESKTOP_UTILITIES, context);
+  const project = new URLSearchParams(search).get('project');
+  // «You are here»: the cells page (/chat) answers by its mode (Chat or Terminal); /utility by Utilities; else the owner.
+  const here = current === '/chat' ? (desktopModeView(desktopMode).activeEntry === '/term' ? 'terminal' : 'chats')
+    : current === '/utility' || utilities.some((u) => !utilityHref(u).startsWith('/utility') && current === utilityHref(u).replace(/\/+$/, '')) ? 'utilities'
+      : desktopRailOwner(DESKTOP_MENU_TREE, current)?.id;
+
+  const glyph = (entry: DesktopRailEntry, active: boolean) => {
+    if (entry.emoji) return <span aria-hidden data-rail-emoji className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[15px] leading-none">{entry.emoji}</span>;
+    const Icon = SCREEN_ICON.get(entry.route) ?? LayoutGrid;
+    return <Icon className={cn('h-4 w-4 shrink-0', active ? 'text-primary' : 'text-current')} />;
+  };
+  const rowClass = (active: boolean, disabled = false) => cn('flex w-full items-center rounded-md text-sm transition-colors',
+    compact ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2',
+    disabled ? 'cursor-not-allowed text-sidebar-foreground/35'
+      : active ? 'bg-primary/15 text-foreground font-semibold ring-1 ring-primary/40'
+        : 'text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground');
+
+  const hrefOf = (entry: DesktopRailEntry): string => {
+    const target = desktopRailTarget(entry, { project, firstUtilityHref: utilities[0] ? utilityHref(utilities[0]) : null, modeQuery: DESKTOP_MODE_QUERY });
+    return target.kind === 'link' ? target.href : entry.route;
+  };
+
+  const renderRow = ({ entry, inside }: DesktopRailRow) => {
+    const active = here === entry.id;
+    const badge = (entry.id === 'home' || entry.route === '/work') && needsYou > 0;
+    const title = entry.disabled ? `${entry.label} — coming soon` : entry.shortcut ? `${entry.label} (${entry.shortcut})` : entry.label;
+    let control;
+    if (entry.disabled) {
+      // Inert: drawn and focusable (it is on the canonical screen) but a click or Enter does nothing.
+      control = (
+        <button type="button" data-el={`desktop.rail.${entry.id}`} aria-disabled="true" title={title} aria-label={title}
+          onClick={(event) => event.preventDefault()} className={rowClass(false, true)}>
+          {glyph(entry, false)}
+          {!compact && entry.label}
+        </button>
+      );
+    } else if (entry.action) {
+      control = (
+        <button type="button" data-el={`desktop.rail.${entry.id}`} data-elanous-rail-action={entry.id} onClick={() => onAction(entry)} title={title} aria-label={title}
+          aria-keyshortcuts={entry.shortcut === '⌘⇧B' ? 'Meta+Shift+B' : undefined} className={rowClass(false)}>
+          {glyph(entry, false)}
+          {!compact && entry.label}
+          {!compact && entry.shortcut && <kbd className="ml-auto text-[10px] text-sidebar-foreground/50">{entry.shortcut}</kbd>}
+        </button>
+      );
+    } else {
+      const mode = entry.id === 'chats' ? 'chat' : entry.id === 'terminal' ? 'terminal' : null;
+      control = (
+        <Link href={hrefOf(entry) as never} data-el={`desktop.rail.${entry.id}`} aria-current={active ? 'page' : undefined} title={title} aria-label={title}
+          onClick={(event) => {
+            // On the cells page Chat and Terminal are modes of one page: switch in place.
+            if (mode && current === '/chat' && plainClick(event)) {
+              event.preventDefault();
+              window.dispatchEvent(new CustomEvent(SELECT_DESKTOP_MODE_EVENT, { detail: mode }));
+            }
+            onNavigate?.();
+          }}
+          className={rowClass(active)}>
+          {glyph(entry, active)}
+          {!compact && entry.label}
+          {badge && (
+            <span data-elanous-rail-badge="work" aria-label={`${needsYou} need you`} title={`${needsYou} need you`}
+              className={cn('rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-black', compact ? 'absolute right-0.5 top-0.5' : 'ml-auto')}>
+              {needsYou}
+            </span>
+          )}
+        </Link>
+      );
+    }
+    const open = active && !compact;
+    const insideLinks = entry.id === 'utilities'
+      ? utilities.map((u) => ({ id: u.id, label: u.title, href: utilityHref(u), on: current === '/utility' ? new URLSearchParams(search).get('id') === u.id : current === utilityHref(u).replace(/\/+$/, '') }))
+      : inside.map((child) => ({ id: child.id, label: child.label, href: child.route, on: current === child.route }));
+    return (
+      <li key={entry.id} className="group/nav relative" data-rail-row={entry.id}>
+        {control}
+        {open && insideLinks.length > 0 && (
+          <ul data-el={`desktop.rail.${entry.id}.inside`} className="ml-5 mt-1 space-y-0.5 border-l border-sidebar-border pl-2">
+            {insideLinks.map((link) => (
+              <li key={link.id}>
+                <Link href={link.href as never} data-el={`desktop.rail.${entry.id}.inside.${link.id}`} aria-current={link.on ? 'page' : undefined}
+                  onClick={() => onNavigate?.()}
+                  className={cn('flex items-center rounded px-2 py-1 text-xs transition-colors',
+                    link.on ? 'bg-primary/10 font-semibold text-foreground' : 'text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground')}>
+                  {link.label}
+                  {link.href === '/work' && needsYou > 0 && <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-4 text-black">{needsYou}</span>}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {/* DESKTOP-APPS-FIND-RUN — the last apps run, pinned under Apps (one click runs again). */}
+        {!compact && entry.route === '/apps' && <PinnedApps onNavigate={onNavigate} />}
+      </li>
+    );
+  };
+
+  return (
+    <>
+      <div className={cn('flex-1', compact ? 'px-1 py-2' : 'px-2 py-3')}>
+        <ul data-el="desktop.rail" data-elanous-rail-top className="space-y-1">{rows.top.map(renderRow)}</ul>
+      </div>
+      {rows.bottom.length > 0 && (
+        <ul data-elanous-rail-bottom className={cn('mt-auto space-y-1 border-t border-sidebar-border', compact ? 'px-1 py-2' : 'px-2 py-2')}>
+          {rows.bottom.map(renderRow)}
+        </ul>
+      )}
+    </>
+  );
+}

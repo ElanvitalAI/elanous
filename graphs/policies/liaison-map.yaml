@@ -34,14 +34,16 @@ actors:
   # 두뇌 등급(대표 12-03 «핵심 3 = OP·COS·수호자 apex · 나머지 terra · 반복형 luna») — 이 스키마에 자리 칸이 없어 주석으로만 둔다
   # (읽는 곳 = agent.yaml fire.brain.grade ⊕ graphs/policies/llm/uses.yaml brain-*) · 제안 표 = RNR-REFRESH §3:
   #   apex = OP · COS · GUARDIAN | brain-high(terra) = BRD · DSP · JUDGE-BUTLER · TRAIN-MANAGER · REVIEW-LOOP · RUN-DOCTOR · RELEASE-ROCKET · GATE-DESK |
-  #   brain-base(luna · 반복형) = ADMIN · MEMORY-STEWARD · RAIL-CANARY · TC/MK/UX-SUPER-AGENT(그림자)
+  #   brain-base(luna · 반복형) = ADMIN · MEMORY-STEWARD · RAIL-CANARY | TC · MK · UX 슈퍼 엘란 = 매니페스트 voice 사다리(UX/MK/TC-SUPER-ELAN-LIVE)
   # OP 수신 = COS 한 문(graphs/policies/cos-door.yaml · 일급만 직행 = first-class-decision-lane.yaml) · OP 결정 = 일급만(decision-routing.yaml first_class)
-  OP:             { kind: seat, area: HQ 조율 · KPI 정렬 · 조직 진단 · 연락 구조 · 일급 결정(조직·KPI·국면·예산 초과) — 수신 = COS 한 문, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT, FED-AUDITOR] }
+  OP:             { kind: seat, area: HQ 조율 · KPI 정렬 · 조직 진단 · 연락 구조 · 일급 결정(조직·KPI·국면·예산 초과) — 수신 = COS 한 문, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, FED-AUDITOR] }
   # RNR-REFRESH-1203: «착지 의무» 삭제 — org duty landing = TRAIN-MANAGER(rnr 착지 A) · TC 는 루프 예외(decision-routing loop-exception)·기술 막힘 1차
-  TC:             { kind: seat, area: 기술 1차 응답 · 인프라 · 루프 그래프 예외 · 기술 막힘(C), answerable: true, sla_min: 30, up: OP, side: [BRD, RUN-DOCTOR, TRAIN-MANAGER] }
+  TC:             { kind: loop, area: CTO 슈퍼 엘란(tc-super-agent) · 기술 파이프라인 판단·위임·쓰레드 우선순위 · 기술 1차 응답 · 루프 그래프 예외 · 기술 막힘(C) — 실행 문은 조력 엘란, answerable: budget, sla_min: 30, up: OP, side: [BRD, RUN-DOCTOR, TRAIN-MANAGER], down: [UX] }
   # TC-ADV 은퇴(11-30 · federation.yaml org.seats TC-ADV: null · 같은 일 = ✋ 답 기억 #41000) — 행 삭제(FEDERATION-YAML-1201)
-  MK:             { kind: seat, area: 브랜드·마케팅, answerable: true, sla_min: 60, up: OP }
-  UX:             { kind: seat, area: 표면 계약, answerable: true, sla_min: 60, up: OP }
+  # UX/MK/TC-SUPER-ELAN-LIVE (CEO 12-09 16:5x 손탭 은퇴 · 17:2x 편제 B안): 주소 TC·MK·UX 는 이제 각 슈퍼 엘란(tc/mk/ux-super-agent identity.address)이 승계 ·
+  # UX = TC(CTO) 하위 · MK↔UX = 디자인 협업선(홈페이지·브랜드 시각물 주인 MK → UX 에 Figma 시안·표면 계약 요청).
+  MK:             { kind: loop, area: 브랜드·마케팅 · 홈페이지·마케팅 자산 · 콘텐츠 캘린더(MK 슈퍼 엘란), answerable: budget, sla_min: 60, up: OP, side: [UX] }
+  UX:             { kind: loop, area: 표면 계약 · UI 컨셉 · Figma 먼저 디자인 흐름 · 데스크톱/PWA/메신저/모바일 표면 주인(UX 슈퍼 엘란 · TC 하위), answerable: budget, sla_min: 60, up: TC, side: [MK] }
   # JUD 탭 0(대표 12-01 «JUD 탭 0» · JUD·JUD-3·JUD-B·JUD-C·REVIEW-1 종료) — 주소는 판정 기준·거부권 원장 이름으로만 남는다 · 판정 집사·리뷰 루프의 L0 = OP
   JUD:            { kind: seat, area: 판정 기준·HOLD·거부권(탭 0 · 기준 원장 주소), answerable: true, sla_min: 30, up: OP }
   CLAUDE-OP:      { kind: coach, area: 코치 노트 · 구조 PR, answerable: false, sla_min: 0, up: OP, side: [OP] }
@@ -50,13 +52,13 @@ actors:
   BRD:            { kind: loop, area: 판·피처 서브 조율 · 흐름 공급(ready→claim) · P0 우선순위 A(OP 와 겹침 해소 — OP 는 판 범위 D 만), answerable: budget, sla_min: 15, up: OP, side: [DSP, TC], deputy: DSP, primary_kpi: ready_to_claim_per_hour, kpis: { ready_cells: at_least, ready_to_claim_per_hour: at_least, oldest_p0_age_min: at_most, cells_without_evidence_cmd_ratio: at_most } }
   # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): COS = OP 비서실장 ⊕ 파이프라인 용량 A(단계 상한 결정 · graphs/contracts/pipeline.yaml) —
   # 단계 루프(리뷰·판정·게이트 데스크)의 둘째 칸(up) · OP 에는 일급만(서명 상한 밖 · 국면 · 조직)
-  COS:            { kind: loop, area: OP 비서실장 · 알림·상향·요약 한 문(OP 수신) · 단계 불균형 카드(파이프라인 단계 상한) — 항상성 행동은 하지 않는다(행위자 = GUARDIAN), answerable: budget, sla_min: 10, up: OP, down: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK, TRAIN-MANAGER], deputy: OP, primary_kpi: stage_balance_breaches, kpis: { stage_balance_breaches: at_most, kpi_drop_why_card_lag_min: at_most } }
+  COS:            { kind: loop, area: OP 비서실장 · 알림·상향·요약 한 문(OP 수신) · 단계 불균형 카드(파이프라인 단계 상한) · OP 수신 예산 · 발신자 할당 · 주인 직배송 · 처방 이행 추적 · 표면 통합(cos-capacity.yaml) — 항상성 행동은 하지 않는다(행위자 = GUARDIAN), answerable: budget, sla_min: 10, up: OP, down: [REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK, TRAIN-MANAGER], deputy: OP, primary_kpi: stage_balance_breaches, kpis: { stage_balance_breaches: at_most, kpi_drop_why_card_lag_min: at_most } }
   # RNR-REFRESH-1203 손 셋(한 손에 주인 하나씩): 노는 손(준비 칸 두고 쉼) = DSP · 일하다 멈춘 손 = RUN-DOCTOR · 손 풀 규모·배치·새 손 발견 = GUARDIAN.
   # DSP 의 «쉬는 손» 은 로컬 탭 · 원격 VM 손 · ACP 구독 손(agy·claude · gcp3/aws2) 전부를 센다(원천 하나 = 수호자 hand-pool) — 12-03 실측 DSP 0 vs fed kpi 3 · 수호자 1~2.
   DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸(사실 필터 · 임대·WIP 손 제외 · 직접 claim) · 노는 손 0(로컬·VM·ACP 손 전부), answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN, RUN-DOCTOR], deputy: BRD, primary_kpi: hand_switch_p50_min, kpis: { idle_hands_with_ready_cells: at_most } }
   # GUARDIAN-CAPACITY-DOOR (대표 12-01 «수호자가 자원 관리 책임을 지고 답을»): 머신·슬롯·VM·현황 = GUARDIAN 에 던진다 — 자원 문
   # (graphs/policies/doors/resource.yaml: res:status · res:gate:<n> · res:need · res:release:<host>) 이 같은 틱(1분 맥박)에 집행·영수 답
-  GUARDIAN:       { kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min }
+  GUARDIAN:       { kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문) · 보급관(GUARDIAN-QUARTERMASTER = 임대관·연료관·열쇠지기 병합 · 보급 청구서 who·what·shape·how_many → 몸⊕두뇌 쌍 영수 · supply-contracts.yaml · LAUNCH-ON-LIVE-SUPPLY 영수 발급 주인) · 파이프라인 출력 하락 의심(COS = 수요·우선순위 · GUARDIAN = 공급·집행 · capacity/joint.jsonl), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR, COS], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min }
   JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록(인프라 사유는 거절이 아니다), answerable: budget, sla_min: 15, up: COS, side: [TRAIN-MANAGER, REVIEW-LOOP], deputy: TRAIN-MANAGER, primary_kpi: greens_per_hour, kpis: { infra_refusals: at_most } }   # infra_refusals = 정보 줄 · 목표 0 · source pending(JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL #42819) — 측정원이 착지하면 agent.yaml kpis·policies 로 옮긴다(smart.test 가 집사 KPI 목록을 고정)   # PIPELINE-RNR: 둘째 칸 = COS(용량) · OP 일급만
   # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
   # RNR-REFRESH-1203: up TC → COS (파이프라인 단계 A 의 둘째 칸 = 용량 주인 COS · lint pipeline-up) · 게이트 수리 뒤 낡은 거절 재평가 = 착지-거부 A
@@ -69,11 +71,6 @@ actors:
   RAIL-CANARY:    { kind: loop, area: 레일 카나리 · 되돌림, answerable: budget, sla_min: 15, up: OP, side: [RELEASE-ROCKET], deputy: RELEASE-ROCKET }
   ADMIN:          { kind: loop, area: 행정 의무 · 기한, answerable: budget, sla_min: 60, up: OP }
   MEMORY-STEWARD: { kind: loop, area: 메모리 집사 · 기억 정리·회상 카나리, answerable: budget, sla_min: 60, up: OP }
-  # TC-SUPER-AGENT (#41188 · 그림자 · agent.yaml levels.start shadow): TC 기술·착지·수리 판단 그림자 일치율 측정 — 실행 A 없음(배정 = DSP)
-  TC-SUPER-AGENT: { kind: loop, area: TC 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [TC] }
-  # MK and UX coordinators share the TC graph and measure agreement in their own spaces.
-  MK-SUPER-AGENT: { kind: loop, area: MK scoped coordination and decision agreement, answerable: budget, sla_min: 60, up: OP, side: [MK] }
-  UX-SUPER-AGENT: { kind: loop, area: UX scoped coordination and decision agreement, answerable: budget, sla_min: 60, up: OP, side: [UX] }
   # COORD-PROBE-30M (대표 12-05 08:43·08:50·08:51 · 내부 문서 `FEDERATION-HOMEOSTASIS`): 진단 엘란 = 조율자의 조율자 · 감독의 감독 —
   # 활력 징후 7 ⊕ 인프라 위생 → 등급 · 처방은 수호자 원장 행(행동 A = GUARDIAN) · 다음 주기 검증 · 손은 쓰지 않는다 · 상향 OP · 요약 COS
   FED-AUDITOR:    { kind: loop, area: 연방 항상성 진단 · 조율자 활력 징후 7 · 인프라 위생 · 처방(수호자 원장 행) · 다음 주기 검증, answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, COS, RUN-DOCTOR] }
@@ -335,7 +332,7 @@ rnr:
       kind: stage
       A: GUARDIAN
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
-      kpis: [host_load_per_cpu]
+      kpis: [host_load_per_cpu, control_plane_cpu_share, remote_ratio, envelope_hit, lease_expiry, boarding_gap_sec, envelope_no_reason]   # KPI-ORPHAN-1209: 데이터면 KPI 여섯(kit/data-plane-kpi · guardian agent.yaml data-plane-kpi.json) = HQ 부하를 원격으로 덜어 내는 몫 → 자원-부하 A=GUARDIAN 아래
       action_rights:
         commands: [eln world facts, eln msg post]
         ledgers: [resource-facts, stage-slots]
@@ -482,7 +479,7 @@ rnr:
       kind: stage
       A: RAIL-CANARY
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
-      kpis: [false_rollbacks, canary_fail_to_rollback_minutes]   # RNR-REFRESH-1203: + 실패→되돌림 분
+      kpis: [false_rollbacks, canary_fail_to_rollback_minutes, thread_observe_lag_min, thread_ladder_lag_min]   # RNR-REFRESH-1203 · LOOP-V4-WAVE2-RAIL-CANARY
       action_rights:
         commands: [eln release status, eln msg post]
         ledgers: [stage-ledger/rail, fed-state]
@@ -539,7 +536,7 @@ rnr:
       C: [BRD, GUARDIAN]
       I: [HANDS, OP]
       space: dispatch
-      kpis: [idle_hands_with_ready_cells, blocked_hands, elan_contract_defects, assign_to_pr_45m_ratio]   # RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정) · FEDERATION-HOMEOSTASIS: + 배정→45분 PR 비율(흐름)
+      kpis: [idle_hands_with_ready_cells, blocked_hands, elan_contract_defects, assign_to_pr_45m_ratio, thread_assign_lag_min, thread_claim_lag_min]   # KPI-ORPHAN-1209: + 스레드 배정·claim 지연(dsp agent.yaml threads.json · 배정 흐름의 앞뒤 지연) · RNR-REFRESH-1203: 막힌 손(kpi-orphan 해소) · 단계 KPI = idle_hands_with_ready_cells(kpi_tree 배정) · FEDERATION-HOMEOSTASIS: + 배정→45분 PR 비율(흐름)
       note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분) · RNR-REFRESH-1203 노는 손 A — 로컬 탭·원격 VM 손·ACP 구독 손(agy·claude) 전부를 센다(원천 = 수호자 hand-pool 하나 · 12-03 DSP 0 vs fed kpi 3 측정 틈 = FU)
       action_rights:
         commands: [eln work next, eln seat assign, eln msg post]
@@ -590,7 +587,7 @@ rnr:
       R: [HANDS, TA]
       D: { 범위 변경: BRD }
       C: [TC]
-      I: [DSP, TC-SUPER-AGENT, MK-SUPER-AGENT, UX-SUPER-AGENT]   # TC·MK·UX-SUPER-AGENT = 각 영역 판단 그림자(일치율 측정 · 구현)
+      I: [DSP, MK, UX]   # MK·UX = 각 영역 슈퍼 엘란(처방 · 구현 공급) · TC 는 C
       note: A = 구현 단계 감독 · C TC(기술 막힘)
       action_rights:
         commands: [eln work who, eln recipe find, eln msg post]
@@ -995,28 +992,35 @@ rnr:
         commands: [eln msg post]
         ledgers: [memory-steward]
         policies: [graphs/policies/memory-steward.yaml, graphs/policies/memory-coherence.yaml]
-    # RNR-REFRESH-1203: coordinator decision-agreement KPI owners. DSP owns assignment.
-    TC 판단 그림자:
+    # UX/MK/TC-SUPER-ELAN-LIVE (CEO 12-09 16:5x · No shadow mode): 각 슈퍼 엘란 = 자기 기관(_organs/<tc|ux|mk>) 캡틴 · 처방 행(주인 · 문 · 기한 · 검증) ·
+    # 배정 문은 DSP 단독 · 자원(호스트·두뇌·스팟) 문은 GUARDIAN 단독 — 슈퍼 엘란은 처방 행만 쓴다.
+    TC 기술 파이프라인 조율:
       kind: ops
-      A: TC-SUPER-AGENT
-      I: [TC, OP]
-      kpis: [shadow_agreement_pct, shadow_agreement_samples, capsule_reassignments]
+      A: TC
+      I: [OP, DSP]
+      kpis: [organ_contract_breaches, capsule_reassignments]
+      note: UX 는 TC 하위(편제 B안)
       action_rights:
-        non_executing: true
-        reason: 그림자 단계(levels.start shadow) — 실행 없이 TC 판단 대조만 · 실가동 승격 = OP
+        commands: [eln msg post, eln work next]
+        ledgers: [elan/organs/tc/prescriptions.jsonl, loop-agents/tc-super-agent/organ-observe.json]
+        policies: [graphs/loop-agents/_organs/tc/organ.yaml]
     MK scoped coordination:
       kind: ops
-      A: MK-SUPER-AGENT
-      I: [MK, OP]
-      kpis: [shadow_agreement_pct, capsule_reassignments, out_of_scope_assignments]
+      A: MK
+      I: [OP, DSP]
+      kpis: [organ_contract_breaches, capsule_reassignments]
+      note: MK↔UX 디자인 협업선
       action_rights:
-        non_executing: false
-        reason: Live decision agreement and leases for MK-owned cells. DSP owns assignment.
+        commands: [eln msg post, eln work next]
+        ledgers: [elan/organs/mk/prescriptions.jsonl, loop-agents/mk-super-agent/organ-observe.json]
+        policies: [graphs/loop-agents/_organs/mk/organ.yaml]
     UX scoped coordination:
       kind: ops
-      A: UX-SUPER-AGENT
-      I: [UX, OP]
-      kpis: [shadow_agreement_pct, capsule_reassignments, out_of_scope_assignments]
+      A: UX
+      I: [OP, DSP]
+      kpis: [organ_contract_breaches, capsule_reassignments]
+      note: escalation-parent TC
       action_rights:
-        non_executing: false
-        reason: Live decision agreement and leases for UX-owned cells. DSP owns assignment.
+        commands: [eln msg post, eln work next]
+        ledgers: [elan/organs/ux/prescriptions.jsonl, loop-agents/ux-super-agent/organ-observe.json]
+        policies: [graphs/loop-agents/_organs/ux/organ.yaml]

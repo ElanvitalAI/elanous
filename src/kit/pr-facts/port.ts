@@ -4,7 +4,7 @@ import { SHA40 } from '../smart-merge/delta.js';
 import { launchKey, submit, type DeskStore, type JobKinds } from '../gate-desk/index.js';
 import type { CellIn, PrFacts } from '../../judge-butler/done-when.js';
 import { collectPrFacts, type CollectorDeps, type ImmutableRead } from '../../judge-butler/collector.js';
-import { prFactsJobParams, readVerifiedEnvelope, type PrFactsInput } from './envelope.js';
+import { prFactsJobParams, readEnvelopeMain, readVerifiedEnvelope, type PrFactsInput } from './envelope.js';
 
 export function createPrFactsPort(d: {
   home: string;
@@ -15,6 +15,9 @@ export function createPrFactsPort(d: {
   log: (outcome: string, row: { pr: number; head: string; old: string | null }) => void;
   /** Test seam: the atomic key-list write (temp + rename). */
   writeKeys?: (file: string, text: string) => void;
+  /** SMART-RECEIPT-ONE stale-overlap: did main's changes `fromMain..toMain` touch the PR's own files? false = proven no — the
+   *  facts measured on `fromMain` stand and no job is re-queued · true / null (unreadable) / absent = measure on the new main. */
+  overlap?: (pr: number, head: string, fromMain: string, toMain: string) => boolean | null;
 }): NonNullable<CollectorDeps['envelope']> {
   let prefetched = 0;
   // PR-FACTS-SUPERSEDE (12-08 17:1x live: 2003 queued for 278 PRs — the key carries the main ref, so every main move queued one more
@@ -68,9 +71,36 @@ export function createPrFactsPort(d: {
     }
     writeList(store, pr, [...left, keep]);
   };
+  /** The main this PR's facts are measured on: the envelope's / the listed job's main while main's changes since then miss the PR's
+   *  files (`overlap` false) — else the current main. One answer per (pr · head · old · from · to) per port. */
+  const basisMemo = new Map<string, string>();
+  const basisOf = (current: Pick<PrFactsInput, 'policyHash' | 'main'>, pr: number, head: string, old: string | null): string => {
+    if (!d.overlap) return current.main;
+    let from = readEnvelopeMain(d.home, { pr, head, old, policyHash: current.policyHash });
+    if (!from) {
+      try {
+        const { store } = d.desk();
+        for (const key of readList(store, String(pr)).reverse()) {
+          const j = store.read(key);
+          if (j?.kind === 'pr-facts' && j.status !== 'cancelled' && j.status !== 'failed' && j.params.head === head && j.params.old === (old ?? 'none') &&
+              j.params.policyHash === current.policyHash && typeof j.params.main === 'string' && SHA40.test(j.params.main)) { from = j.params.main; break; }
+        }
+      } catch { /* no desk = measure on the current main */ }
+    }
+    if (!from || from === current.main) return current.main;
+    const k = `${pr}\0${head}\0${old}\0${from}\0${current.main}`;
+    if (!basisMemo.has(k)) {
+      let o: boolean | null;
+      try { o = d.overlap(pr, head, from, current.main); } catch { o = null; }
+      basisMemo.set(k, o === false ? from : current.main);
+      d.log(o === false ? 'basis:kept' : o === true ? 'basis:stale-overlap' : 'basis:unmeasured', { pr, head, old });
+    }
+    return basisMemo.get(k)!;
+  };
   return (pr, head, old, prefetch) => {
-    const current = d.inputs();
-    if (!current || !SHA40.test(current.build) || !SHA40.test(head) || (old && !SHA40.test(old))) return undefined;
+    const now0 = d.inputs();
+    if (!now0 || !SHA40.test(now0.build) || !SHA40.test(head) || (old && !SHA40.test(old))) return undefined;
+    const current = { ...now0, main: basisOf(now0, pr, head, old) };
     const result = readVerifiedEnvelope(d.home, { ...current, pr, head, old });
     if (result.status === 'hit') {
       try {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REPAIR-41893-AUDIT": {
+      "expect": "green",
+      "reason": "The audit report records pinned origin/main and PR #41893 SHAs and proves origin/main lacks both use-scoped route veto and listed credit-order rotation.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

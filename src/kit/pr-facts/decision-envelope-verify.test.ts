@@ -33,7 +33,7 @@ test('current successful lease result is consumed', () => {
 });
 
 for (const [field, value, why] of [
-  ['inputFp', 'wrong', 'inputFp'], ['policyHash', 'wrong', 'policyHash'], ['build', 'e'.repeat(40), 'build'],
+  ['inputFp', 'wrong', 'inputFp'], ['policyHash', 'wrong', 'policyHash'], ['build', 'e'.repeat(40), 'inputFp'], // SMART-RECEIPT-ONE: another build is fine — a build that is not the one its fingerprint names is not
   ['attempt', 1, 'generation'], ['reasons', [], 'reasons'], ['reasons', ['   '], 'reasons'],
 ] as const) {
   test(`rejects ${field} independently`, () => {

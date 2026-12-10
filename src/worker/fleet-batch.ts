@@ -9,7 +9,7 @@
 //    graphs/policies/worker-fleet.yaml · goals that write a shared file join one serial lane (union-find) · each lane runs its
 //    goals one after another through fleet.spawn → fleet.collect (the fleet's own finish runs salvage + worktree remove) · a
 //    failed spawn or a failed child is one envelope, never the end of the batch. On the HQ host heavy children are not run
-//    locally: the batch answers with a placement plan (a non-HQ host from the worker census) or a refusal line.
+//    locally: the batch dispatches through the remote port in census order or returns a refusal.
 // 세 얼굴: 관측 = the plan (slots · limitedBy · lanes · placement) ⊕ one envelope per goal ⊕ the summary line ·
 //          판단 근거 = the `batch:` policy block ⊕ the host facts ⊕ the census byHost ·
 //          수복과 인계 = a capsule cleanup that left a path is counted (`worktreesLeft`) and named in its envelope.
@@ -27,6 +27,7 @@
 // the hetero-body work-graph body (graphs/work/<completion>.yaml) instead of a code body. Neither named = a code body (today).
 // An unknown kind, or a deliverable that contradicts its completion (code vs plain), is a `refused` envelope before any spawn.
 import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../kit/goal-contract/index.js';
+import { guardSupplyLaunch, issueSupplyReceipt, loadSupplyContracts, requisitionFromGoalContract } from '../kit/supply-requisition/index.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, totalmem } from 'node:os';
@@ -182,8 +183,17 @@ export interface BatchGoal {
   /** FLEET-BATCH-GOAL-DELIVERABLE: the deliverable kind this goal makes (worker-fleet.yaml child-harness deliverable_runtime) —
    *  absent = code. */
   readonly deliverable?: string;
+  /** FLEET-INDIVISIBLE-SKIP-DECOMPOSE: the author already judged this goal one unit — launched as one capsule without walking
+   *  goal-decompose (its scout/sub-cell claims took the host's slots: 12-09 scene backfill «no slot» 2/2). */
+  readonly indivisible?: boolean;
   /** FLEET-BATCH-GOAL-DELIVERABLE: the completion kind (task-hand COMPLETION_KINDS) — picks the work graph a non-code body walks. */
   readonly completion?: string;
+  /** CAPSULE-CHILD-BRAIN-LEASE: the preferred brain (contract name or model ref) — the supply ladder still decides. */
+  readonly brain?: string;
+  /** LAUNCH-ON-LIVE-SUPPLY: the brain receipt's seed env (ELANOUS_LLM_MODEL · ELANOUS_LLM_PROVIDER) and its id — the capsule's
+   *  child rides exactly this brain. */
+  readonly brainEnv?: Readonly<Record<string, string>>;
+  readonly brainReceipt?: string;
 }
 
 /** The kinds a batch goal may name — read from the policies, never from a list here (see loadBatchBodyKinds). */
@@ -289,6 +299,20 @@ export type BatchPlacement =
 
 const shortHost = (h: string): string => h.trim().toLowerCase().split('.')[0] ?? '';
 
+function rankedBatchHosts(
+  byHost: NonNullable<RunFleetBatchInput['byHost']>, hqHost: string, eligible?: readonly string[],
+) {
+  const admitted = eligible && new Map(eligible.map(host => [shortHost(host), host]));
+  const hosts = new Map<string, [string, { readonly idle: number; readonly working: number }]>();
+  for (const [host, counts] of Object.entries(byHost)) {
+    const key = shortHost(host);
+    if (!key || key === shortHost(hqHost) || key === 'unknown' || key === 'local') continue;
+    const target = admitted ? admitted.get(key) : host;
+    if (target && !hosts.has(key)) hosts.set(key, [target, counts]);
+  }
+  return [...hosts.values()].sort(([a, x], [b, y]) => y.idle - x.idle || x.working - y.working || a.localeCompare(b));
+}
+
 /** Pure: local unless this host is the declared HQ (and the policy refuses local runs there). Then the non-HQ host with the
  *  most idle workers in the census (ties: fewer working, then name) — or a refusal line when the census names none. */
 export function placeBatch(input: {
@@ -296,13 +320,12 @@ export function placeBatch(input: {
   readonly hqHost: string | null;
   readonly byHost: Readonly<Record<string, { readonly idle: number; readonly working: number }>>;
   readonly policy: FleetBatchPolicy;
+  readonly eligibleRemoteHosts?: readonly string[];
 }): BatchPlacement {
   const here = shortHost(input.host.hostname);
   if (!input.policy.refuseLocalOnHq || !input.hqHost || shortHost(input.hqHost) !== here) return { mode: 'local', host: here };
   const hq = shortHost(input.hqHost);
-  const others = Object.entries(input.byHost)
-    .filter(([h]) => h && shortHost(h) !== hq && h !== 'unknown')
-    .sort(([a, x], [b, y]) => y.idle - x.idle || x.working - y.working || a.localeCompare(b));
+  const others = rankedBatchHosts(input.byHost, hq, input.eligibleRemoteHosts);
   if (others.length === 0) return { mode: 'refused', reason: `${here} is the HQ host — heavy child harnesses do not run here and the worker census names no other host` };
   const [h, c] = others[0]!;
   return { mode: 'placed', host: h, reason: `${here} is the HQ host — placed on ${h} (census idle ${c.idle} · working ${c.working})` };
@@ -361,6 +384,8 @@ export interface RunFleetBatchInput {
   readonly llmSlots?: number | null;
   readonly hqHost?: string | null;
   readonly byHost?: Readonly<Record<string, { readonly idle: number; readonly working: number }>>;
+  readonly remote?: BatchRemoteDispatch;
+  readonly eligibleRemoteHosts?: readonly string[];
   readonly dryRun?: boolean;
   /** Aborted: no new spawn · running capsules are stopped (their cleanup still runs). */
   readonly signal?: AbortSignal;
@@ -378,24 +403,37 @@ export interface RunFleetBatchInput {
   readonly bodyKinds?: BatchBodyKinds | null;
 }
 
+/**
+ * A preflight may reject a host before any work starts. A lost dispatch has an
+ * uncertain outcome and may be retried only after the attempt lease expires.
+ */
+export interface BatchRemoteDispatch {
+  readonly leaseMs: number;
+  ready(host: string, signal?: AbortSignal): Promise<boolean>;
+  run(host: string, goal: BatchGoal, signal?: AbortSignal, renewClaim?: () => boolean): Promise<
+    { readonly state: 'lost'; readonly detail: string } | { readonly state: 'finished'; readonly envelope: BatchEnvelope }
+  >;
+}
+
 /** The assignment door's cell hooks (src/worker/assign.ts fleetDoor, structural) — the batch never writes a lease itself. */
 export interface BatchCellDoor {
   claim(request: BatchCellRequest, model: string | null): { readonly ok: true } | { readonly ok: false; readonly detail: string };
   bind(request: BatchCellRequest, registryId: string, model: string | null): void;
+  renew?(request: BatchCellRequest): boolean;
   release(request: BatchCellRequest): void;
 }
-export interface BatchCellRequest { readonly cellId: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>> }
+export interface BatchCellRequest { readonly cellId: string; readonly owner: string; readonly params?: Readonly<Record<string, unknown>>; readonly coordinated?: boolean }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const MIB = 1024 * 1024; // not-policy: unit conversion
 
-export function planFleetBatch(input: Pick<RunFleetBatchInput, 'goals' | 'kind' | 'host' | 'policy' | 'llmSlots' | 'hqHost' | 'byHost'>): BatchPlan {
+export function planFleetBatch(input: Pick<RunFleetBatchInput, 'goals' | 'kind' | 'host' | 'policy' | 'llmSlots' | 'hqHost' | 'byHost' | 'eligibleRemoteHosts'>): BatchPlan {
   return {
     kind: input.kind,
     goals: input.goals.length,
     slots: batchSlots(input.host, input.policy, input.llmSlots ?? null),
     lanes: hotFileLanes(input.goals),
-    placement: placeBatch({ host: input.host, hqHost: input.hqHost ?? null, byHost: input.byHost ?? {}, policy: input.policy }),
+    placement: placeBatch({ host: input.host, hqHost: input.hqHost ?? null, byHost: input.byHost ?? {}, policy: input.policy, eligibleRemoteHosts: input.eligibleRemoteHosts }),
   };
 }
 
@@ -430,8 +468,10 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const env = ids.map((id) => ({ ...base(id), state, summary }));
     return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   };
+  const placed = plan.placement.mode === 'placed';
+  const leasedDispatch = placed && input.kind === 'child-harness' ? input.remote : undefined;
   const remote = plan.placement.mode === 'placed' && input.kind === 'child-harness' ? input.remoteFleet : undefined;
-  if (plan.placement.mode === 'placed' && (!remote || input.dryRun)) return notRun('placed', plan.placement.reason);
+  if (plan.placement.mode === 'placed' && (input.dryRun || (!leasedDispatch && !remote))) return notRun('placed', plan.placement.reason);
   if (plan.placement.mode === 'refused') return notRun('refused', plan.placement.reason);
   if (input.workdir) {
     const v = validateElanWorkdirContract(input.workdir.contract, { scope: 'run', policy: input.workdir.policy });
@@ -445,8 +485,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     });
     return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   }
-  const fleet = plan.placement.mode === 'placed' ? remote!(plan.placement.host) : input.fleet;
-  const slots = plan.placement.mode === 'placed'
+  const fleet = plan.placement.mode === 'placed' && remote && !leasedDispatch ? remote(plan.placement.host) : input.fleet;
+  const slots = leasedDispatch ? Math.min(1, input.llmSlots ?? 1) : plan.placement.mode === 'placed'
     ? Math.min(input.byHost?.[plan.placement.host]?.idle ?? 0, input.llmSlots ?? Infinity)
     : plan.slots.slots;
   if (plan.placement.mode === 'placed' && slots < 1) return notRun('refused', `no remote slot on ${plan.placement.host}`);
@@ -457,6 +497,48 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const timeoutMs = input.policy.goalTimeoutMin * 60_000; // not-policy: minutes → ms
   let running = 0;
   let maxConcurrent = 0;
+  const targets = placed ? rankedBatchHosts(input.byHost ?? {}, input.hqHost ?? '', input.eligibleRemoteHosts) : [];
+  const unavailable = new Set<string>();
+
+  const runRemote = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
+    const remote = input.remote!;
+    let redispatched = false;
+    const notes: string[] = [];
+    const finish = (state: EnvelopeState, detail: string): BatchEnvelope =>
+      ({ ...base(id), state, summary: [...notes, detail].join(' · ') });
+    for (const [host] of targets) {
+      if (input.signal?.aborted) break;
+      if (unavailable.has(host)) continue;
+      if (!await remote.ready(host, input.signal).catch(() => false)) {
+        unavailable.add(host);
+        notes.push(`${host} unreachable or unavailable`);
+        continue;
+      }
+      if (input.signal?.aborted) break;
+      maxConcurrent = Math.max(maxConcurrent, 1);
+      let claimLost = false;
+      const renew = cellReq && input.cellDoor?.renew ? () => {
+        try { claimLost = !input.cellDoor!.renew!(cellReq); } catch { claimLost = true; }
+        return !claimLost;
+      } : undefined;
+      const answer = await remote.run(host, { ...byId.get(id)!, id }, input.signal, renew)
+        .catch((error: unknown) => ({ state: 'lost' as const, detail: errText(error) }));
+      if (answer.state === 'finished') return {
+        ...answer.envelope, id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!,
+        summary: [...notes, `${host}: ${answer.envelope.summary}`].join(' · '),
+      };
+
+      unavailable.add(host);
+      // Even on abort, retain the cell claim until the remote watchdog lease expires.
+      await sleep(remote.leaseMs);
+      notes.push(`${host} lease expired: ${answer.detail}`);
+      if (claimLost) return finish('failed', 'coordinator lost its cell claim');
+      if (redispatched) return finish(input.signal?.aborted ? 'stopped' : 'failed', 'redispatch exhausted');
+      redispatched = true;
+    }
+    if (input.signal?.aborted) return finish('stopped', 'batch stopped');
+    return finish(redispatched ? 'failed' : 'refused', 'no reachable census host remains');
+  };
 
   const runOne = async (id: string): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
@@ -464,25 +546,51 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const body = resolveBatchGoalBody(g, input.bodyKinds);
     if (!body.ok) return { ...base(id), state: 'refused', summary: body.refused };
     const cellId = g.cellId?.trim();
-    if (!cellId) return runCapsule(id, null);
+    const execute = leasedDispatch ? runRemote : runCapsule;
+    if (!cellId) return execute(id, null);
     if (!input.cellDoor) return { ...base(id), state: 'refused', summary: `cell ${cellId}: no assignment door — a cell goal is never run unclaimed` };
-    const req: BatchCellRequest = { cellId, owner: input.claimSeat ?? input.owner ?? 'fleet-batch', params: input.params ?? {} };
+    const req: BatchCellRequest = { cellId, owner: input.claimSeat ?? input.owner ?? 'fleet-batch', params: input.params ?? {}, ...(leasedDispatch ? { coordinated: true } : {}) };
     let claim: { readonly ok: true } | { readonly ok: false; readonly detail: string };
     try { claim = input.cellDoor.claim(req, null); } catch (error) { claim = { ok: false, detail: `claim threw: ${errText(error)}` }; }
     if (!claim.ok) return { ...base(id), state: 'refused', summary: `cell ${cellId} not claimed: ${claim.detail}` };
-    try { return await runCapsule(id, req); } finally {
+    try { return await execute(id, req); } finally {
       try { input.cellDoor.release(req); } catch { /* the door's stale-lease scan closes it (holder done/gone) */ }
     }
+  };
+
+  let supplyContracts: ReturnType<typeof loadSupplyContracts> | null | undefined;
+  const getSupplyContracts = () => {
+    if (supplyContracts !== undefined) return supplyContracts;
+    try { supplyContracts = loadSupplyContracts(); } catch { supplyContracts = null; }
+    return supplyContracts;
   };
 
   const runCapsule = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
     const body = resolveBatchGoalBody(g, input.bodyKinds); // runOne refused a bad one before the claim
+    let requisitionId = typeof input.params?.requisitionId === 'string' ? input.params.requisitionId : undefined;
+    let supplyReceiptId = typeof input.params?.supplyReceiptId === 'string' ? input.params.supplyReceiptId : undefined;
+    if (!requisitionId && g.contract) {
+      const contracts = getSupplyContracts();
+      if (contracts) {
+        const autoReq = requisitionFromGoalContract({ goalId: id, cellId: g.cellId, requester: input.owner ?? 'fleet-batch', contract: g.contract }, contracts);
+        const decision = issueSupplyReceipt(autoReq, contracts);
+        if (decision.status === 'issued') {
+          requisitionId = decision.receipt.requisitionId;
+          supplyReceiptId = decision.receipt.receiptId;
+        }
+      }
+    }
+    if (input.params?.requireSupplyRequisition === true || g.contract) {
+      const launchCheck = guardSupplyLaunch({ door: 'fleet-batch', requisitionId });
+      if (!launchCheck.ok) return { ...base(id), state: 'refused', summary: launchCheck.refused };
+    }
     let spawned;
     try {
       spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
+        params: { ...(input.params ?? {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
           ...(body.ok ? body.params : {}),
+          ...(g.brainEnv ? { brainEnv: g.brainEnv, ...(g.brainReceipt ? { brainReceipt: g.brainReceipt } : {}) } : {}),
           // FLEET-BATCH-VERSION-PIN-1: the version root captured at batch entry rides to the execution boundary
           ...(input.startVersionRoot ? { startVersionRoot: input.startVersionRoot } : {}) } });
     } catch (error) {

@@ -49,6 +49,9 @@ export const policy = withGuardianHeadroom(parseStageSlotsPolicy(parse(readFileS
 export const T0 = new Date(2026, 10, 29, 21, 0).getTime();
 /** The shipped hourly land target (graphs/policies/throughput-targets.yaml). */
 export const TARGET_LANDS = parseThroughputTargets(parse(readFileSync(join(repo, 'graphs/policies/throughput-targets.yaml'), 'utf8'))).landsPerHour;
+/** Lands/h just under the target (not behind: ≥ target × gap_ratio 0.5) · far under it (behind) — relative to the shipped target. */
+const ON_TARGET = TARGET_LANDS - 1;
+const FAR_BEHIND = Math.floor(TARGET_LANDS / 5);
 export const MIN = 60_000; // 출처: one minute in ms (scenario clock unit, not a bound)
 const iso = (t: number) => new Date(t).toISOString();
 
@@ -106,7 +109,9 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   if (pair?.kpis.join(',') !== wantKpis.join(',') || kpiPaths.join('|') !== wantPaths.join('|')) return fail('G4-guardian-pair', { pair, kpiPaths });
   const unwired = Object.entries(policy.stages).filter(([, v]) => v === null).map(([k]) => k).join(',');
   if (unwired !== '') return fail('G5-all-wired', unwired);
-  if (TARGET_LANDS !== 20) return fail('G6-target', TARGET_LANDS);
+  // 대표 12-06 12:1x · 12-07 00:0x «시간당 50 착지» (graphs/policies/throughput-targets.yaml lands_per_hour) — the scenes below read
+  // «on target» / «far behind» relative to this number (ON_TARGET · FAR_BEHIND), never the old literal 20.
+  if (TARGET_LANDS !== 50) return fail('G6-target', TARGET_LANDS);
   if (HEADROOM !== 0.6) return fail('G7-headroom', HEADROOM);
 
   // U — the queue waits one period: one jump to ⌈waiting ÷ 2⌉, bound by the measured lane room 3 × 4 = 12 (no fixed ceiling).
@@ -190,7 +195,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   // plain bar 2 → ⌈6 ÷ 2⌉ = 3 and there it stops (6 ÷ 3 = 2 is not over 2).
   const tgtRun = (lands: number) => { const w = new StageSlotsWorld(); w.seed(1, ['gate-a', 'gate-b']); w.lands = lands; const at: string[] = [];
     for (let m = 0; m <= 20; m += 5) { w.signal(6); const l = w.tick(); at.push(`${m}:${l.cap}`); w.step(5); } return at.join(' '); };
-  const behindCaps = tgtRun(5); const onCaps = tgtRun(19);
+  const behindCaps = tgtRun(FAR_BEHIND); const onCaps = tgtRun(ON_TARGET);
   if (behindCaps !== '0:1 5:6 10:6 15:6 20:6' || onCaps !== '0:1 5:3 10:3 15:3 20:3') return fail('TGT-target-link', { behindCaps, onCaps });
 
   // REV — STAGE-SLOTS-AUTO ③: review waiting 8 · both halves free → 2 → 4 · one half blocked → bound 4 · overload deaths > 30 % → −2.
@@ -201,7 +206,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   if (reviewSlotsFrom(rev.snapshot, rev.now, policy.snapshotMaxAgeMin)?.cap !== 4) return fail('REV-consumer-read', rev.review());
   const half = new StageSlotsWorld(); half.reviewers = ['claude-acp'];
   for (let m = 0; m <= 30; m += 5) { half.signal(0); half.reviewSignal(40 + extra); half.tick(); if (m < 30) half.step(5); }
-  if (half.review().cap !== 4 || half.review().blocked !== 'host-room') return fail('REV-account-bound', half.review());
+  if (half.review().cap !== 4 || half.review().blocked !== 'reviewer-slots' || !half.review().why.includes('리뷰어 1 × 리뷰어당 4')) return fail('REV-account-bound', half.review());
   const ov = new StageSlotsWorld(); ov.reviewers = ['terra', 'claude-acp'];
   for (let m = 0; m <= 20; m += 5) { ov.signal(0); ov.reviewSignal(9); ov.tick(); if (m < 20) ov.step(5); }
   const ovUp = ov.review().cap; ov.step(10);
@@ -250,8 +255,9 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   const stTest = allSnap!.stages.test as StageSlotsSnapshotStage;
   const stImpl = allSnap!.stages.impl as StageSlotsSnapshotStage;
   const stRel = allSnap!.stages.release as StageSlotsSnapshotStage;
-  if (stTest.cap !== 6 || stImpl.cap !== 6 || stRel.cap !== 2) return fail('ALL5-up', { test: stTest.cap, impl: stImpl.cap, rel: stRel.cap });
-  if (testSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 6 || implSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 6 || releaseSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 2) return fail('ALL5-consumer-read', allSnap);
+  // test starts at its floor 6 (#44766 baf19339 · LAND-30-RECEIPT-SUPPLY) → one sustained step +2 = 8 (was 1 → 6)
+  if (stTest.cap !== 8 || stImpl.cap !== 6 || stRel.cap !== 2) return fail('ALL5-up', { test: stTest.cap, impl: stImpl.cap, rel: stRel.cap });
+  if (testSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 8 || implSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 6 || releaseSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 2) return fail('ALL5-consumer-read', allSnap);
   const p50s = stageWaitP50Map(allSnap!);
   if (p50s.land !== 2 || p50s.test !== 10 + extra || p50s.impl !== 12 + extra || p50s.review !== 3 || p50s.release !== 3 + (extra % 4)) return fail('ALL5-wait-p50', p50s);
   // Failure surge steps down test, impl, release
@@ -265,7 +271,8 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     );
   }
   const downAll = stageSlotsTick({ now: T0 + 30 * MIN, policy, signalRows: failRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts, implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
-  if ((downAll.stages.test as StageSlotsSnapshotStage).cap !== 4 || (downAll.stages.impl as StageSlotsSnapshotStage).cap !== 4 || (downAll.stages.release as StageSlotsSnapshotStage).cap !== 1) return fail('ALL5-down', downAll);
+  // test steps down 8 → 6 and stops at its floor 6 (#44766) · impl 6 → 4 · release 2 → 1
+  if ((downAll.stages.test as StageSlotsSnapshotStage).cap !== 6 || (downAll.stages.impl as StageSlotsSnapshotStage).cap !== 4 || (downAll.stages.release as StageSlotsSnapshotStage).cap !== 1) return fail('ALL5-down', downAll);
   // Release stage respects gh_min_share_left (0.1)
   const relGhRows = [0, 5, 10].map((m) => mkRelRow(new Date(T0 + m * MIN), 4, 1, 1));
   const relGh = stageSlotsTick({ now: T0 + 10 * MIN, policy, signalRows: relGhRows, prev: null, hosts: gateHosts, ghShareLeft: 0.05 }).snapshot.stages.release as StageSlotsSnapshotStage;
@@ -299,9 +306,11 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     if (hpTick.plan.up !== downImpl.cap) return fail('ALL5-impl-consumer', hpTick.plan);
 
     const relRoot = join(simTmp, 'rel');
-    const rA = createRun(relRoot, { version: '0.4.5', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 60 * MIN), publishAt: iso(T0 + 120 * MIN) } }, new Date(T0));
-    const rB = createRun(relRoot, { version: '0.4.6', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 90 * MIN), publishAt: iso(T0 + 150 * MIN) } }, new Date(T0 + MIN));
-    const relPart = partitionReleaseRuns([{ version: '0.4.5', state: rA }, { version: '0.4.6', state: rB }], downRel.cap, T0 + 31 * MIN);
+    // the sim's own pregate host — never the machine's host registry (hostsFor('pregate') is empty on a gate checkout)
+    const SIM_PREGATE = { pregateHosts: ['gate-a'] };
+    const rA = createRun(relRoot, { version: '0.4.5', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 60 * MIN), publishAt: iso(T0 + 120 * MIN) } }, new Date(T0), SIM_PREGATE);
+    const rB = createRun(relRoot, { version: '0.4.6', quick: true, clock: { rehearsalAt: iso(T0), cutAt: iso(T0 + 90 * MIN), publishAt: iso(T0 + 150 * MIN) } }, new Date(T0 + MIN), SIM_PREGATE);
+    const relPart = partitionReleaseRuns([{ version: '0.4.5', state: rA }, { version: '0.4.6', state: rB }], downRel.cap, T0 + 31 * MIN, SIM_PREGATE);
     if (relPart.admitted.length !== downRel.cap || relPart.waiting.length !== 1) return fail('ALL5-release-consumer', relPart);
   } finally {
     rmSync(simTmp, { recursive: true, force: true });
@@ -309,7 +318,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
 
   // SM — SLOTS-SMART-MERGE-AWARE (CEO 12-01 16:3x): the land graph's own ledger rows for 3 ticks at cap 8 — 8 landed · 10 post-slot
   // overlaps handed to smart-merge (9 auto-merged · 1 semantic-conflict) → 1 loss in 9 attempts (11 %) · the cap holds at 8.
-  const sm = new StageSlotsWorld(); sm.seed(8, ['gate-a', 'gate-b']); sm.lands = 13;
+  const sm = new StageSlotsWorld(); sm.seed(8, ['gate-a', 'gate-b']); sm.lands = ON_TARGET;
   const smCaps: string[] = []; let pr = 500;
   for (let t = 0; t < 3; t++) {
     const tickRows: Array<{ at: string; event: string; pr: number; head: string; cls?: string; autoMerge?: boolean }> = [];
@@ -328,11 +337,11 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   const smKpi = sm.land().kpi;
   if (smCaps.join(' ') !== '0:8 1:8 2:8' || smKpi.conflictRate !== 0.11) return fail('SM-overlap-not-loss', { smCaps, kpi: smKpi });
   // the same 10 conflicts as real losses (no refresh can take them) → 10 ÷ 18 = 56 % → the cap shrinks at once (8 − (8 − ⌊8 × 0.44⌋) = 3).
-  const real = new StageSlotsWorld(); real.seed(8, ['gate-a', 'gate-b']); real.lands = 13;
+  const real = new StageSlotsWorld(); real.seed(8, ['gate-a', 'gate-b']); real.lands = ON_TARGET;
   real.signal(1, 8, { 'unmerged-conflict': 10 }); const rl8 = real.tick();
   if (rl8.cap !== 3 || rl8.kpi.conflictRate !== 0.56) return fail('SM-real-loss-down', { cap: rl8.cap, kpi: rl8.kpi });
-  // far behind the target (lands 4/h < 20 × 0.5) with a queue → the same losses hold the cap (hold_down).
-  const hold = new StageSlotsWorld(); hold.seed(8, ['gate-a', 'gate-b']); hold.lands = 4;
+  // far behind the target (lands target ÷ 5 per hour < target × 0.5) with a queue → the same losses hold the cap (hold_down).
+  const hold = new StageSlotsWorld(); hold.seed(8, ['gate-a', 'gate-b']); hold.lands = FAR_BEHIND;
   hold.signal(30, 8, { 'unmerged-conflict': 10 }); const hl8 = hold.tick();
   if (hl8.cap !== 8 || !hl8.why.includes('축소 보류')) return fail('SM-behind-hold', { cap: hl8.cap, why: hl8.why });
 

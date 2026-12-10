@@ -132,3 +132,8 @@ describe('the guardian pulse writes its probes as host facts (the lane room sour
     expect(written).toEqual([probes]);
   });
 });
+
+test('stage snapshot exposes queue and signal age for spot supply', () => {
+  const t = stageSlotsTick({ now: T + 5 * M, policy: policy(), signalRows: [landRow(0, 30, 4), landRow(5, 30, 4)], prev: null, hosts: HOSTS, ghShareLeft: null });
+  expect(t.snapshot.stages.land).toMatchObject({ queueDepth: 30, signalAgeMin: 0 });
+});

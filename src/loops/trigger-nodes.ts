@@ -108,6 +108,33 @@ export function wake(ctx: NodeContext, deps: { post?: (args: string[]) => { stat
 }
 
 /**
+ * Condition triggers (graphs/triggers/cond-*.yaml) act through the registry, never around it.
+ * fire-request queues ONE run of another registered trigger on the registry's next tick
+ * (requestFire · the registry owns its goal · retries · card). Node input: target · receipt.
+ * Stage ≠ live writes the receipt only. Timed overlays (tune-boost / trigger-self-eval) stay
+ * out of this split — review must-fix on PR #41254 head 5b511d87.
+ */
+export async function fireRequest(ctx: NodeContext, now = new Date()): Promise<Record<string, unknown>> {
+  const input = ctx.input ?? {}; const node = ctx.nodeInput ?? {};
+  const target = str(node.target, 'target'); const v = vars(input); const window = input.window ?? 'manual';
+  const ledger = expandTemplate(str(node.receipt, 'receipt'), v, window);
+  const note = (fields: Record<string, unknown>) => {
+    mkdirSync(dirname(ledger), { recursive: true });
+    appendFileSync(ledger, `${JSON.stringify({ window, graphId: ctx.graphId ?? null, runId: ctx.runId ?? null, target, ...fields, at: now.toISOString() })}\n`);
+  };
+  if (input.stage !== 'live') { note({ manual: true }); return { outcome: 'ok', manual: true, target }; }
+  const reg = await import('./trigger-registry.js');
+  const db = reg.openTriggerRegistry(v.stateRoot);
+  try {
+    const row = reg.listTriggers(db).find(r => r.graphId === target);
+    if (!row || row.stage === 'retired') return { outcome: 'fail', error: `target trigger ${target} is not registered (or retired)` };
+    const queued = reg.requestFire(db, target, now, `${ctx.graphId ?? '?'}: ${(input.reason ?? 'condition').slice(0, 200)}`);
+    note({ queued: queued?.window ?? null });
+    return { outcome: 'ok', target, queued: queued?.window ?? null };
+  } finally { db.close(); }
+}
+
+/**
  * OUTCOME-CHECK-ONE — an expected event did not come (`absent` · `time`+`fact` predicates in graphs/triggers/outcome-*.yaml):
  * one incident in kit/incident (owner · severity · clock ladder · merge by key), not a bare mail. Key = `absent:<graph>@<the
  * predicate's episode>` (the trigger's dedupe key, else the window) — one absence = one incident. Node input: owner · by ·
@@ -603,6 +630,7 @@ if (import.meta.main) {
     else if (command === 'watch-sweep') emit(await watchSweep(ctx));
     else if (command === 'decision-bus-sync') emit(await decisionBusSync(ctx));
     else if (command === 'outcome-incident') emit(outcomeIncident(ctx));
+    else if (command === 'fire-request') emit(await fireRequest(ctx));
     else if (command === 'hq-standby-ready') emit(await hqStandbyReady(ctx));
     else if (command === 'hq-standby-drill') emit(await hqStandbyDrill(ctx));
     else { emit({ outcome: 'error', error: `unknown trigger node: ${command}` }); process.exitCode = 2; }

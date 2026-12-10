@@ -95,6 +95,7 @@ import { gateDecision, reviewDecision, mergeDecision } from './decision-events.j
 import { LogStore } from '../mss/logging/log-store.js';
 import { instanceNameForStateDir } from '../instance-identity.js';
 import { queryStructuredChildProviderErrors, readHarvestPrBody, updateHarvestPrBody } from './orchestrator.js';
+import { consumePtyExitSignal, formatImplementExitTag, recordImplementExitFacts } from './pod-died-cause.js';
 import { buildImplementReport } from './off-diff-evidence.js';
 import { countReflectFactConflicts, type MustFixRefutation, type ReflectEvidenceFacts, type ReflectGateFacts } from './reflect-mustfix.js';
 import { isSupervisorDecisionSection, splitGoalSections, supervisorGoalDigest } from './goal-digest.js';
@@ -661,19 +662,29 @@ export function stagedConflictMarkerFiles(cwd: string): string[] {
  *  자식(goal-loop)은 파일만 남기므로, 이 커밋이 브랜치를 실제로 '준비'시킨다. PR-open(원격 push)은
  *  별개의 HITL 게이트. 'nothing to commit' 은 무해(경고만). */
 export function commitWorktree(cwd: string, message: string): { ok: boolean; out: string } {
+  // A test can read a freshly written policy before Git ever tracks it. Keep that
+  // source in the capsule, including when a local ignore rule hides it from add -A.
+  const policyDir = join(cwd, 'graphs', 'policies');
+  const policyFiles = existsSync(policyDir)
+    ? readdirSync(policyDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.yaml'))
+      .map((entry) => `graphs/policies/${entry.name}`)
+    : [];
   const untrackedRuntimeArtifacts = git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']).out
     .split('\0')
     .filter(Boolean)
     .filter(isElanousRuntimeArtifactPath)
     .filter((path) => !git(cwd, ['check-ignore', '-q', path]).ok);
   const exclude = untrackedRuntimeArtifacts.map((path) => `:(exclude,literal)${path}`);
-  git(cwd, ['add', '-A', '--', ...exclude]);
+  const staged = git(cwd, ['add', '-A', '--', ...exclude]);
+  if (!staged.ok) return { ok: false, out: `REFUSE commit: git add failed: ${staged.out}` };
   // ⛔ 위 목록은 «스냅샷»이라 경합에 진다 — `.elanous-child-liveness.hb` 는 ***5초마다*** 쓰이므로
   //    `ls-files` 와 `add -A` «사이»에 생기면 그대로 담힌다.
   //    📏 2026-09-21: 그래서 #19300·#19302 를 넣고도 빈 저장소 PR 에 또 들어갔다.
   //    ⇒ 사전 제외가 아니라 ***사후 조건***으로 막는다 — 경합이 구조적으로 없어진다.
   //    ⭐ `--diff-filter=A` 라 «새로 들어온 것»만 문다 — 이미 추적 중이던 경로는 그대로 남는다.
   unstageElanousRuntimeArtifacts(cwd);
+  const missingPolicies = policyFiles.filter((path) => !git(cwd, ['ls-files', '--error-unmatch', '--', path]).ok);
+  if (missingPolicies.length) return { ok: false, out: `REFUSE commit: policy YAML absent from index: ${missingPolicies.join(', ')}` };
   // SMART-MERGE-GRAPH (대표 12-04 06:50 · #42378): a child must never commit conflict markers — a bad main merge left
   // `<<<<<<<` lines that only tsc (TS1185) caught at land time. Scan the ADDED lines of the staged diff; any marker
   // unstages everything and refuses the commit (the harness sees ok=false and the gate reruns the merge).
@@ -685,6 +696,10 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
     return { ok: false, out };
   }
   const commit = git(cwd, ['commit', '-m', message]);
+  if (commit.ok) {
+    const omitted = policyFiles.filter((path) => !git(cwd, ['cat-file', '-e', `HEAD:${path}`]).ok);
+    if (omitted.length) return { ok: false, out: `REFUSE commit: policy YAML absent from commit: ${omitted.join(', ')}` };
+  }
   if (!commit.ok && !/nothing to commit/.test(commit.out)) {
     debug.log('self-implement', 'commit.warn', { out: commit.out.slice(0, 300) }, { level: 'warn' });
   }
@@ -1775,6 +1790,29 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       store?.close();
     }
   };
+  const PR_CARD_MARKER = '<!-- elanous:pr-card -->';
+  const findPrComment: NonNullable<SelfImplementSeams['findPrComment']> = async ({ number, marker, cwd, comments }) => {
+    const pages: unknown = comments ?? JSON.parse((await runGhApp('find-pr-comment', releasePathHoldCommentsArgs(number), {
+      cwd, encoding: 'utf8', timeout: GIT_TIMEOUT, maxBuffer: 64 * 1024 * 1024, env: ghAutomationEnv(process.env),
+    })).stdout);
+    if (!Array.isArray(pages)) throw new Error('gh api PR comments returned an invalid list');
+    const entries = pages.flatMap((page: unknown) => Array.isArray(page) ? page : [page]);
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || !('body' in entry) || typeof entry.body !== 'string'
+        || !('id' in entry) || typeof entry.id !== 'number' || !Number.isSafeInteger(entry.id) || entry.id <= 0) {
+        throw new Error('gh api PR comments returned an invalid comment');
+      }
+    }
+    // the status card = a comment that starts with the marker (the same boundary postPrComment uses to decide «this is the card»)
+    return entries.find((entry: { id: number; body: string }) => marker === PR_CARD_MARKER
+      ? entry.body.startsWith(marker)
+      : entry.body.includes(marker));
+  };
+  const editPrComment: NonNullable<SelfImplementSeams['editPrComment']> = async ({ id, body, cwd }) => {
+    await runGhApp('edit-pr-comment', ['api', '--method', 'PATCH', `repos/{owner}/{repo}/issues/comments/${id}`, '-f', `body=${body}`], {
+      cwd, encoding: 'utf8', timeout: GIT_TIMEOUT, maxBuffer: 64 * 1024 * 1024, env: ghAutomationEnv(process.env),
+    });
+  };
   return {
     ...(o.onProgress ? { onProgress: o.onProgress } : {}),
     ...(o.onSoftStopSpaceReady ? { onSoftStopSpaceReady: o.onSoftStopSpaceReady } : {}),
@@ -2133,7 +2171,8 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
           });
           if (res.ok) {
             const changed = worktreeHasChanges(cwd, harnessSeededPaths ?? []);
-            debug.log('self-implement', 'implement.result', { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut, exit: res.exitCode, transport: 'pty', pty: res.ptyId, ...(runId ? { runId } : {}) });
+            const exitSignal = consumePtyExitSignal(res.ptyId);
+            debug.log('self-implement', 'implement.result', { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut, exit: res.exitCode, ...(exitSignal ? { signal: exitSignal } : {}), exitReason: res.exitReason, transport: 'pty', pty: res.ptyId, ...(runId ? { runId } : {}) });
             // ⭐ 부팅 단계에서 죽었으면 **그 사유를 이름으로** 올린다 — 상위 층이 `aborted` 하나로
             //   뭉개면 사람이 다른 원인을 만들어 낸다(실측: 오진 3회).
             const bootReason = resolveBootFailureReason(res.transcript, changed, res.toolCalls);
@@ -2146,11 +2185,16 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
                 transport: 'pty', pty: res.ptyId, ...(runId ? { runId } : {}),
               }, { level: 'warn' });
             }
+            const exitFacts = { exitCode: res.exitCode, exitSignal, exitReason: res.exitReason };
+            if (runId) recordImplementExitFacts(runId, exitFacts);
+            const report = buildImplementReport(res.transcript, { ...(bootReason ? { bootReason } : {}), changed, toolCalls: res.toolCalls, reached: res.reachedCompletion, timedOut: res.timedOut, ...(res.ptyId ? { ptyId: res.ptyId } : {}) });
+            const exitTag = formatImplementExitTag({ ...exitFacts, reached: res.reachedCompletion });
             return {
               ok: changed && !res.timedOut,
               ...(completionDisposition ? { completionDisposition } : {}),
               // ★ I-9 — 두 갈래가 **같은 조립기**를 쓴다(갈래마다 짜면 한쪽만 정직해진다).
-              ...buildImplementReport(res.transcript, { ...(bootReason ? { bootReason } : {}), changed, toolCalls: res.toolCalls, reached: res.reachedCompletion, timedOut: res.timedOut, ...(res.ptyId ? { ptyId: res.ptyId } : {}) }),
+              ...report,
+              summary: exitTag ? `${report.summary} [${exitTag}]` : report.summary,
               toolCalls: res.toolCalls,
               terminalStatus: { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut },
             };
@@ -2223,8 +2267,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const reached = /^\s*GOAL-COMPLETE\s*$/m.test(transcript) || (r.status === 0 && !timedOut);
       const toolCalls = (transcript.match(/⏺\s+\w+\(/g) || []).length;
       const changed = worktreeHasChanges(cwd, harnessSeededPaths ?? []);
+      const exitSignal = r.signal ?? null;
+      const fallbackExitReason = timedOut ? 'soft-timeout' : exitSignal ? 'child-exit' : r.status === 0 ? 'child-exit' : 'child-exit';
       debug.log('self-implement', 'implement.result', {
-        reached, changed, toolCalls, timedOut, exit: r.status, transport: 'spawnSync',
+        reached, changed, toolCalls, timedOut, exit: r.status, ...(exitSignal ? { signal: exitSignal } : {}), transport: 'spawnSync',
         ...(runId ? { runId } : {}),
         ...(ptyDegradedReason ? { ptyDegraded: true, ptyDegradedReason } : {}),
       });
@@ -2237,11 +2283,16 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
           transport: 'spawnSync', ...(runId ? { runId } : {}),
         }, { level: 'warn' });
       }
+      const exitFacts = { exitCode: r.status, exitSignal, exitReason: fallbackExitReason };
+      if (runId) recordImplementExitFacts(runId, exitFacts);
+      const report = buildImplementReport(transcript, { ...(bootReason ? { bootReason } : {}), changed, toolCalls, reached, timedOut });
+      const exitTag = formatImplementExitTag({ ...exitFacts, reached });
       return {
         // artifact-first(대표 지시): 파일이 실제 변경됐고 타임아웃 아니면 성공 — 품질은 다음 gate 가 검증.
         ok: changed && !timedOut,
         ...(completionDisposition ? { completionDisposition } : {}),
-        ...buildImplementReport(transcript, { ...(bootReason ? { bootReason } : {}), changed, toolCalls, reached, timedOut }),
+        ...report,
+        summary: exitTag ? `${report.summary} [${exitTag}]` : report.summary,
         toolCalls,
         terminalStatus: { reached, changed, toolCalls, timedOut },
       };
@@ -2960,6 +3011,13 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
     closePr: (prUrl, comment) => (o.prManager ?? makePrManager()).closePr(prUrl, comment),
 
     postPrComment: async ({ number, body, cwd }) => {
+      if (body.startsWith(PR_CARD_MARKER)) {
+        const existing = await findPrComment({ number, marker: PR_CARD_MARKER, cwd });
+        if (existing) {
+          await editPrComment({ id: existing.id, body, cwd });
+          return;
+        }
+      }
       // Round comments go out as the GitHub App like the PR itself — a personal `gh` login made the owner a
       // participant and mailed them on merge (#22089).
         if (body.startsWith(RELEASE_PATH_HOLD_MARKER)) {
@@ -2977,26 +3035,8 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       });
     },
 
-    findPrComment: async ({ number, marker, cwd, comments }) => {
-      const pages: unknown = comments ?? JSON.parse((await runGhApp('find-pr-comment', releasePathHoldCommentsArgs(number), {
-        cwd, encoding: 'utf8', timeout: GIT_TIMEOUT, maxBuffer: 64 * 1024 * 1024, env: ghAutomationEnv(process.env),
-      })).stdout);
-      if (!Array.isArray(pages)) throw new Error('gh api PR comments returned an invalid list');
-      const entries = pages.flatMap((page: unknown) => Array.isArray(page) ? page : [page]);
-      for (const entry of entries) {
-        if (!entry || typeof entry !== 'object' || !('body' in entry) || typeof entry.body !== 'string'
-          || !('id' in entry) || typeof entry.id !== 'number' || !Number.isSafeInteger(entry.id) || entry.id <= 0) {
-          throw new Error('gh api PR comments returned an invalid comment');
-        }
-      }
-      return entries.find((entry: { id: number; body: string }) => entry.body.includes(marker));
-    },
-
-    editPrComment: async ({ id, body, cwd }) => {
-      await runGhApp('edit-pr-comment', ['api', '--method', 'PATCH', `repos/{owner}/{repo}/issues/comments/${id}`, '-f', `body=${body}`], {
-        cwd, encoding: 'utf8', timeout: GIT_TIMEOUT, maxBuffer: 64 * 1024 * 1024, env: ghAutomationEnv(process.env),
-      });
-    },
+    findPrComment,
+    editPrComment,
 
     addPrLabel: async ({ number, label, cwd }) => {
       if (label === RELEASE_PATH_LABEL) {

@@ -1,0 +1,7 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M4-LAND-STAGE-STALE-DIVERT
+    module: src/ux-sim/sim-world/elan-organ/m4-land-stage.ts
+  - id: M4-LAND-STAGE-OWNERSHIP
+    module: src/ux-sim/sim-world/elan-organ/m4-land-stage.ts

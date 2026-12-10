@@ -2396,7 +2396,7 @@ export function lintGoalFile(document: string, branch: string, deps: GoalFileLin
   }
   // PRINCIPLES-LINT goal stage — the one principles checker on the REQUIRED EVIDENCE tags (structure, never the prose)
   const evidenceTags = listItems.map((line) => REQUIRED_EVIDENCE_ENTRY.exec(line)?.[1]?.trim() ?? '').filter(Boolean);
-  const principles = lintStage('goal', { subject: 'goal', id: parseGoalId(document) ?? '(goal)', evidenceTags, contract: contractFromDocument(document), goalText: document, repoRoot: process.cwd() });
+  const principles = lintStage('goal', { subject: 'goal', id: parseGoalId(document) ?? '(goal)', evidenceTags, contract: contractFromDocument(document), goalText: document, targetPaths: declaredTargetPaths(document), repoRoot: process.cwd() });
   for (const line of principles.lines.slice(0, principles.policyProblems.length)) findings.push({ level: 'ERROR', tag: 'principles', message: line });
   for (const finding of principles.findings) {
     findings.push({ level: finding.level === 'refuse' ? 'ERROR' : 'WARN', tag: 'principles', message: principleFindingLine(finding) });

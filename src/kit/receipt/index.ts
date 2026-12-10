@@ -15,6 +15,8 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Receipt } from '../../land-graph/land-graph.js';
+import { withFileLockSync } from '../../storage/file-lock.js';
+import { contractFromDocument } from '../goal-contract/index.js';
 
 export type PregateLane = 'PREGATE-GREEN' | 'PREGATE-RED';
 
@@ -383,8 +385,85 @@ export function writePregateReceipt(
 
 /** Append one judgment/land receipt row as JSONL. */
 export function appendReceiptRow(ledgerPath: string, row: Record<string, unknown>): void {
+  appendReceiptRowInternal(ledgerPath, row);
+}
+
+/** Inside the ledger lock, before the row is written: `skip` = an equal row already holds this receipt (its id is returned);
+ *  extra fields are merged into the row. */
+type ReceiptDecision = { readonly skip: string } | { readonly extra: Record<string, unknown> } | undefined;
+
+function appendReceiptRowInternal(ledgerPath: string, row: Record<string, unknown>,
+  decide?: (previous: readonly Record<string, unknown>[]) => ReceiptDecision): { id?: string; written: boolean; dupOf?: number[] } {
   mkdirSync(dirname(ledgerPath), { recursive: true });
-  appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
+  if (row.odi === undefined) {
+    appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
+    return { written: true };
+  }
+  // goal = the contract's goal id, or null for a PR without a contract (its rows still chain on {pr, odi}) — never absent or blank
+  if (!(row.goal === null || (typeof row.goal === 'string' && row.goal.trim())) || typeof row.odi !== 'string' || !/^[a-f0-9]{40}$/u.test(row.odi) ||
+      !Number.isSafeInteger(row.pr) || (row.pr as number) <= 0 || typeof row.kind !== 'string' || !/^[a-z][a-z0-9.-]*$/u.test(row.kind)) {
+    throw new Error('receipt life-chain row requires goal (id or null), positive pr, 40-hex odi and kind');
+  }
+  return withFileLockSync(`${ledgerPath}.lock`, () => {
+    const prefix = `${row.kind}:${(row.odi as string).slice(0, 8)}:`;
+    const previous = readReceiptRows<Record<string, unknown>>(ledgerPath).filter(item => item !== null && typeof item === 'object');
+    const decision = decide?.(previous);
+    if (decision && 'skip' in decision) return { id: decision.skip, written: false };
+    // every life-chain writer (train · land · contract · put) marks another PR that carries the same own diff
+    const dupOf = [...new Set(previous.filter(item => item.odi === row.odi && typeof item.pr === 'number' && item.pr !== row.pr).map(item => item.pr as number))].sort((a, b) => a - b);
+    const seq = previous.reduce((max, item) => {
+      if (typeof item.id !== 'string' || !item.id.startsWith(prefix)) return max;
+      const suffix = item.id.slice(prefix.length);
+      const n = /^\d+$/u.test(suffix) ? Number(suffix) : 0;
+      return Number.isSafeInteger(n) ? Math.max(max, n) : max;
+    }, 0) + 1;
+    const id = `${prefix}${seq}`;
+    appendFileSync(ledgerPath, `${JSON.stringify({ ...row, ...(decision?.extra ?? {}), ...(dupOf.length ? { dupOf } : {}), id })}\n`);
+    return { id, written: true, dupOf };
+  });
+}
+
+/** RECEIPT-LEDGER-ONE · the outcome of one put: the row id that holds this receipt · `twin` = an equal receipt of the same PR
+ *  (kind · odi · status) already held it, so nothing was written · `duplicateOf` = other PRs carrying the same own diff. */
+export interface ReceiptPutOutcome { readonly id: string; readonly written: boolean; readonly twin: boolean; readonly duplicateOf: readonly number[] }
+
+/** The one write door of receipts.jsonl (`eln receipt put` · pregate · review): kinds from graphs/policies/receipt-ledger.yaml,
+ *  twin receipts of one PR fold into one row, another PR on the same own diff is recorded as `dupOf`. */
+export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: string | null; pr: number; odi: string; head: string; status?: string; ref?: string } & Record<string, unknown>,
+  shape: { readonly kinds: readonly string[]; readonly rowFields: readonly string[] }): ReceiptPutOutcome {
+  if (!shape.kinds.includes(row.kind)) throw new Error(`receipt kind ${row.kind} is not declared in receipt-ledger.yaml (${shape.kinds.join(', ')})`);
+  if (typeof row.head !== 'string' || !/^[a-f0-9]{7,40}$/u.test(row.head)) throw new Error('receipt put requires the head it measured');
+  const stamped = { ...row, at: row.at ?? new Date().toISOString() };
+  // the row is exactly the declared fields (id and dupOf are added by the door)
+  const undeclared = Object.keys(stamped).filter(key => !shape.rowFields.includes(key));
+  if (undeclared.length) throw new Error(`receipt row field(s) not declared in receipt-ledger.yaml row_fields: ${undeclared.join(', ')}`);
+  let twin = false;
+  let heldDup: number[] = [];
+  const out = appendReceiptRowInternal(ledgerPath, stamped, (previous) => {
+    const held = previous.find(item => item.kind === row.kind && item.pr === row.pr && item.odi === row.odi && (item.status ?? null) === (row.status ?? null) && typeof item.id === 'string');
+    if (!held) return undefined;
+    twin = true;
+    // a twin still reports the other PRs on its own diff (the held row's dupOf ⊕ any PR that put the same odi since)
+    heldDup = [...new Set([...(Array.isArray(held.dupOf) ? held.dupOf as number[] : []),
+      ...previous.filter(item => item.odi === row.odi && typeof item.pr === 'number' && item.pr !== row.pr).map(item => item.pr as number)])].sort((a, b) => a - b);
+    return { skip: held.id as string };
+  });
+  return { id: out.id!, written: out.written, twin, duplicateOf: twin ? heldDup : out.dupOf ?? [] };
+}
+
+/** Bind a parsed PR contract to its measured own-diff identity without moving the source document. */
+export function appendGoalContract(ledgerPath: string, input: { document: string; pr: number; odi: string; head: string }): boolean {
+  const parsed = contractFromDocument(input.document);
+  if ('error' in parsed || !parsed.value.goal) return false;
+  const contract = parsed.value;
+  const contract_sha = createHash('sha256').update(JSON.stringify(contract)).digest('hex').slice(0, 8);
+  return appendReceiptRowInternal(ledgerPath, {
+    kind: 'contract', goal: contract.goal, pr: input.pr, odi: input.odi, head: input.head,
+    core: contract.core.map(item => item.id), edges: contract.edges.map(item => item.id), contract_sha,
+  }, (previous) => {
+    const held = previous.find(item => item.kind === 'contract' && item.goal === contract.goal && item.pr === input.pr && item.odi === input.odi && item.contract_sha === contract_sha);
+    return held ? { skip: String(held.id) } : undefined;
+  }).written;
 }
 
 /** Read JSONL judgment/land receipt rows (skips malformed trailing lines fail-safely). */

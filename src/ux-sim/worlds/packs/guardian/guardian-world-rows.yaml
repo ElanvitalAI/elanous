@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-WORLD-ROWS-DISASTERS
+    module: src/ux-sim/sim-world/guardian/guardian-world-rows.ts

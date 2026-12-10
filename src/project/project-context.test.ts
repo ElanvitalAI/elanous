@@ -26,6 +26,8 @@ const doc = (body: Record<string, unknown>) => ({ version: 1, project_context: {
 
 test('policy: the shipped file loads · bad values fail closed', () => {
   expect(loadProjectContextPolicy().contextFolder).toBe('context');
+  // DESKTOP-DIRECTOR-CHAT — a role folder's personal instruction pair (out of git) is read right after its shared file.
+  expect(loadProjectContextPolicy().instructionFiles.slice(0, 4)).toEqual(['AGENTS.md', 'AGENTS.local.md', 'CLAUDE.md', 'CLAUDE.local.md']);
   expect(() => parseProjectContextPolicy(doc({ context_folder: '../up' }))).toThrow('plain names');
   expect(() => parseProjectContextPolicy(doc({ instruction_files: ['/etc/passwd'] }))).toThrow('relative');
   // 출처: 내부 문서 `DESKTOP-SHELL-REDESIGN` §5h — zero rows is refused (fail closed)

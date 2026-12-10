@@ -1,7 +1,7 @@
 // DESKTOP-CHAT-RICH-WIDGETS — the sheet reader and the image viewer links. Literal expectations.
 import { describe, expect, test } from 'bun:test';
 import {
-  cellNumber, chartPlan, compactNumber, editSheet, filterOrder, imageFileName, mcpResultSheets, niceTicks, sortOrder, openInBrowserHref, parseDelimited, sheetFromText, sheetSourceOfLanguage,
+  cellNumber, chartPlan, compactNumber, editSheet, filterOrder, imageFileName, mcpResultSheets, niceTicks, sortOrder, openInBrowserHref, chatLinkHref, projectFileSrc, parseDelimited, sheetFromText, sheetSourceOfLanguage,
   sheetToCsv, sheetToTsv, sortRows,
 } from './rich-widgets';
 
@@ -86,6 +86,31 @@ describe('image viewer links', () => {
     expect(openInBrowserHref('https://cdn.example.com/shot.png', true)).toBe('elanous://open-in-browser?url=https%3A%2F%2Fcdn.example.com%2Fshot.png');
     expect(openInBrowserHref('https://cdn.example.com/shot.png', false)).toBe('https://cdn.example.com/shot.png');
     expect(openInBrowserHref('data:image/png;base64,AAAA', true)).toBe(null);
+  });
+  test('answer links (DESKTOP-DIRECTOR-CHAT): desktop web link → built-in browser · shell origin, other schemes and the web stay', () => {
+    expect(chatLinkHref('https://www.figma.com/design/abc', true, 'http://127.0.0.1:31415')).toBe('elanous://open-in-browser?url=https%3A%2F%2Fwww.figma.com%2Fdesign%2Fabc');
+    expect(chatLinkHref('http://127.0.0.1:31415/app/work', true, 'http://127.0.0.1:31415')).toBe('http://127.0.0.1:31415/app/work');
+    expect(chatLinkHref('https://www.figma.com/design/abc', false, 'http://127.0.0.1:31415')).toBe('https://www.figma.com/design/abc');
+    expect(chatLinkHref('mailto:a@example.com', true)).toBe('mailto:a@example.com');
+    expect(chatLinkHref(undefined, true)).toBe(undefined);
+  });
+  test('a file the turn wrote (DESKTOP-DIRECTOR-CHAT): file:// · drive path → the daemon project-file door · root-relative stays web', () => {
+    expect(projectFileSrc('file:///data/project/shot.png')).toBe('/v1/project-files/raw?path=%2Fdata%2Fproject%2Fshot.png');
+    expect(projectFileSrc('/Users/me/seat/shots/board.png')).toBe(null);
+    expect(projectFileSrc('file:///Users/me/seat/mock.html')).toBe('/v1/project-files/raw?path=%2FUsers%2Fme%2Fseat%2Fmock.html');
+    expect(projectFileSrc('C:\\work\\shot.jpg')).toBe('/v1/project-files/raw?path=C%3A%5Cwork%5Cshot.jpg');
+    expect(projectFileSrc('/v1/media/abc.png')).toBe(null);
+    expect(projectFileSrc('/Users/me/seat/.env')).toBe(null);
+    expect(projectFileSrc('https://cdn.example.com/a.png')).toBe(null);
+    expect(projectFileSrc('shots/board.png')).toBe(null);
+    // a root-relative web address stays a web address (review 44679)
+    expect(projectFileSrc('/assets/logo.png')).toBe(null);
+    expect(projectFileSrc('/docs/manual.html')).toBe(null);
+    expect(projectFileSrc('/tmp/logo.png')).toBe(null);
+    expect(projectFileSrc('file:///home/me/w/a.pdf')).toBe('/v1/project-files/raw?path=%2Fhome%2Fme%2Fw%2Fa.pdf');
+    expect(chatLinkHref('file:///Users/me/seat/mock.html', true, 'https://hq.example:31416')).toBe('elanous://open-in-browser?url=' + encodeURIComponent('https://hq.example:31416/v1/project-files/raw?path=%2FUsers%2Fme%2Fseat%2Fmock.html'));
+    expect(chatLinkHref('file:///Users/me/seat/mock.html', false, 'https://hq.example:31416')).toBe('/v1/project-files/raw?path=%2FUsers%2Fme%2Fseat%2Fmock.html');
+    expect(chatLinkHref('/docs/manual.html', true, 'https://hq.example:31416')).toBe('/docs/manual.html');
   });
   test('save file names', () => {
     expect(imageFileName('https://cdn.example.com/a/render%201.webp?x=1', 'image/webp', 0)).toBe('render 1.webp');

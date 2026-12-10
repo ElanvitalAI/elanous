@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -7,6 +6,7 @@ import { loadMemoryPolicy, readMemory, recall, type MemoryPolicy } from './memor
 import { moveCase, openCase, readCases } from '../case-ledger/index.js';
 import { fileQueueStore, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { checkTreatment, type TregContext } from './treg.js';
+import { replayVerifier } from './vaccine.js';
 
 export function judgeQueueObservation(input: {
   observation: { signature: AntigenSignature; evidence: Evidence };
@@ -138,11 +138,6 @@ export function lockedRequeue(queueFile: string, ledgerFile: string, source: str
   return readBack ? { raced: null, error: null, readBack } : { raced: null, error: 'read-back-missing', readBack };
 }
 
-function gitHasCommit(repo: string): (sha: string) => boolean {
-  return sha => /^[0-9a-f]{40}$/i.test(sha)
-    && spawnSync('git', ['-C', repo, 'cat-file', '-e', `${sha}^{commit}`], { timeout: 10_000 }).status === 0;
-}
-
 /** PR numbers a train row names (cars · pr · skipped[].pr · landed …). */
 function prsOf(row: Record<string, unknown>): Set<number> {
   const out = new Set<number>();
@@ -162,7 +157,8 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
   const memoryPolicy = loadMemoryPolicy(policyDir);
   const queueFile = p.queueFile ?? landTrainQueuePath(p.stateRoot);
   const ledgerFile = p.trainLedger ?? join(p.stateRoot, 'land-graph', 'train.jsonl');
-  const verifyReplay = p.verifyReplay ?? gitHasCommit(resolve(import.meta.dir, '../../..'));
+  // an install has no .git — the install record names the source checkout ⊕ commit (vaccine.ts replayVerifier)
+  const verifyReplay = p.verifyReplay ?? replayVerifier(resolve(import.meta.dir, '../../..'));
   const lines = tailLines(ledgerFile, qp.tail_kb * 1024);
   if (!lines) { res.skipped = 'train ledger unreadable'; return res; }
   if (!existsSync(queueFile)) { res.skipped = 'queue unreadable'; return res; }

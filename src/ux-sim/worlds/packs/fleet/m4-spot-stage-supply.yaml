@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: M4-SPOT-STAGE-SHORTFALL
+    module: src/ux-sim/sim-world/fleet/m4-spot-stage-supply.ts
+  - id: M4-SPOT-RELAUNCH-AFTER-RECLAIM
+    module: src/ux-sim/sim-world/fleet/m4-spot-stage-supply.ts
+  - id: M4-SPOT-BUDGET-CARD
+    module: src/ux-sim/sim-world/fleet/m4-spot-stage-supply.ts
+  - id: M4-SPOT-LOCAL-FIRST
+    module: src/ux-sim/sim-world/fleet/m4-spot-stage-supply.ts
+  - id: M4-SPOT-RECLAIM-7
+    module: src/ux-sim/sim-world/fleet/m4-spot-stage-supply.ts

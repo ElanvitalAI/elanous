@@ -24,7 +24,9 @@ import * as batch from '../worker/fleet-batch.js';
   writeFileSync(goals, JSON.stringify([{ goal: 'Check the batch start version', contract: {
     contract: 'goal-contract@1',
     core: [{ id: 'C1', claim: 'the batch keeps its starting version', security4: 'none', proof: { kind: 'test', ref: 'src/cli/fleet-cli.version-pin.test.ts', status: 'exists' } }],
-    edges_none_reason: 'This focused fixture covers one launch behavior.',
+    edges: [{ id: 'E1', case: 'current moves to another version mid-batch', expect: 'pinned', proof: { kind: 'test', ref: 'src/cli/fleet-cli.version-pin.test.ts', status: 'exists' } }],
+    sim: { device: 'supervisors', status: 'exists' },
+    universe: [{ id: 'U1', universe: 'test', event: 'Launch a batch while current is swapped', proof: { kind: 'synthetic', ref: 'bun test src/cli/fleet-cli.version-pin.test.ts', status: 'exists' } }],
   } }]));
   const originalEntry = process.argv[1];
   const originalExitCode = process.exitCode;

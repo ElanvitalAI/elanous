@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/DESIGN-ORGAN-V0-PACK": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "The per-slug pack src/ux-sim/worlds/packs/elan-organ/design-organ-v0.yaml resolves as shard elan-organ/design-organ-v0 with scenario DESIGN-ORGAN-V0 without a monolithic world index."
+    }
+  }
+}

@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/worker/stall-door.ts
+    count: 1
+    status: registered
+    reason: WORKER-UNIFY-STALL-DOOR-ONE — a process that holds live worker handles (els serve · the agent bridge's process) sweeps its own stalled workers through the one stop door; one per holding process, unref'd, stopped with the server or when the bridge is replaced. Cadence is worker-fleet.yaml stall_door.sweep_every_sec.
   - file: src/relay/browser-otp-feed.ts
     count: 1
     status: registered
@@ -15,6 +19,10 @@ entries:
     count: 1
     status: registered
     reason: The Elan's liveness heartbeat on its ledger row (ELAN-LEDGER-STALE-CLAIM) — every third of the template's tick.budget_sec while the life runs; cleared when the life ends or its row is no longer active. unref'd.
+  - file: src/kit/compute-grant/cli.ts
+    count: 1
+    status: registered
+    reason: COMPUTE-GRANT §9b — `eln grant serve` (the sharer's relay process) pulls per-key usage and switches off keys past their day every 5 minutes while the relay runs (the provider's own expiry is the first fence); lives and dies with the relay process.
   - file: src/kit/elan-resident/hand-action-lease.ts
     count: 1
     status: registered

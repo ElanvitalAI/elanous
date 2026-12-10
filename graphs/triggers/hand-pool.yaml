@@ -23,6 +23,10 @@ loop:
     and quarantine. Live from registration (11-29 14:0x «시뮬 월드 엣지 테스트 후 바로 실전»): no legacy path to cut
     over from, so the registry registers it live — the sim world scenes (HAND-POOL-SCALE) are the evidence before landing.
   owner: OP # failure cards → OP; the scale's write owner is loop:guardian (L0 RES)
+  # MEMO-SKIP-KEEPS-SIGNAL-FRESH (12-10 02:5x KST): LLM 0 · ~2 s — the sense clock. As an ordinary think run it sat 45 min in
+  # «hq_max − supervisor reserve reached for ordinary runs» (cap-deferred windows coalesced) and memo-skipped its repeats, so the
+  # impl stage signal it writes went 42 min stale and stage-slots held impl at 16 «no-signal». Reflex = own lane · never memo-skipped.
+  lane: reflex
   trigger:
     cron: '*/5 * * * *'
   goal:

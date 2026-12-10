@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, isInfraOutcome, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
+import { collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, infraHostObservation, isInfraOutcome, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
 import { recordTestStageSignal, runPregateLightJob, runPrFactsJob } from './live.js';
 import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
 import { findSameHeadPregateReceipt, readPregateReceipt } from '../receipt/index.js';
@@ -60,6 +60,18 @@ test('e4-evidence lands only on a registry host; sim-scene may use any room host
   const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7,
     room: () => [{ host: 'vm1', free: 1 }, { host: 'vm3', free: 1 }], registryHosts: () => new Set(['vm3']) });
   expect(r.launched.map((l) => `${l.kind}@${l.host}`).sort()).toEqual(['e4-evidence@vm3', 'sim-scene@vm1']);
+});
+
+test('GATE-DESK-DISPATCH-ZERO: one host shared by two lanes is spent once — pregate ⊕ pr-facts never oversubscribe its slots in one pass', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  for (let pr = 1; pr <= 3; pr++) submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: String(pr), head: 'a'.repeat(40) } }, 0);
+  for (let pr = 11; pr <= 13; pr++) submit(store, kinds, { kind: 'pr-facts', by: 'JUDGE-BUTLER', params: { pr: String(pr), head: 'b'.repeat(40), old: 'none', policy: 'p' } }, 0);
+  // the 12-09 shape: each lane's room lists the same 2-slot spot host
+  const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7,
+    room: () => [{ host: 'spot1', free: 2 }], registryHosts: () => new Set(['spot1']) });
+  expect(r.launched).toHaveLength(2);
+  expect(r.launched.map((l) => l.kind).sort()).toEqual(['pr-facts', 'pregate-light']); // min_share 1 each · 2 slots, never 4 (rc 98 busy bounce)
 });
 
 test('GATE-DESK-LAUNCH-ZERO: an empty host registry with room 9 launches nothing → stalled lanes with the reason (12-03 HQ)', () => {
@@ -385,7 +397,7 @@ test('GATE-DESK-PREGATE-LIGHT-KIND: judge-butler auto-submits pregate-light on m
   expect(r2.desk?.done).toBe(1);
   expect(r2.signed).toEqual(['PG-AUTO-1']);
   expect(cell.status).toBe('green');
-});
+}, 60_000); // a two-tick butler run: >5 s on a loaded gate host (msb1 load 40 · 10 s false RED on #44584)
 
 test('GATE-DESK-PREGATE-LIGHT-KIND: fail-closed on missing commit, infra error, or malformed remote output', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-pregate-fail-')); dirs.push(dir);
@@ -624,4 +636,16 @@ test('runner loss burst holds only pregate on that host, survives ticks and expi
   expect(rows.filter((r) => r.ev === 'runner-loss-host-hold').map((r) => r.host)).toEqual(['minim5']);
   now += 29 * 60_000;
   expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(4);
+});
+
+// HOST-HEALTH-ONE-WRITER-GUARDIAN: the desk reports transport failures to the guardian's observation stream — a refused push
+// (permission · non-fast-forward) reached the host and is not one.
+test('infraHostObservation: push-failed rc=128 / ssh timeout are transport observations · permission refusals and non-infra are not', () => {
+  const failed = (why: string, host: string | null = 'vmx') => ({ status: 'failed' as const, ...(host ? { host } : {}), result: { rc: 1, why } });
+  expect(infraHostObservation(failed('infra push-failed rc=128: fatal: Could not read from remote repository.'))).toMatchObject({ host: 'vmx', signal: 'push', ok: false, rc: 128 });
+  expect(infraHostObservation(failed('infra ssh: connect to host port 22: Operation timed out'))).toMatchObject({ signal: 'ssh', rc: 1 });
+  expect(infraHostObservation(failed('infra push-failed rc=128: remote: Permission to mirror denied'))).toBeNull();
+  expect(infraHostObservation(failed('infra push-failed rc=1: ! [rejected] non-fast-forward'))).toBeNull();
+  expect(infraHostObservation(failed('tsc red: 3 errors'))).toBeNull();
+  expect(infraHostObservation(failed('infra push-failed rc=128', null))).toBeNull();
 });

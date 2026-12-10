@@ -10,6 +10,7 @@ import { debug } from '../debug/log.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 import { ensureGateHostReservationDirectory, gateHostReservationRoot, inspectReleaseGateHost, readGateHostResourcesForHost, type GateHostResourceReading } from '../release-loop/gate-host-reservation.js';
 import type { GateRemoteConfig } from '../user-config/types.js';
+import { loadHqGitOffloadPolicy, mirrorSeedScript, parseSeeded, type HqGitOffloadPolicy } from '../kit/hq-git-offload/index.js';
 
 export type GateRemoteTool = 'self-gate' | 'ci-typecheck-changed' | 'public-export-test-run';
 
@@ -256,6 +257,8 @@ export interface GateRemoteRunner {
   local(cmd: string, args: string[], cwd: string, options?: { timeoutMs?: number; env?: NodeJS.ProcessEnv }): ExecResult;
   /** Run a shell script on the host over ssh. */
   ssh(host: string, script: string, timeoutMs: number): SshResult;
+  /** HQ-GIT-FETCH-OFFLOAD ①: run the forge-seed script on the host (absent = no seed · every gate SHA is pushed by the HQ). */
+  seed?(host: string, script: string, timeoutMs: number): SshResult;
 }
 
 // Strip inherited Git repository overrides so the explicit repo path decides where commits are checked and pushed.
@@ -282,6 +285,7 @@ export const realGateRemoteRunner: GateRemoteRunner = {
     });
     return { rc: run.status, stdout: run.stdout ?? Buffer.alloc(0), stderr: run.stderr ?? Buffer.alloc(0), ...(run.error ? { error: String(run.error) } : {}) };
   },
+  seed(host, script, timeoutMs) { return realGateRemoteRunner.ssh(host, script, timeoutMs); },
 };
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -459,6 +463,24 @@ export function pushGateRefs(runner: GateRemoteRunner, p: { repo: string; host: 
   return r;
 }
 
+/** HQ-GIT-FETCH-OFFLOAD ① (대표 12-09 00:3x): the gate host fetches the gate SHAs from the forge into its own mirror and writes
+ *  the gate refs itself (graphs/policies/hq-git-offload.yaml mirror_seed). Returns the SHAs the HQ still has to push —
+ *  HQ-only commits, or all of them when the seed is off / the ssh fails (the old path, never worse). */
+export function seedGateRefsFromForge(runner: GateRemoteRunner, p: { host: string; mirror: string; shas: readonly string[] },
+  policy: HqGitOffloadPolicy | null = loadHqGitOffloadPolicy()): string[] {
+  const all = [...p.shas];
+  const seed = policy?.mirror_seed;
+  if (!seed?.enabled || !seed.forge_url || !all.length || !runner.seed) return all;
+  let script: string;
+  try { script = mirrorSeedScript({ mirror: p.mirror, shas: all, forgeUrl: seed.forge_url }); } catch { return all; }
+  const started = Date.now();
+  const r = runner.seed(p.host, script, seed.fetch_timeout_ms);
+  const seeded = r.rc === 0 ? parseSeeded(String(r.stdout)) : new Set<string>();
+  const rest = all.filter((sha) => !seeded.has(sha));
+  debug.log('hq-git-offload', rest.length ? 'seed.push-rest' : 'seed.forge', { host: p.host, seeded: seeded.size, rest: rest.length, rc: r.rc, ms: Date.now() - started });
+  return rest;
+}
+
 export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = realGateRemoteRunner): RemoteRunOutcome {
   const started = Date.now();
   let commit: string;
@@ -499,8 +521,10 @@ export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = r
   } catch (error) { return { kind: 'infra', reason: `argv: ${error instanceof Error ? error.message : String(error)}` }; }
   const shas = [...new Set([commit, mainSha, ...extra])];
   const pushTarget = `${opts.host}:${opts.mirror.startsWith('~/') ? opts.mirror.slice(2) : opts.mirror}`;
+  // HQ-GIT-FETCH-OFFLOAD ①: the host fetches what the forge has into its own mirror first; the HQ packs only the rest.
+  const rest = seedGateRefsFromForge(runner, { host: opts.host, mirror: opts.mirror, shas });
   // Non-interactive and time-bounded: a stuck connection or auth prompt must end without hanging.
-  const push = pushGateRefs(runner, { repo: opts.repo, host: opts.host, mirror: opts.mirror, pushTarget, shas });
+  const push: ExecResult = rest.length ? pushGateRefs(runner, { repo: opts.repo, host: opts.host, mirror: opts.mirror, pushTarget, shas: rest }) : { rc: 0, stdout: '', stderr: '' };
   if (push.rc !== 0 || push.error) return { kind: 'infra', stage: 'push', rc: push.rc, stderr: push.stderr || push.error || '', reason: `push-failed rc=${push.rc}: ${(push.stderr || push.error || '').trim().split('\n').slice(-2).join(' | ')}` };
   const sshTimeoutMs = opts.timeoutMs ?? 120 * 60_000;
   const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, hostCap: opts.hostCap, slotDir: opts.slotDir,

@@ -1,0 +1,24 @@
+{
+  "id": "elanous-design",
+  "name": "Elanous Design",
+  "version": "0.1.0",
+  "description": "Conversational design workspace in Elanous Desktop: flow boards, device frames, browser element picking, theme tokens, and live preview.",
+  "license": "UNLICENSED",
+  "activationEvents": ["onDesktopMenu:design"],
+  "capabilities": [],
+  "contributes": {
+    "commands": [
+      { "name": "elanous-design.open", "description": "Open Elanous Design in its own Elanous Desktop workspace" }
+    ]
+  },
+  "extensions": {
+    "ai.elanous": {
+      "category": "design",
+      "visibility": "internal",
+      "listingStatus": "draft",
+      "design": "docs/conductor/ELANOUS-DESIGN.md",
+      "desktopModule": "apps/desktop/src/design/",
+      "thirdPartyNotices": "THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

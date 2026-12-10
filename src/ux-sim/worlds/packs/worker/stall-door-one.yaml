@@ -1,0 +1,23 @@
+schema: 1
+world: worker
+scenarios:
+  - id: STALL-DOOR-FOUR-KINDS
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-SWEEP-BEATING-ONLY
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-UNKNOWN-AND-ENDED
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-FOREIGN-ROW
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-BEAT-DURING-SWEEP
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-DEFAULT-DOOR
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-DEFAULT-DOOR-NO-BRIDGE
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-DEFAULT-DOOR-ELS-HOLDER
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-FOREIGN-PROCESS
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts
+  - id: STALL-DOOR-STOP-FAILS-RETRY
+    module: src/ux-sim/sim-world/worker/stall-door-one.ts

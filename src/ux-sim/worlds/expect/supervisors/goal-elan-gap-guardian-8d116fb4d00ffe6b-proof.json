@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-GUARDIAN-8D116FB4D00FFE6B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 GOAL-ELAN-GAP-GUARDIAN-8D116FB4D00FFE6B-PROOF",
+      "reason": "Nine host-baseline drifts offer host-converge; one pick moves the KPI and the table does not name baseline-converge."
+    }
+  }
+}

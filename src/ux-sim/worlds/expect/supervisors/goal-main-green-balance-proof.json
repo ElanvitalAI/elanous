@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-GREEN-BALANCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 GOAL-MAIN-GREEN-BALANCE-PROOF",
+      "reason": "balanceBaseline detects the four baseline reds and keeps an input outside those kinds."
+    }
+  }
+}

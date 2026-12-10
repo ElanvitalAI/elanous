@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CONTRACT-SIM-EDGE-UNIVERSE
+    module: src/ux-sim/sim-world/supervisors/contract-sim-edge-universe.ts
+  - id: CONTRACT-DOCS-LINK
+    module: src/ux-sim/sim-world/supervisors/contract-sim-edge-universe.ts
+  - id: FOO-LINK-MAP
+    module: src/ux-sim/sim-world/supervisors/contract-sim-edge-universe.ts

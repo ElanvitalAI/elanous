@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OP-ELAN-BOTTLENECK-DOCTOR
+    module: src/ux-sim/sim-world/supervisors/op-elan-bottleneck-doctor.ts

@@ -1,0 +1,6 @@
+schema: 1
+world: guardian
+scenarios:
+  - { id: LEASE-STOP-MACHINE-ROW, module: src/ux-sim/sim-world/guardian/lease-stop-machine-row.ts }
+  - { id: LEASE-STOP-FAIL-NO-ROW, module: src/ux-sim/sim-world/guardian/lease-stop-machine-row.ts }
+  - { id: LEASE-STOP-MACHINE-EVENT, module: src/ux-sim/sim-world/guardian/lease-stop-machine-row.ts }

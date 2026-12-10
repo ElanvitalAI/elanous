@@ -200,11 +200,10 @@ export const GLOBAL_SWITCHES: SwitchSpec[] = [
       { value: 'keychain',   label: 'macOS Keychain', description: 'system keychain · macOS only · `security` CLI' },
       { value: 'aws',        label: 'AWS Secrets Manager', description: '@aws-sdk/client-secrets-manager · 인증 = AWS SDK chain' },
       { value: 'gcp',        label: 'GCP Secret Manager', description: '@google-cloud/secret-manager · 인증 = ADC' },
-      { value: '1password',  label: '1Password', description: 'op CLI · vault 명시 필요' },
     ],
     validate: (v) =>
-      typeof v === 'string' && ['file', 'keychain', 'aws', 'gcp', '1password'].includes(v)
-        ? null : 'must be one of file|keychain|aws|gcp|1password',
+      typeof v === 'string' && ['file', 'keychain', 'aws', 'gcp'].includes(v)
+        ? null : 'must be one of file|keychain|aws|gcp',
     hotApplicable: false,
     restartTabs: [],
     pwaPreferred: true,
@@ -250,20 +249,6 @@ export const GLOBAL_SWITCHES: SwitchSpec[] = [
       { value: 'user-managed', label: 'User-managed (regions 명시 필요)' },
     ],
     hotApplicable: false, restartTabs: [], pwaPreferred: false,
-  },
-  {
-    id: 'global.secrets.1password.vault',
-    scope: 'global', kind: 'string',
-    label: '1Password vault',
-    description: 'op CLI 가 secret 을 저장할 vault 이름. 필수.',
-    default: '', hotApplicable: false, restartTabs: [], pwaPreferred: false,
-  },
-  {
-    id: 'global.secrets.1password.account',
-    scope: 'global', kind: 'string',
-    label: '1Password account',
-    description: 'op signin --account 의 shorthand (multi-account 시).',
-    default: '', hotApplicable: false, restartTabs: [], pwaPreferred: false,
   },
   {
     // P.3 — first-boot PWA share wizard decision. 3-state via enum:

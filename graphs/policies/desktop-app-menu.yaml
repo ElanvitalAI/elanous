@@ -26,7 +26,7 @@ menus:
       - { slot: installed-apps }
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
       - { action: booth-studio.open, label: Booth Studio }
-      - { action: credits.redeem, label: "Settings › Credits › Redeem code" }
+      - { action: credits.redeem, label: "Settings › Connections & codes…" }
       - { separator: true }
       - { slot: show-advanced }
       # An explicit label: the role's default reads the package name («Quit @elanous/desktop»).

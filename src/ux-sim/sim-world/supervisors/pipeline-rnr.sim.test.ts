@@ -111,3 +111,10 @@ test('S5 OP cards: four pipeline scenes under the old ladder = 4 · under the co
   const to = signals.map(([signal, from]) => routeDecision(routing, { signal, from, fallback: 'OP' }).to);
   expect(to).toEqual(['RUN-DOCTOR', 'RUN-DOCTOR', 'COS', 'REVIEW-LOOP', 'COS']);
 });
+
+test('pipeline stage snapshot preserves a host-bound requested cap and queue', () => {
+  const policy = liveStageSlotsPolicy();
+  const rows = [-5, 0].map(m => ({ at: at(m), stage: 'land', waiting: 40, cap: 8, done: 1, refused: {} }));
+  const snapshot = stageSlotsTick({ now: T0, policy, signalRows: rows, prev: { at: at(-5), stages: { land: { cap: 8, changedAt: at(-60), lastGoodCap: 8 } } }, hosts: [], ghShareLeft: null }).snapshot;
+  expect(snapshot.stages.land).toMatchObject({ cap: 0, requestedCap: 20, queueDepth: 40, signalAgeMin: 0, blocked: 'host-room' });
+});

@@ -8,11 +8,11 @@
 //   liveness      → els panes (the hand's tab: activity · closed) · diff mtimes · commit / push times · receipt time · claim time ·
 //                   the hand return ritual (fed-state hand:released) · cell green
 // Fail-open per source: an unreadable source is listed in `unmeasured` and its nodes are left out (never guessed).
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadLivenessPolicy, type Evidence, type LivenessPolicy } from '../pin-liveness/index.js';
 import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, type OverlapMap, type OverlapPolicy } from './index.js';
-import { commitTimeMs, commitTimesBatch, fetchPrHead, hasCommit, headSymbols, localPrDiffFiles, localPrRefHead, localPrRefHeads, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
+import { cachedMergeTreeConflicts, commitTimeMs, commitTimesBatch, fetchPrHead, hasCommit, localPrRefHead, localPrRefHeads, prHeadFiles, prHeadSymbols, spawnGit, worktreeDiff, type GitRunner, type HeadFilesCache } from './git.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
 import { assessLocalGitLatest, type LocalGitFreshness, type LocalGitLatestState, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 import { pregateLaneDir } from '../receipt/index.js';
@@ -190,6 +190,10 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   const commitAt = o.git || o.gitFree ? commitTimesBatch(git, repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), t)
     : req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').commitPresenceMs(repo, open.map(p => syncedOf(p.number) ?? p.headRefOid), (r, s) => commitTimesBatch(git, r, s, t));
   const present = (sha: string): boolean => commitAt.has(sha.toLowerCase());
+  // TRAIN-MANAGER-HEAD-FILES: live git only (an injected / git-free runner answers itself) — one file per state root
+  const headFiles = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-head-files.json'), nowMs);
+  const headSyms = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-head-symbols.json'), nowMs);
+  const pairTrees = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-pair-merge-tree.json'), nowMs);
   for (const p of open) {
     const syncedHead = syncedOf(p.number);
     const head = syncedHead ?? p.headRefOid; const body = p.body ?? '';
@@ -211,10 +215,15 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
       }
       if (have) {
         evidence.push({ source: 'commit', atMs: commitAt.get(head.toLowerCase()) ?? null });
-        if (o.gitSnapshot !== null && symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, localBase, head, t) ?? undefined; }
+        // TRAIN-MANAGER-HEAD-SYMBOLS: a cached head is free · only real git work spends symbol_heads_max
+        if (o.gitSnapshot !== null) {
+          const cachedOnly = symbolBudget > 0 ? null : headSyms?.cache.get(head.toLowerCase());
+          if (cachedOnly) symbols = [...cachedOnly];
+          else if (symbolBudget > 0) { const r = prHeadSymbols(git, repo, localBase, head, t, headSyms?.cache ?? null); if (!r.cached) symbolBudget--; symbols = r.symbols ?? undefined; }
+        }
       }
     }
-    const localFiles = syncedHead ? localPrDiffFiles(git, repo, localBase, syncedHead, t) : null;
+    const localFiles = syncedHead ? prHeadFiles(git, repo, localBase, syncedHead, t, headFiles?.cache ?? null) : null;
     const files = localFiles ?? [...new Set(p.files.map(f => f.path))].sort();
     nodes.push({ id: `pr:${p.number}`, stage, pr: p.number, head, ...(p.headRefName ? { branch: p.headRefName } : {}), cell, author: p.author?.login ?? null, draft: !!p.isDraft,
       writer: wip ? wip.prWriterSeat({ number: p.number, title: p.title ?? '', branch: p.headRefName ?? '', body }, writerPolicy) ?? null : null,
@@ -222,8 +231,11 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
       concepts: c && cell ? cellConcepts(cell, c.text, c.refs) : cell ? [`cell:${cell}`] : [], doneWhen: c?.doneWhen ?? null, evidence,
       ended: c?.status === 'green' ? 'cell-green' : null });
   }
-  const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? mergeTreeConflicts(git, repo, a.head, b.head, t) : null);
-  return { map: buildOverlapMap(nodes, policy, liveness, nowMs, conflicts), unmeasured, version };
+  headFiles?.save(); headSyms?.save();
+  const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? cachedMergeTreeConflicts(git, repo, a.head, b.head, t, pairTrees?.cache ?? null) : null);
+  const map = buildOverlapMap(nodes, policy, liveness, nowMs, conflicts);
+  pairTrees?.save();
+  return { map, unmeasured, version };
 }
 
 // FED-SNAPSHOT-SINGLE-FLIGHT ③ — one live map per process and state root inside `ttlMs` (policy share_ttl_ms), not one per
@@ -295,4 +307,44 @@ export function liveHotSplitIo(o: { stateRoot: string; version: string | null; m
     },
     log: (event, data) => { req<typeof import('../../debug/log.js')>('../../debug/log.js').debug.log(hs.HOT_SPLIT_LOG, event, data); },
   };
+}
+
+/** TRAIN-MANAGER-HEAD-FILES: head sha → changed files, one JSON file read once per map build. Entries older than git-read-cache
+ *  policy `ttl_ms.pr_head_files` are misses (0 / absent = no reuse · the pre-fix behaviour). A cold pass can outlive its run
+ *  timeout (12-09: 560 diffs > 28 min), so every SAVE_EVERY new heads are flushed. Every write merges the TTL-fresh rows on disk
+ *  (bounded by the TTL × new heads). Any fault = no cache (fail-open · the plain diff). */
+const SAVE_EVERY = 25; // not-policy: a flush granularity, not a knob
+export function fileHeadFilesCache(path: string, nowMs: number, ttlMs: number = (() => {
+  try { return req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').gitReadTtlMs('pr_head_files'); } catch { return 0; }
+})()): { cache: HeadFilesCache; save: () => void } | null {
+  if (!(ttlMs > 0)) return null;
+  type Row = { at: number; files: string[] };
+  const read = (): Record<string, Row> => { try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, Row> : {}; } catch { return {}; } };
+  const fresh = (rows: Record<string, Row>): Record<string, Row> => Object.fromEntries(Object.entries(rows).filter(([, e]) => e && Array.isArray(e.files) && Number.isFinite(e.at) && nowMs - e.at < ttlMs));
+  const prev = read();
+  const next: Record<string, Row> = {};
+  let changed = false; let unsaved = 0;
+  const write = (rows: Record<string, Row>): void => {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(rows));
+      renameSync(tmp, path);
+    } catch { /* fail-open: next build diffs again */ }
+  };
+  const cache: HeadFilesCache = {
+    get(head) {
+      const e = prev[head];
+      if (!e || !Array.isArray(e.files) || !Number.isFinite(e.at) || nowMs - e.at >= ttlMs) return undefined;
+      next[head] = e; return e.files;
+    },
+    set(head, files) {
+      next[head] = { at: nowMs, files: [...files] }; changed = true;
+      if (++unsaved >= SAVE_EVERY) { unsaved = 0; write({ ...fresh(read()), ...next }); }
+    },
+  };
+  // every writer merges what is on disk now (TTL-fresh rows only): the map is built by several consumers (train-manager · work-next ·
+  // fed snapshot) over different PR sets — a consumer that saw fewer heads never drops another's rows (12-09 19:05: 699 → 200)
+  const save = (): void => { if (changed) write({ ...fresh(read()), ...next }); };
+  return { cache, save };
 }

@@ -99,9 +99,14 @@ describe('decide · security-4 under the switch', () => {
     expect(decide(facts({ securityReview: off })).cls).toBe('review-required');
     expect(decide(facts()).cls).toBe('review-required');
   });
-  test('advisory never skips a known defect: security finding → refuse · functional mustFix → refuse', () => {
-    expect(decide(facts({ securityReview: on, terra: { verdict: 'fail', securityFindings: ['secret-leak:x'] } })).cls).toBe('security-finding');
-    expect(decide(facts({ securityReview: on, security: ['auth:y'] })).cls).toBe('security-finding');
+  // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x): replaces «advisory never skips a known defect» — post-land, a security finding
+  // lands with the receipt line (→ security FU by score in the post-land window); a functional mustFix still refuses.
+  test('post-land: security finding → land with the receipt line · blocking: refuse · functional mustFix → refuse', () => {
+    for (const o of [{ terra: { verdict: 'fail', securityFindings: ['secret-leak:x'] } }, { security: ['auth:y'] }]) {
+      const d = decide(facts({ securityReview: on, ...o }));
+      expect([d.action, d.why.includes(on.receiptLine)]).toEqual(['land', true]);
+      expect(decide(facts({ securityReview: off, ...o })).cls).toBe('security-finding');
+    }
     expect(decide(facts({ securityReview: on, terra: { verdict: 'fail', securityFindings: [], mustFix: ['broken render'] } })).cls).toBe('review-must-fix');
   });
   test('advisory with a clear review on file lands without the skip line', () => {
@@ -121,13 +126,13 @@ describe('planPostLandReviews', () => {
   const nowMs = Date.parse('2026-12-03T12:00:00Z');
   test('a landed row with the line and no queue row → queue once', () => {
     const rows = [r({ event: 'landed', why: `x · ${line} (y)` }), r({ event: 'landed', pr: 50002, why: 'plain land' })];
-    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 })).toEqual({ queue: [{ pr: 50001, head: H }], pending: 0, verdicts: [] });
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 })).toEqual({ queue: [{ pr: 50001, head: H, why: `x · ${line} (y)` }], pending: 0, verdicts: [] });
     const queued = [...rows, r({ event: 'post-land-review', why: 'queued rv-1 · scope security-4' })];
     expect(planPostLandReviews(queued, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([]);
   });
   test('a failed queue row is retried', () => {
     const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queue failed — retried next tick' })];
-    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([{ pr: 50001, head: H }]);
+    expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48 }).queue).toEqual([{ pr: 50001, head: H, why: line }]);
   });
   test('readback: security finding → security FU · other verdict → clear · nothing past the window → overdue (once)', () => {
     const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queued rv-1' })];

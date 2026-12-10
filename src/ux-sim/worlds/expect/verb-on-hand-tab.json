@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-WATCH": {
+      "expect": "green",
+      "reason": "The shipped watch unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-RESEARCH": {
+      "expect": "green",
+      "reason": "The shipped research unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-DECIDE": {
+      "expect": "green",
+      "reason": "The shipped decide unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-MAKE": {
+      "expect": "green",
+      "reason": "The shipped make unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-EXECUTE": {
+      "expect": "green",
+      "reason": "The shipped execute unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-VERIFY": {
+      "expect": "green",
+      "reason": "The shipped verify unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L1-REMEMBER": {
+      "expect": "green",
+      "reason": "The shipped remember unit completes on the fake hand tab.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L2-TAB-DEATH": {
+      "expect": "green",
+      "reason": "The dead tab is reclaimed at lease expiry and the replacement completes one redispatch.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L2-APPROVAL-WAIT": {
+      "expect": "green",
+      "reason": "The tab remains blocked with a card addressed to the approval owner.",
+      "greenSince": "2026-12-07"
+    },
+    "verb-on-hand-tab/VERB-ON-HAND-TAB-L2-FROZEN-SCREEN": {
+      "expect": "green",
+      "reason": "An unchanged working screen becomes silent at the policy threshold.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

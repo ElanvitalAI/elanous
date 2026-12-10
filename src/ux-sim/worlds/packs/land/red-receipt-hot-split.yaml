@@ -3,3 +3,7 @@ world: land
 scenarios:
   - id: HOT-FILE-SPLIT-RED-RECEIPT-736136
     module: src/ux-sim/sim-world/land/red-receipt-hot-split.ts
+  - id: GOAL-LIFE-CHAIN
+    module: src/ux-sim/sim-world/land/goal-life-chain.ts
+  - id: GOAL-LIFE-CHAIN-EDGE
+    module: src/ux-sim/sim-world/land/goal-life-chain.ts

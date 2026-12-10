@@ -2,10 +2,10 @@
 // (OPS-RULES 11) · no cloud CLI · no ssh · no LLM. The graph walks live in src/ux-sim/sim-world/fleet/guardian-spot-workers.ts.
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyFleet, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 
 const dirs: string[] = [];
@@ -412,6 +412,30 @@ test('SPOT-GATE-MIRROR: catch-up prepares the remote pregate mirror (bare · HEA
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test('SPOT-GATE-MIRROR-SEED: an empty mirror is seeded once from the worker checkout (main) · a mirror with refs is untouched', () => {
+  const home = mkdtempSync(join(tmpdir(), 'spot-gm-seed-'));
+  try {
+    const bin = join(home, '.bun', 'bin'); spawnSync('mkdir', ['-p', bin]);
+    const remoteHome = join(home, 'remote');
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then echo "0.4.8-dev.0 x ${'a'.repeat(40)}"; elif [[ $cmd == "unshare -rn true"* ]]; then true; else mkdir -p "${remoteHome}"; HOME="${remoteHome}" bash -c "$cmd"; fi\n`);
+    spawnSync('chmod', ['+x', join(bin, 'ssh')]);
+    const repo = join(remoteHome, 'repo');
+    spawnSync('git', ['init', '-q', '-b', 'main', repo]);
+    spawnSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one']);
+    const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+    const arg = JSON.stringify({ gateMirror: '~/mirror/elanous-agent.git', repoDir: repo });
+    const r = spawnSync('bash', [act, 'version', 'spot-aws-x', arg], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    expect([r.status, r.stderr.trim()]).toEqual([0, '']);
+    const mirror = join(remoteHome, 'mirror', 'elanous-agent.git');
+    expect(spawnSync('git', ['--git-dir', mirror, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).stdout.trim()).toBe(head);
+    // a second commit in the checkout does not move a mirror that already has refs
+    spawnSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'two']);
+    expect(spawnSync('bash', [act, 'version', 'spot-aws-x', arg], { encoding: 'utf8', env: { ...process.env, HOME: home } }).status).toBe(0);
+    expect(spawnSync('git', ['--git-dir', mirror, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).stdout.trim()).toBe(head);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('SPOT-GATE-MIRROR: an unreadable gate-remote config fails the catch-up step — never a silent skip (review #43972 must-fix 1)', async () => {
   const calls: string[] = [];
   const d = { policy: loadSpotPolicy(), gateMirror: () => { throw new Error('config.json: bad gateRemote'); },
@@ -556,7 +580,7 @@ test('SPOT-WATCH-RECLAIM-TIME-1 baseline: 13:17 reclaim observed at 16:30 blocks
   });
   expect(ranked.usable.map(u => u.offer.market)).toEqual(['on-demand']);
   expect(ranked.skipped.filter(s => s.why === hold)).toHaveLength(5);
-  const actualReclaimFleet = { ...fleet, preemptions: fleet.preemptions.map(p => ({ ...p, at: reclaimedAt })) };
+  const actualReclaimFleet = { ...fleet, preemptions: fleet.preemptions.map(p => ({ ...p, at: reclaimedAt, t: reclaimedAt })) };
   const actualReclaimHold = massHold(actualReclaimFleet, policy, offerCheckAt);
   expect(actualReclaimHold).toBeNull();
   const withoutHold = rankOffers(r8gOnly(basePolicy), {
@@ -572,4 +596,204 @@ test('SPOT-WATCH-RECLAIM-TIME-1 baseline: 13:17 reclaim observed at 16:30 blocks
     usable: ranked.usable.map(u => u.offer.id),
     counterfactualHold: actualReclaimHold, counterfactualUsable: withoutHold.usable.map(u => u.offer.id),
   }));
+});
+
+test('SPOT-WATCH-RECLAIM-TIME-2: cloud transition and notice times become t while seenAt stays detection time, and hold uses only t', async () => {
+  const root = tmp();
+  const basePolicy = loadSpotPolicy();
+  const policy = { ...basePolicy, watch: { ...basePolicy.watch, concurrency: 4, deadlineS: 1, writeReserveS: 0.2 } };
+  const reclaimedAt = '2026-12-08T13:17:00.000Z';
+  const observedAt = new Date('2026-12-08T16:30:00.000Z');
+  const offerCheckAt = new Date('2026-12-08T16:48:00.000Z');
+  const launchedAt = '2026-12-08T12:00:00.000Z';
+
+  saveFleet({ root, now: observedAt }, {
+    ...emptyFleet(),
+    workers: [
+      { ...worker('spot-a', 'ready', launchedAt), offerId: 'aws-spot-r8g-2xl-a', zone: 'ap-northeast-2a' },
+      { ...worker('spot-b', 'ready', launchedAt), offerId: 'aws-spot-r8g-2xl-b', zone: 'ap-northeast-2b' },
+      { ...worker('spot-c', 'ready', launchedAt), offerId: 'gcp-spot-c2d-16-c', provider: 'gcp', zone: 'asia-northeast3-c', type: 'c2d-highcpu-16' },
+    ],
+  });
+
+  const spotAsync: NonNullable<SpotDeps['spotAsync']> = async (step, host) => {
+    if (step === 'notice' && host === 'spot-a') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({ schema: 1, host: 'spot-a', reason: 'spot-preempt', source: 'aws-instance-action', noticeAt: reclaimedAt, goneBy: '2026-12-08T13:19:00.000Z' }),
+        stderr: '',
+      };
+    }
+    if (step === 'cloud' && host === 'spot-b') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({ state: 'terminated', transitionTime: reclaimedAt, reason: 'Server.SpotInstanceTermination' }),
+        stderr: '',
+      };
+    }
+    if (step === 'cloud' && host === 'spot-c') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({ state: 'terminated', lastStopTimestamp: reclaimedAt, reason: 'Preempted' }),
+        stderr: '',
+      };
+    }
+    return { status: 1, stdout: '', stderr: '' };
+  };
+
+  await nodeWatch({
+    root,
+    now: observedAt,
+    policy,
+    spotAsync,
+    facts: { register() {}, retire() {} },
+    meter() {},
+  } as unknown as SpotDeps);
+
+  const fleet = loadFleet(root);
+  expect(fleet.preemptions.slice().sort((a, b) => a.host.localeCompare(b.host))).toEqual([
+    { host: 'spot-a', at: reclaimedAt, t: reclaimedAt, seenAt: '2026-12-08T16:30:00.000Z', source: 'aws-instance-action', timeSource: 'notice' },
+    { host: 'spot-b', at: reclaimedAt, t: reclaimedAt, seenAt: '2026-12-08T16:30:00.000Z', source: 'cloud-api:terminated:Server.SpotInstanceTermination', timeSource: 'cloud' },
+    { host: 'spot-c', at: reclaimedAt, t: reclaimedAt, seenAt: '2026-12-08T16:30:00.000Z', source: 'cloud-api:terminated:Preempted', timeSource: 'cloud' },
+  ]);
+
+  // Policy hold uses only t (13:17), so by 16:48 no hold is active even though seenAt is 16:30.
+  expect(massHold(fleet, policy, offerCheckAt)).toBeNull();
+  // Seen-only rows without t/at never trigger policy hold; policy window around 13:17 uses only t.
+  const seenOnlyFleet = {
+    ...fleet,
+    preemptions: [
+      { host: 'spot-a', seenAt: '2026-12-08T16:30:00.000Z', source: 'cloud' },
+      { host: 'spot-b', seenAt: '2026-12-08T16:30:00.000Z', source: 'cloud' },
+    ],
+  };
+  expect(massHold(seenOnlyFleet, policy, offerCheckAt)).toBeNull();
+  expect(massHold(fleet, policy, new Date('2026-12-08T13:45:00.000Z'))).toBe('mass preemption (3 pools in 30분) — spot held to 2026-12-08T14:17:00.000Z');
+});
+
+test('SPOT-WATCH-RECLAIM-TIME-2: missing cloud reclaim time falls back to t=seenAt with source=seen', async () => {
+  const root = tmp();
+  const basePolicy = loadSpotPolicy();
+  const policy = { ...basePolicy, watch: { ...basePolicy.watch, concurrency: 4, deadlineS: 1, writeReserveS: 0.2 } };
+  const observedAt = new Date('2026-12-08T16:30:00.000Z');
+  const launchedAt = '2026-12-08T12:00:00.000Z';
+
+  saveFleet({ root, now: observedAt }, {
+    ...emptyFleet(),
+    workers: [
+      { ...worker('spot-a', 'ready', launchedAt), offerId: 'aws-spot-r8g-2xl-a', zone: 'ap-northeast-2a' },
+      { ...worker('spot-b', 'ready', launchedAt), offerId: 'aws-spot-r8g-2xl-b', zone: 'ap-northeast-2b' },
+    ],
+  });
+
+  const spotAsync: NonNullable<SpotDeps['spotAsync']> = async (step) =>
+    step === 'cloud'
+      ? { status: 0, stdout: JSON.stringify({ state: 'terminated', reason: 'Server.SpotInstanceTermination' }), stderr: '' }
+      : { status: 1, stdout: '', stderr: '' };
+
+  await nodeWatch({
+    root,
+    now: observedAt,
+    policy,
+    spotAsync,
+    facts: { register() {}, retire() {} },
+    meter() {},
+  } as unknown as SpotDeps);
+
+  const fleet = loadFleet(root);
+  expect(fleet.preemptions.slice().sort((a, b) => a.host.localeCompare(b.host))).toEqual([
+    { host: 'spot-a', at: '2026-12-08T16:30:00.000Z', t: '2026-12-08T16:30:00.000Z', seenAt: '2026-12-08T16:30:00.000Z', source: 'seen', timeSource: 'seen' },
+    { host: 'spot-b', at: '2026-12-08T16:30:00.000Z', t: '2026-12-08T16:30:00.000Z', seenAt: '2026-12-08T16:30:00.000Z', source: 'seen', timeSource: 'seen' },
+  ]);
+  expect(massHold(fleet, policy, new Date('2026-12-08T16:48:00.000Z'))).toBe(
+    'mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z',
+  );
+});
+
+test('SPOT-OD-FALLBACK-ERROR-EMPTY-1: reproduces missing failure error on on-demand launch exit 254 InsufficientInstanceCapacity', async () => {
+  const root = tmp();
+  const dir = join(root, 'spot-workers');
+  mkdirSync(dir, { recursive: true });
+  const at = NOW.toISOString();
+  writeFileSync(join(dir, 'facts.json'), JSON.stringify({
+    at,
+    autoscale: { at, pressureOn: true, sustained: true, why: 'wait', onDemandStartAllowed: false },
+    demand: { extra: 1, why: 'test wait' },
+    monthSpendUsd: 0,
+    runRateUsd: 0,
+    spotMonthUsd: 0,
+    hoursLeft: 400,
+    load: {},
+    rates: 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',
+    phase: 'hq_local',
+    step: null,
+    preempted: [],
+    activeHost: null,
+  }));
+
+  const fakeActuator = join(root, 'fake-spot-actuator.sh');
+  writeFileSync(fakeActuator, [
+    '#!/bin/bash',
+    'step=$1',
+    'offer=${3:-"{}"}',
+    'case "$step" in',
+    '  price) echo \'{"usd":0.2}\'; exit 0 ;;',
+    '  score) echo \'{"score":3}\'; exit 0 ;;',
+    '  quota) echo \'{"pool":"od","available":100,"units":8}\'; exit 0 ;;',
+    '  launch)',
+    '    if grep -q \'"market":"on-demand"\' <<<"$offer"; then',
+    '      echo "An error occurred (InsufficientInstanceCapacity) when calling the RunInstances operation: Insufficient capacity." >&2',
+    '      exit 254',
+    '    fi',
+    '    echo "no stock: InsufficientInstanceCapacity" >&2',
+    '    exit 4 ;;',
+    '  *) echo "{}"; exit 0 ;;',
+    'esac',
+    '',
+  ].join('\n'));
+  chmodSync(fakeActuator, 0o755);
+
+  const policy = r8gOnly(loadSpotPolicy());
+  const prevActuator = process.env.ELANOUS_SPOT_ACTUATOR;
+  process.env.ELANOUS_SPOT_ACTUATOR = fakeActuator;
+  try {
+    const live = liveDeps({ input: { vars: { seatState: root, stateRoot: root } } });
+    const deps: SpotDeps = {
+      ...live,
+      root,
+      now: NOW,
+      policy,
+      ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',
+      meter: () => {},
+    };
+    const res = await runSpotNode('launch', deps);
+    expect(res.outcome).toBe('fail');
+    expect(res.tried).toEqual(['aws-spot-r8g-2xl-c:4', 'aws-spot-r8g-2xl-a:4', 'aws-spot-r8g-2xl-b:4', 'aws-od-r8g-2xl-b:254']);
+    // Baseline evidence on origin/main: failure result and failure rows omit `error` and return the generic capacity fallback `why`.
+    expect('error' in res).toBe(false);
+    expect(res.why).toBe('no usable capacity within price, budget and quota');
+
+    const workers = loadFleet(root).workers;
+    const odWorker = workers.find(w => w.offerId === 'aws-od-r8g-2xl-b');
+    expect(odWorker?.state).toBe('failed');
+    expect(odWorker?.why).toContain('exit 254: An error occurred (InsufficientInstanceCapacity)');
+    expect(odWorker ? ('error' in odWorker) : true).toBe(false);
+
+    const failEvents = readFileSync(join(dir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+      .filter(ev => ev.kind === 'launch-fail');
+    const odFailEvent = failEvents.find(ev => ev.offer === 'aws-od-r8g-2xl-b');
+    expect(odFailEvent).toMatchObject({
+      kind: 'launch-fail',
+      offer: 'aws-od-r8g-2xl-b',
+      exit: 254,
+      tail: expect.stringContaining('InsufficientInstanceCapacity'),
+    });
+    expect(odFailEvent ? ('error' in odFailEvent) : true).toBe(false);
+  } finally {
+    if (prevActuator === undefined) delete process.env.ELANOUS_SPOT_ACTUATOR;
+    else process.env.ELANOUS_SPOT_ACTUATOR = prevActuator;
+  }
 });

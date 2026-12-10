@@ -367,7 +367,8 @@ export function createDesktopBridgeDriver(opts: { provider: string; seam?: Deskt
 
 /** The overflow provider adapter contract (one per provider shim, kept tiny):
  *    POST {endpoint}/v1/tasks {url, goal}            → {id}
- *    GET  {endpoint}/v1/tasks/{id}                   → {status: 'running'|'done'|'failed', result?: {url,title,text,screenshotB64}, error?, minutes?}
+ *    GET  {endpoint}/v1/tasks/{id}                   → {status: 'running'|'done'|'failed', frameB64?, result?: {url,title,text,screenshotB64}, error?, minutes?}
+ *  An optional frameB64 on a running poll feeds the worker's live preview; the final screenshot is also its last frame.
  *    POST {endpoint}/v1/tasks/{id}/stop              (best effort)
  *  A concrete cloud browser (Browser Use Cloud, …) is reached through a shim speaking this; the key is injected, never stored. */
 export function createCloudHttpDriver(opts: {
@@ -410,10 +411,18 @@ export function createCloudHttpDriver(opts: {
         const res = await fetchImpl(`${base}/v1/tasks/${encodeURIComponent(id)}`, { headers: headers() }).catch(() => null);
         const body = res && res.ok ? (await res.json().catch(() => null)) as Record<string, unknown> | null : null;
         if (body && typeof body.minutes === 'number') minutes = body.minutes;
+        if (body?.status === 'running' && req.preview && typeof body.frameB64 === 'string' && body.frameB64) {
+          writeShot(req.preview.path, body.frameB64);
+          req.preview.ready();
+        }
         if (body?.status === 'done') {
           const result = (body.result ?? {}) as Record<string, unknown>;
           const b64 = str(result.screenshotB64);
           if (!b64) throw new BrowserDriverError('screenshot-failed', `${opts.provider} returned no screenshot`);
+          if (req.preview) {
+            writeShot(req.preview.path, b64);
+            req.preview.ready();
+          }
           return {
             url: str(result.url) || req.url,
             title: str(result.title),

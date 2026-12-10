@@ -28,6 +28,7 @@ export const ELAN_HAND_KINDS: readonly ElanHandKind[] = ['approval', 'pregate', 
 export const STALL_ACTIONS = {
   approve: 'safe-approve', retarget: 'retarget-hand', card: 'deadline-card', escalate: 'escalate-stall',
   restart: 'restart-hand', repair: 'provider-repair', release: 'release-lease',
+  probeZombie: 'probe-zombie', quarantineZombie: 'quarantine-zombie',
 } as const;
 
 export interface StallElanPolicy {
@@ -100,10 +101,19 @@ const tgt = (seat: string): string => `stall:${seat}`;
  *  · release a lease only from an errored / unreachable hand that holds WIP past releaseAfterMin
  *  · the deadline card always (owner ⊕ deadline) · escalation only after the card. */
 export function handChoices(r: ElanHandRow, p: StallElanPolicy): PlannedAction[] {
-  if (r.elanKind === 'zombie-working') return []; // Ordered recovery is owned by the deterministic ladder.
   const t = tgt(r.seat); const out: PlannedAction[] = [];
   const add = (action: string, why: string): void => { out.push({ action, target: t, why: `${r.seat} ${r.elanKind} ${r.minutes}분 — ${why}` }); };
   const held = (r.heldCells ?? []).length > 0;
+  if (r.elanKind === 'zombie-working') {
+    if (r.ruleStep) {
+      add(r.ruleStep, `좀비 무진행 ${r.minutes}분 — 규칙 단계 ${r.ruleStep}`);
+    } else {
+      add(STALL_ACTIONS.probeZombie, '좀비 무진행 점검(1회 확인)');
+      if (held && r.minutes >= p.releaseAfterMin) add(STALL_ACTIONS.release, `${(r.heldCells ?? []).join(',')} 임대 반납 → DSP 재배정`);
+      add(STALL_ACTIONS.quarantineZombie, '좀비 격리');
+    }
+    return out;
+  }
   switch (r.elanKind) {
     case 'approval':
       if (r.approvalSafe === true) add(STALL_ACTIONS.approve, '안전 명령(파괴 분류기 통과) — OP 영수 문');

@@ -90,8 +90,8 @@ export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
   'harness-legacy-progress-frame': '2026-12-10',
 };
 
-/** tsc-timeout re-run order (land.graph.retryHosts default). */
-export const DEFAULT_RETRY_HOSTS: readonly string[] = ['msb1', 'minim5', 'mbp'];
+/** tsc-timeout re-run order (land.graph.retryHosts default). Empty = derive from hostsFor('tsc'). */
+export const DEFAULT_RETRY_HOSTS: readonly string[] = [];
 
 /** The ops seat-state folder under the home directory (moved crontab lines' `{seatState}` · `$ELANOUS_SEAT_STATE` overrides). */
 export const DEFAULT_SEAT_STATE_SEGMENTS: readonly string[] = ['elanous-hq', 'seat-state'];

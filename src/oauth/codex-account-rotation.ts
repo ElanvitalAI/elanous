@@ -49,6 +49,8 @@ type RotationReason =
   | 'reset-credit-unknown'
   /** 찼는데 갈 곳이 없다 — 홈을 아는 다른 계정이 없거나 그들도 찼다. */
   | 'no-candidate'
+  /** SELF-UPDATE-HELP-ALERT-NOISE-2 — 스토어에 계정이 전혀 없다(구성 안 된 설치). 회전을 건너뛴다. */
+  | 'no-accounts'
   /** 찼고 구독 잔량이 남은 계정도 없지만 대표 가 크레딧 사용을 허가했다 — 지금 계정에 머물러 선불 크레딧으로 계속(grok 폴백 안 함). */
   | 'credits-allowed'
   /** 오늘 크레딧 몫을 먼저 쓰기 위해 찬 계정으로 이동하거나 머문다. */

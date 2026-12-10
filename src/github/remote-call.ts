@@ -24,6 +24,227 @@ export interface GithubRemoteCallOptions<T> {
   emit?: (category: string, event: string, data: Record<string, unknown>) => void;
 }
 
+export type GithubRemoteLedgerOutcome = 'executed' | 'cache-hit' | 'shared' | 'batched';
+
+export interface GithubRemoteLedgerEntry {
+  readonly caller: string;
+  readonly outcome: GithubRemoteLedgerOutcome;
+}
+
+export interface GithubCallerUsage {
+  readonly caller: string;
+  readonly executed: number;
+  readonly batched: number;
+  readonly cacheHit: number;
+  readonly shared: number;
+  readonly total: number;
+}
+
+export interface GithubPrQuotaScope {
+  readonly host: string;
+  readonly auth: string;
+}
+
+export interface GovernedPrReadRequest {
+  readonly caller: string;
+  readonly quotaScope?: GithubPrQuotaScope;
+  readonly target: string;
+  readonly number: number;
+  readonly fields: readonly string[];
+}
+
+export type GovernedPrBatchFetcher = (
+  target: string,
+  numbers: readonly number[],
+  fields: readonly string[],
+  quotaScope: GithubPrQuotaScope | undefined,
+) => Promise<Record<number, unknown>>;
+
+export interface GovernedPrBatchStore {
+  readonly cache: Map<string, { value: unknown; expires: number }>;
+  readonly pending: Map<string, Promise<unknown>>;
+  readonly generations: Map<string, number>;
+  readonly ledger: GithubRemoteLedgerEntry[];
+}
+
+export interface GovernedPrBatcherOptions {
+  readonly now?: () => number;
+  readonly ttlMs?: number;
+  readonly beforeBatch?: (first: GovernedPrReadRequest) => void;
+  readonly emit?: GithubRemoteCallOptions<Record<number, unknown>>['emit'];
+  readonly status?: GithubRemoteCallOptions<Record<number, unknown>>['status'];
+  readonly route?: string;
+  readonly store?: GovernedPrBatchStore;
+}
+
+/** Aggregate per-caller execution, batching, in-flight share, and cache-hit counts from a ledger. */
+export function summarizeGithubCallerUsage(
+  entries: readonly GithubRemoteLedgerEntry[],
+): Record<string, GithubCallerUsage> {
+  const summary: Record<string, { caller: string; executed: number; batched: number; cacheHit: number; shared: number; total: number }> = {};
+  for (const entry of entries) {
+    const bucket = (summary[entry.caller] ??= {
+      caller: entry.caller,
+      executed: 0,
+      batched: 0,
+      cacheHit: 0,
+      shared: 0,
+      total: 0,
+    });
+    bucket.total += 1;
+    if (entry.outcome === 'executed') bucket.executed += 1;
+    else if (entry.outcome === 'batched') bucket.batched += 1;
+    else if (entry.outcome === 'cache-hit') bucket.cacheHit += 1;
+    else bucket.shared += 1;
+  }
+  return Object.fromEntries(Object.keys(summary).sort().map((caller) => [caller, summary[caller]!]));
+}
+
+export function githubScopeKey(target: string, scope?: GithubPrQuotaScope): string {
+  return scope ? JSON.stringify([scope.host, scope.auth]) : JSON.stringify([target]);
+}
+
+export function githubCacheKey(
+  target: string,
+  scope: GithubPrQuotaScope | undefined,
+  kind: string,
+  key: string,
+): string {
+  return JSON.stringify([target, kind, key, githubScopeKey(target, scope)]);
+}
+
+/** Coalesce compatible PR queries into microtask batches, cache results by scope/fields/generation, and account per caller. */
+export class GovernedPrBatcher {
+  readonly ledger: GithubRemoteLedgerEntry[];
+  private readonly cache: Map<string, { value: unknown; expires: number }>;
+  private readonly pending: Map<string, Promise<unknown>>;
+  private readonly generations: Map<string, number>;
+  private readonly batches = new Map<
+    string,
+    { request: GovernedPrReadRequest; resolve: (value: unknown) => void; reject: (error: unknown) => void }[]
+  >();
+
+  constructor(
+    private readonly fetchPrs: GovernedPrBatchFetcher,
+    private readonly options: GovernedPrBatcherOptions = {},
+  ) {
+    this.cache = options.store?.cache ?? new Map();
+    this.pending = options.store?.pending ?? new Map();
+    this.generations = options.store?.generations ?? new Map();
+    this.ledger = options.store?.ledger ?? [];
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private generation(target: string): number {
+    return this.generations.get(target) ?? 0;
+  }
+
+  readPr(request: GovernedPrReadRequest): Promise<unknown> {
+    const fields = [...new Set(request.fields)].sort();
+    const key = githubCacheKey(request.target, request.quotaScope, 'pr', JSON.stringify([request.number, fields]));
+    const cached = this.cache.get(key);
+    if (cached && cached.expires > this.now()) {
+      this.ledger.push({ caller: request.caller, outcome: 'cache-hit' });
+      return Promise.resolve(cached.value);
+    }
+    this.cache.delete(key);
+
+    const pending = this.pending.get(key);
+    if (pending) {
+      this.ledger.push({ caller: request.caller, outcome: 'shared' });
+      return pending;
+    }
+
+    const generation = this.generation(request.target);
+    const batchKey = JSON.stringify([
+      request.target,
+      githubScopeKey(request.target, request.quotaScope),
+      fields,
+      generation,
+    ]);
+    const raw = new Promise<unknown>((resolve, reject) => {
+      const batch = this.batches.get(batchKey);
+      const item = { request: { ...request, fields }, resolve, reject };
+      if (batch) batch.push(item);
+      else {
+        this.batches.set(batchKey, [item]);
+        queueMicrotask(() => { void this.flush(batchKey); });
+      }
+    });
+    const promise = raw
+      .then((value) => {
+        if (this.generation(request.target) === generation) {
+          this.cache.set(key, { value, expires: this.now() + (this.options.ttlMs ?? 30_000) });
+        }
+        return value;
+      })
+      .finally(() => {
+        if (this.pending.get(key) === promise) this.pending.delete(key);
+      });
+    this.pending.set(key, promise);
+    return promise;
+  }
+
+  invalidate(target: string): void {
+    this.generations.set(target, this.generation(target) + 1);
+    for (const key of this.cache.keys()) {
+      if ((JSON.parse(key) as string[])[0] === target) this.cache.delete(key);
+    }
+    for (const key of this.pending.keys()) {
+      if ((JSON.parse(key) as string[])[0] === target) this.pending.delete(key);
+    }
+  }
+
+  usageByCaller(): Record<string, GithubCallerUsage> {
+    return summarizeGithubCallerUsage(this.ledger);
+  }
+
+  private async flush(batchKey: string): Promise<void> {
+    const batch = this.batches.get(batchKey);
+    if (!batch) return;
+    this.batches.delete(batchKey);
+    const first = batch[0]!;
+    try {
+      this.options.beforeBatch?.(first.request);
+      batch.forEach((item, index) => {
+        this.ledger.push({ caller: item.request.caller, outcome: index === 0 ? 'executed' : 'batched' });
+      });
+      const values = await runGithubRemoteCall(
+        {
+          kind: 'graphql',
+          caller: first.request.caller,
+          route: this.options.route ?? 'governed-read',
+          host: first.request.quotaScope?.host ?? 'unmeasured',
+          ...(first.request.quotaScope ? { scopeId: first.request.quotaScope.auth } : {}),
+        },
+        () => this.fetchPrs(
+          first.request.target,
+          batch.map((item) => item.request.number),
+          first.request.fields,
+          first.request.quotaScope,
+        ),
+        {
+          ...(this.options.now ? { now: this.options.now } : {}),
+          ...(this.options.emit ? { emit: this.options.emit } : {}),
+          ...(this.options.status ? { status: this.options.status } : {}),
+        },
+      );
+      batch.forEach((item) => {
+        if (!Object.hasOwn(values, item.request.number)) {
+          item.reject(new Error(`Missing pull request ${item.request.number}`));
+        } else {
+          item.resolve(values[item.request.number]);
+        }
+      });
+    } catch (error) {
+      batch.forEach((item) => item.reject(error));
+    }
+  }
+}
+
 /** Execute the real call and record exactly one completion, including failures. Observation cannot change the result. */
 export async function runGithubRemoteCall<T>(
   call: GithubRemoteCall,

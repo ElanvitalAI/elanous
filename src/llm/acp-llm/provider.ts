@@ -28,13 +28,13 @@ import { debug, redactSecretText } from '../../debug/log.js';
 import { tuiSeat } from '../../tui/slash/model.js';
 import type { AcpPermissionApprovalRequest } from '../../acp/client.js';
 import { onUrgentSteer } from '../../session/urgent-steer.js';
-import { ACP_LLM_BACKENDS, acpBackendInstalled, buildSessionMeta, effortOptionValue, mcpToolMatcher, modelWithEffort, parseAcpModelRef, type AcpLlmBackendId, type AcpLlmBackendProfile, type SubscriptionWindow } from './backends.js';
+import { ACP_LLM_BACKENDS, acpBackendInstalled, buildSessionMeta, effortOptionValue, mcpToolMatcher, modelWithEffort, parseAcpModelRef, type AcpLlmBackendId, type AcpLlmBackendProfile, type McpToolMatcher, type SubscriptionWindow } from './backends.js';
 import { conversationKey, splitForContinuation } from './conversation.js';
 import { AcpLlmError, acpLlmErrorMessage, classifyAcpLlmError } from './errors.js';
 import { ACP_LLM_MCP_SERVER_NAME, acpLlmMcpBridge, type BridgeRoute, type BridgeToolCall, type McpTransport } from './mcp-bridge.js';
 import { AcpLlmPool, type Lease, type PoolAgent, type PoolDeps } from './pool.js';
 import { mapMessagesToAcpPrompt, parseContractReply, reaskText, type AcpPromptBlock, type MappedAcpPrompt, type ParsedReply, type PeerPromptCaps } from './prompt.js';
-import { ACP_STEERING_METHOD, rateLimitRejected, readPromptUsage, readSessionUpdate, toolLabelOf } from './protocol.js';
+import { ACP_STEERING_METHOD, mcpCallOf, rateLimitRejected, readPromptUsage, readSessionUpdate, toolLabelOf } from './protocol.js';
 
 const AGY_AFTER_DENY = 'Tools are not available in this conversation. Reply now with your answer, using only the text you were given.';
 
@@ -165,7 +165,7 @@ interface LiveTurn {
   text: string;
   /** Vendor tool ids seen (ours excluded). */
   agentTools: Set<string>;
-  ourLabels: { has(label: string): boolean };
+  ourLabels: McpToolMatcher;
   /** Tool calls yielded and waiting for the caller's results. */
   pending: Map<string, BridgeToolCall>;
   /** Native tool calls made in this turn (mustCall check). */
@@ -346,7 +346,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       for (const ev of readSessionUpdate(update)) {
         if (ev.type === 'text') channel.push({ kind: 'text', delta: ev.delta });
         else if (ev.type === 'tool') {
-          if (!(ev.label && turn.ourLabels.has(ev.label))) { turn.agentTools.add(ev.id); turn.view.metrics.agentToolCalls = turn.agentTools.size; }
+          if (!((ev.label && turn.ourLabels.has(ev.label)) || turn.ourLabels.hasCall(ev.mcp))) { turn.agentTools.add(ev.id); turn.view.metrics.agentToolCalls = turn.agentTools.size; }
         } else if (ev.type === 'rate_limit' && rateLimitRejected(ev.status)) turn.view.rejected = ev.resetAt ? { resetAt: ev.resetAt } : {};
       }
     }).then((r) => { finished = true; channel.push({ kind: 'done', stopReason: String(r.stopReason ?? 'end_turn'), ...(r.usage !== undefined ? { usage: r.usage } : {}) }); },
@@ -567,7 +567,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       metrics().permissionAsked++;
       const label = toolLabelOf({ title: req.title }, req.toolCallMeta);
       // Our own MCP tools are allowed; every vendor tool is refused (a plain LLM call never needs them).
-      if (label && turn.ourLabels.has(label)) return true;
+      if ((label && turn.ourLabels.has(label)) || turn.ourLabels.hasCall(mcpCallOf(req.rawInput))) return true;
       metrics().permissionDenied++;
       debug.log('llm.acp', 'permission-refused', { backend, kind: req.kind ?? null, title: req.title.slice(0, 80) });
       return false;

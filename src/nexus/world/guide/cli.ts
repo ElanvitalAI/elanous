@@ -46,6 +46,24 @@ async function printOwners(deps: GuideCliDeps, o: { kind?: string; json?: boolea
 export function registerWorldGuideCommands(world: Command, deps: GuideCliDeps = {}): void {
   const out = deps.out ?? ((l: string) => console.log(l));
   const setExitCode = deps.setExitCode ?? ((c: number) => { process.exitCode = c; });
+  const model = world.command('model').description('Federation organization graph').option('--json', 'Full graph and evidence')
+    .action(async (o: { json?: boolean }) => {
+      const { readOrganizationModel, organizationSummary } = await import('./organization.js');
+      const root = await rootOf(deps);
+      const now = deps.now?.() ?? new Date();
+      out(o.json ? JSON.stringify(readOrganizationModel(root, now), null, 2) : organizationSummary(root, now));
+    });
+  model.command('query <from> <to>').description('Find the shortest directed dependency path between actors')
+    .option('--json', 'Path with edge kinds and YAML sources')
+    .action(async (from: string, to: string, o: { json?: boolean }) => {
+      const { readOrganizationModel, dependencyPath } = await import('./organization.js');
+      const graph = readOrganizationModel(await rootOf(deps), deps.now?.() ?? new Date());
+      const path = dependencyPath(graph, from, to);
+      const error = path ? null : `No dependency path from ${from} to ${to}`;
+      if (error) setExitCode(1);
+      const line = path?.reduce((line, edge) => `${line} -[${edge.kind}]-> ${edge.to}`, from.toUpperCase());
+      out(o.json || model.opts<{ json?: boolean }>().json ? JSON.stringify({ asOf: graph.asOf, path, error }) : error ?? line!);
+    });
   const guide = world.command('guide').description('World guide — the normalized world model an Elan reads at wake (owners · subscribers · capsules · limits)')
     .option('--kind <kinds>', `signal kinds, comma-separated (${SIGNAL_KINDS.join('|')})`)
     .option('--parent <address>', "the Elan's parent (resolves result.done)")

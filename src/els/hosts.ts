@@ -3,9 +3,11 @@
 // public internet is dropped and named in `rejected`.
 
 import { lookup } from 'node:dns/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { resourceFacts } from '../kit/resource-facts/facts.js';
+import type { ResourceFacts } from '../kit/resource-facts/types.js';
 import { parseWorkspaceConfig, type WorkspaceConfig } from './workspace-config.js';
 
 export interface FederatedHost {
@@ -154,14 +156,33 @@ export function registeredHostAtExecution(path: string, listed: HostRegistry, na
  * caught here (the tailnet's MagicDNS is the resolver the hosts use).
  */
 export async function fetchHostJson(host: FederatedHost, path: string, timeoutMs: number, post?: unknown): Promise<{ status: number; body: unknown }> {
+  const deadline = Date.now() + timeoutMs;
   const url = new URL(path, host.baseUrl);
   const name = url.hostname.replace(/^\[|\]$/g, '');
-  const addresses = isIP(name) ? [name] : (await lookup(name, { all: true })).map((entry) => entry.address);
+  let addresses: string[];
+  if (isIP(name)) {
+    addresses = [name];
+  } else {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const resolved = await Promise.race([
+        lookup(name, { all: true }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${name} dns lookup timed out after ${timeoutMs}ms`)), timeoutMs);
+        }),
+      ]);
+      addresses = resolved.map((entry) => entry.address);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
   const outside = addresses.find((address) => !isTailnetOrLoopback(address));
   if (outside !== undefined || addresses[0] === undefined) throw new Error(`${name} resolves to ${outside ?? 'nothing'}, not a tailnet or loopback address`);
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) throw new Error(`${name} timed out after ${timeoutMs}ms`);
   const response = await fetch(url, post === undefined
-    ? { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' }
-    : { method: 'POST', body: JSON.stringify(post), headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+    ? { signal: AbortSignal.timeout(remainingMs), redirect: 'manual' }
+    : { method: 'POST', body: JSON.stringify(post), headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(remainingMs), redirect: 'manual' });
   if (response.status >= 300 && response.status < 400) throw new Error(`redirect refused (http ${response.status})`);
   let body: unknown;
   try { body = await response.json(); } catch { body = undefined; }
@@ -234,4 +255,138 @@ export function loadHostRegistryWithFederation(
   } catch {
     return existing;
   }
+}
+
+interface DeriveWorldHostsOptions extends DeriveHostsOptions {
+  readonly stateRoot: string;
+  readonly selfHost?: string;
+  readonly ledgerPath?: string;
+  readonly policyFile?: string;
+  readonly federationPath?: string;
+  readonly hostsPath?: string;
+  readonly facts?: ResourceFacts;
+  readonly syncFile?: boolean;
+}
+
+function readWorldFactsForEls(opts: DeriveWorldHostsOptions): ResourceFacts | null {
+  if (opts.facts) return opts.facts;
+  const ledgerPath = opts.ledgerPath ?? join(opts.stateRoot, 'resource-ledger', 'events.jsonl');
+  const policyFile = opts.policyFile ?? join(opts.stateRoot, 'resource-facts', 'policy.json');
+  if (!existsSync(ledgerPath) && !existsSync(policyFile)) return null;
+  try {
+    return resourceFacts({ fresh: true, ledgerPath, policyFile });
+  } catch {
+    return null;
+  }
+}
+
+function pickElsBaseUrl(meta: Record<string, unknown> | undefined): string | undefined {
+  if (!meta) return undefined;
+  for (const key of ['elsBaseUrl', 'elsUrl'] as const) {
+    const val = meta[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+function readWorldElsBaseUrls(opts: DeriveWorldHostsOptions): Map<string, string> {
+  const urls = new Map<string, string>();
+  const policyFile = opts.policyFile ?? join(opts.stateRoot, 'resource-facts', 'policy.json');
+  if (existsSync(policyFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(policyFile, 'utf8')) as { hosts?: Record<string, Record<string, unknown>> };
+      for (const [name, entry] of Object.entries(parsed.hosts ?? {})) {
+        const u = pickElsBaseUrl(entry);
+        if (u) urls.set(name.toLowerCase(), u);
+      }
+    } catch { /* ignore malformed policy */ }
+  }
+  const ledgerPath = opts.ledgerPath ?? join(opts.stateRoot, 'resource-ledger', 'events.jsonl');
+  if (existsSync(ledgerPath)) {
+    try {
+      for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const row = JSON.parse(line) as { event?: string; actor?: { kind?: string; host?: string; id?: string; meta?: Record<string, unknown> } };
+          if (row.event !== 'world-actor' || row.actor?.kind !== 'host') continue;
+          const host = (row.actor.host ?? row.actor.id?.replace(/^host:/u, '') ?? '').trim().toLowerCase();
+          const u = pickElsBaseUrl(row.actor.meta);
+          if (host && u) urls.set(host, u);
+        } catch { /* ignore partial line */ }
+      }
+    } catch { /* ignore unreadable ledger */ }
+  }
+  return urls;
+}
+
+/**
+ * ELS-HOSTS-FROM-WORLD-LEDGER: derive the active `els` host registry from the world host ledger
+ * (`resource-ledger/events.jsonl` ⊕ `resource-facts/policy.json`), `federation.yaml`, and `<stateRoot>/els/hosts.json`.
+ * Hosts retired or removed in the world ledger are dropped immediately even if still listed in `hosts.json`.
+ */
+export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostRegistry {
+  const hostsFile = opts.hostsPath ?? elsHostsPath(opts.stateRoot);
+  const baseExisting = opts.existing ?? loadHostRegistry(hostsFile);
+  const selfLower = (opts.selfHost ?? '').trim().toLowerCase();
+  const fedPath = opts.federationPath ?? join(opts.stateRoot, 'federation.yaml');
+  const baseRegistry = opts.selfHost && existsSync(fedPath)
+    ? loadHostRegistryWithFederation(opts.stateRoot, { ...opts, existing: baseExisting, selfHost: opts.selfHost })
+    : baseExisting;
+  const facts = readWorldFactsForEls(opts);
+  const elsUrls = readWorldElsBaseUrls(opts);
+  const retired = new Set<string>();
+  for (const h of facts?.retiredHosts ?? []) retired.add(h.host.toLowerCase());
+  for (const h of facts?.hosts ?? []) {
+    if ((h.state && h.state !== 'active') || h.registryHealth === 'retired') retired.add(h.host.toLowerCase());
+  }
+
+  const hosts: FederatedHost[] = [];
+  const seen = new Set<string>();
+  const rejected = [...baseRegistry.rejected];
+  const pushHost = (host: FederatedHost) => {
+    const key = host.name.toLowerCase();
+    if (seen.has(key) || retired.has(key) || (selfLower && key === selfLower)) return;
+    seen.add(key);
+    hosts.push(host);
+  };
+
+  for (const host of baseRegistry.hosts) pushHost(host);
+
+  const port = opts.httpPort ?? 8790;
+  const domain = opts.tailnetDomain?.trim().replace(/^\.+|\.+$/g, '') || '';
+  for (const fact of facts?.hosts ?? []) {
+    const key = fact.host.toLowerCase();
+    if (retired.has(key) || seen.has(key) || (selfLower && key === selfLower)) continue;
+    const rawElsUrl = elsUrls.get(key);
+    const candidateUrl = rawElsUrl
+      ? tailnetOrigin(rawElsUrl)
+      : fact.tags?.includes('role:els') && domain
+        ? tailnetOrigin(`http://${fact.host}.${domain}:${port}`)
+        : undefined;
+    if (!candidateUrl) {
+      if (rawElsUrl) rejected.push(`${fact.host}: elsBaseUrl is not a tailnet or loopback http(s) URL`);
+      continue;
+    }
+    if (!HOST_NAME.test(fact.host)) {
+      rejected.push(`${fact.host}: bad name`);
+      continue;
+    }
+    pushHost({ name: fact.host, baseUrl: candidateUrl });
+  }
+
+  const next: HostRegistry = {
+    hosts,
+    rejected,
+    ...(baseRegistry.problem ? { problem: baseRegistry.problem } : {}),
+  };
+
+  if (opts.syncFile && !baseExisting.problem && (existsSync(hostsFile) || (facts !== null && hosts.length > 0))) {
+    if (JSON.stringify(hosts) !== JSON.stringify(baseExisting.hosts)) {
+      mkdirSync(dirname(hostsFile), { recursive: true });
+      const tmp = `${hostsFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify({ hosts }, null, 2)}\n`, 'utf8');
+      renameSync(tmp, hostsFile);
+    }
+  }
+  return next;
 }

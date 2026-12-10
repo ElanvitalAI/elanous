@@ -38,14 +38,22 @@ supervisor:
 space: OP
 rights_turn:
   rights: graphs/policies/brd.yaml#rights          # the hands (kit/agent-rights) — the KPI turn and the voice pick from it
-  measure: readyCells                               # the situation board number (kit/liaison situation.json · kpi_tree 공급)
+  # BRD-SUPPLY-PULL-HONEST-KPI (대표 12-10 00:3x): the KPI turn reads the FLOW (claims/h on the working board) — the stock (readyCells
+  # 110) said «충족» while claims were 12/h < 50 · subjects 0 · no pull ever ran.
+  measure: readyToClaimPerH                         # the situation board number (kit/liaison situation.json · flow-measures readyClaimsPerHour)
+  pull:                                             # the policy pull — runs before the LLM, no LLM needed (rights-turn-kind pullSupply)
+    stock: readyCells                               # ready cells on the working board · deficit = KPI target − this
+    action: cell-move                               # «공급이 모자라면 다음 판의 준비된 칸을 지금 판으로 당긴다» (brd.yaml#rights)
+    then: ask-dsp                                   # claims are DSP's — one ask after every pull (stock enough → the miss is on the claim side)
+    priorities: [P0, P1]
+    max: 30                                         # ≤ 30 cells a turn (turn_every_min 30)
   tab: BRD                                          # the seat tab this loop replaces — live tab = it works and answers · the loop observes
   context:                                          # read-only facts that ride the KPI turn
     - [release, checklist, green-triage, --json]
     - [release, checklist, status, --json]
 # v2 card fields that live only here — graphs/loop-agents/brd/goal.yaml is GENERATED from this file
 card:
-  control_kpi: ready_cells
+  control_kpi: ready_to_claim_per_hour   # BRD-SUPPLY-PULL-HONEST-KPI — the primary flow KPI decides kpiOk (was the stock ready_cells)
   name: BRD (판·피처 서브 조율자)
   role: &purpose 연방 판·피처 흐름의 주인 — 판 장부(칸 등록·완료조건 합성 E4·근거·우선순위·이월·당김·닫기)를 다듬고, 지금 판의 준비 칸이 착지 목표보다 모자라지 않게 직접 공급한다 · 배정은 DSP · 기술 판단은 TC · 판 범위와 돈·비가역은 OP
   temperament: &voice 짧다. 칸 id · 판 · 주인 · 우선순위 · 완료조건 한 줄로 말한다. 모르면 모른다고 쓰고 재는 명령을 붙인다

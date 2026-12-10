@@ -112,9 +112,11 @@ export function registerFleetCommands(program: Command): void {
     .option('--kind <driver>', 'Fleet driver', 'child-harness')
     .option('--repo <abs>', 'Repo the capsules branch from (absolute · default: current directory)')
     .option('--llm-slots <n>', 'LLM calls that may run at once (default: not limiting)')
+    .option('--brain <id>', 'Preferred brain for every capsule (an LLM catalog route name, or an ACP model ref «agy:<model>» / «claude:<model>») — a goal\'s own «brain» wins · the launch needs a brain receipt (seed ⊕ one-tool ping) or it is refused')
+    .option('--no-decompose', 'Launch every goal as one capsule — skip goal-decompose (a goal\'s own «indivisible: true» skips it for that goal)')
     .option('--dry-run', 'Print the plan (slots · lanes · placement) without spawning')
     .option('--json', 'Print the plan and the envelopes as JSON')
-    .action(async (opts: { goalsFile: string; kind: string; repo?: string; llmSlots?: string; dryRun?: boolean; json?: boolean }) => {
+    .action(async (opts: { goalsFile: string; kind: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
       const entry = process.argv[1];
       const startVersionRoot = entry && ['elanous.mjs', 'els.mjs'].includes(basename(entry))
         ? dirname(dirname(realpathSync(entry)))
@@ -132,7 +134,7 @@ export function registerFleetCommands(program: Command): void {
         const id = goal.id?.trim() || `g${i + 1}`;
         const contract = contractFromGoal(goal);
         try {
-          principlesDoor('launch', { subject: 'goal', id, evidenceTags: [], contract, goalText: [goal.goal, ...(goal.files ?? [])].join('\n'), repoRoot: repo });
+          principlesDoor('launch', { subject: 'goal', id, evidenceTags: [], contract, goalText: goal.goal, targetPaths: goal.files, repoRoot: repo });
           if ('error' in contract) throw new Error(contract.error);
         } catch (e) {
           refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: e instanceof Error ? e.message : String(e), left: [] });
@@ -140,6 +142,30 @@ export function registerFleetCommands(program: Command): void {
         }
         return [{ ...goal, id, contract: contract.value }];
       });
+      // LAUNCH-ON-LIVE-SUPPLY (CAPSULE-CHILD-BRAIN-LEASE · 대표 12-09): no capsule starts without a live brain receipt — one per
+      // (shape · preferred brain) group: seed ⊕ one-tool ping, the next brain of the shape's ladder on a failed ping (same launch).
+      if (!opts.dryRun && opts.kind === 'child-harness' && goals.length > 0) {
+        const supply = await import('../kit/brain-supply/index.js');
+        const { liveBrainSupplyPort } = await import('../kit/brain-supply/live.js');
+        const { hostname } = await import('node:os');
+        const contract = supply.loadSupplyContract();
+        const port = liveBrainSupplyPort();
+        const groups = new Map<string, typeof goals>();
+        for (const g of goals) {
+          const key = `${g.deliverable ? 'document' : 'code'}\0${g.brain ?? opts.brain ?? ''}`;
+          groups.set(key, [...(groups.get(key) ?? []), g]);
+        }
+        const supplied: typeof goals = [];
+        for (const [key, group] of groups) {
+          const [shape, brain] = key.split('\0') as [string, string];
+          const r = await supply.issueBrainReceipt({ who: `fleet-batch@${hostname().split('.')[0]}#${process.pid}`, what: group.map((g) => g.id).join(','), shape,
+            how_many: group.length, ...(brain ? { brain } : {}) }, contract, port);
+          if (!r.ok) { for (const g of group) refused.push({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', summary: `brain supply: ${r.refused}`, left: [] }); continue; }
+          if (!opts.json) console.error(`[brain-supply] ${r.receipt.id} · ${shape} · ${r.receipt.brain.model} · ${group.length} goal(s) · expires ${r.receipt.expiresAt}${r.receipt.attempts.length > 1 ? ` · after ${r.receipt.attempts.filter((a) => !a.ok).map((a) => `${a.model}: ${a.reason}`).join(' · ')}` : ''}`);
+          for (const g of group) supplied.push(Object.assign({}, g, { brainEnv: r.receipt.env, brainReceipt: r.receipt.id }));
+        }
+        goals.splice(0, goals.length, ...supplied);
+      }
       if (goals.length === 0) {
         if (opts.json) await writeStdoutJson(JSON.stringify({ envelopes: refused }) + '\n');
         else for (const e of refused) console.error(`[refused] ${e.id} · ${e.summary}`);
@@ -165,7 +191,10 @@ export function registerFleetCommands(program: Command): void {
         worktreeRoot: ch?.workspaceDir ?? null, salvageRoot: ch?.salvageDir ?? null }, wpolicy);
       // FLEET-BATCH-GOAL-DELIVERABLE: the kinds a goal may name (a goal naming none stays a code body)
       const bodyKinds = goals.some((g) => g.deliverable || g.completion) ? await batch.loadBatchBodyKinds() : null;
-      const common = { startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo }, bodyKinds,
+      const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
+        ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand')
+        : undefined;
+      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
       let result;
       if (opts.dryRun) result = await batch.runFleetBatch({ ...common, dryRun: true, fleet: { spawn: async () => ({ ok: false, refused: 'dry run', selection: null }), collect: async () => ({ refused: 'dry run' }), stop: async () => ({ ok: false, refused: 'dry run' }) } });
@@ -200,7 +229,10 @@ export function registerFleetCommands(program: Command): void {
           // small / sub-cell → launched below · big → split and run as sub-cells · open questions → a decision card, no launch.
           const dec = await import('../worker/fleet-decompose.js');
           const decPolicy = dec.loadFleetDecomposePolicy();
-          const split = batch.planFleetBatch(common).placement.mode === 'local' && opts.kind === 'child-harness'
+          // FLEET-INDIVISIBLE-SKIP-DECOMPOSE — `--no-decompose` or a goal's «indivisible: true» launches it as one capsule, no walk
+          const asOne = goals.filter((g) => opts.decompose === false || g.indivisible === true);
+          const toWalk = goals.filter((g) => !asOne.includes(g));
+          const split = toWalk.length > 0 && batch.planFleetBatch(common).placement.mode === 'local' && opts.kind === 'child-harness'
             ? await (async () => {
               const { decomposeBatchGoals } = await import('../worker/fleet-decompose-batch.js');
               const { runGoalDecompose } = await import('../worker/fleet-decompose-graph.js');
@@ -208,12 +240,21 @@ export function registerFleetCommands(program: Command): void {
               const ports = await liveFleetDecomposePorts({ policy: decPolicy, repo, eln: contract.eln.argv, batchArgs: ['--repo', repo], signal: abort.signal });
               // a non-code goal (or one refused for its kinds) is launched as is — its work graph is its plan, never a code split
               const asIs = (g: import('../worker/fleet-batch.js').BatchGoal): boolean => { const b = batch.resolveBatchGoalBody(g, bodyKinds); return !b.ok || !b.code; };
-              return decomposeBatchGoals(goals, (g, onRouted) => runGoalDecompose(g, ports, { onRouted }), asIs);
+              return decomposeBatchGoals(toWalk, (g, onRouted) => runGoalDecompose(g, ports, { onRouted }), asIs);
             })()
             : null;
-          const launchGoals = split ? await split.launch : goals;
+          const launchGoals = split ? [...asOne, ...await split.launch] : goals;
+          let remote: import('../worker/fleet-batch.js').BatchRemoteDispatch | undefined;
+          const placedInProd = opts.kind === 'child-harness' && contract.universe === 'prod' && batch.planFleetBatch(common).placement.mode === 'placed';
+          if (placedInProd) {
+            const { execFileSync } = await import('node:child_process');
+            try {
+              const origin = execFileSync('git', ['config', '--get', 'remote.origin.url'], { cwd: repo, encoding: 'utf8' }).trim();
+              remote = (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000);
+            } catch { /* no verifiable repository or transport policy */ }
+          }
           const [launched, handled] = await Promise.all([
-            launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, remoteFleet, owner: 'cli', signal: abort.signal,
+            launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, remote, remoteFleet: placedInProd ? undefined : remoteFleet, owner: 'cli', signal: abort.signal,
               ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` }) : null,
             split ? split.done : null,
           ]);
@@ -270,23 +311,23 @@ export function registerFleetCommands(program: Command): void {
     });
 }
 
-/** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, deliverable?, completion?} (or strings), else one goal
+/** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; contract?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
         if (typeof v === 'string' && v.trim()) return v.trim();
         throw new Error(`goals file: ${field} must be a non-empty string (goal: ${o.goal.slice(0, 60)})`);
       };
-      const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion');
+      const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion'); const brain = word(o.brain, 'brain');
       for (const [name, value] of [['base', o.base], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
         if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
       }
@@ -295,7 +336,8 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
         ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
-        ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}),
+        ...(o.indivisible === true ? { indivisible: true } : {}),
+        ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(brain ? { brain } : {}),
         ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
         ...(typeof o.correlation === 'string' ? { correlation: o.correlation } : {}), ...(typeof o.askRunId === 'string' ? { askRunId: o.askRunId } : {}) }];
     });

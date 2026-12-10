@@ -17,7 +17,9 @@ import { headlessCorrectionLedgerPath } from './headless-correction.js';
 const missionContract = contractDocumentBlock({
   contract: 'goal-contract@1',
   core: [{ id: 'C1', claim: 'The mission writes its output', security4: 'none', proof: { kind: 'synthetic', ref: 'bun test src/agent-mission/mission-out.test.ts', status: 'exists' } }],
-  edges: [], edges_none_reason: 'Fixture exercises a single output path',
+  sim: { device: 'supervisors', status: 'exists' },
+  edges: [{ id: 'E1', case: 'Repeat the launch', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Launch a test mission', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
 });
 
 const roots: string[] = [];

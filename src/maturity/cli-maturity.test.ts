@@ -35,6 +35,7 @@ describe('MAT1a CLI root maturity', () => {
     // #40136 added root `watch` ungraded → bare `els`/`--help` crashed on main; pin it.
     expect(cliRootMaturity('watch')).toBe('beta');
     expect(cliRootMaturity('workers-board')).toBe('beta');
+    expect(cliRootMaturity('case')).toBe('beta');
     expect(commands.find(command => command.name() === 'ops')?.commands.map(command => command.name())).not.toContain('mission');
     expect(commands.find(command => command.name() === 'harness')?.commands.map(command => command.name())).not.toContain('mission');
     for (const name of absentPrivateLedger) expect(names).not.toContain(name);

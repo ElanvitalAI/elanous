@@ -11,6 +11,7 @@
 
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { constants as osConstants } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { basename, dirname, join } from 'node:path';
 import {
@@ -45,6 +46,7 @@ import { isKeyframeMoment, keyframePath, writeKeyframePng } from '../capture/key
 import { observeFrame, finalizeFrameObservation, INITIAL_FRAME_OBSERVATION, type FrameObservationState, type FrameTransition, type FrameStall } from '../capture/frame-observation.js';
 import { closeSelfDevRunParticipant, selfDevRunsDir } from '../self-dev/run-store.js';
 import type { FrameState } from '../capture/frame-state-detect.js';
+import { recordPtyExitSignal } from './pod-died-cause.js';
 import type { ControlDecision, ControlObservation, ControlRoundContext, RunSupervisor } from '../autopilot/pty-control-loop.js';
 import { brainTrigger } from './brain-consultation.js';
 import { decideAutoAssist, decideAutoStop, decideBoundaryApproval, decideScreenStallSilenceTermination, hasNovelCompletionSignal, NO_STALL, parseBoundaryApprovalRequest, UNKNOWN_OBSERVED_RAW_SHELL_METACHARACTERS, type AutoAssistInput, type AutoStopInput, type AutoStopVerdict, type BoundaryApprovalRequestKind, type DeterministicCompletionState, type ScreenStallSilenceInput } from './auto-intervene.js';
@@ -77,6 +79,13 @@ import { setEventLoopActivity } from '../debug/event-loop-watchdog.js';
 import { resolveEscalateTarget, resolveExplicitChildEscalateTarget } from './rework-policy.js';
 import { tailWithOmissionMarker } from './off-diff-evidence.js';
 import type { EscalateTier } from './rework-policy.js';
+import {
+  graphKey,
+  graphProps,
+  renderGraph,
+  type GraphElementProps,
+  type GraphTemplateStart,
+} from '../els/elements/graph.js';
 
 const VERIFIED_PR_SUPERVISOR_INPUT = 'PR source already verified. Implement the requested repair in this worktree now.';
 
@@ -1200,6 +1209,12 @@ export interface HeadlessGoalLoopPtyResult {
   ptyId: string;
 }
 
+function signalNameOf(signal: number | undefined): string | null {
+  if (signal === undefined) return null;
+  const entry = Object.entries(osConstants.signals).find(([, num]) => num === signal);
+  return entry ? entry[0] : `SIG${signal}`;
+}
+
 export function pickImplementRoleForGoal(document: string): ReturnType<typeof resolveRoleLlm> | undefined {
   return pickImplementRoleWithRoute(document).role;
 }
@@ -2230,8 +2245,10 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
       // A delivered classification changes orchestrator.ts effectiveOutcome in run-status and run-rollup,
       // and blocks canAuto; only scoreboard comparison, serialization, or logging failures are ignored here.
     }
+    const exitSignal = signalNameOf(h.exitSignal);
+    recordPtyExitSignal(ptyId, exitSignal);
     emitDone({
-      ptyId, reachedCompletion, timedOut, exitReason, exit: h.exitCode, toolCalls, chars,
+      ptyId, reachedCompletion, timedOut, exitReason, exit: h.exitCode, ...(exitSignal ? { signal: exitSignal } : {}), toolCalls, chars,
       markerMentionedOnly: mentionsMarkerWithoutDeclaring(transcript),
     });
     return { ok: true, reachedCompletion, transcript, toolCalls, timedOut, exitReason: resultExitReason, exitCode: h.exitCode, ptyId };
@@ -2262,4 +2279,74 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
     if (spawned) try { h.kill(); } catch { /* fail-soft */ }
     removeLifecycleRootReport(lifecycleReportPath);
   }
+}
+
+export interface DesktopGraphTemplateActionOptions {
+  readonly props: GraphElementProps;
+  /** Optional explicit template id to select before dispatching the desktop-facing start action; defaults to the first listed template. */
+  readonly templateId?: string;
+  /** Desktop-facing key action forwarded to the graph element (`'t'` starts the targeted template). */
+  readonly action?: string;
+  /** Render viewport size used when capturing the resulting screen snapshot. */
+  readonly size?: { readonly w: number; readonly h: number };
+  /** Optional runtime starter invoked only after the desktop action resolves a valid template start. */
+  readonly startRun?: (
+    template: GraphTemplateStart,
+  ) => Promise<{ readonly runId?: string } | void> | { readonly runId?: string } | void;
+}
+
+export type DesktopGraphTemplateActionResult =
+  | {
+      readonly ok: true;
+      readonly template: GraphTemplateStart;
+      readonly nextProps: GraphElementProps;
+      readonly screen: string;
+      readonly runId?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'invalid-props' | 'no-template' | 'template-not-found' | 'action-passed' | 'not-started' | 'start-failed';
+      readonly error?: string;
+    };
+
+/** Starts a graph template through the desktop graph element's action key (`graphKey`) and forwards the selected template to `startRun`. */
+export async function startGraphTemplateFromDesktopAction(
+  opts: DesktopGraphTemplateActionOptions,
+): Promise<DesktopGraphTemplateActionResult> {
+  const validated = graphProps(opts.props);
+  if (!validated) return { ok: false, reason: 'invalid-props' };
+  const templates = validated.templates ?? [];
+  if (templates.length === 0) return { ok: false, reason: 'no-template' };
+
+  let targetedProps = validated;
+  if (opts.templateId !== undefined) {
+    const selected = templates.find((template) => template.id === opts.templateId);
+    if (!selected) return { ok: false, reason: 'template-not-found' };
+    targetedProps = {
+      ...validated,
+      templates: [selected, ...templates.filter((template) => template.id !== selected.id)],
+    };
+  }
+
+  const next = graphKey(targetedProps, opts.action ?? 't');
+  if (next === 'pass') return { ok: false, reason: 'action-passed' };
+  if (!next.startedTemplate) return { ok: false, reason: 'not-started' };
+
+  let started: { readonly runId?: string } | void = undefined;
+  if (opts.startRun) {
+    try {
+      started = await opts.startRun(next.startedTemplate);
+    } catch (error) {
+      return { ok: false, reason: 'start-failed', error: errorMessage(error) };
+    }
+  }
+
+  const screen = renderGraph(next, opts.size ?? { w: 120, h: 16 }).join('\n');
+  return {
+    ok: true,
+    template: next.startedTemplate,
+    nextProps: next,
+    screen,
+    ...(started && typeof started.runId === 'string' && started.runId ? { runId: started.runId } : {}),
+  };
 }

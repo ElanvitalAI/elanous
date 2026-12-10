@@ -1,5 +1,14 @@
 import { describe, expect, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pickSameHeadReceipt, readLandGreenReceipt } from '../cli/land-graph-cli.js';
 import { debug } from '../debug/log.js';
+import { listPregateReceiptDirs, writePregateReceipt } from '../kit/receipt/index.js';
+import { decide, type Facts, type PrInfo } from '../land-graph/land-graph.js';
+import { createLedgerSshGrep, localFocusedRaw, readFocused } from '../land-graph/receipt-evidence.js';
+import { hostUnavailable, strandedReceipts } from '../land-graph/receipt-rehome.js';
 import { runHostRegate, type HostRegateDeps } from './host-regate.js';
 
 const HEAD = 'a'.repeat(40);
@@ -150,5 +159,74 @@ describe('host regate: PR base moves between view and fetch', () => {
       expect(normalized(calls)).toContain(`git update-ref -d ${HEAD_REF}`);
       expect(retries(log.entries)).toEqual([]);
     } finally { log.restore(); }
+  });
+
+  test('synthetic host removal: host regate refuses stale heads and receipt resolution consumes the replacement same-head receipt with 0 host-unavailable', async () => {
+    const staleHead = 'd'.repeat(40);
+    const { deps, measured } = fixture([BASE_A], BASE_A, staleHead);
+    const log = retryLog();
+    try {
+      const regateStale = await runHostRegate(input, deps);
+      expect(regateStale).toMatchObject({ passed: false, failures: [{ step: 'worktree', detail: 'Error: fetched PR head differs from checked SHA' }] });
+      expect(measured()).toBe(0);
+    } finally { log.restore(); }
+
+    const root = mkdtempSync(join(tmpdir(), 'host-regate-gone-race-'));
+    try {
+      const seatState = join(root, 'seat-state');
+      const greenRoot = join(seatState, 'RES', 'evidence', 'PREGATE-GREEN');
+      mkdirSync(greenRoot, { recursive: true });
+      const prNum = 42;
+      const pr: PrInfo = { number: prNum, head: HEAD, base: 'main', draft: false, state: 'OPEN', title: 'host gone race', author: 'HAND-TEST', files: ['src/feature.ts'] };
+      const rawText = ' 5 pass\n 0 fail\n';
+      const rawSha = createHash('sha256').update(rawText, 'utf8').digest('hex');
+
+      const staleDir = join(greenRoot, `${prNum}-${staleHead.slice(0, 12)}-host-live`);
+      writePregateReceipt(staleDir, {
+        pr: prNum, head: staleHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+        focused: ['src/feature.test.ts'], rawDir: '/tmp/stale-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': rawSha },
+      }, { pr: prNum, head: staleHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+      writeFileSync(join(staleDir, 'focused.raw'), rawText);
+
+      const goneDir = join(greenRoot, `${prNum}-${HEAD.slice(0, 12)}-host-removed`);
+      writePregateReceipt(goneDir, {
+        pr: prNum, head: HEAD, host: 'host-removed', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+        focused: ['src/feature.test.ts'], rawDir: '/tmp/gone-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': rawSha },
+      }, { pr: prNum, head: HEAD, host: 'host-removed', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+
+      const facts = [{ host: 'host-live', health: 'healthy' as const, note: null }];
+      const sshGrep = createLedgerSshGrep(() => ({ status: 255, stdout: '' }), (host) => hostUnavailable(host, facts));
+      const selectSameHead = () => {
+        const all = listPregateReceiptDirs(prNum, 'PREGATE-GREEN', seatState)
+          .map((dir) => readLandGreenReceipt(dir, prNum, HEAD))
+          .filter((r): r is NonNullable<typeof r> => !!r);
+        const same = all.filter((r) => r.head === HEAD && r.dir.split('/').pop()!.startsWith(`${prNum}-${HEAD.slice(0, 12)}-`));
+        return pickSameHeadReceipt(same, (r) => localFocusedRaw(r) !== null, (r) => readFocused(r, sshGrep)) ?? null;
+      };
+
+      const r1 = selectSameHead();
+      expect(r1?.host).toBe('host-removed');
+      const d1 = decide({ pr, receipt: r1, olderReceiptHead: null, focused: readFocused(r1!, sshGrep), hold: null, security: [], landedBefore: false } satisfies Facts);
+      expect(d1).toMatchObject({ action: 'wait', cls: 'focused-unreadable' });
+      expect(strandedReceipts({ receipts: [{ host: r1!.host, localRaw: false }], pregateHosts: ['host-live'], unavailable: (h) => hostUnavailable(h, facts) })).toMatchObject({
+        stranded: true,
+        why: 'host-unavailable host-removed (not in hosts.pregate)',
+      });
+
+      const liveDir = join(greenRoot, `${prNum}-${HEAD.slice(0, 12)}-host-live`);
+      writePregateReceipt(liveDir, {
+        pr: prNum, head: HEAD, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+        focused: ['src/feature.test.ts'], rawDir: '/tmp/live-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': rawSha },
+      }, { pr: prNum, head: HEAD, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+      writeFileSync(join(liveDir, 'focused.raw'), rawText);
+
+      const r2 = selectSameHead();
+      expect(r2).toMatchObject({ head: HEAD, host: 'host-live' });
+      const d2 = decide({ pr, receipt: r2, olderReceiptHead: null, focused: readFocused(r2!, sshGrep), hold: null, security: [], landedBefore: false } satisfies Facts);
+      expect(d2.action).toBe('land');
+      expect(d2.cls).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

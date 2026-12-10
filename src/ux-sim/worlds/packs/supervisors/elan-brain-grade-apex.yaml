@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-BRAIN-GRADE-APEX
+    module: src/ux-sim/sim-world/supervisors/elan-brain-grade-apex.ts

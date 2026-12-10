@@ -1,0 +1,5 @@
+schema: 1
+world: op
+scenarios:
+  - id: guardian-disasters
+    module: src/ux-sim/sim-world/op/guardian-disasters.ts

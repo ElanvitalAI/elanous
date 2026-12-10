@@ -13,6 +13,7 @@ import { accountEntries, annotateRoutes, judgeFuel, type UsageSnapshot } from '.
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
 import { openCase } from '../kit/case-ledger/index.js';
 import { readMemory, recallForSignature, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
+import { readVaccineEvents } from '../kit/immune/vaccine.js';
 
 const T0 = new Date('2026-11-27T10:00:00.000Z');
 const H = 3_600_000;
@@ -64,18 +65,21 @@ test('live guardian treatment source converges queue cases and exposes graded re
       const { treatmentEvents, stateRoot } = live;
       const deps = { ...h.deps(T0), treatmentEvents, stateRoot };
       expect(live.stateRoot).toBe(h.root);
-      expect(live.treatmentEvents?.()).toEqual([]);
+      // a fresh federation: the live source carries only the shipped vaccines (immune.yaml vaccines[] · ELAN-IMMUNE-OBSERVE-PATROL)
+      const shipped = readVaccineEvents();
+      expect(live.treatmentEvents?.()).toEqual(shipped);
       expect(openCase(h.root, {
         domain: 'immune-queue', id: 'queue-treatment-1', subject: 'car-1',
         owner: 'queue-patrol', slaMin: 5, by: 'queue-patrol', why: 'requeued', meta: receipt,
       }, T0)).not.toBeNull();
       runResidentPulse(deps);
-      expect(readMemory(h.root)).toMatchObject([{ kind: 't-memory', body: { result: 'success', grade: 'auto' } }]);
+      expect(readMemory(h.root).filter(r => !String(r.body.eventId).startsWith('vaccine:'))).toMatchObject([{ kind: 't-memory', body: { result: 'success', grade: 'auto' } }]);
+      expect(readMemory(h.root)).toHaveLength(shipped.length + 1);
       expect(recallForSignature(receipt.signature, h.root, T0.getTime())).toMatchObject({
         kind: 'hit', row: { body: { grade: 'auto', attempts: 1 } },
       });
       runResidentPulse(deps);
-      expect(readMemory(h.root)).toHaveLength(1);
+      expect(readMemory(h.root)).toHaveLength(shipped.length + 1);
     } finally {
       live.close();
     }
@@ -134,7 +138,8 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
       return readPulseSnapshot(h.root)?.hqLoad;
     };
     expect(pulse(0, 'eln hq arbiter')).toMatchObject({ ratio: 1, anywhereProcesses: 0, healthySince: T0.getTime(), done: false });
-    expect(pulse(60_000, 'eln loop view guardian')).toMatchObject({ anywhereProcesses: 1, workloads: ['loop-view'], healthySince: null, done: false });
+    expect(pulse(30_000, 'bun src/els/holder-main.ts --state-root /var/lib/elanous --pane p1 -- bun bin/elanous.mjs loop view guardian\nbun bin/elanous.mjs loop view guardian --state-root /var/lib/elanous')).toMatchObject({ anywhereProcesses: 0, workloads: [], healthySince: T0.getTime(), done: false });
+    expect(pulse(60_000, 'bun test src/hq/load-receipt.ts')).toMatchObject({ anywhereProcesses: 1, workloads: ['test-run'], healthySince: null, done: false });
   });
 
   test('a spawn line left open past its TTL is reaped by the parent', () => {

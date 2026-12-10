@@ -22,9 +22,10 @@ test('policy: reserve fraction 0.25 and optional wait 30 s (one YAML)', () => {
   expect(slots.waitSec).toBe(600);
 });
 
-test('reserve = min(mem_reserve_gb, total × frac): 30 GB spot → 7.5 · 64 GB → 16 · 512 GB → 16', () => {
+test('reserve = min(mem_reserve_gb, total × frac): 30 GB spot → 7.5 · 64 GB → 16 · 128 GB → 16 · 512 GB → 16', () => {
   expect(effectiveReserveGb({ totalGb: 30, availableGb: 29 }, slots)).toBe(7.5);
   expect(effectiveReserveGb({ totalGb: 64, availableGb: 60 }, slots)).toBe(16);
+  expect(effectiveReserveGb({ totalGb: 128, availableGb: 100 }, slots)).toBe(16);
   expect(effectiveReserveGb({ totalGb: 512, availableGb: 400 }, slots)).toBe(16);
 });
 

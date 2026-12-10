@@ -5,8 +5,9 @@ const proof = { kind: 'sim', ref: 'supervisors/PRINCIPLES-DOOR', status: 'exists
 const base: GoalContract = {
   contract: 'goal-contract@1',
   core: [{ id: 'C1', claim: 'The same contract survives extraction', security4: 'none', proof }],
-  edges: [],
-  edges_none_reason: 'The fixture exercises the single request shape',
+  sim: { device: 'supervisors', status: 'exists' },
+  edges: [{ id: 'E1', case: 'Repeated request', expect: 'pinned', proof }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Submit a synthetic request', proof }],
 };
 const red = (diff: string) => ({ ok: false as const, reason: 'goal-contract', diff });
 

@@ -54,6 +54,12 @@ function fixture(dead: number, waiting: number, boundary = false) {
   return { root, home, observe, process, incidents, situation };
 }
 
+test('temporary ledger returns five waiting heads and ten exhausted rows in one KPI object', () => {
+  const w = fixture(10, 5);
+  const situation = w.situation();
+  expect({ review_waiting: situation?.reviewWaiting, review_dead_rows: situation?.reviewDeadRows }).toEqual({ review_waiting: 5, review_dead_rows: 10 });
+});
+
 test('ten exhausted rows and five requests retain counts without repeating incidents', async () => {
   const w = fixture(10, 5);
   const before = w.situation();

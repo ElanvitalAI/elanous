@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/chaos-kong-revival": { "expect": "green", "greenSince": "2026-12-09", "reason": "Revival chain: nexus revives OP, OP revives the guardian, COS and the rest." }
+  }
+}

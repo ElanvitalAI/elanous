@@ -8,11 +8,14 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import { saveSiteFixture } from '../site-fixtures/site-fixture.js';
 import { compareSides, sideNumbers } from './ab.js';
 import { goalInstructionHints } from '../../loop-agent/v5/elan-life.js';
 import { allocateSimIsolation, simkitHomeSlot, simkitPorts } from './isolation.js';
 import { resolveSimKitPackRef } from './pack-ref.js';
-import { loadSimKitPolicy, parseSimKitPolicy } from './policy.js';
+import { loadSimKitPolicy, parseSimKitPolicy, SIMKIT_POLICY_FILE } from './policy.js';
 import { buildSimKitReceipt, type SimKitReceipt, type SimKitRunRow } from './receipt.js';
 import { parseSeeds } from './run.js';
 import { planSimKitScene, writeSimKitScene } from './scaffold.js';
@@ -102,9 +105,11 @@ describe('policy · seeds', () => {
     expect(policy.run.defaultSeeds).toBe(5);
     expect(policy.run.engines).toEqual(['legacy', 'graph']);
     expect(policy.ab.decision.mode).toBe('rule');
+    expect(policy.siteFixture.maxBytes).toBe(8_388_608);
+    expect(policy.siteFixture.schemes).toEqual(['data', 'file']);
   });
   test('malformed policy is an error, not a default', () => {
-    expect(() => parseSimKitPolicy('version: 1\nisolation: {}\nrun: {}\nab: {}\nnew: {}\n')).toThrow('isolation.port_base');
+    expect(() => parseSimKitPolicy('version: 1\nisolation: {}\nsite_fixture: { max_bytes: 1, schemes: [data] }\nrun: {}\nab: {}\nnew: {}\n')).toThrow('isolation.port_base');
     expect(() => parseSimKitPolicy('version: 2\n')).toThrow('version must be 1');
   });
   test('seed forms', () => {
@@ -252,4 +257,38 @@ describe('sim run --touched', () => {
     expect(touched.total).toBe(1);
     expect(touched.cap).toBe(6);
   });
+});
+
+
+test('site fixture uses policy file scheme only inside the asset pack', () => {
+  const root = tmp('site-policy'); const src = join(root, 'src'); mkdirSync(src);
+  writeFileSync(join(src, 'image.png'), 'image');
+  writeFileSync(join(src, 'index.html'), `<img src="${pathToFileURL(join(src, 'image.png')).href}">`);
+  expect(saveSiteFixture(src, join(root, 'out')).status).toBe('saved');
+  writeFileSync(join(src, 'index.html'), `<img src="${pathToFileURL(join(root, 'outside.png')).href}">`);
+  expect(saveSiteFixture(src, join(root, 'out2')).status).toBe('rejected');
+});
+
+test('site fixture policy follows isolation with the required size and scheme keys', () => {
+  const text = readFileSync(SIMKIT_POLICY_FILE, 'utf8');
+  const policy = parseYaml(text) as Record<string, Record<string, unknown>>;
+  const keys = Object.keys(policy);
+  expect(keys[keys.indexOf('isolation') + 1]).toBe('site_fixture');
+  expect(policy.site_fixture.size_limit).toBe(8388608);
+  expect(policy.site_fixture.allowed_schemes).toEqual(['data', 'file']);
+  expect(() => parseSimKitPolicy(text.replace('size_limit: 8388608', 'size_limit: 1'))).toThrow('site_fixture.size_limit');
+  expect(() => parseSimKitPolicy(text.replace('allowed_schemes: [data, file]', 'allowed_schemes: [data]'))).toThrow('site_fixture.allowed_schemes');
+});
+
+test('site fixture policy rejects unsupported schemes and its supported schemes work on save', () => {
+  const text = readFileSync(SIMKIT_POLICY_FILE, 'utf8');
+  expect(parseSimKitPolicy(text).siteFixture.schemes).toEqual(['data', 'file']);
+  expect(() => parseSimKitPolicy(text.replace(/^  schemes:\s*\[[^\]]*\]/m, '  schemes: [data, file, ftp]'))).toThrow('site_fixture.schemes');
+  const root = tmp('site-schemes'); const src = join(root, 'src'); mkdirSync(src);
+  writeFileSync(join(src, 'index.html'), '<img src="data:image/png;base64,aW1hZ2U=">');
+  expect(saveSiteFixture(src, join(root, 'data')).status).toBe('saved');
+  writeFileSync(join(src, 'index.html'), '<img src="ftp://example.com/image.png">');
+  const rejected = saveSiteFixture(src, join(root, 'ftp'));
+  expect(rejected.status).toBe('rejected');
+  if (rejected.status === 'rejected') expect(rejected.references).toContain('ftp://example.com/image.png');
 });

@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/STALL-DOOR-FOUR-KINDS": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE",
+      "reason": "Shell · CLI · child harness · subagent stalled 90m → worker:<id> door → one ledger row (kind worker) · row failed · one stopped completion each · a second request answers alreadyEnded."
+    },
+    "worker/STALL-DOOR-SWEEP-BEATING-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE",
+      "reason": "With the shipped worker-fleet.yaml stall_door, the sweep reaps only the beating subagent silent past reap_after_min; a quiet long shell, CLI tab, child harness and a fresh beating subagent stay working."
+    },
+    "worker/STALL-DOOR-UNKNOWN-AND-ENDED": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE",
+      "reason": "worker:nope answers not-found and a done worker alreadyEnded — two rows, no signal."
+    },
+    "worker/STALL-DOOR-FOREIGN-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review)",
+      "reason": "A stalled beating subagent registered by another registry over the same store: the els sweep leaves it quiet, the door answers not-owner, the row stays working, no completion, no signal."
+    },
+    "worker/STALL-DOOR-BEAT-DURING-SWEEP": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review)",
+      "reason": "Two stale beating subagents; the first one's stop makes the second beat — the stall decision is one conditional store write (working ∧ no beat since the cutoff → stalled), so only the first is stopped."
+    },
+    "worker/STALL-DOOR-DEFAULT-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review)",
+      "reason": "requestStop(worker:<id>) with the production doors stops shell · CLI tab · child harness · subagent held by this process (signal · failed · one row each); a second request answers alreadyEnded without a signal; requester session-B is refused not-owner on session-A's subagent (no signal · stays working) while session-A stops it; an unknown id answers not-found (#44182 review r4)."
+    },
+    "worker/STALL-DOOR-DEFAULT-DOOR-NO-BRIDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-09 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review r5)",
+      "reason": "With no agent bridge in this process the production worker door reads the shared store: a live row held by another bridge answers not-owner (no signal · stays working), an ended row alreadyEnded, an unknown id not-found — one ledger row each."
+    },
+    "worker/STALL-DOOR-DEFAULT-DOOR-ELS-HOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-09 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review r6)",
+      "reason": "No agent bridge; the process registered its own unified registry (as els serve does at start): the plain worker: door stops its shell · CLI tab · child harness — signal · failed · exactly one completion and one ledger row each."
+    },
+    "worker/STALL-DOOR-FOREIGN-PROCESS": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review r2)",
+      "reason": "A separate live bun process holds a beating subagent on the shared store; this process's sweep leaves it quiet, the door answers not-owner, the row stays working, no signal file, no completion, the holder stays alive."
+    },
+    "worker/STALL-DOOR-STOP-FAILS-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-08 WORKER-UNIFY-STALL-DOOR-ONE (#44182 review r3)",
+      "reason": "The holder's stop throws → signal-failed and the release write also fails once → the row stays stalled (visible) and still silent, so the next sweep re-claims and stops it."
+    }
+  }
+}

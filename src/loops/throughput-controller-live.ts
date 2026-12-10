@@ -19,6 +19,7 @@ import { resolveCliBin } from '../storage/cli-bin.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { evidencePrRefs } from '../release-loop/green-triage.js';
 import { readLedger } from '../land-graph/land-graph.js';
 import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
@@ -611,9 +612,19 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
     // Source: one list per controller run · the cap is clamped to the step budget left (a slow gh never eats the hard kill).
     const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,headRefName,body,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: budget.timeout(60_000), maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) throw new Error(`gh exit ${r.status}: ${String(r.stderr).trim().slice(0, 80)}`);
+    const boardOwners = new Map<number, Set<string>>();
+    for (const item of items ?? []) {
+      if (!item.owner) continue;
+      for (const pr of evidencePrRefs(item.evidence ?? '')) {
+        const owners = boardOwners.get(pr) ?? new Set<string>();
+        owners.add(item.owner);
+        boardOwners.set(pr, owners);
+      }
+    }
     openPrs = (JSON.parse(r.stdout) as Array<{ number: number; headRefOid: string; headRefName?: string; body?: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft: boolean; updatedAt?: string }>)
       .map(p => ({ pr: p.number, head: p.headRefOid, author: cfg.authors[p.author?.login ?? ''] ?? p.author?.login ?? '', files: (p.files ?? []).map(f => f.path), draft: p.isDraft,
         ...(typeof p.body === 'string' ? { body: p.body } : {}), ...(typeof p.headRefName === 'string' ? { headRefName: p.headRefName } : {}),
+        ...(boardOwners.get(p.number)?.size === 1 ? { boardOwner: [...boardOwners.get(p.number)!][0] } : {}),
         ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}) }));
   } catch (e) { if (!(e instanceof SkippedProbe)) unmeasured.push(`open-prs(${short(e)})`); }
   // PR-ZOMBIE-AGING: supply = fresh PRs only (11-28 «141 waiting» was mostly week-old #36xxx–#38xxx heads).

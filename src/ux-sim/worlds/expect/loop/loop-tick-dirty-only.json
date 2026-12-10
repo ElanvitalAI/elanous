@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/LOOP-TICK-DIRTY-ONLY": {
+      "expect": "green",
+      "reason": "LOOP-TICK-BUDGET-INCREMENTAL C1: 700 open items with 20 dirty walks only the 20 dirty items in priority order (P0 -> train ask -> oldest) inside the 120s review-loop budget, then walks 0 on the next unchanged tick.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

@@ -1,0 +1,423 @@
+// CELL-DOOR-PROOF-SCAFFOLD (OP 12-09 · 대표 21:0x «칸 등록 절차를 가이드·정책·유틸·장치로») — the cell door makes the right path the easy path.
+//   `eln work cell new <ID>`    writes the goal-contract@1 YAML from the policy (graphs/policies/cell-door.yaml), scaffolds every planned
+//                            scene (SimKit · red until real) in the repo, writes the E4 command and lists the files the PR must carry.
+//   `eln work cell check`    refuses a PR head whose cell names a scene that is not registered there (or is still red) — by name.
+//   `eln work cell proof-gaps`    the board's contract cells whose scenes are missing, grouped by owner (supply, not a ceiling).
+// World-general: a cell/contract is a product concept (anyone's automations/goals) — no host, seat or HQ path literals here.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import type { Command } from 'commander';
+import { parse, stringify } from 'yaml';
+import { parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
+import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
+
+const ROOT = resolve(import.meta.dir, '../../..');
+const SCENE_REF = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)$/u;
+const CELL_ID = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/u;
+
+export type ProofKindName = 'scene' | 'new-scene' | 'test' | 'synthetic';
+const PROOF_KINDS: readonly ProofKindName[] = ['scene', 'new-scene', 'test', 'synthetic'];
+
+export interface CellDoorPolicy {
+  readonly proofKinds: Readonly<Record<string, readonly ProofKindName[]>>;
+  readonly syntheticCountsGreen: boolean;
+  readonly security4: 'post-land' | 'pre-land';
+  readonly sceneRegistry: string;
+  readonly sceneExpectGreen: boolean;
+  readonly e4: { readonly cli: string; readonly scene: string; readonly test: string };
+  readonly defaultWorld: string;
+  /** contract rows a landed PR's passed focused test may prove (code claims) · the rest keep their scene (behavior · live · edge) */
+  readonly testProvesRows: readonly ('core' | 'universe' | 'edges')[];
+}
+
+export const cellDoorPolicyPath = (root = ROOT): string => join(root, 'graphs', 'policies', 'cell-door.yaml');
+
+/** Parse graphs/policies/cell-door.yaml (pure) — a malformed policy throws (the door never opens on a typo). */
+export function parseCellDoorPolicy(src: string): CellDoorPolicy {
+  const d = parse(src) as Record<string, any> | null;
+  if (!d || d.schema !== 1) throw new Error('cell-door policy: schema 1 required');
+  const kinds: Record<string, ProofKindName[]> = {};
+  for (const [k, v] of Object.entries(d.proof_kinds ?? {})) {
+    if (!Array.isArray(v) || !v.length || v.some(x => !PROOF_KINDS.includes(x))) throw new Error(`cell-door policy: proof_kinds.${k} must list ${PROOF_KINDS.join('|')}`);
+    kinds[k] = v as ProofKindName[];
+  }
+  if (!kinds.default) throw new Error('cell-door policy: proof_kinds.default required');
+  const str = (v: unknown, name: string): string => { if (typeof v !== 'string' || !v.trim()) throw new Error(`cell-door policy: ${name} required`); return v; };
+  if (d.security4 !== 'post-land' && d.security4 !== 'pre-land') throw new Error('cell-door policy: security4 must be post-land|pre-land');
+  return {
+    proofKinds: kinds, syntheticCountsGreen: d.synthetic_counts_green === true, security4: d.security4,
+    sceneRegistry: str(d.scene_registry, 'scene_registry'), sceneExpectGreen: d.scene_expect_green !== false,
+    e4: { cli: str(d.e4?.cli, 'e4.cli'), scene: str(d.e4?.scene, 'e4.scene'), test: str(d.e4?.test, 'e4.test') }, defaultWorld: str(d.default_world, 'default_world'),
+    testProvesRows: (() => { const v = d.retarget?.test_proves; if (!Array.isArray(v) || !v.length || v.some((x: unknown) => x !== 'core' && x !== 'universe' && x !== 'edges')) throw new Error('cell-door policy: retarget.test_proves must list core|universe|edges'); return v; })(),
+  };
+}
+export const loadCellDoorPolicy = (root = ROOT): CellDoorPolicy => parseCellDoorPolicy(readFileSync(cellDoorPolicyPath(root), 'utf8'));
+
+// ── scene registry of a checkout (packs ⊕ expect shards of the repo the PR targets) ───────────────────────────────────────
+export interface SceneRow { readonly world: string; readonly expect: 'green' | 'red' | null }
+/** scene id → { world, expect } read from `<root>/<policy.scene_registry>` — the PR head's own tree when root is its checkout. */
+export function sceneRegistry(root: string, policy: CellDoorPolicy): ReadonlyMap<string, SceneRow> {
+  const out = new Map<string, SceneRow>();
+  const packRoot = join(root, policy.sceneRegistry);
+  if (!existsSync(packRoot)) return out;
+  const kernel = require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js');
+  const { discoverSimWorldIds } = require('../../ux-sim/sim-world/world-registry.js') as typeof import('../../ux-sim/sim-world/world-registry.js');
+  const expects = expectRows(packRoot);
+  for (const world of discoverSimWorldIds(packRoot)) {
+    let rows: readonly { id: string }[] = [];
+    try { rows = kernel.loadSimWorldPack(world, packRoot).scenarios; } catch { continue; }
+    for (const row of rows) out.set(row.id, { world, expect: expects.get(`${world}/${row.id}`) ?? null });
+  }
+  return out;
+}
+function expectRows(packRoot: string): Map<string, 'green' | 'red'> {
+  const out = new Map<string, 'green' | 'red'>();
+  const dir = join(packRoot, 'expect');
+  if (!existsSync(dir)) return out;
+  const { readdirSync, statSync } = require('node:fs') as typeof import('node:fs');
+  const files: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (name.endsWith('.json')) files.push(p);
+    else if (statSync(p).isDirectory()) for (const f of readdirSync(p)) if (f.endsWith('.json')) files.push(join(p, f));
+  }
+  for (const file of files) {
+    try {
+      const t = JSON.parse(readFileSync(file, 'utf8')) as { entries?: Record<string, { expect?: string }> };
+      for (const [key, row] of Object.entries(t.entries ?? {})) {
+        const k = key.replace(/@(legacy|graph)$/u, '');
+        if (row?.expect === 'green' || row?.expect === 'red') { if (out.get(k) !== 'red') out.set(k, row.expect); }
+      }
+    } catch { /* a malformed shard is the sim kernel's finding, not this door's */ }
+  }
+  return out;
+}
+
+// ── gaps: the contract's scene proofs that cannot settle on a tree ─────────────────────────────────────────────────────────
+export interface SceneGap { readonly ref: string; readonly why: 'unregistered' | 'red' | 'wrong-world' }
+const proofRows = (c: GoalContract): { id: string; proof: GoalProof }[] => [...c.core, ...c.edges, ...(c.universe ?? [])];
+
+/** Every sim proof of the contract that is not a registered scene of `registry` (or is still red there) — named, deduplicated. */
+export function contractSceneGaps(contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): SceneGap[] {
+  const seen = new Map<string, SceneGap>();
+  for (const { proof } of proofRows(contract)) {
+    if (proof.kind !== 'sim' || seen.has(proof.ref)) continue;
+    const m = SCENE_REF.exec(proof.ref);
+    const row = m ? registry.get(m[2]!) : undefined;
+    if (!m || !row) seen.set(proof.ref, { ref: proof.ref, why: 'unregistered' });
+    else if (row.world !== m[1]) seen.set(proof.ref, { ref: proof.ref, why: 'wrong-world' });
+    else if (policy.sceneExpectGreen && row.expect !== 'green') seen.set(proof.ref, { ref: proof.ref, why: 'red' });
+  }
+  return [...seen.values()];
+}
+
+/** The refusal line of a PR head — the exact scene ids, never a bare «incomplete». Empty = pass. */
+export function cellCheckRefusal(cell: string, gaps: readonly SceneGap[], e4Missing: boolean): string | null {
+  if (!gaps.length && !e4Missing) return null;
+  const parts = [
+    ...(gaps.some(g => g.why === 'unregistered') ? [`scene not registered on this head: ${gaps.filter(g => g.why === 'unregistered').map(g => g.ref).join(', ')} (write it in this PR · eln sim new <world>/<SCENE>)`] : []),
+    ...(gaps.some(g => g.why === 'red') ? [`scene still red: ${gaps.filter(g => g.why === 'red').map(g => g.ref).join(', ')} (make run() real · flip the expect row to green)`] : []),
+    ...(gaps.some(g => g.why === 'wrong-world') ? [`scene in another world: ${gaps.filter(g => g.why === 'wrong-world').map(g => g.ref).join(', ')}`] : []),
+    ...(e4Missing ? ['no E4 proof command on the cell (eln release checklist set <ID> --proof-universe … --proof-command …)'] : []),
+  ];
+  return `REFUSE cell ${cell}: ${parts.join(' · ')}`;
+}
+
+// ── board backfill: cells whose contract scenes are missing, by owner ───────────────────────────────────────────────────────
+export interface BoardCell { readonly id: string; readonly owner?: string; readonly status?: string; readonly contract?: unknown; readonly doneProof?: { universe: string; command: string }; readonly evidence?: string; readonly doneCriterion?: string }
+export interface ProofGapsReport { readonly cells: number; readonly gapCells: number; readonly noE4: number; readonly byOwner: Record<string, { cells: string[]; scenes: number; noE4: string[] }> }
+export function proofGaps(items: readonly BoardCell[], registry: ReadonlyMap<string, SceneRow>, policy: CellDoorPolicy, opts: { includeRed?: boolean } = {}): ProofGapsReport {
+  const byOwner: ProofGapsReport['byOwner'] = {};
+  let cells = 0, gapCells = 0, noE4 = 0;
+  for (const item of items) {
+    if (!item.contract || item.status === 'green' || item.status === 'done') continue;
+    const parsed = parseGoalContract(item.contract);
+    if (!('value' in parsed)) continue;
+    cells++;
+    const gaps = contractSceneGaps(parsed.value, registry, { sceneExpectGreen: !!opts.includeRed && policy.sceneExpectGreen });
+    const missingE4 = !item.doneProof?.command?.trim();
+    if (!gaps.length && !missingE4) continue;
+    const owner = (item.owner ?? '').split('/')[0] || '(none)';
+    const row = byOwner[owner] ??= { cells: [], scenes: 0, noE4: [] };
+    if (gaps.length) { gapCells++; row.cells.push(item.id); row.scenes += gaps.length; }
+    if (missingE4) { noE4++; row.noE4.push(item.id); }
+  }
+  return { cells, gapCells, noE4, byOwner };
+}
+
+// ── `eln cell new`: contract ⊕ scene scaffolds ⊕ E4 from flags ─────────────────────────────────────────────────────────────
+// ── retarget: a landed PR's passed focused test proves a code claim (OP 12-09 22:0x · 186/188 cells had unwritten scenes) ─────
+export type RetargetClass = 'green-capable' | 'needs-scene' | 'no-landed-test';
+export interface RetargetRow { readonly cell: string; readonly owner: string; readonly cls: RetargetClass; readonly changes: readonly string[]; readonly scenesStillMissing: readonly string[]; readonly contract?: GoalContract; readonly e4?: string }
+/** Rewrite the contract's unregistered-scene rows the policy lets a test prove (core · universe) to the bound landed PRs' passed
+ *  focused tests (exactly what the judge counts: a receipt with focused exit 0). Edges keep their scene. Pure. */
+export function retargetCell(cell: BoardCell, contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, passedTests: readonly string[], policy: Pick<CellDoorPolicy, 'testProvesRows' | 'e4'>): RetargetRow {
+  const owner = (cell.owner ?? '').split('/')[0] || '(none)';
+  // the test the cell itself already names (evidence · done-when · E4) first, then the rest in path order
+  const named = `${cell.evidence ?? ''}\n${cell.doneCriterion ?? ''}\n${cell.doneProof?.command ?? ''}`;
+  const tests = [...new Set(passedTests)].sort((a, b) => Number(named.includes(b)) - Number(named.includes(a)) || a.localeCompare(b));
+  const gaps = contractSceneGaps(contract, registry, { sceneExpectGreen: false });
+  const unregistered = new Set(gaps.filter(g => g.why === 'unregistered').map(g => g.ref));
+  const sceneOf = (p: GoalProof): string | undefined => p.kind === 'sim' ? p.ref : p.kind === 'synthetic' ? /^(?:eln|elanous) sim run ['"]?([\w-]+\/[A-Z][A-Z0-9-]*)\b/u.exec(p.ref)?.[1] : undefined;
+  const changes: string[] = [];
+  const e4 = tests.length ? policy.e4.test.replaceAll('{ref}', tests[0]!) : '';
+  let universeSwapped = false;
+  const swap = <R extends { id: string; proof: GoalProof }>(rows: readonly R[], block: 'core' | 'universe' | 'edges'): R[] => rows.map(row => {
+    const scene = sceneOf(row.proof);
+    // C0 is the contract's «build the sim device» row (goal-contract validator) — it stays a scene
+    if (!scene || !unregistered.has(scene) || !policy.testProvesRows.includes(block) || !tests.length || row.id === 'C0') return row;
+    // a universe row is an event (the contract validator takes sim|synthetic there): the test universe run of that file · E4 = its command
+    if (block === 'universe') { universeSwapped = true; changes.push(`${row.id}: ${scene} → synthetic ${e4}`); return { ...row, proof: { kind: 'synthetic', ref: e4, status: 'exists' } as GoalProof }; }
+    changes.push(`${row.id}: ${scene} → test ${tests[0]}`);
+    return { ...row, proof: { kind: 'test', ref: tests[0]!, status: 'exists' } as GoalProof };
+  });
+  const next: GoalContract = { ...contract, core: swap(contract.core, 'core'), edges: swap(contract.edges, 'edges'), ...(contract.universe ? { universe: swap(contract.universe, 'universe') } : {}) };
+  const left = [...new Set([...next.core, ...next.edges, ...(next.universe ?? [])].flatMap(r => { const s = sceneOf(r.proof); return s && unregistered.has(s) ? [s] : []; }))];
+  // no edge rows (edges_none_reason) never settles outside docs-only — an edge scene is still owed
+  if (!next.edges.length) left.push('(edges: none · an edge scene is owed)');
+  left.push(...gaps.filter(g => g.why === 'wrong-world').map(g => `${g.ref} (registered in another world)`));
+  const cls: RetargetClass = left.length ? (tests.length ? 'needs-scene' : 'no-landed-test') : 'green-capable';
+  return { cell: cell.id, owner, cls, changes, scenesStillMissing: left, ...(changes.length ? { contract: next } : {}), ...(universeSwapped ? { e4 } : {}) };
+}
+
+export interface CellNewInput {
+  readonly id: string;
+  readonly claims: readonly string[];
+  /** one per claim (same order) — `scene:<world>/<SCENE>` · `new-scene[:<world>/<SCENE>]` · `test:<path>` · `synthetic:<command>` · missing = new-scene */
+  readonly proofs?: readonly string[];
+  readonly edges?: readonly string[];
+  readonly world?: string;
+  readonly dispatchKind?: string;
+  readonly universeEvent?: string;
+}
+export interface CellNewPlan {
+  readonly contract: GoalContract;
+  readonly newScenes: readonly string[];
+  readonly e4: { readonly universe: 'sim' | 'test'; readonly command: string };
+  readonly doneCriterion: string;
+}
+export function planCellNew(input: CellNewInput, policy: CellDoorPolicy, registry: ReadonlyMap<string, SceneRow>): CellNewPlan {
+  if (!CELL_ID.test(input.id)) throw new Error(`cell new: id must be UPPER-KEBAB (A-Z0-9-): ${input.id}`);
+  if (!input.claims.length) throw new Error('cell new: at least one --claim (what must be true when the cell is done)');
+  // settlement (kit/goal-contract/settled.ts) never passes the edges slot on edges_none_reason outside docs-only — a cell without an
+  // edge could never go green, so the door asks for one boundary instead of writing a contract that cannot settle
+  if (!input.edges?.length) throw new Error('cell new: at least one --edge (an input boundary · proved by a scene) — a contract without edges never settles');
+  const world = input.world ?? policy.defaultWorld;
+  const allowed = policy.proofKinds[input.dispatchKind ?? 'default'] ?? policy.proofKinds.default!;
+  const fallbackScene = `${world}/${input.id}`;
+  const newScenes = new Set<string>();
+  const toProof = (spec: string | undefined): GoalProof => {
+    const raw = spec?.trim() || 'new-scene';
+    const colon = raw.indexOf(':');
+    const kind = (colon < 0 ? raw : raw.slice(0, colon)) as ProofKindName;
+    const ref = colon < 0 ? '' : raw.slice(colon + 1).trim();
+    if (!PROOF_KINDS.includes(kind)) throw new Error(`cell new: proof kind ${kind} — one of ${PROOF_KINDS.join('|')}`);
+    if (!allowed.includes(kind)) throw new Error(`cell new: proof kind ${kind} is not allowed for a ${input.dispatchKind ?? 'default'} cell (graphs/policies/cell-door.yaml proof_kinds)`);
+    if (kind === 'scene' || kind === 'new-scene') {
+      const target = ref || fallbackScene;
+      const m = SCENE_REF.exec(target);
+      if (!m) throw new Error(`cell new: scene must be <world>/<SCENE-ID>: ${target}`);
+      const row = registry.get(m[2]!);
+      if (kind === 'scene' && (!row || row.world !== m[1])) throw new Error(`cell new: scene ${target} is not registered — use new-scene:${target} (the PR writes it)`);
+      if (kind === 'new-scene' && row) throw new Error(`cell new: scene ${target} already exists — use scene:${target}`);
+      if (kind === 'new-scene') newScenes.add(target);
+      return { kind: 'sim', ref: target, status: kind === 'scene' ? 'exists' : 'new' };
+    }
+    if (!ref) throw new Error(`cell new: ${kind} needs a ref (${kind}:<…>)`);
+    if (kind === 'test') return { kind: 'test', ref, status: existsSync(resolve(ref)) ? 'exists' : 'new', command: policy.e4.test.replaceAll('{ref}', ref) };
+    return { kind: 'synthetic', ref, status: 'exists' };
+  };
+  const core = input.claims.map((claim, i) => ({ id: `C${i + 1}`, claim, security4: 'none' as const, proof: toProof(input.proofs?.[i]) }));
+  const firstScene = core.find(r => r.proof.kind === 'sim')?.proof.ref;
+  const edgeScene = firstScene ?? fallbackScene;
+  if (!firstScene && !registry.get(edgeScene.split('/')[1]!)) newScenes.add(edgeScene);
+  const edges = (input.edges ?? []).map((c, i) => ({ id: `E${i + 1}`, case: c, expect: 'pinned' as const,
+    proof: { kind: 'sim' as const, ref: edgeScene, status: (registry.get(edgeScene.split('/')[1]!) ? 'exists' : 'new') as GoalProof['status'] } }));
+  const e4 = firstScene
+    ? { universe: 'sim' as const, command: `${policy.e4.cli} ${fill(policy.e4.scene, firstScene, input.id)}` }
+    : (() => { const t = core.find(r => r.proof.kind === 'test') ?? core.find(r => r.proof.kind === 'synthetic');
+      return { universe: 'test' as const, command: t!.proof.kind === 'test' ? policy.e4.test.replaceAll('{ref}', t!.proof.ref) : t!.proof.ref }; })();
+  const universe = [{ id: 'U1', universe: 'test' as const, event: input.universeEvent ?? `synthetic event at the real entry point — ${e4.command}`,
+    proof: { kind: 'synthetic' as const, ref: e4.command, status: 'exists' as const } }];
+  const contract: GoalContract = {
+    contract: 'goal-contract@1', goal: input.id, core,
+    sim: { device: (firstScene?.split('/')[0] ?? world) as SimWorldPackId, status: 'exists' },
+    edges, universe,
+  };
+  const doneCriterion = `${input.claims.join(' · ')} · 완료 경계 증거 명령: ${e4.command}`;
+  return { contract, newScenes: [...newScenes], e4, doneCriterion };
+}
+function fill(template: string, sceneRef: string, cell: string): string {
+  const [world, scene] = sceneRef.split('/');
+  return template.replaceAll('{world}', world!).replaceAll('{scene}', scene!).replaceAll('{cell}', cell);
+}
+
+const gitTop = (cwd: string): string => {
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : cwd;
+};
+const shq = (s: string): string => /^[A-Za-z0-9_./:@=+-]+$/u.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+
+/** `eln work cell …` — registered on the `work` group (the light entry loads only work-cli for `eln work …`). */
+export function registerCellCommands(parent: Command): void {
+  const cell = parent.command('cell').description('Cell door — write a cell\'s goal contract, scaffold its proof scenes, check a PR head, list proof gaps (graphs/policies/cell-door.yaml)');
+  cell.command('new <id>')
+    .description('Write the goal-contract@1 YAML · scaffold every planned scene (red until real) · fill the E4 command · list the files the PR must carry')
+    .requiredOption('--claim <text>', 'a core claim (repeat · in order)', collect, [])
+    .option('--proof <spec>', 'proof per claim, same order: scene:<world>/<SCENE> · new-scene[:<world>/<SCENE>] · test:<path> · synthetic:<command> (default new-scene)', collect, [])
+    .option('--edge <case>', 'an input boundary (repeat) — proved by the cell\'s first scene', collect, [])
+    .option('--world <id>', 'world for planned scenes (default: policy default_world)')
+    .option('--kind <dispatchKind>', 'code|ops|measure|decision|umbrella — picks the allowed proof kinds')
+    .option('--event <text>', 'the synthetic universe event (U1)')
+    .option('--title <text>', 'cell title (for the printed registration line)')
+    .option('--owner <seat>', 'owner (for the printed registration line)')
+    .option('--priority <p>', 'priority (for the printed registration line)')
+    .option('--out <file>', 'contract file (default ./<ID>.contract.yaml)')
+    .option('--repo <dir>', 'checkout to scaffold scenes into (default: the git top of cwd)')
+    .option('--no-scaffold', 'write the contract only')
+    .option('--json', 'structured output')
+    .action((id: string, o: { claim: string[]; proof: string[]; edge: string[]; world?: string; kind?: string; event?: string; title?: string; owner?: string; priority?: string; out?: string; repo?: string; scaffold: boolean; json?: boolean }) => {
+      try {
+        const repo = resolve(o.repo ?? gitTop(process.cwd()));
+        const policy = loadCellDoorPolicy();
+        const plan = planCellNew({ id, claims: o.claim, proofs: o.proof, edges: o.edge, ...(o.world ? { world: o.world } : {}), ...(o.kind ? { dispatchKind: o.kind } : {}), ...(o.event ? { universeEvent: o.event } : {}) }, policy, sceneRegistry(repo, policy));
+        const out = resolve(o.out ?? `${id}.contract.yaml`);
+        if (existsSync(out)) throw new Error(`cell new: refusing to overwrite ${out}`);
+        const files: string[] = [];
+        if (o.scaffold) {
+          const { writeSimKitScene } = require('../../ux-sim/simkit/scaffold.js') as typeof import('../../ux-sim/simkit/scaffold.js');
+          for (const target of plan.newScenes) {
+            const claim = plan.contract.core.find(r => r.proof.ref === target)?.claim;
+            files.push(...writeSimKitScene(target, { cell: id, repoRoot: repo, packRoot: join(repo, policy.sceneRegistry), ...(claim ? { title: claim } : {}) }).files.map(f => f.startsWith(repo + '/') ? f.slice(repo.length + 1) : f));
+          }
+        }
+        writeFileSync(out, `# ${id} — written by eln cell new (graphs/policies/cell-door.yaml) · the PR that closes this cell carries every file below.\n${stringify(plan.contract)}`);
+        const register = ['eln release checklist add', shq(id), shq(o.title ?? id), '--contract', shq(out), '--done', shq(plan.doneCriterion),
+          '--proof-universe', plan.e4.universe, '--proof-command', shq(plan.e4.command), ...(o.owner ? ['--owner', shq(o.owner)] : []), ...(o.priority ? ['--priority', shq(o.priority)] : []), ...(o.kind ? ['--kind', shq(o.kind)] : [])].join(' ');
+        const mustInclude = [...files, ...plan.contract.core.filter(r => r.proof.kind === 'test' && r.proof.status === 'new').map(r => r.proof.ref)];
+        if (o.json) { console.log(JSON.stringify({ id, contract: out, newScenes: plan.newScenes, e4: plan.e4, prMustInclude: mustInclude, register })); return; }
+        console.log(`cell new ${id}: contract ${out}`);
+        console.log(`  E4 (${plan.e4.universe}): ${plan.e4.command}`);
+        if (mustInclude.length) { console.log('  the PR must include:'); for (const f of mustInclude) console.log(`    + ${f}`); }
+        if (plan.newScenes.length) console.log(`  next: make run() real · flip the expect row(s) to green · eln work cell check ${id} --contract ${shq(out)}`);
+        console.log(`  register: ${register}`);
+      } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 2; }
+    });
+  cell.command('check <id>')
+    .description('Refuse when the cell\'s contract names a scene this checkout (a PR head) does not register, or still red · names each scene')
+    .option('--contract <file>', 'contract YAML (default: the board cell\'s contract)')
+    .option('--repo <dir>', 'the PR head checkout (default: the git top of cwd)')
+    .option('--version <v>', 'board version (default: the active board)')
+    .option('--json', 'structured output')
+    .action(async (id: string, o: { contract?: string; repo?: string; version?: string; json?: boolean }) => {
+      try {
+        const repo = resolve(o.repo ?? gitTop(process.cwd()));
+        const policy = loadCellDoorPolicy();
+        let raw: unknown; let e4Missing = false;
+        if (o.contract) raw = parse(readFileSync(o.contract, 'utf8'));
+        else {
+          const item = (await boardItems(o.version)).find(i => i.id === id);
+          if (!item) throw new Error(`cell check: no cell ${id} on the board`);
+          raw = item.contract; e4Missing = !item.doneProof?.command?.trim();
+        }
+        if (!raw) { console.log(`cell ${id}: no goal contract — nothing to check`); return; }
+        const parsed = parseGoalContract(raw);
+        if (!('value' in parsed)) throw new Error(`cell check: contract unreadable: ${parsed.error}`);
+        const gaps = contractSceneGaps(parsed.value, sceneRegistry(repo, policy), policy);
+        const refusal = cellCheckRefusal(id, gaps, e4Missing);
+        if (o.json) console.log(JSON.stringify({ cell: id, ok: !refusal, gaps, e4Missing, ...(refusal ? { refusal } : {}) }));
+        else console.log(refusal ?? `PASS cell ${id}: every contract scene is registered and green on this head`);
+        if (refusal) process.exitCode = 1;
+      } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 2; }
+    });
+  cell.command('proof-gaps')
+    .description('Open contract cells whose proof scenes are not registered (or have no E4 command), grouped by owner · --retarget proposes test proofs from landed PRs')
+    .option('--repo <dir>', 'checkout whose scene registry is the truth (default: the git top of cwd — use a main checkout)')
+    .option('--version <v>', 'board version (default: the active board)')
+    .option('--include-red', 'count registered-but-red scenes as gaps too')
+    .option('--retarget', 'per gap cell: rewrite core/universe scene rows to the bound landed PRs\' passed focused tests (dry-run)')
+    .option('--apply', 'with --retarget: write each green-capable contract through `release checklist set --contract`')
+    .option('--facts-dir <dir>', 'the judge\'s PR facts cache (pr-facts.json ⊕ pr-meta.json · default: the judge butler home)')
+    .option('--out-dir <dir>', 'with --retarget: where proposed contracts are written (default: a temp dir)')
+    .option('--json', 'structured output')
+    .action(async (o: { repo?: string; version?: string; includeRed?: boolean; retarget?: boolean; apply?: boolean; factsDir?: string; outDir?: string; json?: boolean }, cmd: Command) => {
+      try {
+        const repo = resolve(o.repo ?? gitTop(process.cwd()));
+        const policy = loadCellDoorPolicy();
+        if (o.retarget) { process.exitCode = await runRetarget(repo, policy, o, cmd); return; }
+        const report = proofGaps(await boardItems(o.version), sceneRegistry(repo, policy), policy, { includeRed: !!o.includeRed });
+        if (o.json) { console.log(JSON.stringify(report)); return; }
+        console.log(`proof-gaps · contract cells ${report.cells} · scene gaps ${report.gapCells} · no E4 ${report.noE4}`);
+        for (const [owner, r] of Object.entries(report.byOwner).sort((a, b) => b[1].cells.length - a[1].cells.length)) {
+          console.log(`  ${owner}: ${r.cells.length} cell(s) · ${r.scenes} scene(s)${r.noE4.length ? ` · no E4 ${r.noE4.length}` : ''}${r.cells.length ? ` — ${r.cells.join(' ')}` : ''}`);
+        }
+      } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 2; }
+    });
+}
+/** Bound landed PRs ⊕ their passed focused tests, read from the judge's own cache (the same facts it signs with). */
+async function passedTestsByCell(items: readonly BoardCell[], factsDir: string): Promise<Map<string, string[]>> {
+  const read = (f: string): Record<string, any> => { try { return JSON.parse(readFileSync(join(factsDir, f), 'utf8')); } catch { return {}; } };
+  const facts = read('pr-facts.json'); const meta = read('pr-meta.json');
+  const { bindingOf, boundPrs } = await import('../../land-graph/pr-binding.js');
+  const cells = items.map(i => ({ id: i.id }));
+  const rows = Object.values(facts).map((r: any) => r?.facts).filter((f: any) => f && f.merged === true && typeof f.pr === 'number');
+  const byPr = new Map<number, any>(rows.map((f: any) => [f.pr, f]));
+  const bindings = new Map(rows.map((f: any) => [f.pr, bindingOf(f.pr, { title: meta[String(f.pr)]?.title ?? '', body: f.body ?? meta[String(f.pr)]?.body ?? '', headRef: f.headRef ?? null }, { cells })]));
+  const out = new Map<string, string[]>();
+  for (const item of items) {
+    const { bound } = boundPrs(item.id, [...byPr.keys()], pr => bindings.get(pr) ?? null);
+    const tests = bound.flatMap(pr => { const r = byPr.get(pr)?.receipt; return r?.focusedExit === 0 && Array.isArray(r.focusedList) ? r.focusedList as string[] : []; });
+    if (tests.length) out.set(item.id, tests);
+  }
+  return out;
+}
+async function runRetarget(repo: string, policy: CellDoorPolicy, o: { version?: string; apply?: boolean; factsDir?: string; outDir?: string; json?: boolean }, cmd: Command): Promise<number> {
+  const { activeBoardVersion } = await import('../../ops-dashboard/current-version.js');
+  const version = o.version ?? activeBoardVersion();
+  const items = await boardItems(version);
+  // --apply writes through the checklist's own write guard (HQ lease · isolated universes) and its contract validator
+  const writer = o.apply ? await (async () => {
+    const { mayWriteReleaseChecklist } = await import('../../cli/release-checklist-write.js');
+    if (!mayWriteReleaseChecklist(cmd)) return null;
+    const { requireChecklistContract, setItem } = await import('../../release-loop/checklist.js');
+    const by = process.env.ELANOUS_TRACK?.trim() || 'cell-door';
+    return (id: string, text: string, e4: string | undefined) => setItem(version, id, { contract: requireChecklistContract(text), ...(e4 ? { doneProof: { universe: 'test', command: e4 } } : {}), origin: { by: 'hand', via: 'cli' } }, by);
+  })() : undefined;
+  if (o.apply && !writer) return 1;
+  const registry = sceneRegistry(repo, policy);
+  const factsDir = o.factsDir ?? (await import('../../judge-butler/memory.js')).butlerHome((await import('../../instance/resolve.js')).effectiveInstanceRoot());
+  const tests = await passedTestsByCell(items, factsDir);
+  const rows: RetargetRow[] = [];
+  for (const item of items) {
+    if (!item.contract || item.status === 'green' || item.status === 'done') continue;
+    const parsed = parseGoalContract(item.contract);
+    if (!('value' in parsed) || !contractSceneGaps(parsed.value, registry, { sceneExpectGreen: false }).length) continue;
+    rows.push(retargetCell(item, parsed.value, registry, tests.get(item.id) ?? [], policy));
+  }
+  const outDir = o.outDir ?? (await import('node:fs')).mkdtempSync(join((await import('node:os')).tmpdir(), 'cell-retarget-'));
+  const applied: string[] = []; const failed: string[] = [];
+  for (const r of rows) {
+    if (r.cls !== 'green-capable' || !r.contract) continue;
+    const file = join(outDir, `${r.cell}.contract.yaml`);
+    writeFileSync(file, `# ${r.cell} — eln work cell proof-gaps --retarget (${r.changes.join(' · ')})\n${stringify(r.contract)}`);
+    if (!writer) continue;
+    try { writer(r.cell, readFileSync(file, 'utf8'), r.e4); applied.push(r.cell); }
+    catch (e) { failed.push(`${r.cell}: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+  const count = (c: RetargetClass) => rows.filter(r => r.cls === c).length;
+  if (o.json) { console.log(JSON.stringify({ gapCells: rows.length, greenCapable: count('green-capable'), needsScene: count('needs-scene'), noLandedTest: count('no-landed-test'), outDir, applied, failed, rows: rows.map(({ contract: _c, ...r }) => r) })); return failed.length ? 1 : 0; }
+  console.log(`proof-gaps --retarget${o.apply ? ' --apply' : ' (dry-run)'} · gap cells ${rows.length} · green-capable ${count('green-capable')} · needs scene ${count('needs-scene')} · no landed test ${count('no-landed-test')} · contracts ${outDir}`);
+  const byOwner = new Map<string, Record<RetargetClass, number>>();
+  for (const r of rows) { const b = byOwner.get(r.owner) ?? { 'green-capable': 0, 'needs-scene': 0, 'no-landed-test': 0 }; b[r.cls]++; byOwner.set(r.owner, b); }
+  for (const [owner, b] of [...byOwner].sort((x, y) => y[1]['green-capable'] - x[1]['green-capable'])) console.log(`  ${owner}: green-capable ${b['green-capable']} · needs scene ${b['needs-scene']} · no landed test ${b['no-landed-test']}`);
+  for (const r of rows.filter(x => x.cls === 'needs-scene')) console.log(`  needs scene ${r.cell} (${r.owner}): ${r.scenesStillMissing.join(', ')}`);
+  if (o.apply) console.log(`  applied ${applied.length}${failed.length ? ` · failed ${failed.length}: ${failed.join(' | ')}` : ''}`);
+  return failed.length ? 1 : 0;
+}
+async function boardItems(version?: string): Promise<BoardCell[]> {
+  const { listChecklist } = await import('../../release-loop/checklist.js');
+  const { activeBoardVersion } = await import('../../ops-dashboard/current-version.js');
+  return listChecklist(version ?? activeBoardVersion()).items as BoardCell[];
+}
+function collect(value: string, previous: string[]): string[] { return [...previous, value]; }

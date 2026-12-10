@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-V2-LINT-KERNEL": {
+      "expect": "red",
+      "reason": "ELAN-V2-LINT-KERNEL-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

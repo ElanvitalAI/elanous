@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-BG-SUBAGENT-WAIT": {
+      "expect": "green",
+      "reason": "The scene verifies the observed RED baseline and both main controls, not the future waiting fix.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

@@ -1,5 +1,5 @@
 # PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `loop status --all --notify` cron (LOOP-CHECK1 5분 점검기 · 승인 대기·MK).
-# Condition `absent`: no fresh loop-status check artifact written within 10 min -> wakes OP once per absence episode.
+# Condition `absent`: no fresh loop-status check artifact written within 10 min -> wakes RUN-DOCTOR once per absence episode.
 graph_id: loop-status-notify-absent
 version: 1
 supervisors:
@@ -42,7 +42,7 @@ nodes:
     max_visits: 1
     input:
       from: trigger-absent
-      to: OP
+      to: RUN-DOCTOR   # OP-SENDERS-REROUTE: a stale loop-check is the run doctor's (멈춘 루프) · no tab reads OP
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
       body: '[Loop status stale] loop-check.json has not updated in 10 minutes. Check eln loop trigger list and the approval queue.'

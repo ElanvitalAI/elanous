@@ -995,12 +995,28 @@ describe('SELF-UPDATE-HELP-ALERT-NOISE-1 — baseline reproduction & isolated cr
     _setRotationConfigReaderForTesting(() => ({ llm: { codexCreditsAllowed: false } }));
     const sent: string[] = [];
     _setCodexAccountOutboundSenderForTesting((text) => { sent.push(text); return true; });
-
-    const account = resolveCodexAccountForRun({ CODEX_HOME: emptyCodexHome }, { storePath: store, counterPath });
-    expect(account.name).toBe('default');
-    expect(account.storeKey).toBe('openai-codex');
-    expect(sent).toEqual([]);
-    expect(existsSync(counterPath)).toBe(false);
+    // SELF-UPDATE-HELP-ALERT-NOISE-2: the unconfigured skip must be observable as exactly one debug line.
+    const events: Array<{ event: string; data: unknown }> = [];
+    const off = debug.registerSink({ name: `codex-no-accounts-${Math.random()}`, emit: (record) => {
+      if (record.category === 'oauth.codex-account') events.push({ event: record.event, data: record.data });
+    } });
+    try {
+      const account = resolveCodexAccountForRun({ CODEX_HOME: emptyCodexHome }, { storePath: store, counterPath });
+      expect(account.name).toBe('default');
+      expect(account.storeKey).toBe('openai-codex');
+      // Zero outbound requests, zero rotation alerts, zero counter file on the skipped path.
+      expect(sent).toEqual([]);
+      expect(existsSync(counterPath)).toBe(false);
+      // Exactly one observable no-accounts debug line (no rotation noise around it).
+      const noAccountLines = events.filter((e) => e.event === 'no-accounts');
+      expect(noAccountLines).toHaveLength(1);
+      // The skip itself is observed once as the no-accounts rotation decision — anything beyond
+      // that (more rotation decisions or credit-pace telemetry) would be skip-path noise.
+      const rotationEvents = events.filter((e) => e.event === 'rotation');
+      expect(rotationEvents).toHaveLength(1);
+      expect(JSON.stringify(rotationEvents[0]?.data)).toContain('no-accounts');
+      expect(events.filter((e) => e.event === 'credit-pace')).toEqual([]);
+    } finally { off(); }
   });
 
   test('isolated real-spend credit decision still sends daily alert once per UTC day', () => {

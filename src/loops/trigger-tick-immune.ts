@@ -14,6 +14,45 @@ import { signatureKey, type AntigenSignature, type Treatment, type TreatmentGrad
 import type { StaleFirstAid, TickLockHolder, TickLockProcess } from './trigger-tick-guard.js';
 
 export const TICK_STALE_ANTIGEN = 'loops.trigger-tick.stale';
+export const RETRY_STORM_ANTIGEN = 'loops.trigger-retry-storm';
+
+/** Record one immune antigen row when a live trigger repeats the same failure across >= k launches (never hidden by memo-skip). */
+export function recordRetryStormAntigen(opts: {
+  stateRoot: string;
+  now: Date;
+  graphId: string;
+  owner: string;
+  streak: number;
+  fingerprint: string;
+}): { recorded: boolean; detail: string } {
+  const signature: AntigenSignature = {
+    zone: 'loop',
+    antigen: RETRY_STORM_ANTIGEN,
+    cause: 'same-failure-streak',
+    target: opts.graphId,
+  };
+  const treatment: Omit<Treatment, 'grade'> = {
+    action: 'owner-signal',
+    target: opts.graphId,
+    undo: 'none',
+  };
+  try {
+    recordMemory(
+      rememberTreatment(
+        {
+          signature,
+          treatment,
+          reason: `${opts.graphId}: same failure across ${opts.streak} launches (owner ${opts.owner}, fp ${opts.fingerprint})`,
+        },
+        { at: opts.now.toISOString(), eventId: `${signatureKey(signature)}:${opts.graphId}:${opts.fingerprint}`, result: 'success' },
+      ),
+      opts.stateRoot,
+    );
+    return { recorded: true, detail: `antigen ${RETRY_STORM_ANTIGEN}` };
+  } catch (error) {
+    return { recorded: false, detail: `antigen record failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
 
 interface AntigenRow { id: string; owner: string; first_aid: { action: string; undo: string; grade: TreatmentGrade; approval: string } }
 

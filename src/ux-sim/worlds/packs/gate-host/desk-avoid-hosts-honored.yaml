@@ -1,0 +1,9 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: DESK-AVOID-HARD
+    module: src/ux-sim/sim-world/gate-host/desk-avoid-hosts-honored.ts
+  - id: DESK-AVOID-UNION-ON-RESUBMIT
+    module: src/ux-sim/sim-world/gate-host/desk-avoid-hosts-honored.ts
+  - id: DESK-AVOID-EVENT
+    module: src/ux-sim/sim-world/gate-host/desk-avoid-hosts-honored.ts

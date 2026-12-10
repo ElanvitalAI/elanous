@@ -76,7 +76,9 @@ export async function runLandBatchTrain(candidates: readonly (LandBatchCandidate
   for (const pr of serial) {
     const r = await runTrain([pr], { integrate: ports.integrate, gate: ports.gate, ...(ports.observe ? { observe: ports.observe } : {}) });
     gatesRun += r.gatesRun; verdicts.push(...r.verdicts);
-    if (r.verdicts[0]?.verdict === 'pass' && !(await landOne(pr, 'serial'))) break;
+    if (r.verdicts[0]?.verdict === 'pass' && !(await landOne(pr, 'serial'))) {
+      return { excluded, serial: serial.map(p => p.number), batch: [], deferred: [], verdicts, gatesRun, landed };
+    }
   }
   const { batch, deferred } = planTrain(rest, { maxBatch: opts.maxBatch });
   if (batch.length) {

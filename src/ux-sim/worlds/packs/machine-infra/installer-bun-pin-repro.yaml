@@ -1,0 +1,5 @@
+schema: 1
+world: machine-infra
+scenarios:
+  - id: INSTALLER-BUN-PIN-REPRO
+    module: src/ux-sim/sim-world/machine-infra/installer-bun-pin-repro.ts

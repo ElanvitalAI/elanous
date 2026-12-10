@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-APPLICATIONS-IN-RELEASE-LAND-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-APPLICATIONS-IN-RELEASE-1: real eln elan run land-repair-task via simCli with temporary --config-dir produces PASS receipt and FAIL receipt with reason under injected fault."
+    }
+  }
+}

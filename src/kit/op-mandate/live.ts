@@ -1,0 +1,198 @@
+// kit/op-mandate/live — one CEO tick on a state root: facts from the guardian's diagnosis files, the Elans' tick files, this host's
+// load and `eln fed kpi` → ceoTick → the heal's door runs through the installed eln (rc recorded) → one row appended to
+// <state>/elan/organs/op/ceo-ticks.jsonl → `{outcome, result}` (graph cmd node contract). Live by default (no shadow mode);
+// `--plan` prints the tick without running the door (a person reading it, never the trigger).
+// Facts this reader cannot observe yet (guardian brain windows · harmful acts · ledger split · turn/act counts) stay null and are
+// listed in `unobserved` — never a guessed symptom.
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { cpus, loadavg } from 'node:os';
+import { dirname, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { inferHqRoot } from '../../instance/work-root.js';
+import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type Mandate } from './index.js';
+
+const REPO = join(import.meta.dir, '../../..');
+const TARGETS = join(REPO, 'graphs/policies/throughput-targets.yaml');
+export const ticksPath = (root: string, m: Mandate): string => join(root, m.op_think ?? 'elan/organs/op/ceo-ticks.jsonl');
+const ageMin = (p: string, nowMs: number): number | null => (existsSync(p) ? (nowMs - statSync(p).mtimeMs) / 60_000 : null); // not-policy: unit conversion
+
+export function readTicks(root: string, m: Mandate): CeoTickRow[] {
+  const p = ticksPath(root, m);
+  if (!existsSync(p)) return [];
+  return readFileSync(p, 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l) as CeoTickRow]; } catch { return []; } });
+}
+
+export type Door = (argv: readonly string[]) => { rc: number | null; out: string };
+export interface LiveFactsPorts {
+  readonly fedKpi: () => { landedPerHour?: number; aux?: { greens?: number } } | null;
+  /** this host's load/cpu (default os.loadavg) and its load causes — read only when over hq_overload.load_per_cpu */
+  readonly loadPerCpu?: () => number;
+  readonly hqCauses?: (m: Mandate) => HqCauseSample[];
+}
+
+/** live cause reader: `ps -Ao pcpu=,command=` ⊕ worktree dirs per seat (hq_overload.worktrees) → groupLoadCauses. A read failure = no sample. */
+export function readHqCauses(m: Mandate): HqCauseSample[] {
+  const p = m.hq_overload;
+  const ps = spawnSync('ps', ['-Ao', 'pcpu=,command='], { encoding: 'utf8', timeout: 10_000 }); // not-policy: one probe bound
+  const procs = String(ps.stdout ?? '').split('\n').flatMap(l => { const x = /^\s*([\d.]+)\s+(.*)$/u.exec(l); return x ? [{ pcpu: Number(x[1]), cmd: x[2]! }] : []; });
+  const seats = join(process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), p.worktrees.seats); // the HQ root convention (instance/work-root)
+  const worktrees = existsSync(seats) ? readdirSync(seats).flatMap(seat => {
+    const d = join(seats, seat, p.worktrees.sub);
+    try { return [{ seat, count: readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).length }]; } catch { return []; }
+  }) : [];
+  return groupLoadCauses(p, procs, worktrees);
+}
+
+export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFactsPorts): CeoFacts {
+  const g = m.inputs.guardian_diagnosis!;
+  const ages = (g.files ?? []).map(f => ageMin(join(root, f), nowMs)).filter((a): a is number => a !== null);
+  const targets = (parseYaml(readFileSync(TARGETS, 'utf8')) as { targets: Record<string, number> }).targets;
+  const kpi = ports.fedKpi();
+  const elans = Object.entries(m.inputs.elan_reports?.elans ?? {}).map(([address, f]) => ({ address, tickAgeMin: ageMin(join(root, 'loop-agents', f), nowMs), freshMin: m.inputs.elan_reports!.fresh_min }));
+  return {
+    guardianDiagnosisAgeMin: ages.length ? Math.min(...ages) : null,
+    opThinkAgeMin: ageMin(ticksPath(root, m), nowMs) ?? 0, // the first tick ever: OP is the one ticking now
+    guardian: { brainExhausted: false, turns: null, acts: null, harmful: null, ledgerSplit: null },
+    hq: (() => {
+      const loadPerCpu = ports.loadPerCpu ? ports.loadPerCpu() : loadavg()[0]! / Math.max(1, cpus().length);
+      // causes only when over the line (the probe costs) · unresponsive/rebooting are never inferred from load
+      return { loadPerCpu, rebooting: false, unresponsive: false, ...(loadPerCpu >= m.hq_overload.load_per_cpu ? { causes: (ports.hqCauses ?? readHqCauses)(m) } : {}) };
+    })(),
+    elans,
+    kpis: [
+      { name: 'lands_per_hour', stage: 'land', value: kpi?.landedPerHour ?? null, target: targets.lands_per_hour! },
+      { name: 'greens_per_hour', stage: 'judge', value: kpi?.aux?.greens ?? null, target: targets.greens_per_hour! },
+    ],
+    patterns: [],
+    budgetOverrun: null,
+    topGoals: Object.entries(targets).map(([k, v]) => `${k}=${v}`).sort().join(' · '),
+  };
+}
+
+export type DetachDoor = (argv: readonly string[], ctx: { readonly address: string; readonly tickFile: string | null }) => Promise<{ rc: number | null; out: string }> | { rc: number | null; out: string };
+
+/** Revive map audit (wrong address → wrong Elan revived): each roll-call address must name a loop agent whose agent.yaml declares that
+ *  address, a trigger whose file declares that graph id, and a tick file under that agent's own state dir. Returns one line per fault. */
+export function reviveMapAudit(m: Mandate, repo: string = REPO): Record<string, string> {
+  const faults: Record<string, string> = {};
+  for (const address of m.revival.roll_call) {
+    const agent = m.revival.agents[address];
+    const why: string[] = [];
+    const yamlPath = agent ? join(repo, 'graphs/loop-agents', agent, 'agent.yaml') : '';
+    if (!agent || !existsSync(yamlPath)) why.push(`agent ${agent ?? '(none)'} has no agent.yaml`);
+    else {
+      const declared = String((parseYaml(readFileSync(yamlPath, 'utf8')) as { identity?: { address?: string; id?: string } } | null)?.identity?.address ?? agent.toUpperCase());
+      if (declared !== address) why.push(`agent ${agent} answers to ${declared}`);
+    }
+    const trig = m.revival.triggers?.[address];
+    if (trig) {
+      const tp = join(repo, 'graphs/triggers', `${trig}.yaml`);
+      const gid = existsSync(tp) ? (parseYaml(readFileSync(tp, 'utf8')) as { graph_id?: string } | null)?.graph_id : undefined;
+      if (gid !== trig) why.push(`trigger ${trig} ${existsSync(tp) ? `declares ${gid ?? '(no graph_id)'}` : 'has no file'}`);
+    }
+    const tick = m.inputs.elan_reports?.elans?.[address];
+    if (agent && tick && !tick.startsWith(`${agent}/`)) why.push(`tick file ${tick} is not under ${agent}/`);
+    if (why.length) faults[address] = why.join(' · ');
+  }
+  return faults;
+}
+
+/** A started detached child, as the readback sees it (the live port wraps node spawn · tests inject a fake). */
+export interface Started { readonly pid: number | undefined; readonly exited: Promise<number | null>; unref(): void; tail(): string }
+
+/** Start one revive act detached and read it back for `readbackMs`: an early non-zero exit is the act's rc (log tail in `out`); a child
+ *  still alive = rc 0 (its tick file advanced = «beat», else the next CEO tick verifies freshness · R4). Bounded by readbackMs — never
+ *  a full agent tick inline (rc 143 · 12-09 14:46/15:08/15:32). */
+export async function startWithReadback(argv: readonly string[], tickFile: string | null, o: { start(argv: readonly string[]): Started; readbackMs: number; mtimeMs(p: string): number | null }): Promise<{ rc: number | null; out: string }> {
+  const before = tickFile ? o.mtimeMs(tickFile) : null;
+  let s: Started;
+  try { s = o.start(argv); } catch (e) { return { rc: null, out: `spawn failed ${String(e).slice(0, 120)}` }; }
+  if (!s.pid) return { rc: null, out: `spawn failed ${argv.slice(0, 3).join(' ')}` };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const code = await Promise.race([s.exited, new Promise<'alive'>(r => { timer = setTimeout(() => r('alive'), o.readbackMs); })]);
+  clearTimeout(timer);
+  const what = argv.slice(0, 4).join(' ');
+  if (code !== 'alive') return code === 0 ? { rc: 0, out: `${what} done pid ${s.pid}` } : { rc: code, out: `${what} exited early rc ${code} · ${s.tail()}`.slice(0, 200) };
+  s.unref();
+  const after = tickFile ? o.mtimeMs(tickFile) : null;
+  const beat = after !== null && (before === null || after > before);
+  return { rc: 0, out: `${what} alive pid ${s.pid} · ${beat ? 'beat' : 'tick pending (next CEO tick verifies)'}` };
+}
+
+/** revive acts (R3 · `loop agent <id> tick`) can run for a full agent tick (minutes) — they are started detached in parallel, read back
+ *  briefly (startWithReadback) and the NEXT CEO tick verifies them (R4 · the revived Elan's tick file fresh). A revive whose address map
+ *  is wrong (reviveMapAudit) is refused (rc 2) instead of reviving the wrong Elan. */
+export async function runCeoTick(o: { root: string; nowMs: number; version: string; door: Door | null; detach?: DetachDoor; ports: LiveFactsPorts; mandate?: Mandate; mapAudit?: Record<string, string> }) {
+  const m = o.mandate ?? loadMandate();
+  const facts = liveFacts(o.root, m, o.nowMs, o.ports);
+  const row = ceoTick({ facts, mandate: m, prev: readTicks(o.root, m), nowMs: o.nowMs, version: o.version }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[] };
+  // not-landed = the reader exists only after that PR lands (the guardian world rows) — never a guessed symptom meanwhile
+  row.unobserved = ['guardian.brainExhausted', 'guardian.harmful', 'guardian.ledgerSplit', 'guardian.turns'].map(k => `${k} (not-landed: guardian world rows #44547)`)
+    .concat(['patterns (not-landed: org sensor OP-ELAN-ORG-SENSOR)', 'budgetOverrun (not-landed: quartermaster bill #44547)']);
+  if (o.door) {
+    if (row.heal) {
+      const detach = o.detach;
+      let rs: { rc: number | null; out: string }[];
+      if (row.heal.revive && detach) {
+        const faults = o.mapAudit ?? reviveMapAudit(m);
+        rs = await Promise.all(row.heal.revive.map(async ({ address, argv }) => {
+          if (faults[address]) return { rc: 2, out: `revive-map ${address}: ${faults[address]}` };
+          const f = m.inputs.elan_reports?.elans?.[address];
+          return detach(argv, { address, tickFile: f ? join(o.root, 'loop-agents', f) : null });
+        }));
+      } else rs = (row.heal.orders?.map(x => x.argv) ?? [row.heal.argv]).map(argv => o.door!(argv)); // HQ overload: one order per ranked cause
+      row.rc = rs.find(r => r.rc !== 0)?.rc ?? 0; row.out = rs.map(r => r.out).join(' · ').slice(0, 480);
+    }
+    const p = ticksPath(o.root, m);
+    mkdirSync(dirname(p), { recursive: true });
+    appendFileSync(p, JSON.stringify(row) + '\n');
+  }
+  return row;
+}
+
+/** judge node: this tick wrote its row (≤ one cadence old) and its door, if any, returned 0. */
+export function verifyTick(root: string, m: Mandate, nowMs: number, maxAgeMin: number): Record<string, unknown> {
+  const last = readTicks(root, m).at(-1) as (CeoTickRow & { rc?: number | null }) | undefined;
+  const age = last ? (nowMs - Date.parse(last.at)) / 60_000 : null; // not-policy: unit conversion
+  if (!last || age === null || age > maxAgeMin) return { outcome: 'fail', why: last ? `last tick ${Math.round(age!)}m old` : 'no tick row' };
+  if (last.heal && last.rc !== 0) return { outcome: 'fail', why: `door ${last.heal.door} rc ${last.rc}` };
+  return { outcome: 'ok', heal: last.heal?.key ?? null, verify: last.verify };
+}
+
+if (import.meta.main && process.argv[2] === 'verify') {
+  const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+  const m = loadMandate();
+  console.log(JSON.stringify(verifyTick(effectiveInstanceRoot(), m, Date.now(), m.order_due_min)));
+} else if (import.meta.main) {
+  const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+  const { spawnElanous, spawnElanousSync } = await import('../../instance/spawn-elanous.js');
+  const run = (argv: readonly string[]) => {
+    const r = spawnElanousSync(argv, { executable: 'eln', encoding: 'utf8', timeout: 60_000, env: { ...process.env, ELANOUS_TRACK: 'OP' } }); // not-policy: one door call bound
+    return { rc: r.status, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}`.trim().split('\n').slice(-2).join(' · ').slice(0, 240) };
+  };
+  const root0 = effectiveInstanceRoot();
+  const readbackMs = ((loadMandate().revival as { readback_sec?: number }).readback_sec ?? 3) * 1000; // not-policy: unit conversion
+  const mtimeMs = (p: string) => (existsSync(p) ? statSync(p).mtimeMs : null);
+  const detach: DetachDoor = (argv, ctx) => startWithReadback(argv, ctx.tickFile, { readbackMs, mtimeMs, start: (a) => {
+    const log = join(root0, 'elan/organs/op/revive', `${ctx.address.toLowerCase()}.log`);
+    mkdirSync(dirname(log), { recursive: true });
+    const fd = openSync(log, 'a');
+    try {
+      const c = spawnElanous(a, { executable: 'eln', detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, ELANOUS_TRACK: 'OP' } });
+      const exited = new Promise<number | null>(res => { c.once('exit', (code) => res(code)); c.once('error', () => res(null)); });
+      return { pid: c.pid, exited, unref: () => c.unref(), tail: () => { try { return readFileSync(log, 'utf8').trim().split('\n').slice(-2).join(' · ').slice(-160); } catch { return ''; } } };
+    } finally { closeSync(fd); }
+  } });
+  const plan = process.argv.includes('--plan');
+  try {
+    const root = effectiveInstanceRoot();
+    const fedKpi = () => { try { return JSON.parse(String(spawnElanousSync(['fed', 'kpi', '--json'], { executable: 'eln', encoding: 'utf8', timeout: 60_000 }).stdout)); } catch { return null; } }; // not-policy: one door call bound
+    const version = (JSON.parse(readFileSync(join(import.meta.dir, '../../../package.json'), 'utf8')) as { version: string }).version.replace(/-dev\..*$/u, '');
+    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : run, detach, ports: { fedKpi } });
+    console.log(JSON.stringify({ outcome: 'ok', result: row }));
+  } catch (error) {
+    console.log(JSON.stringify({ outcome: 'error', error: String(error) }));
+    process.exitCode = 1;
+  }
+}

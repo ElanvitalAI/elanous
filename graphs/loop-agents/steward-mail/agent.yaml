@@ -76,7 +76,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   op_queue_depth_max: 10              # KPI: OP's unacked depth at most this (11-30 06:00: 55)
   op_inbound_decision_ratio_min: 0.5  # KPI: of what reached OP (briefs ⊕ crown ⊕ cards ⊕ digest drafts) at least half are decisions
   auto_closed_share_min: 0.6          # KPI: of the queue items it handled, answered ⊕ closed ⊕ folded share
-  op_wakes_per_hour_max: 6            # KPI (moved from the guardian · BLOCK-AUTO-ANSWER): OP wakes/h — wake-now ⊕ one per digest window · COS-LOOP-V4 (DECISION-TIERS §11): 20 → 6 (일급 p95 ≤ 30분 ⊕ 15분 묶음 시간당 4 ⊕ 대표 원문)
+  op_wakes_per_hour_max: $cos-capacity.op_wakes_per_hour_max
   block_auto_answer_share_min: 50     # KPI (moved from the guardian): blocks on OP answered by the A–D table, %
   brief_window_min: 30               # COS 문 ② 중요: rows the door moved to COS go to the seat as ONE card per this window (from the oldest) · CROWN 12-03 «나머지도 30분 단위로 · 긴급 제외» (was 15)
   brief_overdue_min: 45              # COS 문 ②: a family with a row older than this heads the card (one and a half windows)
@@ -167,7 +167,11 @@ soul:
 # supervises (LOOP-AGENT-DEMOTE · D18) — the graphs this supervisor owns (they name loop:steward-mail@2 back)
 # QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호»): COS sees the most questions → it owns the question retro (4h · 21:00 daily)
 supervises:
-  - { graph: qa-retro, kpis: [questions_per_land] }
+  - graph: cos-capacity
+    file: ops/cos-capacity.yaml
+    kpis: [op_items_per_hour, direct_to_owner_ratio]
+  - { graph: qa-retro, kpis: [questions_per_land] }   # 질문/착지 (kind qa-retro.observe · graphs/triggers/qa-retro.yaml · graphs/policies/qa-retro.yaml)
+  - { graph: cond-op-inbound-cos-batch, kpis: [op_wakes_per_hour] }   # TRIGGER-SELF-EVAL ① OP 수신/h > 20 지속 → 묶음 강화(오버레이)
   # OP-PHASE-LEDGER (대표 12-01 21:2x «calibrator = COS» · 21:4x «v4»): the phase calibration draft — its own tick (not the mail tick) ·
   # the sim-world dry-run is a job (submit → next tick collect) · OP decides (graphs/triggers/op-phase-calibrate.yaml)
   # RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «위험 국면엔 드라이런 · 일괄 보고 · 정밀 스냅샷 · 한 번에 진단» · R&R A = COS): opens on the

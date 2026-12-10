@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-BRAIN-TIERED-ESCALATION": {
+      "expect": "green",
+      "reason": "Two-brain ladder must heal known incidents with 0 LLM, escalate novel ones exactly once, stay silent on quiet ticks, and leave a cost receipt row for every action.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

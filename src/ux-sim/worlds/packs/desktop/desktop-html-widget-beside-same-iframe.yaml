@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-HTML-WIDGET-BESIDE-SAME-IFRAME
+    module: src/ux-sim/sim-world/desktop/desktop-html-widget-beside-same-iframe.ts

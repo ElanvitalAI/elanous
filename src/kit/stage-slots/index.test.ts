@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { CONFLICT_SIGNAL_CLASSES, LAND_LOSS_CLASS, activeTickBridges, carriedSignalOf, hostRoom, implSignalOf, implSlotsFrom, isBehind, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, planRemoteLane, planStageCap, ratchetOrder, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, stageWaitP50Map, sustainedOver, testSignalOf, testSlotsFrom, waitP50, type LaneHost, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from './index.js';
-import { landCarryIntervalMs, landTickInfo, recordLandCarriedSignal, recordStageSignal, stageSignalsPath } from './live.js';
+import { landCarryIntervalMs, landTickInfo, recordLandCarriedSignal, recordStageSignal, reviewRoomReviewers, stageSignalsPath } from './live.js';
 
 const root = join(import.meta.dir, '../../..');
 const doc = () => parse(readFileSync(join(root, 'graphs/policies/stage-slots.yaml'), 'utf8')) as Record<string, Record<string, Record<string, unknown>>>;
@@ -18,9 +18,9 @@ describe('policy (graphs/policies/stage-slots.yaml)', () => {
     expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test', 'author']);
     expect([p.stages.release, p.stages.impl, p.stages.test].every((s) => s !== null)).toBe(true);
     const t = p.stages.test!;
-    expect([t.start, t.floor, t.ceiling, t.stepUp, t.stepDown, t.remoteLane?.routePurpose]).toEqual([4, 1, 12, 2, 2, 'pregate']);
+    expect([t.start, t.floor, t.ceiling, t.stepUp, t.stepDown, t.remoteLane?.routePurpose]).toEqual([6, 6, 12, 2, 2, 'pregate']);
     const im = p.stages.impl!;
-    expect([im.start, im.floor, im.ceiling, im.stepUp, im.stepDown, im.remoteLane?.routePurpose]).toEqual([4, 1, 16, 2, 2, 'hand-placement']);
+    expect([im.start, im.floor, im.ceiling, im.stepUp, im.stepDown, im.remoteLane?.routePurpose]).toEqual([4, 1, 40, 2, 2, 'hand-placement']);
     const rel = p.stages.release!;
     expect([rel.start, rel.floor, rel.ceiling, rel.stepUp, rel.stepDown, rel.ghMinShareLeft]).toEqual([1, 1, 4, 1, 1, 0.1]);
     const r = p.stages.review!;
@@ -268,7 +268,7 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
       (rDown.snapshot.stages.test as StageSlotsSnapshotStage).cap,
       (rDown.snapshot.stages.impl as StageSlotsSnapshotStage).cap,
       (rDown.snapshot.stages.release as StageSlotsSnapshotStage).cap,
-    ]).toEqual([4, 4, 1]);
+    ]).toEqual([6, 4, 1]);   // test holds at its live floor 6 (LAND-30-RECEIPT-SUPPLY)
   });
 });
 
@@ -424,4 +424,57 @@ test('STAGE-SLOTS-WAIT-P50-AUTHOR publishes minute medians and grows the author 
   expect(snapshot.stages).toHaveProperty('author');
   expect(snapshot.stages).toMatchObject({ author: { wired: true, cap: 3, waitP50Min: 3 } }); // Source: R-TST36 author.start + step_up in graphs/policies/stage-slots.yaml and the middle fixture sample.
   for (const stage of Object.values(snapshot.stages)) expect(stage).toHaveProperty('waitP50Min');
+});
+
+describe('STAGE-SLOTS-TEST-CAP-FLOOR (12-09 08:32Z: test cap 1 · 3–6 pregates waiting · 4/50 lands/h · «그대로»)', () => {
+  // the allocator's steps from cap 1 — the live floor (6 · LAND-30-RECEIPT-SUPPLY) is pinned in «the live file» above
+  // 출처: R-TST36 장면 리터럴(독립 · 바닥 1 = 정책 기본값 «a queue always gets a slot» · 12-09 08:32Z cap 1 장면)
+  const tp = { ...parseStageSlotsPolicy(doc()).stages.test!, floor: 1 };
+  // The consumer read a stale snapshot and wrote its fallback room (10) as `cap` while the cap in force was 1.
+  const row = (min: number, waiting: number, slots: number) => ({ at: new Date(T + min * M).toISOString(), stage: 'test', waiting, cap: slots, done: 0, refused: {} });
+  const behind = { measured: 4, target: 50 };
+  test('the live test policy steps up on any queue far behind the target', () => {
+    expect(tp.behind.stepUpOnQueue).toBe(true);
+  });
+  test('queue 6 · cap 1 · 4/50 → the next tick raises the cap (denominator = the cap in force, not the consumer fallback 10)', () => {
+    const sig = stageSignals([row(0, 3, 10), row(4, 6, 1), row(8, 6, 10), row(12, 6, 1)], 'test');
+    const r = planStageCap({ now: T + 12 * M, stage: 'test', policy: tp, signals: sig, current: 1, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: behind });
+    expect([r.cap, r.waitPerSlot, r.why.includes('슬롯 1 =')]).toEqual([3, 6, true]);
+  });
+  test('queue 3 at cap 4 (under 1 per slot) still steps up while far behind · on target it holds', () => {
+    const sig = stageSignals([row(0, 3, 4), row(5, 3, 4), row(10, 3, 4)], 'test');
+    const far = planStageCap({ now: T + 10 * M, stage: 'test', policy: tp, signals: sig, current: 4, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: behind });
+    const ok = planStageCap({ now: T + 10 * M, stage: 'test', policy: tp, signals: sig, current: 4, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 40, target: 50 } });
+    expect([far.cap, ok.cap]).toEqual([6, 4]);
+  });
+  test('no flapping: inside the cooldown the cap holds · an empty queue holds · the lane opens hosts up to the cap', () => {
+    const sig = stageSignals([row(0, 6, 3), row(5, 6, 3), row(10, 6, 3)], 'test');
+    const cool = planStageCap({ now: T + 10 * M, stage: 'test', policy: tp, signals: sig, current: 3, lastChangeAt: T + 5 * M, laneRoom: 16, ghShareLeft: null, throughput: behind });
+    const empty = planStageCap({ now: T + 10 * M, stage: 'test', policy: tp, signals: stageSignals([row(0, 0, 3), row(5, 0, 3), row(10, 0, 3)], 'test'), current: 3, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: behind });
+    expect([cool.cap, cool.blocked, empty.cap, empty.delta]).toEqual([3, 'cooldown', 3, 0]);
+    const hosts: LaneHost[] = ['minih', 'minim5', 'msb1'].map((host) => ({ host, ok: true, why: '', capacity: null, active: 0 }));
+    const lane = planRemoteLane({ hosts, need: 6, prevOpen: ['minih'], policy: tp.remoteLane! });
+    expect([lane.open.map((o) => o.host), lane.room]).toEqual([['minih', 'minim5'], 8]);
+  });
+});
+
+// REVIEW-CAP-ZERO-1209 (12-09 20:4x P0 · stage-slots review «리뷰 동시 0→0 [host-room] · 계정 여유 0(없음)» while the decision
+// routed every PR to gemini-acp): both weighted halves blocked → the decision's fallback reviewers are the room.
+describe('REVIEW-CAP-ZERO-1209 review room', () => {
+  const mix = { terra: 50, 'claude-acp': 50, 'gemini-acp': 0 };
+  test('weighted halves when one runs · the fallback order when none does · empty only when nothing can run', () => {
+    expect(reviewRoomReviewers(['terra', 'gemini-acp'], mix)).toEqual(['terra']);
+    expect(reviewRoomReviewers(['gemini-acp'], mix)).toEqual(['gemini-acp']);
+    expect(reviewRoomReviewers(['gemini-acp', 'grok'], mix)).toEqual(['gemini-acp', 'grok']);
+    expect(reviewRoomReviewers([], mix)).toEqual([]);
+  });
+  test('scene: the 20:4x live decision gives room 1 × per_reviewer_slots instead of 0', () => {
+    const policy = parseStageSlotsPolicy(doc());
+    const r = policy.stages.review!;
+    const unblocked = reviewRoomReviewers(['gemini-acp'], mix);
+    const snap = stageSlotsTick({ now: Date.parse('2026-12-09T11:45:00Z'), policy, signalRows: [], prev: null, hosts: [], ghShareLeft: 0.8, review: { unblocked } }).snapshot;
+    const review = snap.stages.review as StageSlotsSnapshotReview | undefined;
+    expect(review?.room).toBe(unblocked.length * (r.perReviewerSlots ?? 0));
+    expect((review?.room ?? 0) > 0).toBe(true);
+  });
 });

@@ -293,7 +293,12 @@ export class ReviewSlotLedger {
 
   private reclaimStaleLocked(width: number): string[] {
     const reclaimed: string[] = [];
-    for (const name of slotNames(width)) {
+    // REVIEW-LOOP-SLOT-RECLAIM (12-09: the guardian lowered the review cap 10 → 2 while slots 3.d–10.d were held by a dead tick —
+    // reclaim walked only 1..width, so 3.d–10.d were never reclaimed and every reader that counts slot dirs saw the cap full):
+    // every existing slot dir is a reclaim candidate, not only those under today's width.
+    let present: string[] = [];
+    try { present = readdirSync(this.deps.root).filter(n => /^\d+\.d$/u.test(n)); } catch { present = []; }
+    for (const name of [...new Set([...slotNames(width), ...present])]) {
       const dir = join(this.deps.root, name);
       if (!existsSync(dir)) continue;
       if (this.isStale(readOwner(dir))) reclaimed.push(this.archive(dir, 'stale'));
@@ -312,6 +317,29 @@ export class ReviewSlotLedger {
     const cap = this.cap();
     if ('reason' in cap) return { status: 'cap-unavailable', reason: cap.reason };
     return this.withMutex(() => ({ reclaimed: this.reclaimStaleLocked(this.width(cap.cap)) }));
+  }
+
+  /** Reclaim stale, corrupt, dead-PID same-host, or orphan REVIEW-LOOP slots whose token is not in `activeTokens`. */
+  reclaimOrphaned(activeTokens?: ReadonlySet<string>): { reclaimed: string[] } | { status: 'ledger-busy' } | { status: 'cap-unavailable'; reason: string } {
+    const cap = this.cap();
+    if ('reason' in cap) return { status: 'cap-unavailable', reason: cap.reason };
+    return this.withMutex(() => {
+      const width = this.width(cap.cap);
+      const reclaimed = this.reclaimStaleLocked(width);
+      let present: string[] = [];
+      try { present = readdirSync(this.deps.root).filter(n => /^\d+\.d$/u.test(n)); } catch { present = []; }
+      for (const name of [...new Set([...slotNames(width), ...present])]) {
+        const dir = join(this.deps.root, name);
+        if (!existsSync(dir)) continue;
+        const owner = readOwner(dir);
+        if (!owner) { reclaimed.push(this.archive(dir, 'corrupt')); continue; }
+        const deadLocal = owner.host === this.deps.host && typeof owner.pid === 'number' && !this.deps.pidAlive(owner.pid);
+        const orphanToken = activeTokens !== undefined && String(owner.seat ?? '').toUpperCase() === 'REVIEW-LOOP'
+          && (typeof owner.token !== 'string' || !activeTokens.has(owner.token));
+        if (deadLocal || orphanToken) reclaimed.push(this.archive(dir, deadLocal ? 'dead-pid' : 'orphan-token'));
+      }
+      return { reclaimed };
+    });
   }
 
   acquire(input: { pr: string; head: string; seat: string; engine: string; frozen?: FrozenIdentity }): AcquireResult {

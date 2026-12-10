@@ -3,8 +3,9 @@ import { runCliBody } from './fleet-pool-cli-body.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
 import { createLiveWorld, runFleetPool, shortHost } from './fleet-pool-live.js';
-import { loadFleetPoolPolicy, placeTask } from './fleet-pool.js';
+import { createFleetPool, loadFleetPoolPolicy, placeTask, type PoolEvent } from './fleet-pool.js';
 
 test('the live world reads per-host login facts again and never admits a held CLI', async () => {
   const policy = loadFleetPoolPolicy();
@@ -95,3 +96,87 @@ test('live step tasks retain shape-policy placement on joined pod and hand-tab b
     rmSync(root, { recursive: true, force: true });
   }
 }, 40_000);
+
+test('live world propagates reserved-host newWorkHold and records skip reasons for in-process and hetero-cli', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-reserved-host-'));
+  const policyFile = join(root, 'policy.json');
+  const prevPolicy = process.env.RESOURCE_FACTS_POLICY;
+  const prevLedger = process.env.RESOURCE_FACTS_LEDGER;
+  process.env.RESOURCE_FACTS_POLICY = policyFile;
+  process.env.RESOURCE_FACTS_LEDGER = join(root, 'missing-ledger.jsonl');
+  resetResourceFactsCache();
+  try {
+    writeFileSync(policyFile, JSON.stringify({
+      hosts: {
+        'local-reserved': { health: 'reserved', note: 'stepdown drain' },
+      },
+    }));
+    const policy = loadFleetPoolPolicy();
+    const world = createLiveWorld({
+      hosts: [],
+      universe: 'prod',
+      policy,
+      goingAwayDir: '/nonexistent',
+      local: { host: 'local-reserved', ramTotalMb: 16384, ramFreeMb: 8192, cpus: 4, load1: 0 },
+      cliProbe: async () => [{ cli: 'claude', payer: 'claude' }],
+    });
+    await world.refresh(new Set());
+    const heldBodies = world.bodies();
+    expect(heldBodies.map((b) => `${b.kind}:${b.id}:${String(b.newWorkHold)}`)).toEqual([
+      'in-process:local-reserved/in-process:reserved (stepdown drain)',
+      'hetero-cli:local-reserved/hetero-cli/claude:reserved (stepdown drain)',
+    ]);
+
+    const events: PoolEvent[] = [];
+    const pool = createFleetPool({
+      captain: 'live-reserved-test',
+      deliver() {},
+      policy,
+      ports: {
+        now: Date.now,
+        account: () => ({ concurrency: 16, factor: 1 }),
+        bodies: () => world.bodies(),
+        run: async () => ({ ok: true, output: 'done' }),
+        store: (key) => key,
+        event: (event) => { events.push(event); },
+      },
+    });
+    const launched = pool.launch({
+      taskId: 'task-reserved-1',
+      description: 'reserved hold test',
+      prompt: 'test',
+      payer: 'claude',
+      universe: 'prod',
+      shape: 'light',
+    });
+    expect(launched).toEqual({
+      accepted: true,
+      taskId: 'task-reserved-1',
+      placement: { kind: 'wait', reason: 'reserved (stepdown drain)' },
+    });
+    expect(pool.snapshot().live).toBe(0);
+    expect([...new Set(events.filter((e) => e.kind === 'skip').map((e) => `${e.bodyId}:${e.reason}`))]).toEqual([
+      'local-reserved/in-process:reserved (stepdown drain)',
+      'local-reserved/hetero-cli/claude:reserved (stepdown drain)',
+    ]);
+
+    // Clearing the reservation on refresh removes the hold and allows placement on tick().
+    writeFileSync(policyFile, JSON.stringify({
+      hosts: {
+        'local-reserved': { health: 'healthy' },
+      },
+    }));
+    await world.refresh(new Set());
+    pool.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pool.snapshot().delivered).toBe(1);
+  } finally {
+    if (prevPolicy === undefined) delete process.env.RESOURCE_FACTS_POLICY;
+    else process.env.RESOURCE_FACTS_POLICY = prevPolicy;
+    if (prevLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
+    else process.env.RESOURCE_FACTS_LEDGER = prevLedger;
+    resetResourceFactsCache();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

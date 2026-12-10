@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-WATCH-PREGATE-RECEIPT-FRESH, module: src/ux-sim/sim-world/supervisors/watch-pregate-receipt-fresh.ts }

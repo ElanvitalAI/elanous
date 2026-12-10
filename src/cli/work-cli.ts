@@ -10,6 +10,8 @@ import type { Command } from 'commander';
  */
 export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
   const workCmd = program.command('work').description('PULL work: claim your next READY cell');
+  // CELL-DOOR-PROOF-SCAFFOLD — `eln work cell new|check|proof-gaps` (graphs/policies/cell-door.yaml · the PR carries its proof scenes).
+  (require('../kit/cell-door/index.js') as typeof import('../kit/cell-door/index.js')).registerCellCommands(workCmd);
   workCmd.command('next').description('Claim the next READY cell from the federation hand pool: P0/priority cells in any space → your space board → other spaces (borrow · pool.lend) · WIP 1 counts active cells only — cells waiting on a verdict/receipt/HOLD do not block (exit 4 = continue your active cell) · exit 3 = 일감 0')
     .option('--scope <space>', 'coordinator scope (default: your seat\'s coordinator)')
     .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')

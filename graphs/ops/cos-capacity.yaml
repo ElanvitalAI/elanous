@@ -1,0 +1,38 @@
+graph_id: cos-capacity
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+loop:
+  title: COS capacity inspection
+  root: COS
+  owner: COS
+  description: Verify intake deadlines and deliver one OP card per unresolved exception.
+  managed_by: trigger-registry
+  trigger:
+    cron: '* * * * *'
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/cos/inspection.json'
+version: 1
+entry_node: verify
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: verify, kind: 'kit:cos-capacity', recipe: none, max_visits: 1, input: { action: verify } }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [clear, escalate]
+      rules:
+        - { when: 'missing >= 1', choice: escalate, rationale: 'a COS intake exception needs an OP card' }
+      default_choice: clear
+  - { node_id: card, kind: 'kit:cos-capacity', recipe: none, max_visits: 1, input: { action: card } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: verify, on: outcome, map: { ok: route, fail: failed, error: failed } }
+  - { from: route, on: outcome, map: { clear: done, escalate: card, failed: failed, hitl: card } }
+  - { from: card, on: outcome, map: { ok: done, fail: failed, error: failed } }

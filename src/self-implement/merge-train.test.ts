@@ -1,12 +1,18 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { integrateTrain, planTrain, runTrain, tangledPairs, type TrainCandidate, type TrainGit, type TrainObservation } from './merge-train.js';
 import { enqueueL8ShadowQueue, runL8ShadowQueue, statusL8ShadowQueue } from './l8-merge-queue.js';
 import { createGraphEventBus } from '../graph-runner/graph-events.js';
 import { createMacrophageRuntime } from '../release-loop/macrophage-heal-node.js';
+import { liveTrainStall, requestTrainRestart, trainStallPaths } from '../kit/train-stall/live.js';
+import { loadIncidentPolicy, readIncidents } from '../kit/incident/index.js';
+import { loadCard } from '../loop-agent/card.js';
+import { fileAgentMemory } from '../loop-agent/memory.js';
+import { tickAgent, type AgentPorts } from '../loop-agent/runtime.js';
+import { createBody as createTrainManagerBody } from '../loop-agent/bodies/train-manager.js';
 
 const candidates = Array.from({ length: 8 }, (_, index): TrainCandidate => ({ number: index + 1, head: 'a'.repeat(40), files: [`${index}.ts`] }));
 const dirs: string[] = [];
@@ -507,4 +513,83 @@ test('runTrain routes culprit plans through tangled-pair reordering', async () =
     observe: () => {},
   });
   expect(plans).toEqual([{ pr: 1, plan: { action: 'reorder', with: 2 } }, { pr: 2, plan: { action: 'reorder', with: 1 } }]);
+});
+
+test('repeated live monitoring ticks open one incident at the 20m deadline using serve-event and /proc lock-holder evidence', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'merge-train-live-no-progress-'));
+  dirs.push(root);
+  const trainDir = join(root, 'land-graph', 'train');
+  const procRoot = join(root, 'proc');
+  const servePid = 4100;
+  const childPid = 4199;
+  mkdirSync(trainDir, { recursive: true });
+  mkdirSync(join(procRoot, String(servePid), 'fd'), { recursive: true });
+  mkdirSync(join(procRoot, String(childPid), 'fd'), { recursive: true });
+
+  const env = {
+    ...process.env,
+    LAND_TRAIN_QUEUE: join(trainDir, 'hq-lane'),
+    LAND_TRAIN_QUEUE_LOCK: join(trainDir, 'hq-lane.queue.lk'),
+    LAND_TRAIN_PROC_ROOT: procRoot,
+  };
+  const paths = trainStallPaths(root, env);
+  const t0 = Date.parse('2026-12-08T04:00:00.000Z');
+  const min = 60_000;
+
+  writeFileSync(paths.queueLock, '');
+  writeFileSync(join(procRoot, String(childPid), 'status'), `Name:\tgit\nPPid:\t${servePid}\n`);
+  symlinkSync(paths.queueLock, join(procRoot, String(servePid), 'fd', '7'));
+  symlinkSync(paths.queueLock, join(procRoot, String(childPid), 'fd', '7'));
+
+  writeFileSync(paths.ledger, JSON.stringify({ at: new Date(t0).toISOString(), pr: 44000, head: 'a'.repeat(40), mode: 'live', event: 'landed' }) + '\n');
+  writeFileSync(paths.queue, '44001|head-a\n44002|head-b\n');
+  writeFileSync(paths.trainLedger, JSON.stringify({ at: new Date(t0 + 5 * min).toISOString(), event: 'train.serve-pick', pid: servePid, prs: [44001] }) + '\n');
+
+  const card = loadCard('train-manager');
+  const memory = fileAgentMemory(root, card.id, card.supervisor);
+  const ports: AgentPorts = { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null };
+  const body = createTrainManagerBody({ stateRoot: root, card }, {
+    readLedger: () => [],
+    listPrs: async () => [],
+    policy: () => null,
+    post: () => null,
+    trainStall: () => liveTrainStall(root, paths),
+    restartTrain: (now = new Date()) => requestTrainRestart(root, now, paths),
+  });
+  const io = { stateRoot: root, policy: loadIncidentPolicy().policy! };
+
+  await tickAgent(card, body, ports, new Date(t0 + 19 * min));
+  expect(readIncidents(io)).toEqual([]);
+
+  await tickAgent(card, body, ports, new Date(t0 + 20 * min));
+  const atDeadline = readIncidents(io);
+  expect(atDeadline).toHaveLength(1);
+  expect(atDeadline[0]).toMatchObject({
+    key: 'train-no-progress',
+    owner: 'RUN-DOCTOR',
+    state: 'detected',
+  });
+  expect(atDeadline[0]!.meta.detail).toContain('train.serve-pick');
+  expect(atDeadline[0]!.meta.detail).toContain(String(childPid));
+  expect(atDeadline[0]!.meta.detail).toContain(`serve:${servePid}`);
+  const incidentLedgerRaw = readFileSync(join(root, 'cases', `${io.policy.domain}.jsonl`), 'utf8');
+  expect(incidentLedgerRaw).toContain(`serve-pid:${servePid}`);
+  expect(incidentLedgerRaw).toContain(`lock-pid:${childPid}`);
+
+  await tickAgent(card, body, ports, new Date(t0 + 25 * min));
+  const repeated = readIncidents(io);
+  expect(repeated).toHaveLength(1);
+  expect(repeated[0]!.detectedAt).toBe(atDeadline[0]!.detectedAt);
+
+  unlinkSync(join(procRoot, String(childPid), 'fd', '7'));
+  unlinkSync(join(procRoot, String(servePid), 'fd', '7'));
+  writeFileSync(
+    paths.ledger,
+    [
+      JSON.stringify({ at: new Date(t0).toISOString(), pr: 44000, head: 'a'.repeat(40), mode: 'live', event: 'landed' }),
+      JSON.stringify({ at: new Date(t0 + 26 * min).toISOString(), pr: 44001, head: 'b'.repeat(40), mode: 'live', event: 'landed' }),
+    ].join('\n') + '\n',
+  );
+  await tickAgent(card, body, ports, new Date(t0 + 27 * min));
+  expect(readIncidents(io).map((row) => [row.key, row.state])).toEqual([['train-no-progress', 'resolved']]);
 });

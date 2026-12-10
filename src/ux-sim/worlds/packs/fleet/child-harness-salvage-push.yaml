@@ -1,0 +1,54 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CHILD-HARNESS-SALVAGE-PUSH
+    module: src/ux-sim/sim-world/fleet/child-harness-salvage-push.ts
+seeds:
+  - id: done-needs-artifact-push-ok
+    axis: DONE-NEEDS-ARTIFACT
+    outcome: push-success
+    handoff: draft-pr
+    replies:
+      - "scene GREEN · 197/0\nCHILD_HARNESS_END done staged locally"
+    dirty: true
+    pushFails: false
+    expectedState: done
+    expectedPushed: true
+    expectedWorktree: removed
+  - id: done-needs-artifact-push-fail
+    axis: DONE-NEEDS-ARTIFACT
+    outcome: failed-push-handoff
+    handoff: autopsy-worktree
+    replies:
+      - "CHILD_HARNESS_END done staged without PR"
+    dirty: true
+    pushFails: true
+    pushError: "remote rejected salvage branch"
+    expectedState: blocked
+    expectedPushed: false
+    expectedWorktree: kept
+  - id: toolcap-push-ok
+    axis: TOOLCAP
+    outcome: push-success
+    handoff: draft-pr-continue
+    replies:
+      - "도구 사용 예산 소진\nCHILD_HARNESS_END blocked 도구 한도에 닿아 중단"
+      - "CHILD_HARNESS_END blocked tool budget exhausted"
+    dirty: true
+    pushFails: false
+    expectedState: budget
+    expectedPushed: true
+    expectedWorktree: kept
+  - id: toolcap-push-fail
+    axis: TOOLCAP
+    outcome: failed-push-handoff
+    handoff: autopsy-worktree
+    replies:
+      - "CHILD_HARNESS_END blocked tool-call cap reached"
+      - "CHILD_HARNESS_END done implemented without PR"
+    dirty: true
+    pushFails: true
+    pushError: "network timeout during salvage push"
+    expectedState: blocked
+    expectedPushed: false
+    expectedWorktree: kept

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "comment": "GUARDIAN-HOST-LEDGER-TAGS-NEXUS-2 — the single tag-to-effect table: which effect a host tag allows (closed vocabulary: pregate · tsc · rail · burst · ssh). Read only by src/resource-ledger/host-tag-effects.ts. Seed rows follow main routing semantics: PURPOSE_ROLE.pregate=role:gate (src/kit/resource-facts/route.ts) · purpose_tags.tsc=role:test-shard (graphs/policies/host-registry.yaml) · PURPOSE_ROLE.burst=role:burst · rail-global-pin topic selects os:linux role:hq (role:hq qualifies rail) · the guardian ssh sweep reaches every linux and cloud host the pulse probes. A tag not listed here allows nothing — a consumer must say so, never fall back to a code list.",
+  "effects": ["pregate", "tsc", "rail", "burst", "ssh"],
+  "tags": {
+    "role:gate": ["pregate"],
+    "role:test-shard": ["tsc"],
+    "role:burst": ["burst"],
+    "role:hq": ["rail"],
+    "os:linux": ["ssh"],
+    "cloud:gcp": ["ssh"],
+    "cloud:aws": ["ssh"],
+    "cloud:local": ["ssh"],
+    "cloud:runpod": ["ssh"]
+  }
+}

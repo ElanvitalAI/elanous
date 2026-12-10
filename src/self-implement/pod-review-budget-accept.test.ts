@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { runSelfReviewCliCommand } from '../agent-substrate/self-review-cli.js';
+import { harness as reviewHarness, HEAD_NORMAL, OPTS as REVIEW_OPTS } from '../agent-substrate/self-review-cli-test-fixture.js';
+import { readWaiverEvents } from '../release-loop/waiver-events.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -164,4 +167,49 @@ test('Pod repeated residue does not override a failed gate', async () => {
   expect(result.stage).toBe('gate-failed');
   expect(opened.filter(({ draft }) => draft === false)).toHaveLength(0);
   expect(events).toHaveLength(0);
+});
+
+test('unreviewed extra review releases its claim and saves a same-head retry', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-cap-unreviewed-'));
+  const previousState = process.env.ELANOUS_STATE_DIR;
+  const previousTraffic = process.env.ELANOUS_TRAFFIC_SIGNAL;
+  process.env.ELANOUS_STATE_DIR = root;
+  process.env.ELANOUS_TRAFFIC_SIGNAL = join(root, 'traffic.json');
+  try {
+    const dir = join(root, 'review-results');
+    mkdirSync(dir);
+    for (let i = 0; i < 5; i++) {
+      const head = String(i).repeat(40);
+      writeFileSync(join(dir, `prior-5502-${head.slice(0, 12)}.json`), JSON.stringify({ pr: '5502', headCommit: head, reviewed: true }));
+    }
+    writeFileSync(process.env.ELANOUS_TRAFFIC_SIGNAL, JSON.stringify({ reviewOverCapAllow: [5502] }));
+    const claim = join(dir, 'cap-override-5502.json');
+    const saved = join(dir, `pr-5502-${HEAD_NORMAL.slice(0, 12)}.json`);
+    const ledger = join(dir, 'waiver-events.jsonl');
+    const opts = { ...REVIEW_OPTS, json: true, full: true, model: 'gpt-6-sol', overCapReason: 'Synthetic execution retry' };
+    const first = reviewHarness();
+    let entered = false;
+    first.deps.reviewPullRequest = async () => {
+      entered = true;
+      expect(JSON.parse(readFileSync(claim, 'utf8'))).toMatchObject({ pr: '5502', head: HEAD_NORMAL });
+      return { verdict: 'fail', reviewed: false, mustFix: [], shouldFix: [], failureReason: 'synthetic failure' };
+    };
+    const failed = await runSelfReviewCliCommand(['5502'], opts, first.deps);
+    expect(entered).toBe(true);
+    expect(failed.failed).toBe(1);
+    expect(failed.results[0]).toMatchObject({ reviewed: false });
+    expect(existsSync(claim)).toBe(false);
+    expect(existsSync(saved)).toBe(false);
+    expect(readWaiverEvents(ledger).filter(event => event.uses > 0)).toHaveLength(0);
+    const retry = reviewHarness();
+    const result = await runSelfReviewCliCommand(['5502'], opts, retry.deps);
+    expect(result.failed).toBe(0);
+    expect(retry.reviewInputs).toHaveLength(1);
+    expect(result.results[0]).toMatchObject({ pr: '5502', headCommit: HEAD_NORMAL, reviewed: true });
+    expect(JSON.parse(readFileSync(saved, 'utf8'))).toMatchObject({ pr: '5502', headCommit: HEAD_NORMAL, reviewed: true });
+  } finally {
+    if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousState;
+    if (previousTraffic === undefined) delete process.env.ELANOUS_TRAFFIC_SIGNAL; else process.env.ELANOUS_TRAFFIC_SIGNAL = previousTraffic;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

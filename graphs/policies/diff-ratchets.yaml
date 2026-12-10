@@ -1,0 +1,22 @@
+# TRAIN-CLASSIFY-DIFF-RATCHET (12-09 · pair cell TRAIN-CLASSIFY-RED-SAME-SIG-CULPRIT · owner TC)
+# S: the land train's solo-red heuristic (src/land-graph/train/body.ts) blames a car only when the failure names one of the car's
+#    own files. A diff-scoped ratchet inspects ONLY the car's diff against its merge base, yet it names its own test file — always
+#    outside the car — so the red went retry → hold (600 s park) → «backoff over» re-ride, 6 cars 2–3×/hour (build-red 16/h · 12-09).
+# A: a red whose failing test matches an entry below, on a one-car train, is that car's own failure at once — culprit with the
+#    reason «diff-ratchet:<id>», no re-check, no hold. A whole-tree ratchet does NOT belong here (main can break it by itself).
+# Match: `test` is among the files the failure names AND `name` (a substring of the bun test name) is in the failing output.
+# Read by name; change a value here, not in TS.
+version: 1
+ratchets:
+  - id: rules-rereview
+    test: test/rules-contract.test.ts
+    name: 바뀐 canonical 은 work-item 조각에서 재검토
+  - id: numguard
+    test: test/rules-contract.test.ts
+    name: NUMGUARD — diff 상한
+  - id: host-literals-new
+    test: scripts/ratchets/host-literals-new.test.ts
+    name: this tree adds no host literal against its merge base
+  - id: feature-maturity
+    test: src/maturity/feature-maturity.test.ts
+    name: each existing PWA page has exactly one PWA grade

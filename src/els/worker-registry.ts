@@ -73,6 +73,8 @@ export interface UnifiedWorkerRegistry {
   list(): readonly WorkerListRow[];
   /** 한 문 — 4종 모두 이 문 하나로 중지. 모르는 id 는 false(사건 없음). */
   stop(id: string, reason?: string): boolean;
+  /** WORKER-UNIFY-STALL-DOOR-ONE — this process holds the worker's live stop handle (a row registered elsewhere does not). */
+  owns?(id: string): boolean;
   onCompletion(cb: (event: WorkerCompletionEvent) => void): { dispose(): void };
   size(): number;
   dispose(): void;
@@ -248,6 +250,10 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
     list() {
       // Read 100% from Nexus WorkerRegistryStore (zero shadow state; throws on read failure).
       return store.listWorkers().map(projectRow);
+    },
+
+    owns(id) {
+      return stopHandles.has(id);
     },
 
     stop(id, reason) {

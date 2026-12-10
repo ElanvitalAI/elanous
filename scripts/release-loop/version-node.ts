@@ -28,7 +28,7 @@ type Output = { outcome: 'ok' | 'error'; kind: Kind | null; version: string | nu
   /** RELEASE-BRANCH: the release branch the cut lives on and the main commit it was cut from. */
   branch?: string; base?: string; existing?: boolean; skipped?: string;
   /** RELEASE-DEV-BUMP-AFTER-TAG: the land-train queue file the dev-bump PR was put on (p0) when it could not land in place. */
-  queued?: string;
+  queued?: string; pushed?: 'skipped-remote-has-head' | 'pushed' | 'failed';
   artifactOwner?: { runId: string; attempt: number }; gateImagePrebuild?: CutGateImagePrebuildOutcome;
   /** RELEASE-TRAFFIC-PREP-T1H: the exhausted cut-entry hold (code TRAFFIC_NOT_PREPPED + detail reason). */
   hold?: TrafficPrepHold };
@@ -495,16 +495,34 @@ export function devBumpQueuePath(env: NodeJS.ProcessEnv = process.env): string {
  * before opening one) → push the bump branch and open a ready PR first. Returns null (caller throws the stage failure) when the
  * queue file is absent or the PR cannot be opened.
  */
-function queueDevBumpOnTrain(worktree: string, title: string, target: string, pr: string | null, why: string): { pr: number; queue: string } | null {
+export function queueDevBumpOnTrain(worktree: string, title: string, target: string, pr: string | null, why: string): { pr: number; queue: string; pushed?: 'skipped-remote-has-head' | 'pushed' } | null {
   const queue = devBumpQueuePath();
   if (!existsSync(queue)) return null;
   const sh = (cmd: string, args: string[]) => spawnSync(cmd, args, { cwd: worktree, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   let number = pr;
+  let pushed: 'skipped-remote-has-head' | 'pushed' | undefined;
   if (!number) {
     const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']).stdout?.trim() ?? '';
     if (!branch || branch === 'HEAD') return null;
-    const push = sh('bun', ['bin/elanous.mjs', 'git', 'push', '-u', 'origin', `HEAD:refs/heads/${branch}`]);
-    if (push.status !== 0) return null;
+    const headResult = sh('git', ['rev-parse', '--verify', 'HEAD']);
+    const head = headResult.status === 0 ? headResult.stdout?.trim() : '';
+    const ref = `refs/heads/${branch}`;
+    const remoteHasHead = () => {
+      if (!head || !/^[0-9a-f]{40,64}$/i.test(head)) return false;
+      const remote = sh('git', ['ls-remote', 'origin', ref]);
+      return remote.status === 0 && remote.stdout?.trim() === `${head}\t${ref}`;
+    };
+    if (remoteHasHead()) pushed = 'skipped-remote-has-head';
+    else {
+      const push = sh('bun', ['bin/elanous.mjs', 'git', 'push', '-u', 'origin', `HEAD:${ref}`]);
+      if (push.status === 0) pushed = 'pushed';
+      else if (remoteHasHead()) pushed = 'skipped-remote-has-head';
+      else {
+        debug.log('release-loop.version-dev-bump', 'push-failed', { pushed: 'failed', branch, head, reason: 'push failed and remote HEAD could not be confirmed', next: 'retry push or inspect origin' });
+        return null;
+      }
+    }
+    debug.log('release-loop.version-dev-bump', 'push-result', { pushed, branch, head, reason: pushed === 'pushed' ? 'push succeeded' : 'remote ref equals HEAD', next: 'create PR' });
     const created = sh('gh', ['pr', 'create', '--head', branch, '--base', 'main', '--title', title,
       '--body', `Set package.json version to ${target}.\n\nQueued on the land train (p0) by the release graph: ${why.slice(0, 400)}`]);
     number = /\/pull\/(\d+)\b/.exec(`${created.stdout ?? ''}`)?.[1] ?? null;
@@ -524,7 +542,7 @@ function queueDevBumpOnTrain(worktree: string, title: string, target: string, pr
     debug.log('release-loop.version-dev-bump', 'queue-failed', { target, pr: number, queue, error: String(error) });
     return null;
   }
-  return { pr: Number(number), queue };
+  return { pr: Number(number), queue, ...(pushed ? { pushed } : {}) };
 }
 
 function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string, cutCommit?: string, forceFreeze = false, branchCut = false, devTarget?: string, runId?: string, branchCutBaseCommit?: string): Output {
@@ -658,11 +676,11 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
     let devBumpPr: string | null = null;
     // RELEASE-DEV-BUMP-AFTER-TAG: a dev bump that cannot land here (a red land check · a refused merge) is never dropped — the
     // PR goes onto the land train queue head as p0 and the step passes with `queued`; the train lands it (0.4.6 lost its bump here).
-    const finishQueued = (queued: { pr: number; queue: string }): Output => {
-      debug.log('release-loop.version-dev-bump', 'queued-on-train', { version: releaseVersion, target, pr: queued.pr, queue: queued.queue });
+    const finishQueued = (queued: { pr: number; queue: string; pushed?: 'skipped-remote-has-head' | 'pushed' }): Output => {
+      debug.log('release-loop.version-dev-bump', 'queued-on-train', { version: releaseVersion, target, pr: queued.pr, queue: queued.queue, pushed: queued.pushed });
       git(repo, 'worktree', 'remove', '--force', worktree);
       rmSync(temp, { recursive: true, force: true });
-      return { outcome: 'ok', kind, version: target, commit: null, pr: queued.pr, files, queued: queued.queue };
+      return { outcome: 'ok', kind, version: target, commit: null, pr: queued.pr, files, queued: queued.queue, ...(queued.pushed ? { pushed: queued.pushed } : {}) };
     };
     if (kind === 'dev-bump') {
       // Create/update as draft, explicitly make it ready, then land that exact head. The train's pinned path

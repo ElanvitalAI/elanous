@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRSTRUN-DIALOG-NONBLOCKING": {
+      "expect": "green",
+      "reason": "The first-run warning uses an asynchronous window sheet; the real agent bridge answers and quit closes it while the sheet is open.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

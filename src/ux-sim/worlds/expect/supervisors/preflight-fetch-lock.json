@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREFLIGHT-FETCH-LOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-09 PREFLIGHT-FETCH-LOCK (this PR)",
+      "reason": "A pre-merge fetch that fails once on cannot lock ref is retried and the land continues; a persistent lock is HOLD rc 75 (requeue), never refused. Two landers share one checkout."
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { composeReviewMix, loadLlmPack } from '../kit/resource-facts/llm-pack.js';
-import { decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, reviewerModel, type ReviewDecision, type Reviewer } from '../kit/review-mix/index.js';
+import { decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, reviewerModel, type ReviewDecision, type Reviewer, type ReviewMixPolicy } from '../kit/review-mix/index.js';
 import { accountHome, loadClaudeHandsPolicy } from '../kit/claude-hands/index.js';
 
 export const REVIEW_BRAIN_ENV = 'ELANOUS_REVIEW_BRAIN';
@@ -26,8 +26,29 @@ export function placedReviewBrain(env: NodeJS.ProcessEnv): PlacedReviewBrain | u
   return value;
 }
 
+/** REVIEW-CAP-ZERO-1209 (12-09 20:4x P0 · review-loop started 4 gemini-acp reviews a tick — terra on a failure streak, claude-acp
+ *  out of accounts — and every one ended «terra: mshq: review cap 0 …»: `self review --acp --acp-backend agy --acp-model …` was
+ *  re-decided by PR number to terra/claude-acp, so the fallback the loop assigned never ran). The reviewer the caller's flags name
+ *  (`--acp --acp-backend <b>` [+ `--acp-model`] · or `--model <the reviewer's model>`) — null = no explicit choice or no single
+ *  match (the mix decides as before). Pure over the policy and its model table. */
+export function explicitReviewerOf(opts: { model?: string; acp?: boolean; acpModel?: string; acpBackend?: string },
+  policy: Pick<ReviewMixPolicy, 'reviewers'>, modelOf: (r: Reviewer) => string | null): Reviewer | null {
+  const all = Object.keys(policy.reviewers) as Reviewer[];
+  const backend = opts.acpBackend?.trim().toLowerCase();
+  const acpModel = opts.acpModel?.trim();
+  const model = opts.model?.trim();
+  const one = (xs: readonly Reviewer[]): Reviewer | null => xs.length === 1 ? xs[0]! : null;
+  if (opts.acp && backend) {
+    const onBackend = all.filter(r => policy.reviewers[r].acpBackend?.toLowerCase() === backend);
+    const byModel = acpModel ? onBackend.filter(r => modelOf(r) === acpModel) : [];
+    return one(byModel) ?? one(onBackend);
+  }
+  if (model) return one(all.filter(r => modelOf(r) === model));
+  return null;
+}
+
 /** The mix orders reviewers. The brain door resolves accounts on the execution hosts. */
-export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boolean; acpModel?: string },
+export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boolean; acpModel?: string; acpBackend?: string },
   env: NodeJS.ProcessEnv): { brain?: ReviewBrainRequest; refusal?: string } {
   const model = opts.model?.trim();
   const envModel = env.ELANOUS_PR_REVIEW_MODEL?.trim();
@@ -40,7 +61,9 @@ export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boo
   const mix = parseReviewMixPolicy(composeReviewMix(pack.raw, 'subscription'));
   const policy = { ...mix, whenBlocked: mix.whenBlocked.filter(reviewer => reviewer === 'grok') };
   const decision = decideReviewer({ pr, policy, signals: null });
-  return { brain: { reviewer: decision.primary, decision } };
+  // REVIEW-CAP-ZERO-1209: the reviewer the caller named runs first (placement still falls through the mix order when it cannot).
+  const explicit = explicitReviewerOf(opts, policy, r => { try { return reviewerModel(r, policy); } catch { return null; } });
+  return { brain: { reviewer: explicit ?? decision.primary, decision } };
 }
 
 export async function withPlacedBrainAccount<T>(brain: PlacedReviewBrain | undefined, run: () => Promise<T>): Promise<T> {

@@ -1,11 +1,14 @@
 import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pregateGreenDir } from '../../commitment/pregate-receipt-dir.js';
 import { writePregateReceipt } from '../../kit/receipt/index.js';
+import { createReceiptIdentity, loadReceiptIdentityPolicy } from '../../kit/receipt-identity/index.js';
+import { gitAt } from '../../git-fs/smart-run.js';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
-import { createGreenIntake } from './green-intake.js';
+import { createGreenIntake, type GreenCarries } from './green-intake.js';
 import { fileQueueStore, landTrainQueuePath } from './queue.js';
 import { loadLandTrainPolicyFile } from './live.js';
 import { parseLandTrainPolicy } from './plan.js';
@@ -146,5 +149,102 @@ test('GREEN intake scene: killed right after the queue rename, the restart keeps
     expect(cards).toEqual(['TRAIN-MANAGER']);
     const admitted = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => r.event === 'train.green-intake');
     expect(admitted.map(r => r.repeats)).toEqual([0, 1, 2]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('REVIEW-INTER-ROUND-TRIAGE: a capped PR executes its round verdict once per head — prescription row ⊕ card to the actor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-'));
+  try {
+    const dir = join(root, 'GREEN');
+    const queue = fileQueueStore(join(root, 'lane.queue'));
+    const head = 'c'.repeat(40);
+    const receipt = `7-${head.slice(0, 12)}-fixture`;
+    const at = Date.UTC(2026, 11, 9);
+    writePregateReceipt(join(dir, receipt), { pr: 7, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    utimesSync(join(dir, receipt, 'receipt.json'), at / 1000, at / 1000);
+    const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    const limits = { cap: policy.intake.greenReadmitCap!, tickMs: policy.intake.idleSec * 1000, windowMs: policy.train.receiptMaxAgeMin * 60_000 };
+    const roundVerdict = {
+      pr: 7, head, verdict: 'split' as const, why: 'scope 0 ⊕ edge 1 of 1', findings: [],
+      facts: { round: 6, findings: 1, new: 1, resolved: 1, repeated: 0, diffGrowth: null, diffGrown: false, reviewerDrift: false, mainTouchPerFile: null,
+        classes: { core: 0, edge: 1, scope: 0, 'over-strict': 0, security4: 0, stale: 0 } },
+      prescription: { actor: 'BRD', door: 'child cell', dueMin: 30, due: new Date(at).toISOString(), verify: 'child cell on the board' },
+    };
+    const pr = { head, state: 'OPEN', draft: false, roundCap: true, roundVerdict };
+    const rows: Record<string, unknown>[] = [];
+    const cards: [string, string][] = [];
+    const ledgerFile = join(root, 'train.jsonl');
+    const deps = { dir, queue, ledgerFile, now: () => at, readCurrent: () => pr, facts: async () => new Map([[7, pr]]),
+      ledger: (row: Record<string, unknown>) => { rows.push(row); appendFileSync(ledgerFile, `${JSON.stringify(row)}\n`); },
+      card: (to: string, text: string) => { cards.push([to, text]); } };
+    await createGreenIntake(deps, limits).sweep();
+    await createGreenIntake(deps, limits).sweep(); // a restarted intake reads the prescribed head back from the ledger
+    expect(queue.snapshot()).toBe('');
+    expect(rows.filter(r => r.event === 'train.green-intake-skip').map(r => r.why)).toEqual(['round-cap', 'round-cap']);
+    const prescribed = rows.filter(r => r.event === 'train.round-cap-verdict');
+    expect(prescribed.map(r => [r.verdict, r.actor, r.head])).toEqual([['split', 'BRD', head.slice(0, 12)]]);
+    expect(cards.map(([to]) => to)).toEqual(['BRD']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// SMART-RECEIPT-ONE slice 1 scene — a real git repo ⊕ the real identity door (kit/receipt-identity · live land-review-hold.yaml
+// identity policy): ① a GREEN of the pre-merge head is admitted for the main-merge head (own diff unchanged) · ② a head whose own
+// diff changed stays «stale-head» · ③ no door port = same-head only (the old behaviour, fail closed).
+test('SMART-RECEIPT-ONE: GREEN intake asks the identity door — main-merge head carries, own-diff change stays stale-head', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-carry-'));
+  try {
+    const repo = join(root, 'repo');
+    const g = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    spawnSync('git', ['init', '-q', '-b', 'main', repo]);
+    g('config', 'user.email', 'sim@example.invalid'); g('config', 'user.name', 'sim'); g('config', 'commit.gpgsign', 'false');
+    writeFileSync(join(repo, 'a.txt'), 'main 1\n'); g('add', '.'); g('commit', '-qm', 'main 1');
+    g('checkout', '-qb', 'pr');
+    writeFileSync(join(repo, 'own.txt'), 'the PR change\n'); g('add', '.'); g('commit', '-qm', 'pr change');
+    const receiptHead = g('rev-parse', 'HEAD');
+    g('checkout', '-q', 'main');
+    writeFileSync(join(repo, 'b.txt'), 'main 2\n'); g('add', '.'); g('commit', '-qm', 'main 2');
+    g('checkout', '-q', 'pr'); g('merge', '-q', '--no-edit', 'main');
+    const mergedHead = g('rev-parse', 'HEAD');
+    writeFileSync(join(repo, 'own.txt'), 'the PR change, edited\n'); g('commit', '-qam', 'own edit');
+    const editedHead = g('rev-parse', 'HEAD');
+    g('update-ref', 'refs/remotes/origin/main', 'main');
+
+    const policy = loadReceiptIdentityPolicy();
+    expect(policy.carry['pregate-green']).toBe(true); // the scene runs on the live policy's switch
+    const identity = createReceiptIdentity({ git: gitAt(repo), policy: () => policy });
+    const carries: GreenCarries = (_pr, from, to, rec) => identity.carries('pregate-green', from, to, rec);
+
+    const run = async (head: string, port?: GreenCarries) => {
+      const dir = join(root, `GREEN-${head.slice(0, 6)}-${port ? 'door' : 'none'}`);
+      const file = join(dir, '..', `${head.slice(0, 6)}-${port ? 'door' : 'none'}.queue`);
+      const name = `9-${receiptHead.slice(0, 12)}-fixture`;
+      writePregateReceipt(join(dir, name), { pr: 9, head: receiptHead, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      const at = Date.UTC(2026, 11, 9);
+      utimesSync(join(dir, name, 'receipt.json'), at / 1000, at / 1000);
+      const pr = { head, state: 'OPEN', draft: false, roundCap: false };
+      const rows: Record<string, unknown>[] = [];
+      const queue = fileQueueStore(file);
+      await createGreenIntake({ dir, queue, now: () => at, ledger: row => rows.push(row), ledgerFile: join(root, 'train.jsonl'),
+        facts: async () => new Map([[9, pr]]), readCurrent: () => pr, ...(port ? { carries: port } : {}) },
+      { cap: 3, tickMs: 1000, windowMs: 86_400_000 }).sweep();
+      return { queue: queue.snapshot(), rows, name };
+    };
+
+    const carried = await run(mergedHead, carries);
+    expect(carried.queue).toBe(`9|p1 green-intake head=${receiptHead.slice(0, 12)} receipt=${carried.name}\n`);
+    expect(carried.rows.find(r => r.event === 'train.green-intake')).toMatchObject({ carriedTo: mergedHead.slice(0, 12) });
+    expect(String(carried.rows.find(r => r.event === 'train.green-intake')?.via)).toMatch(/patch-id|own-change-lines/);
+
+    const edited = await run(editedHead, carries);
+    expect(edited.queue).toBe('');
+    expect(edited.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head' });
+
+    const noDoor = await run(mergedHead);
+    expect(noDoor.queue).toBe('');
+    expect(noDoor.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

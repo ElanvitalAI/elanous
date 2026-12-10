@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "renderer/REVIEW-FIX-43874-2": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "REVIEW-FIX-43874-2: links during loading deliver the newest link after renderer readiness; reload re-arms retention."
+    }
+  }
+}

@@ -16,6 +16,7 @@ supervisors:
 loop:
   title: "보직·배치 변경 → OP (org-change-notify) — 그래프 몸 · 주인 AUD"
   managed_by: trigger-registry
+  lane: reflex   # TWO-TIER-CLOCK-REFLEX-THINK — deterministic sense tick (LLM 0): own lane, never against hq_max (trigger-registry.yaml reflex_lane)
   description: "보직·배치 변경은 OP 가 무조건 안다 — 착지 1건(PR) = OP 카드 1(COS ①) ⊕ 버스 1 · 배치 = 명령 주체별 묶음 1 · 고정 기억 카드 재생성 · 안 보면 재알림 1 → 사건(AUD)"
   owner: OP   # exception cards (no tick · goal missed) and the KPI breach card
   voice: AUD  # the machine address its mail speaks as (kit/mail-route system-senders — a declared unit, never «unknown-sender»)

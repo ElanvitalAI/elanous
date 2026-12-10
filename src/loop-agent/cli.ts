@@ -2,7 +2,7 @@
 // every LOOP-AGENT v2 agent (내부 문서 `LOOP-AGENT`). memory/knowhow/lesson also work for the bespoke agents
 // (judge-butler) because they share the home <stateRoot>/loop-agents/<id>/.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { applyPolicyChange, CARD_ID_RE, kpiLine, listCards, loadCard, policySeats, HQ_POLICY_SEATS, type AgentCard } from './card.js';
@@ -199,16 +199,38 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           return tick;
         } finally { ports.close(); }
       };
-      const tick = id === 'train-manager'
-        ? await (await import('../kit/tick-lock/locked-tick.js')).runLockedTick(agentHome(stateRoot, id), run)
-        : await run();
+      // RUN-DOCTOR-ACT-ZERO (12-09 · «acted-0: 27분 동안 행동 0» while the journal shows acts at 10:11·10:14·10:23Z): the
+      // homeostasis inner re-tick (10:26:11.444Z) started a second tick while the 10:23Z tick was still acting — the second read
+      // state.json before the first wrote it (self-check saw no act → false acted-0 → brain turn), and both took the same hand
+      // leases («HAND-T8 lease is held»). One tick per agent home, for every agent (train-manager's single-flight, generalised):
+      // a busy tick is skipped, never doubled · runLockedTick writes last-tick.json itself.
+      // TRAIN-MANAGER-RETRY-WAIT-STALL-1209 (12-09 22:40 KST · train-manager last-tick 12:59Z): a tick past its run timeout held the
+      // lock and every trigger run skipped as `ok` for 40 min. A holder older than this agent's run timeout (trigger-registry
+      // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
+      // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
+      const staleSec = (() => {
+        try {
+          const p = (require('../loops/trigger-launch.js') as typeof import('../loops/trigger-launch.js')).loadRunTimeoutPolicy();
+          return p.perGraph[`${id}-agent`] ?? p.perGraph[id] ?? p.defaultSec;
+        } catch { return undefined; }
+      })();
+      const tick = await (await import('../kit/tick-lock/locked-tick.js')).runLockedTick(agentHome(stateRoot, id), run, () => new Date(), {
+        ...(staleSec ? { staleSec } : {}),
+        onStale: (h) => {
+          const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+          const { appendOnce } = require('../msg/append-once.js') as typeof import('../msg/append-once.js');
+          const key = `tick-stale-holder:${id}:${h.pid}:${h.startedAt}`;
+          const store = m.openMsgStore(m.defaultMsgStorePath());
+          try {
+            appendOnce(store, key, () => ({ from: c.address, to: 'GUARDIAN', kind: 'request', intent: 'request', refs: [`loop:${id}`, key],
+              body: `[${id}] tick 잠금 주인 pid ${h.pid} 가 ${Math.round(h.ageSec / 60)}분째(실행 한도 ${Math.round((staleSec ?? 0) / 60)}분 초과) 틱을 끝내지 못함 — 그 사이 트리거 실행은 모두 건너뜀. 정확한 pid(시작 ${h.startedAt}) 확인 후 처치` }));
+          } finally { store.close(); }
+        },
+      });
       if ('skipped' in tick) {
-        print(tick, o.json, 'Train manager tick skipped because a tick is already running.');
+        print(tick, o.json, `${id} tick skipped because a tick is already running${tick.holder ? ` (pid ${tick.holder.pid} · ${tick.holder.ageSec}s)` : ''}${tick.stale ? ' — stale holder past its run timeout' : ''}.`);
+        if (tick.stale) process.exitCode = 1;
         return;
-      }
-      if (id !== 'train-manager') {
-        mkdirSync(agentHome(stateRoot, id), { recursive: true });
-        writeFileSync(join(agentHome(stateRoot, id), 'last-tick.json'), JSON.stringify(tick));
       }
       const r = tick;
       print(tick, o.json, [`${id} ${r.level} · ${tick.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.acted.length ? ` (${r.acted.join(', ')})` : ''}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → L0' : ''}${r.candidates.length ? ` · 교훈 후보 ${r.candidates.join(',')}` : ''}${r.error ? ` · error ${r.error}` : ''}`,

@@ -18,6 +18,52 @@ defaults:
 run_concurrency:
   # Limit detached run-launch processes sharing this host registry. Full windows retry on the next tick.
   hq_max: 12
+  # TRIGGER-SUPERVISOR-RESERVED-SLOTS (12-09 08:2x KST): train-manager had no tick for 2 h while hq_max stayed full of ordinary
+  # runs (185 deferred windows) and landing fell to 7–9/h. Supervisor loops admit into their own slots outside hq_max; a
+  # supervisor window still deferred past lag_min sheds the newest ordinary live runs (exact pid ⊕ start · the run's own retry
+  # takes it again) and cards card_to once per window. Graph ids = registry graph_id (graphs/triggers/<id>.yaml) · COS has no registry trigger (seat turn), so it is not listed.
+  supervisor_reserve:
+    # TRIGGER-PIPELINE-BODIES-RESERVE (12-09 10:1x KST · after #44519 installed 09:58): the landing pipeline's own bodies were still
+    # ordinary — gate-desk windows 10:03 · 10:11 deferred «hq_max=12 reached (live=13)», pregate-light jobs sat queued with 0 running
+    # (desk pass never fired) and land-graph shares the same pool. They join the reserve; one slot each.
+    # TRIGGER-OP-ORGANS-RESERVE (OP 10:50 KST audit): bottleneck-doctor sat in retry-wait (deferred) with last-tick 47 min old while
+    # only cos-capacity ran — the OP organ's own judges are supervisors too. op-landing-auditor (#44525) · op-ceo-tick (#44532) are
+    # listed ahead of their triggers landing (an id not registered yet simply never matches).
+    # TRIGGER-RESERVE-CARVE (OP 11:0x KST · HQ load 60–70): the reserve is carved INSIDE hq_max — total open ≤ hq_max (12), ordinary
+    # runs (hand-converge · hand-tab-health · cron backups …) fit in hq_max − slots, a listed graph takes any free slot first.
+    # `additive` = the #44519 meaning (reserve on top · total ≤ hq_max + slots). Not every listed graph runs at once → slots < graphs.
+    # TRIGGER-STAGE-SLOTS-RESERVE (OP 12-09 17:5x KST): the guardian's slot allocator ran 4 of 13 windows 07:30–08:50Z («hq_max=12 −
+    # supervisor reserve 5 reached for ordinary runs») → its snapshot went stale, consumers flipped to their fallback room and the
+    # test cap stayed pinned at 1. The allocator every consumer reads is a supervisor body.
+    # SUPERVISOR-RESERVE-DERIVED (OP 12-09 19:0x KST): the hand list kept missing L1 loops — stage-slots (17:5x), the TC · UX · MK
+    # super Elans (18:5x · #44722) and steward-mail (main tick 25 min stopped 19:0x) each sat in «hq_max − reserve reached for
+    # ordinary runs». Every loop agent whose agent.yaml `authority:` is listed here joins by its wake.registered_as trigger; `graphs`
+    # stays for the non-loop-agent bodies (land-graph · judge-butler · op-* organs · gate-desk ⊕ stage-slots moved to the reflex lane).
+    derive_authority: [super, supervisor]
+    mode: carve
+    # RESERVE-SLOTS-8 (OP 12-09 20:0x KST): deriving the members took the reserve from 12 to ~20 graphs on 5 slots — 19:29 the
+    # train-manager fire sat «supervisor reserve 5/5 carved inside». 8 supervisors at once ⊕ 4 ordinary = hq_max 12 (unchanged);
+    # the reflex lane (#44733) takes the pure-read sensors outside hq_max.
+    slots: 8
+    graphs: [train-manager-agent, review-loop-agent, judge-butler, guardian, run-doctor-agent, gate-desk-agent, land-graph,
+      bottleneck-doctor, op-landing-auditor, op-ceo-tick,
+      # the outer homeostasis passes watch the supervisors (inner respawn · duty ladder) — 20:1x all three sat «reserve reached for ordinary runs»
+      homeostasis-outer-guardian, homeostasis-outer-run-doctor, homeostasis-outer-op]
+    lag_min: 20
+    shed_max: 2
+    card_to: GUARDIAN
+  # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
+  # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
+  # notifier · the silence readback) sat in «hq_max − reserve reached» behind LLM turns of 45–600 s. A trigger that declares
+  # `loop.lane: reflex` (deterministic · LLM 0 · bounded) admits into this lane only: its own cap, never counted against hq_max
+  # (nor shed for a starved supervisor), and stopped at run_timeout_sec whatever its goal deadline says — a reflex that needs
+  # more is a think job. Everything else is the think lane (hq_max ⊕ the supervisor reserve above). stage-slots left the reserve
+  # list for this lane (17:5x starvation).
+  reflex_lane:
+    # GATE-DESK-UNDERFILL-1209: the desk pass (gate-desk · 1-min floor) joined the three 5-min sensors — one spare slot above the four
+    max: 5
+    # 4 min < the 5-min cadence of the sensors (stage-slots · org-change-notify · silence-watch-agent) · a desk pass is ≤ 1 min (gate-desk).
+    run_timeout_sec: 240
 # TRIGGER-TICK-NONBLOCKING (대표 12-01): the tick launches each run as a detached process and never waits for it. A run still
 # going after its timeout is stopped (its exact process group, start time re-checked) and the window records an exception
 # card to the trigger owner. Source: 12-01 20:4x the land graph ran 9 min+ inside the tick and froze every other trigger.

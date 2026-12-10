@@ -82,7 +82,7 @@ describe('POD-TOKEN-PREREFRESH — Pod launch account selection', () => {
     expect(calls).toEqual(['third']);
     expect(launchedAccounts(applied)).toEqual(['third', 'team']);
     const job = applied.find((m) => m.kind === 'Job')!;
-    expect(job.spec.template.spec.containers[0].args[0]).toContain("export ELANOUS_CODEX_ACCOUNT='third'");
+    expect(job.spec.template.spec.containers[0].args[0]).not.toContain('export ELANOUS_CODEX_ACCOUNT='); // LLM-SUPPLY-NO-PIN: launch 핀 부재
     expect(obs.events).toHaveLength(1);
     expect(obs.events[0]).toMatchObject({ event: 'refreshed', data: { account: 'third', outcome: 'refreshed', afterH: 240 } });
     expect(obs.events[0]!.data.beforeH as number).toBeCloseTo(2.5, 0);
@@ -104,7 +104,7 @@ describe('POD-TOKEN-PREREFRESH — Pod launch account selection', () => {
     } finally { obs.restore(); }
     expect(calls).toEqual(['third']);
     expect(launchedAccounts(applied)).toEqual(['team']);
-    expect(applied.find((m) => m.kind === 'Job')!.spec.template.spec.containers[0].args[0]).toContain("export ELANOUS_CODEX_ACCOUNT='team'");
+    expect(applied.find((m) => m.kind === 'Job')!.spec.template.spec.containers[0].args[0]).not.toContain('export ELANOUS_CODEX_ACCOUNT='); // LLM-SUPPLY-NO-PIN: launch 핀 부재
     expect(obs.events.map((e) => e.data.outcome)).toEqual(['refresh-failed', 'refresh-failed-recheck-failed']);
   });
 

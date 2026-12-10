@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "id": "run-doctor",
   "name": "run-doctor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "실패→재성공 비율을 0.5 이상으로 — 진단 카드 ⊕ 기반 실패 자동 재실행 1회",
   "extensions": {
     "ai.elanous": {
@@ -18,7 +18,12 @@
           "agent": "../../graphs/loop-agents/run-doctor/agent.yaml",
           "trigger": "../../graphs/triggers/run-doctor-agent.yaml",
           "kpis": [
-            "re_success_ratio"
+            "re_success_ratio",
+            "hand_stall_p50_min",
+            "stalled_hands_over_10m",
+            "hands_stalled_min",
+            "stall_to_resolve_p50",
+            "hands_idle_with_work"
           ]
         }
       ]

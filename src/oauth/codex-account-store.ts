@@ -854,6 +854,16 @@ export function resolveCodexAccountForRun(
   //   ⇒ 신원이 없으면 매번 판정한다(그 편이 「지금 상태」에 정직하다).
   //   ⚠️ 그래서 디스크 I/O 절감은 «런 신원이 있는 경로»에만 적용된다.
   const path = storePathForHome;
+  // SELF-UPDATE-HELP-ALERT-NOISE-2 — 계정이 스토어·미러에 전혀 없는 설치는 «회전할 것»이 없다.
+  //   구성 안 된 판정은 조용히 default 해석을 돌려주는 게 아니라, 사유 한 줄(no-accounts)로
+  //   관측 가능해야 한다(도움말·신규 설치 진단). 실지출 일일 1회 알림은 이 경로를 아예 안 지난다 —
+  //   `credit-spend-start` 는 계정이 있는 판정에서만 나오므로 보존된다.
+  if (listCodexAccountsInStore(path).length === 0 && listCodexAccountsInStore(codexOwnerMirrorAuthPath()).length === 0) {
+    debug.log('oauth.codex-account', 'no-accounts', { storePath: path, account: current.name, explicit, enabled });
+    observeRotation({ reason: 'no-accounts' }, current.name);
+    noteCodexBillingDecision(undefined);
+    return current;
+  }
   // ⛔ 핀 키에 «스토어 경계»를 넣는다 — 같은 런에서 다른 스토어를 조회하면 다른 답이어야 한다
   //   (리뷰 should-fix: 테스트용 storePath 로 만든 핀이 운영 조회에 재사용될 수 있었다).
   const runId = env.ELANOUS_RUN_ID?.trim();

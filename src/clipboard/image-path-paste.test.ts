@@ -101,4 +101,24 @@ describe('clipboard image-path paste', () => {
     expect(await pasteImagePath(`'${spacedPath}'`, { registry })).toMatchObject({ kind: 'image', token: '[Image #1]', format: 'png' });
     expect(await pasteImagePath('https://example.com/cat.png', { registry })).toEqual({ kind: 'text', text: 'https://example.com/cat.png', reason: 'not-a-path', note: '' });
   });
+
+  test('establishes open-photo contract for existing pasted photo paths with uppercase extensions and quotes', async () => {
+    const photoPath = join(root, 'Booth Photo.JPG');
+    writeFileSync(photoPath, JPEG_HEAD);
+    const registry = createContextRegistry();
+    const attached = await pasteImagePath(`  "${photoPath}"\n`, { registry });
+    expect(attached).toEqual({
+      kind: 'image',
+      token: '[Image #1]',
+      attachment: expect.objectContaining({
+        id: 1,
+        kind: 'image',
+        sourcePath: realpathSync(photoPath),
+        filename: 'Booth Photo.JPG',
+        sizeBytes: 6,
+      }),
+      isNew: true,
+      format: 'jpeg',
+    });
+  });
 });

@@ -121,6 +121,17 @@ describe('tickLand · LAND-RECEIPT-REHOME', () => {
     await tickLand(deps);
     expect(store.list().map(j => j.params.pr).sort()).toEqual(['41001', '41002']);
   });
+  test('LAND-30-RECEIPT-SUPPLY: a ready head with no same-head receipt gets ONE pregate-light · a second tick reuses it', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'cloud-c' }, cap: 4 });
+    const d: LandDeps = { ...deps, receipt: () => null };
+    const t1 = await tickLand(d);
+    expect(store.list().map(j => [j.kind, j.params.pr, j.params.head])).toEqual([['pregate-light', '41001', HEAD_A]]);
+    expect(t1.rehome?.outcomes[0]).toMatchObject({ action: 'requested' });
+    expect(t1.decisions[0]).toMatchObject({ action: 'wait', cls: 'no-receipt', next: { owner: 'land-graph', action: 're-gate on an available host (gate desk)' } });
+    expect(t1.decisions[0]!.why).toContain('receipt supply: no same-head receipt');
+    const t2 = await tickLand(d);
+    expect([store.list().length, t2.rehome?.outcomes[0]?.action]).toEqual([1, 'in-flight']);
+  });
   test('plan (dry) never submits', async () => {
     const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
     const t = await tickLand({ ...deps, dry: true });

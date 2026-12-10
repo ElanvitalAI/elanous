@@ -25,17 +25,15 @@ test('fake PATH finds each CLI and invokes only its read-only status argv', () =
   const { path, calls } = fakePath({
     gh: 'exit 0',
     gws: `printf '%s\\n' '{"auth_method":"oauth2","token_valid":true}'`,
-    op: 'exit 0',
     himalaya: 'exit 0',
   });
   expect(detectSkillCliAuth({ path })).toEqual([
     { cli: 'gh', found: true, authenticated: true },
     { cli: 'gws', found: true, authenticated: true },
-    { cli: 'op', found: true, authenticated: true },
     { cli: 'himalaya', found: true, authenticated: true },
   ]);
   expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual([
-    'gh auth status', 'gws auth status', 'op whoami', 'himalaya account check',
+    'gh auth status', 'gws auth status', 'himalaya account check',
   ]);
 });
 
@@ -44,7 +42,6 @@ test('missing binaries are skipped without probing real PATH', () => {
   expect(detectSkillCliAuth({ path })).toEqual([
     { cli: 'gh', found: true, authenticated: true },
     { cli: 'gws', found: false, authenticated: false, skippedReason: 'not on PATH' },
-    { cli: 'op', found: false, authenticated: false, skippedReason: 'not on PATH' },
     { cli: 'himalaya', found: false, authenticated: false, skippedReason: 'not on PATH' },
   ]);
   expect(readFileSync(calls, 'utf8').trim()).toBe('gh auth status');
@@ -54,12 +51,10 @@ test('nonzero exit, absent gws session and unavailable status skip without leaki
   const { path } = fakePath({
     gh: `echo 'SECRET-gh-token' >&2; exit 1`,
     gws: `printf '%s\\n' '{"storage":"none","token_cache_exists":true,"secret":"SECRET-gws-token"}'`,
-    op: `echo 'SECRET-op-token' >&2; exit 2`,
     himalaya: 'exit 1',
   });
   const results = detectSkillCliAuth({ path });
   expect(results.map(({ found, authenticated, skippedReason }) => ({ found, authenticated, skippedReason }))).toEqual([
-    { found: true, authenticated: false, skippedReason: 'not authenticated' },
     { found: true, authenticated: false, skippedReason: 'not authenticated' },
     { found: true, authenticated: false, skippedReason: 'not authenticated' },
     { found: true, authenticated: false, skippedReason: 'not authenticated' },

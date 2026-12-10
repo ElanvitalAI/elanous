@@ -13,6 +13,15 @@ import { execOnHost } from '../host-exec/index.js';
 import { resourceFacts } from '../resource-facts/index.js';
 import { harvestFleet, type LearnedPacks } from './harvest.js';
 
+/**
+ * TRIGGER-TRIAGE-1209: the harvest commits from a scratch checkout under a cmd recipe — no seat cwd and no run id
+ * in env, so `eln git commit` added no trailers and `eln git push` refused it (attribution enforced since 12-07).
+ * The commit is machine-authored by this daily graph: name its runtime (harness).
+ */
+export function harvestGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, ELANOUS_AUTHOR_RUNTIME: env.ELANOUS_AUTHOR_RUNTIME || 'harness' };
+}
+
 interface HarvestPolicy {
   first_card_number: number;
   pack_directory: string;
@@ -81,7 +90,7 @@ export function runDailyHarvest() {
 
   const [cli, ...pre] = elanousCliArgv();
   const git = (cwd: string, ...args: string[]) => {
-    const result = spawnSync(cli!, [...pre, 'git', ...args], { cwd, encoding: 'utf8', timeout: policy.publish_timeout_ms });
+    const result = spawnSync(cli!, [...pre, 'git', ...args], { cwd, encoding: 'utf8', timeout: policy.publish_timeout_ms, env: harvestGitEnv(process.env) });
     if (result.status !== 0) throw new Error(`Git command failed (${args[0]}): ${(result.stderr || result.error?.message || '').trim()}`);
   };
   const open = (body: string) => gh(['pr', 'create', '--base', base, '--head', branch, '--title', title, '--body', body]);

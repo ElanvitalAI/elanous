@@ -1,0 +1,37 @@
+# ELAN-V2 RX-LEDGER ⊕ KNOB-LEDGER ⊕ KPI-TREE-NO-NULL-MEASURE — the numbers and file locations of the one shared kit
+# (src/kit/elan-ledger · 내부 문서 `ELAN-V2` §2 · §3). Code reads this file only; every writer names a family, never a path.
+#
+# Path policy: each family keeps the file its current readers already read (no reader moves with this kit). `{elan}` · `{organ}`
+# are filled from the writer's row (lower-case · [a-z0-9-] only). The path is relative to the state root.
+paths:
+  rx:
+    # the default home of an Elan's prescription rows (new writers)
+    default: elan/{elan}/rx.jsonl
+    # coordinator super Elans (UX · MK · TC organs · kit/elan-organ/coordinator-observe) — read by the organ's own once-per-head check
+    organ: elan/organs/{organ}/prescriptions.jsonl
+    # the OP organ's bottleneck doctor ⊕ the COS prescription tracker (kit/mail-door/cos-prescriptions) share this snapshot
+    op: cos/prescriptions.jsonl
+    # the guardian's host-health transitions (kit/host-liveness) — the world-host-cognition ledger rows stay where they are
+    guardian: elan/guardian/rx.jsonl
+    # KPI tree nodes nobody measures (KPI-TREE-NO-NULL-MEASURE) — one file for every owner, swept on each situation write
+    kpi-tree: elan/kpi-tree/rx.jsonl
+  knob: elan/{elan}/knobs.jsonl
+rx:
+  # A row whose due passes unverified goes to the next succession address and gets this much more time (관측 정의: one owner
+  # window · source: the COS tracker's reminder step and the doctor's owner window are both 30 min).
+  handoff_due_min: 30
+  # Every succession chain ends here (ELAN-V2 V9 — OP or DIRECTOR). A chain the writer gave without it gets it appended.
+  succession_tail: [OP, DIRECTOR]
+knob:
+  # ELAN-V2 §2 «효과 없음 2회면 그 손잡이를 얼리고 부모에게 올린다» — reverted changes in a row that freeze the knob.
+  freeze_after_no_effect: 2
+  # the escalation Rx a freeze opens: its door and how long the parent has (관측 정의: one decision window · 60 min)
+  freeze_door: knob.unfreeze-or-restructure
+  freeze_due_min: 60
+unmeasured:
+  # KPI-TREE-NO-NULL-MEASURE — a tree node with `measure: null` (or a measure that read null) is unknown = red: its owner gets one
+  # «unmeasured» Rx per day. The door is the owner's measure wiring; the time is one working day (관측 정의: 1440 min).
+  door: kpi.measure.connect
+  due_min: 1440
+  # a stage with no owner on the tree goes to this address (the KPI tree's owner)
+  ownerless: OP

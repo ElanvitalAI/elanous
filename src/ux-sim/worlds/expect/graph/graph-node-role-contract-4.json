@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-NODE-ROLE-CONTRACT-4": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Green and PR role declarations preserve the distinction between observation and execution, accept verifier alongside driver/observer, and reject read-only nodes claiming driver."
+    }
+  }
+}

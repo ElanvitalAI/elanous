@@ -1,0 +1,268 @@
+// kit/res-organs/world-rows-live — the live readers and the door executor for ./world-rows.ts (GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL).
+// Every family is read once per pulse; a reader that throws becomes `{ unobservable: why }` (the pure side turns it into an incident).
+// The guardian's own ledgers here: host-seen.json (last probe that reached each host) · spot-onboard.json (last onboarding verdict) ·
+// clamp-watch.json (what a clamp was cut from) · world-actions.jsonl (acts ⊕ outcomes).
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import {
+  dueOutcomes, parseWorldRowsPolicy, runDoor,
+  type AccountsView, type ActRow, type BodiesView, type ClampView, type DeskAsk, type DeskView, type DoorExec, type HostView, type OutcomeRow, type PipelineView, type Seen, type SpotGraphView, type TickView, type WorldInput, type WorldRowsPolicy,
+} from './world-rows.js';
+
+const REPO = resolve(import.meta.dir, '../../..');
+export const worldRowsPolicyPath = (repo = REPO): string => join(repo, 'graphs', 'policies', 'guardian-world-rows.yaml');
+export function loadWorldRowsPolicy(path = worldRowsPolicyPath()): WorldRowsPolicy {
+  // {hq} = the headquarters root = the parent of the seat-state root (no path literal in the policy)
+  const hq = (() => { try { return dirname((require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js')).seatStateRoot()); } catch { return ''; } })();
+  const { policy, errors } = parseWorldRowsPolicy(readFileSync(path, 'utf8'), hq ? { hq } : {});
+  if (!policy) throw new Error(`guardian-world-rows.yaml: ${errors.join(' · ')}`);
+  return policy;
+}
+const home = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian');
+const readJson = <T>(p: string, fallback: T): T => { try { return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as T : fallback; } catch { return fallback; } };
+const writeJson = (p: string, v: unknown): void => { mkdirSync(dirname(p), { recursive: true }); const t = `${p}.${process.pid}.tmp`; writeFileSync(t, JSON.stringify(v)); renameSync(t, p); };
+const guard = <T>(f: () => T): Seen<T> => { try { return f(); } catch (e) { return { unobservable: (e instanceof Error ? e.message : String(e)).slice(0, 160) }; } };
+
+export const hostSeenPath = (stateRoot: string): string => join(home(stateRoot), 'host-seen.json');
+export const spotOnboardPath = (stateRoot: string): string => join(home(stateRoot), 'spot-onboard.json');
+export const clampWatchPath = (stateRoot: string): string => join(home(stateRoot), 'clamp-watch.json');
+export const worldActionsPath = (stateRoot: string): string => join(home(stateRoot), 'world-actions.jsonl');
+
+/** Remember the newest time a probe reached each host (the pulse's own probes). */
+export function recordSeen(stateRoot: string, probes: ReadonlyArray<{ host: string; reachable: boolean }>, at: string): Record<string, string> {
+  const seen = readJson<Record<string, string>>(hostSeenPath(stateRoot), {});
+  for (const p of probes) if (p.reachable) seen[p.host] = at;
+  writeJson(hostSeenPath(stateRoot), seen);
+  return seen;
+}
+export interface ClampWatch { readonly stage: string; readonly at: string; readonly inputAgeMin: number | null; readonly queueAt: number | null }
+export function recordClampWatch(stateRoot: string, w: ClampWatch): void {
+  writeJson(clampWatchPath(stateRoot), [...readJson<ClampWatch[]>(clampWatchPath(stateRoot), []).filter(x => x.stage !== w.stage), w]);
+}
+/** The stage-slots snapshot's age (min) and a stage's queue depth now — what a clamp is cut from. */
+export function stageReading(stateRoot: string, stage: string, nowMs: number): { ageMin: number | null; queue: number | null } {
+  const s = readJson<{ at?: string; stages?: Record<string, { queueDepth?: number }> }>(join(home(stateRoot), 'stage-slots.json'), {});
+  const t = Date.parse(s.at ?? '');
+  const q = s.stages?.[stage]?.queueDepth;
+  return { ageMin: Number.isFinite(t) ? (nowMs - t) / 60_000 : null, queue: typeof q === 'number' ? q : null };
+}
+
+function readDesk(stateRoot: string): DeskView {
+  const { deskRoot } = require('../gate-desk/paths.js') as typeof import('../gate-desk/paths.js');
+  const { capacityLedgerPath, readCapRows } = require('../gate-desk/live.js') as typeof import('../gate-desk/live.js');
+  const lastPath = join(deskRoot(stateRoot), 'last-scale.json');
+  if (!existsSync(lastPath)) throw new Error(`${lastPath} 없음`);
+  const last = JSON.parse(readFileSync(lastPath, 'utf8')) as { at: string; lanes: Array<{ lane: string; queued: number; room: number; running: number }> };
+  const rows = readCapRows(capacityLedgerPath(stateRoot));
+  const answers = new Map(rows.flatMap(r => (r.type === 'response' ? [[r.requestId, r] as const] : [])));
+  const asks: DeskAsk[] = rows.flatMap(r => {
+    if (r.type !== 'request' || r.kind !== 'scale-up') return [];
+    const a = answers.get(r.id);
+    return [{ id: r.id, lane: r.lane, at: r.at, slots: r.slots, decision: a ? a.decision : 'none', granted: a?.grantedSlots ?? 0, why: a?.why ?? 'unanswered' }];
+  });
+  return { at: last.at, lanes: last.lanes.map(l => ({ lane: l.lane, queued: Number(l.queued) || 0, room: Number(l.room) || 0, running: Number(l.running) || 0 })), asks };
+}
+
+function readSpotGraph(resRoot: string | null): SpotGraphView {
+  if (!resRoot) throw new Error('RES 원장 경로 없음(이 설치)');
+  const p = join(resRoot, 'spot-workers', 'last.json');
+  const j = readJson<{ ts?: string } | null>(p, null);
+  return { lastAt: j?.ts ?? null, deferred: null };
+}
+
+export interface LiveHostInputs { readonly probes: ReadonlyArray<{ host: string; reachable: boolean; load1: number | null; ncpu: number | null }>; readonly leases: ReadonlyArray<{ host: string; state: string; requestedAt: string; stoppedAt?: string }> }
+function readHosts(stateRoot: string, i: LiveHostInputs, at: string, record = true): HostView[] {
+  const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+  const f = rf.resourceFacts();
+  const seen = record ? recordSeen(stateRoot, i.probes, at) : readJson<Record<string, string>>(hostSeenPath(stateRoot), {});
+  const probed = new Set(i.probes.map(p => p.host));
+  const onboard = readJson<Record<string, { at: string; ok: boolean; failed: string[] }>>(spotOnboardPath(stateRoot), {});
+  const leaseOf = new Map<string, { state: string; requestedAt: string; stoppedAt?: string }>();
+  for (const l of i.leases) { const o = leaseOf.get(l.host); if (!o || o.requestedAt < l.requestedAt) leaseOf.set(l.host, l); }
+  return f.hosts.map((h): HostView => {
+    const tags = (h as { tags?: string[] }).tags ?? [];
+    const probe = i.probes.find(p => p.host === h.host);
+    const loadAt = (h as { loadAt?: string }).loadAt ?? null;
+    const lastSeenAt = [seen[h.host] ?? null, probe?.reachable ? at : null].filter((x): x is string => !!x).sort().pop() ?? (probed.has(h.host) ? null : loadAt);
+    return {
+      host: h.host, spot: h.host.startsWith('spot-') || tags.includes('billing:spot'), hq: (h as { hq?: boolean }).hq === true,
+      state: (h as { state?: string }).state ?? 'active', health: (h as { registryHealth?: string }).registryHealth ?? 'ready', liveHealth: (h as { health?: string }).health,
+      lastSeenAt, probed: probed.has(h.host), leaseState: leaseOf.get(h.host)?.state ?? null, leaseAt: leaseOf.get(h.host)?.stoppedAt ?? leaseOf.get(h.host)?.requestedAt ?? null,
+      load1: probe?.load1 ?? (h as { load1?: number }).load1 ?? null, ncpu: probe?.ncpu ?? (h as { ncpu?: number }).ncpu ?? null,
+      onboard: onboard[h.host] ?? null,
+    };
+  });
+}
+
+function readAccounts(stateRoot: string, usage: { ts: number; accounts: ReadonlyArray<{ provider: string; account: string; usedPercent: number | null }> } | null, nowMs: number): AccountsView {
+  if (!usage) throw new Error('LLM 사용량 스냅샷 없음(llm-usage 캐시)');
+  const { readLeaseRecords, secretLeaseStorePath } = require('../../secret/lease-store.js') as typeof import('../../secret/lease-store.js');
+  const leases = readLeaseRecords(secretLeaseStorePath(stateRoot)).filter(l => l.revokedAt === undefined && l.expiresAt > nowMs && l.target.kind === 'host');
+  // the newest live lease per host and provider
+  const by = new Map<string, (typeof leases)[number]>();
+  for (const l of leases) { const k = `${(l.target as { host: string }).host}:${l.provider}`; const o = by.get(k); if (!o || o.issuedAt < l.issuedAt) by.set(k, l); }
+  const norm = (p: string): string => (p === 'openai-codex' ? 'codex' : p);
+  return {
+    usageAt: new Date(usage.ts).toISOString(),
+    usage: usage.accounts.map(a => ({ provider: norm(a.provider), account: a.account, usedPct: a.usedPercent })),
+    leases: [...by.values()].map(l => ({ host: (l.target as { host: string }).host, provider: l.provider, account: l.account, expiresAt: new Date(l.expiresAt).toISOString() })),
+  };
+}
+
+function readClampViews(stateRoot: string, hosts: Seen<HostView[]>, hostLoadMax: number, nowMs: number): ClampView[] {
+  const { readClamps } = require('./index.js') as typeof import('./index.js');
+  const watch = readJson<ClampWatch[]>(clampWatchPath(stateRoot), []);
+  const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+  const roles = new Map(rf.resourceFacts().hosts.map(h => [h.host, ((h as unknown as { roles?: string[] }).roles ?? [])] as const));
+  return readClamps(stateRoot).map((c): ClampView => {
+    const w = watch.find(x => x.stage === c.stage && x.at === c.at) ?? watch.find(x => x.stage === c.stage) ?? null;
+    const laneHosts = Array.isArray(hosts) ? hosts.filter(h => (roles.get(h.host) ?? []).includes(c.stage)) : null;
+    const over = laneHosts ? laneHosts.some(h => h.load1 !== null && !!h.ncpu && h.load1 / h.ncpu > hostLoadMax) : null;
+    return { stage: c.stage, cap: c.cap, from: c.from, at: c.at, until: c.until, why: c.why, inputAgeMin: w?.inputAgeMin ?? null, queueAt: w?.queueAt ?? null,
+      queueNow: stageReading(stateRoot, c.stage, nowMs).queue, laneOverloaded: laneHosts && laneHosts.length ? over : null };
+  });
+}
+
+function readPipeline(stateRoot: string): PipelineView {
+  const p = join(stateRoot, 'pipeline-check', 'last.json');
+  if (!existsSync(p)) throw new Error(`${p} 없음`);
+  const j = JSON.parse(readFileSync(p, 'utf8')) as { row?: { at?: string; measures?: Record<string, number | null> } };
+  if (!j.row?.at || !j.row.measures) throw new Error('pipeline-check last.json 에 row.at · row.measures 없음');
+  return { at: j.row.at, measures: j.row.measures };
+}
+/** Each declared loop's last successful tick (graph_trigger_fires status done) ⊕ its newest fire's status · error. */
+function readTicks(stateRoot: string, graphs: readonly string[]): TickView[] {
+  const tr = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
+  const db = tr.openTriggerRegistry(stateRoot);
+  try {
+    return graphs.map((g): TickView => {
+      const done = db.query("SELECT max(updated_at) AS at FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done'").get(g) as { at: string | null } | null;
+      const last = db.query('SELECT status, error FROM graph_trigger_fires WHERE graph_id = ? ORDER BY updated_at DESC LIMIT 1').get(g) as { status: string; error: string | null } | null;
+      return { graph: g, lastDoneAt: done?.at ?? null, lastStatus: last?.status ?? null, lastError: last?.error ?? null };
+    });
+  } finally { db.close(); }
+}
+/** The world ledger's body counts per kind (eln world anomalies' fold) ⊕ the newest discovery sweep. */
+function readBodies(nowMs: number): BodiesView {
+  const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+  const wr = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+  const view = wr.foldWorld(rl.readResourceLedgerShared() as Parameters<typeof wr.foldWorld>[0], new Date(nowMs));
+  const kinds: Record<string, { live: number; zombie: number; unregistered: number; noOwner: number }> = {};
+  for (const a of view.actors) {
+    const k = (kinds[a.kind] ??= { live: 0, zombie: 0, unregistered: 0, noOwner: 0 });
+    if (a.state === 'live') k.live++; else if (a.state === 'zombie') k.zombie++; else if (a.state === 'unregistered') k.unregistered++;
+    if (a.registered && a.declaredState !== 'off' && !a.owner) k.noOwner++;
+  }
+  const sweptAt = view.sweeps.map(x => x.at).sort().pop() ?? null;
+  return { sweptAt, kinds };
+}
+
+/** LAUNCH-ON-LIVE-SUPPLY: the host views a body receipt is judged on — the guardian's own last probes (host-seen.json) ⊕ the registry ⊕
+ *  the RES lease ledger (no new probe here: liveness = what the guardian's pulse last reached). */
+export function liveHostViews(stateRoot: string, resRoot: string | null, nowMs: number): HostView[] {
+  const leases = resRoot ? readJson<Array<{ host: string; state: string; requestedAt: string; stoppedAt?: string }> | { leases?: Array<{ host: string; state: string; requestedAt: string; stoppedAt?: string }> }>(join(resRoot, 'leases.json'), []) : [];
+  const list = Array.isArray(leases) ? leases : leases.leases ?? [];
+  return readHosts(stateRoot, { probes: [], leases: list }, new Date(nowMs).toISOString(), false);
+}
+
+/** Every required family, once. */
+export function liveWorldInput(i: { stateRoot: string; resRoot: string | null; nowMs: number; hostLoadMax: number; registryDrift: number | null; tickGraphs?: readonly string[]; repoGit?: string;
+  hosts: LiveHostInputs; usage: { ts: number; accounts: ReadonlyArray<{ provider: string; account: string; usedPercent: number | null }> } | null }): WorldInput {
+  const at = new Date(i.nowMs).toISOString();
+  const hosts = guard(() => readHosts(i.stateRoot, i.hosts, at));
+  return {
+    desk: guard(() => readDesk(i.stateRoot)), spotGraph: guard(() => readSpotGraph(i.resRoot)), hosts,
+    accounts: guard(() => readAccounts(i.stateRoot, i.usage, i.nowMs)), clamps: guard(() => readClampViews(i.stateRoot, hosts, i.hostLoadMax, i.nowMs)),
+    registryDrift: i.registryDrift, nowMs: i.nowMs,
+    worktrees: guard(() => { if (!i.repoGit) throw new Error('worktrees.repo_git 없음'); const wt = require('../reap/worktree-reclaim.js') as typeof import('../reap/worktree-reclaim.js'); const ts = wt.listWorktrees(i.repoGit);
+      const byRoot: Record<string, number> = {}; for (const t of ts) { const k = t.path.split('/').slice(0, -1).slice(-3).join('/'); byRoot[k] = (byRoot[k] ?? 0) + 1; } return { total: ts.length, byRoot }; }),
+    pipeline: guard(() => readPipeline(i.stateRoot)), ticks: guard(() => readTicks(i.stateRoot, i.tickGraphs ?? [])), bodies: guard(() => readBodies(i.nowMs)),
+  };
+}
+
+/** The door executor: `eln` = this tree's CLI in this universe (spawnElanous — the universe stamp) · `ssh` = ssh BatchMode to the target. */
+export const liveDoorExec: DoorExec = (argv, o) => {
+  const [bin, ...rest] = argv;
+  const env = { ...process.env, ELANOUS_ACTOR: 'GUARDIAN' };
+  if (bin === 'eln') {
+    const se = require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js');
+    if (o.detach) {
+      const c = se.spawnElanous(rest, { env, detached: true, stdio: 'ignore' });
+      c.on('error', () => { /* the act row says pid */ });
+      c.unref();
+      return { status: c.pid ? 0 : null, out: c.pid ? `pid ${c.pid}` : 'no pid' };
+    }
+    const r = se.spawnElanousSync(rest, { env, encoding: 'utf8', timeout: o.timeoutSec * 1000 });
+    return { status: r.status, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}${r.error ? ` ${r.error.message}` : ''}` };
+  }
+  if (bin !== 'ssh') return { status: null, out: `door bin ${bin} 은 eln·ssh 만` };
+  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...rest], { encoding: 'utf8', timeout: o.timeoutSec * 1000, env });
+  return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? ` ${r.error.message}` : ''}` };
+};
+
+/** COS ⊕ GUARDIAN joint capacity ledger (대표 09:3x «COS 와 수호자 둘이서 전체 파이프라인 용량 결정과 집행»): one line per act — COS writes
+ *  demand · priority rows (role demand) · the guardian its supply · execution rows (role supply) · both read the one file. */
+export const capacityJointPath = (stateRoot: string): string => join(stateRoot, 'capacity', 'joint.jsonl');
+export interface AppendActResult { readonly jointOk: boolean; readonly jointError?: string }
+export function appendAct(stateRoot: string, row: ActRow | (OutcomeRow & { kind: 'outcome' })): AppendActResult {
+  mkdirSync(home(stateRoot), { recursive: true });
+  let jointOk = false;
+  let jointError: string | undefined;
+  try {
+    mkdirSync(dirname(capacityJointPath(stateRoot)), { recursive: true });
+    appendFileSync(capacityJointPath(stateRoot), `${JSON.stringify({ at: row.at, by: 'GUARDIAN', role: 'supply', ...('kind' in row ? { outcome: row.outcome, action: row.action, target: row.target } : { action: row.action, target: row.target, ok: row.ok, line: row.line.slice(0, 160) }) })}\n`);
+    jointOk = true;
+  } catch (err) {
+    jointError = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+  }
+  const stored = jointOk ? row : { ...row, jointOk: false, jointError };
+  appendFileSync(worldActionsPath(stateRoot), `${JSON.stringify(stored)}\n`);
+  return jointOk ? { jointOk } : { jointOk, jointError };
+}
+export function readActs(stateRoot: string, keep = 400): { acts: ActRow[]; judged: Set<string>; outcomes: OutcomeRow[] } {
+  let lines: string[] = [];
+  try { lines = readFileSync(worldActionsPath(stateRoot), 'utf8').trim().split('\n').slice(-keep); } catch { /* none yet */ }
+  const acts: ActRow[] = []; const outcomes: OutcomeRow[] = [];
+  for (const l of lines) { try { const j = JSON.parse(l) as ActRow & { kind?: string; actAt?: string }; if (j.kind === 'outcome') outcomes.push(j as unknown as OutcomeRow); else acts.push(j); } catch { /* skip */ } }
+  return { acts, judged: new Set(outcomes.map(o => `${o.action}:${o.target}:${o.actAt}`)), outcomes };
+}
+/** Judge the acts that are due (healed · no-effect · failed) against this pulse's table. */
+export function judgeActs(stateRoot: string, stillOffered: (a: string, t: string) => boolean, nowMs: number, afterMin: number): OutcomeRow[] {
+  const { acts, judged } = readActs(stateRoot);
+  const due = dueOutcomes(acts, judged, stillOffered, nowMs, afterMin);
+  for (const o of due) appendAct(stateRoot, { ...o, kind: 'outcome' });
+  return due;
+}
+export { runDoor };
+export function recordOnboard(stateRoot: string, host: string, at: string, ok: boolean, failed: readonly string[]): void {
+  writeJson(spotOnboardPath(stateRoot), { ...readJson<Record<string, unknown>>(spotOnboardPath(stateRoot), {}), [host]: { at, ok, failed } });
+}
+
+/** memory → reflex: healed outcomes become lessons (pattern world:<action>) · promote_after of one pattern = one learned.md item ·
+ *  the learned actions are read back as reflexes (knowhow text carries «[world:<action>]»). */
+export function learnFromOutcomes(stateRoot: string, outcomes: readonly OutcomeRow[], promoteAfter: number, now: Date): string[] {
+  if (!outcomes.some(o => o.outcome === 'healed')) return [];
+  const { fileAgentMemory, addLesson } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
+  const { worldLessonPattern } = require('./world-rows.js') as typeof import('./world-rows.js');
+  const mem = fileAgentMemory(stateRoot, 'guardian', 'OP');
+  const learned: string[] = [];
+  for (const o of outcomes.filter(x => x.outcome === 'healed')) {
+    const pattern = worldLessonPattern(o.action);
+    addLesson(mem, `[${pattern}] ${o.action} ${o.target} healed (act ${o.actAt} → judged ${o.at})`, pattern, 'GUARDIAN', now);
+    const count = mem.lessons().filter(x => x.pattern === pattern).length;
+    if (count >= promoteAfter && !mem.knowhow().text.includes(`[${pattern}]`)) {
+      mem.addKnowhow({ title: `[${pattern}] ${o.action} healed its row ${count}× — run it as a reflex`, situation: `the world row that offers ${o.action} healed after the act ${count} times`,
+        prescription: `run ${o.action} on its row at once (reflex · no brain turn) · the outcome is still judged after outcome_after_min`, kind: 'playbook', measure: 'eln loop guardian pulse --json · .elan.world' }, 'GUARDIAN', now);
+      learned.push(o.action);
+    }
+  }
+  return learned;
+}
+export function learnedReflexes(stateRoot: string): Set<string> {
+  try {
+    const { fileAgentMemory } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
+    const text = fileAgentMemory(stateRoot, 'guardian', 'OP').knowhow().text;
+    return new Set([...text.matchAll(/\[world:([a-z-]+)\]/gu)].map(m => m[1]!));
+  } catch { return new Set(); }
+}
