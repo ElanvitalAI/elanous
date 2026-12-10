@@ -102,9 +102,9 @@ test('JUD-LOOP-SIGN: the butler queue splits «judge now» — butler / JUD stay
   ] };
   const result = triageGreen('0.3.40', items, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [], butlerQueue });
   expect(result.counts).toEqual({ judge: 2, evidence: 1, supply: 0 });
-  expect(result.rows.judge.map((row) => [row.id, row.judge ?? null, row.butlerReason ?? null])).toEqual([['BUTLER-SIGNS', 'butler', null], ['SEC-CELL', 'JUD', 'security-4']]);
+  expect(result.rows.judge.map((row) => [row.id, row.judge ?? null, row.butlerReason ?? null])).toEqual([['BUTLER-SIGNS', 'butler', null], ['SEC-CELL', 'butler', 'security-4']]);
   expect(result.rows.evidence.map((row) => [row.id, row.reason])).toEqual([['X-E4', '#39905 merged + receipt · butler: missing — E4 cell: its own E4 evidence run']]);
-  expect(renderGreenTriage(result).split('\n')[1]).toBe('(a) judge now — merged + receipt: 2 (butler 1 · JUD 1)');
+  expect(renderGreenTriage(result).split('\n')[1]).toBe('(a) judge now — merged + receipt: 2 (butler 2 · JUD 0)');
 });
 
 test('JUD-LOOP-SIGN: no butler queue → judge rows unsplit (no lane) · a stale queue note is a warning', () => {

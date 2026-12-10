@@ -11,7 +11,7 @@
 import { contractFromGoal } from '../kit/goal-contract/index.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerRegistry } from '../graph-runner/in-process-registry.js';
 import {
-  cellPart, decomposePrompt, newLaneMemo, parseCellText, scoutCandidates, parsePlanText, planLanes, runLane, sizeGoal, verifyPlan, GOAL_DECOMPOSE_GRAPH_PATH,
+  cellPart, decomposePrompt, legacySubcellContract, newLaneMemo, parseCellText, scoutCandidates, parsePlanText, planLanes, runLane, sizeGoal, verifyPlan, GOAL_DECOMPOSE_GRAPH_PATH,
   type DecomposeGoal, type DecomposeLane, type DecomposePlan, type FleetDecomposePolicy, type LaneResult, type SizeVerdict, type SubCell,
 } from './fleet-decompose.js';
 import { decideMapReduce, loadMapReducePolicy, reduceRows, runMapReduceMap, type MapReducePolicy } from './map-reduce.js';
@@ -129,7 +129,12 @@ export function createFleetDecomposeHandlers(ports: FleetDecomposePorts, onRoute
     const goal = goalOf(ctx);
     const contract = contractFromGoal(goal);
     const v = verifyPlan(plan, policy, ports.pathState, goal.files ?? [], 'value' in contract ? contract.value : undefined);
-    const reasons = typeof parseError === 'string' ? [parseError, ...v.reasons] : [...v.reasons];
+    // a parent without a contract registers each sub-cell with the contract promoted from its sim line — a line that names no
+    // registered world/SCENE-ID is a re-plan reason here, not a register failure later (#43818 r4)
+    const legacy = 'missing' in contract && contract.missing
+      ? plan.subcells.filter((sub) => !legacySubcellContract(sub)).map((sub) => `${sub.id}: sim line must name a registered world and SCENE-ID («eln sim new <world>/<SCENE-ID>») — the parent has no goal contract`)
+      : [];
+    const reasons = [...(typeof parseError === 'string' ? [parseError] : []), ...v.reasons, ...legacy];
     if (reasons.length === 0) return { ok: true, outcome: 'ok', result: { ok: true, reasons: [], order: v.order, replans }, evidence: { handler: 'fleet-decompose-verify' } };
     if (replans >= policy.plan.maxReplans) return { ok: true, outcome: 'exhausted', result: { ok: false, reasons, order: [], replans }, evidence: { handler: 'fleet-decompose-verify', reasons } };
     replans += 1;

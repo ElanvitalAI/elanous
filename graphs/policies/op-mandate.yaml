@@ -1,0 +1,113 @@
+# OP organ mandate — the OP Elan is the federation's COO (close to CEO; the CEO sets the top goals) (내부 문서 `ELAN-COORDINATOR` §5 · cell OP-ELAN-THINK-LAYER).
+# Direction 12-09 09:0x: «the coordinator OP Elan = the federation's CEO and final owner · takes the guardian's diagnosis and keeps the
+# whole federation running · returns it to normal by the first principle (observe → cognize → heal) itself». This file is the brain
+# table's first row: what OP is accountable for, what it must read every tick, what it may do (each power bound to a real door) and
+# where it stops. A power whose door is missing is a missing organ — the tick files it as a cell, it never pretends to act.
+# The one source for the OP CEO tick (src/kit/op-mandate · no literal in code).
+apiVersion: elanous/op-mandate@1
+role: COO   # direction 12-09 09:3x: the CEO (the user) sets only the top goals; everything else runs the federation to them
+accountable: "A = CEO 가 정한 큰 목표(KPI 나무 최상위 · crown 지시)를 연방이 달성하게 운영 — 그 밖의 운영 결정(조직 · 하위 KPI · 신호 · 오더 · 용량)은 OP 권한"
+top_goals:   # read-only for OP: a change here (or a new crown directive) → the next tick re-plans sub-goals · roster · capacity; OP may only propose a change
+  source: throughput-targets      # graphs/policies/throughput-targets.yaml targets (the KPI tree's top)
+  crown_ledger: crown-directives  # crown directive rows (원문 지시)
+  op_may_change: false
+from: OP
+# ── observe: required inputs (a missing or stale input is an incident; the guardian's diagnosis missing is the first one) ──
+inputs:
+  guardian_diagnosis: { files: [loop-agents/guardian/last-pulse.json, loop-agents/fed-auditor/homeostasis/latest.md], fresh_min: 30, rank: 0 }
+  kpi_tree: { source: throughput-targets, fresh_min: 60, rank: 1 }
+  elan_reports:
+    fresh_min: 30
+    rank: 2
+    elans:   # address → tick file under <state>/loop-agents/ (the receivers OP orders)
+      TRAIN-MANAGER: train-manager/train-supervision.json
+      RUN-DOCTOR: run-doctor/last-tick.json
+      REVIEW-LOOP: review-loop/last-tick.json
+      COS: steward-mail/last-tick.json
+      GATE-DESK: gate-desk/last-tick.json
+      GUARDIAN: guardian/last-tick.json
+      BOTTLENECK-DOCTOR: bottleneck-doctor/last-tick.json
+      JUDGE-BUTLER: judge-butler/last-tick.json
+op_think: elan/organs/op/ceo-ticks.jsonl   # OP's own think layer = this tick's ledger (its age = OP alive)
+# ── powers (each = doors · a door with status missing = a missing-organ cell) ──
+powers:
+  reports:   { what: "연방 보고 수신 — 모든 엘란의 KPI·상태·처방 결과가 COS 로 모인다 · 보고 없는 엘란 = 사건", doors: [{ id: report-request, status: exists }] }
+  org:       { what: "조직 재편 — 엘란 생성 제안 · 병합 · 퇴역 · 주인 교체", doors: [{ id: org-change-ledger, status: missing }, { id: order, status: exists }] }
+  kpi:       { what: "KPI 재설정 — 최상위 목표 아래의 하위 목표값 · 주인 변경(최상위는 제안만)", doors: [{ id: kpi-target-pr, status: missing }] }   # until it exists, a KPI reset files a missing-organ cell
+  signals:   { what: "신호 체계 정비 — liaison-map 수정 · 주인 없는 신호 차단 · 역할 주소", doors: [{ id: liaison-pr, status: missing }] }
+  orders:    { what: "오더 — 각 엘란에 미션/처방 발행(역할 주소 · 기한 · 검증)", doors: [{ id: order, status: exists }, { id: missing-organ-cell, status: exists }] }
+  limit:     { what: "한계 — 되돌릴 수 없는 것(돈 · 보안 · 삭제)만 대표 카드", doors: [{ id: crown-card, status: exists }] }
+doors:   # argv for the installed eln · placeholders {to} {from} {due_min} {body} {title} {cell} {version}
+  report-request: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--body', '[OP · 보고 요청] {body}']
+  order: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--body', '[OP · 오더 · 기한 {due_min}분 · 다음 틱 검증] {body}']   # msg kind vocabulary = src/msg (no «order» kind) — the tag carries «order»
+  missing-organ-cell: ['release', 'checklist', 'add', '{cell}', '{title}', '--version', '{version}', '--owner', '{to}', '--body', '{body}']
+  crown-card: ['msg', 'post', '--from', '{from}', '--to', 'CROWN', '--kind', 'decision', '--body', '[OP · 비가역 결정 요청] {body}']
+order_due_min: 30
+# ── cognize: symptom → power → owner (first match per symptom · the largest deviation first) ──
+# severity orders the deviations (lower = first). A symptom seen on the previous tick and not cleared = L4 repeat → the order goes to
+# the next owner in `ladder` (the order's owner itself failing is the structure problem — L6).
+symptoms:
+  elans-down: { severity: 0, power: orders, owner: OP, order: "생존 점호 — 죽은 엘란을 점호 순서대로 되살림(수호자 → COS → 런 닥터 → 나머지) · 부활 문 사다리(revival.revive_ladder)를 다 쓴 뒤에만 런 닥터 → Director", ladder: [OP, OP, RUN-DOCTOR, CLAUDE-OP] }
+  guardian-diagnosis-missing: { severity: 0, power: orders, owner: RUN-DOCTOR, order: "수호자 틱 정지 — 재기동(트리거 굶주림·예외 반복 확인) · 그동안 OP 가 호스트 격리·임대만 대행", stand_in: [host-quarantine, lease], ladder: [RUN-DOCTOR, CLAUDE-OP] }
+  op-and-guardian-down: { severity: 0, power: orders, owner: RUN-DOCTOR, order: "수호자와 OP 사고 층이 함께 멈춤 — 둘 다 재기동 · Director 에 승계", ladder: [RUN-DOCTOR, CLAUDE-OP] }
+  # HQ move (standby promotion) is crown-level and irreversible in effect — only an HQ that does not answer or is rebooting earns it.
+  # Load alone never does (12-09 16:18 · 16:46: load/cpu ≥ 2 ordered «웜 스탠바이 승격» every tick · cell OP-CEO-TICK-OVERLOAD-DOOR).
+  hq-unresponsive: { severity: 1, power: orders, owner: GUARDIAN, order: "본부 무응답 — 웜 스탠바이 승격(HQ-STANDBY · 스탠바이 호스트는 수호자 원장) · 본부 일은 스탠바이로", ladder: [GUARDIAN, RUN-DOCTOR, CLAUDE-OP] }
+  hq-reboot: { severity: 1, power: orders, owner: GUARDIAN, order: "본부 재부팅 — 웜 스탠바이 승격(HQ-STANDBY · 스탠바이 호스트는 수호자 원장) · 본부 일은 스탠바이로", ladder: [GUARDIAN, RUN-DOCTOR, CLAUDE-OP] }
+  # overload = observe the top load causes (hq_overload.causes) and order each cause's owner door · never a promotion
+  hq-overload: { severity: 1, power: orders, owner: from-cause, order: "본부 과부하 — 원인 관측 뒤 원인별 주인 문으로 감량(승격 아님)", ladder: [from-cause, RUN-DOCTOR, CLAUDE-OP] }
+  guardian-brain-exhausted: { severity: 1, power: orders, owner: RUN-DOCTOR, order: "수호자 두뇌 창 소진 — 다른 공급자 두뇌로 전환(자리 모델 문)", ladder: [RUN-DOCTOR, CLAUDE-OP] }
+  guardian-harmful-act: { severity: 1, power: orders, owner: GUARDIAN, order: "수호자 행동 뒤 KPI 이탈 — 그 행동 되돌림 ⊕ 교훈 한 줄(낡은 관측 금지)", ladder: [GUARDIAN, RUN-DOCTOR, CLAUDE-OP] }
+  guardian-ledger-split: { severity: 2, power: orders, owner: GUARDIAN, order: "수호자 원장 분열(뷰 불일치 · 유령 호스트) — reconcile", ladder: [GUARDIAN, RUN-DOCTOR, CLAUDE-OP] }
+  guardian-no-acts: { severity: 2, power: orders, owner: GUARDIAN, order: "수호자 행동 0 반복 — 빠진 기관을 칸으로 발행", missing_organ: true, ladder: [GUARDIAN, CLAUDE-OP] }
+  top-goal-changed: { severity: 1, power: orders, owner: COS, order: "CEO 최상위 목표 변경 — 하위 목표 · 로스터 · 용량을 새 목표에 맞춰 재조정", ladder: [COS, OP, CLAUDE-OP] }
+  budget-overrun: { severity: 0, power: limit, owner: CROWN, order: "예산 초과·비가역 지출 — 대표 결정 카드", irreversible: true, ladder: [CROWN] }
+  elan-zombie: { severity: 3, power: org, owner: RUN-DOCTOR, order: "행동 없는 엘란(좀비) — 두뇌 교체 또는 퇴역(조직 변경 원장에 한 줄)", ladder: [RUN-DOCTOR, CLAUDE-OP] }
+  target-copy-drift: { severity: 3, power: kpi, owner: OP, order: "목표 사본 표류 — 정본 값으로 KPI 재설정", ladder: [OP, CLAUDE-OP] }
+  ownerless-signal: { severity: 3, power: signals, owner: COS, order: "주인 없는 신호 — 역할 주소 지정 · 발행 차단", ladder: [COS, OP, CLAUDE-OP] }
+  elan-report-missing: { severity: 3, power: reports, owner: COS, order: "보고 없는 엘란 — 보고 요청 · 다음 틱에도 없으면 런 닥터", ladder: [COS, RUN-DOCTOR] }
+  kpi-below-target: { severity: 4, power: orders, owner: from-stage, order: "KPI 이탈 — 단계 주인에게 오더", ladder: [from-stage, COS, CLAUDE-OP] }
+# guardian-no-acts: acts over the last N brain turns at most this many → no-acts
+no_acts: { turns: 48, acts_max: 2 }
+# HQ overload: load/cpu at or over load_per_cpu → rank the causes (value / min · at least 1 to count) and order the top `top` owners.
+# measure cpu = cores of the processes whose command matches `match` (first cause in this order wins a process · ps pcpu / 100);
+# measure worktrees = worktree dirs per seat under <HQ root>/worktrees.seats/<seat>/worktrees.sub ({subject} = the seat with the most).
+# No cause over its min → no_cause (the guardian reads its own diagnosis) — still no promotion.
+hq_overload:
+  load_per_cpu: 1.6
+  top: 3
+  worktrees: { seats: seats, sub: .claude/wt }   # under the HQ root (ELANOUS_HQ_ROOT · default the home HQ)
+  no_cause: { owner: GUARDIAN, order: "본부 과부하 · 원인 미관측 — 부하 원인 상위 3 관측(파일 감시 · worktree · 시험·게이트 · 손 TUI) 뒤 주인 문 · 승격 아님" }
+  causes:
+    worktrees:   { measure: worktrees, min: 40, owner: "{subject}", order: "worktree 정리 — {subject} 자리 .claude/wt {value}개 · 착지·닫힌 가지부터 제거(eln git worktree remove) · 승격 아님" }
+    tests-gates: { measure: cpu, match: "(bun test|bun run test|tsc( |$)|tsgo|self gate|pregate|vitest|jest)", min: 1.0, owner: GATE-DESK, order: "본부 시험·게이트 {value}코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님" }
+    file-watch:  { measure: cpu, match: "(fswatch|watchman|chokidar|fsevents|file-?watch|--watch( |$))", min: 1.0, owner: RUN-DOCTOR, order: "파일 감시 데몬 {value}코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님" }
+    hand-tuis:   { measure: cpu, match: '(^|/)(eln|elanous|codex|claude|agy|grok)(\.mjs)?( |$)', min: 2.0, owner: RUN-DOCTOR, order: "손 TUI {value}코어 — 멈춘·중복 손 세션 정리(정확한 PID · 턴 끝난 뒤 /exit) · 승격 아님" }
+# KPI stage owners for kpi-below-target (the pipeline stage → its A · liaison-map R&R)
+stage_owners: { review: REVIEW-LOOP, pregate: GATE-DESK, land: TRAIN-MANAGER, supply: DSP, release: RELEASE-ROCKET }
+# ── revival chain (direction 12-09 09:5x «the nexus only has to keep OP alive; OP then revives COS and the guardian itself») ──
+# R1 the HQ nexus watches OP's own tick (op_think) — older than op_stale_min → it restarts OP through nexus_door; failed restarts
+#    beyond nexus_attempts → the fallback (Director channel). R2 OP's tick after a gap (or any roll-call Elan down) = a roll call over
+#    `roll_call` (tick freshness). R3 the dead are revived in roll-call order through revive_door (guardian = body ⊕ brain supply first,
+#    then COS = demand and priority, then the run doctor, then the rest). R4 the next tick verifies (fresh ticks · diagnosis · KPI).
+revival:
+  tick_every_min: 15     # the op-ceo-tick cadence (graphs/triggers/op-ceo-tick.yaml */15) — MTTR is counted in these steps
+  op_stale_min: 30
+  nexus_attempts: 2
+  nexus_door: ['loop', 'trigger', 'tick']
+  op_trigger: op-ceo-tick   # the nexus watch runs only on hosts where this trigger is registered live (src/kit/op-mandate/nexus-watch.ts)
+  fallback: CLAUDE-OP
+  roll_call: [GUARDIAN, COS, RUN-DOCTOR, BOTTLENECK-DOCTOR, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER]
+  agents: { GUARDIAN: guardian, COS: steward-mail, RUN-DOCTOR: run-doctor, BOTTLENECK-DOCTOR: bottleneck-doctor, TRAIN-MANAGER: train-manager, REVIEW-LOOP: review-loop, JUDGE-BUTLER: judge-butler }
+  revive_door: ['loop', 'agent', '{agent}', 'tick']
+  # the revival chain before any mail (direction 12-09 13:5x «오더 메일이 첫 수단이면 안 된다»): attempt n uses revive_ladder[n]
+  # (agent tick → the registry's own path for its trigger: retry the missed window ⊕ one pass for that trigger); past the ladder the
+  # symptom's owner ladder continues (RUN-DOCTOR = stuck runs · locks · host/brain swap → Director).
+  revive_ladder:
+    - ['loop', 'agent', '{agent}', 'tick']
+    - ['loop', 'trigger', 'tick', '--only', '{trigger}']
+  # revive readback (OP-CEO-TICK-REVIVE-DETACHED · 12-09 15:5x): every revive act starts detached (all in parallel) and is read back for
+  # this many seconds — an early non-zero exit is the act's rc (with its log tail), a live child = rc 0 (tick file advanced = «beat»,
+  # else the next CEO tick verifies freshness). Never an inline full agent tick under the door bound (rc 143 · 12-09 14:46 · 15:08 · 15:32).
+  readback_sec: 3
+  triggers: { GUARDIAN: guardian, COS: steward-mail, RUN-DOCTOR: run-doctor-agent, BOTTLENECK-DOCTOR: bottleneck-doctor, TRAIN-MANAGER: train-manager-agent, REVIEW-LOOP: review-loop-agent, JUDGE-BUTLER: judge-butler }

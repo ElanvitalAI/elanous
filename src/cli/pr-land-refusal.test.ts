@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { classifyPrLandRefusal, mayLaunchPrLandDriftRepair, observeDirectPrLandRefusal, observePrLandRefusal } from './pr-land-refusal.js';
+import { classifyPrLandRefusal, mayLaunchPrLandDriftRepair, observeDirectPrLandRefusal, observePrLandRefusal, resolvePrLandRefusal } from './pr-land-refusal.js';
 import { readJourneyEdge } from '../self-dev/graph-journey-route.js';
 import { debug } from '../debug/log.js';
 import { runPrLand } from './pr-cli.js';
@@ -266,5 +266,56 @@ test('LAND-DRIFT-AUTOREPAIR-LIVE simulator bounds real launch decisions and meas
     if (previousCardId === undefined) delete process.env[PR_LAND_CARD_ID_ENV]; else process.env[PR_LAND_CARD_ID_ENV] = previousCardId;
     debug.setDiagEnabled(previousDiagEnabled);
     debug.setFileEnabled(previousFileEnabled);
+  }
+});
+
+test('LAND-NO-SPIN-1: baseline-failing-focused refusal returns class baseline-debt with non-empty next and prFault false', () => {
+  const injectedMessages = [
+    '✗ pregate: baseline-failing-focused (2 fail on head, same 2 fail on main)',
+    'STOP baseline failure-name diff: pre-existing main failure',
+    'STOP focused 원문 불명/실패: 64 pass 4 fail',
+  ];
+  for (const msg of injectedMessages) {
+    const verdict = resolvePrLandRefusal(msg);
+    expect(verdict.class).toBe('baseline-debt');
+    expect(verdict.prFault).toBe(false);
+    expect(verdict.next.trim().length).toBeGreaterThan(0);
+    expect(verdict.owner.trim().length).toBeGreaterThan(0);
+  }
+
+  const viaContext = resolvePrLandRefusal('✗ pregate: focused test suite red', { refusalClass: 'baseline-failing-focused' });
+  expect(viaContext.class).toBe('baseline-debt');
+  expect(viaContext.prFault).toBe(false);
+  expect(viaContext.next.trim().length).toBeGreaterThan(0);
+
+  // Every land refusal class (known + unknown) carries a non-empty next field.
+  for (const [line, context] of cases) {
+    const v = resolvePrLandRefusal(line, context);
+    expect(v.next.trim().length).toBeGreaterThan(0);
+  }
+  for (const [line] of observedLandRefusals) {
+    const v = resolvePrLandRefusal(line);
+    expect(v.next.trim().length).toBeGreaterThan(0);
+  }
+
+  // observeDirectPrLandRefusal records baseline-debt refusal edges with non-empty next and prFault=false.
+  const rows: Array<{ event: string; data?: Record<string, unknown> }> = [];
+  const off = debug.registerSink({ name: 'pr-land-baseline-debt-test', emit: (row) => {
+    if (row.event === 'graph-edge-taken') rows.push(row as { event: string; data?: Record<string, unknown> });
+  } });
+  try {
+    observeDirectPrLandRefusal(injectedMessages[0]!);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.data).toMatchObject({
+      from: 'merge',
+      on: 'refusal',
+      label: 'other',
+      to: 'next-move',
+      refusalClass: 'baseline-debt',
+      prFault: false,
+    });
+    expect(String(rows[0]!.data?.next ?? '').trim().length).toBeGreaterThan(0);
+  } finally {
+    off();
   }
 });

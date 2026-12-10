@@ -226,7 +226,9 @@ export function candidateTriggerYaml(row: HostScheduleRow, policy: HostScheduleP
     loop: {
       title: `host schedule: ${row.graphId}`,
       managed_by: 'trigger-registry',
-      owner: 'OP',
+      // OP-SENDERS-REROUTE (12-09): a moved crontab line is run-supervised by the guardian (candidate supervisors) — its
+      // graph-outcome alarms page the guardian, not OP's box
+      owner: 'GUARDIAN',
       description: `Moved from crontab line ${row.line} (HOST-SCHEDULE-INTERNAL · ${row.rule}: ${row.reason}).`,
       scope: row.bucket,
       trigger: { cron: row.cron, ...(row.timeZone ? { time_zone: row.timeZone } : {}) },

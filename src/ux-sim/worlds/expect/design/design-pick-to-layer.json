@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-PICK-TO-LAYER": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Browser-tab element selection converts into a rendered Design layer DOM with styles, bounds, and source binding without network access."
+    }
+  }
+}

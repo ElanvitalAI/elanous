@@ -1,0 +1,14 @@
+# HETERO-M1-VERB-ON-HAND-TAB-1
+schema: 1
+world: verb-on-hand-tab
+scenarios:
+  - { id: VERB-ON-HAND-TAB-L1-WATCH, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L1-RESEARCH, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L1-DECIDE, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L1-MAKE, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L1-EXECUTE, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L1-VERIFY, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L1-REMEMBER, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L2-TAB-DEATH, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L2-APPROVAL-WAIT, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }
+  - { id: VERB-ON-HAND-TAB-L2-FROZEN-SCREEN, module: src/ux-sim/sim-world/hands/verb-on-hand-tab-recovery.ts }

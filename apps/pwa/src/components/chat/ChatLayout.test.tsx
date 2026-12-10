@@ -969,3 +969,22 @@ test('DESKTOP-SIMPLE-MODE Running: the turn\'s conversation is running from its 
   await act(async () => { turns[2]!.reject(new Error('aborted')); });
   expect(ids()).toEqual([]);
 });
+
+// DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — a conductor result joins this very conversation (once per id) and stays there.
+test('a conductor note joins its own conversation once and never another one', async () => {
+  const { switchSession } = await mount({ acp: true });
+  const send = async (detail: unknown) => { await act(async () => { (globalThis.window as Window).dispatchEvent(new CustomEvent('elanous:conductor-note', { detail })); }); };
+  const shown = () => (tree!.root.findByType(ChatHistory).props.messages as Array<{ id: string; role: string; text: string }>).map(({ id, role, text }) => ({ id, role, text }));
+  const note = { id: 'm-conductor-1', text: 'claude · Waiting for you\ncodex · Running', sessionId: 'session-1' };
+  await send(note);
+  await send(note);
+  await send({ id: 'm-conductor-2', text: 'from another chat', sessionId: 'session-2' });
+  await send({ id: 7, text: 'bad', sessionId: 'session-1' });
+  await send({ id: 'm-conductor-3', text: 'no conversation' });
+  expect(shown()).toEqual([{ id: 'm-conductor-1', role: 'assistant', text: 'claude · Waiting for you\ncodex · Running' }]);
+  await switchSession('session-2');
+  await send({ id: 'm-conductor-4', text: 'late note of the first chat', sessionId: 'session-1' });
+  expect(shown().some((message) => message.id === 'm-conductor-4')).toBe(false);
+  await send({ id: 'm-conductor-5', text: 'this chat', sessionId: 'session-2' });
+  expect(shown().filter((message) => message.id.startsWith('m-conductor')).map((message) => message.id)).toContain('m-conductor-5');
+});

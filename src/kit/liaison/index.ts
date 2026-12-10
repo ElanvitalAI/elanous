@@ -246,6 +246,8 @@ export interface Situation {
   readonly readyCells: number | null; readonly awaitingPregate: number | null; readonly judgeWaitMin: number | null;
   readonly openIncidents: number | null;
   readonly reviewWaiting?: number | null; readonly reviewSlots?: number | null;
+  /** REVIEW-WAITING-KPI-DEAD-ROWS-3 — exhausted review heads counted beside the active wait, same policy and head key. */
+  readonly reviewDeadRows?: number | null;
   /** RAIL-ACTOR-LEDGER — the newest install-kind row of the rail stage ledger (kit/stage-ledger) · absent = not read. */
   readonly lastInstall?: { readonly at: string; readonly host: string; readonly kind: string; readonly outcome: string; readonly actor: string | null; readonly target: string | null } | null;
   /** REVIEW-STAGE-ONE-LEDGER (SITUATION-REVIEW-QUEUE) — live queue summary from the ONE review stage ledger. */

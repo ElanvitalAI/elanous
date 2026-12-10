@@ -15,6 +15,16 @@
       "expect": "green",
       "reason": "A test-universe train completion followed by queue loss is recovered by the guardian patrol.",
       "greenSince": "2026-12-08"
+    },
+    "land/ELAN-IMMUNE-VACCINE-LIVE": {
+      "expect": "green",
+      "reason": "A federation with an empty immune memory is armed by the shipped vaccine and restores the first lost car.",
+      "greenSince": "2026-12-09"
+    },
+    "land/ELAN-IMMUNE-VACCINE-LIVE-EDGE": {
+      "expect": "green",
+      "reason": "A vaccine whose proof commit is not in history leaves the memory unarmed and performs no treatment.",
+      "greenSince": "2026-12-09"
     }
   }
 }

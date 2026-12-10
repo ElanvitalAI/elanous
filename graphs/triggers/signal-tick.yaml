@@ -1,0 +1,41 @@
+# SIGNAL-TICK-EXTERNAL-RECEPTORS slice 2 (P0 · A=GUARDIAN · TC co-owner toolchain · 대표 12-09 19:1x «신호 생성 tick 을 외부 검색까지»).
+# One tick for every receptor declared in graphs/policies/signal-receptors.yaml (runner src/kit/signal-receptors) — each receptor keeps
+# its own cadence inside the tick, so this cron is only the heartbeat. Output = <stateRoot>/signals/external.jsonl (elans read it via
+# readPerception with freshness) ⊕ tick-last.json (this goal · stale receptor count). No mail per signal. No shadow mode.
+graph_id: signal-tick
+version: 1
+# KPI-OWNERS (D18): the one supervisor accountable for what this detector sees — 바깥 세계 수용체 — 수호자 (signal_receptor_stale).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 수호자 · 신호 tick — 외부 수용체(도구 사슬 릴리스 · 공급자 상태 · 시장 거시) → 신호 원장 한 장
+  root: 수호자
+  managed_by: trigger-registry
+  # TWO-TIER-CLOCK-REFLEX-THINK: collect · diff · rule severity = the sense (reflex) lane — LLM 0 · its own concurrency.
+  # The slice-3 high-candidate LLM judge belongs to the think lane. An unknown key is ignored by older registries.
+  lane: reflex
+  description: >-
+    Every 15 min (LLM 0): run each due receptor (feed adapters 0 credits · cli-json/omni-crawl under per-receptor and daily
+    credit caps), dedupe against the ledger, classify by rule, append normalized signal rows routed to TC / GUARDIAN / invest,
+    and write one «unmeasured» row per SLO window for a receptor whose last ok run is too old. Demote with the guardian.
+  owner: GUARDIAN
+  trigger:
+    cron: '4,19,34,49 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/signals/tick-last.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 2
+    backoff_sec: [120]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:signal-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

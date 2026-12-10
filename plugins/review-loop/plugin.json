@@ -18,7 +18,8 @@
           "agent": "../../graphs/loop-agents/review-loop/agent.yaml",
           "trigger": "../../graphs/triggers/review-loop-agent.yaml",
           "kpis": [
-            "review_waiting"
+            "review_waiting",
+            "review_capsule_success_ratio"
           ]
         }
       ]

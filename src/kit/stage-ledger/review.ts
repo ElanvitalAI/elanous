@@ -254,6 +254,7 @@ export interface ReviewStageEntry extends ReviewProof {
   readonly edge: readonly string[];
   readonly rejected: readonly RejectedFinding[];
   readonly securityFindings: readonly string[];
+  readonly securityReviewed?: boolean;
   readonly overload: boolean;
   readonly failed: boolean;
   readonly failureReason: string | null;
@@ -336,6 +337,9 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       rejected: state === 'result' && meta.rejected !== undefined ? rejectedOf(meta.rejected) : prev?.rejected ?? [],
       ...readReviewProof(state === 'result' ? meta : { ...prev }),
       securityFindings: state === 'result' && meta.securityFindings !== undefined ? strsOf(meta.securityFindings) : prev?.securityFindings ?? [],
+      securityReviewed: state === 'result'
+        ? meta.securityReviewed === true || (strOrNull(meta.scope) ?? prev?.scope) === 'security-4'
+        : prev?.securityReviewed,
       overload: state === 'result' ? meta.overload === true : prev?.overload ?? false,
       failed: state === 'result' ? meta.failed === true : prev?.failed ?? false,
       failureReason: state === 'result' ? strOrNull(meta.failureReason) : prev?.failureReason ?? null,
@@ -580,6 +584,7 @@ export function recordReviewResult(
       edge: proof.findings ? proof.findings.filter(f => f.class === 'edge').map(f => f.text) : input.edge ?? [],
       rejected: input.rejected ?? [],
       securityFindings,
+      securityReviewed: input.securityFindings !== undefined,
       ...proof,
       overload: input.overload === true,
       failed: !input.refused && (input.failed === true || !input.reviewed),
@@ -902,6 +907,7 @@ export function projectLegacyReviewResult(entry: ReviewStageEntry): Record<strin
     respondedModel: entry.model ?? entry.reviewer,
     model: entry.model ?? entry.reviewer,
     securityFindings: entry.securityFindings.map((s) => ({ kind: 'security', text: s })),
+    securityReviewed: entry.securityReviewed === true,
     mustFix: [...entry.must],
     shouldFix: [...entry.edge],
     disposition: entry.disposition,

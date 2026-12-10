@@ -177,23 +177,57 @@ export function supplyRow(ready: number | null, kpi: Pick<WorkerKpi, 'idle'> | n
 }
 
 // ── stage clamp (ladder ② input cut — the stage allocator's ceiling, lowered for a while) ────────────────────────────────
-export interface StageClamp { readonly stage: string; readonly cap: number; readonly until: string; readonly why: string; readonly at: string; readonly from: number | null }
+/** `knob` = the GUARDIAN knob-ledger row id of this clamp (kit/elan-ledger) — a reverted / frozen knob lifts the clamp at the read. */
+export interface StageClamp { readonly stage: string; readonly cap: number; readonly until: string; readonly why: string; readonly at: string; readonly from: number | null; readonly knob?: string }
 export const stageClampPath = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian', 'stage-clamp.json');
 export function readClamps(stateRoot: string): StageClamp[] { return readJson<StageClamp[]>(stageClampPath(stateRoot), []); }
-export function activeClamps(stateRoot: string, nowMs: number): Record<string, number> {
+export function activeClamps(stateRoot: string, nowMs: number, lifted: (knob: string) => boolean = () => false): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const c of readClamps(stateRoot)) if (Date.parse(c.until) > nowMs) out[c.stage] = Math.min(out[c.stage] ?? Infinity, c.cap);
+  for (const c of readClamps(stateRoot)) if (Date.parse(c.until) > nowMs && !(c.knob && lifted(c.knob))) out[c.stage] = Math.min(out[c.stage] ?? Infinity, c.cap);
   return out;
 }
-/** One step down from the stage's current cap (floor 1) until `untilMs`. A tighter live clamp is kept. Pure decision + write. */
-export function writeClamp(stateRoot: string, input: { stage: string; current: number | null; step: number; untilMs: number; why: string; at: string }, nowMs: number): StageClamp {
+/** One step down from the stage's current cap (never below `floor` · default 1) until `untilMs`. A tighter live clamp is kept. Pure decision + write. */
+export function writeClamp(stateRoot: string, input: { stage: string; current: number | null; step: number; untilMs: number; why: string; at: string; floor?: number; knob?: string }, nowMs: number): StageClamp {
   const live = readClamps(stateRoot).filter(c => Date.parse(c.until) > nowMs);
   const prev = live.find(c => c.stage === input.stage);
   const base = prev ? prev.cap : input.current;
-  const cap = Math.max(1, (base ?? 1 + input.step) - input.step);
-  const row: StageClamp = { stage: input.stage, cap, until: new Date(input.untilMs).toISOString(), why: input.why, at: input.at, from: prev?.from ?? input.current };
+  const cap = Math.max(Math.max(1, input.floor ?? 1), (base ?? 1 + input.step) - input.step);
+  const row: StageClamp = { stage: input.stage, cap, until: new Date(input.untilMs).toISOString(), why: input.why, at: input.at, from: prev?.from ?? input.current, ...(input.knob ? { knob: input.knob } : {}) };
   writeJson(stageClampPath(stateRoot), [...live.filter(c => c.stage !== input.stage), row]);
   return row;
+}
+
+// ── host clamp (GUARDIAN-CLAMP-PER-HOST · 12-09 19:46 KST 출처: one overloaded lane host — load 60 on 18 cores — clamped the WHOLE
+//    test stage 6→4 for an hour while the other lane hosts and the spots sat idle). An overloaded host closes ITS lane room for a
+//    while (the stage-slots allocator reads it as not routable and opens a spare host · the consumer read drops it from the host
+//    order at once); the stage cap is cut only when every lane host is clamped. Expiry is the undo; a reverted knob lifts it.
+export interface HostClamp { readonly stage: string; readonly host: string; readonly until: string; readonly why: string; readonly at: string; readonly knob?: string }
+export const hostClampPath = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian', 'host-clamp.json');
+export function readHostClamps(stateRoot: string): HostClamp[] { return readJson<HostClamp[]>(hostClampPath(stateRoot), []); }
+/** stage → the hosts clamped now (a lifted knob = not clamped). */
+export function activeHostClamps(stateRoot: string, nowMs: number, lifted: (knob: string) => boolean = () => false): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const c of readHostClamps(stateRoot)) if (Date.parse(c.until) > nowMs && !(c.knob && lifted(c.knob))) (out[c.stage] ??= []).includes(c.host) || out[c.stage]!.push(c.host);
+  return out;
+}
+/** Close one host's room in one stage's lane until `untilMs` (a live row of the same stage ⊕ host is renewed). Pure decision + write. */
+export function writeHostClamp(stateRoot: string, input: { stage: string; host: string; untilMs: number; why: string; at: string; knob?: string }, nowMs: number): HostClamp {
+  const live = readHostClamps(stateRoot).filter(c => Date.parse(c.until) > nowMs);
+  const row: HostClamp = { stage: input.stage, host: input.host, until: new Date(input.untilMs).toISOString(), why: input.why, at: input.at, ...(input.knob ? { knob: input.knob } : {}) };
+  writeJson(hostClampPath(stateRoot), [...live.filter(c => !(c.stage === input.stage && c.host === input.host)), row]);
+  return row;
+}
+/** Pure: the consumer read under the host clamps — the clamped hosts leave the host order and take their slots with them, never
+ *  below `floor`. Every lane host clamped → the read is unchanged (nowhere else to route · the stage clamp is the cut then). */
+export function applyHostClamps<T extends { cap: number; hostOrder: string[]; why: string }>(slots: T, clamped: readonly string[], floor: number): T {
+  if (!clamped.length || !slots.hostOrder.length) return slots;
+  const left = slots.hostOrder.filter(h => !clamped.includes(h));
+  if (left.length === slots.hostOrder.length || !left.length) return slots;
+  const gone = [...new Set(slots.hostOrder.filter(h => clamped.includes(h)))];
+  // the clamped hosts' share of the slots (the host order lists a host once per slot it gives · a shorter list = an even share)
+  const share = Math.round(slots.cap * (slots.hostOrder.length - left.length) / slots.hostOrder.length);
+  const cap = Math.max(Math.min(slots.cap, floor), slots.cap - share);
+  return { ...slots, cap, hostOrder: left, why: `${slots.why} · 수호자 호스트 닫기 ${gone.join('·')}${cap < slots.cap ? ` ${slots.cap}→${cap}` : ''}` };
 }
 /** The ceilings with the clamps applied (min). Pure. */
 export function clampCeilings<T extends string>(ceilings: Partial<Record<T, number>>, clamps: Readonly<Record<string, number>>): Partial<Record<T, number>> {

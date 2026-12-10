@@ -38,6 +38,8 @@ export interface OrganGenerationOwner {
 
 export interface OrganFacts {
   readonly generationOwner?: OrganGenerationOwner;
+  /** Snapshot accompanying the land-stage formation source, including unknown values. */
+  readonly landStage?: import('./sources.js').LandStageObservation;
   readonly liveUnits?: readonly import('./live.js').LiveUnit[];
   /** Units the source lists as still open (a refused PR …). null = the source could not be read this tick. */
   readonly pending: ReadonlyArray<{ readonly id: string; readonly since: string; readonly files?: readonly string[]; readonly role?: string }> | null;

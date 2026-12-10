@@ -219,7 +219,7 @@ export function registerFederationCommands(program: Command): void {
     .option('--json', 'JSON rows')
     .action(async (opts: { file?: string; json?: boolean }) => {
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');
-      const findings = [...await federationLintLive(opts.file), ...coordinatorTickLint(effectiveInstanceRoot())];
+      const findings = [...await federationLintLive(opts.file), ...coordinatorTickLint(effectiveInstanceRoot()), ...retiredLiveAgentLint(effectiveInstanceRoot())];
       if (opts.json) console.log(JSON.stringify(findings, null, 2));
       else { for (const f of findings) console.log(`${f.level === 'error' ? '✗' : '⚠'} ${f.code} · ${f.message}`); const stages = stageLedgerSummaryLine(); if (stages) console.log(stages); console.log(`federation lint: ${findings.filter(f => f.level === 'error').length} error · ${findings.filter(f => f.level === 'warning').length} warning`); }
       if (findings.some(f => f.level === 'error')) process.exitCode = 1;
@@ -262,6 +262,23 @@ export async function federationLintLive(file?: string): Promise<import('../fede
     ...liaisonLint(org, book),
     ...opInboundBudgetLint(),
   ];
+}
+
+/** TRIGGER-REVIVE-DOOR: a loop agent that starts live while its trigger row is retired never ticks (12-09 tc/ux/mk-super-agent). */
+function retiredLiveAgentLint(stateRoot: string): import('../federation/lint.js').LintFinding[] {
+  const reg = require('../loops/trigger-registry.js') as typeof import('../loops/trigger-registry.js');
+  const { parse } = require('yaml') as typeof import('yaml');
+  const { readdirSync, existsSync } = require('node:fs') as typeof import('node:fs');
+  if (!existsSync(reg.triggerRegistryPath(stateRoot))) return [];
+  const dir = join(REPO, 'graphs', 'loop-agents');
+  const agents = readdirSync(dir).filter(id => !id.startsWith('_')).flatMap(id => {
+    try {
+      const y = parse(readFileSync(join(dir, id, 'agent.yaml'), 'utf8')) as { levels?: { start?: unknown }; wake?: { registered_as?: unknown } };
+      return [{ id, trigger: typeof y.wake?.registered_as === 'string' ? y.wake.registered_as : id, levelStart: typeof y.levels?.start === 'string' ? y.levels.start : null }];
+    } catch { return []; }
+  });
+  const db = reg.openTriggerRegistry(stateRoot);
+  try { return reg.retiredLiveAgentFindings(reg.listTriggers(db), agents); } finally { db.close(); }
 }
 
 function coordinatorTickLint(stateRoot: string): import('../federation/lint.js').LintFinding[] {

@@ -22,7 +22,7 @@ manifest:
     facts: []
   provides:
     agent: rail-canary
-    kpis: [canary_fail_to_rollback_minutes, false_rollbacks]
+    kpis: [canary_fail_to_rollback_minutes, false_rollbacks, thread_observe_lag_min, thread_ladder_lag_min]
     nodes: []   # tier ② is the shared kind canary.check — nothing agent-specific
 identity:
   id: rail-canary
@@ -77,9 +77,20 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   escalate_after_min: 15         # its own KPI breach (a regression not rolled back) lasting this → one L0 card (the runtime ladder)
   heartbeat_every_min: 5
   subject_lost_ticks: 3          # install.json / pack unreadable this many ticks → reattach proposal to the L0
+  # LOOP-V4-WAVE2-RAIL-CANARY (COS v4 #42029): main tick completes inside tick_budget_sec; regression confirmation & rollback ladder run in worker threads.
+  tick_budget_sec: 90            # main decision tick wall-clock budget (observe + plan + worker dispatch/collect)
+  heavy_floor_sec: 15            # stop inline retries / defer ladder execution to worker when less than this remains
+  thread_observe_budget_sec: 45  # probe read & verification slice inside tick_budget_sec
+  thread_ladder_budget_sec: 30   # regression confirmation & restart/rollback ladder worker slice
+  thread_observe_lag_target_min: 10  # KPI: probe / verification thread lag target
+  thread_ladder_lag_target_min: 15   # KPI: regression / rollback ladder worker lag target
+  thread_backlog_ticks: 3        # consecutive ticks over lag target → incident to threads.incident_owner
+  canary_stall_after_min: 15     # no main tick this long = stalled → RUN-DOCTOR incident loop-stalled:rail-canary
 kpis:
   - { name: canary_fail_to_rollback_minutes, at_most: $policies.fail_to_rollback_max_min, unit: "분" }
   - { name: false_rollbacks, at_most: $policies.false_rollbacks_max, unit: "회", from: { file: canary.json, path: kpi.false_rollbacks } }
+  - { name: thread_observe_lag_min, tier: info, at_most: $policies.thread_observe_lag_target_min, unit: "분", from: { file: canary.json, path: threadKpi.observeLagMin } }
+  - { name: thread_ladder_lag_min, tier: info, at_most: $policies.thread_ladder_lag_target_min, unit: "분", from: { file: canary.json, path: threadKpi.ladderLagMin } }
 done_when:
   - "감시 창 안의 회귀마다 이전 빌드로 되돌림 ⊕ OP 카드 한 장 (또는 한도 · 대상 불명 카드)"
   - "되돌림마다 verify_min 안에 판정(fixed · false)"
@@ -108,6 +119,14 @@ wake:
       max_wait_min: 5
       on_max_wait: fire
   failure: { goal_deadline_min: 10, max_attempts: 2, backoff_sec: [60] }
+# LOOP-V4-WAVE2-RAIL-CANARY (kit/loop-threads · COS v4 #42029): main tick decides within budget; regression confirmation & rollback ladder run in worker threads.
+threads:
+  incident_owner: RUN-DOCTOR
+  stall_after_min: $policies.canary_stall_after_min
+  backlog_ticks: $policies.thread_backlog_ticks
+  list:
+    - { id: observe, mode: in-tick, budget_sec: $policies.thread_observe_budget_sec, lag_target_min: $policies.thread_observe_lag_target_min, what: "빌드 교체 감시 ⊕ 탐침 측정 ⊕ 되돌림 검증(verify_min)" }
+    - { id: ladder, mode: in-tick, budget_sec: $policies.thread_ladder_budget_sec, lag_target_min: $policies.thread_ladder_lag_target_min, what: "회귀 확인 ⊕ 재기동(restart) ⊕ 되돌림(rollback) 사다리 워커 실행" }
 body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
   entry_node: observe
   terminal_nodes: [done]
@@ -127,7 +146,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the rollback is executed, not proposed (OP gets the card after it)
   executes: [restart, rollback]
   undo: { rollback: restore-build, restart: observe-only }   # a restart re-runs the same build — nothing to reverse
-  limits: [rollbacks_per_sha_max, watch_window_min, confirm_reads, verify_min, max_per_tick, cooldown_min, restart_settle_min]
+  limits: [rollbacks_per_sha_max, watch_window_min, confirm_reads, verify_min, max_per_tick, cooldown_min, restart_settle_min, tick_budget_sec, heavy_floor_sec, thread_observe_budget_sec, thread_ladder_budget_sec, thread_backlog_ticks, canary_stall_after_min]
   respect_hold: true   # an active HOLD on cell RAIL (or *) → no rollback this tick (journal «held» · retried next tick)
 voice:   # «방금 레일 괜찮아?» — one LLM turn when spoken to (role router · coordinator) · facts = the probe lines
   channel: loop:rail-canary
@@ -139,7 +158,10 @@ memory:
 budget:
   llm_turns_per_hour: 6
 levels:
-  start: live
+  # OP 12-09 19:1x: the trigger rail-canary-agent was retired by the 12-09 census (empty KPI · 0 actions) and its duty — roll a
+  # regressed installed build back within 10 min — moved into rail-watch (RAIL-WATCH-ROLLBACK · graphs/policies/rail-watch.yaml):
+  # detect and act in one place. This agent says so (lint trigger-retired-live-agent).
+  start: off
   values: [live, L1, shadow, off]
 
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)

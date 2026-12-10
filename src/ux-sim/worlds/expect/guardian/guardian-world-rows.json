@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-WORLD-ROWS-DISASTERS": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL: 12-09 incident shapes become world rows → delegated door acts (or incidents) → the world recovers.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

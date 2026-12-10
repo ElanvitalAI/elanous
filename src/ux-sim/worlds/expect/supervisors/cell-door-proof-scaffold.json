@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-DOOR-PROOF-SCAFFOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "CELL-DOOR-PROOF-SCAFFOLD: eln work cell new writes contract ⊕ scene scaffold ⊕ E4; eln work cell check refuses a head whose contract scene is unregistered/red, by name"
+    }
+  }
+}

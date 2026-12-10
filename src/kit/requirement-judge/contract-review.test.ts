@@ -1,0 +1,154 @@
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Command } from 'commander';
+import { registerTaskReadCommands } from '../../cli/tasks-read-cli.js';
+import type { TasksCliDeps } from '../../cli/tasks-cli.js';
+import { runTick } from '../../judge-butler/body.js';
+import { collectPrFacts } from '../../judge-butler/collector.js';
+import { fileMemory } from '../../judge-butler/memory.js';
+import { writeTaskCards } from '../../task-agent/task-hand.js';
+import { contractDocumentBlock, type GoalContract } from '../goal-contract/index.js';
+import { simSummariesInText } from './sim-evidence.js';
+import { resourceFacts } from '../resource-facts/facts.js';
+import { stageLedgerPath } from '../stage-ledger/index.js';
+import { recordReviewResult, REVIEW_STAGE } from '../stage-ledger/review.js';
+import { liveReviewIo } from '../stage-ledger/review-live.js';
+import { contractReviewEvidence } from './contract-review.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+import { addItem, setItem } from '../../release-loop/checklist.js';
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
+});
+
+test('judge signing and PR card both require a security result for that PR and head', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'contract-review-'));
+  roots.push(root);
+  const io = liveReviewIo(root)!;
+  const pr = 62793;
+  const head = 'a'.repeat(40);
+  const cellId = 'SEC-RESULT';
+  const scenario = 'SETTLED-FORMULA-ONE';
+  const proof = { kind: 'sim', ref: `supervisors/${scenario}`, status: 'exists' } as const;
+  const contract: GoalContract = {
+    contract: 'goal-contract@1',
+    sim: { device: 'supervisors', status: 'exists' },
+    core: [{ id: 'C1', claim: 'The result is bound to the head', security4: 'none', proof }],
+    edges: [{ id: 'E1', case: 'A different head', expect: 'pinned', proof }],
+    universe: [{ id: 'U1', universe: 'test', event: 'Load the review ledger', proof }],
+  };
+  const model = resourceFacts().review.primary;
+  const now = new Date('2026-12-07T00:00:00Z');
+  const record = (number: number, sha: string, securityFindings?: string[]) => {
+    expect(recordReviewResult(io, {
+      pr: number, head: sha, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model,
+      reviewed: true, verdict: 'pass', securityFindings,
+    }, now).ok).toBe(true);
+  };
+  record(pr, head);
+  record(pr + 1, head, []);
+  record(pr, 'b'.repeat(40), []);
+
+  const summary = {
+    schema: 'sim-world.summary/1', runId: `${pr}-${head.slice(0, 12)}-fixture`,
+    scenarios: [1, 2, 3, 4, 5].flatMap(seed => ['legacy', 'graph'].map(engine =>
+      ({ scenario, world: 'supervisors', engine, seed, verdict: 'pass' }))),
+  };
+  const body = `칸: ${cellId}\n\n${contractDocumentBlock(contract)}\n\n\`\`\`json\n${JSON.stringify(summary)}\n\`\`\`\n`;
+  const files = ['src/kit/requirement-judge/contract-review.test.ts'];
+  const receipt = { head, dir: root, host: 'fixture', rawDir: root, focused: files, focusedExit: 0 };
+  const status = { number: pr, head, base: 'main', draft: false, state: 'MERGED' as const, title: cellId, author: 'fixture', body, files };
+  let cell: import('../../judge-butler/done-when.js').CellIn = { id: cellId, status: 'yellow', title: cellId, contract, evidence: `#${pr}` };
+  const facts = () => collectPrFacts([pr], {
+    merged: new Map([[pr, head]]), landedHead: () => head, prMeta: () => status,
+    receipt: () => ({ ...receipt, focusedFiles: 1, focused: { pass: 1, fail: 0 } }),
+    cells: [cell], security: () => [],
+    contractReview: (number, sha) => contractReviewEvidence(root, number, sha),
+  });
+  const tick = () => runTick({ now, version: '9.9.9', cells: [cell], prFacts: facts(), holds: [], blocks: [], hands: [] }, {
+    memory: fileMemory(root), merged: new Set([pr]), freshFacts: facts, readCell: () => cell,
+    sign: (_id, evidence) => { cell = { ...cell, status: 'green', updatedBy: 'JUDGE-BUTLER', evidence }; },
+    expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
+    simSummaries: () => simSummariesInText(body), doorHoldMs: 0,
+  });
+
+  const taskStatePath = join(root, 'tasks.json');
+  const id = 'ta-security-result';
+  writeTaskCards(taskStatePath, [{ id, status: 'landed', createdAt: now.toISOString(), text: cellId, history: [], pr }]);
+  const reads: NonNullable<TasksCliDeps['cardSettlementReads']> = {
+    stateRoot: root, prNow: async () => status, receipt: () => receipt, security: () => [],
+  };
+  const show = async (json = false) => {
+    const lines: string[] = [];
+    const cli = new Command().exitOverride();
+    registerTaskReadCommands(cli, { taskStatePath, cardSettlementReads: reads, output: line => lines.push(line), registerSink: async () => undefined });
+    await cli.parseAsync(['tasks', 'show', id, ...(json ? ['--json'] : [])], { from: 'user' });
+    return lines;
+  };
+  const refused = await tick();
+  expect(refused.signed).toEqual([]);
+  expect(refused.signRefused).toContainEqual({ cell: cellId, why: 'Complete security review' });
+  expect(await show()).toContain('Next: Complete security review');
+  expect(JSON.parse((await show(true))[0]!).settlement).toEqual({
+    settled: false, missing: ['security'], next: 'Complete security review',
+  });
+
+  record(pr, head, []);
+  expect(contractReviewEvidence(root, pr, head)).toEqual({ reviewCoreClear: true, securityClear: true });
+  const approved = await tick();
+  expect({ signed: approved.signed, refused: approved.signRefused }).toEqual({ signed: [cellId], refused: [] });
+  expect(await show()).toContain('Next: Settled');
+
+  writeFileSync(stageLedgerPath(root, REVIEW_STAGE), '{broken');
+  const unavailable = 'settlement evidence unavailable: review ledger corrupt JSON at line 1';
+  const nextLine = (await show()).find(line => line.startsWith('Next: '));
+  expect(nextLine).toStartWith(`Next: ${unavailable}`);
+  expect(JSON.parse((await show(true))[0]!).settlement).toEqual({ settled: 'unknown', next: nextLine?.slice('Next: '.length) });
+}, 20_000);
+
+test('the PR card judges every PR the cell cites and says unknown when a PR state is unreadable (#43819 review must-fix)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'contract-review-multi-'));
+  roots.push(root);
+  setElanousConfigDir(root);
+  try {
+    const io = liveReviewIo(root)!;
+    const [a, b] = [62801, 62802];
+    const head = 'c'.repeat(40);
+    const proof = { kind: 'sim', ref: 'supervisors/SETTLED-FORMULA-ONE', status: 'exists' } as const;
+    const contract: GoalContract = {
+      contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'Both PRs are reviewed at their heads', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'Second PR unreviewed', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Show the card', proof }],
+    };
+    const model = resourceFacts().review.primary;
+    // PR A is fully reviewed; PR B (cited on the same cell) has no review at all
+    expect(recordReviewResult(io, { pr: a, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model, reviewed: true, verdict: 'pass', securityFindings: [] }, new Date()).ok).toBe(true);
+    addItem('9.9.9', { id: 'MULTI', title: 'multi', dispatchKind: 'code', contract });
+    setItem('9.9.9', 'MULTI', { evidence: `#${a}\n#${b}` }, 'OP');
+    const taskStatePath = join(root, 'tasks.json');
+    writeTaskCards(taskStatePath, [{ id: 'ta-multi', status: 'landed', createdAt: new Date().toISOString(), text: 'MULTI', history: [], pr: a, checklistVersion: '9.9.9', checklistId: 'MULTI' }]);
+    const status = (n: number) => ({ number: n, head, base: 'main', draft: false, state: 'MERGED' as const, title: 'MULTI', author: 'fixture', body: '', files: ['src/cli/tasks-card-show.ts'] });
+    const show = async (prNow: (n: number) => Promise<ReturnType<typeof status> | null>) => {
+      const lines: string[] = [];
+      const cli = new Command().exitOverride();
+      registerTaskReadCommands(cli, { taskStatePath, output: line => lines.push(line), registerSink: async () => undefined,
+        cardSettlementReads: { stateRoot: root, prNow, receipt: () => null, security: () => [] } });
+      await cli.parseAsync(['tasks', 'show', 'ta-multi', '--json'], { from: 'user' });
+      return JSON.parse(lines[0]!).settlement as { settled: boolean | 'unknown'; missing?: string[]; next: string };
+    };
+    const both = await show(async n => status(n));
+    expect(both.settled).toBe(false);
+    expect(both.missing).toContain('review_core');
+    // a card PR the cell does not cite is not judged — only the bound set (A·B) counts, as in the judge
+    writeTaskCards(taskStatePath, [{ id: 'ta-multi', status: 'landed', createdAt: new Date().toISOString(), text: 'MULTI', history: [], pr: 62899, checklistVersion: '9.9.9', checklistId: 'MULTI' }]);
+    const unbound = await show(async n => status(n));
+    expect(unbound.missing).toEqual(both.missing);
+    writeTaskCards(taskStatePath, [{ id: 'ta-multi', status: 'landed', createdAt: new Date().toISOString(), text: 'MULTI', history: [], pr: a, checklistVersion: '9.9.9', checklistId: 'MULTI' }]);
+    const unread = await show(async n => (n === b ? null : status(n)));
+    expect(unread).toEqual({ settled: 'unknown', next: `PR state unreadable: #${b} — evidence not judged` });
+  } finally { resetElanousConfigDir(); }
+}, 20_000);

@@ -70,3 +70,26 @@ modes:
   transition_ms: 200
   chat_height_ratio: 0.45
   right_width_ratio: 0.36
+  # DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT (대표 12-08 · §4f) — one conversation, a view per mode. `conductor` = the turn carries
+  # the open terminal cells and the cell tools (send · summary · suggest) are on; `plain` = neither. Read by
+  # apps/pwa/src/lib/conductor-view.ts (max_cells is clamped to cells.max_cells).
+  chat: { chat_view: plain }
+  terminal: { chat_view: conductor }
+  conductor:
+    max_cells: 6
+    tail_lines: 3
+    # The conductor's one line when no terminal cell is open (its tools stay off).
+    empty_note: Open a terminal cell to conduct it from here.
+# DESKTOP-UI-SCALE (polish goal 12-08) — the desktop window's text and UI size (Settings → Display). The scale sets the
+# root font size (Tailwind sizes are rem, so text, spacing and controls grow together). A saved value outside [min, max]
+# is clamped; no saved value = `default`. Below `narrow_window_px` the effective scale is capped at `narrow_max` so a small
+# window keeps its layout. Read by apps/pwa/src/lib/ui-scale.ts.
+ui_scale:
+  default: 1.125
+  min: 0.85
+  max: 1.5
+  # The slider's step; default and narrow_max sit on the min + k·step grid (the parser checks it).
+  step: 0.025
+  narrow_window_px: 1024
+  narrow_max: 1.15
+  storage_key: elanous.desktop.uiScale.v1

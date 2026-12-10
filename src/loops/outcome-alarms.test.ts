@@ -1,5 +1,5 @@
 // OUTCOME-DONE-ALARMS — «done» is not an outcome: land-graph (ready but 0 landed for 30 min) · release (cut-at + 5 min, no
-// run) · op-bulletin (BULLETIN-NOW.md older than 45 min) → ONE card to the owner and OP per episode. Fake clocks and probes,
+// run) · op-bulletin (BULLETIN-NOW.md older than 45 min) → ONE card to the owner and COS (the OP organ intake) per episode. Fake clocks and probes,
 // a temp registry, literal expectations.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { bulletinOutcome, landOutcome, liveOutcomeProbes, releaseOutcome, type OutcomeProbe, type OutcomeReading } from './outcome-alarms.js';
-import { listOutcomes, openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
+import { alarmSeat, listOutcomes, openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 import { loopTone, triggersListLines } from '../els/loop-agents.js';
 import { initialListState } from '../els/list-scroll.js';
 
@@ -65,8 +65,8 @@ describe('outcome readings', () => {
   });
 });
 
-describe('alarm card: owner ⊕ OP, once per episode (dedupe)', () => {
-  test('land graph: bad for < 30 min → no card; at 30 min → one card to TC and OP; still bad → no second card; recover then bad again → new card', async () => {
+describe('alarm card: owner ⊕ COS (the OP organ intake · OP-SENDERS-REROUTE), once per episode (dedupe)', () => {
+  test('land graph: bad for < 30 min → no card; at 30 min → one card to TC and COS; still bad → no second card; recover then bad again → new card', async () => {
     let reading: OutcomeReading = landOutcome({ landedRecent: 0, readyNotLanded: 4 });
     registerTrigger(db, decl('land-graph', 'TC'));
     const h = harness({ 'land-graph': () => reading });
@@ -74,9 +74,9 @@ describe('alarm card: owner ⊕ OP, once per episode (dedupe)', () => {
     h.at(29); await tickTriggers(db, h.deps);
     expect(h.cards).toEqual([]);
     h.at(30); const events = await tickTriggers(db, h.deps);
-    expect(h.cards.map(c => c.to)).toEqual(['TC', 'OP']);
+    expect(h.cards.map(c => c.to)).toEqual(['TC', 'COS']);
     expect(h.cards[0]!.body).toBe('[graph-outcome alarm] land-graph: the loop reports done but its outcome is landed 0/30m · ready 4 — 4 PRs ready to land (every gate passes) but 0 landed in 30+ min · check: eln loop trigger watch land-graph');
-    expect(events.filter(e => e.event === 'outcome-alarm')).toEqual([{ graphId: 'land-graph', event: 'outcome-alarm', detail: 'landed 0/30m · ready 4 → TC:msg#1 OP:msg#2' }]);
+    expect(events.filter(e => e.event === 'outcome-alarm')).toEqual([{ graphId: 'land-graph', event: 'outcome-alarm', detail: 'landed 0/30m · ready 4 → TC:msg#1 COS:msg#2' }]);
     h.at(32); await tickTriggers(db, h.deps);
     h.at(90); await tickTriggers(db, h.deps);
     expect(h.cards.length).toBe(2);
@@ -89,12 +89,12 @@ describe('alarm card: owner ⊕ OP, once per episode (dedupe)', () => {
     expect(h.cards.length).toBe(4);
   });
 
-  test('release: missing-run alarms at once; owner OP gets ONE card (no duplicate cc); same version never re-alarms', async () => {
+  test('release: missing-run alarms at once; an OP-owned trigger gets ONE card at COS (no duplicate cc); same version never re-alarms', async () => {
     registerTrigger(db, decl('release-rocket', 'OP'));
     const now = (): Date => new Date(T0);
     const h = harness({ 'release-rocket': n => releaseOutcome({ now: n, released: '0.3.36', schedules: [{ version: '0.3.37', cutAt: new Date(now().getTime() - 5 * 60_000).toISOString() }], hasRun: () => false }) });
     await tickTriggers(db, h.deps);
-    expect(h.cards.map(c => c.to)).toEqual(['OP']);
+    expect(h.cards.map(c => c.to)).toEqual(['COS']);
     expect(h.cards[0]!.body).toContain('missing-run: 0.3.37');
     h.at(2); await tickTriggers(db, h.deps);
     h.at(4); await tickTriggers(db, h.deps);
@@ -181,9 +181,20 @@ describe('sim world: a seeded federation evening (seeds 1–5 · 2-min ticks · 
         h.at(min); await tickTriggers(db, h.deps);
       }
       expect(h.cards.length).toBe(expected * 2);
-      expect(h.cards.every((c, i) => c.to === (i % 2 === 0 ? 'TC' : 'OP'))).toBe(true);
+      expect(h.cards.every((c, i) => c.to === (i % 2 === 0 ? 'TC' : 'COS'))).toBe(true);
       db.query('DELETE FROM graph_trigger_registry').run();
       db.query('DELETE FROM graph_trigger_outcomes').run();
     });
   }
+});
+
+describe('alarmSeat — per-row alarm cards never page OP (12-09 memo «same failure across N launches» leak)', () => {
+  test('a moved host schedule → GUARDIAN · other OP rows → COS (or the cc override) · a named owner stays', () => {
+    const host = { ...decl('cron-feed-sync-1112-749b', 'OP'), supervisor: 'guardian',
+      goal: { kind: 'file-mtime' as const, path: '{stateRoot}/loops/host-schedule/cron-feed-sync-1112-749b.stamp' } };
+    expect(alarmSeat(host)).toBe('GUARDIAN');
+    expect(alarmSeat(decl('op-row', 'op'))).toBe('COS');
+    expect(alarmSeat(decl('op-row', 'OP'), 'brd')).toBe('BRD');
+    expect(alarmSeat(decl('tc-row', 'TC'))).toBe('TC');
+  });
 });

@@ -1000,10 +1000,16 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     let handed: { ok: boolean; reason?: string };
     try { handed = await baton.hand(`update-all migration to ${pinnedSha.slice(0, 12)}`, oldPids, chosen); }
     catch (error) { handed = { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
-    if (!handed.ok) { await skipOp(`acting-unhealthy (hand refused: ${safe(handed.reason ?? 'unknown')})`); return; }
-    deps.progress?.(`OP lease handed to ${safe(chosen)}${chosen === baton.acting ? '' : ` (fallback: ${safe(baton.acting)} ${pending.has(baton.acting) ? 'still restarting' : 'unhealthy'})`} · migrating OP`);
+    const ambiguousIdentity = !handed.ok && /ambiguous identity/i.test(handed.reason ?? '');
+    if (!handed.ok && !ambiguousIdentity) { await skipOp(`acting-unhealthy (hand refused: ${safe(handed.reason ?? 'unknown')})`); return; }
+    if (handed.ok) {
+      deps.progress?.(`OP lease handed to ${safe(chosen)}${chosen === baton.acting ? '' : ` (fallback: ${safe(baton.acting)} ${pending.has(baton.acting) ? 'still restarting' : 'unhealthy'})`} · migrating OP`);
+    } else {
+      // Acting seat is already verified healthy; when the caller's socket credential is ambiguous, still restart OP instead of leaving it on an old build.
+      deps.progress?.(`OP baton hand refused (${safe(handed.reason ?? 'ambiguous identity')}); migrating OP with ${safe(chosen)} healthy`);
+    }
     for (const pane of deferredOp.splice(0)) await requestPane(pane);
-    if (!pending.has('OP')) { try { await baton.giveBack('OP migration was not started'); } catch { /* lease expires on its own */ } }
+    if (handed.ok && !pending.has('OP')) { try { await baton.giveBack('OP migration was not started'); } catch { /* lease expires on its own */ } }
   };
   const deadline = deps.now() + timeoutMs;
   // OP alone may run past the deadline (bounded) while its baton or its own restart is unresolved.

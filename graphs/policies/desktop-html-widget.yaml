@@ -1,0 +1,32 @@
+# DESKTOP-HTML-WIDGET-INLINE-RENDER (대표 12-08 23:4x «HTML 을 보여주는 위젯 자체가 바로 화면 결과물이 채팅 안에서 보여야 한다 ·
+# 내장 브라우저는 더 자세히 볼 뿐») — every number of the chat's HTML report card (apps/pwa/src/components/chat/blocks/
+# HtmlArtifactCard.tsx · apps/pwa/src/lib/html-inline-render.ts) and of the daemon's snapshot of an HTML artifact
+# (src/work-canvas/artifact-snapshot.ts · GET /v1/artifacts/<id>/snapshot). A malformed file throws at load (no fallback numbers).
+version: 1
+
+inline:
+  # The card spans the chat's width (a message carrying a report is not held to the prose column · apps/pwa globals.css);
+  # its height follows the page's own height (the page reports it) — at least min_height_px, at most max_height_px and
+  # max_viewport_pct of the window's height (mbpo 12-08 W2: 766×420 = 45% of the chat · 43% of the height was too small).
+  # Past the cap the page scrolls inside the card.
+  min_height_px: 160
+  max_height_px: 2400
+  max_viewport_pct: 60
+  # Until the page says how tall it is (or when it never says — a page whose own CSP blocks the reporter): the cap.
+  default_height_px: 2400
+  # The report's HTML is read and drawn in the card itself (srcdoc) — a page bigger than this is framed by address instead.
+  srcdoc_max_bytes: 4194304
+  # Reading the report's HTML: past this the card stops waiting and falls back (snapshot · framed by address).
+  fetch_timeout_ms: 8000
+
+snapshot:
+  # The daemon draws the artifact in headless Chrome once per file version and serves the PNG (the card's last fallback).
+  width_px: 1280
+  height_px: 1600
+  # Scripts (charts) get this much page time before the capture.
+  settle_ms: 3000
+  timeout_ms: 20000
+  # Kept under <instance root>/artifacts/<cache_dir>; one PNG per file version.
+  cache_dir: snapshots
+  # At most this many pictures are kept (the oldest go first) — one per file version adds up otherwise.
+  cache_max_files: 200

@@ -1,4 +1,4 @@
-import { expect, test, mock } from 'bun:test';
+import { expect, test, mock, spyOn } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -206,14 +206,18 @@ test('live restart adapter reaches seat-control migrate for a bound hand', async
   const root = mkdtempSync(join(tmpdir(), 'worker-restart-'));
   const calls: string[] = [];
   const child = await import('node:child_process');
+  const seatControl = await import('../../cli/seat-control-cli.js');
   mock.module('node:child_process', () => ({ ...child, execFile: (_bin: string, _args: string[], _opts: unknown, cb: (err: Error | null, out: string) => void) => cb(new Error('offline'), '') }));
-  mock.module('../../cli/seat-control-cli.js', () => ({ runSeatControl: async (seat: string, action: string) => { calls.push(`${seat}:${action}`); return { status: 'success' }; } }));
+  const control = spyOn(seatControl, 'runSeatControl').mockImplementation(async (seat, action) => {
+    calls.push(`${seat}:${action}`);
+    return { status: 'success' };
+  });
   try {
     const card = loadCard('run-doctor');
     const ports: AgentPorts = { memory: fileAgentMemory(root, card.id, card.supervisor), post: () => null, beat: () => {} };
     await liveWorkerWatchDeps(card, ports, root, async () => census()).doors.restart('stalled');
     expect(calls).toEqual(['HAND-1:migrate']);
-  } finally { mock.restore(); rmSync(root, { recursive: true, force: true }); }
+  } finally { control.mockRestore(); mock.restore(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('wrong kind and unreadable registry never invoke a contract door', async () => {

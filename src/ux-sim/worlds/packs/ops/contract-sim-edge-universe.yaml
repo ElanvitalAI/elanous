@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: CONTRACT-SIM-EDGE-UNIVERSE
-    module: src/ux-sim/sim-world/ops/contract-sim-edge-universe.ts

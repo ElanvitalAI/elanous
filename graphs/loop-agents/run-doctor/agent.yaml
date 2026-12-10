@@ -168,6 +168,8 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: diagnose, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, default: true }
   - { id: retry-other-host, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: diagnose }
   - { id: overlap-notice, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: retry-loop, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: card-loop-owner }
+  - { id: card-loop-owner, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }
   - { id: safe-approve, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: deadline-card }
   - { id: retarget-hand, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: deadline-card }
   - { id: deadline-card, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }

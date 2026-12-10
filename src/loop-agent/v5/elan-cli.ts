@@ -184,13 +184,39 @@ async function runDoctorUp(stateRoot: string): Promise<boolean> {
   return !!p && residentStatus(stateRoot, p.supervisor.agent, Date.now(), p.supervisor.freshMin) === 'up';
 }
 
+interface TestUniverseSimConfig {
+  readonly locations?: Readonly<Record<string, string>>;
+  readonly organs?: readonly string[];
+  readonly host?: import('../../worker/fleet-batch.js').BatchHost;
+  readonly prReady?: Readonly<Record<string, PrReadyInfo>>;
+  readonly greenDir?: string;
+  readonly fault?: { readonly target?: 'organ' | 'judge'; readonly reason: string } | null;
+  readonly summary?: string;
+}
+
+function loadElanTestSimConfig(cfgDir: string, stateRoot: string): TestUniverseSimConfig | null {
+  for (const dir of [cfgDir, stateRoot]) {
+    const file = join(dir, 'elan-test-sim.json');
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as TestUniverseSimConfig;
+    } catch { /* ignore unreadable fixture */ }
+  }
+  return null;
+}
+
 async function runOne(template: string, opts: { goal: string; doneWhen: string[]; item: string[]; area: string[]; reuse: string | null; json: boolean; approve?: string[] }): Promise<number> {
   const area: Record<string, string> = {};
   for (const kv of opts.area) { const i = kv.indexOf('='); if (i > 0) area[kv.slice(0, i)] = kv.slice(i + 1); }
   // ELAN-HINT-FREE-KPI: what the person handed in outside the world (approvals) — area keys and steer notes the Elan adds itself
   const hints = (opts.approve ?? []).map((a) => ({ kind: 'approval' as const, from: 'cli', text: a }));
   const opened = await openTemplateElan(template, { goal: opts.goal, doneWhen: opts.doneWhen, items: opts.item, area, owner: 'cli', reuse: opts.reuse, hints }, { approve: opts.approve ?? [] });
-  if ('refused' in opened) { console.error(`eln elan: ${opened.refused}`); return 1; }
+  if ('refused' in opened) {
+    if (opts.json) console.log(JSON.stringify({ template, verdict: 'failed', reason: opened.refused, refused: opened.refused }));
+    else console.error(`eln elan: ${opened.refused}`);
+    return 1;
+  }
   const h = opened.handle;
   try {
     process.on('SIGINT', () => h.stop('SIGINT'));
@@ -240,9 +266,18 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
   const stateRoot = liveStateRoot();
   // the world's memory universe = the contract's (a --config-dir / --test run is not «prod» — 12-03 gcp4)
   const wd = await elanWorkdirResolver();
-  const { world: minimal } = await core(stateRoot, cwd, wd.resolve('probe', cwd).universe, wd.bodyRoots);
+  const universe = wd.resolve('probe', cwd).universe;
+  const { getElanousConfigDir } = await import('../../elanous-config-dir.js');
+  const testSim = universe !== 'prod' ? loadElanTestSimConfig(getElanousConfigDir(), stateRoot) : null;
+  const { world: minimal } = await core(stateRoot, cwd, universe, wd.bodyRoots);
   // a plain folder is no repo: the world names none (the body works in its own contract dir)
-  const world = inCheckout ? await withGuideWorkdir(stateRoot, minimal) : await plainFolderGuideWorld(stateRoot, minimal);
+  const baseWorld = inCheckout ? await withGuideWorkdir(stateRoot, minimal) : await plainFolderGuideWorld(stateRoot, minimal);
+  const world = testSim ? {
+    ...baseWorld,
+    ...(testSim.host ? { host: testSim.host } : {}),
+    ...(testSim.organs ? { organs: testSim.organs } : {}),
+    ...(testSim.locations ? { locations: { ...baseWorld.locations, ...testSim.locations } } : {}),
+  } : baseWorld;
   const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'));
   try {
     // WORKER-UNIFY-ONE-DOOR — the organs an Elan grows go through the one assignment door (brain pick · cell lease · row).
@@ -251,7 +286,28 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
       const parts = liveAssignParts();
       return parts.policy ? fleetDoor({ policy: parts.policy, store: parts.store, silenceMin: parts.silenceMin, now: () => Date.now() }) : undefined;
     })();
-    const base = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver()], ...(door ? { door } : {}) });
+    let simClockMs = Date.now();
+    let simSpawnCount = 0;
+    const simDrivers: import('../../worker/fleet.js').FleetDriver[] = testSim
+      ? world.organs.map((driverId) => ({
+          id: driverId,
+          async spawn(input, _p, emit) {
+            const seq = ++simSpawnCount;
+            const unitMatch = /\bunit:\s*([^\n]+)/u.exec(input.goal ?? '');
+            const unit = unitMatch?.[1]?.trim() ?? 'unit';
+            const fault = testSim.fault?.target === 'organ' ? testSim.fault : null;
+            setTimeout(() => emit({
+              kind: 'result',
+              ok: !fault,
+              summary: fault ? fault.reason : (testSim.summary ?? `PR ${unit} ready; pregate green`),
+            }), 0);
+            return { ref: `${driverId}-sim-${seq}`, registryId: `organ:${driverId}-sim-${seq}`, adopt: false };
+          },
+          async collect() { return {}; },
+          async stop(ref) { return `stopped ${ref}`; },
+        }))
+      : [createChildHarnessFleetDriver()];
+    const base = createWorkerFleet({ store, drivers: simDrivers, ...(door ? { door } : {}) });
     // the organ's brain choice rides every organ this Elan grows: params.model (the registry row · the door's lease row) ⊕ the run
     // contract's ELANOUS_LLM_MODEL (the body's `eln agent` model — child-harness argv has no --model; 12-04 gcp4: the `eln-model`
     // runtime argv puts --provider before `agent`, which `eln` refuses) — never a raw vendor CLI (claude:/agy: = their ACP adapter)
@@ -271,6 +327,18 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
     const remote = configuredElanRemote(stateRoot);
     const { installedOrganPacks, packTemplatesDir } = await import('../../kit/elan-organ/organ-packs.js');
     const plugin = installedOrganPacks(stateRoot).find(p => join(packTemplatesDir(p.pkg), template) === dir)?.plugin;
+    const judge: import('./elan-life.js').DoneWhenJudge = testSim
+      ? async (check, ctx) => {
+          if (testSim.fault?.target === 'judge') return { ok: false, evidence: testSim.fault.reason };
+          const { pregateGreenDir } = await import('../../commitment/pregate-receipt-dir.js');
+          const greenDir = testSim.greenDir ?? pregateGreenDir();
+          return createPrReadyJudge(async (unit) => {
+            const info = testSim.prReady?.[unit];
+            if (!info) throw new Error(`no simulated PR fixture for ${unit}`);
+            return info;
+          }, greenDir)(check, ctx);
+        }
+      : prReadyJudge;
     const h = await startElan(req, {
       ...(remote ? { remote } : {}),
       template: lint.compiled, fleet, ...(overflowFleet ? { overflowFleet } : {}), worldGuide: null, minimalWorld: () => world,
@@ -278,8 +346,10 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
       secrets: () => null, skills: () => null, env: process.env,
       // approval cards: the steps the person named with --approve (node id, with or without «ask-») · any other card stops the run
       // (an organ part's cards go through the organ's ask desk instead — one ask per question for the whole organ · ELAN-ORGAN-ASK-DEDUPE)
-      approval: opts.approval ?? { ask: async (c) => (approve.some(a => a === c.node || `ask-${a}` === c.node) ? 'approved' : null) }, now: () => new Date(), judge: prReadyJudge,
-      sleep: (ms) => new Promise(r => setTimeout(r, ms)),
+      approval: opts.approval ?? { ask: async (c) => (approve.some(a => a === c.node || `ask-${a}` === c.node) ? 'approved' : null) },
+      now: testSim ? () => new Date(simClockMs) : () => new Date(),
+      judge,
+      sleep: testSim ? async (ms) => { simClockMs += ms; await new Promise(r => setTimeout(r, 0)); } : (ms) => new Promise(r => setTimeout(r, ms)),
       log: (event, data) => { try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loops.elan', event, data); } catch { /* logging never blocks */ } },
       holder: `cli-${process.pid}-${randomUUID().slice(0, 8)}`,
       // the contract is read from the world (receptor) — never from goal text or PATH

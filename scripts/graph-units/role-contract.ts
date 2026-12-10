@@ -1,4 +1,5 @@
-import { edgeMapOf, type GraphTemplateSpec } from '../../src/self-implement/graph-yaml.js';
+import { parse as parseYaml } from 'yaml';
+import { edgeMapOf, parseGraphTemplateYaml, type GraphTemplateSpec } from '../../src/self-implement/graph-yaml.js';
 
 /** Roles are supplied separately because the graph parser does not retain a node role. */
 export interface RoleContractInput {
@@ -6,9 +7,23 @@ export interface RoleContractInput {
   readonly roles: Readonly<Record<string, string | undefined>>;
   /** Node IDs at which a required deliverable is produced. */
   readonly requiredDeliverables: readonly string[];
+  /** True for read-only observation units whose nodes truthfully declare non-driver roles (`observer` or `verifier`). */
+  readonly observationOnly?: boolean;
+  /** Nodes whose contract restricts tools to read-only observation; cannot truthfully claim `driver`. */
+  readonly readOnlyNodes?: Readonly<Record<string, boolean>>;
 }
 
-export function validateRoleContract({ graph, roles, requiredDeliverables }: RoleContractInput): string[] {
+function isValidRole(role: string): role is 'driver' | 'observer' | 'verifier' {
+  return role === 'driver' || role === 'observer' || role === 'verifier';
+}
+
+export function validateRoleContract({
+  graph,
+  roles,
+  requiredDeliverables,
+  observationOnly = false,
+  readOnlyNodes = {},
+}: RoleContractInput): string[] {
   const errors: string[] = [];
   const nodes = new Set(graph.nodes.map(node => node.nodeId));
   const edges = edgeMapOf(graph);
@@ -26,18 +41,30 @@ export function validateRoleContract({ graph, roles, requiredDeliverables }: Rol
   for (const node of graph.nodes) {
     const role = roles[node.nodeId];
     if (role === undefined || role === '') errors.push(`Node ${node.nodeId} is missing a role`);
-    else if (role !== 'driver' && role !== 'observer') errors.push(`Node ${node.nodeId} has invalid role ${role}`);
+    else if (!isValidRole(role)) errors.push(`Node ${node.nodeId} has invalid role ${role}`);
+    else if (role === 'driver' && readOnlyNodes[node.nodeId]) {
+      errors.push(`Read-only node ${node.nodeId} cannot claim role driver`);
+    } else if (role === 'driver' && observationOnly) {
+      errors.push(`Observation-only node ${node.nodeId} cannot claim role driver`);
+    }
   }
   for (const id of Object.keys(roles)) {
     if (!nodes.has(id)) errors.push(`Role references unknown node ${id}`);
   }
   const reachable = walk([graph.entryNode]);
+  if (observationOnly) {
+    for (const id of requiredDeliverables) {
+      if (!nodes.has(id) || !reachable.has(id)) errors.push(`Required deliverable ${id} is unreachable`);
+    }
+    return errors;
+  }
   const drivers = graph.nodes.filter(node => roles[node.nodeId] === 'driver');
   const withoutDriver = walk([graph.entryNode], true);
   for (const node of graph.nodes) {
-    if (roles[node.nodeId] === 'observer' && !drivers.some(driver =>
+    const role = roles[node.nodeId];
+    if ((role === 'observer' || role === 'verifier') && !drivers.some(driver =>
       reachable.has(driver.nodeId) && driver.nodeId !== node.nodeId && walk([driver.nodeId]).has(node.nodeId))) {
-      errors.push(`Observer ${node.nodeId} has no upstream driver`);
+      errors.push(`${role === 'observer' ? 'Observer' : 'Verifier'} ${node.nodeId} has no upstream driver`);
     }
   }
   for (const id of requiredDeliverables) {
@@ -50,4 +77,43 @@ export function validateRoleContract({ graph, roles, requiredDeliverables }: Rol
     }
   }
   return errors;
+}
+
+export interface ParsedUnitRoleDeclarations {
+  readonly graph: GraphTemplateSpec;
+  readonly roles: Record<string, string | undefined>;
+  readonly readOnlyNodes: Record<string, boolean>;
+}
+
+/** Extracts parsed graph spec, declared `node.role` values, and read-only contract markers from unit YAML. */
+export function readUnitRoleDeclarations(yamlText: string): ParsedUnitRoleDeclarations {
+  const parsed = parseGraphTemplateYaml(yamlText);
+  if (!parsed.template) {
+    throw new Error(`Invalid graph YAML: ${parsed.errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
+  }
+  const raw = parseYaml(yamlText) as { nodes?: Array<{ node_id?: unknown; role?: unknown; contract?: { tools?: unknown } }> } | null;
+  const roles: Record<string, string | undefined> = {};
+  const readOnlyNodes: Record<string, boolean> = {};
+  for (const node of raw?.nodes ?? []) {
+    if (typeof node?.node_id !== 'string') continue;
+    roles[node.node_id] = typeof node.role === 'string' ? node.role : undefined;
+    if (node.contract?.tools === 'read-only') readOnlyNodes[node.node_id] = true;
+  }
+  return { graph: parsed.template, roles, readOnlyNodes };
+}
+
+/** Validates explicit node role declarations from unit YAML against its executable read-only/driver behavior. */
+export function validateUnitRoleDeclarations(
+  yamlText: string,
+  requiredDeliverables: readonly string[],
+  options: { readonly observationOnly?: boolean } = {},
+): string[] {
+  const { graph, roles, readOnlyNodes } = readUnitRoleDeclarations(yamlText);
+  return validateRoleContract({
+    graph,
+    roles,
+    requiredDeliverables,
+    observationOnly: options.observationOnly,
+    readOnlyNodes,
+  });
 }

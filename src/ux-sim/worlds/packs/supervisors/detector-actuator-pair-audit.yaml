@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DETECTOR-ACTUATOR-PAIR-AUDIT
+    module: src/ux-sim/sim-world/supervisors/detector-actuator-pair-audit.ts

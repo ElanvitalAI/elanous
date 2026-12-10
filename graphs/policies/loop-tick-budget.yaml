@@ -1,0 +1,20 @@
+# LOOP-TICK-BUDGET-INCREMENTAL (0.4.10 P0 · owner TC · child of ELAN-RUNTIME-GAPS-FROM-CHAOS · 12-09 review-loop death root)
+# Reader: src/kit/loop-tick-budget/index.ts (one reader · every loop tick that walks a list of items).
+#
+# S: 12-09 the review loop's tick ran 20–38 min (git identity per waiting PR · load 70+) and was killed at the 30-min run timeout;
+#    a killed tick kept nothing, the next tick started the same doomed walk from the top, and its liveness (last-tick.json) was only
+#    written at the end — frozen at 12:05 while the loop was «running». train-manager and the land graph decide budget showed the
+#    same walk-everything-every-tick shape.
+# C: a tick's work grew with the item list, not with what changed; progress and liveness lived only at the tick's end.
+# A: a tick walks only DIRTY items (fingerprint changed since that item was last done) in priority order, inside a time budget,
+#    writes a checkpoint (done fingerprint ⊕ heartbeat) after EVERY item — a kill keeps the done part, the next tick resumes —
+#    and raises back-pressure when the dirty set has not fit the budget for `back_pressure_after_ticks` ticks in a row.
+# 세 얼굴: 관측 = <agent home>/tick-progress.json (heartbeatAt · processed · deferred · deferredTicks) / 판단 근거 = this file /
+#          수복과 인계 = items carry over by cursor · back-pressure → one line to the stage owner (COS capacity) · a stale
+#          heartbeat (no item finished for heartbeat_stale_sec) = the tick is stuck, not «still running».
+defaults:
+  budget_sec: 120                # one tick spends at most this on items, then checkpoints and ends (the rest carries over)
+  heartbeat_stale_sec: 300       # no item finished for this long = the tick is stuck (liveness = progress)
+  back_pressure_after_ticks: 2   # the dirty set did not fit the budget this many ticks in a row → back-pressure signal
+agents:
+  review-loop: { budget_sec: 120 }

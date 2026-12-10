@@ -75,7 +75,7 @@ test('E4: GUARDIAN tab line → mail ⊕ bus ⊕ wake → a synthetic tick answe
     const sent = store.list('GUARDIAN', 0, 10);
     expect(sent.map(m => [m.from, m.to, m.kind, m.body])).toEqual([['CROWN', 'GUARDIAN', 'request', '수호자, 호스트 부하 어때?']]);
     expect(s.talk()!.draft).toBe('');
-    expect(s.talk()!.note).toBe(`→ #${sent[0]!.id} GUARDIAN 에 보냄 · 다음 틱에 깨움`);
+    expect(s.talk()!.note).toMatch(new RegExp(`^→ #${sent[0]!.id} GUARDIAN 에 보냄 · 지금 깨움 신호 · 예상 답 ~\\d\\d:\\d\\d \\(`));
     // ② the bus: the raw words as a ceo-request on the OP space
     expect(readBus(dir, 'OP').map(i => [i.type, i.from, i.source, i.body, i.refs.join(' ')]))
       .toEqual([['ceo-request', 'CEO', 'els-loop-tab', '수호자, 호스트 부하 어때?', `msg:${sent[0]!.id} loop:GUARDIAN`]]);

@@ -97,6 +97,36 @@ export interface IncrementalDecideDeps {
   receiptFingerprint(pr: number, head: string): string;
   /** Optional cheap O(1) fingerprint of external JUD hold files for this PR·head. */
   holdFingerprint?(pr: number, head: string): string;
+  /** LAND-DECIDE-BUDGET-MEMO: the changed files from every `fromSha` to `toSha` in ONE read of main's first-parent log (a sha it
+   *  cannot place is left out → the per-sha `mainChangedFiles` answers it). Absent = one `git diff` per distinct sha (the old cost). */
+  mainChangedFilesMany?(fromShas: readonly string[], toSha: string): ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+/**
+ * LAND-DECIDE-BUDGET-MEMO (12-09 16:3x 실측: 608 cache entries on 80 distinct main shas — budget-parked entries keep their old sha,
+ * so every main move adds one more `git diff` spawn per tick · 80 serial diffs = 35 s at load 37, before any PR is measured):
+ * fold main's first-parent log (`--format=@<sha> --name-only`, newest first) into «files changed since <sha>» for each wanted sha.
+ * The union of per-commit files is a superset of the net diff (a file touched then reverted still counts) — a superset only ever
+ * re-decides more, never skips a PR the diff would have flagged.
+ */
+export function mainChangedFilesFromLog(log: string, wanted: ReadonlySet<string>): Map<string, ReadonlySet<string>> {
+  const out = new Map<string, ReadonlySet<string>>();
+  if (!wanted.size) return out;
+  const acc = new Set<string>();
+  for (const raw of log.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('@')) {
+      const sha = line.slice(1);
+      if (wanted.has(sha) && !out.has(sha)) {
+        out.set(sha, new Set(acc));
+        if (out.size === wanted.size) break;
+      }
+      continue;
+    }
+    acc.add(line);
+  }
+  return out;
 }
 
 export interface IncrementalDecideStats {
@@ -197,6 +227,11 @@ export function classifyPrDirtyReason(input: {
   readonly mainChangedFiles: ReadonlySet<string> | null;
   readonly finisherChanged?: boolean;
   readonly forceDirty?: boolean;
+  /** LAND-DECIDE-BUDGET-STARVE (12-09 실측: 156 of 291 dirty PRs were «main-touched», 47 of them on a verdict main cannot change):
+   *  the previous verdict's classes a main move never changes (train-manager agent.yaml `decide_main_independent` — e.g. no-receipt ·
+   *  pregate-red · review-must-fix). Such a PR is not re-measured just because main moved; a new head · receipt · review · hold still
+   *  re-decides it. Absent / empty = every main move that touches its files re-decides (the old rule). */
+  readonly mainIndependent?: ReadonlySet<string>;
 }): DirtyReason | null {
   const { pr, prev } = input;
   if (!prev) return 'cache-miss';
@@ -209,6 +244,7 @@ export function classifyPrDirtyReason(input: {
   if (prev.holdFp !== input.holdFp) return 'hold-changed';
   if (input.finisherChanged) return 'finisher-changed';
   if (prev.mainSha !== input.mainSha) {
+    if (prev.cls && input.mainIndependent?.has(prev.cls)) return null;
     if (input.mainSha === null || prev.mainSha === null || input.mainChangedFiles === null) {
       return 'main-touched-files';
     }

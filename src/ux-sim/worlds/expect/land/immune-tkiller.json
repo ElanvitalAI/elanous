@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/IMMUNE-TKILLER": { "expect": "green", "reason": "An ownerless bun test past its cap is killed by exact PID; one receipt converges into t-memory; no LLM calls.", "greenSince": "2026-12-09" },
+    "land/IMMUNE-TKILLER-EDGE": { "expect": "green", "reason": "Live owner, alive parent and tolerated class spare the process; a fourth repeat stops on Treg.", "greenSince": "2026-12-09" },
+    "land/IMMUNE-TKILLER-EVENT": { "expect": "green", "reason": "A synthetic orphan in the test universe is killed through kit/reap killExact and leaves no process.", "greenSince": "2026-12-09" }
+  }
+}

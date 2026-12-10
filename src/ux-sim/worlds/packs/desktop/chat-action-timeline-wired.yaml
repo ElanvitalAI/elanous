@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-TIMELINE-WIRED
+    module: src/ux-sim/sim-world/desktop/chat-action-timeline-wired.ts
+  - id: CHAT-TIMELINE-SINGLE-PILL
+    module: src/ux-sim/sim-world/desktop/chat-action-timeline-wired.ts
+  - id: CHAT-TIMELINE-EVENT
+    module: src/ux-sim/sim-world/desktop/chat-action-timeline-wired.ts

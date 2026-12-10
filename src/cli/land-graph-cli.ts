@@ -44,8 +44,8 @@ import { gitAt } from '../git-fs/smart-run.js';
 import { pregateCarryTouched } from '../land-graph/no-spin/verdict-carry.js';
 import { preexistingOnly as preexistingOnlyRule } from '../land-graph/receipt-rules.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
-import { carriedOnce, createReceiptIdentity, fileIdentityStore, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
-import { createLiveReviewHold, loadReviewHoldPolicy, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
+import { carriedOnce, createReceiptIdentity, fileIdentityStore, fileMissStore, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
+import { createLiveReviewHold, fileRepairParkStore, loadReviewHoldPolicy, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { readGreenSmartMergeParent } from '../land-graph/smart-merge/body.js';
 import { discoverParents, sweepStaleSmartDirs, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
@@ -73,7 +73,7 @@ import {
 } from '../land-graph/land-graph.js';
 import { readSecurityFuQueue } from '../land-graph/post-land-security-fu.js';
 import { isJudVerdictCandidate, parseJudVerdictFilename, readJudVerdictTrustRoot, verifyJudVerdict } from '../kit/verdict-sign/index.js';
-import { redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
+import { mainChangedFilesFromLog, redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
 import { retryMergeRace, type MergeRaceIo, type MergeRacePolicy } from '../land-graph/merge-race.js';
 
 import { fetchReceiptSource, liveReceiptHostUnavailable, localFocusedRaw, parseFocused, readFocused } from '../land-graph/receipt-evidence.js';
@@ -288,6 +288,8 @@ export function landReceiptIdentity(stateRoot: string, repo: string): LandReceip
     ensure: (h) => { if (g(['cat-file', '-e', `${h}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', h]); },
     // LAND-DECIDE-IDENTITY-DISK-CACHE: the next tick reads measured identities back (graphs/policies/land-review-hold.yaml disk_cache_max).
     store: fileIdentityStore(join(stateRoot, 'land-graph', 'receipt-identity-cache.jsonl'), () => { try { return loadReceiptIdentityPolicy().diskCacheMax; } catch { return undefined; } }),
+    // LAND-DECIDE-BUDGET-STARVE: a gone head is not fetched again by every tick process (retried after the kit's retry window).
+    missStore: fileMissStore(join(stateRoot, 'land-graph', 'receipt-identity-miss.json')),
   });
   const row = (r: Omit<LedgerRow, 'at' | 'mode'>) => { try { appendLedger(stateRoot, { at: new Date().toISOString(), mode: 'live', ...r }); } catch { /* observation only */ } };
   const carried = carriedOnce(c => row({ pr: c.pr, head: c.to_head, event: 'receipt.carried', from_head: c.from_head, to_head: c.to_head, patch_id: c.patch_id, kind: c.kind, via: c.via }));
@@ -341,6 +343,12 @@ export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: s
       stateRoot, configRoot, accept: (r) => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).acceptReviewRecord(r).ok,
       carries: (kind, old, head, pr) => id.carries(pr, kind, old, head),
       fetchReceiptSource,
+      // RECEIPT-REPAIR-PARK: identical repairs of one head ⊕ receipt source park it (land-review-hold.yaml receipt_security_repair).
+      repairPark: fileRepairParkStore(join(stateRoot, 'land-graph', 'security-repair-park.json')),
+      onRepairParkWriteFailed: (pr, head, e) => appendLedger(stateRoot, {
+        at: new Date().toISOString(), mode: 'live', pr, head, event: 'receipt.security-park-write-failed',
+        ...(e ? { why: e.why } : {}),
+      }),
       verifiedSmartMergeCarry(pr, oldHead, head) {
         const root = join(stateRoot, 'land-graph');
         const parent = readGreenSmartMergeParent(root, pr, head);
@@ -533,6 +541,8 @@ export function buildIncrementalDecideDeps(opts: {
   readonly gitRun?: (args: string[]) => { status: number | null; stdout: string };
   /** LAND-CAPACITY-AUTOSCALE ③: this PR·head's review as the land graph reads it (stage-ledger/review.jsonl) — default the live read. */
   readonly reviewOf?: (pr: number, head: string) => unknown;
+  /** LAND-DECIDE-BUDGET-MEMO: commits per first-parent log read (train-manager agent.yaml `decide_main_log_window`) · absent = per-sha diffs. */
+  readonly mainLogWindow?: number;
 }): IncrementalDecideDeps {
   const runGit = opts.gitRun ?? ((args: string[]) => git(opts.repoCwd, args));
   const reviewOf = opts.reviewOf ?? ((pr: number, head: string) => (require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js')).readLandReviewLive(join(opts.reviewDir, '..'), pr, head));
@@ -550,6 +560,13 @@ export function buildIncrementalDecideDeps(opts: {
       const out = runGit(['diff', '--name-only', `${fromSha}..${toSha}`]);
       if (out.status !== 0) return null;
       return new Set((out.stdout ?? '').split('\n').map(s => s.trim()).filter(Boolean));
+    },
+    mainChangedFilesMany(fromShas, toSha) {
+      // LAND-DECIDE-BUDGET-MEMO: one first-parent log read for every cache sha (merge commits diffed against their first parent).
+      const wanted = new Set(fromShas.filter(s => s !== toSha && /^[0-9a-f]{40}$/i.test(s)));
+      if (!wanted.size || !/^[0-9a-f]{40}$/i.test(toSha) || !opts.mainLogWindow) return new Map();
+      const out = runGit(['log', '--first-parent', '--diff-merges=first-parent', '--name-only', '--format=@%H', '-n', String(opts.mainLogWindow), toSha]);
+      return out.status === 0 ? mainChangedFilesFromLog(out.stdout ?? '', wanted) : new Map();
     },
     receiptFingerprint(pr, head) {
       const h12 = head.slice(0, 12);
@@ -570,6 +587,21 @@ export function buildIncrementalDecideDeps(opts: {
         .join(',');
     },
   };
+}
+
+/**
+ * CUSTOMER-NAME-SCRUB read · LAND-DECIDE-HOLD-CHANGED-COST (12-09 22:1x KST 실측): the read fetched `pull/<N>/head` before every scan,
+ * even when local-git-latest had already brought the head in (refs/remotes/origin/pr/*). On the HQ repo that fetch spends minutes in
+ * its connectivity walk (`git fetch -q origin pull/44678/head` = 4 min 03 s for a head already present) → the 60 s timeout → the read
+ * returned null → nothing was cached → every re-measure of that PR (hold-changed · receipt-changed · …) paid the 60 s again. 293 of
+ * 724 open heads had no scan on disk. A head already in the object store is diffed directly (8–9 s once, then the disk cache);
+ * only a missing head is fetched.
+ */
+export function nameGuardAdded(run: (args: string[], timeoutMs: number) => { status: number | null; stdout?: string | null }, car: { number: number; head: string }): { added: string[] } | null {
+  const present = run(['cat-file', '-e', `${car.head}^{commit}`], 15_000).status === 0;
+  if (!present && run(['fetch', '-q', 'origin', `pull/${car.number}/head`], 60_000).status !== 0) return null;
+  const diff = run(['diff', '--no-color', '--unified=0', `origin/main...${car.head}`], 60_000);
+  return diff.status === 0 ? { added: (diff.stdout ?? '').split('\n') } : null;
 }
 
 /** Capture the open set and the Git commit IDs used by a tick's readers. */
@@ -681,7 +713,9 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       // RED evidence has its own refusal routing and may have stopped before the security scan.
       const dir = landReceiptReviewDir(pr.number, pr.head, receipt, indexedReceiptDirs(pr.number));
       const hold = liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd);
-      const admission = hold.admission(pr, dir, null);
+      // RECEIPT-REPAIR-PARK: the other same-head GREEN dirs — a sibling whose source verifies stands for the security block.
+      const alt = dir ? indexedReceiptDirs(pr.number).filter(d => d !== dir && isSameHeadReceiptDir(d, pr.number, pr.head)) : [];
+      const admission = hold.admission(pr, dir, null, alt);
       return !receipt && dir && admission.admit ? hold.admission(pr, null, null) : admission;
     },
     reviewHoldFp(pr) { return liveReviewHoldFor(this.stateRoot, dirname(reviewDir), repoCwd).fp(pr); },
@@ -702,11 +736,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     nameGuard(pr) {
       const { cachedNameGuard } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
       return cachedNameGuard({ listPath: join(landHome(this.stateRoot), 'customer-names.txt'), cacheDir: join(landHome(this.stateRoot), 'name-guard'),
-        read: car => {
-          if (git(repoCwd, ['fetch', '-q', 'origin', `pull/${car.number}/head`], 60_000).status !== 0) return null;
-          const diff = git(repoCwd, ['diff', '--no-color', '--unified=0', `origin/main...${car.head}`], 60_000);
-          return diff.status === 0 ? { added: (diff.stdout ?? '').split('\n') } : null;
-        } })(pr);
+        read: car => nameGuardAdded((args, timeoutMs) => git(repoCwd, args, timeoutMs), car) })(pr);
     },
     baselineDiff(pr, head) {
       const days = [0, 1, 2].map(k => join(seatState(), 'OP', 'evidence', ymd(new Date(Date.now() - k * 86_400_000)), `nd${pr}`));
@@ -718,6 +748,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       reviewDir,
       greenDirs: pr => indexedReceiptDirs(pr, 'PREGATE-GREEN'),
       redDirs: pr => indexedReceiptDirs(pr, 'PREGATE-RED'),
+      ...(() => { const w = trainManagerPolicyNumber('decide_main_log_window'); return w ? { mainLogWindow: w } : {}; })(),
     }),
     async land(pr, r, why, ctx) {
       const e = join(seatState(), 'OP', 'evidence', ymd(new Date())); mkdirSync(e, { recursive: true });
@@ -873,6 +904,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     superseded: pr => supersededInMain(repoCwd, pr, { prefetched }),
     ...cellLinkDeps(),
     ...repairCellDeps(),
+    ...repairReconcileDeps(),
     closePr(pr, comment) {
       const out = ghRun(['pr', 'close', String(pr.number), '--comment', comment], target);
       if (out.ok) invalidateOpenPrSnapshot(this.stateRoot, { slug: target.slug });
@@ -999,8 +1031,18 @@ export function liveReceiptRehome(stateRoot: string, stranded: (pr: number, head
   } catch { return null; }
 }
 
+/** One positive number from the train manager's policies (graphs/loop-agents/train-manager/agent.yaml) · absent / unreadable = null. */
+export function trainManagerPolicyNumber(key: string, repoRoot = join(import.meta.dir, '..', '..')): number | null {
+  try {
+    const { parse } = require('yaml') as typeof import('yaml');
+    const doc = parse(readFileSync(join(repoRoot, 'graphs', 'loop-agents', 'train-manager', 'agent.yaml'), 'utf8')) as { policies?: Record<string, unknown> } | null;
+    const v = doc?.policies?.[key];
+    return typeof v === 'number' && v > 0 ? v : null;
+  } catch { return null; }
+}
+
 /** The train manager's tick budget (graphs/loop-agents/train-manager/agent.yaml policies.tick_budget_sec) ⊕ the GATE-DESK port. */
-export function liveLandDeskDeps(stateRoot: string, repoRoot = join(import.meta.dir, '..', '..')): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'deskOutage' | 'finisherDesk'> {
+export function liveLandDeskDeps(stateRoot: string, repoRoot = join(import.meta.dir, '..', '..')): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'deskOutage' | 'finisherDesk'> {
   const out: ReturnType<typeof liveLandDeskDeps> = {};
   let pol: Record<string, unknown> = {};
   try {
@@ -1011,6 +1053,9 @@ export function liveLandDeskDeps(stateRoot: string, repoRoot = join(import.meta.
     if (typeof b === 'number' && b > 0) out.tickBudgetSec = b;
     const db = pol.decide_budget_sec;
     if (typeof db === 'number' && db > 0) out.decideBudgetSec = db;
+    // LAND-DECIDE-BUDGET-STARVE: verdict classes a main move never changes — not re-measured on a main move alone.
+    const mi = pol.decide_main_independent;
+    if (Array.isArray(mi)) out.decideMainIndependent = mi.filter((x): x is string => typeof x === 'string' && x.length > 0);
   } catch { /* no budget: the tick still never waits on a land */ }
   const num = (k: string): number | null => (typeof pol[k] === 'number' && (pol[k] as number) > 0 ? pol[k] as number : null);
   // TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x): a desk refusal never lands inside the tick — backoff ⊕ incident (op-phase RECOVERY).
@@ -1154,10 +1199,33 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
         const version = readBoardPointer();
         return version ? { version, ids: new Set(listChecklist(version).items.map(i => i.id)) } : null;
       },
-      add(version, input) {
+      add(version, input, o) {
         const prev = process.env.ELANOUS_TRACK;
         process.env.ELANOUS_TRACK = 'land-graph';
-        try { addItem(version, { ...input, origin: { by: 'generator', generator: 'land-graph', purpose: 'work' } }); } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
+        // CONFLICT-REWORK-SKIP-VERDICT: `reuse` = the id is on another board → re-register it here (the old board keeps its row).
+        try { addItem(version, { ...input, origin: { by: 'generator', generator: 'land-graph', purpose: 'work' } }, o?.reuse ? { allowDuplicateId: true } : {}); } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
+      },
+    },
+  };
+}
+
+/** WIP1-RELEASE-MERGED-LAND-REPAIR: close open LAND-REPAIR-N cells in the same land-graph tick that sees #N merged. */
+export function repairReconcileDeps(): Pick<LandDeps, 'repairReconcile'> {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
+  const { listChecklist, setItem } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  return {
+    repairReconcile: {
+      board() {
+        const version = readBoardPointer();
+        return version ? { version, items: listChecklist(version).items } : null;
+      },
+      markDone(version, id, evidence) {
+        const prev = process.env.ELANOUS_TRACK;
+        process.env.ELANOUS_TRACK = 'land-graph';
+        try { setItem(version, id, { status: 'done', evidence }, 'land-graph'); }
+        finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
       },
     },
   };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "incident-notifications/RECURRENCE-DELIVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Two incident detections with distinct detectedAt timestamps deliver inside the 120-minute window while retrying the same detection remains deduplicated."
+    }
+  }
+}

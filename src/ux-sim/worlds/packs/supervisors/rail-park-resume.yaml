@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-PARK-RESUME
+    module: src/ux-sim/sim-world/supervisors/rail-park-resume.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/M4-SPOT-STAGE-SHORTFALL": { "expect": "green", "greenSince": "2026-12-08", "reason": "The stage deficit of three produces three spot leases and receipts." },
+    "fleet/M4-SPOT-RELAUNCH-AFTER-RECLAIM": { "expect": "green", "greenSince": "2026-12-08", "reason": "Seven reclaimed workers are held and relaunched after the hold window." },
+    "fleet/M4-SPOT-BUDGET-CARD": { "expect": "green", "greenSince": "2026-12-08", "reason": "Daily and monthly caps prevent excess reservations and each raises one budget decision card." },
+    "fleet/M4-SPOT-LOCAL-FIRST": { "expect": "green", "greenSince": "2026-12-08", "reason": "Local capacity fills the stage and the idle spot worker is returned." },
+    "fleet/M4-SPOT-RECLAIM-7": { "expect": "green", "greenSince": "2026-12-08", "reason": "Seven synthetic termination notices under queue pressure are observed and the deficit is replenished." }
+  }
+}

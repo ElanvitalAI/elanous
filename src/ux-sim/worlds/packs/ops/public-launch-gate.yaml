@@ -3,3 +3,5 @@ world: ops
 scenarios:
   - id: PUBLIC-LAUNCH-GATE
     module: src/ux-sim/sim-world/ops/public-launch-gate.ts
+  - id: PUBLIC-LAUNCH-GATE-047
+    module: src/ux-sim/sim-world/ops/public-launch-gate.ts

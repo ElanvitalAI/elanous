@@ -138,7 +138,13 @@ export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: str
   };
 }
 
+/** Test seam: replace pane/ledger ports without importing the live els or ACP client. */
+export const verbOnHandTabPortsForTest: { current?: VerbOnHandTabPorts } = {};
+
 export const verbOnHandTabHandler: InProcessHandler = async context => {
+  if (verbOnHandTabPortsForTest.current) {
+    return createVerbOnHandTabHandler(verbOnHandTabPortsForTest.current)(context);
+  }
   const root = effectiveInstanceRoot();
   const socket = elsSocketPath(root);
   const fleet = createHandFleetDriver(operation => requestEls(socket, operation));

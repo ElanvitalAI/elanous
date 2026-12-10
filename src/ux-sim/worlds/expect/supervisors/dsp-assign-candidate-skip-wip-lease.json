@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DSP-ASSIGN-CANDIDATE-SKIP-WIP-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-09 (DSP-ASSIGN-SKIP-WIP-AND-LEASE-BLOCKED-1)",
+      "reason": "WIP-holding and lease-host-mismatch hands are excluded with explicit reasons and receive 0 assign/claim-for hints across seeds 1-5 on both engines."
+    }
+  }
+}

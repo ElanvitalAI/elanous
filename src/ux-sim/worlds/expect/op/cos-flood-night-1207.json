@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/cos-flood-night-1207": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The flood fixture conserves each row, limits OP admissions and wakes, and raises repeat and missed-SLA cards."
+    }
+  }
+}

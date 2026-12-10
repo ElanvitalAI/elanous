@@ -1,0 +1,293 @@
+// kit/review-loop/inter-round — REVIEW-INTER-ROUND-TRIAGE (0.4.10 P0 · owner REVIEW-LOOP). What happens BETWEEN review rounds.
+// From round 2, compare a round with the previous one (no LLM): new · resolved · repeated findings · diff growth · reviewer drift ·
+// main movement on the PR files; class every finding (core · edge · scope · over-strict · security4 · stale); end the round in exactly
+// one verdict (continue · split · prove · delegate · brain-swap · reroll · security-only) written as a prescription row (actor ·
+// door · due · verify). Reaching the review round cap executes this verdict instead of only refusing admission.
+//
+// 세 얼굴: 관측 = the PR's saved review rounds ⊕ triage rejections ⊕ main commits on the PR files (passed in by the caller) /
+//          판단 근거 = graphs/policies/review-inter-round.yaml (every number and every pattern) /
+//          수복과 인계 = the prescription row — its actor runs the door before `due`; `verify` closes it.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+
+export const REVIEW_INTER_ROUND_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/review-inter-round.yaml');
+
+export const FINDING_CLASSES = ['core', 'edge', 'scope', 'over-strict', 'security4', 'stale'] as const;
+export type FindingClass = typeof FINDING_CLASSES[number];
+export const ROUND_VERDICTS = ['continue', 'split', 'prove', 'delegate', 'brain-swap', 'reroll', 'security-only'] as const;
+export type RoundVerdict = typeof ROUND_VERDICTS[number];
+type Classed = Exclude<FindingClass, 'core'>;
+
+export interface Prescription { readonly actor: string; readonly door: string; readonly dueMin: number; readonly verify: string }
+export interface InterRoundPolicy {
+  readonly fromRound: number;
+  readonly sameOverlap: number;
+  readonly tokenMin: number;
+  readonly diffGrowthRatio: number;
+  readonly classOrder: readonly Classed[];
+  readonly patterns: Readonly<Record<Exclude<Classed, 'security4'>, readonly RegExp[]>>;
+  readonly security4: Readonly<Record<string, readonly RegExp[]>>;
+  readonly proofDemand: readonly RegExp[];
+  readonly verdictOrder: readonly RoundVerdict[];
+  readonly brainSwapSameCoreRounds: number;
+  readonly rerollMainTouchPerFile: number;
+  readonly rerollGrowthRounds: number;
+  readonly splitShare: number;
+  readonly splitFiles: number;
+  readonly splitNewRounds: number;
+  readonly prescriptions: Readonly<Record<RoundVerdict, Prescription>>;
+}
+
+const num = (v: unknown, k: string): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`review-inter-round: ${k} must be a number`);
+  return v;
+};
+const res = (v: unknown, k: string): RegExp[] => {
+  if (!Array.isArray(v) || !v.every(p => typeof p === 'string')) throw new Error(`review-inter-round: ${k} must be a list of patterns`);
+  return v.map(p => new RegExp(p, 'iu'));
+};
+
+export function parseInterRoundPolicy(text: string): InterRoundPolicy {
+  const doc = parse(text) as Record<string, any>;
+  if (doc?.version !== 1) throw new Error('review-inter-round: version must be 1');
+  const c = doc.classes ?? {};
+  const v = doc.verdict ?? {};
+  const classOrder = c.order as Classed[];
+  if (!Array.isArray(classOrder) || classOrder.some(k => !FINDING_CLASSES.includes(k) || k === ('core' as string)))
+    throw new Error('review-inter-round: classes.order lists edge · scope · over-strict · security4 · stale');
+  const verdictOrder = v.order as RoundVerdict[];
+  if (!Array.isArray(verdictOrder) || verdictOrder.length !== ROUND_VERDICTS.length || !ROUND_VERDICTS.every(x => verdictOrder.includes(x)))
+    throw new Error('review-inter-round: verdict.order lists every verdict once');
+  const prescriptions = {} as Record<RoundVerdict, Prescription>;
+  for (const k of ROUND_VERDICTS) {
+    const p = doc.prescriptions?.[k];
+    if (!p || typeof p.actor !== 'string' || typeof p.door !== 'string' || typeof p.verify !== 'string')
+      throw new Error(`review-inter-round: prescriptions.${k} needs actor · door · due_min · verify`);
+    prescriptions[k] = { actor: p.actor, door: p.door, dueMin: num(p.due_min, `prescriptions.${k}.due_min`), verify: p.verify };
+  }
+  const security4: Record<string, RegExp[]> = {};
+  for (const [k, list] of Object.entries(c.security4 ?? {})) security4[k] = res(list, `classes.security4.${k}`);
+  if (!Object.keys(security4).length) throw new Error('review-inter-round: classes.security4 is empty');
+  return {
+    fromRound: num(doc.from_round, 'from_round'),
+    sameOverlap: num(doc.facts?.same_overlap, 'facts.same_overlap'),
+    tokenMin: num(doc.facts?.token_min, 'facts.token_min'),
+    diffGrowthRatio: num(doc.facts?.diff_growth_ratio, 'facts.diff_growth_ratio'),
+    classOrder,
+    patterns: { stale: res(c.stale, 'classes.stale'), 'over-strict': res(c['over-strict'], 'classes.over-strict'),
+      scope: res(c.scope, 'classes.scope'), edge: res(c.edge, 'classes.edge') },
+    security4,
+    proofDemand: res(c.proof_demand, 'classes.proof_demand'),
+    verdictOrder,
+    brainSwapSameCoreRounds: num(v.brain_swap_same_core_rounds, 'verdict.brain_swap_same_core_rounds'),
+    rerollMainTouchPerFile: num(v.reroll_main_touch_per_file, 'verdict.reroll_main_touch_per_file'),
+    rerollGrowthRounds: num(v.reroll_growth_rounds, 'verdict.reroll_growth_rounds'),
+    splitShare: num(v.split_share, 'verdict.split_share'),
+    splitFiles: num(v.split_files, 'verdict.split_files'),
+    splitNewRounds: num(v.split_new_rounds, 'verdict.split_new_rounds'),
+    prescriptions,
+  };
+}
+
+export function loadInterRoundPolicy(path = REVIEW_INTER_ROUND_POLICY_FILE): InterRoundPolicy {
+  return parseInterRoundPolicy(readFileSync(path, 'utf8'));
+}
+
+// ── facts ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface ReviewRoundIn {
+  readonly head: string;
+  readonly reviewer: string;
+  readonly verdict: string;
+  readonly mustFix: readonly string[];
+  /** Reviewed diff size (chars) and file count, when the round saved them. */
+  readonly diffChars?: number;
+  readonly diffFiles?: number;
+}
+export interface InterRoundInput {
+  readonly pr: number;
+  /** Rounds oldest first. */
+  readonly rounds: readonly ReviewRoundIn[];
+  /** Findings the review loop's triage already rejected as over-strict (same-finding match). */
+  readonly rejected?: readonly string[];
+  /** PR files (count) and main commits that touched them since the first review. */
+  readonly prFiles?: number;
+  readonly mainTouches?: number;
+  /** The PR merged main after its last reviewed head (its head is a main merge) — main movement is already absorbed. */
+  readonly mainMergedSinceReview?: boolean;
+  /** Paths or requirement ids inside the goal contract; a finding naming only `backticked` names outside it is scope. */
+  readonly contractNames?: readonly string[];
+}
+
+/** Strip carried-over prefixes («앞 지적(…):», «[NEW-…]») and the evidence tail so a repeated finding compares by its claim. */
+export function findingClaim(text: string): string {
+  let s = text;
+  for (;;) {
+    const n = s.replace(/^\s*(?:앞 지적\([^)]*\)\s*:\s*|기존 결함이 열려 있다\s*:\s*|\[[A-Z-]+\]\s*)/u, '');
+    if (n === s) break;
+    s = n;
+  }
+  return s.split('— 근거')[0]!.trim();
+}
+function tokens(s: string, min: number): Set<string> {
+  return new Set((s.toLowerCase().match(/[`\p{L}\p{N}_./-]+/gu) ?? []).filter(t => [...t].length >= min));
+}
+export function sameFinding(a: string, b: string, p: Pick<InterRoundPolicy, 'sameOverlap' | 'tokenMin'>): boolean {
+  const A = tokens(findingClaim(a), p.tokenMin);
+  const B = tokens(findingClaim(b), p.tokenMin);
+  let shared = 0;
+  for (const t of A) if (B.has(t)) shared += 1;
+  return shared / Math.max(1, Math.min(A.size, B.size)) >= p.sameOverlap;
+}
+
+export interface ClassedFinding { readonly text: string; readonly class: FindingClass; readonly security4?: string; readonly proofDemand: boolean; readonly repeated: boolean }
+
+export function classifyFinding(text: string, p: InterRoundPolicy, ctx: { rejected?: readonly string[]; contractNames?: readonly string[] } = {}): Omit<ClassedFinding, 'repeated'> {
+  const claim = findingClaim(text);
+  const proofDemand = p.proofDemand.some(re => re.test(claim));
+  for (const k of p.classOrder) {
+    if (k === 'security4') {
+      const hit = Object.entries(p.security4).find(([, list]) => list.some(re => re.test(claim)));
+      if (hit) return { text: claim, class: 'security4', security4: hit[0], proofDemand };
+      continue;
+    }
+    if (k === 'over-strict' && ctx.rejected?.some(r => sameFinding(r, claim, p))) return { text: claim, class: 'over-strict', proofDemand };
+    if (k === 'scope' && ctx.contractNames?.length) {
+      const named = [...claim.matchAll(/`([^`]+)`/gu)].map(m => m[1]!);
+      if (named.length && named.every(n => !ctx.contractNames!.some(c => c.endsWith(n) || n.endsWith(c)))) return { text: claim, class: 'scope', proofDemand };
+    }
+    if (p.patterns[k].some(re => re.test(claim))) return { text: claim, class: k, proofDemand };
+  }
+  return { text: claim, class: 'core', proofDemand };
+}
+
+export interface RoundFacts {
+  readonly round: number;
+  readonly findings: number;
+  readonly new: number;
+  readonly resolved: number;
+  readonly repeated: number;
+  readonly diffGrowth: number | null;
+  readonly diffGrown: boolean;
+  readonly reviewerDrift: boolean;
+  readonly mainTouchPerFile: number | null;
+  readonly classes: Readonly<Record<FindingClass, number>>;
+}
+
+function roundDelta(cur: readonly string[], prev: readonly string[], p: InterRoundPolicy) {
+  const repeated = cur.filter(c => prev.some(x => sameFinding(c, x, p)));
+  return { repeated, new: cur.length - repeated.length, resolved: prev.filter(x => !cur.some(c => sameFinding(c, x, p))).length };
+}
+
+export interface RoundTriage {
+  readonly pr: number;
+  readonly head: string;
+  readonly facts: RoundFacts;
+  readonly findings: readonly ClassedFinding[];
+  readonly verdict: RoundVerdict;
+  readonly why: string;
+  readonly prescription: Prescription & { readonly due: string };
+}
+
+/** Triage the LAST round of `i.rounds` against the previous one. Null before `from_round`. */
+export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date): RoundTriage | null {
+  const n = i.rounds.length;
+  if (n < p.fromRound) return null;
+  const cur = i.rounds[n - 1]!;
+  const prev = i.rounds[n - 2]!;
+  const delta = roundDelta(cur.mustFix, prev.mustFix, p);
+  const findings: ClassedFinding[] = cur.mustFix.map(t => ({
+    ...classifyFinding(t, p, { rejected: i.rejected, contractNames: i.contractNames }),
+    repeated: delta.repeated.includes(t),
+  }));
+  const classes = Object.fromEntries(FINDING_CLASSES.map(k => [k, findings.filter(f => f.class === k).length])) as Record<FindingClass, number>;
+  const growth = cur.diffChars && prev.diffChars ? cur.diffChars / prev.diffChars : null;
+  const facts: RoundFacts = {
+    round: n, findings: findings.length, new: delta.new, resolved: delta.resolved, repeated: delta.repeated.length,
+    diffGrowth: growth, diffGrown: growth !== null && growth >= p.diffGrowthRatio,
+    reviewerDrift: cur.reviewer !== prev.reviewer,
+    mainTouchPerFile: i.prFiles && i.mainTouches !== undefined ? i.mainTouches / i.prFiles : null,
+    classes,
+  };
+  // A reviewer often restates one finding several times in a round — growth counts distinct findings, not lines.
+  const distinct = (list: readonly string[]) => list.reduce<string[]>((acc, t) => acc.some(x => sameFinding(x, t, p)) ? acc : [...acc, t], []).length;
+  // Trailing rounds in which a core (not proof-demand, not rejected) finding of the round before came back.
+  let coreRepeatRounds = 0;
+  for (let k = n - 1; k >= 1; k -= 1) {
+    const back = roundDelta(i.rounds[k]!.mustFix, i.rounds[k - 1]!.mustFix, p).repeated
+      .map(t => classifyFinding(t, p, { rejected: i.rejected, contractNames: i.contractNames }))
+      .filter(f => f.class === 'core' && !f.proofDemand);
+    if (!back.length) break;
+    coreRepeatRounds += 1;
+  }
+  const newStreak = (len: number) => n > len && Array.from({ length: len }, (_, j) => n - 1 - j)
+    .every(k => roundDelta(i.rounds[k]!.mustFix, i.rounds[k - 1]!.mustFix, p).new > 0);
+  const grewEachRound = n > p.rerollGrowthRounds && Array.from({ length: p.rerollGrowthRounds }, (_, j) => n - 1 - j)
+    .every(k => distinct(i.rounds[k]!.mustFix) > distinct(i.rounds[k - 1]!.mustFix)) && newStreak(p.rerollGrowthRounds);
+  const oversized = (i.prFiles ?? cur.diffFiles ?? 0) >= p.splitFiles;
+  const binding = findings.filter(f => f.class !== 'over-strict' && f.class !== 'stale');
+  const rules: Record<RoundVerdict, () => string | null> = {
+    'security-only': () => classes.security4 ? `security4 ${findings.filter(f => f.security4).map(f => f.security4).join('·')}` : null,
+    'brain-swap': () => coreRepeatRounds + 1 >= p.brainSwapSameCoreRounds && coreRepeatRounds > 0 ? `same core finding in ${coreRepeatRounds + 1} rounds` : null,
+    reroll: () => {
+      if (!i.mainMergedSinceReview && facts.mainTouchPerFile !== null && facts.mainTouchPerFile >= p.rerollMainTouchPerFile)
+        return `main moved ${facts.mainTouchPerFile.toFixed(1)} commits per PR file`;
+      return grewEachRound && !oversized ? `findings grew in each of the last ${p.rerollGrowthRounds} rounds` : null;
+    },
+    split: () => {
+      const side = classes.scope + classes.edge;
+      if (side && side / Math.max(1, binding.length) >= p.splitShare) return `scope ${classes.scope} ⊕ edge ${classes.edge} of ${binding.length}`;
+      return oversized && newStreak(p.splitNewRounds) ? `oversized diff still draws new findings` : null;
+    },
+    prove: () => {
+      const core = findings.filter(f => f.class === 'core');
+      return core.length && core.every(f => f.proofDemand) ? `${core.length} contested core finding(s) ask for proof` : null;
+    },
+    delegate: () => findings.length && !binding.length ? 'only over-strict ⊕ stale findings' : null,
+    continue: () => 'converging',
+  };
+  let verdict: RoundVerdict = 'continue';
+  let why = 'converging';
+  for (const v of p.verdictOrder) {
+    const hit = rules[v]();
+    if (hit) { verdict = v; why = hit; break; }
+  }
+  const rx = p.prescriptions[verdict];
+  return { pr: i.pr, head: cur.head, facts, findings, verdict, why,
+    prescription: { ...rx, door: rx.door.replaceAll('<pr>', String(i.pr)), due: new Date(now.getTime() + rx.dueMin * 60_000).toISOString() } };
+}
+
+// ── reader: the saved rounds of a PR (the same review-results files the review door counts) ──────────────────────
+
+/** The PR's model rounds oldest first (one per head · the latest result of a head wins) ⊕ the review loop's triage rejections. */
+export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput, 'rounds' | 'rejected'> {
+  const dir = join(root, 'review-results');
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return { rounds: [], rejected: [] }; }
+  const byHead = new Map<string, ReviewRoundIn & { at: string }>();
+  const rejected: string[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.json') || !name.includes(`-${pr}-`)) continue;
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    if (name.startsWith(`triage-${pr}-`)) {
+      for (const r of Array.isArray(row.rejected) ? row.rejected : []) if (r && typeof (r as { text?: unknown }).text === 'string') rejected.push((r as { text: string }).text);
+      continue;
+    }
+    if (String(row.pr) !== String(pr) || row.reviewed !== true || typeof row.headCommit !== 'string') continue;
+    const at = typeof row.at === 'string' ? row.at : '';
+    const prev = byHead.get(row.headCommit);
+    if (prev && prev.at >= at) continue;
+    byHead.set(row.headCommit, {
+      at, head: row.headCommit,
+      reviewer: String(row.respondedModel ?? row.model ?? ''),
+      verdict: String(row.verdict ?? ''),
+      mustFix: Array.isArray(row.mustFix) ? row.mustFix.filter((f): f is string => typeof f === 'string') : [],
+      ...(typeof row.reviewInputChars === 'number' ? { diffChars: row.reviewInputChars } : {}),
+      ...(typeof row.prDiffFiles === 'number' ? { diffFiles: row.prDiffFiles } : {}),
+    });
+  }
+  const rounds = [...byHead.values()].sort((a, b) => a.at.localeCompare(b.at)).map(({ at: _at, ...r }) => r);
+  return { rounds, rejected };
+}

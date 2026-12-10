@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-UNLOAD-KEEPS-QUEUE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "A held train car stays queued and boards after backoff without manual re-enqueue."
+    }
+  }
+}

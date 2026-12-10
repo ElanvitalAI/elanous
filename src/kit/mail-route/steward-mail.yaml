@@ -43,7 +43,7 @@ caseDigest:
 
 # KPI (steward report · mail-shadow.json): coordinator wakes per hour (wake-now ⊕ one per digest window) — target at most this.
 kpi:
-  wakesPerHourMax: 20
+  wakesPerHourMax: $cos-capacity.op_wakes_per_hour_max
 
 # Digest cadence — every mail with verdict digest rides one turn per window.
 # SEAT-QUEUE-PRIORITY-LANES (대표 11-30 05:3x): the recipient's TUI queue ripens a digest / record-only row on THIS window only

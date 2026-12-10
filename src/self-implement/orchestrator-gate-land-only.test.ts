@@ -1,8 +1,16 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pickSameHeadReceipt, readLandGreenReceipt } from '../cli/land-graph-cli.js';
+import { fileDeskStore, parseJobKinds, submit } from '../kit/gate-desk/index.js';
+import { listPregateReceiptDirs, writePregateReceipt } from '../kit/receipt/index.js';
+import { rehomeDesk } from '../land-graph/land-desk.js';
+import { tickLand, type LandDeps, type PrInfo, type Receipt } from '../land-graph/land-graph.js';
+import { createLedgerSshGrep, localFocusedRaw, readFocused } from '../land-graph/receipt-evidence.js';
+import { hostUnavailable, strandedReceipts } from '../land-graph/receipt-rehome.js';
 import { deferredGateEnqueueAuthorized, deferredGateQueueEligible, runSelfImplement } from './orchestrator.js';
 import { enqueueThroughPinnedLandTrain } from './seams.js';
 import { integrateTrain, runTrain } from './merge-train.js';
@@ -165,4 +173,123 @@ printf 'OK #%s head=%.12s headFull=%s pinned\\n' "$pr" "$2" "$2"
   expect(trainGateShas).toHaveLength(1);
   expect(trainGateShas[0]).not.toBe(head);
   expect(/^[0-9a-f]{40}$/.test(trainGateShas[0]!)).toBe(true);
+}, 30_000);
+
+test('synthetic host removal: live land path consumes same-head replacement receipt and clears focused-unreadable host-unavailable to 0 without accepting stale heads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orch-host-gone-recovery-'));
+  roots.push(root);
+  const stateRoot = join(root, 'state');
+  const seatState = join(root, 'seat-state');
+  const greenRoot = join(seatState, 'RES', 'evidence', 'PREGATE-GREEN');
+  mkdirSync(stateRoot, { recursive: true });
+  mkdirSync(greenRoot, { recursive: true });
+
+  const prNumber = 44991;
+  const staleHead = '1'.repeat(40);
+  const spoofHead = '2'.repeat(40);
+  const currentHead = '3'.repeat(40);
+  const pr: PrInfo = { number: prNumber, head: currentHead, base: 'main', draft: false, state: 'OPEN', title: 'synthetic host removal recovery', author: 'HAND-TEST', files: ['src/app.ts'] };
+  const focusedRawText = ' 4 pass\n 0 fail\n';
+  const focusedSha = createHash('sha256').update(focusedRawText, 'utf8').digest('hex');
+
+  // Judge's original pregate-light job already succeeded on host-removed before host-removed disappeared from the ledger.
+  const repoRoot = resolve(import.meta.dir, '../..');
+  const kinds = parseJobKinds(readFileSync(join(repoRoot, 'graphs', 'policies', 'job-kinds.yaml'), 'utf8'));
+  const store = fileDeskStore(join(stateRoot, 'gate-desk'), () => 1_700_000_000_000);
+  const originalJob = submit(store, kinds, { kind: 'pregate-light', by: 'judge', params: { pr: String(prNumber), head: currentHead } }, 1_700_000_000_000).job;
+  store.write({ ...originalJob, status: 'done', host: 'host-removed', result: { rc: 0 }, endedAt: new Date(1_700_000_000_000).toISOString() });
+
+  // 1. Readable stale-head receipt on host-live + spoofed current-head dir carrying stale head must never be accepted.
+  const staleDir = join(greenRoot, `${prNumber}-${staleHead.slice(0, 12)}-host-live`);
+  writePregateReceipt(staleDir, {
+    pr: prNumber, head: staleHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+    focused: ['src/app.test.ts'], rawDir: '/tmp/stale-live-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': focusedSha },
+  }, { pr: prNumber, head: staleHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+  writeFileSync(join(staleDir, 'focused.raw'), focusedRawText);
+
+  const spoofDir = join(greenRoot, `${prNumber}-${currentHead.slice(0, 12)}-host-live-spoof`);
+  writePregateReceipt(spoofDir, {
+    pr: prNumber, head: spoofHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+    focused: ['src/app.test.ts'], rawDir: '/tmp/spoof-live-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': focusedSha },
+  }, { pr: prNumber, head: spoofHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+  writeFileSync(join(spoofDir, 'focused.raw'), focusedRawText);
+
+  // 2. Current-head receipt stranded on host-removed (no local raw; host-removed is gone from ledger hosts & pregateHosts).
+  const goneDir = join(greenRoot, `${prNumber}-${currentHead.slice(0, 12)}-host-removed`);
+  writePregateReceipt(goneDir, {
+    pr: prNumber, head: currentHead, host: 'host-removed', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+    focused: ['src/app.test.ts'], rawDir: '/tmp/gone-host-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': focusedSha },
+  }, { pr: prNumber, head: currentHead, host: 'host-removed', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+
+  const facts = [{ host: 'host-live', health: 'healthy' as const, note: null }];
+  const sshGrep = createLedgerSshGrep(() => ({ status: 255, stdout: '' }), (host) => hostUnavailable(host, facts));
+  const receiptDirs = () => listPregateReceiptDirs(prNumber, 'PREGATE-GREEN', seatState);
+  const sameHeadReceipt = (n: number, head: string) => {
+    const all = receiptDirs().map((dir) => readLandGreenReceipt(dir, n, head)).filter((r): r is NonNullable<typeof r> => !!r);
+    const same = all.filter((r) => r.head === head && r.dir.split('/').pop()!.startsWith(`${n}-${head.slice(0, 12)}-`));
+    return pickSameHeadReceipt(same, (r) => localFocusedRaw(r) !== null, (r) => readFocused(r, sshGrep)) ?? null;
+  };
+  const stranded = (n: number, head: string) => {
+    const all = receiptDirs().map((dir) => readLandGreenReceipt(dir, n, head)).filter((r): r is NonNullable<typeof r> => !!r);
+    const same = all.filter((r) => r.head === head && r.dir.split('/').pop()!.startsWith(`${n}-${head.slice(0, 12)}-`));
+    return strandedReceipts({
+      receipts: (same.length ? same : all).map((r) => ({ host: r.host, localRaw: localFocusedRaw(r) !== null })),
+      pregateHosts: ['host-live'],
+      unavailable: (host) => hostUnavailable(host, facts),
+    });
+  };
+
+  let nowMs = 1_700_000_010_000;
+  const landedVia: Array<{ pr: number; host?: string }> = [];
+  const deps: LandDeps = {
+    now: () => new Date(nowMs),
+    stateRoot,
+    mode: 'live',
+    slots: 2,
+    synthetic: true,
+    listPrs: async () => [pr],
+    prNow: async (n) => (n === prNumber ? pr : null),
+    receipt: sameHeadReceipt,
+    olderReceiptHead: (n, head) => {
+      const rs = receiptDirs().map((dir) => readLandGreenReceipt(dir, n, head)).filter((r): r is NonNullable<typeof r> => !!r && r.head !== head);
+      return rs.length ? rs[rs.length - 1]!.head : null;
+    },
+    focused: (r) => readFocused(r, sshGrep),
+    security: () => [],
+    land: async (info: PrInfo, used: Receipt) => {
+      landedVia.push({ pr: info.number, host: used.host });
+      return { rc: 0, text: 'merged' };
+    },
+    post: () => {},
+    record: () => {},
+    rehome: rehomeDesk(store, kinds, 1, stranded, () => nowMs),
+  };
+
+  // Tick 1: host-removed triggers re-gate; neither stale-head nor spoofed receipt lands.
+  const tick1 = await tickLand(deps);
+  expect(tick1.landed).toEqual([]);
+  expect(tick1.decisions.filter((d) => d.cls === 'focused-unreadable' && d.why.includes('host-unavailable'))).toHaveLength(1);
+  expect(tick1.rehome?.requested).toBe(1);
+  const requeuedJob = store.list().find((j) => j.by === 'land-graph-rehome');
+  expect(requeuedJob).toMatchObject({ status: 'queued', attempt: 2, params: { regate: 'host-gone' } });
+
+  // Tick 2: still waiting on replacement receipt; no stale-head acceptance, desk job is in-flight.
+  nowMs += 30_000;
+  const tick2 = await tickLand(deps);
+  expect(tick2.landed).toEqual([]);
+  expect(tick2.rehome?.outcomes.find((o) => o.pr === prNumber)?.action).toBe('in-flight');
+
+  // Tick 3: replacement same-head receipt arrives on host-live → consumed, landed, focused-unreadable host-unavailable = 0.
+  const liveDir = join(greenRoot, `${prNumber}-${currentHead.slice(0, 12)}-host-live`);
+  writePregateReceipt(liveDir, {
+    pr: prNumber, head: currentHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2',
+    focused: ['src/app.test.ts'], rawDir: '/tmp/live-host-raw', steps: [{ name: 'focused', exit: 0 }], rawSha256: { 'focused.raw': focusedSha },
+  }, { pr: prNumber, head: currentHead, host: 'host-live', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', grade: 'L2', stages: ['focused:0'] });
+  writeFileSync(join(liveDir, 'focused.raw'), focusedRawText);
+
+  nowMs += 30_000;
+  const tick3 = await tickLand(deps);
+  expect(tick3.landed).toEqual([prNumber]);
+  expect(landedVia).toEqual([{ pr: prNumber, host: 'host-live' }]);
+  expect(tick3.decisions.filter((d) => d.cls === 'focused-unreadable' || d.why.includes('host-unavailable'))).toHaveLength(0);
 }, 30_000);

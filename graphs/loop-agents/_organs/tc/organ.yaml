@@ -1,0 +1,70 @@
+# Elan organ — TC (CTO super Elan · UX-MK-SUPER-ELAN-1209 design · cell TC-SUPER-ELAN-LIVE · CEO 12-09 16:5x «손탭 다 은퇴 · 바로 실전» ·
+# 17:0x «TC = CTO · 수호자급 결정권 · 연방 항상성»). No shadow mode — live from the first tick.
+# TC decides · delegates · orders threads; execution stays with the helpers it convenes (existing Elans first — Occam):
+#   DSP (assignment · idle hands) · REVIEW-LOOP (review convergence) · GATE-DESK (gate capacity order) · TRAIN-MANAGER (landing) ·
+#   RUN-DOCTOR (stalled members) · JUDGE-BUTLER (green signing · OP 12-09 20:5x) · a Decompose task Elan (big goals → pieces through the elan-captain decomposer).
+# Body = the shared node kind elan-organ.observe (src/kit/elan-organ/coordinator-observe.ts — no per-agent TS): seat-cells:TC → one
+# organ tick → the front red (the cell waiting longest) → one prescription row (owner · door · due · verify) for the supply member.
+# Resources (hosts · brains · spot) are the guardian's doors only — TC writes a prescription row, never acts on them.
+apiVersion: elanous/elan-organ@1
+id: tc
+title: "TC 기관 — CTO 슈퍼 엘란이 기술 파이프라인을 판단·위임하고 조력 엘란이 실행한다"
+goal: "TC 칸이 아직 컷 안 된 판에서 기다리지 않는다 — 가장 오래 기다린 칸부터 처방(주인 · 문 · 기한 · 검증)이 붙어 손·함대·하니스로 간다"
+level: live  # no shadow mode
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: tc-super-agent, label: TC, duty: "캡틴 · 판단 · 위임 · 쓰레드 우선순위 — 처방 행만 쓰고 실행 문은 조력자 것" }
+  - { role: supply, kind: resident, agent: dsp, label: DSP, duty: "배정 · 노는 손 — 처방의 문(eln work next --seat TC) 주인" }
+  - { role: review, kind: resident, agent: review-loop, duty: "리뷰 수렴 · 리뷰어 교체" }
+  - { role: gate, kind: resident, agent: gate-desk, duty: "게이트 줄 용량·순서" }
+  - { role: landing, kind: resident, agent: train-manager, duty: "착지 열차 · 착지 수리 인계" }
+  - { role: judge, kind: resident, agent: judge-butler, duty: "판정 집사 · 초록 서명(greens_per_hour) — TC 파이프라인의 마지막 관문" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기" }
+  - { role: decompose, kind: task, template: mission, isolation: none, max: $policies.delegates_max, brain: apex, label: Decompose, duty: "큰 골 하나를 조각 칸으로 분해·위임 (elan-captain 분해)" }
+form:
+  source: seat-cells:TC  # src/kit/elan-organ/sources.ts — yellow cells owned by TC on every board not yet cut
+  units_at_least: $policies.form_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: false
+  on_budget_exhausted: false
+  idle_min: $policies.idle_min
+budget:
+  elan_runs_max: $policies.delegate_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, supply, landing, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: decide }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor  # → op-inspector when OP-ELAN-INSPECTOR lands (runaway ⊕ omission)
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair]
+signals:
+  topics: [tc.front-red, tc.prescription.open, tc.prescription.verified, tc.prescription.failed]
+  subscribers: [convener, supply, review, gate, landing, judge, doctor]
+contract:
+  kpis:
+    - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max }
+    - { name: oldest_cell_wait_min, at_most: $policies.oldest_cell_wait_max_min }
+  organs:
+    seat_cells_waiting: [split, bind]
+    oldest_cell_wait_min: [bind]
+policies:
+  priority: 1
+  delegates_max: 2
+  form_min: 1
+  window_min: 60
+  idle_min: 1440
+  delegate_runs_max: 6
+  wall_min: 1440
+  members_fresh_min: 30
+  arg_max_edits: 1
+  seat_cells_waiting_max: 200
+  oldest_cell_wait_max_min: 1440

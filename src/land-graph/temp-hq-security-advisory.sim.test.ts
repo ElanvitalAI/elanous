@@ -1,7 +1,9 @@
 // TEMP-HQ-SECURITY-ADVISORY — synthetic test-universe scene (E4) over the real tickLand:
 //   ① temp HQ on  → a security-4 PR with no review lands · its landed row carries the skip line · next tick queues a post-land
 //                   security review of the landed head (scope security-4).
-//   ② the review finds a security-4 defect → one FU owned by the author with OP in cc · the row closes.
+//   ①′ (SECURITY-REVIEW-POST-LAND-ALIGN) outside the twice-daily window nothing is requested; inside it the check score
+//      queues the review and writes ONE FU (owner TC · author kept).
+//   ② the review finds a security-4 defect → still one FU with OP in cc · the row closes.
 //   ③ the HQ is back on an office host (switch blocking) → a new security-4 PR waits review-required again.
 import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -50,19 +52,24 @@ test('temp HQ: security-4 PR lands → post-land review queued → finding → s
   const landedRow = readLedger(root).find(r => r.pr === 42234 && r.event === 'landed');
   expect(landedRow?.why).toContain('security-review: skipped (temp-HQ policy)');
 
-  // next tick: the post-land security review of the landed head is queued once
+  // SECURITY-REVIEW-POST-LAND-ALIGN: 21:01 KST is outside the twice-daily window → checked only (0 review requests · 0 FU)
   open = []; clock += 60_000;
+  await tickLand(d);
+  expect([queued, readSecurityFuQueue(root)]).toEqual([[], []]);
+  // the 02:00 KST window opens → the check (auth path · score 1) queues the security review once and writes ONE FU (owner TC)
+  clock = Date.parse('2026-12-03T17:05:00Z');
   await tickLand(d);
   await tickLand(d);
   expect(queued).toEqual([{ pr: 42234, head, scope: 'security-4' }]);
-  expect(readLedger(root).filter(r => r.event === 'post-land-review').map(r => r.why)).toEqual(['queued rv-42234 · scope security-4']);
+  expect(readLedger(root).filter(r => r.event === 'post-land-review').map(r => r.why)).toEqual(['queued rv-42234 · scope security-4 · check score 1']);
+  expect(readSecurityFuQueue(root)).toEqual([expect.objectContaining({ pr: 42234, head, score: 1, owner: 'TC', author: 'HAND-09', cc: 'OP', source: 'check' })]);
 
-  // ② the review finds a real security-4 finding → security FU to the author and OP · closed
+  // ② the review finds a real security-4 finding → still ONE FU · the row closes
   review = { verdict: 'fail', securityFindings: ['secret-leak:token in log'] };
   await tickLand(d);
   await tickLand(d);
   expect(posts.filter(p => p.body.includes('[land-graph · post-land security] #42234'))).toEqual([]);
-  expect(readSecurityFuQueue(root)).toEqual([expect.objectContaining({ pr: 42234, head, score: 1, owner: 'HAND-09', cc: 'OP' })]);
+  expect(readSecurityFuQueue(root)).toHaveLength(1);
   expect(readLedger(root).filter(r => r.event === 'post-land-reviewed').map(r => r.why)).toEqual(['security-fu score 1']);
 
   // ③ the HQ is back on an office host → the gate returns for a new security-4 PR

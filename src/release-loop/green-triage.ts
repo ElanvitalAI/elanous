@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ChecklistItem } from './checklist.js';
+import { BUTLER_SEAT } from '../judge-butler/memory.js';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
 import { bindingOf, boundPrs, liveBindingContext, readPrMetaCache, type BindingContext, type PrMetaIn } from '../land-graph/pr-binding.js';
 import { noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js';
@@ -23,8 +24,8 @@ import { isSupplyExcludedKind } from '../kit/supply-ready/index.js';
  * over the same facts (the butler's merged-PR cache · cell-link.jsonl · the evidence trail). Unbound PRs are named, not counted.
  * Only a source without `binding` (test fixtures) keeps the bare mention rule.
  * JUD-LOOP-SIGN (대표 11-29 · «judge now 18» while the butler could sign none): with the judge butler's fresh queue (its last
- * tick · src/kit/judge-queue) a «judge» row takes the butler's lane — `butler` (it signs) or `JUD` (security-4 · HOLD · veto:
- * a human judge) stay «judge now»; a row whose gap is evidence (an E4 cell's own run · a sim receipt · a same-head receipt of
+ * tick · src/kit/judge-queue) a «judge» row shows who can close it. The butler signs security-4 after clearance,
+ * and HOLD/veto rows keep their existing routing; a row whose gap is evidence (an E4 cell's own run · a sim receipt · a same-head receipt of
  * another bound PR) moves to «produce evidence» with the butler's reason. One rule for both lanes; no queue → as before.
  */
 export type GreenTriageBucket = 'judge' | 'evidence' | 'supply';
@@ -353,15 +354,19 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
     const q = withReceipt ? queued.get(item.id) : undefined;
     if (withReceipt && q?.lane === 'evidence') rows.evidence.push({ ...base, bucket: 'evidence', receipt: withReceipt.receipt, butlerReason: q.reason, reason: `#${withReceipt.pr} merged + receipt · butler: ${q.reason} — ${q.why.slice(0, 160)}` });
     else if (withReceipt) {
-      const inspected = sources.receiptProbe
+      const securityPending = q?.reason === 'security-4';
+      const judge = q?.lane === 'jud' && !securityPending ? 'JUD' : 'butler';
+      const receiptReadiness = sources.receiptProbe
         ? assessGreenTriageReadiness({ evidence, receiptPath: withReceipt.receipt, probe: sources.receiptProbe(withReceipt.pr, withReceipt.receipt!, item), standard: sources.evidenceStandard ?? null })
         : null;
+      const inspected = securityPending && receiptReadiness && isVerifiedSignable(receiptReadiness.readiness)
+        ? { readiness: 'unverified' as const, detail: 'security-4 clearance pending' } : receiptReadiness;
       rows.judge.push({
         ...base,
         bucket: 'judge',
         receipt: withReceipt.receipt,
-        reason: `#${withReceipt.pr} merged ${sources.merged.get(withReceipt.pr)!.slice(0, 12)} · receipt ${withReceipt.receipt}${q?.lane === 'jud' ? ` · JUD (${q.reason})` : ''}${inspected ? ` · ${inspected.readiness} (${inspected.detail})` : ''}`,
-        ...(sources.butlerQueue ? { judge: q?.lane === 'jud' ? 'JUD' as const : 'butler' as const } : {}),
+        reason: `#${withReceipt.pr} merged ${sources.merged.get(withReceipt.pr)!.slice(0, 12)} · receipt ${withReceipt.receipt}${securityPending ? ` · ${BUTLER_SEAT} (security-4)` : q?.lane === 'jud' ? ` · JUD (${q.reason})` : ''}${inspected ? ` · ${inspected.readiness} (${inspected.detail})` : ''}`,
+        ...(sources.butlerQueue ? { judge } : {}),
         ...(q ? { butlerReason: q.reason } : {}),
         ...(inspected ? { readiness: inspected.readiness, readinessDetail: inspected.detail } : {}),
       });

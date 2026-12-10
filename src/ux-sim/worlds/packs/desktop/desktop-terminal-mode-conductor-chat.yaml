@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT
+    module: src/ux-sim/sim-world/desktop/desktop-terminal-mode-conductor-chat.ts

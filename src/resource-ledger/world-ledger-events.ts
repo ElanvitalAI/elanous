@@ -69,9 +69,20 @@ export type WorldHostCognitionEvent = {
   event: 'world-host-cognition'; at: string; by: string; host: string; changeKey: string; cognition: string; action: string;
   result: 'acted' | 'no-action' | 'failed';
 };
+/** HOST-HEALTH-ONE-WRITER-GUARDIAN (대표 12-09 17:0x) — one observation of one host by any observer (gate desk push · ssh · tailnet ·
+ *  the guardian's own probe · a world sweep scope). Observers only append these; the guardian's tick folds them into the one
+ *  registry health write (src/kit/host-liveness/observations.ts · graphs/policies/host-liveness.yaml `observations:`).
+ *  Not folded by foldWorld (not in WorldLedgerEvent) — read by the guardian tick only. */
+export const HOST_OBSERVATION_SIGNALS = ['ssh', 'push', 'tailnet', 'probe', 'sweep'] as const;
+export type HostObservationSignal = typeof HOST_OBSERVATION_SIGNALS[number];
+export type WorldHostObservationEvent = {
+  event: 'world-host-observation'; at: string; by: string; host: string; signal: HostObservationSignal; ok: boolean; source: string;
+  /** the transport's exit code on a failure (git push 128 · ssh 255) */
+  rc?: number; detail?: string;
+};
 export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent;
 
-export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition'] as const;
+export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -108,6 +119,10 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
       && text(row.source, 200) && (HOST_CHANGE_ORIGINS as readonly string[]).includes(String(row.origin)) && text(row.key, 400)
       && (row.observedAt === undefined || ts(row.observedAt)) && optText(row.provider, 40) && optText(row.instanceId, 200)
       && optText(row.actor, 300) && (row.actorAt === undefined || ts(row.actorAt));
+  }
+  if (row.event === 'world-host-observation') {
+    return text(row.host, 200) && (HOST_OBSERVATION_SIGNALS as readonly string[]).includes(String(row.signal)) && typeof row.ok === 'boolean'
+      && text(row.source, 200) && (row.rc === undefined || Number.isSafeInteger(row.rc)) && optText(row.detail, 300);
   }
   if (row.event === 'world-host-cognition') {
     return text(row.host, 200) && text(row.changeKey, 400) && text(row.cognition, 1000) && text(row.action, 1000)

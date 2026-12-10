@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: M4-RESERVED-DEVICE-KEEPS-RUNNING
+    module: src/ux-sim/sim-world/supervisors/m4-reserved-device-keeps-running.ts

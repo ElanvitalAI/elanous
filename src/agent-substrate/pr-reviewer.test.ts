@@ -448,7 +448,7 @@ describe('parseReviewResult — SCOPE-ESCAPE-AS-REFINE 범위-되돌림 must-fix
   });
 
   it('범위-되돌림이 없으면 결과 모양이 그대로다(scopeRevertDemoted 키 없음)', () => {
-    expect(parseReviewResult('VERDICT: FAIL\nMUST-FIX:\n- 테스트 누락')).toEqual({ verdict: 'fail', mustFix: ['테스트 누락'], shouldFix: [] });
+    expect(parseReviewResult('VERDICT: FAIL\nMUST-FIX:\n- 테스트 누락')).toEqual({ verdict: 'fail', securityFindings: [], mustFix: ['테스트 누락'], shouldFix: [] });
   });
 });
 
@@ -660,10 +660,10 @@ describe('parseReviewResult — VERDICT + MUST-FIX/SHOULD-FIX 파싱', () => {
   });
   it('REVIEW-MUSTFIX-NONE-PLACEHOLDER — 문서 전용 빈 표지는 제거하고 실제 지적과 문장 안의 없음은 보존한다', () => {
     const incident = 'VERDICT: PASS\nMUST-FIX:\n- (없음 — 문서 전용 변경이고 의도된 산출물이 실제로 존재하며 배선 누락·죽은 코드·Goodhart 해당 없음)';
-    expect(parseReviewResult(incident)).toEqual({ verdict: 'pass', mustFix: [], shouldFix: [] });
+    expect(parseReviewResult(incident)).toEqual({ verdict: 'pass', securityFindings: [], mustFix: [], shouldFix: [] });
 
     const mixed = 'VERDICT: WARN\nMUST-FIX:\n- 검증이 없음\n- (없음 — 문서 전용 변경이고 의도된 산출물이 실제로 존재하며 배선 누락·죽은 코드·Goodhart 해당 없음)';
-    expect(parseReviewResult(mixed)).toEqual({ verdict: 'warn', mustFix: ['검증이 없음'], shouldFix: [] });
+    expect(parseReviewResult(mixed)).toEqual({ verdict: 'warn', securityFindings: [], mustFix: ['검증이 없음'], shouldFix: [] });
 
     for (const marker of ['없음', '(없음)', '- 없음 -', 'none', '(none)', 'N/A', '(N/A)', '- N/A -', '-', '(—)', '- none -', '(-)']) {
       expect(parseReviewResult(`VERDICT: PASS\nMUST-FIX:\n- ${marker}`).mustFix).toEqual([]);

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { captureMachineProfile } from './machine-capture.js';
 import { buildMachineSetupPlan, type MachineSetupOperation } from './machine-setup-plan.js';
-import { applyMachineSetupPlan } from './machine-setup-apply.js';
+import { Command } from 'commander';
+import { applyMachineSetupPlan, registerMachineSetupApplyCommand } from './machine-setup-apply.js';
 
 test('setup apply defaults to dry-run and starts no package-manager commands', () => {
   const calls: string[] = [];
@@ -182,6 +183,250 @@ test('setup apply validates sudo through the terminal and permits reauthenticati
   expect(result).toMatchObject({ applied: true, attempted: plan.operations.filter(op => op.id.endsWith('-apt-refresh') || op.kind === 'install' && op.manager === 'apt-get').length, failures: [] });
 });
 
+test('setup apply installs Homebrew non-interactively when brew is absent, --yes is set, and sudo -n succeeds', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const installerArgs = [
+    'NONINTERACTIVE=1',
+    '/bin/bash',
+    '-c',
+    '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+  ];
+  let brewInstalled = false;
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (command.endsWith('brew') && args[0] === '--version') {
+        return brewInstalled ? { status: 0 } : { status: 1 };
+      }
+      if (command === 'sudo' && args[0] === '-n' && args[1] === 'true') {
+        return { status: 0 };
+      }
+      if (command === 'env' && args[0] === 'NONINTERACTIVE=1') {
+        brewInstalled = true;
+        return { status: 0 };
+      }
+      return { status: 0 };
+    },
+  });
+  const installerCalls = calls.filter(
+    call => call.command === 'env' && call.args.length === installerArgs.length && call.args.every((arg, index) => arg === installerArgs[index]),
+  );
+  expect(installerCalls).toHaveLength(1);
+  expect(calls).toContainEqual({ command: 'sudo', args: ['-n', 'true'] });
+  expect(result).toMatchObject({ applied: true, failures: [] });
+  expect(result.succeeded).toBe(result.attempted);
+});
+
+test('setup apply skips Homebrew installer and includes manual install line when --yes is absent', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const manualLine = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: false,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (command.endsWith('brew') && args[0] === '--version') return { status: 1 };
+      return { status: 0 };
+    },
+  });
+  expect(calls.some(call => call.command === 'env')).toBe(false);
+  expect(calls.some(call => call.command === 'sudo')).toBe(false);
+  expect(result).toMatchObject({ applied: false, attempted: 0, succeeded: 0, failures: [] });
+  expect(result.manual).toContain(manualLine);
+});
+
+test('setup apply skips Homebrew installer and includes manual install line when sudo -n true fails', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const manualLine = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (command.endsWith('brew') && args[0] === '--version') return { status: 1 };
+      if (command === 'sudo' && args[0] === '-n' && args[1] === 'true') return { status: 1 };
+      return { status: 0 };
+    },
+  });
+  expect(calls.some(call => call.command === 'env')).toBe(false);
+  expect(calls).toContainEqual({ command: 'sudo', args: ['-n', 'true'] });
+  expect(calls.some(call => call.command === 'brew' && call.args[0] !== '--version')).toBe(false);
+  expect(result.applied).toBe(false);
+  expect(result.attempted).toBe(1);
+  expect(result.succeeded).toBe(0);
+  expect(result.manual).toContain(manualLine);
+  expect(result.failures).toHaveLength(1);
+  expect(result.failures[0]!.operation).toBe('brew-preflight');
+  expect(result.failures[0]!.reason).toContain(manualLine);
+});
+
+test('setup apply reports failure and manual line when non-interactive Homebrew installer exits non-zero', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const manualLine = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (command.endsWith('brew') && args[0] === '--version') return { status: 1 };
+      if (command === 'sudo' && args[0] === '-n' && args[1] === 'true') return { status: 0 };
+      if (command === 'env' && args[0] === 'NONINTERACTIVE=1') return { status: 1 };
+      return { status: 0 };
+    },
+  });
+  expect(calls.filter(call => call.command === 'env')).toHaveLength(1);
+  expect(calls.some(call => call.command === 'brew' && call.args[0] !== '--version')).toBe(false);
+  expect(result.applied).toBe(false);
+  expect(result.attempted).toBe(1);
+  expect(result.succeeded).toBe(0);
+  expect(result.manual).toContain(manualLine);
+  expect(result.failures).toEqual([{ operation: 'brew-preflight', target: 'Homebrew', reason: 'exit 1' }]);
+});
+
+test('setup apply resolves /opt/homebrew/bin/brew for subsequent installs after non-interactive bootstrap', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  let brewInstalled = false;
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (command === 'brew' && args[0] === '--version') return { status: 1 };
+      if (command === '/usr/local/bin/brew' && args[0] === '--version') return { status: 1 };
+      if (command === '/opt/homebrew/bin/brew' && args[0] === '--version') {
+        return brewInstalled ? { status: 0 } : { status: 1 };
+      }
+      if (command === 'sudo' && args[0] === '-n' && args[1] === 'true') return { status: 0 };
+      if (command === 'env' && args[0] === 'NONINTERACTIVE=1') {
+        brewInstalled = true;
+        return { status: 0 };
+      }
+      return { status: 0 };
+    },
+  });
+  expect(calls.filter(call => call.command === 'env')).toHaveLength(1);
+  expect(calls.some(call => call.command === '/opt/homebrew/bin/brew' && call.args[0] === 'install')).toBe(true);
+  expect(calls.some(call => call.command === 'brew' && call.args[0] === 'install')).toBe(false);
+  expect(result).toMatchObject({ applied: true, failures: [] });
+  expect(result.succeeded).toBe(result.attempted);
+});
+
+test('setup apply blocks brew operations and records manual line when installer exits 0 but brew remains unavailable', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const manualLine = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === '--version') return { status: 1 };
+      if (command === 'sudo' && args[0] === '-n' && args[1] === 'true') return { status: 0 };
+      if (command === 'env' && args[0] === 'NONINTERACTIVE=1') return { status: 0 };
+      return { status: 0 };
+    },
+  });
+  expect(calls.filter(call => call.command === 'env')).toHaveLength(1);
+  expect(calls.some(call => call.args[0] === 'install')).toBe(false);
+  expect(result.applied).toBe(false);
+  expect(result.attempted).toBe(1);
+  expect(result.succeeded).toBe(0);
+  expect(result.manual).toContain(manualLine);
+  expect(result.failures).toHaveLength(1);
+  expect(result.failures[0]!.operation).toBe('brew-preflight');
+  expect(result.failures[0]!.reason).toContain(manualLine);
+});
+
+test('setup apply preserves existing behavior and never calls Homebrew installer when brew is already present', () => {
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos' });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const manualLine = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const dryRun = applyMachineSetupPlan({
+    plan,
+    confirmed: false,
+    run: (command, args) => {
+      calls.push({ command, args });
+      return { status: 0 };
+    },
+  });
+  expect(dryRun.manual).not.toContain(manualLine);
+  expect(calls.some(call => call.command === 'env' || call.command === 'sudo')).toBe(false);
+
+  calls.length = 0;
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      return { status: 0 };
+    },
+  });
+  expect(calls[0]).toEqual({ command: 'brew', args: ['--version'] });
+  expect(calls.some(call => call.command === 'env' || call.command === 'sudo')).toBe(false);
+  expect(result).toMatchObject({ applied: true, failures: [] });
+  expect(result.manual).not.toContain(manualLine);
+});
+
+test('setup apply uses a brew already installed off PATH (/usr/local/bin/brew) for taps and installs and never reinstalls it', () => {
+  const capture = {
+    kind: 'machine-capture', platform: 'darwin',
+    packages: { formulaeStatus: 'captured', casksStatus: 'captured', tapsStatus: 'captured', formulae: [{ name: 'neovim' }], casks: [], taps: ['alpha/tools'] },
+  };
+  const plan = buildMachineSetupPlan({ profile: 'default', platform: 'macos', capture });
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const result = applyMachineSetupPlan({
+    plan,
+    confirmed: true,
+    run: (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === '--version') return command === '/usr/local/bin/brew' ? { status: 0 } : { status: 1 };
+      return { status: 0 };
+    },
+  });
+  expect(calls.some(call => call.command === 'env' || call.command === 'sudo')).toBe(false);
+  const brewWork = calls.filter(call => call.args[0] === 'tap' || call.args[0] === 'install');
+  expect(brewWork.some(call => call.args[0] === 'tap')).toBe(true);
+  expect(brewWork.some(call => call.args[0] === 'install')).toBe(true);
+  expect(brewWork.every(call => call.command === '/usr/local/bin/brew')).toBe(true);
+  expect(result.manual).not.toContain('/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"');
+  expect(result).toMatchObject({ applied: true, failures: [] });
+});
+
+test('machine setup apply CLI entry: --yes with brew absent and sudo -n ok runs the installer once; without --yes it runs none and prints the manual line', async () => {
+  const manualLine = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+  const drive = async (argv: string[]) => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    const lines: string[] = [];
+    let installed = false;
+    const command = new Command('apply').exitOverride();
+    registerMachineSetupApplyCommand(command, {
+      out: { log: value => { lines.push(value); } },
+      err: { error: value => { lines.push(value); } },
+      setExitCode: () => {},
+      run: (cmd, args) => {
+        calls.push({ command: cmd, args });
+        if (args[0] === '--version') return cmd.endsWith('brew') && installed && cmd === '/opt/homebrew/bin/brew' ? { status: 0 } : { status: 1 };
+        if (cmd === 'sudo' && args[0] === '-n' && args[1] === 'true') return { status: 0 };
+        if (cmd === 'env' && args[0] === 'NONINTERACTIVE=1') { installed = true; return { status: 0 }; }
+        return { status: 0 };
+      },
+    });
+    await command.parseAsync(argv, { from: 'user' });
+    return { calls, lines };
+  };
+  const applied = await drive(['--platform', 'macos', '--yes']);
+  expect(applied.calls.filter(call => call.command === 'env' && call.args[0] === 'NONINTERACTIVE=1')).toHaveLength(1);
+  const dry = await drive(['--platform', 'macos']);
+  expect(dry.calls.some(call => call.command === 'env' || call.command === 'sudo')).toBe(false);
+  expect(dry.lines).toContain(manualLine);
+});
 
 test.skipIf(process.env.ELANOUS_MACHINE_ZERO_UBUNTU !== '1')('zero Ubuntu container applies the default profile and passes its installed-tool health check', () => {
   const name = 'zero-machine-setup-' + randomUUID().replaceAll('-', '').slice(0, 16);

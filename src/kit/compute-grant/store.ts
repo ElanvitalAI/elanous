@@ -16,15 +16,15 @@ export type GrantStatus = 'active' | 'paused' | 'revoked';
 export interface GrantRow {
   id: string; label: string; provider: string; secret_ref: string;
   budget_micros: number; per_seat_micros: number; expires_at: string; allow_json: string;
-  runs_per_hour: number; concurrent: number; status: GrantStatus; created_at: string; revoked_at: string | null;
+  runs_per_hour: number; concurrent: number; status: GrantStatus; created_at: string; revoked_at: string | null; valid_from?: string | null; key_prefix?: string | null; workspace?: string | null;
 }
 export interface CodeRow { code: string; grant_id: string; seats: number; expires_at: string | null; created_at: string; revoked_at: string | null }
-export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null }
+export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null; released_at?: string | null }
 
 export type RefusalCode =
   | 'unknown-code' | 'code-revoked' | 'code-expired' | 'seats-full' | 'already-redeemed'
   | 'unknown-seat' | 'seat-revoked' | 'grant-revoked' | 'grant-expired' | 'grant-paused'
-  | 'job-not-allowed' | 'job-not-ready' | 'budget-exhausted' | 'seat-cap-reached' | 'rate-limited' | 'busy';
+  | 'job-not-allowed' | 'job-not-ready' | 'budget-exhausted' | 'seat-cap-reached' | 'rate-limited' | 'busy' | 'not-yet-open';
 
 export class GrantStore {
   readonly db: Database;
@@ -54,15 +54,31 @@ export class GrantStore {
       CREATE TABLE IF NOT EXISTS shared_app_redeems (
         code TEXT NOT NULL, install_hash TEXT NOT NULL, name TEXT NOT NULL, redeemed_at TEXT NOT NULL, PRIMARY KEY (code, install_hash));
     `);
+    // class code v1 (대표 12-08 17:3x) — one official provider key per seat (OpenRouter). Only the provider's key id (`provider_hash`)
+    // and the sha256 of the key are kept; the key itself goes to the seat holder once and nowhere else.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS compute_grant_keys (
+        id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, seat_id TEXT NOT NULL, name TEXT NOT NULL, provider_hash TEXT,
+        key_sha256 TEXT, limit_micros INTEGER NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+        usage_micros INTEGER NOT NULL DEFAULT 0, usage_at TEXT, disabled_at TEXT, final_usage_micros INTEGER,
+        waiting_until TEXT, seq INTEGER NOT NULL DEFAULT 0, UNIQUE (grant_id, name));
+      CREATE INDEX IF NOT EXISTS compute_grant_keys_seat ON compute_grant_keys (grant_id, seat_id);
+    `);
+    // class code — a grant may open later than it is made (`--valid-from`): no key works before it
+    try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN valid_from TEXT'); } catch { /* already there */ }
+    try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN key_prefix TEXT'); } catch { /* already there */ }
+    try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN workspace TEXT'); } catch { /* already there */ }
+    // a seat its holder gave back (a paid account of their own) frees its place on the code
+    try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN released_at TEXT'); } catch { /* already there */ }
     // the redeemer's retry key (sha256) — a lost redeem answer can be asked again by the same device, never by another
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN redeem_key_sha256 TEXT'); } catch { /* already there */ }
   }
   private iso(): string { return this.now().toISOString(); }
 
-  createGrant(g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; allow: string[]; runsPerHour: number; concurrent: number }): GrantRow {
+  createGrant(g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; allow: string[]; runsPerHour: number; concurrent: number; validFrom?: string | null; keyPrefix?: string | null; workspace?: string | null }): GrantRow {
     const id = newId('grant');
-    this.db.query(`INSERT INTO compute_grants VALUES (?,?,?,?,?,?,?,?,?,?,'active',?,NULL)`).run(
-      id, g.label, g.provider, g.secretRef, g.budgetMicros, g.perSeatMicros, g.expiresAt, JSON.stringify(g.allow), g.runsPerHour, g.concurrent, this.iso());
+    this.db.query(`INSERT INTO compute_grants (id, label, provider, secret_ref, budget_micros, per_seat_micros, expires_at, allow_json, runs_per_hour, concurrent, status, created_at, revoked_at, valid_from, key_prefix, workspace) VALUES (?,?,?,?,?,?,?,?,?,?,'active',?,NULL,?,?,?)`).run(
+      id, g.label, g.provider, g.secretRef, g.budgetMicros, g.perSeatMicros, g.expiresAt, JSON.stringify(g.allow), g.runsPerHour, g.concurrent, this.iso(), g.validFrom ?? null, g.keyPrefix ?? null, g.workspace ?? null);
     return this.grant(id)!;
   }
   grant(id: string): GrantRow | null { return this.db.query<GrantRow, [string]>('SELECT * FROM compute_grants WHERE id = ?').get(id) ?? null; }
@@ -83,7 +99,12 @@ export class GrantStore {
   }
   code(code: string): CodeRow | null { return this.db.query<CodeRow, [string]>('SELECT * FROM compute_grant_codes WHERE code = ?').get(code) ?? null; }
   codes(grantId: string): CodeRow[] { return this.db.query<CodeRow, [string]>('SELECT * FROM compute_grant_codes WHERE grant_id = ?').all(grantId); }
-  seatsUsed(code: string): number { return this.db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM compute_grant_seats WHERE code = ?').get(code)!.n; }
+  seatsUsed(code: string): number { return this.db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM compute_grant_seats WHERE code = ? AND released_at IS NULL').get(code)!.n; }
+  /** The holder gives the seat back: it stops at once (like a revoke) and its place on the code is free again. */
+  releaseSeat(seatId: string): boolean {
+    const iso = this.iso();
+    return this.db.query('UPDATE compute_grant_seats SET revoked_at = COALESCE(revoked_at, ?), released_at = ? WHERE id = ? AND released_at IS NULL').run(iso, iso, seatId).changes > 0;
+  }
   seats(grantId: string): SeatRow[] { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? ORDER BY redeemed_at').all(grantId); }
   seatByToken(token: string): SeatRow | null { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE token_sha256 = ?').get(sha256(token)) ?? null; }
 
@@ -112,7 +133,15 @@ export class GrantStore {
       const mine = this.db.query<SeatRow, [string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ?').get(c.grant_id, installHash);
       const refusal = this.codeRefusal(code);
       if (mine) {
-        const retry = !!redeemKey && mine.redeem_key_sha256 === sha256(`redeem:${redeemKey}`) && mine.code === code && !mine.revoked_at && (refusal === null || refusal === 'seats-full');
+        const sameKey = !!redeemKey && mine.redeem_key_sha256 === sha256(`redeem:${redeemKey}`) && mine.code === code;
+        // given back after its device setup failed (not revoked by the sharer): the same install with the same retry key takes
+        // the same seat back while one is free — its earlier keys' spend stays on it (no refill)
+        if (sameKey && mine.released_at && refusal === null) {
+          const token = newSeatToken();
+          this.db.query('UPDATE compute_grant_seats SET token_sha256 = ?, revoked_at = NULL, released_at = NULL WHERE id = ?').run(sha256(token), mine.id);
+          return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true };
+        }
+        const retry = sameKey && !mine.revoked_at && (refusal === null || refusal === 'seats-full');
         if (!retry) return { ok: false as const, refusal: refusal && refusal !== 'seats-full' ? refusal : 'already-redeemed' as const };
         const token = newSeatToken();
         this.db.query('UPDATE compute_grant_seats SET token_sha256 = ? WHERE id = ?').run(sha256(token), mine.id);
@@ -144,7 +173,15 @@ export class GrantStore {
       `SELECT (SELECT COALESCE(SUM(-delta_micros),0) FROM compute_grant_ledger WHERE kind='settle' AND ${where}) settled,
               (SELECT COALESCE(SUM(-h.delta_micros),0) FROM compute_grant_ledger h WHERE h.kind='hold' AND ${w}
                  AND NOT EXISTS (SELECT 1 FROM compute_grant_ledger s WHERE s.grant_id=h.grant_id AND s.job_ref=h.job_ref AND s.kind='settle')) open`).get(...args, ...args)!;
-    return r.settled + r.open;
+    return r.settled + r.open + this.keyCommitted(grantId, seatId);
+  }
+  /** A live key counts its whole limit (the provider may spend up to it) · a disabled key counts what it really used
+   *  (unknown = its whole limit). */
+  private keyCommitted(grantId: string, seatId?: string): number {
+    const where = seatId ? 'grant_id = ? AND seat_id = ?' : 'grant_id = ?';
+    const args = seatId ? [grantId, seatId] : [grantId];
+    return this.db.query<{ n: number }, string[]>(
+      `SELECT COALESCE(SUM(CASE WHEN disabled_at IS NULL THEN limit_micros ELSE COALESCE(final_usage_micros, limit_micros) END),0) n FROM compute_grant_keys WHERE ${where}`).get(...args)!.n;
   }
   spent(grantId: string, seatId?: string): number {
     const where = seatId ? 'grant_id = ? AND seat_id = ?' : 'grant_id = ?';
@@ -264,7 +301,76 @@ export class GrantStore {
   }
   revokeAppShare(code: string): boolean { return this.db.query('UPDATE shared_apps SET revoked_at=? WHERE code=? AND revoked_at IS NULL').run(this.iso(), code).changes > 0; }
 
+  // ── class code v1 — official per-seat keys (내부 문서 `COMPUTE-GRANT` §9) ──
+  /** Reserve one key's limit against the grant budget (one write transaction · the reservation is the budget check).
+   *  The provider call happens after; `keyMinted` fills it in, `dropKeyReservation` undoes a key that was never made. */
+  reserveKey(grantId: string, seatId: string, limitMicros: number, expiresAt: string, namePrefix: string, maxKeys: number, opts: { early?: boolean; pendingGraceMs?: number } = {}):
+    { ok: true; id: string; name: string; waitingUntil: string | null } | { ok: false; refusal: RefusalCode } {
+    opts = { pendingGraceMs: 60_000, ...opts }; // 출처: graphs/policies/compute-grant.yaml llm_keys.*.pending_mint_grace_sec (callers pass it)
+    return this.db.transaction(() => {
+      const g = this.grant(grantId);
+      if (!g) return { ok: false as const, refusal: 'unknown-code' as const };
+      if (g.status === 'revoked') return { ok: false as const, refusal: 'grant-revoked' as const };
+      if (g.status === 'paused') return { ok: false as const, refusal: 'grant-paused' as const };
+      if (Date.parse(g.expires_at) <= this.now().getTime()) return { ok: false as const, refusal: 'grant-expired' as const };
+      // before `valid_from`: a redeem waits · a printed sheet may be made early (its keys stay off until then)
+      const early = !!g.valid_from && Date.parse(g.valid_from) > this.now().getTime();
+      if (early && !opts.early) return { ok: false as const, refusal: 'not-yet-open' as const };
+      // one mint per seat at a time: a seat whose key is being made right now waits. A mint whose answer was lost longer ago
+      // stays reserved and tracked (the sync adopts and switches it off when it shows up) but no longer blocks the seat.
+      const since = new Date(this.now().getTime() - opts.pendingGraceMs!).toISOString();
+      if (this.db.query('SELECT 1 FROM compute_grant_keys WHERE seat_id = ? AND provider_hash IS NULL AND disabled_at IS NULL AND created_at >= ?').get(seatId, since)) return { ok: false as const, refusal: 'busy' as const };
+      const n = this.db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM compute_grant_keys WHERE grant_id = ?').get(grantId)!.n;
+      // names never repeat a live number: the next number is past the highest ever reserved in this grant
+      const seq = this.db.query<{ m: number }, [string]>('SELECT COALESCE(MAX(seq), 0) m FROM compute_grant_keys WHERE grant_id = ?').get(grantId)!.m + 1;
+      if (n >= maxKeys || this.committed(grantId) + limitMicros > g.budget_micros) return { ok: false as const, refusal: 'budget-exhausted' as const };
+      const id = newId('key');
+      // class-001-<grant>, class-002-<grant> … (대표 «키 이름 <prefix>-<n>») — the grant id makes it unique across grants on the same
+      // provider account (a lost mint is looked up by this name: it must never match another grant's key · Terra #44400 ⓕ)
+      const name = `${namePrefix}-${String(seq).padStart(3, '0')}-${grantId.replace(/^grant_/, '')}`;
+      const waitingUntil = early ? g.valid_from! : null;
+      this.db.query('INSERT INTO compute_grant_keys (id, grant_id, seat_id, name, limit_micros, expires_at, created_at, waiting_until, seq) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, grantId, seatId, name, limitMicros, expiresAt, this.iso(), waitingUntil, seq);
+      return { ok: true as const, id, name, waitingUntil };
+    }).immediate();
+  }
+  keyOpened(id: string): void { this.db.query('UPDATE compute_grant_keys SET waiting_until = NULL WHERE id = ?').run(id); }
+  keyMinted(id: string, providerHash: string, keySha256: string): void {
+    this.db.query('UPDATE compute_grant_keys SET provider_hash = ?, key_sha256 = ? WHERE id = ?').run(providerHash, keySha256, id);
+  }
+  /** The provider definitely made no key (or the key it made is already disabled at zero use). */
+  dropKeyReservation(id: string): void { this.db.query('DELETE FROM compute_grant_keys WHERE id = ? AND provider_hash IS NULL').run(id); }
+  keys(grantId: string, opts: { seatId?: string; live?: boolean } = {}): KeyRow[] {
+    const conds = ['grant_id = ?']; const args: string[] = [grantId];
+    if (opts.seatId) { conds.push('seat_id = ?'); args.push(opts.seatId); }
+    if (opts.live) conds.push('disabled_at IS NULL');
+    return this.db.query<KeyRow, string[]>(`SELECT * FROM compute_grant_keys WHERE ${conds.join(' AND ')} ORDER BY created_at`).all(...args);
+  }
+  key(id: string): KeyRow | null { return this.db.query<KeyRow, [string]>('SELECT * FROM compute_grant_keys WHERE id = ?').get(id) ?? null; }
+  keyUsage(id: string, usageMicros: number): void { this.db.query('UPDATE compute_grant_keys SET usage_micros = ?, usage_at = ? WHERE id = ?').run(Math.max(0, Math.round(usageMicros)), this.iso(), id); }
+  /** finalUsage null = the provider could not tell (the whole limit stays counted). */
+  keyDisabled(id: string, finalUsageMicros: number | null): void {
+    this.db.query('UPDATE compute_grant_keys SET disabled_at = COALESCE(disabled_at, ?), final_usage_micros = ? WHERE id = ?').run(this.iso(), finalUsageMicros === null ? null : Math.max(0, Math.round(finalUsageMicros)), id);
+  }
+  /** A seat with no key and no money on it, taken just now, is given back (its key could not be reserved). */
+  dropFreshSeat(seatId: string): void {
+    this.db.query('DELETE FROM compute_grant_seats WHERE id = ? AND NOT EXISTS (SELECT 1 FROM compute_grant_keys WHERE seat_id = ? AND disabled_at IS NULL) AND NOT EXISTS (SELECT 1 FROM compute_grant_ledger WHERE seat_id = ?)').run(seatId, seatId, seatId);
+  }
+  /** A seat for a printed key sheet (no code · no device) — the sheet itself is the ticket. */
+  sheetSeat(grantId: string, name: string): SeatRow {
+    const id = newId('seat');
+    this.db.query('INSERT INTO compute_grant_seats (id, grant_id, code, install_hash, name, token_sha256, redeemed_at, revoked_at, redeem_key_sha256) VALUES (?,?,?,?,?,?,?,NULL,NULL)')
+      .run(id, grantId, 'SHEET', sha256(`sheet:${id}`), name.slice(0, 60), sha256(newSeatToken()), this.iso());
+    return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(id)!;
+  }
+
   close(): void { this.db.close(); }
+}
+
+export interface KeyRow {
+  id: string; grant_id: string; seat_id: string; name: string; provider_hash: string | null; key_sha256: string | null;
+  limit_micros: number; expires_at: string; created_at: string; usage_micros: number; usage_at: string | null;
+  disabled_at: string | null; final_usage_micros: number | null; waiting_until: string | null; seq: number;
 }
 
 export interface AppShareRow { code: string; app_id: string; label: string; manifest_json: string; seats: number | null; expires_at: string | null; created_at: string; revoked_at: string | null }

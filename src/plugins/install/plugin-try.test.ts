@@ -1,8 +1,8 @@
 // PLUGIN-FIRST-RUN (0.4.9 P1): unit & isolated sandbox verification tests for `eln plugin try <id>`.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   capturePluginTrySnapshot,
   formatPluginTryReport,
@@ -34,7 +34,9 @@ describe('PLUGIN-FIRST-RUN (`eln plugin try <id>` 3-step isolated walkthrough)',
     expect(result.error).toBeUndefined();
     expect(result.ok).toBe(true);
     expect(result.pluginId).toBe('guardian');
-    expect(result.pluginVersion).toBe('1.0.0');
+    // The version is compiled from graphs/loop-agents/guardian/agent.yaml — read the committed manifest, not a literal.
+    const guardianManifest = JSON.parse(readFileSync(resolve(import.meta.dir, '../../../plugins/guardian/plugin.json'), 'utf8')) as { version: string };
+    expect(result.pluginVersion).toBe(guardianManifest.version);
     expect(result.triggerStage).toBe('live');
     expect(result.steps).toHaveLength(3);
     expect(result.steps.every((s) => s.status === 'pass')).toBe(true);

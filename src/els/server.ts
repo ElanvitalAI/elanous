@@ -56,6 +56,8 @@ import {
 import { elsJournalPath, findWorkspace, loadJournal, saveJournal } from './journal.js';
 import { LAYOUT_OPS, recordLayout } from './layout-audit.js';
 import { warmLoginEnv } from './login-env-handoff.js';
+import { holdWorkersInProcess, startStallSweep } from '../worker/stall-door.js';
+import { registryHolder } from '../nexus/worker-registry/agent-worker.js';
 import { holderPty, consumeScreenSnapshot, holderStillLive, reattachHolder, restoreScreenFromSnapshot, sweepOrphanHolderResidue } from './holder.js';
 import { doPolicy, startElsHttp, type ElsHttpBind } from './http.js';
 import { startStallAlert, type StallAlert, type StallAlertDeps } from './stall-alert.js';
@@ -121,6 +123,13 @@ import { createOsc52Scanner } from './pane-clipboard.js';
 
 // ELS-STALE-CLIENT: this server process's build (sha + build time), read once — the code a running process executes never changes.
 let serverBuildJson: string | undefined;
+/** ELS-SIDEBAR-INCREMENTAL: stamp the listing's content rev into the outgoing JSON — `{…, "rev":"<16 hex>"}`. */
+function withRev(message: string, rev: string): string {
+  if (!message.trimEnd().endsWith('}')) return message;
+  const body = message.trimEnd();
+  return `${body.slice(0, -1)}${body.endsWith('{}') ? '' : ','}"rev":${JSON.stringify(rev)}}`;
+}
+
 function withServerBuild(message: string): string {
   if (!message.trimEnd().endsWith('}')) return message;
   if (serverBuildJson === undefined) {
@@ -881,15 +890,23 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const completed = sideMissionSummaries(core, true);
       const asks = openSideAsks(core, stateRoot);
       const capsuleRows = capsulesOf.get(core)?.sidebarRows() ?? [];
+      // ELS-SIDEBAR-INCREMENTAL: the listing body's rev (sha256 of the pre-`serverBuild` JSON) — `serverBuild` is the caller's
+      // staleness signal, not listing content, so it stays outside the rev. A poller that passes `sinceRev` and matches skips the body.
+      const listingRev = createHash('sha256').update(listed.message).digest('hex').slice(0, 16);
+      if (request.sinceRev !== undefined && request.sinceRev === listingRev) {
+        return { exitCode: 0, message: JSON.stringify({ unchanged: true, rev: listingRev }) };
+      }
       // ELS-STALE-CLIENT: the server's own build rides every listing, so a client started before an update can see it is older.
-      if (side.kind === 'absent' && !missions && !completed && !asks && capsuleRows.length === 0) return { ...listed, message: withServerBuild(listed.message) };
+      if (side.kind === 'absent' && !missions && !completed && !asks && capsuleRows.length === 0) {
+        return { ...listed, message: withRev(withServerBuild(listed.message), listingRev) };
+      }
       const payload = JSON.parse(withServerBuild(listed.message)) as Record<string, unknown>;
       if (side.kind !== 'absent') payload.ceoSide = side.kind === 'ok' ? { pendingRed: side.pendingRed } : { error: 'unavailable' };
       if (capsuleRows.length > 0) payload.capsules = capsuleRows;
       if (missions) payload.sideMissions = missions;
       if (completed) payload.completedSideMissions = completed;
       if (asks) payload.sideAsks = asks;
-      return { ...listed, message: JSON.stringify(payload) };
+      return { ...listed, message: withRev(JSON.stringify(payload), listingRev) };
     }
     case 'grep': return core.grep(request.pattern);
     case 'channel': {
@@ -3221,6 +3238,12 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   const drainTimer = setInterval(() => { void core.drain(); }, 1_000);
   // ELS-PANE-AGENT-DETECT: once a second, one `ps` snapshot → what each live pane runs in its foreground now.
   const foregroundTimer = setInterval(() => { void probeForegrounds(core, options.ps); }, 1_000);
+  // WORKER-UNIFY-STALL-DOOR-ONE: this process sweeps the workers whose live handles it holds, through the one stop door.
+  const stallSweep = options.workerLedger
+    ? startStallSweep({ store: options.workerLedger, holders: [registryHolder(workerRegistry)], who: 'els:stall-door', ...(options.now ? { now: options.now } : {}) })
+    : null;
+  // …and the plain `worker:` stop door of this process (person · run doctor · CLI) reaches the same live handles.
+  const heldWorkers = options.workerLedger ? holdWorkersInProcess(registryHolder(workerRegistry), options.workerLedger) : null;
   const reapTimer = setInterval(() => { core.reapExited(); sweepSideShells(core); }, options.reapIntervalMs ?? 60_000);
   const sideSweep = core.onChange(() => scheduleSideSweep(core));   // ELN-INPUT-API §4: a closed tab's side shell goes with it
   foregroundTimer.unref();
@@ -3249,6 +3272,8 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     clearInterval(drainTimer);
     clearInterval(foregroundTimer);
     clearInterval(reapTimer);
+    stallSweep?.stop();
+    heldWorkers?.release();
     sideSweep.dispose();
     clearInterval(socketGuardTimer);
     stallAlert?.stop();

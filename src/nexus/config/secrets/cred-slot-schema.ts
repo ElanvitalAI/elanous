@@ -7,6 +7,7 @@ export const CREDENTIAL_SLOT_DEFINITIONS = [
   { service: 'brave', label: 'Brave Search', fields: ['api_key'], setupUrl: 'https://api-dashboard.search.brave.com/' },
   { service: 'openai', label: 'OpenAI', fields: ['api_key'], setupUrl: 'https://platform.openai.com/api-keys' },
   { service: 'openrouter', label: 'OpenRouter', fields: ['api_key'], setupUrl: 'https://openrouter.ai/keys' },
+  { service: 'gemini', label: 'Google Gemini', fields: ['api_key'], setupUrl: 'https://aistudio.google.com/app/apikey' },
   { service: 'upstage', label: 'Upstage', fields: ['api_key'], setupUrl: 'https://console.upstage.ai/api-keys' },
   { service: 'elevenlabs', label: 'ElevenLabs', fields: ['api_key'], setupUrl: 'https://elevenlabs.io/app/settings/api-keys' },
   { service: 'higgsfield', label: 'Higgsfield', fields: ['key_id', 'secret'], setupUrl: 'https://console.higgsfield.ai/' },

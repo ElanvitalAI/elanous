@@ -68,6 +68,13 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   hands_gap_max: 3
   # KPI-TARGET-CAPACITY-AUTOSCALE (대표 12-04 17:25): lands/h below the target (graphs/policies/throughput-targets.yaml) — 0 = on target.
   lands_per_hour_deficit_max: 0
+  # DATA-PLANE-KPI (HQ-CPU-BUDGET-KPI §9): six data-plane numbers from the envelope + lease ledger snapshot
+  control_plane_cpu_share_max: 0.2   # 제어면 CPU 비중 상한
+  remote_ratio_min: 0.5             # 원격(데이터면 호스트) 처리 비율 하한
+  envelope_hit_min: 0.9             # 봉투 경로 적중률 하한 (거부=미스)
+  lease_expiry_max: 0.1             # 임대 만료율 상한
+  boarding_gap_sec_max: 10          # 탑승 공백 상한 (초)
+  envelope_no_reason_max: 0         # 사유 없는 봉투 거부 = 0 (목표)
   world_guide_age_max_min: 30   # WORLD-GUIDE-VIA-NEXUS — 세계 안내(넥서스 세계 모델) 신선도 상한 · graphs/policies/world-guide.yaml freshness.max_age_min 과 같은 값
   unnormalized_cases_max: 0   # kit/case-ledger: every case not resolved (open or escalated) — DETECT-TO-ACTION
   subs_kpi_breached_max: 0   # GUARDIAN-KPI-FROM: sub rows of the pulse snapshot (last-pulse.json kpi[]) whose own KPI is missed (ok false)
@@ -85,7 +92,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   event_respawn_min: 2   # an event re-spawns its sub at most this often
   sub_tick_budget_sec: 60   # GUARDIAN-V4: one sub's tick is bounded by this — past it only that sub is marked failed (the body and the others go on)
   sub_retry_max: 1   # GUARDIAN-V4: a sub that threw / ran out of budget is retried this many times in the same tick, then it is an incident
-  sub_detached: 0   # GUARDIAN-V4: 1 = the due subs leave the pulse as children (`eln loop guardian sub <id>`) and are harvested next pulse · 0 = inline
+  sub_detached: 1   # GUARDIAN-V4 / LOOP-V4-WAVE2-GUARDIAN: 1 = the due subs leave the pulse as detached child jobs (`eln loop guardian sub <id>`) and are harvested next pulse · 0 = inline
   pulse_budget_sec: 240   # GUARDIAN-PULSE-BUDGET: past this no further sub or brain turn starts this pulse (deferred → due next pulse) · the trigger node kills at 600 s (graphs/triggers/recipes.yaml guardian-pulse) — 240 + one running sub + two brain turns (brain_timeout_sec) stays under it
   secret_scan_every_min: 30   # GUARDIAN-PULSE-BUDGET: the exposure scan (24 h of logs.db · 61 s under load on 12-06) runs at most this often · between runs the last result is read
   # ── 연료관 · 열쇠지기 ──
@@ -214,7 +221,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   self_check_after_min: 20   # «every sub green while the world shows idle hands / broken VM hosts / stale drains» this long = a breach (> vm_every_min ⊕ one neuron recovery window: the rules get their turn first)
   brain_per_hour_max: 4   # judge turns per hour on a self-check breach (the neuron's own judge is budgeted by fire_brain_per_day_max)
   brain_timeout_sec: 90   # one brain turn (the neuron judge and the self-check judge)
-  brain_picks_max: 3   # (action, target) pairs one self-check turn may add — each runs through the body's own port on the next pulse
+  brain_picks_max: 5   # 12-09 GUARDIAN-SUPER-ELAN: the world rows add up to 4 choices per action · (action, target) pairs one self-check turn may add — each runs through the body's own port on the next pulse
   elan_pick_max_age_min: 30   # a stored pick older than this is dropped (the world moved) · > pulse_every_min 15 (was 10: every pick of a 12–15-min pulse expired unrun — 12-03 lease-close «not-run» ×2 · ELAN-BRAIN-ROUTE-COOLDOWN)
   # ── 엘란 지능 계약 (ELAN-INTELLIGENCE-CONTRACT · kit/elan-resident contract · `elan.contract` below · 대표 12-03 16:3x) ──
   brain_periodic_every_min: 30   # one brain turn without a breach this often (trend · the table includes the organ registry)
@@ -256,7 +263,7 @@ elan:
       unnormalized_cases: []
       host_load_per_cpu: []
       orphans_over_2h: []
-      host_baseline_drift: []
+      host_baseline_drift: [host-converge]   # ELAN-GAP-GUARDIAN · STATE-CONVERGE — the baseline sub's rows are the organ's sensors (a re-run converges · retry_min gates)
       supply_lag_min: []
       subs_kpi_breached: []
       hand_utilization: []
@@ -327,6 +334,14 @@ kpis:
   # HAND-SPAWN-CLI PR2 — the hand-converge tick snapshot (src/kit/hand-spawn/converge-tick.ts)
   - { name: lands_per_hour_deficit, tier: info, at_most: $policies.lands_per_hour_deficit_max, unit: "착지/h", from: { file: kpi-capacity.json, path: deficit.lands } }   # KPI-TARGET-CAPACITY-AUTOSCALE · 목표(throughput-targets) − 실측
   - { name: hands_gap, tier: info, at_most: $policies.hands_gap_max, unit: "손", from: { file: hand-converge.json, path: gap } }
+  # DATA-PLANE-KPI (HQ-CPU-BUDGET-KPI §9) — the data-plane ledger snapshot (src/kit/data-plane-kpi): the six numbers
+  # computed from injected envelope + lease ledgers. No shadow mode: these rows read the same live ledger the pulse reads.
+  - { name: control_plane_cpu_share, tier: info, at_most: $policies.control_plane_cpu_share_max, unit: "비율", from: { file: data-plane-kpi.json, path: controlPlaneCpuShare } }
+  - { name: remote_ratio, tier: info, at_least: $policies.remote_ratio_min, unit: "비율", from: { file: data-plane-kpi.json, path: remoteRatio } }
+  - { name: envelope_hit, tier: info, at_least: $policies.envelope_hit_min, unit: "비율", from: { file: data-plane-kpi.json, path: envelopeHit } }
+  - { name: lease_expiry, tier: info, at_most: $policies.lease_expiry_max, unit: "비율", from: { file: data-plane-kpi.json, path: leaseExpiry } }
+  - { name: boarding_gap_sec, tier: info, at_most: $policies.boarding_gap_sec_max, unit: "초", from: { file: data-plane-kpi.json, path: boardingGapSec } }
+  - { name: envelope_no_reason, tier: info, at_most: $policies.envelope_no_reason_max, unit: "건", from: { file: data-plane-kpi.json, path: refusalNoReason } }
   # WORLD-GUIDE-VIA-NEXUS (대표 12-02 22:2x «넥서스를 통해서 수호자 누군가가 현재 세계에 대한 안내를») — the world-guide-refresh tick snapshot
   # (src/nexus/world/guide/live.ts writeGuideSnapshot · refresh failing = the last good version's age keeps growing)
   - { name: world_guide_age_min, tier: info, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
@@ -367,6 +382,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  - { graph: cos-capacity, file: ops/cos-capacity.yaml, kpis: [] } # Registers the COS inspector if absent.
   - { graph: receipt-ledger-rollup, kpis: [] } # daily receipt retention
   # OP-PHASE-LEDGER C안 (대표 12-01 21:5x): 자원 계획관 RES-PLANNER — capacity 이동평균 ⊕ 예산 → resource-plan 행 · 서명은 이 pulse (graphs/triggers/res-planner.yaml)
   - { graph: res-planner, kpis: [] }
@@ -419,7 +435,12 @@ supervises:
   - { graph: guardian-spot-status, kpis: [host_load_per_cpu] }     # 임대관(lease) · 스팟 상시 의무 — 30분 상황(스팟 수 · $/h · 월말 페이스 · 시간당 착지)
   - { graph: resource-ledger-compact, kpis: [host_load_per_cpu] }   # 임대관(lease) · RESOURCE-LEDGER-COMPACT — 닫힌 지 오래된 할당 행 → 보관 조각 (원장 전체 읽기 락 대기 해소)
   - { graph: vm-roster, kpis: [host_load_per_cpu] }               # 임대관(lease) · CLOUD-VM-ROSTER — 임대 없는/만료/유휴 클라우드 VM 정지 ⊕ «클라우드 오늘 $N»
+  # ── TRIGGER-SELF-EVAL 실례 (대표 12-01 11:0x) — 조건 발화 → 수호자 그래프 즉시 (each graph names loop:guardian@1 back) ──
+  - { graph: cond-land-slot-pressure, kpis: [land_slot_wait_p50] }   # 단계 슬롯 · 대기 ÷ 슬롯 > 3 지속 → 즉시 재평가 ⊕ 사건
+  - { graph: cond-host-baseline-drift, kpis: [unnormalized_cases] }  # 기준선관 · 어긋남 → 즉시 수렴 (STATE-CONVERGE #41228)
   - { graph: world-sweep, kpis: [unnormalized_cases] }               # 세계 원장 스윕
+  - { graph: signal-judge, kpis: [] }   # 신호 판정(사고 레인) · high 후보 LLM 판정 (graphs/triggers/signal-judge.yaml names loop:guardian@1 back)
+  - { graph: signal-tick, kpis: [] }   # SIGNAL-TICK-EXTERNAL-RECEPTORS · 바깥 세계 수용체 → 신호 원장 (graphs/triggers/signal-tick.yaml names loop:guardian@1 back · stale 수 = signals/tick-last.json)
   - { graph: host-liveness-absent, kpis: [unnormalized_cases] }      # HOST-LIVENESS-ONE-PROBE · 단일 생존 탐침(world-sweep) 부재 감시
   - { graph: res-patrol, file: ops/res-patrol.yaml, kpis: [unnormalized_cases] }   # RES 순찰 (RES 자리 없음 → 수호자 · 카드 OP)
   - { graph: brain-supply, file: ops/brain-supply.yaml, kpis: [unnormalized_cases] }   # BODY-SIGNIN-PROBE (12-06) · 몸별 로그인 사실(claude·agy·codex·grok × 호스트) → 두뇌 문 · 한 번도 등록 안 돼 원격 호스트 사실 0
@@ -568,6 +589,9 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normalize: [register-graph]
         out_of_policy: "the register door refuses it (no owner agent · red ops header) — the declaration is the author's to fix"
         escalate: { to: l0, sla_min: $policies.supervised_unregistered_case_sla_min }
+  # GUARDIAN-QUARTERMASTER (대표 12-09 10:2x «새로 만들지 말고 임대관·연료관·열쇠지기를 보급관 하나로 병합·승격»): 임대관 = 보급관의 한 팔 ·
+  # 보급 청구서(who·what·shape·how_many) → 몸⊕두뇌 쌍 영수 = `eln loop guardian requisition` (graphs/policies/supply-contracts.yaml) ·
+  # 이 서브는 지금처럼 돈다(퇴역 아님 — 보급관 본체가 영수 문을 다 가져갈 때 absorbs 로 접힌다).
   - id: lease
     name: 임대관
     duty: 임대 장부 · 할당 · 부하 스위칭 · 호스트 라우팅 · 정비 창
@@ -632,6 +656,9 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normalize: []
         out_of_policy: "every host busy or at its bound — more review room = more hosts (VM burst · OP) or a higher bound (this policy)"
         escalate: { to: l0, sla_min: $policies.review_slot_case_sla_min }
+  # GUARDIAN-QUARTERMASTER (대표 12-09 10:2x «새로 만들지 말고 임대관·연료관·열쇠지기를 보급관 하나로 병합·승격»): 연료관 = 보급관의 한 팔 ·
+  # 보급 청구서(who·what·shape·how_many) → 몸⊕두뇌 쌍 영수 = `eln loop guardian requisition` (graphs/policies/supply-contracts.yaml) ·
+  # 이 서브는 지금처럼 돈다(퇴역 아님 — 보급관 본체가 영수 문을 다 가져갈 때 absorbs 로 접힌다).
   - id: fuel
     name: 연료관
     duty: LLM·외부 할당 · 잔량 · 우회 · 국면(llm-state)
@@ -723,6 +750,9 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normalize: [phase-set]
         out_of_policy: "a provider with every account spent is money (charge · new account) — one card to OP; the phase already routes to the fallback"
         escalate: { to: OP, sla_min: $policies.fuel_alert_every_min }
+  # GUARDIAN-QUARTERMASTER (대표 12-09 10:2x «새로 만들지 말고 임대관·연료관·열쇠지기를 보급관 하나로 병합·승격»): 열쇠지기 = 보급관의 한 팔 ·
+  # 보급 청구서(who·what·shape·how_many) → 몸⊕두뇌 쌍 영수 = `eln loop guardian requisition` (graphs/policies/supply-contracts.yaml) ·
+  # 이 서브는 지금처럼 돈다(퇴역 아님 — 보급관 본체가 영수 문을 다 가져갈 때 absorbs 로 접힌다).
   - id: keys
     name: 열쇠지기
     duty: 자격·비밀 (메타만 · 값 0) · 노출 차단

@@ -2,7 +2,13 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { issueMemberToken } from '../../control-plane/member-tokens.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+import { createNexusState } from '../state/state.js';
+import { TabRegistry } from '../state/tab-registry.js';
 import { handleHostsHeartbeatPost } from './hosts-heartbeat.js';
+import { NexusEventBus } from './event-bus.js';
+import { startNexusHttpServer } from './http-server.js';
 import { readHostLedgerStrict, writeHostLedgerAtomic, toHostMap } from '../host-registry/store.js';
 import type { HostRecord } from '../host-registry/types.js';
 
@@ -70,6 +76,37 @@ test('re-heartbeat preserves previous aliases/seat/channel; omitted at uses serv
     const central = readHostLedgerStrict(ledgerPath);
     expect(central?.hosts['minih']).toMatchObject({ aliases: ['MacStudio-mini'], seat: 'OP', channel: 'release', installedSha: SHA_A, lastHeartbeatMs: NOW });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('HOST-REGISTRY-REMOTE-HEARTBEAT-2: a POST through the live Nexus route changes the registry entry', async () => {
+  const root = tempDir();
+  setElanousConfigDir(root);
+  const token = issueMemberToken('live-hb', root);
+  const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
+  const server = startNexusHttpServer({
+    state, registry: new TabRegistry(state), eventBus: new NexusEventBus(),
+    startPort: 49000 + Math.floor(Math.random() * 800),
+    allowInsecureResourceLedgerLoopbackForTests: true,
+  });
+  try {
+    const before = readHostLedgerStrict(join(root, 'nexus', 'host-registry.json'));
+    expect(before?.hosts['live-hb']).toBeUndefined();
+    const response = await fetch(`${server.url}/v1/hosts/heartbeat`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ installedSha: SHA_A, channel: 'dev', at: NOW_ISO }),
+    });
+    expect(response.status).toBe(201);
+    const after = readHostLedgerStrict(join(root, 'nexus', 'host-registry.json'));
+    expect(after?.hosts['live-hb']).toMatchObject({
+      host: 'live-hb', installedSha: SHA_A, channel: 'dev', lastHeartbeatMs: NOW,
+    });
+    expect(JSON.stringify(after)).not.toContain(token);
+  } finally {
+    server.stop();
+    resetElanousConfigDir();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('invalid heartbeat bodies are rejected without touching the central registry', async () => {

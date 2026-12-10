@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-LADDER-SURGERY-QUICKWIN": {
+      "expect": "red",
+      "redReason": "baseline-red",
+      "reason": "origin/main has no paired-surgery entry. A stopped workbench cell stays yellow, its pair is not promoted, and an unpaired surgery is not a distinct refusal. Unaffected cells stay as seeded."
+    }
+  }
+}

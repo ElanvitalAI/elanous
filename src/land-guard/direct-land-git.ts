@@ -143,6 +143,8 @@ export interface PrGitMetaFail {
   readonly why: string;
   readonly head?: string;
   readonly base?: string;
+  /** PREFLIGHT-FETCH-LOCK: persistent «cannot lock ref» after one retry — HOLD, requeue, never refuse. */
+  readonly hold?: true;
   readonly ghCalls: 0;
 }
 
@@ -211,9 +213,20 @@ export function readPrMetaViaGit(opts: ReadPrMetaViaGitOpts): PrGitMetaResult {
     };
   }
 
-  const fetchRes = git(opts.repo, ['fetch', '-q', remote, baseBranch, prRef], timeoutMs);
+  // PREFLIGHT-FETCH-LOCK: parallel landers race on refs/remotes/origin/main («cannot lock ref»).
+  // Retry once. A persistent lock is HOLD (requeue), never a refusal — the caller maps it to rc 75.
+  let fetchRes = git(opts.repo, ['fetch', '-q', remote, baseBranch, prRef], timeoutMs);
+  if (!fetchRes.ok && /cannot lock ref/i.test(`${fetchRes.stderr}\n${fetchRes.stdout}`)) {
+    fetchRes = git(opts.repo, ['fetch', '-q', remote, baseBranch, prRef], timeoutMs);
+  }
   if (!fetchRes.ok) {
-    return { ok: false, pr: opts.pr, code: 'fetch-failed', head: liveHead, why: `git fetch ${remote} ${baseBranch} ${prRef} failed: ${fetchRes.stderr.trim().slice(0, 200)}`, ghCalls: 0 };
+    const detail = `${fetchRes.stderr}\n${fetchRes.stdout}`.trim();
+    const locked = /cannot lock ref/i.test(detail);
+    return {
+      ok: false, pr: opts.pr, code: 'fetch-failed', head: liveHead, ...(locked ? { hold: true as const } : {}),
+      why: `git fetch ${remote} ${baseBranch} ${prRef} failed: ${detail.slice(0, 200)}`,
+      ghCalls: 0,
+    };
   }
 
   const mainRef = `${remote}/${baseBranch}`;
@@ -282,7 +295,7 @@ export interface DirectLandGitFirstOk {
 
 export interface DirectLandGitFirstFail {
   readonly ok: false;
-  readonly outcome: 'gh-quota-wait' | 'refused' | 'failed';
+  readonly outcome: 'gh-quota-wait' | 'refused' | 'failed' | 'requeue';
   readonly pr: number;
   readonly head?: string;
   readonly reason: string;
@@ -311,10 +324,10 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
   if (!meta.ok) {
     return {
       ok: false,
-      outcome: meta.code === 'base-not-main' || meta.code === 'head-mismatch' ? 'refused' : 'failed',
+      outcome: meta.hold ? 'requeue' : meta.code === 'base-not-main' || meta.code === 'head-mismatch' ? 'refused' : 'failed',
       pr: opts.pr,
       ...(meta.head ? { head: meta.head } : {}),
-      reason: meta.why,
+      reason: meta.hold ? `HOLD cannot lock ref — requeue: ${meta.why}` : meta.why,
       ghCalls: 0,
       ghCommands,
     };
@@ -452,8 +465,10 @@ function runCli(argv: readonly string[]): number {
     if (res.ok && bodyOut) writeFileSync(bodyOut, `${res.body}\n`, 'utf8');
     if (jsonOut) process.stdout.write(`${JSON.stringify(res)}\n`);
     else if (res.ok) process.stdout.write(`OK #${res.pr} base=${res.base}(${res.baseSource}) head=${res.head.slice(0, 12)} mergeBase=${res.mergeBase.slice(0, 12)} files=${res.diffFiles.length} ghCalls=0\n`);
-    else process.stderr.write(`${res.why}\n`);
-    return res.ok ? 0 : res.code === 'base-not-main' ? 4 : 3;
+    else process.stderr.write(`${res.hold ? `HOLD cannot lock ref — requeue: ${res.why}` : res.why}\n`);
+    if (res.ok) return 0;
+    if (res.hold) return GOVERNOR_EXIT; // PREFLIGHT-FETCH-LOCK: persistent lock → rc 75, never refuse (rc 3).
+    return res.code === 'base-not-main' ? 4 : 3;
   }
 
   const res = executeDirectLandGitFirst({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug, readyIfDraft });
@@ -461,7 +476,8 @@ function runCli(argv: readonly string[]): number {
   else if (res.ok) process.stdout.write(`LANDED #${res.pr} head=${res.head.slice(0, 12)} ghCalls=${res.ghCalls}\n`);
   else process.stderr.write(`${res.outcome}: ${res.reason}\n`);
   if (res.ok) return 0;
-  return res.outcome === 'gh-quota-wait' ? GOVERNOR_EXIT : 7;
+  if (res.outcome === 'requeue' || res.outcome === 'gh-quota-wait') return GOVERNOR_EXIT;
+  return 7;
 }
 
 if (import.meta.main) {

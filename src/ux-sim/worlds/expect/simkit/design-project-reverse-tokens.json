@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/DESIGN-PROJECT-REVERSE-TOKENS": {
+      "expect": "green",
+      "reason": "SIMKIT-DESIGN-WORLD-6: project styles reverse into the declared token literals with no network.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

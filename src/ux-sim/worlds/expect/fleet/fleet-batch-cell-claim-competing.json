@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-CELL-CLAIM-COMPETING": {
+      "expect": "green",
+      "reason": "A competing batch is refused while the first batch holds the assignment-door lease.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

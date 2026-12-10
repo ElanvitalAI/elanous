@@ -1,0 +1,5 @@
+schema: 1
+world: chaos
+scenarios:
+  - id: GOAL-KNOB-LEDGER-PROOF
+    module: src/ux-sim/sim-world/chaos/goal-knob-ledger-proof.ts

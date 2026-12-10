@@ -29,3 +29,21 @@ legacy_probe_tokens:
   - convergence-check
   - readiness-sentinel
   - heartbeat-watchdog
+# HOST-HEALTH-ONE-WRITER-GUARDIAN (대표 12-09 17:0x) — many observers append `world-host-observation` rows; the guardian tick
+# (src/kit/host-liveness/observations.ts) is the ONE writer of registry health from them. Desk · pregate · rail · els read the registry.
+observations:
+  window_min: 30                    # observations older than this are not read
+  down_after_consecutive_fail: 3    # 3 transport failures in a row (no ok between) → down (12-09: 12× push rc=128 on one VM before a person acted)
+  transport_signals: [ssh, push, tailnet, probe, sweep]
+  transport_rc: [128, 255]          # a failure with an rc counts as transport only with these (git 128 · ssh 255) · no rc = counts
+  recover_requires: [ssh, tailnet]  # both must answer ok after the last failure …
+  recover_consecutive_ok: 2         # … this many times (two ticks) — a flapping host does not bounce ready/down every tick
+  recover_reason_tokens: ['host-health:', ssh, tailnet, push-failed, unreachable]   # only a transport down is lifted by probes
+  self_probe_when_silent_min: 30    # a candidate nobody observed for this long → the guardian probes it (stale sweep → probe, not only alarm)
+  common_failure_fraction: 0.6      # this share of observed hosts failing at once = HQ-side outage → no host is downed
+  common_failure_min_hosts: 3
+  down_health: down
+  ready_health: ready
+  down_from: [ready, degraded, onboarding, sanitizing]
+  probe_timeout_sec: 10
+  self_probe_max_per_tick: 4        # the pulse budget (GUARDIAN-PULSE-BUDGET): down hosts first, then the longest-silent · ≤ 40 s of ssh

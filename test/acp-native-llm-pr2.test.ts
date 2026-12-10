@@ -28,12 +28,13 @@ const POLICY: AcpPoolPolicy = { ...defaultPoolPolicy(16 * GB), startProbeMs: 3_0
 const pools: AcpLlmPool[] = [];
 afterEach(async () => { await Promise.all(pools.splice(0).map((p) => p.dispose())); });
 
-function setup(backend: AcpLlmBackendId, opts: { claude?: boolean; state?: string; serverSuffix?: string; rejectMcp?: boolean; mcpFail?: 'http-read' | 'http-write' | 'stdio-read' | 'stdio-write'; policy?: Partial<AcpPoolPolicy>; readRssMb?: (pid: number) => Promise<number | null> } = {}) {
+function setup(backend: AcpLlmBackendId, opts: { callShape?: 'agy-1.5.27'; claude?: boolean; state?: string; serverSuffix?: string; rejectMcp?: boolean; mcpFail?: 'http-read' | 'http-write' | 'stdio-read' | 'stdio-write'; policy?: Partial<AcpPoolPolicy>; readRssMb?: (pid: number) => Promise<number | null> } = {}) {
   const profile = { ...ACP_LLM_BACKENDS[backend], spec: async () => FAKE };
   const env: Record<string, string> = {};
   if (opts.claude) env.FAKE_ACP_LLM_FLAVOR = 'claude';
   if (opts.state) env.FAKE_ACP_LLM_STATE = opts.state;
   if (opts.serverSuffix) env.FAKE_ACP_LLM_SERVER_SUFFIX = opts.serverSuffix;
+  if (opts.callShape) env.FAKE_ACP_LLM_MCP_CALL_SHAPE = opts.callShape;
   if (opts.rejectMcp) env.FAKE_ACP_LLM_REJECT_MCP = '1';
   if (opts.mcpFail) env.FAKE_ACP_LLM_MCP_FAIL = opts.mcpFail;
   const pool = new AcpLlmPool(profile, { policy: { ...POLICY, ...opts.policy }, env, readRssMb: opts.readRssMb ?? (async () => 100) });
@@ -96,6 +97,28 @@ describe('A12 native tools over MCP — two round trips, then the answer', () =>
     expect(textOf(rounds[2]!)).toBe('Seoul: sunny 21C · 09:00');
     expect(metrics.map((m) => [m.permissionAsked, m.permissionDenied, m.nativeToolCalls])).toEqual([[1, 0, 1], [1, 0, 1], [0, 0, 0]]);
   }, 20_000);
+
+  // CAPSULE-CHILD-BRAIN-LEASE (12-09 minim5 · msb1, agy 1.5.27): agy now asks «MCP Tool Glob» with rawInput {ServerName, ToolName} —
+  // every capsule implement child on agy:claude-opus-5-5 had its first tool refused and ended «tool calls 0» (89 bodies).
+  test('agy 1.5.27 structured MCP call (title «MCP Tool <tool>») → ours, allowed · the loop answers', async () => {
+    const { provider, metrics } = setup('agy', { callShape: 'agy-1.5.27' });
+    const { rounds } = await toolLoop(provider, 'agy:claude-opus-5-5', { get_weather: 'sunny 21C', get_time: '09:00' });
+    expect(textOf(rounds[2]!)).toBe('Seoul: sunny 21C · 09:00');
+    expect(metrics.map((m) => [m.permissionAsked, m.permissionDenied, m.nativeToolCalls, m.agentToolCalls])).toEqual([[1, 0, 1, 0], [1, 0, 1, 0], [0, 0, 0, 0]]);
+  }, 20_000);
+
+  test('agy 1.5.27 structured call on a hex-renamed server → still ours', async () => {
+    const { provider, metrics } = setup('agy', { callShape: 'agy-1.5.27', serverSuffix: 'b5d263fa' });
+    const { rounds } = await toolLoop(provider, 'agy:claude-opus-5-5', { get_weather: 'sunny 21C', get_time: '09:00' });
+    expect(textOf(rounds[2]!)).toBe('Seoul: sunny 21C · 09:00');
+    expect(metrics.map((m) => m.permissionDenied)).toEqual([0, 0, 0]);
+  }, 20_000);
+
+  test('structured matcher: our server (or its hex twin) ⊕ a declared tool only', () => {
+    const agy = mcpToolMatcher(ACP_LLM_BACKENDS.agy, 'elanous', ['Glob', 'Bash']);
+    expect([{ server: 'elanous', tool: 'Glob' }, { server: 'elanous_b5d263fa', tool: 'Bash' }].map((c) => agy.hasCall(c))).toEqual([true, true]);
+    expect([{ server: 'elanous', tool: 'Read' }, { server: 'other', tool: 'Glob' }, { server: 'elanous_zz99', tool: 'Glob' }, null].map((c) => agy.hasCall(c))).toEqual([false, false, false, false]);
+  });
 
   test('our-tool matcher: exact or hex-renamed server, declared tools only', () => {
     const agy = mcpToolMatcher(ACP_LLM_BACKENDS.agy, 'elanous', ['MsgList', 'Bash', 'deadbeef_x']);

@@ -1,0 +1,5 @@
+schema: 1
+world: incident-notifications
+scenarios:
+  - id: RECURRENCE-DELIVERY
+    module: src/ux-sim/sim-world/incident-notifications/recurrence-delivery.ts

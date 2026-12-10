@@ -1,9 +1,11 @@
 import { join } from 'node:path';
+import { runSeatControl } from '../../../cli/seat-control-cli.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import type { AgentBody, AgentPorts } from '../../../loop-agent/runtime.js';
 import { graphBodyTick, readGraphBody } from '../../../loop-agent/v3/graph-body.js';
 import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
+import type { WorkerWatchDeps } from '../../../loop-agent/v3/worker-watch-kind.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { buildWorkerCensus, loadCensusPolicy } from '../../../worker/census.js';
 import { loadWorkerProfilePolicy } from '../../../worker/profile.js';
@@ -12,7 +14,7 @@ import { createHandFleetDriver } from '../../../worker/fleet-hand.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const cases = [
-  { id: 'SUP-WORKER-STALL-RESTART', agent: 'run-doctor', expected: 'restart:HAND-1' },
+  { id: 'SUP-WORKER-STALL-RESTART', agent: 'run-doctor', expected: 'seat-stop:migrate:hand-pty' },
   { id: 'SUP-WORKER-ORPHAN-STOP', agent: 'macrophage', expected: 'stop:orphan' },
   { id: 'SUP-WORKER-APPROVAL-CARD', agent: 'admin', expected: 'card:approval' },
 ] as const;
@@ -49,13 +51,27 @@ async function run(ctx: SimWorldScenarioContext, selected: readonly WorkerCase[]
       registry: store.listWorkers().map(row => ({ ...row, stateSince: store.stateSince(row.id, row.actualState) })),
       policy: loadWorkerProfilePolicy(), census: loadCensusPolicy(), now });
     const calls: string[] = [];
+    const handPty = { id: 'hand-pty', kind: 'tui', seat: 'HAND-1', alive: true };
     const fleet = createWorkerFleet({ store, drivers: [createHandFleetDriver(async request => {
       if (request.op !== 'close') return { exitCode: 1, message: `unexpected ${request.op}` };
       calls.push(`stop:${request.pane}`);
       return { exitCode: 0, message: 'closed' };
     })] });
-    const deps = { census: async () => census(), doors: {
-      restart: async (id: string) => { calls.push(`restart:${id}`); },
+    const deps: WorkerWatchDeps = { census: async () => census(), doors: {
+      async restart(id) {
+        const profile = census().profiles.find(p => p.id === id);
+        if (!profile?.seat || !profile.address) throw new Error(`${id}: missing restart address`);
+        const result = await runSeatControl(profile.seat, 'migrate', {
+          sender: () => 'OP',
+          rows: () => [handPty],
+          async send(ptyId, action, payload) {
+            calls.push(`${action}:${payload.mode}:${ptyId}`);
+            ctx.recorder.event('worker-registry:seat-control', { worker: id, seat: profile.seat, ptyId, action, mode: payload.mode });
+            return { status: 'success' };
+          },
+        });
+        if (result.status !== 'success') throw new Error(`${id}: ${result.status}`);
+      },
       stop: async (id: string) => {
         const profile = census().profiles.find(p => p.id === id);
         const result = await fleet.stop(profile?.registryId ?? id, 'orphaned worker');

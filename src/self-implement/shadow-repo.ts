@@ -16,6 +16,14 @@ import {
 import { join, relative, resolve, sep } from 'node:path';
 
 import { debug } from '../debug/log.js';
+import {
+  resolveGitExecutable,
+  type GitSelectionOptions,
+  type GitSelectionResult,
+  type GitSelectionSource,
+} from './git-executable.js';
+
+export type { GitSelectionOptions, GitSelectionResult, GitSelectionSource };
 
 export interface GitResult {
   status: number;
@@ -34,6 +42,7 @@ export interface ShadowContext {
   target: string;
   instanceRoot: string;
   git?: ShadowGit;
+  gitSelection?: GitSelectionOptions;
   now?: () => Date;
 }
 
@@ -47,6 +56,15 @@ export interface ShadowSnapshotResult {
   commit: string;
   changed: number;
   mode: 'git' | 'copy';
+  executable?: string | null;
+  gitSource?: GitSelectionSource | 'custom';
+}
+
+export interface ResolvedShadowGit {
+  git: ShadowGit;
+  source: GitSelectionSource | 'custom';
+  executable: string | null;
+  selection: GitSelectionResult | null;
 }
 
 export interface ShadowCommit {
@@ -60,15 +78,25 @@ const AUTHOR = 'elanous <elanous@localhost>';
 const DEFAULT_EXCLUDES = ['node_modules/', '.env*', '.git/'];
 const TARGET_MARKER = 'elanous-target';
 
-function systemGit(args: string[], opts: ShadowGitOptions = {}): GitResult {
-  const result = spawnSync('git', args, {
+function spawnGitCommand(
+  executable: string,
+  args: string[],
+  opts: ShadowGitOptions = {},
+  defaultEnv?: Readonly<Record<string, string | undefined>>,
+): GitResult {
+  const result = spawnSync(executable, args, {
     cwd: opts.cwd,
-    env: opts.env ?? process.env,
+    env: opts.env ?? (defaultEnv ? { ...process.env, ...defaultEnv } : process.env),
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
   });
-  if (result.error && (result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-    return { status: 127, stdout: '', stderr: 'git: command not found' };
+  if (result.error) {
+    const code = (result.error as NodeJS.ErrnoException).code;
+    return {
+      status: code === 'ENOENT' ? 127 : (result.status ?? 126),
+      stdout: result.stdout ?? '',
+      stderr: result.stderr || result.error.message,
+    };
   }
   return {
     status: result.status ?? 1,
@@ -77,8 +105,37 @@ function systemGit(args: string[], opts: ShadowGitOptions = {}): GitResult {
   };
 }
 
-function gitOf(ctx: ShadowContext): ShadowGit {
-  return ctx.git ?? systemGit;
+/**
+ * Resolves the Git runner for shadow-repo operations: uses injected `ctx.git` if
+ * provided, otherwise selects system-or-bundled Git via `resolveGitExecutable`
+ * without mutating `process.env` or triggering installation.
+ */
+export function resolveShadowGit(ctx: Pick<ShadowContext, 'git' | 'gitSelection'> = {}): ResolvedShadowGit {
+  if (ctx.git) {
+    return {
+      git: ctx.git,
+      source: 'custom',
+      executable: null,
+      selection: null,
+    };
+  }
+  const selection = resolveGitExecutable(ctx.gitSelection);
+  if (!selection.available || !selection.executable) {
+    return {
+      git: () => ({ status: 127, stdout: '', stderr: selection.reason }),
+      source: selection.source,
+      executable: null,
+      selection,
+    };
+  }
+  const executable = selection.executable;
+  const defaultEnv = ctx.gitSelection?.env;
+  return {
+    git: (args, opts) => spawnGitCommand(executable, args, opts, defaultEnv),
+    source: selection.source,
+    executable,
+    selection,
+  };
 }
 
 function nowOf(ctx: ShadowContext): Date {
@@ -108,9 +165,10 @@ function gitBase(paths: ShadowPaths, target: string): string[] {
   return ['--git-dir', paths.gitDir, '--work-tree', target];
 }
 
-function authorEnv(): NodeJS.ProcessEnv {
+function authorEnv(baseEnv?: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
   return {
     ...process.env,
+    ...baseEnv,
     GIT_AUTHOR_NAME: 'elanous',
     GIT_AUTHOR_EMAIL: 'elanous@localhost',
     GIT_COMMITTER_NAME: 'elanous',
@@ -119,9 +177,10 @@ function authorEnv(): NodeJS.ProcessEnv {
 }
 
 function ensureBare(ctx: ShadowContext, paths: ShadowPaths, target: string, git: ShadowGit): void {
+  const env = authorEnv(ctx.gitSelection?.env);
   if (!existsSync(join(paths.gitDir, 'HEAD'))) {
     mkdirSync(paths.gitDir, { recursive: true });
-    const init = git(['init', '--bare', paths.gitDir], { env: authorEnv() });
+    const init = git(['init', '--bare', paths.gitDir], { env });
     if (init.status !== 0) throw new Error(`shadow git init failed: ${init.stderr || init.stdout}`);
   }
   const excludePath = join(paths.gitDir, 'info', 'exclude');
@@ -140,39 +199,47 @@ function gitMissing(result: GitResult): boolean {
 }
 
 /** 직전 커밋 대비 이번 커밋에서 바뀐 경로 수. 첫 커밋은 트리의 파일 수. */
-function changedSinceParent(git: ShadowGit, paths: ShadowPaths, target: string, commit: string): number {
-  const parent = git([...gitBase(paths, target), 'rev-parse', '--verify', `${commit}^`], { env: authorEnv() });
+function changedSinceParent(
+  git: ShadowGit,
+  paths: ShadowPaths,
+  target: string,
+  commit: string,
+  env: NodeJS.ProcessEnv,
+): number {
+  const parent = git([...gitBase(paths, target), 'rev-parse', '--verify', `${commit}^`], { env });
   if (parent.status !== 0) {
-    const tree = git([...gitBase(paths, target), 'ls-tree', '-r', '--name-only', commit], { env: authorEnv() });
+    const tree = git([...gitBase(paths, target), 'ls-tree', '-r', '--name-only', commit], { env });
     return tree.stdout.split('\n').filter((line) => line.length > 0).length;
   }
   const diff = git(
     [...gitBase(paths, target), 'diff', '--name-only', parent.stdout.trim(), commit],
-    { env: authorEnv() },
+    { env },
   );
   return diff.stdout.split('\n').filter((line) => line.length > 0).length;
 }
 
-function commitGit(ctx: ShadowContext, message: string): ShadowSnapshotResult {
-  const git = gitOf(ctx);
+function commitGit(ctx: ShadowContext, resolved: ResolvedShadowGit, message: string): ShadowSnapshotResult {
+  const git = resolved.git;
+  const env = authorEnv(ctx.gitSelection?.env);
   const paths = shadowPaths(ctx.target, ctx.instanceRoot);
   const target = resolve(ctx.target);
   ensureBare(ctx, paths, target, git);
   const base = gitBase(paths, target);
-  const add = git([...base, 'add', '-A'], { env: authorEnv() });
-  if (gitMissing(add)) return copySnapshot(ctx, message);
+  const add = git([...base, 'add', '-A'], { env });
+  if (gitMissing(add)) return copySnapshot(ctx, resolved, message);
   if (add.status !== 0) throw new Error(`shadow git add failed: ${add.stderr || add.stdout}`);
   const commit = git(
     [...base, '-c', `user.name=elanous`, '-c', `user.email=elanous@localhost`, 'commit', '--allow-empty', '-m', message, `--author=${AUTHOR}`],
-    { env: authorEnv() },
+    { env },
   );
-  if (gitMissing(commit)) return copySnapshot(ctx, message);
+  if (gitMissing(commit)) return copySnapshot(ctx, resolved, message);
   if (commit.status !== 0) throw new Error(`shadow git commit failed: ${commit.stderr || commit.stdout}`);
-  const rev = git([...base, 'rev-parse', 'HEAD'], { env: authorEnv() });
+  const rev = git([...base, 'rev-parse', 'HEAD'], { env });
+  if (rev.status !== 0) throw new Error(`shadow git rev-parse failed: ${rev.stderr || rev.stdout}`);
   const hash = rev.stdout.trim();
-  const changed = changedSinceParent(git, paths, target, hash);
+  const changed = changedSinceParent(git, paths, target, hash, env);
   debug.log('shadow.repo', 'snapshot', { key: paths.key, mode: 'git', commit: hash, changed });
-  return { commit: hash, changed, mode: 'git' };
+  return { commit: hash, changed, mode: 'git', executable: resolved.executable, gitSource: resolved.source };
 }
 
 const COPY_SKIP_DIRS = new Set(['node_modules', '.git']);
@@ -200,25 +267,25 @@ function copyTree(from: string, to: string): number {
   return count;
 }
 
-function copySnapshot(ctx: ShadowContext, message: string): ShadowSnapshotResult {
+function copySnapshot(ctx: ShadowContext, resolved: ResolvedShadowGit, message: string): ShadowSnapshotResult {
   const paths = shadowPaths(ctx.target, ctx.instanceRoot);
   const stamp = snapshotStamp(nowOf(ctx));
   const dest = join(paths.snapshotsDir, stamp);
   const changed = copyTree(resolve(ctx.target), dest);
   writeFileSync(join(dest, '.elanous-shadow-message'), `${message}\n`);
   debug.log('shadow.repo', 'snapshot', { key: paths.key, mode: 'copy', commit: stamp, changed });
-  return { commit: stamp, changed, mode: 'copy' };
+  return { commit: stamp, changed, mode: 'copy', executable: resolved.executable, gitSource: resolved.source };
 }
 
-function gitAvailable(ctx: ShadowContext): boolean {
-  const git = gitOf(ctx);
+function gitAvailable(git: ShadowGit): boolean {
   const probe = git(['--version']);
   return !gitMissing(probe) && probe.status === 0;
 }
 
 export function snapshotShadow(ctx: ShadowContext & { message: string }): ShadowSnapshotResult {
-  if (!gitAvailable(ctx)) return copySnapshot(ctx, ctx.message);
-  return commitGit(ctx, ctx.message);
+  const resolved = resolveShadowGit(ctx);
+  if (!gitAvailable(resolved.git)) return copySnapshot(ctx, resolved, ctx.message);
+  return commitGit(ctx, resolved, ctx.message);
 }
 
 function parseLog(stdout: string): Array<Omit<ShadowCommit, 'changed'>> {
@@ -232,19 +299,20 @@ function parseLog(stdout: string): Array<Omit<ShadowCommit, 'changed'>> {
 }
 
 export function listShadow(ctx: ShadowContext): ShadowCommit[] {
-  if (!gitAvailable(ctx)) return listCopies(ctx);
+  const resolved = resolveShadowGit(ctx);
+  if (!gitAvailable(resolved.git)) return listCopies(ctx);
   const paths = shadowPaths(ctx.target, ctx.instanceRoot);
   if (!existsSync(join(paths.gitDir, 'HEAD'))) return [];
-  const git = gitOf(ctx);
+  const env = authorEnv(ctx.gitSelection?.env);
   const target = resolve(ctx.target);
-  const log = git(
+  const log = resolved.git(
     [...gitBase(paths, target), 'log', '--format=%H%x1f%aI%x1f%s%x1e'],
-    { env: authorEnv() },
+    { env },
   );
   if (log.status !== 0) return [];
   return parseLog(log.stdout).map((row) => ({
     ...row,
-    changed: changedSinceParent(git, paths, target, row.commit),
+    changed: changedSinceParent(resolved.git, paths, target, row.commit, env),
   }));
 }
 
@@ -265,43 +333,54 @@ function listCopies(ctx: ShadowContext): ShadowCommit[] {
 export function diffShadow(ctx: ShadowContext & { from: string; to?: string }): string {
   const to = ctx.to ?? 'WORKTREE';
   const paths = shadowPaths(ctx.target, ctx.instanceRoot);
-  if (!gitAvailable(ctx)) {
+  const resolved = resolveShadowGit(ctx);
+  if (!gitAvailable(resolved.git)) {
     debug.log('shadow.repo', 'diff', { key: paths.key, mode: 'copy', commit: `${ctx.from}..${to}`, changed: 0 });
     return '';
   }
-  const git = gitOf(ctx);
+  const env = authorEnv(ctx.gitSelection?.env);
   const target = resolve(ctx.target);
   const args = to === 'WORKTREE'
     ? [...gitBase(paths, target), 'diff', '--unified', ctx.from]
     : [...gitBase(paths, target), 'diff', '--unified', ctx.from, to];
-  const diff = git(args, { env: authorEnv() });
+  const diff = resolved.git(args, { env });
   const text = diff.stdout;
   const changed = text.split('\n').filter((line) => line.startsWith('diff --git ')).length;
   debug.log('shadow.repo', 'diff', { key: paths.key, mode: 'git', commit: `${ctx.from}..${to}`, changed });
   return text;
 }
 
-function trackedAt(git: ShadowGit, paths: ShadowPaths, target: string, commit: string): string[] {
-  const tree = git([...gitBase(paths, target), 'ls-tree', '-r', '--name-only', commit], { env: authorEnv() });
+function trackedAt(git: ShadowGit, paths: ShadowPaths, target: string, commit: string, env: NodeJS.ProcessEnv): string[] {
+  const tree = git([...gitBase(paths, target), 'ls-tree', '-r', '--name-only', commit], { env });
+  if (tree.status !== 0) throw new Error(`shadow git ls-tree failed: ${tree.stderr || tree.stdout}`);
   return tree.stdout.split('\n').filter((line) => line.length > 0);
 }
 
 /** 그림자 exclude·대상 `.gitignore` 에 걸리는 경로. 복원 때 지우면 안 된다(추적된 적 없는 파일). */
-function ignoredByShadow(git: ShadowGit, paths: ShadowPaths, target: string, rel: string): boolean {
+function ignoredByShadow(git: ShadowGit, paths: ShadowPaths, target: string, rel: string, env: NodeJS.ProcessEnv): boolean {
   const check = git(
     [...gitBase(paths, target), 'check-ignore', '--no-index', '-q', '--', rel],
-    { env: authorEnv() },
+    { env },
   );
+  if (check.status !== 0 && check.status !== 1) {
+    throw new Error(`shadow git check-ignore failed: ${check.stderr || check.stdout}`);
+  }
   return check.status === 0;
 }
 
-function removeUntrackedAgainst(git: ShadowGit, paths: ShadowPaths, target: string, keep: Set<string>): void {
+function removeUntrackedAgainst(
+  git: ShadowGit,
+  paths: ShadowPaths,
+  target: string,
+  keep: Set<string>,
+  env: NodeJS.ProcessEnv,
+): void {
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.git') continue;
       const abs = join(dir, entry.name);
       const rel = relative(target, abs).split(sep).join('/');
-      if (ignoredByShadow(git, paths, target, rel)) continue;
+      if (ignoredByShadow(git, paths, target, rel, env)) continue;
       if (entry.isDirectory()) {
         walk(abs);
         if (!existsSync(abs)) continue;
@@ -316,26 +395,32 @@ function removeUntrackedAgainst(git: ShadowGit, paths: ShadowPaths, target: stri
 
 export function restoreShadow(ctx: ShadowContext & { commit: string }): ShadowSnapshotResult {
   const paths = shadowPaths(ctx.target, ctx.instanceRoot);
-  if (!gitAvailable(ctx)) {
+  const resolved = resolveShadowGit(ctx);
+  if (!gitAvailable(resolved.git)) {
     throw new Error('shadow restore requires git');
   }
-  const git = gitOf(ctx);
+  const env = authorEnv(ctx.gitSelection?.env);
   const target = resolve(ctx.target);
-  snapshotShadow({ ...ctx, message: `restore 전 ${ctx.commit}` });
-  const checkout = git(
+  const resolvedCtx: ShadowContext = { ...ctx, git: resolved.git };
+  snapshotShadow({ ...resolvedCtx, message: `restore 전 ${ctx.commit}` });
+  const keep = new Set(trackedAt(resolved.git, paths, target, ctx.commit, env));
+  const checkout = resolved.git(
     [...gitBase(paths, target), 'checkout', ctx.commit, '--', '.'],
-    { env: authorEnv() },
+    { env },
   );
   if (checkout.status !== 0) throw new Error(`shadow git checkout failed: ${checkout.stderr || checkout.stdout}`);
-  const keep = new Set(trackedAt(git, paths, target, ctx.commit));
-  removeUntrackedAgainst(git, paths, target, keep);
-  const after = snapshotShadow({ ...ctx, message: `restore 후 ${ctx.commit}` });
+  removeUntrackedAgainst(resolved.git, paths, target, keep, env);
+  const after = snapshotShadow({ ...resolvedCtx, message: `restore 후 ${ctx.commit}` });
   debug.log('shadow.repo', 'restore', { key: paths.key, mode: 'git', commit: ctx.commit, changed: after.changed });
-  return after;
+  return { ...after, executable: resolved.executable, gitSource: resolved.source };
 }
 
 /** 대상이 이미 git 저장소인지 — 그림자 저장소(bare · 대상 밖)는 제외한다. */
-export function targetIsGitRepo(target: string, git: ShadowGit = systemGit): boolean {
+export function targetIsGitRepo(
+  target: string,
+  gitOrCtx?: ShadowGit | Pick<ShadowContext, 'git' | 'gitSelection'>,
+): boolean {
+  const git = typeof gitOrCtx === 'function' ? gitOrCtx : resolveShadowGit(gitOrCtx).git;
   const resolved = resolve(target);
   const inside = git(['-C', resolved, 'rev-parse', '--is-inside-work-tree']);
   if (gitMissing(inside) || inside.status !== 0) return false;

@@ -28,7 +28,7 @@ const LINT_TEST_CONTRACT = goalContractFixture('Goal lint reports the expected f
 const MISSING_GOAL_CONTRACT_FINDING = {
   level: 'ERROR',
   tag: 'principles',
-  message: expect.stringMatching(/^principles-lint core-edge-proof @goal · .+: Add one ## CONTRACT section with fenced YAML → /),
+  message: expect.stringMatching(/^principles-lint core-edge-proof @goal · .+: Add one ## CONTRACT section with fenced YAML(?: · Incomplete contract: [a-z, ]+)? → /),
 
 } as unknown as ReturnType<typeof lintGoalFile>[number]; // asymmetric message matcher inside a typed finding
 

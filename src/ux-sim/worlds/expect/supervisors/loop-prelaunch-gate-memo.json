@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 LOOP-PRELAUNCH-GATE-MEMO",
       "reason": "Repeated launches back off in the real registry and graph runner, with bypass and failure alarm coverage"
+    },
+    "supervisors/MEMO-SKIP-KEEPS-SIGNAL-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-10 MEMO-SKIP-KEEPS-SIGNAL-FRESH",
+      "reason": "A reflex signal producer (hand-pool) is never memo-skipped: its impl signal stays within signal_max_age_min and the impl cap steps up; the memo-skipped think twin reads no-signal"
     }
   }
 }

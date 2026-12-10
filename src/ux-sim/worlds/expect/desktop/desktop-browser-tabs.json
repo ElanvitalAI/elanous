@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-TABS": {
+      "expect": "green",
+      "reason": "Tabs are dragged to reorder (pinned tabs stay first), pinned/unpinned from the tab menu (Duplicate · Reload · Close · Close Other Tabs keeps pins), and pinned tabs — at their latest address — come back before the first tab after a restart (not in ⌘N windows).",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

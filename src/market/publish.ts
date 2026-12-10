@@ -4,6 +4,7 @@ import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../debug/log.js';
+import { readPluginYamlGeneratedManifest } from '../plugins/core/plugin-yaml.js';
 import { packDirDeterministic } from './tgz.js';
 import { scanPackInternalRefs, type InternalRefHit } from './pack-internal-refs.js';
 import { signIndex, verifyIndex, type MarketplaceIndex } from './signed-index.js';
@@ -166,8 +167,12 @@ export function publishMarket(input: {
       };
       if (!existsSync(manifestPath)) { skip('missing-plugin.json'); continue; }
       let manifest: Record<string, unknown>;
-      try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); }
-      catch { skip('invalid-plugin.json'); continue; }
+      const generated = existsSync(join(folder, 'plugin.yaml'));
+      try {
+        const authored = readPluginYamlGeneratedManifest(folder);
+        manifest = authored ? { ...authored, name: authored.id } : JSON.parse(readFileSync(manifestPath, 'utf8'));
+      }
+      catch { skip(generated ? 'invalid-plugin-yaml' : 'invalid-plugin.json'); continue; }
       const ai = manifest?.extensions && typeof manifest.extensions === 'object'
         ? (manifest.extensions as Record<string, unknown>)['ai.elanous'] : undefined;
       if (!manifest || typeof manifest.name !== 'string' || typeof manifest.version !== 'string' ||
@@ -197,7 +202,7 @@ export function publishMarket(input: {
       if (metadata.pricing !== undefined && metadata.pricing?.model !== 'free') {
         skip('paid-not-allowed-in-M0'); continue;
       }
-      const normalized = normalizeConnectors(metadata.connectors);
+      const normalized = normalizeConnectors(generated ? metadata.connectors ?? [] : metadata.connectors);
       if (!normalized.ok) { skip('invalid-connectors'); continue; }
       const bundleItem = (item: unknown): item is string | { from: string; as: string } => typeof item === 'string' ||
         (!!item && typeof item === 'object' && !Array.isArray(item) && typeof (item as { from?: unknown }).from === 'string' &&
@@ -323,6 +328,9 @@ export function publishMarket(input: {
       archives.push({ key, data: archive, name: dir });
       published.push({ name: manifest.name, version: manifest.version, sha256, bundled });
       debug.log('market.publish', 'bundled', { name: manifest.name, version: manifest.version, skills: bundled });
+    }
+    if (skipped.some(item => item.reason === 'invalid-plugin-yaml')) {
+      return { ok: false, sequence: previous?.sequence ?? 0, published: [], kept: [], skipped, warnings, retired: [] };
     }
     const kept: PublishResult['kept'] = [];
     if (input.keepExisting && previous) {

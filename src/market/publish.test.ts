@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { compilePluginYaml } from '../plugins/core/plugin-yaml.js';
 import { publishMarket } from './publish';
 import { generateIndexKeyPair, verifyIndex } from './signed-index';
 
@@ -702,3 +703,33 @@ describe('publishMarket', () => {
     expect(result.warnings).toEqual([{ dir: 'third-party', graph: 'graphs/line.yaml', reason: 'third-party-core-recipe', recipes: ['broll-render'] }]);
   }));
 });
+
+test('publishes a generated v2 manifest by id without rewriting its display name', () => fixture(root => {
+  const folder = join(root, 'plugins', 'organ-pack');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'plugin.yaml'), [
+    'apiVersion: elanous.dev/plugin/v2',
+    'id: organ-pack',
+    'name: Organ Pack',
+    'version: 1.0.0',
+    'description: An organ pack',
+    'graphs: [./flow.yaml]',
+    'capabilities: []',
+    '',
+  ].join('\n'));
+  writeFileSync(join(folder, 'flow.yaml'), 'apiVersion: elanous.dev/graph/v2\ngraph: { id: organ-pack, version: 1.0.0, layer: flow, purpose: Test graph }\n');
+  const generated = compilePluginYaml(folder);
+  writeFileSync(join(folder, 'plugin.json'), generated);
+  const config = {
+    pluginsDir: join(root, 'plugins'), outDir: join(root, 'out'),
+    market: { name: 'test', displayName: 'Test' }, key: generateIndexKeyPair(),
+  };
+  expect(publishMarket(config).published.map(item => item.name)).toEqual(['organ-pack']);
+  expect(readFileSync(join(root, 'out', 'plugins', 'organ-pack', 'plugin.json'), 'utf8')).toBe(generated);
+  const indexBefore = readFileSync(join(root, 'out', 'marketplace.json'), 'utf8');
+  writeFileSync(join(folder, 'plugin.json'), generated.trim());
+  const stale = publishMarket(config);
+  expect(stale.ok).toBe(false);
+  expect(readFileSync(join(root, 'out', 'marketplace.json'), 'utf8')).toBe(indexBefore);
+  expect(stale.skipped).toMatchObject([{ dir: 'organ-pack', reason: 'invalid-plugin-yaml' }]);
+}));

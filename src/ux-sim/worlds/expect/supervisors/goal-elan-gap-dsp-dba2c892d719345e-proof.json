@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-DSP-DBA2C892D719345E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 ELAN-GAP-DSP-DBA2C892D719345E (this PR)",
+      "reason": "DSP declares recover-stalled-hand in agent.yaml + offers it in organChoices when 6 stalled + 6 working (working_hands_ratio 0.5) breach occurs, executes recovery to move working_hands_ratio to 1.0, and the Elan brain stops naming missing-organ recover-stalled-hand (C1, E1, U1 across seeds 1..5)"
+    }
+  }
+}

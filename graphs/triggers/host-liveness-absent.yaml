@@ -43,7 +43,7 @@ nodes:
     max_visits: 1
     input:
       from: trigger-absent
-      to: OP
+      to: GUARDIAN   # OP-SENDERS-REROUTE: host liveness is the guardian's (자원·호스트) · no tab reads OP
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
       body: '[Host liveness stale] World sweep has no valid host observation in 30 minutes. Check world-sweep and host-liveness-absent in eln loop trigger list.'

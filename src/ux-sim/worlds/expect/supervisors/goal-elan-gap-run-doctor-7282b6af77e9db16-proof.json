@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-RUN-DOCTOR-7282B6AF77E9DB16-PROOF": {
+      "expect": "green",
+      "reason": "run-doctor exposes card-loop-owner in its closed table for SLA-exceeded un-normalized loop cases and stops naming it missing.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

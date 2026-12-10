@@ -69,6 +69,8 @@ export type ElanObservation = Observation & { readonly elan?: ElanFacet; readonl
 /** Ports of the organs (live: ./live.ts · sims: fakes). */
 export interface ElanOrganDeps {
   readonly agentId: string;
+  /** Shared federation facts, read anew for each observation. */
+  organization?(now: Date): string;
   /** The judge LLM of `model` (null = none resolvable — the rules' plan runs alone). */
   brain(model: string, timeoutMs: number): VoiceLlm | null;
   /** The agent's reason to exist (soul purpose · serves · goal) — first lines of the judge prompt. */
@@ -105,10 +107,11 @@ const json = <T>(v: string | undefined, fallback: T): T => { try { return v ? JS
 
 /** Pure: the judge prompt — existence, the KPI and facts, the rules' plan and the closed choice table (⊕ outcomes · organs). */
 export function elanJudgePrompt(existence: string, kpiLine: string, facts: readonly string[], causes: readonly string[], rules: readonly PlannedAction[], choices: readonly PlannedAction[], picksMax: number,
-  extra: { readonly outcomes?: readonly string[]; readonly idleOrgans?: readonly string[] } = {}): { system: string; user: string } {
+  extra: { readonly outcomes?: readonly string[]; readonly idleOrgans?: readonly string[]; readonly organization?: string } = {}): { system: string; user: string } {
   return {
     system: `## 존재 이유\n${existence.trim()}\n\n## 답 형식\n오직 JSON {"picks":[{"action":"<행동>","target":"<대상>","why":"<한 줄>"}],"missing":[{"organ":"<없는 기관 이름>","why":"<한 줄>"}]} — picks 최대 ${picksMax}개. 아래 «고를 수 있는 것» 표의 (행동, 대상) 쌍만 고른다. 표 밖은 없다. 표에 이 위반을 고칠 것이 없으면 picks 는 비우고 missing 에 필요한 기관(행동) 이름과 이유를 적는다 — 효과 없던 고름을 되풀이하지 않는다.`,
     user: `## KPI\n${kpiLine}\n\n## 자기 점검 모순\n${causes.join('\n')}\n\n## 관측\n${facts.slice(0, 12).join('\n')}\n\n## 규칙이 세운 계획 (${rules.length})\n${rules.map(p => `- ${p.action} ${p.target} — ${p.why}`).join('\n') || '(없음)'}\n\n## 고를 수 있는 것\n${choices.map(p => `- ${p.action} ${p.target} — ${p.why}`).join('\n') || '(없음)'}`
+      + (extra.organization ? `\n\n${extra.organization}` : '')
       + (extra.idleOrgans?.length ? `\n\n## 지금 대상이 없는 기관\n${extra.idleOrgans.map(o => `- ${o}`).join('\n')}` : '')
       + (extra.outcomes?.length ? `\n\n## 지난 고름의 결과 (최근 ${extra.outcomes.length})\n${extra.outcomes.join('\n')}` : ''),
   };
@@ -158,7 +161,9 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
     ...inner,
     async observe(ctx: BodyCtx): Promise<Observation> {
       picks = []; brainTag = '';
-      const obs = await inner.observe(ctx) as ElanObservation;
+      const observed = await inner.observe(ctx) as ElanObservation;
+      const organization = deps.organization?.(ctx.now);
+      const obs = organization ? { ...observed, facts: [organization, ...observed.facts] } : observed;
       const f = obs.elan;
       if (!ctx.state || (!f && !spec.contract)) return obs;
       if (f && (f.kpi ? f.kpi.value : obs.kpi) === null && !spec.contract) return obs;
@@ -187,7 +192,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       // ── the table: the rule plan's choices ⊕ the organ registry's candidates − excluded ──
       const seen = new Set<string>();
       const choices = [...(f?.choices ?? []), ...(f?.organChoices ?? [])].filter(c => { const k = keyOf(c); if (seen.has(k) || excluded.has(k)) return false; seen.add(k); return true; });
-      const rules = inner.plan(obs, ctx);
+      const rules = inner.plan(observed, ctx);
 
       // ── ② self-check (the rules' verdict vs the world) ──
       const causes: string[] = [];
@@ -241,8 +246,8 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
             let llm: VoiceLlm | null = null; try { llm = deps.brain(brainSpec.model, brainSpec.timeoutSec * 1000); } catch { llm = null; }
             if (!llm) brainLine = `두뇌 막힘(${brainSpec.model} 없음) — 규칙 경로만`;
             else {
-              const q = elanJudgePrompt(deps.existence, `${kpiName} ${value ?? '?'} (수요 ${f.demand})`, obs.facts, turnCauses, rules, choices, brainSpec.picksMax,
-                { outcomes: outcomesPromptLines(outcomes, brainSpec.outcomesKept ?? 0), idleOrgans });
+              const q = elanJudgePrompt(deps.existence, `${kpiName} ${value ?? '?'} (수요 ${f.demand})`, observed.facts, turnCauses, rules, choices, brainSpec.picksMax,
+                { outcomes: outcomesPromptLines(outcomes, brainSpec.outcomesKept ?? 0), idleOrgans, organization });
               try {
                 const out = await llm.complete(q.system, q.user);
                 const got = parseBrainPicks(out.text, choices, brainSpec.picksMax);

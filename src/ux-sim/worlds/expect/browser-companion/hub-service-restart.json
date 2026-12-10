@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-companion/HUB-SERVICE-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-12-09 ELANOUS-BROWSER-HUB-SERVICE-2",
+      "reason": "The launchd/systemd/Task Scheduler definitions each start the hub at login and restart it automatically after a crash, with the policy restart delay."
+    }
+  }
+}

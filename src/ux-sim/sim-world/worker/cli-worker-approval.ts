@@ -1,16 +1,48 @@
 import { openClaudeStreamWorkerSession, openCodexWorkerSession, type WorkerSessionEvent } from '../../../agent-mission/cli-worker-session.js';
+import { isDeepStrictEqual } from 'node:util';
 import { openCliWorkerTab } from '../../../els/cli-worker-tab.js';
 import { createElsCore } from '../../../els/core.js';
-import { emptyJournal } from '../../../els/space.js';
-import { tabBadge } from '../../../els/tab-badge.js';
+import { emptyJournal, type SpaceJournal } from '../../../els/space.js';
+import { tabBadge, type TabBadge } from '../../../els/tab-badge.js';
 import { createUnifiedWorkerRegistry, type WorkerCompletionEvent } from '../../../els/worker-registry.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { createShellRegistry } from '../../../shell-runner/registry.js';
 import { createShellWorkerSessionBridge } from '../../../shell-runner/shell-worker-session.js';
 import { makeSimShellHandle } from '../supervisors/shell-worker-session.js';
+import type { WorkerState } from '../../../nexus/worker-registry/types.js';
 import type { MessageEnvelope } from '../../../worker/contract.js';
 import type { SimWorldScenario } from '../types.js';
 import { createFakeClaudeStream, createFakeCodexAppServer } from './cli-worker-devices.js';
+
+export interface CliWorkerParityEvidence {
+  readonly engine: 'codex' | 'claude';
+  readonly tabs: number;
+  readonly registrations: number;
+  readonly approval: string[];
+  readonly approvalBadge: TabBadge;
+  readonly cli: WorkerTerminalEvidence;
+  readonly shell: WorkerTerminalEvidence;
+}
+
+interface WorkerTerminalEvidence {
+  readonly doneBadge: TabBadge;
+  readonly stopBadge: TabBadge;
+  readonly stopAccepted: boolean;
+  readonly doneEvents: string[][];
+  readonly stopEvents: string[][];
+}
+
+function paneBadge(journal: SpaceJournal, paneId: string): TabBadge {
+  const pane = journal.panes.find(row => row.id === paneId);
+  if (!pane) throw new Error('worker pane missing');
+  return tabBadge(pane, 0);
+}
+
+function terminalEventShapes(store: WorkerRegistryStore, workerId: string, state: WorkerState): string[][] {
+  return store.eventsSince(0)
+    .filter(event => event.workerId === workerId && event.type === 'state' && event.toState === state)
+    .map(event => Object.keys(event).sort());
+}
 
 async function until(check: () => boolean) {
   for (let i = 0; i < 2000; i++) { if (check()) return; await new Promise(resolve => setImmediate(resolve)); }
@@ -51,8 +83,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const envelope: MessageEnvelope = { id: 'one', from: 'operator', to: tab.pane, kind: 'request', priority: 'normal', body: 'work' };
         if (!(await tab.deliver('send', envelope)).ok) throw new Error('send rejected');
         await until(() => tab.state() === 'needs-approval');
-        const pane = journal.panes.find(row => row.id === tab.pane);
-        if (!pane || tabBadge(pane, 0).label !== '[? needs-approval]') throw new Error('approval badge mismatch');
+        const approvalBadge = paneBadge(journal, tab.pane);
+        if (approvalBadge.label !== '[? needs-approval]' || store.getWorker(tab.worker.id)?.actualState !== 'needs-approval') throw new Error('approval badge mismatch');
         if (!(await tab.deliver('steer', envelope)).ok) throw new Error('steer rejected');
         if (registry.list().filter(row => row.kind === 'cli').length !== 1) throw new Error('cli registry count mismatch');
         await tab.answer(true);
@@ -62,10 +94,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           throw new Error('unexpected events at or after completion');
         }
         shell.done(0, Date.now());
-        const doneEvents = store.eventsSince(0).filter(event => event.type === 'state' && event.toState === 'done');
-        const cliDone = doneEvents.find(event => event.workerId === tab.worker.id);
-        const shellDone = doneEvents.find(event => event.workerId === shellBinding.workerId);
-        if (!cliDone || !shellDone || Object.keys(cliDone).sort().join(',') !== Object.keys(shellDone).sort().join(',') || events[0]?.outcome !== 'done') throw new Error('completion shape mismatch');
+        const approval = [...fake.device.approvals];
+        if (approval.length !== 1 || approval[0] !== (engine === 'codex' ? 'accept' : 'allow')) {
+          throw new Error('fake device did not receive one approval');
+        }
+        const tabs = journal.tabs.filter(row => row.focusPaneId === tab.pane || row.label === engine).length;
+        const registrations = store.eventsSince(0).filter(event => event.type === 'registered' && event.workerId === tab.worker.id).length;
+        if (tabs !== 1 || registrations !== 1 || events[0]?.workerId !== tab.worker.id || events[0].outcome !== 'done') {
+          throw new Error('expected one CLI tab, registration and completion');
+        }
         const stopFake = engine === 'codex' ? createFakeCodexAppServer(secret) : createFakeClaudeStream(secret);
         const stopSession = 'client' in stopFake ? await openCodexWorkerSession(stopFake.client) : openClaudeStreamWorkerSession(stopFake);
         try {
@@ -77,14 +114,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           const stopBinding = shellBridge.registerShell(stopShell.handle);
           const cliStopped = repeatedStopTab.stop('stop');
           const shellStopped = shellBridge.stopShellWorker(stopShell.handle.id);
-          const stopped = store.eventsSince(0).filter(event => event.type === 'state' && event.toState === 'failed');
-          const cliStopEvent = stopped.find(event => event.workerId === stopTab.worker.id);
-          const shellStopEvent = stopped.find(event => event.workerId === stopBinding.workerId);
-          if (!cliStopped || cliStopped !== shellStopped || !cliStopEvent || !shellStopEvent || Object.keys(cliStopEvent).sort().join(',') !== Object.keys(shellStopEvent).sort().join(',')) throw new Error('stop shape mismatch');
+          const cli: WorkerTerminalEvidence = {
+            doneBadge: paneBadge(journal, tab.pane),
+            stopBadge: paneBadge(journal, stopTab.pane),
+            stopAccepted: cliStopped,
+            doneEvents: terminalEventShapes(store, tab.worker.id, 'done'),
+            stopEvents: terminalEventShapes(store, stopTab.worker.id, 'failed'),
+          };
+          const shellEvidence: WorkerTerminalEvidence = {
+            doneBadge: paneBadge(journal, shellBinding.paneId),
+            stopBadge: paneBadge(journal, stopBinding.paneId),
+            stopAccepted: shellStopped,
+            doneEvents: terminalEventShapes(store, shellBinding.workerId, 'done'),
+            stopEvents: terminalEventShapes(store, stopBinding.workerId, 'failed'),
+          };
+          if (!shellStopped || stopShell.handle.status !== 'killed'
+            || shellEvidence.doneBadge.state !== 'done' || shellEvidence.stopBadge.state !== 'exited'
+            || shellEvidence.doneEvents.length !== 1 || shellEvidence.stopEvents.length !== 1
+            || !isDeepStrictEqual(cli, shellEvidence)) throw new Error('CLI and shell terminal behavior differs');
+
+          const evidence: CliWorkerParityEvidence = { engine, tabs, registrations, approval, approvalBadge, cli, shell: shellEvidence };
+          const output = JSON.stringify({ events, sessionEvents, rows: registry.list(), journal, evidence });
+          if (output.includes(secret)) throw new Error('credential value printed');
+          ctx.recorder.event('cli-worker:result', {
+            ...evidence, badge: approvalBadge.label, send: 1, steer: 1, done: 1,
+            shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0, terminalEvents,
+          });
         } finally { await stopSession.close(); }
-        const output = JSON.stringify({ events, sessionEvents, rows: registry.list(), journal });
-        if (output.includes(secret)) throw new Error('credential value printed');
-        ctx.recorder.event('cli-worker:result', { engine, badge: '[? needs-approval]', send: 1, steer: 1, done: 1, shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0, terminalEvents });
       } catch (error) {
         return { ok: false, reason: 'cli worker adapter mismatch', diff: error instanceof Error ? error.message : 'unknown failure' };
       } finally { unsubscribe(); await session.close(); shellBridge.dispose(); shells.dispose(); registry.dispose(); store.close(); }

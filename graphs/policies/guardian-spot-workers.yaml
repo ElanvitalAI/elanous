@@ -44,6 +44,10 @@ demand:
   wait_per_slot_target: 2
   slots_per_worker: 3                # a spot worker (r8g.2xlarge · 8 vCPU) takes ~3 pregate/test slots
   drain_target_min: 30               # the queue beyond target should clear within this
+  # GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0): the gate desk's latest unfilled scale-up request per lane (refused · expired · partial ·
+  # unanswered) younger than this adds ⌈unfilled slots ÷ slots_per_worker⌉ workers above the ready spots — the desk asks every ~20–30 min
+  # (capacity.cooldown_min 10 ⊕ scale_up_after_min 3 ⊕ the lease answer), so 45 keeps one ask alive between two requests.
+  desk_ask_max_age_min: 45
   gate_time:
     window_h: 2
     fallback_min: 3                  # no green receipt in the window → this (12-04 06:5x receipts ≈ 1.7–3.1 min)
@@ -146,6 +150,7 @@ scale_up:
 # handled by the launch ranking instead (placement score · zone_cooloff_h) — 08:03 live: both 2c r8g pilots went together.
 mass_preemption:
   count: 2
+  host_count: 7                      # seven reclaimed workers also trigger a hold in the same pool
   window_min: 30
   hold_min: 60
 
@@ -163,6 +168,10 @@ price:
 # Budget (대표 12-01 «VM 예산 한 달 300만 원 안» — the same month as guardian-vm-autoscale): month-to-date VM spend (vm-roster samples)
 # ⊕ every live spot worker's $/h × horizon ⊕ the candidate's $/h × horizon ≤ monthly_krw / krw_per_usd. No price → no launch.
 budget:
+  stage_daily_cap_usd: 48            # the KST day's spot spend ⊕ (live ⊕ reservations) $/h × hours left in the day
+  # 12 (M4 pilot) → 48 (12-09 P0 · 대표 12-06 13:3x «12-15 호주 출장 전 최대한 비용 집행» standing burst · burst.json until 12-15): at 12 the
+  # day's $8.8 ⊕ two live × 24 h refused every spot offer for 14 h while the desk queue held 437 test-runs. 48 ≈ 14 workers × $0.14/h ×
+  # 24 h; the month pace (monthly_krw) and idle 30 min retire still bound it (month 417/2143 USD at 12-08 22:51Z).
   monthly_krw: 3000000
   krw_per_usd: 1400                  # 출처: guardian-vm-autoscale.yaml budget.krw_per_usd (12-01 환율 근사)
   horizon_h: 4

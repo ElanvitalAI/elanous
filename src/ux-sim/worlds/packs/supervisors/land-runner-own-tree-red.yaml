@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-RUNNER-OWN-TREE-RED
+    module: src/ux-sim/sim-world/supervisors/land-runner-own-tree-red.ts

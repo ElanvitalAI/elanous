@@ -1,8 +1,11 @@
 import { lookupLlmTierSpec } from '../model-tier/index.js';
+import { runSelfReviewCliCommand } from '../agent-substrate/self-review-cli.js';
+import { harness as reviewHarness, HEAD_NORMAL, OPTS as REVIEW_OPTS } from '../agent-substrate/self-review-cli-test-fixture.js';
+import { readWaiverEvents } from '../release-loop/waiver-events.js';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { relayBodyEnv } from '../llm/brain-relay/body-door.js';
 import { RELAY_OFF } from '../llm/brain-relay/policy.js';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -23,12 +26,68 @@ import {
   formatFrameStallProgressLine,
   resolveChildLivenessHeartbeatPath,
   runHeadlessGoalLoopPty,
+  startGraphTemplateFromDesktopAction,
   watchHarnessBoundaryRequests,
   type BoundaryBehaviorAxisAnswers,
 } from './headless-elanous-driver.js';
 import { CHILD_LIVENESS_HEARTBEAT_ENV } from '../core-turn/child-liveness-heartbeat.js';
 import { DEFAULT_STEP_TIMEOUTS } from './orchestrator.js';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from './run-ledger.js';
+
+// Baseline origin/main 7dafe09551d793c25960700e4fe25c26c9bbbf2f with this test injected (historical run):
+// bun test src/self-implement/headless-elanous-driver.test.ts -t 'extra re-review releases its over-cap claim'
+// 2 pass, 0 fail, 26 expect() calls. Runtime mutation of claim unlink (no production edit):
+// bun test --preload ./src/self-implement/review-cap-mutation-preload.ts src/self-implement/headless-elanous-driver.test.ts -t 'extra re-review releases its over-cap claim'
+// Both cases fail at expect(existsSync(claim)).toBe(false): Expected: false; Received: true.
+// The same test verifies successful retry and rejects a duplicate after the claim is consumed.
+test.each(['interrupted', 'execution failure'])('%s extra re-review releases its over-cap claim and accepts a retry on the same PR', async (failure) => {
+  const root = mkdtempSync(join(tmpdir(), 'review-cap-execution-'));
+  const previousState = process.env.ELANOUS_STATE_DIR;
+  const previousTraffic = process.env.ELANOUS_TRAFFIC_SIGNAL;
+  process.env.ELANOUS_STATE_DIR = root;
+  process.env.ELANOUS_TRAFFIC_SIGNAL = join(root, 'traffic.json');
+  try {
+    const dir = join(root, 'review-results');
+    mkdirSync(dir);
+    for (let i = 0; i < 5; i++) {
+      const head = String(i).repeat(40);
+      writeFileSync(join(dir, `prior-5502-${head.slice(0, 12)}.json`), JSON.stringify({ pr: '5502', headCommit: head, reviewed: true }));
+    }
+    writeFileSync(process.env.ELANOUS_TRAFFIC_SIGNAL, JSON.stringify({ reviewOverCapAllow: [5502] }));
+    const claim = join(dir, 'cap-override-5502.json');
+    const ledger = join(dir, 'waiver-events.jsonl');
+    const opts = { ...REVIEW_OPTS, json: true, full: true, model: 'gpt-6-sol', overCapReason: 'Synthetic execution retry' };
+    const first = reviewHarness();
+    let entered = false;
+    first.deps.reviewPullRequest = async () => {
+      entered = true;
+      expect(existsSync(claim)).toBe(true);
+      expect(JSON.parse(readFileSync(claim, 'utf8'))).toMatchObject({ pr: '5502', head: HEAD_NORMAL });
+      const error = new Error(`synthetic ${failure}`);
+      if (failure === 'interrupted') error.name = 'AbortError';
+      throw error;
+    };
+    await expect(runSelfReviewCliCommand(['5502'], opts, first.deps)).rejects.toThrow(`synthetic ${failure}`);
+    expect(entered).toBe(true);
+    expect(existsSync(claim)).toBe(false);
+    expect(readWaiverEvents(ledger).every(event => event.uses === 0)).toBe(true);
+    const retry = reviewHarness();
+    const result = await runSelfReviewCliCommand(['5502'], opts, retry.deps);
+    expect(result.failed).toBe(0);
+    expect(result.results[0]).toMatchObject({ pr: '5502', headCommit: HEAD_NORMAL, reviewed: true });
+    expect(retry.reviewInputs).toHaveLength(1);
+    expect(existsSync(claim)).toBe(true);
+    expect(readWaiverEvents(ledger).filter(event => event.uses === 1)).toHaveLength(2);
+    const duplicate = reviewHarness();
+    const refused = await runSelfReviewCliCommand(['5502'], opts, duplicate.deps);
+    expect(refused.failed).toBe(1);
+    expect(duplicate.reviewInputs).toHaveLength(0);
+  } finally {
+    if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousState;
+    if (previousTraffic === undefined) delete process.env.ELANOUS_TRAFFIC_SIGNAL; else process.env.ELANOUS_TRAFFIC_SIGNAL = previousTraffic;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const previousStateDir = process.env.ELANOUS_STATE_DIR;
 const previousHarnessSpace = process.env.ELANOUS_HARNESS_SPACE;
@@ -1711,5 +1770,86 @@ describe('headless goal-loop output artifact watchdog', () => {
         expect(supervisorInputs[0]).toContain('NEXT ACTION: Write code and run tests.');
       }
     }
+  });
+});
+
+describe('DESKTOP-GRAPH-VIEW-3 desktop template start driver', () => {
+  const baseProps = {
+    cursor: 0,
+    selectedNode: 2,
+    nodes: [
+      { id: 'implement' as const, label: 'implementation', status: 'done' as const },
+      { id: 'review' as const, label: 'review', status: 'done' as const },
+      { id: 'judgment' as const, label: 'judgment', status: 'blocked' as const, workerTerminal: 'pty:judgment-worker' },
+      { id: 'landing' as const, label: 'landing', status: 'queued' as const },
+    ],
+    templates: [
+      { id: 'implement-loop', title: 'Implement loop' },
+      { id: 'research-loop', title: 'Research loop' },
+    ],
+  };
+
+  test('starts the default or named graph template through the desktop-facing action', async () => {
+    const started: string[] = [];
+    const defaultOutcome = await startGraphTemplateFromDesktopAction({
+      props: baseProps,
+      startRun: (template) => {
+        started.push(template.id);
+        return { runId: `run-${template.id}` };
+      },
+    });
+    expect(defaultOutcome.ok).toBe(true);
+    if (!defaultOutcome.ok) throw new Error(defaultOutcome.reason);
+    expect(defaultOutcome.template).toEqual({ id: 'implement-loop', title: 'Implement loop' });
+    expect(defaultOutcome.runId).toBe('run-implement-loop');
+    expect(defaultOutcome.screen).toContain('template started: Implement loop (implement-loop)');
+
+    const namedOutcome = await startGraphTemplateFromDesktopAction({
+      props: baseProps,
+      templateId: 'research-loop',
+      startRun: (template) => {
+        started.push(template.id);
+        return { runId: `run-${template.id}` };
+      },
+    });
+    expect(namedOutcome.ok).toBe(true);
+    if (!namedOutcome.ok) throw new Error(namedOutcome.reason);
+    expect(namedOutcome.template).toEqual({ id: 'research-loop', title: 'Research loop' });
+    expect(namedOutcome.runId).toBe('run-research-loop');
+    expect(namedOutcome.screen).toContain('template started: Research loop (research-loop)');
+    expect(started).toEqual(['implement-loop', 'research-loop']);
+  });
+
+  test('fails closed on missing template, empty templates, non-start actions, or runner error', async () => {
+    const launched: string[] = [];
+    expect(await startGraphTemplateFromDesktopAction({
+      props: { ...baseProps, templates: [] },
+      startRun: (template) => { launched.push(template.id); },
+    })).toEqual({ ok: false, reason: 'no-template' });
+
+    expect(await startGraphTemplateFromDesktopAction({
+      props: baseProps,
+      templateId: 'missing-template',
+      startRun: (template) => { launched.push(template.id); },
+    })).toEqual({ ok: false, reason: 'template-not-found' });
+
+    expect(await startGraphTemplateFromDesktopAction({
+      props: baseProps,
+      action: 'j',
+      startRun: (template) => { launched.push(template.id); },
+    })).toEqual({ ok: false, reason: 'not-started' });
+
+    expect(await startGraphTemplateFromDesktopAction({
+      props: baseProps,
+      action: 'x',
+      startRun: (template) => { launched.push(template.id); },
+    })).toEqual({ ok: false, reason: 'action-passed' });
+
+    expect(launched).toEqual([]);
+
+    expect(await startGraphTemplateFromDesktopAction({
+      props: baseProps,
+      startRun: () => { throw new Error('runner unavailable'); },
+    })).toEqual({ ok: false, reason: 'start-failed', error: 'runner unavailable' });
   });
 });

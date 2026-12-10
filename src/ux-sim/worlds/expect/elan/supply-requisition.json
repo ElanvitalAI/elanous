@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/SUPPLY-REQUISITION": {
+      "expect": "green",
+      "greenSince": "2026-12-09 SUPPLY-REQUISITION-SPEC",
+      "reason": "SUPPLY-REQUISITION-SPEC: 6 work kinds receive matched body+brain receipts, missing fields refuse cleanly, over-budget suggests downgrade, goal contract auto-generates requisition, and usage variance calibrates ledger."
+    }
+  }
+}

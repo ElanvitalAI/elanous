@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REPAIR-42858-2": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "LAND-REPAIR-42858-2: proves superviseRefusals and actDetail identify next.owner, next.blocker, and next.requiredChange across repair, reroute, hitl, and omit next on cleared."
+    }
+  }
+}

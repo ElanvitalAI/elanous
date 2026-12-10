@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/HETERO-BODY-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-08 HETERO-M2-BODY-ADAPTER-4-1",
+      "reason": "Confirms origin/main already has worker/HETERO-M2-BODY-ADAPTER-4 green and exercises live contract selection, body handler dispatch, and handoff verification."
+    }
+  }
+}

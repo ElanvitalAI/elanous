@@ -1,0 +1,49 @@
+# IMPLEMENT-REVIEW-SUBGRAPH-ONE slice 1 (0.4.10 P0 · owner TC) — the inter-round verdict as ONE reusable unit.
+# S: «what to do between review rounds» lived in three places — the self-implement rework judge (EXTEND · SUFFICIENT ·
+#    UNCONVERGEABLE → a dead stop «rework judged unconvergeable after N rounds»), the land train round cap (refuse) and
+#    src/kit/review-loop/inter-round.ts (REVIEW-INTER-ROUND-TRIAGE · seven verdicts).
+# C: every body (hand tab · Elan · child harness · TA · Pod · fleet capsule · land review loop) reached the same moment with a
+#    different vocabulary, so a capsule stopped dead where the train would have split or asked for a scene proof.
+# Q: one graph node every body calls at the end of a review round.
+# A: this unit. Its one node runs `handler:review-inter-round` (src/graph-runner/review-inter-round-handler.ts) over the
+#    round history and exits on the round's verdict. The vocabulary, thresholds and prescriptions are
+#    graphs/policies/review-inter-round.yaml (single source) — this file only names the exits.
+#   context.rounds  = the rounds oldest first ({ head, reviewer, verdict, mustFix }) — or context.pr ⊕ context.stateRoot reads
+#                     the saved review-results rounds (the same files the review door counts)
+#   exits           = the seven verdicts ⊕ unmeasured (fewer rounds than from_round · unreadable policy · no rounds)
+# 세 얼굴: 관측 = the round history passed in / 판단 근거 = review-inter-round.yaml / 수복과 인계 = result.prescription
+#          (actor · door · due · verify) — the caller writes it where its body keeps rows (run ledger · train ledger · card).
+graph_id: review-inter-round
+version: 1
+entry_node: triage
+terminal_nodes: [continue, split, prove, delegate, brain-swap, reroll, security-only, unmeasured]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [continue, split, prove, delegate, brain-swap, reroll, security-only, unmeasured]
+nodes:
+  - node_id: triage
+    kind: agent  # runner: handler nodes are `agent` (autopsy@1 does the same)
+    recipe: 'handler:review-inter-round'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: continue, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: split, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: prove, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: delegate, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: brain-swap, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: reroll, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: security-only, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: unmeasured, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - from: triage
+    on: outcome
+    map:
+      continue: continue
+      split: split
+      prove: prove
+      delegate: delegate
+      brain-swap: brain-swap
+      reroll: reroll
+      security-only: security-only
+      unmeasured: unmeasured

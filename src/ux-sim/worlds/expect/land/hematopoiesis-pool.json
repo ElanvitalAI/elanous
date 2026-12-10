@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HEMATOPOIESIS-POOL": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-HSC-POOL-3: proves signals bound spawning by lineage/host/budget caps and zero demand yields zero heavy cells with idle shrinkage to policy minimum."
+    }
+  }
+}

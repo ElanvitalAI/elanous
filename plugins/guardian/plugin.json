@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "id": "guardian",
   "name": "guardian",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "세계 자원(호스트 · 감독자 · LLM 연료 · 자격 · 용량)이 늘 건강하게 있게 — 얇은 본체 1분 맥박 ⊕ 서브 8 · 본다 → 정상화 → 올림",
   "extensions": {
     "ai.elanous": {
@@ -32,7 +32,8 @@
             "impl_slot_wait_p50",
             "review_slot_wait_p50",
             "release_slot_wait_p50",
-            "host_baseline_drift"
+            "host_baseline_drift",
+            "supply_lag_min"
           ]
         }
       ]

@@ -237,7 +237,7 @@ describe('global.secrets.backend SwitchRegistry switch', () => {
     expect(sw).toBeDefined();
     expect(sw!.kind).toBe('enum');
     expect(sw!.default).toBe('file');
-    expect(sw!.enumValues?.map((e) => e.value).sort()).toEqual(['1password', 'aws', 'file', 'gcp', 'keychain']);
+    expect(sw!.enumValues?.map((e) => e.value).sort()).toEqual(['aws', 'file', 'gcp', 'keychain']);
     expect(sw!.hotApplicable).toBe(false);
     expect(sw!.pwaPreferred).toBe(true);
   });
@@ -245,7 +245,7 @@ describe('global.secrets.backend SwitchRegistry switch', () => {
   test('switch validate accepts every backend id', async () => {
     const { getSwitch } = await import('../src/nexus/config/switch-registry.js');
     const sw = getSwitch('global.secrets.backend')!;
-    for (const id of ['file', 'keychain', 'aws', 'gcp', '1password']) {
+    for (const id of ['file', 'keychain', 'aws', 'gcp']) {
       expect(sw.validate?.(id)).toBeNull();
     }
     expect(sw.validate?.('mystery')).not.toBeNull();

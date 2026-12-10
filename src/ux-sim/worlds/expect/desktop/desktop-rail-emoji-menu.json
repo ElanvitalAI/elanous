@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-RAIL-EMOJI-MENU": {
+      "expect": "green",
+      "reason": "A normal user's (and an enterprise member's) desktop rail is ten emoji rows in the menu policy's order — Home, Chat, Terminal, Browser, Design, Rooms (disabled), Apps, Utilities, Automations, Settings at the bottom; Overview, Work and Copilot stay inside Home, Project inside Chat, Agents inside Apps, Space inside Settings and light their owner; a synthetic click walk lands every enabled row on an existing page, Browser stays the cells-page action and Rooms goes nowhere; the Electron menu is unchanged.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

@@ -1,0 +1,114 @@
+# SIGNAL-TICK-EXTERNAL-RECEPTORS (P0 · A=GUARDIAN · TC co-owner for toolchain · 대표 12-09 19:1x «신호 생성 tick 을 외부 검색까지 포함해 개선 — omni-crawl»).
+# 우산 = 내부 문서 `WORLD-GUIDE` (세계 안내 = 수용체로 정보 공급 · 엘란에 힌트·대행 금지) ⊕ ELAN-V2 ④ PERCEPTION-FRESHNESS-CONTRACT.
+#
+# S: 엘란·조율자의 지각은 내부 원장만 읽는다. 12-09 실제 놓침 — agy CLI 1.5.27 권한 형식 변경(agy 캡슐 도구 호출 0 · #44546 까지),
+#    공급자 장애·한도 창, GitHub 장애 — 모두 바깥 세계에 먼저 적혀 있었다.
+# C: 바깥을 읽는 코드가 감독자마다 흩어지면(스크립트·에이전트별 TS) 비용·잡음·환각 URL·신선도를 아무도 재지 않는다.
+# Q: «바깥 세계 → 정규화된 신호 줄 → 주인 엘란의 지각(신선도 포함)» 을 선언 한 장으로 도는 방법은?
+# A: 이 파일. 수용체(receptor) = {원천 어댑터 · 질의/URL · 주기 · 예산 · 중복 키 · 추출 규칙 · 주인 경로}.
+#    실행기 = src/kit/signal-receptors (어댑터 인터페이스 2종: feed(atom/rss · 0 크레딧) · cli-json(명령 하나를 돌려 JSON 을 읽는다)).
+#    omni-crawl 은 cli-json 의 본부 인스턴스일 뿐이다 — 제품은 사용자 스킬에 의존하지 않는다(없으면 그 수용체만 «미측정»).
+#    출력 = 신호 원장 한 장(<stateRoot>/signals/external.jsonl) · 엘란은 readPerception(route) 로 신선도와 함께 읽는다.
+#
+# 규칙(실행기가 강제):
+#   · URL 은 어댑터 결과에 실제로 있는 것만(evidence_url) — 지어낸 URL 0.
+#   · 질의에 고객 이름 금지 — privacy.denylist(customer-name-guard 꼴) 에 걸리면 그 수용체는 돌지 않고 refused 줄.
+#   · 예산 = 수용체별 credits_per_day ⊕ 전체 total_credits_per_day (UTC 날짜) · 넘치면 budget-capped 줄.
+#   · 신선도 = 수용체별 freshness_slo_min · 마지막 성공이 그보다 낡으면 «unmeasured» 신호(주인 ⊕ GUARDIAN) — 침묵이 아니다.
+#   · 비싼 LLM 판정은 싼 차이(dedupe 뒤 새 줄) 다음에만 — 조각 1 은 규칙 추출만(LLM 0).
+schema: signal-receptors/1
+
+ledger: signals/external.jsonl      # <stateRoot> 기준
+budget:
+  total_credits_per_day: 40         # 모든 cli-json 크레딧 합(UTC 하루) · feed 는 0
+privacy:
+  denylist_path: land-graph/customer-names.txt   # <stateRoot> 기준 · customer-name-guard 와 같은 정본 파일 · 줄당 이름 하나
+  denylist_env: ELANOUS_CUSTOMER_DENYLIST        # 있으면 이 경로가 우선
+defaults:
+  lookback_h: 72                    # 이보다 오래된 항목은 새 신호로 쓰지 않는다(첫 실행 홍수 방지)
+  max_new_per_run: 8
+  freshness_slo_min: 240
+  invest_perception_window_min: 1440
+
+# 사고(think) 레인 판정 (조각 3 · TWO-TIER-CLOCK-REFLEX-THINK): 감각 tick 이 남긴 high 후보만 한 번에 묶어 함대 역할 라우터(role-llm)에 묻는다.
+# 판정은 심각도를 낮추거나 유지만 한다(올리지 못함) · 근거 인용(quote)이 그 줄 본문에 없으면 판정을 버린다 · 원장엔 judgment 줄로 덧붙인다.
+judge:
+  lane: think
+  role: classify                    # 함대 싼 분류 역할(fed-analyst prose 와 같은 문) · 리뷰·저작 아님
+  levels: [high]
+  receptors: [toolchain-releases, provider-status]   # 이 맥락(함대 자동화)에 맞는 것만 · 거시·시장은 투자 엘란 몫(12-09 라이브: 거시 high 를 도구 맥락으로 low 로 내린 오판)
+  max_per_run: 12
+  timeout_s: 90
+  max_tokens: 1500
+  context: 'The team runs an autonomous agent fleet that shells to these CLIs (agy, codex, claude-code, gh, tailscale, bun) and calls Anthropic/OpenAI/Google/GitHub APIs.'
+
+adapters:
+  feed:
+    kind: feed                      # 내장 · atom/rss · 크레딧 0
+    timeout_s: 20
+  omni-crawl:
+    kind: cli-json
+    locate:                         # 첫 번째로 존재하는 디렉토리 = cwd
+      - env: ELANOUS_SKILL_OMNI_CRAWL_DIR
+      - path: ~/.claude/skills/omni-crawl
+    cmd: [bun, --no-env-file, scripts/main.ts, '{{query}}', --json, --no-save, --limit, '{{limit}}', --time-range, '{{time_range}}']
+    begin: '---BEGIN_OMNI_CRAWL_JSON---'
+    end: '---END_OMNI_CRAWL_JSON---'
+    items: 'results[].items[]'      # 각 항목 {url, title, text|snippet|content, publishedDate?}
+    credits_per_call: 2             # 보수적 추정(firecrawl search 5건 ≈ 1~2 · tavily basic 1) — 실측은 run 줄의 credits
+    timeout_s: 120
+
+receptors:
+  # (a) 도구 사슬 깨짐 — 우리가 기대는 CLI 의 릴리스 노트. 권한·설정 형식·제거·이름 바뀜 = high.
+  - id: toolchain-releases
+    kind: external
+    topic: toolchain
+    routes: [TC, GUARDIAN]
+    cadence_min: 60
+    freshness_slo_min: 360
+    credits_per_day: 0
+    exclude: '(?i)-(alpha|beta|rc|canary|nightly)\b'   # 프리릴리스는 신호 아님(12-09 라이브: codex alpha 3줄 잡음)
+    sources:
+      - { adapter: feed, entity: agy,         url: 'https://github.com/google-antigravity/antigravity-cli/releases.atom' }
+      - { adapter: feed, entity: codex,       url: 'https://github.com/openai/codex/releases.atom' }
+      - { adapter: feed, entity: claude-code, url: 'https://github.com/anthropics/claude-code/releases.atom' }
+      - { adapter: feed, entity: tailscale,   url: 'https://github.com/tailscale/tailscale/releases.atom' }
+      - { adapter: feed, entity: bun,         url: 'https://github.com/oven-sh/bun/releases.atom' }
+      - { adapter: feed, entity: gh,          url: 'https://github.com/cli/cli/releases.atom' }
+    severity:
+      - { match: '(?i)breaking|permission|approval|sandbox|deprecat|removed|renamed|no longer|migrat|config(uration)? format|--[a-z-]+ (is|was) (now|replaced)', level: high }
+      - { match: '(?i)security|cve-|vulnerab', level: high }
+      - { match: '.', level: info }
+  # (b) 공급자 장애·한도 — 상태 페이지(atom). 진행 중(Investigating·Identified·Degraded) = high · Resolved = low.
+  - id: provider-status
+    kind: external
+    topic: provider
+    routes: [GUARDIAN]
+    cadence_min: 15
+    freshness_slo_min: 60
+    credits_per_day: 0
+    lookback_h: 24
+    sources:
+      - { adapter: feed, entity: anthropic, url: 'https://status.anthropic.com/history.atom' }
+      - { adapter: feed, entity: openai,    url: 'https://status.openai.com/history.atom' }
+      - { adapter: feed, entity: google-cloud, url: 'https://status.cloud.google.com/en/feed.atom' }
+      - { adapter: feed, entity: github,    url: 'https://www.githubstatus.com/history.atom' }
+    severity:
+      - { match: '(?i)\bresolved\b|postmortem|completed', level: low }
+      - { match: '(?i)investigating|identified|monitoring|degraded|outage|elevated error|disruption|unavailable', level: high }
+      - { match: '.', level: info }
+  # (c) 시장 거시 헤드라인 — 하루 1회 뉴스 질의 · 투자 프리셋 피드(invest) 가 읽는다. 질의에 고객·개인 이름 0.
+  - id: market-macro
+    kind: external
+    topic: macro
+    routes: [invest]
+    cadence_min: 1440
+    freshness_slo_min: 1800
+    credits_per_day: 6
+    max_new_per_run: 5
+    lookback_h: 48
+    sources:
+      - { adapter: omni-crawl, entity: macro, query: 'Fed rates inflation dollar Treasury yields market headlines', vars: { limit: 5, time_range: day } }
+    severity:
+      - { match: '(?i)rate (hike|cut)|emergency|crash|plunge|surge|default|recession', level: high }
+      - { match: '.', level: info }

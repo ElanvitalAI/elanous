@@ -24,9 +24,22 @@ import {
   type LlmHostConfig,
   type LlmHostsSource,
   getEffectiveHosts,
+  getHostsOverride,
   parseLlmHostsEnv,
   setHostsOverride,
 } from './llm-hosts.js';
+
+let judgeGradeOverride: { hosts: LlmHostConfig[]; grade: 'apex' } | undefined;
+
+function getEffectiveJudgeGrade(): 'apex' | undefined {
+  const hosts = getHostsOverride();
+  if (!judgeGradeOverride || !hosts || hosts.length !== judgeGradeOverride.hosts.length
+    || hosts.some((host, index) => host !== judgeGradeOverride?.hosts[index])) {
+    judgeGradeOverride = undefined;
+    return undefined;
+  }
+  return judgeGradeOverride.grade;
+}
 
 export interface LlmHostsConfigRouteOpts {
   /** Auth gate — production caller (settings endpoint conventions). */
@@ -98,6 +111,7 @@ export async function handleLlmHostsConfig(
       source: LlmHostsSource;
       count: number;
       hosts: SerialisedHost[];
+      brain?: { judge: { grade: 'apex' } };
       parseError?: string;
       deprecations?: string[];
     } = {
@@ -106,6 +120,8 @@ export async function handleLlmHostsConfig(
       count: eff.hosts.length,
       hosts: serialiseHosts(eff.hosts),
     };
+    const grade = getEffectiveJudgeGrade();
+    if (grade) body.brain = { judge: { grade } };
     if (eff.parseError !== undefined) body.parseError = eff.parseError;
     if (eff.deprecations !== undefined && eff.deprecations.length > 0) {
       body.deprecations = eff.deprecations;
@@ -123,7 +139,29 @@ export async function handleLlmHostsConfig(
         detail: e instanceof Error ? e.message : String(e),
       }, 400);
     }
-    if (!Array.isArray(raw)) {
+    let hosts: unknown = raw;
+    let grade: 'apex' | undefined;
+    if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+      const input = raw as Record<string, unknown>;
+      hosts = input.hosts;
+      if (input.brain !== undefined) {
+        if (input.brain === null || typeof input.brain !== 'object' || Array.isArray(input.brain)) {
+          return jsonResponse({ error: 'invalid-body', detail: 'body must be a JSON array of host configs' }, 400);
+        }
+        const brain = input.brain as Record<string, unknown>;
+        if (brain.judge !== undefined) {
+          if (brain.judge === null || typeof brain.judge !== 'object' || Array.isArray(brain.judge)) {
+            return jsonResponse({ error: 'invalid-body', detail: 'body must be a JSON array of host configs' }, 400);
+          }
+          const judge = brain.judge as Record<string, unknown>;
+          if (judge.grade !== undefined) {
+            if (judge.grade !== 'apex') return jsonResponse({ error: 'invalid-body', detail: 'body must be a JSON array of host configs' }, 400);
+            grade = 'apex';
+          }
+        }
+      }
+    }
+    if ((!Array.isArray(raw) && grade === undefined) || !Array.isArray(hosts)) {
       return jsonResponse({
         error: 'invalid-body',
         detail: 'body must be a JSON array of host configs',
@@ -132,7 +170,7 @@ export async function handleLlmHostsConfig(
     // Round-trip via parseLlmHostsEnv so the same rules / parseError
     // semantics apply. Empty result → reject (no point setting an
     // empty override).
-    const parsed = parseLlmHostsEnv(JSON.stringify(raw));
+    const parsed = parseLlmHostsEnv(JSON.stringify(hosts));
     // parseLlmHostsEnv returns the legacy default when input has 0
     // valid hosts — reject that explicitly so the caller gets a clear
     // 400 instead of silently keeping the default.
@@ -142,12 +180,14 @@ export async function handleLlmHostsConfig(
         detail: parsed.parseError,
       }, 400);
     }
+    judgeGradeOverride = grade === undefined ? undefined : { hosts: [...parsed.hosts], grade };
     setHostsOverride(parsed.hosts);
     const body: {
       ok: true;
       source: 'override';
       count: number;
       hosts: SerialisedHost[];
+      brain?: { judge: { grade: 'apex' } };
       parseError?: string;
       deprecations?: string[];
     } = {
@@ -156,6 +196,7 @@ export async function handleLlmHostsConfig(
       count: parsed.hosts.length,
       hosts: serialiseHosts(parsed.hosts),
     };
+    if (grade !== undefined) body.brain = { judge: { grade } };
     if (parsed.parseError !== undefined) body.parseError = parsed.parseError;
     if (parsed.deprecations !== undefined && parsed.deprecations.length > 0) {
       body.deprecations = parsed.deprecations;
@@ -164,6 +205,7 @@ export async function handleLlmHostsConfig(
   }
 
   if (method === 'DELETE') {
+    judgeGradeOverride = undefined;
     setHostsOverride(null);
     const eff = getEffectiveHosts();
     return jsonResponse({

@@ -251,13 +251,14 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(posted).toEqual(['OP']);
   });
 
-  test('hot lane preserves author fallback and honors an explicit writer', () => {
+  test('hot lane routes unknown GitHub authors to OP and honors an explicit writer seat', () => {
     const world = seedWorld(1);
     const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'unknown/foo' } :
       i === 1 ? { ...p, author: 'joosung80', headRefName: 'OP/foo', body: '작성: HAND-27' } : p);
     const verdict = decideThroughput({ ...world, openPrs: prs });
     expect(verdict.binding.kind).toBe('hot-file-churn');
-    expect(verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!.to).toEqual(['joosung80']);
+    // TC #342340: the old GitHub-author fallback conflicts with the seat-only recipient contract.
+    expect(verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!.to).toEqual(['OP']);
     expect(verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[1]!.pr}:`))!.to).toEqual(['HAND-27']);
   });
 
@@ -984,3 +985,23 @@ test('current-head conflict backlog takes priority over ready drought', () => {
     expect(readConflictBacklog(root, heads)).toBeNull();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// PULSE-PREGATE-WAIT-RED-RECEIPT-2 (12-08): after the fix, a waiting PR whose current head has a measured RED
+// receipt (tsc exit 1) is excluded from the pregate-wait waiting list — a RED head is a repair
+// (pregate-red → fix the failing tests), not «awaiting a receipt». Sub-cell 1's reproduction snapshot
+// (main 2b6a1eb737a, PR #44394) is replayed against the fixed decideThroughput.
+test('PULSE-PREGATE-WAIT-RED-RECEIPT-2: a same-head RED row is a repair, not pregate-wait (after the fix)', () => {
+  const r = rng(9);
+  const redHead = 'f'.repeat(40);
+  const snapshot = { ...base(r), landsLastHour: 0,
+    awaitingPregate: [123, 124, 125].map(pr => ({ pr, sinceMin: 90 })),
+    openPrs: [{ pr: 123, head: redHead, author: 'shared-account', files: [], draft: false }],
+    receipts: [{ pr: 123, head: redHead, host: 'msb1', at: ago(10), tscExit: 1 }] } as unknown as ThroughputSnapshot;
+  const verdict = decideThroughput(snapshot);
+  // After the fix: #123 (same-head RED) is filtered out of the waiting list, so only 2 remain
+  // (< PREGATE_WAIT_N) and the binding is no longer pregate-wait.
+  expect(verdict.binding.kind).not.toBe('pregate-wait');
+  // Control: without a RED receipt on the head the same waiting list still binds pregate-wait.
+  const control = { ...snapshot, receipts: [{ pr: 123, head: '0'.repeat(40), host: 'msb1', at: ago(10), tscExit: 1 }] } as unknown as ThroughputSnapshot;
+  const controlVerdict = decideThroughput(control);
+  expect(controlVerdict.binding.kind).toBe('pregate-wait');});

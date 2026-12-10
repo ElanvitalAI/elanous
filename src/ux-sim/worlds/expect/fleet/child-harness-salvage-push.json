@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-SALVAGE-PUSH": {
+      "expect": "green",
+      "reason": "Synthetic capsule salvage-push seeds cover successful push and failed-push handoff across DONE-NEEDS-ARTIFACT and TOOLCAP.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

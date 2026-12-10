@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { assessContractScenes, contractEvidence, contractSecurityClear, contractUnregisteredScenes } from '../kit/requirement-judge/contract-evidence.js';
 // 판정 집사 (judge-butler) — body (L1 · LLM 0). First instance of the loop-agent v2 skeleton (내부 문서 `LOOP-AGENT`):
 //   observe → goal (judge vs done-when / KPI) → act → verify → evidence → report  ⊕ escalate ⊕ voice (judgment only).
 //
@@ -128,7 +130,7 @@ export const cellFingerprint = (cell: string, v: Verdict): string =>
 export const isIndependentJudge = (by: string | undefined): boolean => { const s = (by ?? '').trim().toUpperCase(); return /^JUD/u.test(s) && s !== BUTLER_SEAT; };
 
 /** Pure: one observation → the closed set of L1 actions (order = execution order). */
-export function planTick(view: ButlerView, state: ButlerState, evidenceStd: EvidenceStandard | null = null, opts: { desk?: boolean } = {}): { actions: Action[]; verdicts: Map<string, Verdict>; frozen: Map<string, string>; e4: { candidates: number; noCommand: number; cooldown: number; cap: number } } {
+export function planTick(view: ButlerView, state: ButlerState, evidenceStd: EvidenceStandard | null = null, opts: { desk?: boolean; securityReviewLoop?: boolean } = {}): { actions: Action[]; verdicts: Map<string, Verdict>; frozen: Map<string, string>; e4: { candidates: number; noCommand: number; cooldown: number; cap: number } } {
   const now = view.now; const nowMs = now.getTime();
   const actions: Action[] = [];
   const byId = new Map(view.cells.map(c => [c.id.toUpperCase(), c] as const));
@@ -178,7 +180,9 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
     if (v.kind === 'sign') actions.push({ kind: 'sign', cell: c.id, why: v.why, evidence: v.evidence, expected: { title: c.title ?? '', status: c.status, evidence: c.evidence ?? '' }, doneBy: c.owner ? c.owner.split('/')[0]! : null });
     else if (v.kind === 'security') {
       const key = `security:${c.id}`;
-      if (!state.sent[key]) actions.push({ kind: 'escalate-cell', cell: c.id, why: v.why, key });
+      if (!state.sent[key] || (opts.securityReviewLoop && !v.findings?.length)) {
+        actions.push({ kind: 'escalate-cell', cell: c.id, why: v.why, key });
+      }
     }
   }
   // E4 opportunistic (GREEN-DEFINITION-ONE): a signable cell without an E4 line whose title names its evidence command gets one
@@ -354,7 +358,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
 export interface ButlerPorts {
   readonly memory: ButlerMemory;
   /** Green through the checklist path as JUDGE-BUTLER (setItemIfSnapshot · attribution). Throws on refusal. */
-  sign(cell: string, evidence: string, expected: { title: string; status: string; evidence: string; doneCriterion?: string }, attribution: { decidedBy: string; doneBy?: string; supervisedBy: string }): void;
+  sign(cell: string, evidence: string, expected: { title: string; status: string; evidence: string; doneCriterion?: string; contract?: CellIn['contract'] }, attribution: { decidedBy: string; doneBy?: string; supervisedBy: string }): void;
   /** Re-read one cell (verify node · and the fresh read right before signing). */
   readCell(cell: string): CellIn | null;
   /** AUTHOR-RESOLVE test seam — the writer rules (absent = the land-steward pack · kit/writer-seat/live). */
@@ -520,7 +524,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   // JUD-LOOP-STANDARDS: the JUD coordinator tab's judgments = graphs/policies/judge-standards.yaml · every «올림» goes to its L0
   let std: JudgeStandardsPolicy | null = null; let stdErr = '';
   try { std = loadJudgeStandards(); } catch (e) { stdErr = (e instanceof Error ? e.message : String(e)).slice(0, 160); }
-  const plan = planTick(view, state, std?.evidence ?? null, { desk: !!ports.desk });
+  const plan = planTick(view, state, std?.evidence ?? null, { desk: !!ports.desk, securityReviewLoop: !!std?.security4.reviewRequest && !!ports.requestSecurityReview });
   // JUDGE-TICK-COMPLETE: the cells the last tick deferred go first (each cell's actions keep their order) — no tail starves
   const carry = new Set(state.signCarry ?? []);
   if (carry.size) { const first = plan.actions.filter(x => 'cell' in x && carry.has(x.cell)); if (first.length) plan.actions.splice(0, plan.actions.length, ...first, ...plan.actions.filter(x => !('cell' in x && carry.has(x.cell)))); }
@@ -666,6 +670,8 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           return 'loop'; // no mail — the review loop answers through the ledger
         }
       }
+      // A legacy escalation must not suppress a ledger request or repeat fallback mail.
+      if (state.sent[key]) return null;
       const line = d.loop ? `보안 4종 경로 · 리뷰 루프 요청 문 없음/실패 → 작성자 리뷰 (judge-standards security4.unreviewed)` : d.line;
       const id = ports.post(key, d.to, `[판정 집사 · 보안 4종 리뷰] ${cellId}: ${v.why}. 리뷰: ${d.command} — PASS/WARN·보안 지적 0 이면 다음 틱에 자동 서명(서명 줄에 리뷰 판정). ${line}`, 'request');
       mem.appendCase(kase('standard-review', cellId, `${d.to} · ${d.command}`, now, id !== null ? [`msg:${id}`] : []));
@@ -687,9 +693,12 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const doorHoldMs = ports.doorHoldMs ?? retryMs;
   if (state.door) state.door = pruneDoor(state.door, new Set(view.cells.filter(c => c.status === 'yellow').map(c => c.id)), now.getTime(), doorHoldMs);
   /** The sim / E4 receipt the criterion asks for (the kit) — disk summaries ⊕ `extra` (PR comment summaries) · main baselines. */
-  const assessSim = (cellId: string, cell: CellIn, prs: Parameters<typeof assessSimEvidence>[0]['prs'], extra: readonly SimSummaryIn[] = []): ReturnType<typeof assessSimEvidence> =>
-    assessSimEvidence({ cellId, criterion: cell.doneCriterion ?? '', e4Line: cell.verifiedSimE4 ? null : simEvidenceLine(cell), prs }, { summaries: [...(ports.simSummaries?.() ?? []), ...extra],
-      ...(ports.simCarries ? { carries: ports.simCarries } : {}), ...(ports.simMainIndependent ? { mainIndependent: (m: string, pr: number, h: string) => ports.simMainIndependent!(m, pr, h) } : {}) });
+  const assessSim = (cellId: string, cell: CellIn, prs: Parameters<typeof assessSimEvidence>[0]['prs'], extra: readonly SimSummaryIn[] = []): ReturnType<typeof assessSimEvidence> => {
+    const input = { cellId, criterion: cell.doneCriterion ?? '', e4Line: cell.verifiedSimE4 ? null : simEvidenceLine(cell), prs };
+    const deps = { summaries: [...(ports.simSummaries?.() ?? []), ...extra],
+      ...(ports.simCarries ? { carries: ports.simCarries } : {}), ...(ports.simMainIndependent ? { mainIndependent: (m: string, pr: number, h: string) => ports.simMainIndependent!(m, pr, h) } : {}) };
+    return cell.contract ? assessContractScenes(cell.contract, input, deps) : assessSimEvidence(input, deps);
+  };
   /** The run the criterion asks for, executed by the butler (cap · once per retry window per cell) — the new assessment, or the
    *  reason it did not run / did not close it. An E4 run writes the cell's evidence → the sign waits for the next tick's fresh read. */
   const selfRun = (cellId: string, cell: CellIn, sim: Extract<ReturnType<typeof assessSimEvidence>, { need: 'missing' }>, prs: Parameters<typeof assessSimEvidence>[0]['prs'], ledgerHead?: string): { sim: ReturnType<typeof assessSimEvidence>; note: string } => {
@@ -858,17 +867,33 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       return false;
     }
     if (sim.need === 'met') evidence.push(...sim.rows);
-    const decision = await assessCriterionForSign({ cellId, criterion: fresh.doneCriterion, evidence }, { decompose: ports.decomposeCriterion, judge: ports.judgeCriterion, policy: signPolicy, ...(ports.judgeModel ? { model: ports.judgeModel } : {}) });
+    const boundFacts = mine.map(pr => facts.get(pr)!);
+    const settlement = fresh.contract && {
+      contract: fresh.contract,
+      evidence: contractEvidence(fresh.contract, {
+        sim,
+        focusedTests: boundFacts.flatMap(fact => fact.receipt?.focusedExit === 0 ? fact.receipt.focusedList ?? [] : []),
+        eventReceipts: (fresh.evidence ?? '').split(/\r?\n/).flatMap(line => simEvidenceLine({ ...fresh, evidence: line }) ?? []),
+        paths: boundFacts.every(fact => fact.files !== null) ? boundFacts.flatMap(fact => fact.files ?? []) : null,
+        reviewCoreClear: boundFacts.length > 0 && boundFacts.every(fact => fact.reviewCoreClear === true),
+        securityClear: contractSecurityClear(boundFacts),
+      }),
+    };
+    const decision = await assessCriterionForSign({ cellId, criterion: fresh.doneCriterion, evidence, settlement }, { decompose: ports.decomposeCriterion, judge: ports.judgeCriterion, policy: signPolicy, ...(ports.judgeModel ? { model: ports.judgeModel } : {}) });
     // a criterion judgment may differ on the same inputs (judge model · policy) → never held at the door
-    if (!decision.sign) return refuse(decision.why, true);
+    if (!decision.sign) {
+      // JUDGE-GREEN-ZERO-1209: a contract proof on a scene nobody registered never passes — say which, so the owner writes it
+      const unregistered = settlement ? contractUnregisteredScenes(settlement.contract) : [];
+      return refuse(unregistered.length ? `${decision.why} — 계약 장면 미등록 ${unregistered.slice(0, 4).join(' · ')}${unregistered.length > 4 ? ` 외 ${unregistered.length - 4}` : ''} (착지 PR 이 장면을 쓰지 않음 → 장면 공급)` : decision.why, true);
+    }
     // NO-AUTO-PAPER-CELLS (대표 11-29): what the sign did not verify rides on this cell's sign line — no new cell
     const notes = decision.notes.map(n => n.line);
     const semanticEvidence = ` · ${decision.semantic}${sim.need === 'met' ? ` · ${sim.note}` : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
     const current = ports.readCell(cellId);
-    if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion ||
+    if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion || !isDeepStrictEqual(current.contract, fresh.contract) ||
         JSON.stringify([...ports.freshFacts(current, facts).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
     const doneBy = fresh.owner ? fresh.owner.split('/')[0]! : doneByHint;
-    const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion };
+    const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion, contract: fresh.contract };
     const line = `🟢 판정 집사 서명 ${now.toISOString().slice(0, 16)}Z — ${v.why}${semanticEvidence} · decidedBy judge-butler · supervisedBy ${BUTLER_SUPERVISOR}`;
     // NO-AUTO-PAPER-CELLS: no E4 line yet → ONE «E4 대기» line on this same cell (the butler attaches E4 later · no «-E4» cell)
     const wait = !isE4Cell(cellId) && !simEvidenceLine(fresh) && !hasE4Wait(fresh)
@@ -1026,7 +1051,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
         case 'escalate-cell': {
           const v = plan.verdicts.get(a.cell);
           const id = v?.kind === 'security' ? standSecurity(a.cell, v, a.key) : l0Card(a.key, a.cell, a.why);
-          if (id === 'loop') break; // JUD-KINGDOM-LOOP-TAKEOVER: with the review loop — re-judged next tick on its result
+          if (id === 'loop' || state.sent[a.key]) break; // JUD-KINGDOM-LOOP-TAKEOVER: with the review loop — re-judged next tick on its result
           state.sent[a.key] = now.toISOString();
           if (id) { r.escalated.push(`${a.cell}#${id}`); mem.appendCase(kase('escalate-cell', a.cell, a.why, now, [`msg:${id}`])); }
           break;

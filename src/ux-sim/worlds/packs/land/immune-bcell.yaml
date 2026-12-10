@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: IMMUNE-BCELL
+    module: src/ux-sim/sim-world/land/immune-bcell.ts
+  - id: IMMUNE-BCELL-EDGE
+    module: src/ux-sim/sim-world/land/immune-bcell.ts
+  - id: IMMUNE-BCELL-EVENT
+    module: src/ux-sim/sim-world/land/immune-bcell.ts

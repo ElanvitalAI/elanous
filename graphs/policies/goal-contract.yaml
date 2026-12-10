@@ -2,6 +2,15 @@ schema: 1
 core_max: 4
 scenes_max: 8
 seeds: 5
+docs_check_scene: supervisors/CONTRACT-DOCS-LINK
+default_device: supervisors
+# proof.driver values that are not the real entry point (#43788 fake actor · #43785 stub) — refused at every door
+invalid_scene_drivers: [fake-actor, stub]
+device_paths:
+  supervisors: [src/judge-butler/, src/release-loop/, src/kit/goal-contract/, src/kit/principles-lint/]
+  worker: [src/worker/]
+  ops: [src/ops/]
+  land: [src/kit/smart-merge/, src/cli/pr-land]
 synthetic_prefixes:
   - bun test
   - eln sim run
@@ -17,3 +26,26 @@ edge_catalogue:
       sync-busy: sync-busy child
       reaper: reaper spawn failure
       windows: Windows
+      # #43182 review (relay child on tool timeout): an inherited fd keeps the tool output open after the child is gone
+      inherited-fd: inherited fd
+# PRE-PR-SELF-TRIAGE (GOAL-CONTRACT §4.2 self-triage) — before the PR opens, the implementation reads its own diff (added lines ⊕
+# changed paths) and predicts the review findings: an edge_catalogue group whose `match` hits → each of its cases is a predicted
+# edge · a security_patterns hit → a predicted core of that security4 class (review treats security 4 as core, always).
+# Predicted edges outside the contract are appended (planned scene, status new) · predicted cores outside it send the work back.
+self_triage:
+  receipt_kind: self-triage
+  # an appended edge's planned scene = <contract sim device>/<GOAL-ID>-<edge_scene_infix>-<CASE-ID>
+  edge_scene_infix: EDGE
+  security_patterns:
+    secret: '\b(api[_-]?keys?|access[_-]?tokens?|passwords?|private[_-]?keys?|client[_-]?secrets?)\b'
+    # destructive by intent (a temp-dir cleanup `rmSync(tmp)` is not a data-loss finding) · test files are not judged for security 4
+    data-loss: '\brm\s+-rf\s+[~/$]|\b(DROP\s+TABLE|DELETE\s+FROM|TRUNCATE\s+TABLE)\b|\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+(-f|--force))\b'
+    exec-approval: '\b(dangerously[-_]?skip[-_]?permissions|--yolo|auto[-_]?approve)\b'
+    authz: '\b(isAdmin|requireAdmin|authorize[dA-Z]?\w*|bypassAuth)\b'
+settled:
+  - core
+  - sim
+  - edges
+  - universe
+  - review_core
+  - security

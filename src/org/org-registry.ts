@@ -76,7 +76,7 @@ function fromAgent(row: TriggerRow, file: string): string | undefined {
 }
 
 function loopActive(row: TriggerRow, now: Date): boolean {
-  if (row.stage !== 'live' || row.lastStatus !== 'done') return false;
+  if (row.stage !== 'live' || (row.lastStatus !== 'done' && row.lastStatus !== 'running')) return false;
   const at = row.lastAt ? Date.parse(row.lastAt) : NaN;
   const age = now.getTime() - at;
   return age >= 0 && age <= row.staleAfterMin * 60_000;

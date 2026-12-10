@@ -7,6 +7,9 @@ import {
   evaluatePublicLaunchGate,
   evaluatePublicLaunchGateDir,
   publishPublicPost,
+  type CleanMacReleaseCandidate,
+  type CleanMacRuntimeReceipt,
+  type DesktopMacReleaseReceipt,
   type PublicLaunchGateDeps,
   type PublicLaunchReceipt,
 } from '../../../release/public-launch-gate.js';
@@ -336,6 +339,244 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         passed: checks.filter((c) => c.ok).length,
       });
 
+      const failed = checks.find((check) => !check.ok);
+      return failed
+        ? { ok: false, reason: failed.reason, diff: `${failed.reason}: ${JSON.stringify(failed.detail)}` }
+        : { ok: true };
+    },
+  },
+  {
+    id: 'PUBLIC-LAUNCH-GATE-047',
+    title: 'Shipped launch gate matches synthetic 0.4.7 artifacts and blocks a pre-gate public post',
+    async run(ctx) {
+      const releaseId = '0.4.7';
+      const releaseHead = 'b'.repeat(40);
+      const artifactSha256 = createHash('sha256').update('elanous-artifact-0.4.7-synthetic').digest('hex');
+      const builtAt = '2026-12-08T10:00:00.000Z';
+      const launchedAt = '2026-12-08T10:30:00.000Z';
+      const verifiedAt = '2026-12-08T11:00:00.000Z';
+      const approvedAt = '2026-12-08T12:00:00.000Z';
+      const candidate: CleanMacReleaseCandidate = {
+        head: releaseHead,
+        artifactSha256,
+        builtAt,
+        requiredDoctorChecks: ['launch-window', 'first-run'],
+      };
+      const runtime: CleanMacRuntimeReceipt = {
+        kind: 'clean-mac-launch',
+        platform: 'darwin',
+        cleanMachine: true,
+        head: releaseHead,
+        artifactSha256,
+        launchedAt,
+        launched: true,
+        windowCount: 1,
+        recordingRef: 'recordings/0.4.7/mac-clean-launch.mp4',
+        doctor: {
+          exitCode: 0,
+          checks: [
+            { id: 'launch-window', status: 'ok' },
+            { id: 'first-run', status: 'ok' },
+          ],
+        },
+      };
+      const macArtifact = {
+        platform: 'mac' as const,
+        version: releaseId,
+        sha: releaseHead,
+        sha256: artifactSha256,
+        artifactUrl: 'https://downloads.example.test/0.4.7/Elanous-0.4.7-mac-arm64.dmg',
+        urlLive: true,
+      };
+      const deps: PublicLaunchGateDeps = {
+        cleanMacCandidate: candidate,
+        now: () => new Date(approvedAt),
+        checkArtifactUrlLive: (url) => url.includes('/0.4.7/'),
+        checkInfographicExists: (relPath) => relPath === 'seat-state/OP/evidence/20261202/elan-infographic-v1.png',
+      };
+      const baseReceipts: PublicLaunchReceipt[] = [
+        {
+          id: 'ZERO-BASE-CODEX-REAL-TEST',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-zerobase-047',
+          verifiedAt,
+          machines: [
+            {
+              os: 'mac',
+              cleanMachine: true,
+              freshAccount: true,
+              steps: ['install', 'codex-login', 'first-task', 'elan-operation'],
+              blockers: 0,
+              recordingRef: 'recordings/0.4.7/mac-zerobase.mp4',
+            },
+            {
+              os: 'windows',
+              cleanMachine: true,
+              freshAccount: true,
+              steps: ['install', 'codex-login', 'first-task', 'elan-operation'],
+              blockers: 0,
+              recordingRef: 'recordings/0.4.7/win-zerobase.mp4',
+            },
+          ],
+        },
+        {
+          id: 'DESKTOP-WIN-BUILD',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-win-047',
+          verifiedAt,
+          artifact: {
+            platform: 'windows',
+            version: releaseId,
+            sha: releaseHead,
+            artifactUrl: 'https://downloads.example.test/0.4.7/Elanous-0.4.7-win-x64.exe',
+            urlLive: true,
+          },
+        },
+        {
+          id: 'DESKTOP-MAC-RELEASE',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-mac-047',
+          verifiedAt,
+          artifact: macArtifact,
+          runtime,
+        },
+        {
+          id: 'GENERAL-SIGNUP',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-general-047',
+          verifiedAt,
+          open: true,
+          emailSupported: true,
+          termsSupported: true,
+        },
+        {
+          id: 'ENTERPRISE-SIGNUP',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-ent-047',
+          verifiedAt,
+          entOrgLedgerIntegrated: true,
+          signupCodeEqualsEnterpriseCode: true,
+          adminSupported: true,
+        },
+        {
+          id: 'MEMBER-JOIN-ENTERPRISE-WORKSPACE',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-join-047',
+          verifiedAt,
+          generalMemberCanJoin: true,
+        },
+        {
+          id: 'MK-LAUNCH-KIT',
+          releaseId,
+          status: 'green',
+          receiptId: 'rcpt-mk-047',
+          verifiedAt,
+          infographicPath: 'seat-state/OP/evidence/20261202/elan-infographic-v1.png',
+          linkedInSchedule: [
+            { brand: 'elanus', lang: 'ko', dayOffset: 0 },
+            { brand: 'elanus', lang: 'en', dayOffset: 1 },
+            { brand: 'elan', lang: 'ko', dayOffset: 3 },
+            { brand: 'elan', lang: 'en', dayOffset: 4 },
+          ],
+        },
+      ];
+
+      ctx.recorder.step('artifact-mismatch-blocks');
+      const mismatched: PublicLaunchReceipt[] = baseReceipts.map((receipt) =>
+        receipt.id === 'DESKTOP-MAC-RELEASE'
+          ? ({
+              ...receipt,
+              artifact: { ...macArtifact, sha256: 'c'.repeat(64) },
+              runtime: { ...runtime, artifactSha256: 'c'.repeat(64) },
+            } satisfies DesktopMacReleaseReceipt)
+          : receipt,
+      );
+      const mismatchVerdict = evaluatePublicLaunchGate(
+        { releaseId, receipts: mismatched, approved: false, publicPostCount: 0 },
+        deps,
+      );
+
+      ctx.recorder.step('matching-artifacts-await-approval');
+      const matched = evaluatePublicLaunchGate(
+        { releaseId, receipts: baseReceipts, approved: false, publicPosts: [], publicPostCount: 0 },
+        deps,
+      );
+      const prePost = publishPublicPost(
+        { releaseId, receipts: baseReceipts, approved: false, publicPosts: [] },
+        {
+          id: 'post-before-gate',
+          channel: 'linkedin',
+          brand: 'elanus',
+          lang: 'ko',
+          publishedAt: '2026-12-08T11:30:00.000Z',
+          releaseId,
+        },
+        deps,
+      );
+
+      ctx.recorder.step('approve-then-post');
+      const approved = approvePublicLaunchGate(
+        { releaseId, receipts: baseReceipts, approved: false, publicPosts: [] },
+        approvedAt,
+        deps,
+      );
+      const posted = approved.ok
+        ? publishPublicPost(
+            approved.state,
+            {
+              id: 'post-after-gate',
+              channel: 'linkedin',
+              brand: 'elanus',
+              lang: 'ko',
+              publishedAt: '2026-12-08T12:05:00.000Z',
+              releaseId,
+            },
+            deps,
+          )
+        : null;
+
+      const checks = [
+        {
+          name: 'artifact-sha-mismatch-blocks',
+          ok:
+            mismatchVerdict.status === 'blocked' &&
+            mismatchVerdict.prerequisites['DESKTOP-MAC-RELEASE'].ok === false &&
+            mismatchVerdict.canPublishPublicPosts === false,
+          detail: { status: mismatchVerdict.status, macOk: mismatchVerdict.prerequisites['DESKTOP-MAC-RELEASE'].ok },
+          reason: 'mismatched release artifact SHA-256 was not blocked',
+        },
+        {
+          name: 'matching-artifacts-ready-but-unpublished',
+          ok:
+            matched.prerequisitesGreen === true &&
+            matched.desktopCoherence.winSha === releaseHead &&
+            matched.desktopCoherence.macSha === releaseHead &&
+            matched.status === 'blocked' &&
+            matched.canPublishPublicPosts === false &&
+            matched.preApprovalPublicPostCount === 0,
+          detail: { status: matched.status, prerequisitesGreen: matched.prerequisitesGreen },
+          reason: 'matching synthetic receipts did not reach the pre-approval hold',
+        },
+        {
+          name: 'pre-gate-post-blocked',
+          ok: prePost.ok === false && prePost.verdict.canPublishPublicPosts === false,
+          detail: { ok: prePost.ok, reason: prePost.ok ? '' : prePost.reason },
+          reason: 'a public post before gate approval was not blocked',
+        },
+        {
+          name: 'post-after-approval-published',
+          ok: approved.ok === true && posted?.ok === true && posted.verdict.status === 'green',
+          detail: { approvedOk: approved.ok, postedOk: posted?.ok ?? false },
+          reason: 'an approved gate with matching artifacts did not publish the post',
+        },
+      ];
+      for (const check of checks) ctx.recorder.event('public-launch-gate-047.check', check);
       const failed = checks.find((check) => !check.ok);
       return failed
         ? { ok: false, reason: failed.reason, diff: `${failed.reason}: ${JSON.stringify(failed.detail)}` }

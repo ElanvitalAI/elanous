@@ -179,6 +179,45 @@ describe('kit/receipt (RECEIPT-KIT-ONE)', () => {
     expect(readReceiptRows(join(dir, 'missing.jsonl'))).toEqual([]);
   });
 
+  test('life-chain rows retain their goal and own diff identity across head changes', () => {
+    const file = join(makeTempDir('receipt-life-chain-'), 'receipts.jsonl');
+    const odi = '0123456789abcdef0123456789abcdef01234567';
+    for (const [kind, head] of [['contract', 'a'], ['proof', 'b'], ['proof', 'c'], ['land', 'd']]) {
+      appendReceiptRow(file, { kind, goal: 'goal-1', pr: 123, odi, head });
+    }
+    expect(readReceiptRows(file)).toEqual([
+      { kind: 'contract', goal: 'goal-1', pr: 123, odi, head: 'a', id: 'contract:01234567:1' },
+      { kind: 'proof', goal: 'goal-1', pr: 123, odi, head: 'b', id: 'proof:01234567:1' },
+      { kind: 'proof', goal: 'goal-1', pr: 123, odi, head: 'c', id: 'proof:01234567:2' },
+      { kind: 'land', goal: 'goal-1', pr: 123, odi, head: 'd', id: 'land:01234567:1' },
+    ]);
+  });
+
+  test('legacy receipt rows with a goal field remain unchanged', () => {
+    const file = join(makeTempDir('receipt-legacy-goal-'), 'receipts.jsonl');
+    const row = { kind: 'legacy', goal: 'do something', pr: 1 };
+    appendReceiptRow(file, row);
+    expect(readReceiptRows(file)).toEqual([row]);
+  });
+
+  test('a PR without a contract chains its rows with goal null (review rows of contract-less PRs)', () => {
+    const file = join(makeTempDir('receipt-life-null-goal-'), 'receipts.jsonl');
+    appendReceiptRow(file, { kind: 'review', goal: null, pr: 1, odi: '0123456789abcdef0123456789abcdef01234567' });
+    appendReceiptRow(file, { kind: 'review', goal: null, pr: 1, odi: '0123456789abcdef0123456789abcdef01234567' });
+    expect(readReceiptRows<{ id: string; goal: null }>(file).map(row => [row.id, row.goal])).toEqual([['review:01234567:1', null], ['review:01234567:2', null]]);
+  });
+
+  test('life-chain identity rejects incomplete and malformed rows without altering the ledger', () => {
+    const file = join(makeTempDir('receipt-life-invalid-'), 'receipts.jsonl');
+    appendReceiptRow(file, { kind: 'legacy', pr: 1, head: 'old' });
+    const before = readFileSync(file, 'utf8');
+    expect(() => appendReceiptRow(file, { kind: 'contract', pr: 1, odi: '0123456789abcdef0123456789abcdef01234567' })).toThrow();
+    expect(() => appendReceiptRow(file, { kind: 'land', goal: 'g', pr: 1, odi: 'not-a-patch-id' })).toThrow();
+    expect(() => appendReceiptRow(file, { kind: 'review', goal: ' ', pr: 1, odi: '0123456789abcdef0123456789abcdef01234567' })).toThrow();
+    expect(() => appendReceiptRow(file, { kind: 'land', goal: 'g', pr: 0, odi: '0123456789abcdef0123456789abcdef01234567' })).toThrow();
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
   test('source-copy ratchet: direct RES/evidence/PREGATE-* path builders stay consolidated inside kit/receipt', () => {
     const srcRoot = join(import.meta.dir, '..', '..');
     const directBuilders: string[] = [];

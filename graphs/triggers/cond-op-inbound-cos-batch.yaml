@@ -1,0 +1,51 @@
+# LAND-REPAIR-41254 split (must-fix on #41254 head 5b511d87): OP 수신/h > 20 이 15분 지속되면 COS 묶음을
+# 다음 틱에 한 번 큐잉한다(requestFire only). 주기 단축 오버레이(tune-boost · trigger-self-eval)는 전역 자기평가
+# must-fix가 분리되기 전까지 이 칸에 넣지 않는다. steward-mail YAML은 건드리지 않는다.
+graph_id: cond-op-inbound-cos-batch
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair] }
+loop:
+  title: OP 수신 과다 지속 → COS 묶음 강화 (threshold)
+  root: 비서실
+  managed_by: trigger-registry
+  description: >-
+    Condition `threshold`: OP mails in the last hour (steward-mail.json mailsLastHour, written by the COS sorting tick) above 20
+    for 15 min → one boost of the steward-mail trigger (next batch now ⊕ batch cadence shortened for 60 min, runtime overlay
+    only). One fire per episode (the key is the first over-bound evaluation); it re-arms after the rate drops back.
+  owner: COS # the chief of staff owns OP's inbound load (org duty · KPI op_wakes_per_hour)
+  scope: hq
+  trigger:
+    condition:
+      predicate:
+        kind: threshold
+        name: op-inbound-per-hour
+        quantity: { json: '{stateRoot}/loop-agents/steward-mail/steward-mail.json', field: mailsLastHour }
+        above: 20
+        for_min: 15
+      cooldown_min: 30
+  effect:
+    within_min: 60
+    when: { kind: threshold, name: op-inbound-per-hour-back, quantity: { json: '{stateRoot}/loop-agents/steward-mail/steward-mail.json', field: mailsLastHour }, at_most: 20 }
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/trigger-requests.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: boost
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: boost
+    kind: agent
+    recipe: 'cmd:trigger-fire-request'
+    max_visits: 1
+    input:
+      target: steward-mail
+      receipt: '{stateRoot}/loops/trigger-requests.jsonl'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: boost, on: outcome, map: { ok: done, fail: failed, error: failed } }

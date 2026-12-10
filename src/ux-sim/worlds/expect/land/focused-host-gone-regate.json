@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FOCUSED-HOST-GONE-REGATE": {
+      "expect": "green",
+      "reason": "The land sim world re-gates a focused-unreadable host-unavailable receipt onto a live pregate host and clears focused-unreadable host-unavailable to 0 after one land tick.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

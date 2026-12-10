@@ -48,7 +48,8 @@ incident:
   clock_min: 120
   per_tick_max: 8
   kpi_window_h: 24
-  eln_op: OP
+  # OP-ELAN T3 (12-09 09:2x · ELAN-DETOUR-BY-ROLE minimum): the last step is the Director channel (Claude OP), not the retiring eln OP tab.
+  eln_op: CLAUDE-OP
   coordinator_default: TC
   # AUTHOR-RESOLVE (12-01): the refusal owner chain = PR body «작성:» → branch_owners → the PR's cell writer → its owner → this seat.
   # Was coordinator_default (TC): 150 of 222 cases on 11-30/12-01 fell there — every hand branch matched no rule.
@@ -76,7 +77,9 @@ incident:
     - { match: '^ux/', seat: UX }
     - { match: '^mk/', seat: MK }
     - { match: '^(tc|tc-sub|cc\d)/', seat: TC }
-    - { match: '^op/', seat: OP }
+    # OP-ELAN T3: a case on an OP-authored branch goes to OP's role address (COS · the OP organ's captain), never the OP tab — 12-07 #43719's
+    # needs-finisher case sat 2 days in the OP inbox (owner OP · clock 120 min). COS routes it; no answer → coordinator → Director.
+    - { match: '^op/', seat: COS }
   fix:   # the top 5 refusal classes of 11-29 15:5x (pregate-red 22 · test-interference 17 · baseline-failing-focused 9 · base-not-main 8 · review-required 7); every other class = the refusal text + the land graph's default fixFor
     pregate-red: 'pregate RED: {extra} — run the red step on a test host (`bun run test:deterministic test/rules-contract.test.ts scripts/ratchets/*.test.ts` for rules-and-ratchets), fix, push, re-run pregate {pr} --light'
     test-interference: 'test-interference ratchet failed on the merge result: {extra} — run `bun scripts/ratchets/test-interference-patterns.ts` on changed test files, fix the named pattern (body-dynamic-import / chdir / env restore / act unmount / child timeout), merge origin/main, push, re-run pregate {pr} --light'

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/DESK-AVOID-HARD": { "expect": "green", "reason": "Avoided room cannot launch a job.", "greenSince": "GATE-DESK-AVOID-HOSTS-HONORED" },
+    "gate-host/DESK-AVOID-UNION-ON-RESUBMIT": { "expect": "green", "reason": "Resubmission preserves both avoid lists.", "greenSince": "GATE-DESK-AVOID-HOSTS-HONORED" },
+    "gate-host/DESK-AVOID-EVENT": { "expect": "green", "reason": "Isolated CLI job stays queued on avoided room.", "greenSince": "GATE-DESK-AVOID-HOSTS-HONORED" }
+  }
+}

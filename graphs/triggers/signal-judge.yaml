@@ -1,0 +1,38 @@
+# SIGNAL-TICK-EXTERNAL-RECEPTORS slice 3 (P0 · A=GUARDIAN · 대표 12-09 19:1x) — the think lane of the signal tick.
+# The reflex tick (signal-tick.yaml · LLM 0) leaves high candidates; this graph asks the fleet role router (role classify) once per
+# run about the pending ones and appends judgment rows (keep or lower · never raise · quote must be in the row). LLM down = rows stay
+# high and pending (fail-soft · nothing hidden). Policy = graphs/policies/signal-receptors.yaml judge:. No shadow mode.
+graph_id: signal-judge
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 수호자 · 신호 판정 — 감각 tick 의 high 후보를 사고 레인 LLM 한 번으로 거른다
+  root: 수호자
+  managed_by: trigger-registry
+  # TWO-TIER-CLOCK-REFLEX-THINK: the LLM half of the signal tick — think lane. An unknown key is ignored by older registries.
+  lane: think
+  description: >-
+    Every 30 min, offset after the reflex tick: read pending high signals from <stateRoot>/signals/external.jsonl, one batched
+    role-llm (classify) call, append judgment rows; readPerception applies the latest verdict. Goal = judge-last.json.
+  owner: GUARDIAN
+  trigger:
+    cron: '9,39 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/signals/judge-last.json'
+  failure:
+    goal_deadline_min: 25
+    max_attempts: 2
+    backoff_sec: [180]
+entry_node: judge
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: judge
+    kind: agent
+    recipe: 'cmd:signal-judge'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: judge, on: outcome, map: { ok: done, fail: failed, error: failed } }

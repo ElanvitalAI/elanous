@@ -11,6 +11,12 @@
 //
 // 독자 상태 0 원칙: 작업자 행·상태·watch 원장의 유일한 진실원은 Nexus WorkerRegistryStore 다.
 
+import { createHash } from 'node:crypto';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { join } from 'node:path';
+import { liveKrDocsEffects, runKrDocs, type KrDocsEffects } from '../../browser-world/kr-docs.js';
+import type { PageContext, WorldPolicy } from '../../browser-world/policy.js';
 import {
   BROWSER_WORKER_CAPABILITY,
   WORKER_TERMINAL_STATES,
@@ -312,4 +318,89 @@ export function createBrowserWorkerAdapter(opts: BrowserWorkerAdapterOpts): Brow
       return store.listWorkers().filter((row) => row.kind === 'browser');
     },
   };
+}
+
+/** ELANOUS-BROWSER-KR-DOCS-2 — spawn a kind=browser worker that runs the kr-docs world verb
+ *  (download → read → summarize → sheet) on one RFP page and collects its inline chat
+ *  summary plus the checklist sheet as a hashed artifact. Failures record as failed
+ *  worker state, no fallback run, no sheet on failure. */
+export interface RunKrDocsWorkerOpts {
+  readonly store: WorkerRegistryStore;
+  readonly id: string;
+  readonly goal: string;
+  readonly url: string;
+  readonly attachmentUrl: string;
+  readonly title?: string;
+  readonly page?: string;
+  readonly configDir: string;
+  readonly policy: WorldPolicy;
+  readonly effects?: Partial<KrDocsEffects>;
+  readonly now?: () => Date;
+}
+
+export interface KrDocsWorkerOutcome {
+  readonly ok: boolean;
+  readonly summary: string;
+  readonly handoff: boolean;
+  readonly issues: readonly string[];
+  readonly artifacts?: readonly (Pick<WorkerArtifact, 'path'> & { sha256: string })[];
+}
+
+export async function runKrDocsWorker(opts: RunKrDocsWorkerOpts): Promise<KrDocsWorkerOutcome> {
+  const { store } = opts;
+  const ctx: PageContext = { url: opts.url, title: opts.title ?? '', attachmentUrl: opts.attachmentUrl, ...(opts.page ? { page: opts.page } : {}) };
+  const effects = { ...liveKrDocsEffects(opts.policy, opts.configDir, ctx), ...opts.effects };
+
+  const runner: AsideBrowserTaskRunner = {
+    async spawn() { /* the kr-docs graph is the task body */ },
+    async observe(workerId) {
+      return { state: 'working', url: opts.url, title: opts.title ?? '' };
+    },
+    async send() { throw new Error('kr-docs workers run one graph; steer instead'); },
+    async steer() { /* accepted, recorded by the adapter */ },
+    async collect() {
+      const result = await runKrDocs(ctx, opts.policy, opts.configDir, effects);
+      const issues: string[] = [];
+      const artifacts: (Pick<WorkerArtifact, 'path'> & { sha256: string })[] = [];
+      if (result.ok) {
+        const sheetRoot = join(opts.configDir, opts.policy.receipts.dir, 'kr-docs');
+        const sheet = await latestChecklistSheet(sheetRoot);
+        if (sheet) artifacts.push({ path: sheet.path, sha256: await sha256File(sheet.path) });
+        else issues.push('The checklist sheet was not found after the run.');
+      } else {
+        issues.push(result.text);
+      }
+      return { ok: result.ok, summary: result.text, issues, evidence: artifacts.map(a => a.path), artifacts };
+    },
+    async stop() { /* graph run is already terminal */ },
+  };
+
+  const adapter = createBrowserWorkerAdapter({ store, runner, now: opts.now });
+  const row = await adapter.spawn({ id: opts.id, goal: opts.goal, url: opts.url, owner: 'kr-docs' });
+  const observed = await adapter.observe(opts.id);
+  void observed;
+  const collected = await adapter.collect(opts.id);
+  return {
+    ok: collected.ok,
+    summary: collected.summary,
+    handoff: collected.ok,
+    issues: collected.issues ?? [],
+    artifacts: (collected.artifacts ?? []).map(a => ({ path: a.path, sha256: a.sha256! })),
+  };
+}
+
+async function latestChecklistSheet(root: string): Promise<{ path: string; mtime: Date } | null> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => [] as Dirent[]);
+  let best: { path: string; mtime: Date } | null = null;
+  for (const dir of entries.filter(e => e.isDirectory())) {
+    const sheet = join(root, dir.name, 'checklist.csv');
+    const st = await stat(sheet).catch(() => null);
+    if (st && (!best || st.mtime > best.mtime)) best = { path: sheet, mtime: st.mtime };
+  }
+  return best;
+}
+
+async function sha256File(path: string): Promise<string> {
+  const csv = await readFile(path, 'utf8');
+  return createHash('sha256').update(csv, 'utf8').digest('hex');
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/TRIGGER-MEMO-SKIP-HIDES-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "TRIGGER-MEMO-SKIP-HIDES-FAILURE: memoSkip excludes non-done results and memoAlarm posts owner notice + loops.trigger-retry-storm immune antigen row."
+    }
+  }
+}

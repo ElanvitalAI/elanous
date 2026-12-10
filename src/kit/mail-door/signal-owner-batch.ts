@@ -303,11 +303,15 @@ export class SignalOwnerBatchEngine {
     if (signal.kind === 'ceo' || signal.kind === 'p0') {
       const reason = signal.kind === 'ceo' ? 'crown' : 'p0';
       const verdict = cosDoorVerdict(this.policy, { from: signal.from, to: this.policy.seat, refs: [] }, { verdict: 'wake-now', reason }, this.stewardAgeMs());
-      const woke = verdict.action === 'pass';
+      // OP-SENDERS-REROUTE (seat_reader: organ): no tab reads OP's box — crown stays at OP (the Director's box) and P0 goes to the
+      // OP organ's captain intake at once (COS · door-tier:urgent). Both are an immediate wake of OP (seat or organ).
+      const urgentIntake = verdict.action === 'steward' && verdict.tier === 'urgent';
+      const woke = verdict.action === 'pass' || urgentIntake;
+      const target = urgentIntake ? verdict.to : this.policy.seat;
       this.db.query('INSERT INTO op_events(at_ms, event_kind, signal_id, woke_op, detail) VALUES (?, ?, ?, ?, ?)').run(
         now, `immediate_${reason}`, signal.id, woke ? 1 : 0, signal.body,
       );
-      return { signalId: signal.id, action: 'op_immediate', target: this.policy.seat, wokeOp: woke };
+      return { signalId: signal.id, action: 'op_immediate', target, wokeOp: woke };
     }
 
     // Rule 3: loop commitment / status -> ContextBus (zero OP mail, durable retry on write failure).

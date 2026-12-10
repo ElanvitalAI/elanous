@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-DSP-DA7ED0B044989470-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-GAP-DSP-DA7ED0B044989470 (C1 · E1 · U1): dsp declares recover-stopped-hand, offers it for stopped/stalled/blocked hands when idle=0, moves idle_hands_with_ready_cells to 0, and pins E1 on empty-table recurrence."
+    }
+  }
+}

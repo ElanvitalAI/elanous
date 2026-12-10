@@ -31,6 +31,7 @@ export const BUILTIN_KIT_NODE_NAMES = [
   'secret-lease',
   'phase-guard',
   'brain-supply',
+  'cos-capacity',
   'git-ref-hygiene',
 ] as const;
 
@@ -336,6 +337,22 @@ export async function executeKitNode(req: ExecuteKitNodeInput): Promise<InProces
           outcome: decision.outcome,
         },
       };
+    }
+
+    case 'cos-capacity': {
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const { capacityGraphStep } = await import('../kit/cos-capacity/supervisor.js');
+      const result = capacityGraphStep(asString(inputs.stateRoot, elanousStateRoot()), action);
+      return { ok: true, outcome: 'ok', result, evidence: { executor: 'kit', kit: 'cos-capacity', action } };
+    }
+    case 'bottleneck-doctor': {
+      const { runDoctorKit } = await import('../kit/bottleneck-doctor/node.js');
+      return runDoctorKit(action, inputs, root);
+    }
+
+    case 'chaos-drill': {
+      const { runChaosKit } = await import('../kit/chaos-drill/node.js');
+      return runChaosKit(action, inputs, root);
     }
 
     case 'brain-supply': {

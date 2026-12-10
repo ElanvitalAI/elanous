@@ -24,6 +24,7 @@
 // 세 얼굴: 관측 = the result envelope (weight history · organs · device calls · cleanse receipt) ⊕ the ledger row ⊕ `elan.*` log ·
 // 판단 근거 = agent.yaml task: ⊕ $policies ⊕ the world model ⊕ recalled lessons (keys cited) · 수복과 인계 = grow the next organ →
 // lift weight → proposal envelope → self-destruct incident (the world's state.health owner).
+import { organizationSummary } from '../../nexus/world/guide/organization.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -533,6 +534,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       const bundle = currentStepReceiptBundle(unit);
       if (bundle) lines.push(`guardian signing payload: ${guardianSigningPayload(bundle)}`);
       for (const n of notes.splice(0)) lines.push(`note: ${n}`);
+      if (world.stateRoot) lines.push(organizationSummary(world.stateRoot, deps.now()));
       lines.push(`done when: ${doneWhen.join(' ∧ ')}`);
       return lines.join('\n');
     };

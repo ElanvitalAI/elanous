@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  ACTUAL_SUBSTRATE_ENV, RUN_CONTRACT_ENV, carryRunContract, completionFloorFor, parseGraphRunContract, resolveRunContract, runContractAtNode,
+  ACTUAL_SUBSTRATE_ENV, RUN_CONTRACT_ENV, carryRunContract, completionFloorFor, parseGraphRunContract,
+  preserveSharedHandGraphResult, resolveRunContract, runContractAtNode,
 } from './graph-run-contract.js';
 import { parseGraphTemplateYaml } from './graph-yaml.js';
 import { compileGraphTemplate } from './graph-templates.js';
@@ -51,5 +52,95 @@ describe('run contract — decided once at the start, every node can check it', 
     expect(parseGraphRunContract({ effects: 'everything' }).error).toContain('none|draft-pr|merge|outbound');
     expect(parseGraphRunContract({ profile: 'bad name' }).error).toContain('run_contract.profile');
     expect(resolveRunContract({ env: {} })).toEqual({ substrate: 'local', source: 'default' });   // 선언이 없으면 칸도 없다
+  });
+});
+
+describe('HETERO-M1-VERB-ON-HAND-TAB-5-1 shared-hand graph result contract', () => {
+  test('fleet hand graph run preserves collected verb outputs alongside shared RunContract and pane tail', () => {
+    const carried = { [RUN_CONTRACT_ENV]: carryRunContract({ substrate: 'pod', profile: 'impl-draft', effects: 'draft-pr' }) };
+    const contract = resolveRunContract({ env: carried });
+    const rawNodes = [
+      {
+        nodeId: 'step-research',
+        outcome: 'done',
+        result: { findings: ['checked existing contract'] },
+        evidence: { verb: 'research', runtime: 'fixture', pane: 'p9', childRunId: 'launch-001', reason: 'verified-child-receipt', unitEvidence: { files: 2 } },
+      },
+      {
+        nodeId: 'step-decide',
+        outcome: 'done',
+        result: { decision: 'keep-shared-contract', confidence: 'high' },
+        undo: { rollback: 'restore-prior' },
+        evidence: { verb: 'decide', runtime: 'fixture', pane: 'p9', childRunId: 'launch-002', reason: 'verified-child-receipt', unitEvidence: { choice: 'A' } },
+      },
+    ];
+
+    const envelope = preserveSharedHandGraphResult({
+      ok: true,
+      outcome: 'done',
+      graphId: 'fleet-verb-chain',
+      runId: 'run-77',
+      runtime: 'fixture',
+      pane: 'p9',
+      contract,
+      collectedNodes: rawNodes,
+      tail: 'finished step-decide',
+    });
+
+    // Mutating upstream objects must not alter preserved verb outputs.
+    (rawNodes[0]!.evidence as Record<string, unknown>).reason = 'mutated';
+
+    expect(envelope.workerId).toBe('worker-p9');
+    expect(envelope.contract).toEqual({
+      substrate: 'pod',
+      source: 'parent',
+      profile: 'impl-draft',
+      profileSource: 'parent',
+      effects: 'draft-pr',
+      effectsSource: 'parent',
+    });
+    expect(envelope.tail).toBe('finished step-decide');
+
+    const roundTripped = JSON.parse(JSON.stringify(envelope));
+    expect(roundTripped.verbOutputs).toEqual([
+      {
+        nodeId: 'step-research',
+        verb: 'research',
+        outcome: 'done',
+        result: { findings: ['checked existing contract'] },
+        evidence: { verb: 'research', runtime: 'fixture', pane: 'p9', childRunId: 'launch-001', reason: 'verified-child-receipt', unitEvidence: { files: 2 } },
+      },
+      {
+        nodeId: 'step-decide',
+        verb: 'decide',
+        outcome: 'done',
+        result: { decision: 'keep-shared-contract', confidence: 'high' },
+        undo: { rollback: 'restore-prior' },
+        evidence: { verb: 'decide', runtime: 'fixture', pane: 'p9', childRunId: 'launch-002', reason: 'verified-child-receipt', unitEvidence: { choice: 'A' } },
+      },
+    ]);
+  });
+
+  test('fails closed when run identity or collected verb metadata is missing', () => {
+    const contract = resolveRunContract({ env: {} });
+    expect(() => preserveSharedHandGraphResult({
+      ok: true,
+      outcome: 'done',
+      graphId: ' ',
+      runId: 'run-1',
+      runtime: 'fixture',
+      contract,
+      collectedNodes: [],
+    })).toThrow(/requires non-empty graphId/);
+
+    expect(() => preserveSharedHandGraphResult({
+      ok: true,
+      outcome: 'done',
+      graphId: 'g1',
+      runId: 'r1',
+      runtime: 'fixture',
+      contract,
+      collectedNodes: [{ nodeId: 'n1', outcome: 'done', result: { ok: true } }],
+    })).toThrow(/evidence\.verb/);
   });
 });

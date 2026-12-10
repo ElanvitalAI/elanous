@@ -100,6 +100,33 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
     expect(stored?.doneProof).toEqual({ universe: 'test', command: 'bun test src/foo/bar.test.ts' });
   });
 
+  test('gate-timeout owner cell for a test id with no file part still passes the cell door with a by-name proof (#43790 review)', () => {
+    const dir = setupUniverse('proof-gate-timeout-noname-');
+    mkdirSync(join(dir, 'release'), { recursive: true });
+    writeFileSync(join(dir, 'schedules.json'), JSON.stringify([{ version: V, cut: '2026-12-10', landBy: '2026-12-10' }]));
+    const ledgerRoot = join(dir, 'ledger');
+    mkdirSync(ledgerRoot, { recursive: true });
+    const id = " > it's slow";
+    recordGateTimeoutOwnerCells({ ledgerRoot, version: V, commit: 'c'.repeat(40), unmeasurableIds: [id], threshold: 2 });
+    const res = recordGateTimeoutOwnerCells({ ledgerRoot, version: V, commit: 'd'.repeat(40), unmeasurableIds: [id], threshold: 2 });
+    expect(res[0]).toMatchObject({ created: true });
+    const stored = listChecklist(V).items.find((i) => i.id === res[0]!.cellId);
+    expect(stored?.doneProof).toEqual({ universe: 'test', command: "bun test -t ' > it'\\''s slow'" });
+    expect(stored?.contract?.core[0]?.proof).toMatchObject({ kind: 'synthetic', ref: "bun test -t ' > it'\\''s slow'" });
+  });
+
+  test('gate-timeout treats a test id without « > » as a name, not a path (#43818 review)', () => {
+    const dir = setupUniverse('proof-gate-timeout-bare-');
+    mkdirSync(join(dir, 'release'), { recursive: true });
+    writeFileSync(join(dir, 'schedules.json'), JSON.stringify([{ version: V, cut: '2026-12-10', landBy: '2026-12-10' }]));
+    const ledgerRoot = join(dir, 'ledger');
+    mkdirSync(ledgerRoot, { recursive: true });
+    recordGateTimeoutOwnerCells({ ledgerRoot, version: V, commit: 'e'.repeat(40), unmeasurableIds: ['slow bare case'], threshold: 2 });
+    const res = recordGateTimeoutOwnerCells({ ledgerRoot, version: V, commit: 'f'.repeat(40), unmeasurableIds: ['slow bare case'], threshold: 2 });
+    const stored = listChecklist(V).items.find((i) => i.id === res[0]!.cellId);
+    expect(stored?.doneProof).toEqual({ universe: 'test', command: "bun test -t 'slow bare case'" });
+  });
+
   test('placement attaches explicit or default doneProof without cell-add exception', () => {
     setupUniverse('proof-placement-');
     const deps = {

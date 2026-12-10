@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "fleet/RAIL-PARK-FLEET-PIN": {
-      "expect": "red",
-      "reason": "FLEET-BATCH-VERSION-PIN-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
-      "redReason": "scaffold: scene not implemented"
+      "expect": "green",
+      "reason": "FLEET-BATCH-VERSION-PIN-2: batch start version stays pinned through local spawn and remote adapter after current moves off A (bun test 1 pass / 1 expect).",
+      "greenSince": "2026-12-08"
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-CELL-CLAIM-UNCONTESTED": {
+      "expect": "green",
+      "reason": "An uncontested batch claims its cell, completes, and releases the lease.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

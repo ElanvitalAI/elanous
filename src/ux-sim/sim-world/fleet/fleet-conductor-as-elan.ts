@@ -23,7 +23,10 @@ const HEAD_C1 = '1'.repeat(40);
 const HEAD_C2 = '2'.repeat(40);
 const HEAD_B = '3'.repeat(40);
 const pass = (head: string) => `{"status":"LIGHT_PASS_NOT_FULL_GATE","mode":"light","head":"${head}"}`;
-const red = (head: string) => `{"status":"RED","mode":"light","head":"${head}"}`;
+// PREGATE-INFRA-RED-NOT-REUSED: a real focused RED always carries the worker's receipt pointer (pregate.py L1954) —
+// the fixture keeps that real shape so the scene's 50003 stays a sealed code red (PREGATE-SAME-HEAD-REUSE's refused),
+// while a receipt-less RED is the infra-red shape covered by the pregate-room tests.
+const red = (head: string) => `{"status":"RED","mode":"light","head":"${head}","receipt":"/worker/receipt.json","receiptSha256":"deadbeef"}`;
 const batchOut = (slots: number, envelopes: Array<{ id: string; state: string; summary: string }>) =>
   `batch summary line\n${JSON.stringify({ plan: { slots: { slots } }, envelopes })}`;
 

@@ -3,7 +3,7 @@
 // AgentOutput & completion contract events (src/worker/contract.ts), and (a) LOOP-AGENT-SCALE-OUT
 // leased capsules (lease key = cell+head) through ONE spawn entry on Nexus WorkerRegistryStore.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   createUnifiedWorkerRegistry,
@@ -352,6 +352,17 @@ export class AgentWorkerBridge {
    * Stop ONE worker cleanly without disturbing sibling workers in the same parent/session group.
    * Fails closed on unknown worker id or owner mismatch when `requesterOwner` is supplied.
    */
+  /** WORKER-UNIFY-STALL-DOOR-ONE — the unified registry this bridge was built with (its shell · CLI · child stop handles). */
+  heldRegistry(): UnifiedWorkerRegistry | null {
+    return this.tabs;
+  }
+
+  /** WORKER-UNIFY-STALL-DOOR-ONE — this bridge holds the worker's live runtime handle (it spawned it, it has not ended). */
+  holds(workerId: string): boolean {
+    const entry = this.live.get(workerId);
+    return Boolean(entry && !entry.terminal);
+  }
+
   stopWorker(
     workerId: string,
     reason = 'stopped-by-parent',
@@ -462,12 +473,33 @@ function hasExplicitOrProdNexusRoot(): boolean {
   );
 }
 
+let defaultStallSweep: { stop(): void } | null = null;
+
 export function setActiveAgentWorkerBridge(bridge: AgentWorkerBridge | null): void {
+  if (bridge !== activeBridge) { defaultStallSweep?.stop(); defaultStallSweep = null; }
   if (bridge !== activeBridge && defaultBridgeStore) {
     try { defaultBridgeStore.close(); } catch { /* ignore */ }
     defaultBridgeStore = null;
   }
   activeBridge = bridge;
+}
+
+/** Stall-door holder for a unified registry (live stop handles it registered). */
+export function registryHolder(registry: UnifiedWorkerRegistry): { owns(id: string): boolean; stop(id: string, reason: string): boolean } {
+  return { owns: (id) => registry.owns?.(id) === true, stop: (id, reason) => registry.stop(id, reason) };
+}
+
+/** Stall-door holder for an agent bridge (subagents it spawned). */
+export function bridgeHolder(bridge: AgentWorkerBridge): { owns(id: string): boolean; stop(id: string, reason: string): boolean } {
+  return { owns: (id) => bridge.holds(id), stop: (id, reason) => bridge.stopWorker(id, reason).stopped };
+}
+
+/** WORKER-UNIFY-STALL-DOOR-ONE — the shared worker store (`nexusRootDir()/worker-registry.sqlite`) for a process that holds no
+ *  bridge: the stop door still reads the row (exists · ended · owner). null = no store yet. The caller closes it. */
+export function openSharedWorkerStore(): WorkerRegistryStore | null {
+  if (!hasExplicitOrProdNexusRoot()) return null;
+  const dbPath = join(nexusRootDir(), 'worker-registry.sqlite');
+  return existsSync(dbPath) ? new WorkerRegistryStore(dbPath) : null;
 }
 
 export function getActiveAgentWorkerBridge(): AgentWorkerBridge | null {
@@ -486,6 +518,11 @@ export function ensureDefaultAgentWorkerBridge(
   const store = new WorkerRegistryStore(dbPath);
   defaultBridgeStore = store;
   const tabs = opts.tabs ?? createUnifiedWorkerRegistry({ store });
-  activeBridge = new AgentWorkerBridge({ store, tabs });
+  const bridge = new AgentWorkerBridge({ store, tabs });
+  activeBridge = bridge;
+  // WORKER-UNIFY-STALL-DOOR-ONE: the process whose subagents beat sweeps its own stalled ones through the one stop door.
+  void import('../../worker/stall-door.js').then(({ startStallSweep }) => {
+    if (activeBridge === bridge) defaultStallSweep = startStallSweep({ store, holders: [registryHolder(tabs), bridgeHolder(bridge)], who: 'agent-worker:stall-door' });
+  }).catch(() => { /* fail-open: no sweep, the badge still reads stalled */ });
   return activeBridge;
 }

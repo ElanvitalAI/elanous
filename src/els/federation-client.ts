@@ -6,22 +6,31 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { requestEls } from './client.js';
 import { createFederation } from './federation.js';
 import { withHerdrHost } from './herdr-host.js';
-import { elsHostsPath, fetchHostJson, loadHostRegistry, type HostRegistry } from './hosts.js';
-import { loadRemoteLsPolicy } from './remote-ls-policy.js';
+import { deriveHostsFromWorldLedger, elsHostsPath, fetchHostJson, loadHostRegistry, type HostRegistry } from './hosts.js';
+import { loadRemoteLsPolicyForState } from './remote-ls-policy.js';
 import { elsHostName, elsSocketPath } from './protocol.js';
 
 // 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request).
 const DO_TIMEOUT_MS = 8_000;
 
 export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elanousStateRoot())), stateRoot = elanousStateRoot()) {
+  const localHost = elsHostName();
+  // eslint-disable-next-line prefer-rest-params
+  const hasExplicitRegistry = arguments.length > 0 && arguments[0] !== undefined;
+  const resolvedRegistry = deriveHostsFromWorldLedger({
+    stateRoot,
+    selfHost: localHost,
+    existing: hasExplicitRegistry || stateRoot === elanousStateRoot() ? registry : loadHostRegistry(elsHostsPath(stateRoot)),
+    syncFile: true,
+  });
   // ELS-ONE-SPACE ④ — the herdr panes of this machine are one more host (`herdr:`) in the same list when herdr is here.
   const hosts = withHerdrHost({
-    registry,
-    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicy().timeoutMs),
+    registry: resolvedRegistry,
+    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicyForState(stateRoot).timeoutMs),
     postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),
   });
   return createFederation({
-    localHost: elsHostName(),
+    localHost,
     askLocal: (request) => requestEls(elsSocketPath(stateRoot), request),
     ...hosts,
   });
@@ -33,7 +42,7 @@ export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPat
  * their L0 seat's) — state (alive · stalled · never · off) · last tick age · unread · the open view tab. Read from the agent.yaml
  * tree ⊕ each agent home ⊕ the mail ledger (read-only) by the CLI: the els server keeps no loop state (els stays light).
  */
-export async function loopRowsForListing(listing: { panes?: unknown[]; workspaces?: unknown[] }): Promise<{ loops: unknown[] } | { loopsError: string }> {
+export async function loopRowsForListing(listing: { panes?: unknown[]; workspaces?: unknown[] }): Promise<{ loops: unknown[]; organs?: unknown[] } | { loopsError: string }> {
   try {
     const lv = await import('../loop-agent/v3/loop-view.js');
     const { cardsRoot } = await import('../loop-agent/card.js');
@@ -46,8 +55,17 @@ export async function loopRowsForListing(listing: { panes?: unknown[]; workspace
       for (const a of addresses) { const c = readUnreadCount(a, msgPath); if (c === null) return null; n += c; }
       return n;
     };
-    return { loops: lv.loopElsRows({ cardsRoot: cardsRoot(), stateRoot: effectiveInstanceRoot(), now: new Date(), policy: lv.loadLoopViewPolicy(), org: loadOrgMap().org,
-      listing: listing as import('../loop-agent/v3/loop-view.js').ElsListing, unread }) };
+    const loops = lv.loopElsRows({ cardsRoot: cardsRoot(), stateRoot: effectiveInstanceRoot(), now: new Date(), policy: lv.loadLoopViewPolicy(), org: loadOrgMap().org,
+      listing: listing as import('../loop-agent/v3/loop-view.js').ElsListing, unread });
+    // OP-ELAN-VIEW: the organ views (kind=organ · «★ OP 엘란(기관)») — an unreadable organ never hides the loop rows
+    let organs: unknown[] = [];
+    try {
+      const ov = await import('../loop-agent/v3/organ-view.js');
+      const { resolve } = await import('node:path');
+      organs = ov.organElsRows({ repo: resolve(import.meta.dir, '../..'), stateRoot: effectiveInstanceRoot(), now: new Date(), decls: ov.loadOrganViewPolicy(),
+        listing: listing as Parameters<typeof ov.organElsRows>[0]['listing'] });
+    } catch { /* «모름»: no organ rows */ }
+    return { loops, organs };
   } catch (error) { return { loopsError: error instanceof Error ? error.message : String(error) }; }
 }
 

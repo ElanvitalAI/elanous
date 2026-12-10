@@ -38,5 +38,12 @@ export function pairingFacet<W extends { readonly seat: string }, I extends { re
   for (const item of p.ready.filter(x => !p.hints[x.id]).slice(0, p.itemsMax))
     for (const w of free.filter(x => fits(x.seat, item)).slice(0, p.workersPerItemMax))
       choices.push({ action: p.actions.hint, target: p.target(item.id, w.seat), why: `${w.seat} 쉼 · ${item.id} ${item.priority ?? '-'} 준비` });
-  return { demand: Math.min(p.idle.length, p.ready.length), demandLine: `쉬는 일꾼 ${p.idle.length}(힌트 받고 쉼 ${hintedIdle.length}) · 준비 ${p.ready.length}`, choices };
+  // DSP-KPI-NOT-GREEN-WHEN-EMPTY: an empty side must not bury the other side's backlog — min(0, N) = 0 painted a starving
+  // pool green. Supply starvation (idle 0 · ready N) reports the full backlog as demand; a worker surplus (idle N · ready 0)
+  // is still 0 — nothing waits.
+  const demand = p.idle.length === 0 && p.ready.length > 0 ? p.ready.length : Math.min(p.idle.length, p.ready.length);
+  const demandLine = p.idle.length === 0 && p.ready.length > 0
+    ? `쉬는 일꾼 0 — 일꾼 부족(공급 요청) · 준비 ${p.ready.length} 전부 수요`
+    : `쉬는 일꾼 ${p.idle.length}(힌트 받고 쉼 ${hintedIdle.length}) · 준비 ${p.ready.length}`;
+  return { demand, demandLine, choices };
 }

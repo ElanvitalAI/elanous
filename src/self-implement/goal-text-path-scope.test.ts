@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { authorGoal, type GoalAuthorDeps } from './goal-author.js';
-import { targetScopedGoalText } from './goal-text-path-scope.js';
+import { scopeGoalPathsAcrossPlainFolderArms, targetScopedGoalText } from './goal-text-path-scope.js';
 import { inferDecompositionShadow } from './orchestrator.js';
 
 const TARGET_AND_METADATA = [
@@ -131,5 +131,113 @@ describe('targetScopedGoalText', () => {
     ].join('\r\n');
 
     expect(targetScopedGoalText(text)).toBe(text);
+  });
+
+  test('keeps the same goals scoped independently across three plain-folder arms in authorGoal', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'all-elanous-three-arms-'));
+    try {
+      const armIds = ['all-elanous', 'mixed', 'external-only'] as const;
+      const armRoots = armIds.map((id) => {
+        const dir = join(parent, id);
+        mkdirSync(join(dir, 'src'), { recursive: true });
+        return realpathSync(dir);
+      });
+
+      // All three are plain (non-git) folders; only the first arm already contains src/shared-target.ts.
+      expect(armRoots.every((dir) => !existsSync(join(dir, '.git')))).toBe(true);
+      writeFileSync(join(armRoots[0]!, 'src', 'shared-target.ts'), 'export const armOneExisting = true;\n');
+
+      const sharedAsk = [
+        TARGET_AND_METADATA,
+        'Implement src/shared-target.ts and src/arm-artifact.ts',
+        '  - 경계: src/sibling-only.ts',
+        '## SCOPE BOUNDARY',
+        '- src/excluded-section.ts',
+      ].join('\n');
+
+      const authoredByArm = await Promise.all(
+        armIds.map((armId, index) =>
+          authorGoal(`${sharedAsk}\n[bench-arm: ${armId}]`, {
+            ...authorDeps,
+            ground: async () => ({
+              grounded: true,
+              context: '',
+              files: index === 0
+                ? ['src/onboarding/non-interactive.ts', 'src/shared-target.ts']
+                : ['src/onboarding/non-interactive.ts'],
+              codeFacts: [],
+              skillFacts: [],
+              memoryFacts: [],
+              documentFacts: [],
+              refFacts: [],
+              ptyFacts: [],
+            }),
+            repositoryRoot: armRoots[index],
+          })),
+      );
+
+      // Arm 1 already has src/shared-target.ts -> not classified as a new target file; Arms 2 & 3 classify both as new.
+      expect(authoredByArm[0]!.document).not.toContain('Implementation target is a new repository file: src/shared-target.ts');
+      expect(authoredByArm[0]!.document).toContain('Implementation target is a new repository file: src/arm-artifact.ts');
+      for (const armDoc of [authoredByArm[1]!.document, authoredByArm[2]!.document]) {
+        expect(armDoc).toContain('Implementation target is a new repository file: src/shared-target.ts');
+        expect(armDoc).toContain('Implementation target is a new repository file: src/arm-artifact.ts');
+      }
+      for (const authored of authoredByArm) {
+        expect(authored.document).not.toContain('new repository file: src/sibling-only.ts');
+        expect(authored.document).not.toContain('new repository file: src/excluded-section.ts');
+        expect(authored.document).not.toContain('new repository file: src/example.ts');
+      }
+    } finally {
+      rmSync(parent, { force: true, recursive: true });
+    }
+  });
+
+  test('scopeGoalPathsAcrossPlainFolderArms isolates existing, new, boundary, and traversal paths per arm', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'arm-scope-helper-'));
+    try {
+      const arms = (['all-elanous', 'mixed', 'external-only'] as const).map((id) => {
+        const folderRoot = join(parent, id);
+        mkdirSync(join(folderRoot, 'reports'), { recursive: true });
+        return { id, folderRoot };
+      });
+
+      writeFileSync(join(arms[0]!.folderRoot, 'sales.csv'), 'region,amount\nnorth,120\n');
+      writeFileSync(join(arms[0]!.folderRoot, 'reports/summary.md'), '# Arm 1 existing\n');
+      writeFileSync(join(arms[1]!.folderRoot, 'sales.csv'), 'region,amount\nsouth,80\n');
+      symlinkSync(join(arms[0]!.folderRoot, 'reports/summary.md'), join(arms[2]!.folderRoot, 'reports/escape.md'));
+
+      const sameGoals = [
+        [
+          'Summarize sales.csv into reports/summary.md',
+          'Boundary decision: do not touch legacy/archive.md',
+          '> Diagnostic: check ../mixed/reports/other.md',
+        ].join('\n'),
+        [
+          'Write index.html and check reports/escape.md without reading ../all-elanous/sales.csv or /tmp/outside.md',
+          '## SCOPE BOUNDARY',
+          '- reports/ignored.md',
+        ].join('\n'),
+      ];
+
+      const scoped = scopeGoalPathsAcrossPlainFolderArms(arms, sameGoals);
+      expect(scoped.map((item) => item.armId)).toEqual(['all-elanous', 'mixed', 'external-only']);
+
+      // Goal 1: arm 1 has both sales.csv & reports/summary.md; arm 2 has only sales.csv; arm 3 has neither.
+      expect(scoped[0]!.goals[0]!.existingPaths).toEqual(['sales.csv', 'reports/summary.md']);
+      expect(scoped[0]!.goals[0]!.newTargetPaths).toEqual([]);
+      expect(scoped[1]!.goals[0]!.existingPaths).toEqual(['sales.csv']);
+      expect(scoped[1]!.goals[0]!.newTargetPaths).toEqual(['reports/summary.md']);
+      expect(scoped[2]!.goals[0]!.existingPaths).toEqual([]);
+      expect(scoped[2]!.goals[0]!.newTargetPaths).toEqual(['sales.csv', 'reports/summary.md']);
+
+      // Goal 2: symlink escape in arm 3 and cross-arm/absolute paths are rejected; SCOPE BOUNDARY ignored.
+      expect(scoped[2]!.goals[1]!.rejectedPaths).toContain('reports/escape.md');
+      expect(scoped[0]!.goals[1]!.rejectedPaths).toEqual(['../all-elanous/sales.csv', '/tmp/outside.md']);
+      expect(scoped[0]!.goals[1]!.newTargetPaths).toEqual(['index.html', 'reports/escape.md']);
+      expect(scoped[0]!.goals[1]!.scopedText).not.toContain('reports/ignored.md');
+    } finally {
+      rmSync(parent, { force: true, recursive: true });
+    }
   });
 });

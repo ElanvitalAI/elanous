@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-dev/REVIEW-WAIVER-RACE-AI-FALLBACK-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08 REVIEW-WAIVER-RACE-AI-FALLBACK-1",
+      "reason": "Waiver eligibility compares card FAIL vs current FAIL ordering rather than raisedAt, and AI failure preserves template delegation for eligible untagged non-security cases."
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { organizationSummary } from '../../nexus/world/guide/organization.js';
 // kit/elan-resident live ports — the brain LLM of a declared model and the live worker ledgers (fail-soft: null / empty).
 import type { VoiceLlm } from '../../loop-agent/runtime.js';
 import { join } from 'node:path';
@@ -61,7 +62,7 @@ export function liveBuildFacts(): BuildFacts | null {
 
 export function liveElanOrganDeps(agentId: string, stateRoot: string, existence: string): ElanOrganDeps {
   return {
-    agentId, existence, brain: (model, timeoutMs) => liveElanBrain(agentId, model, timeoutMs), receipt: fileReceipt(stateRoot, agentId),
+    agentId, existence, organization: now => organizationSummary(stateRoot, now), brain: (model, timeoutMs) => liveElanBrain(agentId, model, timeoutMs), receipt: fileReceipt(stateRoot, agentId),
     contract: {
       write: (f) => writeContractFile(stateRoot, f),
       missing: (row) => appendJsonl(missingOrgansPath(stateRoot), row),

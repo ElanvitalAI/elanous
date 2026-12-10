@@ -1,0 +1,57 @@
+apiVersion: elanous/elan-organ@1
+id: land-stage
+title: "착지 단계 캡틴 — 슬롯과 main 병합 순서 결정"
+goal: "착지 병목을 관측하고 슬롯과 순서를 결정한다. 열차 실행은 TRAIN-MANAGER가 소유한다."
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: guardian, duty: "착지 단계 관측과 캡틴 결정" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "실패한 기관 회복" }
+  - { role: analyst, kind: task, template: mission, isolation: none, max: $policies.analysts_max, duty: "관측 근거 확인; 열차 기동과 PR 승격 금지" }
+form:
+  source: land-stage
+  units_at_least: $policies.surge_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_min
+budget:
+  elan_runs_max: $policies.runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, analyst, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: research }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair]
+signals:
+  topics: [organ.formed, organ.captain, organ.stage, organ.dissolved]
+  subscribers: [convener, doctor, analyst]
+contract:
+  kpis:
+    - { name: stale_diverts, at_most: $policies.stale_diverts_max }
+    - { name: single_car_ratio, at_most: $policies.single_car_ratio_max }
+  organs:
+    stale_diverts: [decision]
+    single_car_ratio: [decision]
+policies:
+  priority: 2
+  analysts_max: 1
+  surge_min: 1
+  window_min: 60
+  idle_min: 5
+  runs_max: 1
+  wall_min: 10
+  members_fresh_min: 30
+  arg_max_edits: 1
+  stale_diverts_max: 3
+  single_car_ratio_max: 0.8

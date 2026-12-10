@@ -1,6 +1,6 @@
-# CEO-TG-TO-ELS-OP-LIVE-1 (HAND-05): CEO telegram → ELS (els channel post) → OP seat channel round trip on the
-# real createCeoChannel door, plus the inactive-channel failure receipt axes (durable outbox + retry-once,
-# whole-channel outage recovery). Expectations: worlds/expect/ops/ceo-tg-to-els-op-live.json (kernel fragment).
+# CEO-TG-TO-ELS-OP-LIVE-2 (HAND-06): the shipped OP-channel scene. The -1 implementation landed in #44053
+# and is not this cell. This pack drives the same three seeds through the shipped channel modules and
+# emits a receipt per seed. Expectations: worlds/expect/ops/ceo-tg-to-els-op-live.json (kernel fragment).
 schema: 1
 world: ops
 scenarios:

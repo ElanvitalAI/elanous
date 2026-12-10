@@ -1,11 +1,11 @@
 // `eln offload` — HEAVY-OFFLOAD's first-class door (GATE-INTAKE §11). bin/elanous.mjs routes `offload` here before the command
 // registry loads (a heavy command's caller must not pay the whole CLI start-up) — it is not a registry command.
-//   eln offload run [--class <c>] [--by <seat>] [--remote] [--tool-path <p>] -- <cmd…>   rc · stdout · stderr of the remote run
+//   eln offload run [--class <c>] [--by <seat>] [--remote [--allow-local]] [--tool-path <p>] -- <cmd…>   rc · stdout · stderr of the remote run
 //   eln offload kpi [--window <min>] [--json]       heavy CPU seconds left on this host · offloads · refusals · wait p50
 //   eln offload ledger [--rows <n>]                 the newest ledger rows
 //   eln offload shims install [--dir <d>] [--json]  copy bin/offload-shim → paths.shim_dir ⊕ shim-rules.sh (class globs)
 
-const USAGE = 'usage: eln offload run [--class <c>] [--by <seat>] [--remote] [--tool-path <p>] -- <cmd…> | kpi [--window <min>] [--json] | ledger [--rows <n>] | shims install [--dir <d>] [--json] · exit 75 = ran nowhere (no host in the wait · infra · runaway)';
+const USAGE = 'usage: eln offload run [--class <c>] [--by <seat>] [--remote [--allow-local]] [--tool-path <p>] -- <cmd…> | kpi [--window <min>] [--json] | ledger [--rows <n>] | shims install [--dir <d>] [--json] · exit 75 = ran nowhere (no host in the wait · infra · runaway)';
 
 export async function runOffloadCli(args: readonly string[]): Promise<number> {
   const live = await import('./live.js');
@@ -15,7 +15,7 @@ export async function runOffloadCli(args: readonly string[]): Promise<number> {
     const dd = args.indexOf('--');
     if (dd < 0 || dd === args.length - 1) { process.stderr.write(`${USAGE}\n`); return 2; }
     const opts = args.slice(1, dd);
-    const r = live.offloadRun({ cmd: args.slice(dd + 1), cls: flag('--class', opts), by: flag('--by', opts), toolPath: flag('--tool-path', opts), forceRemote: opts.includes('--remote') });
+    const r = live.offloadRun({ cmd: args.slice(dd + 1), cls: flag('--class', opts), by: flag('--by', opts), toolPath: flag('--tool-path', opts), forceRemote: opts.includes('--remote'), allowLocal: opts.includes('--allow-local') });
     return r.rc;
   }
   if (sub === 'kpi') {

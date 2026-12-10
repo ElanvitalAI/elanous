@@ -1,0 +1,9 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: PREGATE-INFRA-RED-RERUN
+    module: src/ux-sim/sim-world/gate-host/pregate-infra-red-rerun.ts
+  - id: PREGATE-REAL-RED-REUSED
+    module: src/ux-sim/sim-world/gate-host/pregate-infra-red-rerun.ts
+  - id: PREGATE-INFRA-RED-EVENT
+    module: src/ux-sim/sim-world/gate-host/pregate-infra-red-rerun.ts

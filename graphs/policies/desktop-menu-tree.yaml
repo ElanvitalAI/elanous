@@ -24,40 +24,55 @@ version: 1
 default_route: /chat
 
 # Left rail of the desktop window (PWA sidebar). Every sidebar route is listed; a route missing here is not shown on desktop.
+# DESKTOP-RAIL-EMOJI-MENU (polish goal · Figma xq2JyLt9… Page 1 · 5:55 · 11:75 · 대표 12-08): the rail is ten emoji items in
+# this order — Home · Chat · Terminal · Browser · Design · Rooms (disabled) · Apps · Utilities · Automations · Settings.
+# The rail draws the policy's order as written (no code constant). Extra fields:
+#   emoji    the glyph the rail draws in place of an icon (an item without one keeps its screen icon)
+#   disabled true = drawn, greyed, and inert (a click or Enter does nothing · the route itself stays reachable)
+#   inside   <top item id> — an older destination kept INSIDE a rail item (Figma E): listed under that item, never its
+#            own rail row. Overview·Work·Copilot → Home · Project → Chat · Agents → Apps · Space → Settings · Files →
+#            Utilities (the Utilities registry, graphs/policies/desktop-utilities.yaml, lists under Utilities).
 rail:
-  - { id: overview, label: Overview, route: /overview, visible: true, requires: [] }
-  - { id: home, label: Home, route: /home, visible: false, requires: [advanced] }
-  # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
-  - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
-  - { id: chats, label: Chat, route: /chat, visible: true, requires: [] }
-  # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59 «혼자 에이전트를 초대하고 슬랙형 인터페이스를 원하는 사람들을 위해서 ROOM 포함»):
-  # Slack-style rooms under Chats for everyone — a personal space for one person and their agents, org rooms on top.
-  - { id: rooms, label: Rooms, route: /rooms, visible: true, requires: [] }
+  - { id: home, label: Home, route: /home, emoji: "🏠", visible: true, requires: [] }
+  - { id: overview, label: Overview, route: /overview, inside: home, visible: true, requires: [] }
   # DESKTOP-HITL-CARD (대표 12-04 05:37): Work (board · Needs you · shelf) for everyone — its rail badge counts the open
   # decisions that earn one (graphs/policies/desktop-hitl-card.yaml tiers.*.badge).
-  - { id: work, label: Work, route: /work, visible: true, requires: [] }
+  - { id: work, label: Work, route: /work, inside: home, visible: true, requires: [] }
   # DESKTOP-COPILOT-VIEW (대표 12-04 10:17 · 10:53): one goal → the conductor drives the bodies until the done-when holds.
-  - { id: copilot, label: Copilot, route: /copilot, visible: true, requires: [] }
+  - { id: copilot, label: Copilot, route: /copilot, inside: home, visible: true, requires: [] }
+  # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
+  - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
+  - { id: chats, label: Chat, route: /chat, emoji: "💬", visible: true, requires: [] }
+  - { id: project, label: Project, route: /project, inside: chats, visible: true, requires: [] }
   - { id: runs, label: Runs, route: /live-run, visible: false, requires: [advanced] }
   - { id: board, label: Board, route: /board, visible: false, requires: [advanced] }
   # DESKTOP-TERMINAL-UNHIDE (DESKTOP-SHELL-REDESIGN §5 ③ · after DESKTOP-TERM-SPLIT): the terminal is back for everyone —
   # panes split right/down with the agent picker; the sidebar's «New terminal ⌘T» opens one in the current project.
-  - { id: terminal, label: Terminal, route: /term, visible: true, requires: [] }
+  - { id: terminal, label: Terminal, route: /term, emoji: "🖥️", visible: true, requires: [] }
   # DESKTOP-BROWSER-RAIL (대표 12-06 16:5x «Browser 를 사이드 메뉴에서도 선택 · 메인 칸에서 바로»): an action item, not a screen.
   # Click = the built-in browser shows as a cell of the main area on the cells page (route) — opened if closed, docked back
   # if popped out, focused if already there. Same browser (tabs · history · sign-in) as the cell, the panel and the window.
   # `shortcut` is display text and must match the Browser menu's toggle (apps/desktop/src/browser-keymap.ts · CmdOrCtrl+Shift+B).
-  - { id: browser, label: Browser, route: /chat, action: open-browser, icon: globe, shortcut: "⌘⇧B", visible: true, requires: [] }
+  - { id: browser, label: Browser, route: /chat, action: open-browser, icon: globe, emoji: "🌐", shortcut: "⌘⇧B", visible: true, requires: [] }
+  - { id: design-check, label: Design, route: /design-check, emoji: "🎨", visible: true, requires: [] }
+  # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59): Slack-style rooms. On the rail it is shown but disabled for the polish goal
+  # cut (DESKTOP-RAIL-EMOJI-MENU) — the /rooms screen itself is unchanged.
+  - { id: rooms, label: Rooms, route: /rooms, emoji: "🏢", disabled: true, visible: true, requires: [] }
   - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced] }
   # DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x · DESKTOP-SHELL-REDESIGN §5h): Apps for everyone — one search over My apps ·
   # From your space · Marketplace · Run opens the app in a cell · the last 3 run are pinned under it. One item, no separate
   # Plugins/Marketplace entry (the App studio is a button inside, advanced).
-  - { id: apps, label: Apps, route: /apps, visible: true, requires: [] }
-  - { id: design-check, label: Design direction, route: /design-check, visible: false, requires: [advanced] }
+  - { id: apps, label: Apps, route: /apps, emoji: "🧩", visible: true, requires: [] }
+  - { id: agents, label: Agents, route: /agents, inside: apps, visible: true, requires: [] }
+  # DESKTOP-UTILITIES-MENU: the rail item opens the first shown utility; every utility of the registry lists under it.
+  - { id: utilities, label: Utilities, route: /utility, emoji: "🗂️", visible: true, requires: [] }
+  # Automations (user term · 대표 12-07 21:3x · internal = nexus triggers): the schedules list (GET /v1/schedules).
+  - { id: automations, label: Automations, route: /automations, emoji: "⏰", visible: true, requires: [] }
   - { id: vault, label: Notes, route: /vault, visible: false, requires: [advanced] }
   - { id: voice-notes, label: Voice notes, route: /voice-notes, visible: false, requires: [advanced] }
   - { id: credentials, label: Credentials, route: /credentials, visible: false, requires: [advanced] }
-  - { id: settings, label: Settings, route: /settings, visible: true, requires: [], position: bottom }
+  - { id: settings, label: Settings, route: /settings, emoji: "🔧", visible: true, requires: [], position: bottom }
+  - { id: space, label: Space, route: /space, inside: settings, visible: true, requires: [] }
 
 # The Electron application menu (Elanous menu). Shortcuts are fixed per entry; hiding one never renumbers another.
 menu:

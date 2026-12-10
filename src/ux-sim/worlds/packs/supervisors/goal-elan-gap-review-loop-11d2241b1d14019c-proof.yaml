@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ELAN-GAP-REVIEW-LOOP-11D2241B1D14019C-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-elan-gap-review-loop-11d2241b1d14019c-proof.ts

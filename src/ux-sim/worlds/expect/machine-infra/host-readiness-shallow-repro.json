@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/HOST-READINESS-SHALLOW-REPRO": {
+      "expect": "red",
+      "reason": "HQ-REPO-SHALLOW-MIRROR-PUSH-1: origin/main host-readiness.sh --repair fails with BLOCKED/remote mirror main unavailable when pushing from a depth-1 shallow source into an empty bare mirror without shallow diagnosis.",
+      "redReason": "shallow source failed to populate empty mirror without shallow diagnosis"
+    }
+  }
+}

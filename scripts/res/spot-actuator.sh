@@ -269,6 +269,14 @@ case $step in
       # linux_mirror) · objects and refs are never touched
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; if [ -e \"\$m\" ]; then [ \"\$(git --git-dir=\"\$m\" rev-parse --is-bare-repository 2>/dev/null)\" = true ] && git --git-dir=\"\$m\" symbolic-ref HEAD refs/heads/main; else mkdir -p \"\$(dirname \"\$m\")\" && git init -q --bare -b main \"\$m\"; fi" \
         || die 1 "gate mirror $gm could not be prepared on $host — remote pregate would fail at push"
+      # SPOT-GATE-MIRROR-SEED (12-08 17:3x live: 7 new workers · the first pregate on each «push-failed … unexpected disconnect» —
+      # an EMPTY bare mirror makes the HQ push the whole history in one pack): a mirror with no refs is seeded once from the worker's own
+      # golden checkout (main only) so every push is incremental. A mirror that already has refs is never touched.
+      repo=$(j '.repoDir')
+      if [[ -n $repo ]]; then
+        ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; r=$repo; [ -z \"\$(git --git-dir=\"\$m\" for-each-ref --count=1 2>/dev/null)\" ] || exit 0; ref=\$(git -C \"\$r\" for-each-ref --format='%(refname)' refs/remotes/origin/main refs/heads/main | head -1); [ -n \"\$ref\" ] && timeout 300 git --git-dir=\"\$m\" fetch -q \"\$r\" \"+\$ref:refs/heads/main\"" \
+          || die 1 "gate mirror $gm could not be seeded from $repo on $host — the first push would carry the whole history"
+      fi
     fi
     jq -nc --arg v "$v" '{eln:$v}' ;;
 

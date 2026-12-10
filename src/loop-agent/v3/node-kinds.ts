@@ -1,4 +1,4 @@
-// LOOP-AGENT v3 YAML — what this install can execute (LOOP-AGENT-V3-YAML · 대표 11-27 «그래프러너 v2 처럼 yaml 로 정의»).
+// LOOP-AGENT v3 YAML — what this install can execute (LOOP-AGENT-V3-YAML · CEO 11-27 «그래프러너 v2 처럼 yaml 로 정의»).
 // An agent.yaml's manifest.requires is checked against THIS table: a node kind, kit or executor that is not here is a loud
 // refusal (lint exit 1 · runtime refuses the agent and reports to its L0), never a silent skip.
 //
@@ -25,7 +25,7 @@ export const EXECUTOR_TAG = `${EXECUTOR.name}@${EXECUTOR.major}.${EXECUTOR.minor
 /** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③; receipt/host-pick/reap/mail-route/trigger-lock/secret-lease = KIT-AS-NODE-KIND. */
 export const INSTALLED_KITS: readonly string[] = [
   'kpi', 'bus-post', 'fleet-audit', 'loop-scale-out',
-  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene',
+  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'cos-capacity',
 ];
 
 export type NodeKindStatus = 'ready' | 'hook';
@@ -69,7 +69,7 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   // ── sub kinds (CODE-BODY-TO-KIND) — run inside the body node that spawns the sub (the guardian pulse) ──
   'kpi-rollup': { kind: 'kpi-rollup', status: 'ready', describe: 'sub kind — a read of other agents\' own KPI ticks ⊕ case ledgers → one KPI line naming who owns each breach (src/kit/kpi/rollup.ts · params kpi_rollup:)' },
   'state-converge': { kind: 'state-converge', status: 'ready', describe: 'sub kind — desired state ⊕ deny-list rights profile from the plugin YAML: sense → expect → fix (backup · ledger · re-sense) on self and federation hosts (src/loop-agent/v3/state-converge.ts · params state_converge:)' },
-  // GUARDIAN-TO-ELAN (대표 12-03): signals accumulate → threshold → judge (pick from the declared table) → action ladder
+  // GUARDIAN-TO-ELAN (CEO 12-03): signals accumulate → threshold → judge (pick from the declared table) → action ladder
   fire: { kind: 'fire', status: 'ready', describe: 'sub kind — declared inputs integrate into per-(region,key) potentials (half-life · threshold · refractory) → a fire classifies its cause, runs rung 1 at once, checks recovery and climbs the ladder · the brain grade only picks from the table (src/kit/fire · params fire:)' },
   'resource-check': { kind: 'resource-check', status: 'ready', describe: 'sub kind — rows ⊕ normal_if ⊕ normalize act / cards / run steps (action ports) ⊕ KPI line, all from params resource_check: (src/loop-agent/v3/resource-check.ts)' },
   // CODE-BODY-TO-KIND: an agent whose body is the land graph (land-steward is one instance) — lane order = the package's
@@ -156,6 +156,12 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   'elan.life': {
     kind: 'elan.life', status: 'ready',
     describe: 'Elan life (src/loop-agent/v5/elan-life.ts) — world guide → sanitize ⊕ secret lease → recall (memory device ⊕ domain pack) → budgeted supervise ticks over the fleet capsule ladder → done-when → collect → cleanse receipt → hibernate (lessons → template memory ⊕ pack growth) · self-destruct on budget / repeated failure',
+  },
+  // UX/MK/TC-SUPER-ELAN-LIVE (CEO 12-09 16:5x · No shadow mode): the live body of a coordinator super Elan — the organ it convenes
+  // (graphs/loop-agents/_organs/<id> · seat-cells:<SEAT>) → one organ tick → front red → one prescription row → organ-observe.json.
+  'elan-organ.observe': {
+    kind: 'elan-organ.observe', status: 'ready', step: 'observe',
+    describe: 'coordinator organ observe (src/kit/elan-organ/coordinator-observe.ts) — the organ whose convener is this agent → its form.source (seat-cells:<SEAT>) → organ tick → front red (longest-waiting cell) → one prescription row (owner · door · due · verify) → organ-observe.json KPI file → ok | breach | unknown | off',
   },
   'shadow-agreement.observe': {
     kind: 'shadow-agreement.observe', status: 'ready',

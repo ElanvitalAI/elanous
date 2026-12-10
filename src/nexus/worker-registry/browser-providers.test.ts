@@ -176,6 +176,37 @@ describe('1-machine scene', () => {
   });
 });
 
+test('vm browser worker returns page text, screenshot, and live watch frame through the worker contract', async () => {
+  const w = world();
+  const previewPath = join(w.root, 'watch.png');
+  const frames: Buffer[] = [];
+  let polls = 0;
+  const vm = createCloudHttpDriver({
+    provider: 'vm', endpoint: 'http://vm.test', token: null, pollMs: 0,
+    sleep: async () => {},
+    fetchImpl: async (url) => {
+      if (url.endsWith('/v1/tasks')) return Response.json({ id: 'vm1' });
+      polls += 1;
+      if (polls === 1) return Response.json({ status: 'running', frameB64: Buffer.from('live vm frame').toString('base64') });
+      return Response.json({ status: 'done', result: { url: 'https://example.test/', title: 'VM page', text: 'VM page text', screenshotB64: PNG_1PX } });
+    },
+  });
+  const rec = await runBrowserTask({
+    store: w.store, ledger: w.ledger, policy: w.policy, url: 'https://example.test/', command: 'browser vm',
+    drivers: { vm }, provider: 'vm', runId: 'vm-watch',
+    preview: { path: previewPath, ready: () => frames.push(readFileSync(previewPath)) },
+  });
+  expect(rec.ok).toBe(true);
+  expect(rec.provider).toBe('vm');
+  expect(rec.workerState).toBe('done');
+  expect(rec.textHead).toBe('VM page text');
+  expect(readFileSync(rec.screenshotPath!)).toEqual(Buffer.from(PNG_1PX, 'base64'));
+  expect(frames.length).toBeGreaterThanOrEqual(1);
+  expect(frames[0]).toEqual(Buffer.from('live vm frame'));
+  expect(frames.at(-1)).toEqual(Buffer.from(PNG_1PX, 'base64'));
+  expect(w.ledger.readRuns()[0]?.textHead).toBe('VM page text');
+});
+
 describe('cloud overflow slot', () => {
   function fakeProvider() {
     const seen: Array<{ method: string; path: string; auth: string | null }> = [];

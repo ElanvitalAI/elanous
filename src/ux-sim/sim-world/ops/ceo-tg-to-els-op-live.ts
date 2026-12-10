@@ -1,4 +1,4 @@
-// SIM-WORLD-OPS (CEO-TG-TO-ELS-OP-LIVE-1): the CEO telegram → ELS (els channel post) → OP seat channel
+// SIM-WORLD-OPS (CEO-TG-TO-ELS-OP-LIVE-2): the CEO telegram → ELS (els channel post) → OP seat channel
 // round trip on the REAL createCeoChannel door, plus the inactive-channel failure receipt axes.
 // Seeds:
 //   CEO-TG-ELS-OP-1 — round trip: accepted CEO telegram message → waiting 1 → from=CEO to=OP 'coord' envelope

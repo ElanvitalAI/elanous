@@ -49,3 +49,4 @@ scenarios:
   - { id: GRD-FUEL-KEYS-R3-EDGES, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: WORKER-HOST-SSH-MESH, module: src/ux-sim/sim-world/guardian/worker-host-ssh-mesh.ts }
   - { id: LOOP-V4-WAVE2-GUARDIAN-STALL, module: src/ux-sim/sim-world/ops/cos-loop-v4.ts }
+  - { id: LOOP-V4-WAVE2-GUARDIAN, module: src/ux-sim/sim-world/guardian/loop-v4.ts }

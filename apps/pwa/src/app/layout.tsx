@@ -13,6 +13,7 @@ import { DeviceConnectGate } from '@/components/shell/DeviceConnectGate';
 import { MaturityBanner } from '@/components/shell/MaturityBanner';
 import { ServiceWorkerRegister } from '@/components/providers/ServiceWorkerRegister';
 import { NewBuildBanner } from '@/components/providers/NewBuildBanner';
+import { UiScaleBoot } from '@/components/providers/UiScaleBoot';
 
 // Paint the saved theme before React hydrates (DESKTOP-THEME-BRAND-POLISH) — unset (or the legacy daemon default) is the
 // light theme; `elanous` («Match system») follows the OS. Mirrors resolveThemeAttribute in ThemeProvider.
@@ -55,6 +56,7 @@ export default function RootLayout({
       <body className="min-h-screen bg-background text-foreground antialiased">
         <ServiceWorkerRegister />
         <NewBuildBanner />
+        <UiScaleBoot />
         <DaemonProvider>
           {/* WEB-FIRST-CONNECT-ONBOARDING: nothing below asks the Nexus until this device is known to be connected. */}
           <DeviceConnectGate>

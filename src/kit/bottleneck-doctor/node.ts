@@ -1,0 +1,113 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { brain, livePorts, loadDoctor, observe } from './live.js';
+import { choose, decide, draft, type Candidate, type Draft, type Facts } from './index.js';
+import { cycle, doctorHome, handoff, ongoingCandidate, verify, type Episode } from './cycle.js';
+
+interface Context {
+  nodeInput: { operation: string };
+  input?: { vars?: { stateRoot?: string } };
+  outputs: {
+    observe?: { facts: Facts };
+    rank?: { result: { candidates: Candidate[] } };
+    brain?: { candidate?: Candidate };
+    judge?: { candidate?: Candidate; draft: Draft | null };
+    act?: { report: ReturnType<typeof cycle> };
+    verify?: { failed: Episode[] };
+  };
+}
+
+function stampTick(root: string, now: number) {
+  const p = join(doctorHome(root), 'last-tick.json');
+  let prev: Record<string, unknown> = {};
+  try { prev = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { /* first tick */ }
+  mkdirSync(doctorHome(root), { recursive: true });
+  writeFileSync(p, JSON.stringify({ ...prev, at: new Date(now).toISOString(), stage: 'observe' }));
+}
+
+export async function runDoctorNode(context: Context, io = { observe, brain }) {
+  const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
+  const config = loadDoctor();
+  const { policy } = config;
+  const operation = context.nodeInput.operation;
+  if (operation === 'observe') {
+    // 12-09 10:21 audit: a tick that ends before act/verify (a failed node · a memo path) never rewrote last-tick.json, so a live doctor
+    // looked stopped to COS and the nexus watch. Every tick stamps `at` first; the full report overwrites it when the cycle finishes.
+    stampTick(root, Date.now());
+    return { outcome: 'ok', facts: await io.observe(root, Date.now(), config) };
+  }
+  const facts = context.outputs.observe?.facts;
+  if (!facts) throw new Error('Bottleneck Doctor observation is missing');
+  const ports = livePorts(root, facts.at);
+  const candidates = context.outputs.rank?.result.candidates ?? [];
+  const candidate = context.outputs.brain?.candidate ?? candidates[0];
+  switch (operation) {
+    case 'brain':
+      return { outcome: 'ok', candidate: await choose(candidates, policy, (grade, options) => io.brain(config, grade, options)) };
+    case 'judge': {
+      const prescription = draft(candidate, facts.at, policy);
+      if (prescription && (!prescription.owner.trim() || !Number.isFinite(Date.parse(prescription.due_at)) || !prescription.verify.trim())) {
+        throw new Error('Prescription must have an owner, a due time and a verification expression');
+      }
+      return { outcome: 'ok', candidate, draft: prescription };
+    }
+    case 'act': {
+      const judged = context.outputs.judge;
+      if (!judged) throw new Error('Prescription judgment is missing');
+      return { outcome: 'ok', report: cycle(root, facts, judged.candidate, judged.draft, policy, ports) };
+    }
+    case 'verify': {
+      // Each registered tick observes again. Due dates do not keep an execution open between ticks.
+      const failed = verify(root, facts, policy, ports);
+      const report = context.outputs.act?.report;
+      if (!report) throw new Error('Prescription cycle report is missing');
+      if (!failed.length) writeFileSync(join(doctorHome(root), 'last-tick.json'), JSON.stringify(report));
+      return { outcome: failed.length ? 'handoff' : 'ok', failed };
+    }
+    case 'human': {
+      handoff(root, context.outputs.verify?.failed ?? [], ports);
+      writeFileSync(join(doctorHome(root), 'last-tick.json'), JSON.stringify(context.outputs.act?.report));
+      return { outcome: 'ok' };
+    }
+    default:
+      throw new Error(`Unknown Bottleneck Doctor node ${operation}`);
+  }
+}
+
+export async function runDoctorKit(action: string, inputs: Readonly<Record<string, unknown>>, defaultRoot: string) {
+  const root = typeof inputs.stateRoot === 'string' ? inputs.stateRoot : defaultRoot;
+  if (action !== 'rank' || !inputs.facts || typeof inputs.facts !== 'object') {
+    return { ok: false, outcome: 'fail', error: 'Bottleneck Doctor rank requires observed facts' };
+  }
+  const { policy, risk, targets, owners } = loadDoctor();
+  const ranked = decide(inputs.facts as Facts, policy, risk, targets, owners);
+  const ongoing = ongoingCandidate(root, ranked.candidates);
+  return {
+    ok: true,
+    outcome: 'ok',
+    result: ongoing ? { ignite: false, candidates: [ongoing] } : ranked,
+  };
+}
+
+/** The resident's manual tick uses the same declared graph as the trigger registry. */
+export async function runDoctorGraph(root: string): Promise<ReturnType<typeof cycle>> {
+  const { runGraph } = await import('../../graph-runner/runner.js');
+  const graph = resolve(import.meta.dir, '../../../graphs/triggers/bottleneck-doctor.yaml');
+  const result = await runGraph(graph, {
+    input: { vars: { stateRoot: root } }, deps: { root }, pinChildUniverse: true, quiet: true,
+  });
+  if (result.status !== 'done') throw new Error(`Bottleneck Doctor graph ${result.status}`);
+  return JSON.parse(readFileSync(join(doctorHome(root), 'last-tick.json'), 'utf8')) as ReturnType<typeof cycle>;
+}
+
+if (import.meta.main) {
+  try {
+    const path = process.env.ELANOUS_GRAPH_CONTEXT;
+    if (!path) throw new Error('Bottleneck Doctor requires graph context');
+    console.log(JSON.stringify(await runDoctorNode(JSON.parse(readFileSync(path, 'utf8')) as Context)));
+  } catch (error) {
+    console.log(JSON.stringify({ outcome: 'error', error: String(error) }));
+    process.exitCode = 1;
+  }
+}

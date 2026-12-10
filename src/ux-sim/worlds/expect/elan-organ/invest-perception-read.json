@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/INVEST-PERCEPTION-READ": {
+      "expect": "green",
+      "reason": "Invest organ reads 3 fresh invest signals via readPerception(route=invest), marks stale invest signal, returns empty list with reason on missing ledger, returns single-line error on malformed input, and makes 0 trade calls.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

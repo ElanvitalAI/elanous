@@ -12,10 +12,15 @@
 //                            gemini-acp · its flags --acp --acp-backend agy)
 //   SUP-REVIEW-BOTH-BLOCKED: no Claude account ⊕ agy at its limit ⊕ codex L3 → grok (usage under cap) · grok over cap → one 판정국 delta-waiver card to
 //                            OP (the L0 since the JUD tabs retired 12-01 · one per head · no review) · GLM 0
-//   SUP-REVIEW-NO-RESULT:    a review with no result for no_result_min → stopped (exact pid) and retried once · again → incident key
+//   SUP-REVIEW-NO-RESULT:    a review with no result for no_result_min → stopped (exact pid) and run again · a stall is never charged
+//                            as a retry nor an incident (#43764: stalls carry no evidence about the diff)
 //   SUP-REVIEW-ADOPT-STALE:  (REVIEW-LOOP-CLEAR-STALE) a same-head FAIL result no run of this loop owns (another host's capsule) →
 //                            settled on the first tick (triage file → the land graph reads warn) · no review spawned for it · once only ·
 //                            a PR whose only result is for its OLD head → reviewed on the new head, the old result never applied
+//   SUP-REVIEW-HOL-ROUND-CAP: (REVIEW-LOOP-HOL-ROUND-CAP · 12-10 03:3x live: #43890 · #44096 · #44292 re-dispatched every tick all night ·
+//                            0 reviews ran) 3 heads the door refuses `waiver-needed` (r5 cap) at the head of the queue + 10 plain waits ·
+//                            cap 4 → after the one refusal each the 10 fill every slot · each capped head gets ONE owner route
+//                            (LAND-REPAIR cell) · never dispatched again · a new PR-own diff on one of them → reviewed again
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -36,7 +41,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: 
 const headOf = (pr: number) => `${pr.toString(16).padStart(8, '0')}${'ab'.repeat(16)}`; // 40 hex
 const SEC_PATH = 'src/auth/session.ts';
 
-type Outcome = { kind: 'result'; verdict: string; mustFix?: string[]; shouldFix?: string[]; security?: string[] } | { kind: 'overload' } | { kind: 'stall' };
+type Outcome = { kind: 'result'; verdict: string; mustFix?: string[]; shouldFix?: string[]; security?: string[] } | { kind: 'overload' } | { kind: 'stall' } | { kind: 'cap' };
 interface Mail { key: string; to: string; body: string; kind: string }
 
 function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; gemini?: boolean; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome }) {
@@ -44,6 +49,8 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
   const results = join(ctx.universeRoot, 'review-results'); mkdirSync(results, { recursive: true });
   let clock = T0;
   const policy = loadReviewMixPolicy();
+  const heads = new Map<number, string>(o.prs.map(pr => [pr, headOf(pr)]));
+  const repairs: { pr: number; head: string }[] = [];
   const rows = o.prs.map(pr => ({ at: new Date(T0 - (100 - (pr % 50)) * MIN).toISOString(), pr, head: headOf(pr), event: 'decision', action: 'wait', cls: 'review-required', why: `security-4 auth:${SEC_PATH} · terra none` }));
   const held = new Map<string, number>(); // slot token → pid
   const alive = new Set<number>(); const logs = new Map<number, string>(); const pidRun = new Map<number, { pr: number; reviewer: Reviewer; attempt: number; at: number }>();
@@ -57,7 +64,10 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
       if (out.kind === 'stall') continue;
       alive.delete(p);
       if (out.kind === 'overload') { logs.set(p, `review failed: 529 overloaded_error (${r.reviewer})`); continue; }
-      writeFileSync(join(results, `pr-${r.pr}-${headOf(r.pr).slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: out.verdict, headCommit: headOf(r.pr),
+      // the review door's own r5-cap refusal line (self review --json · no result file)
+      if (out.kind === 'cap') { const h = heads.get(r.pr)!; logs.set(p, JSON.stringify({ pr: String(r.pr), reviewed: false, refusal: 'waiver-needed', failureReason: 'waiver-needed', loopBreaker: { state: 'waiver-needed', reason: 'review-cap-exceeded', incidentId: `review-cap:pr-${r.pr}:head-${h}` }, previousRoundCount: 5, headCommit: h })); continue; }
+      const head = heads.get(r.pr)!;
+      writeFileSync(join(results, `pr-${r.pr}-${head.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: out.verdict, headCommit: head,
         // an ACP reviewer's saved result carries the responder's own model id (claude-…), not the ACP tier alias
         model: reviewerModel(r.reviewer, policy), respondedModel: r.reviewer === 'claude-acp' ? `claude-${reviewerModel(r.reviewer, policy)}` : reviewerModel(r.reviewer, policy), reviewer: r.reviewer, mustFix: out.mustFix ?? [], shouldFix: out.shouldFix ?? [],
         securityFindings: (out.security ?? []).map(text => ({ securityClass: 'secrets', text })) }));
@@ -85,7 +95,10 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
     stop: p => { stopped.push(p); alive.delete(p); return true; },
     writeTriage: (pr, head, row) => writeTriageFile(results, pr, head, row, `loop:${ID}`),
     post: (key, to, body, kind) => { if (keys.has(key)) return null; keys.add(key); mails.push({ key, to, body, kind }); return mails.length; },
+    repairCapped: (pr, head) => { const had = repairs.some(x => x.pr === pr); repairs.push({ pr, head }); return had ? 'exists' : 'added'; },
   };
+  /** A new PR-own diff on `pr` (the land graph's next decision names the new head). */
+  const push = (pr: number, head: string) => { heads.set(pr, head); rows.push({ ...rows.find(r => r.pr === pr)!, at: new Date(clock).toISOString(), head }); };
   const card = loadCard(ID);
   const home = agentHome(stateRoot, ID);
   // the run's log path carries the pid for the fake log reader (the live door reads the file)
@@ -101,7 +114,7 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
     }
     return (await supervisorTick(card, body, ports, new Date(clock))).report;
   };
-  return { tick, spawned, stopped, mails, results, state: () => readReviewLoopState(home), held };
+  return { tick, spawned, stopped, mails, results, state: () => readReviewLoopState(home), held, repairs, push };
 }
 
 const glmPicks = (spawned: readonly { reviewer: string; args: string[] }[]) => spawned.filter(s => /glm|z-?ai|zhipu/iu.test(`${s.reviewer} ${s.args.join(' ')}`)).length;
@@ -139,7 +152,9 @@ async function mixCapScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
     spawned: ['1:gemini-acp', '2:claude-acp', '3:gemini-acp', '4:claude-acp'],
     concurrentMax: 2, held: 0,
     disposition: ['clear', 'author-card', 'clear', 'clear'], rejected: [true, true], edge: 1, must: 1,
-    land: ['warn:0', 'fail:1', 'pass:0', 'pass:0'],
+    // #41507 e54be211 (AUTOPSY-LAND-REVIEW-DISPOSITION): a loop:* triage never clears a FAIL that still carries functional mustFix —
+    // the land reader keeps fail:0 (the land gate admits it as security-only via REVIEW-FAIL-SECURITY-ONLY · was warn:0)
+    land: ['fail:0', 'fail:1', 'pass:0', 'pass:0'],
     kpi: [2, 0, 0, 0], glm: 0, reviewTab: 0, mails: 0,
   };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('mix-cap', obs);
@@ -191,7 +206,9 @@ async function noResultScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   const s = w.state(); const k = `${pr}@${headOf(pr).slice(0, 12)}`;
   const obs = { marks, stopped: w.stopped.length, retries: s.retries[k] ?? 0, incidents: s.incidents, spawned: w.spawned.length, held: w.held.size };
   ctx.recorder.event('sup:review-no-result', obs);
-  const want = { marks: ['0:review', '10:-', '16:settle', '21:review', '31:-', '37:settle', '42:-'], stopped: 2, retries: 2, incidents: [k], spawned: 2, held: 0 };
+  // #43764 81eaa444 (review retries scoped to PR content failures): a stall carries no evidence about the diff — stopped (exact pid)
+  // and run again, never charged, never an incident (was: retry once → incident on the second stall)
+  const want = { marks: ['0:review', '10:-', '16:settle', '21:review', '31:-', '37:settle', '42:review'], stopped: 2, retries: 0, incidents: [] as string[], spawned: 3, held: 1 };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('no-result-retry', obs);
   return { ok: true };
 }
@@ -219,10 +236,51 @@ async function adoptStaleScene(ctx: SimWorldScenarioContext): Promise<SimWorldSc
     acted: [[`review:${k(b)}`, `settle:${k(a)}`], [`settle:${k(b)}`], []],
     spawned: ['1:claude-acp'],
     settled: ['FAIL:clear:gemini-acp', 'PASS:clear:claude-acp'],
-    land: ['warn:0', 'pass:0', 'fail:0'],
+    land: ['fail:0', 'pass:0', 'fail:0'], // #41507 e54be211: FAIL + functional mustFix stays fail:0 under a loop:* triage (was warn:0)
     kpi: [0, 0, 0], held: 0, glm: 0, mails: 0,
   };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('adopt-stale', obs);
+  return { ok: true };
+}
+
+async function holRoundCapScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const base = 46000 + ctx.seed * 50; // a multiple of 50 → the land rows' age order = PR order (the capped three are the oldest)
+  const capped = [base + 1, base + 2, base + 3];
+  const plain = Array.from({ length: 10 }, (_, i) => base + 4 + i);
+  const newHead = `${(base + 1).toString(16).padStart(8, '0')}${'ef'.repeat(16)}`;
+  const w = world(ctx, { prs: [...capped, ...plain], cap: 4, codex: 'L0', claude: true, grok: true,
+    outcome: (pr, _reviewer, attempt) => (capped.includes(pr) && !(pr === base + 1 && attempt > 1) ? { kind: 'cap' } : { kind: 'result', verdict: 'PASS' }) });
+  const spawnsAt: string[] = [];
+  const tickAt = async (m: number) => { const before = w.spawned.length; const r = await w.tick(m);
+    spawnsAt.push(`${m}:${w.spawned.slice(before).map(x => x.pr - base).join(',') || '-'}`); return r; };
+  for (const m of [0, 5, 10, 15, 20]) await tickAt(m);
+  const s = w.state(); const k = (pr: number, head = headOf(pr)) => `${pr}@${head.slice(0, 12)}`;
+  const before = {
+    spawnsAt: [...spawnsAt],
+    cappedSpawns: capped.map(pr => w.spawned.filter(x => x.pr === pr).length),
+    plainSettled: plain.filter(pr => s.settled[k(pr)]?.verdict === 'PASS').length,
+    repairs: w.repairs.map(x => x.pr - base),
+    capHeld: Object.keys(s.capHeld ?? {}).sort(),
+    retries: capped.map(pr => s.retries[k(pr)] ?? 0),
+    held: w.held.size, glm: glmPicks(w.spawned), opMail: w.mails.length,
+  };
+  // a new PR-own diff on the first capped PR → a new key → reviewed again (the other two stay skipped · no second route)
+  w.push(base + 1, newHead);
+  await tickAt(25); await tickAt(30);
+  const s2 = w.state();
+  const after = { spawnsAt: spawnsAt.slice(5), settled: s2.settled[k(base + 1, newHead)]?.verdict ?? null, repairs: w.repairs.length, held: w.held.size };
+  const obs = { before, after };
+  ctx.recorder.event('sup:review-hol-round-cap', obs);
+  const want = {
+    before: {
+      // tick 0: no refusal seen yet → the 3 capped + 1 plain · tick 5: 3 refusals settled → the next 4 PLAIN (never the capped again)
+      spawnsAt: ['0:1,2,3,4', '5:5,6,7,8', '10:9,10,11,12', '15:13', '20:-'],
+      cappedSpawns: [1, 1, 1], plainSettled: 10, repairs: [1, 2, 3],
+      capHeld: capped.map(pr => k(pr)).sort(), retries: [0, 0, 0], held: 0, glm: 0, opMail: 0,
+    },
+    after: { spawnsAt: ['25:1', '30:-'], settled: 'PASS', repairs: 3, held: 0 },
+  };
+  if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('hol-round-cap', obs);
   return { ok: true };
 }
 
@@ -230,6 +288,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SUP-REVIEW-MIX-CAP', title: 'review-loop (review-loop.observe): review-required 4 · cap 2 → 2 at once · reviewer by PR number (Claude ACP : Gemini ACP) · FAIL without security → clear (rejected with reason · land graph reads warn) · security → author card · REVIEW-1 mail 0 · GLM 0', run: mixCapScene },
   { id: 'SUP-REVIEW-OVERLOAD', title: 'review-loop: Claude ACP overloads twice on the same PR → the third run goes to Gemini ACP (agy)', run: overloadScene },
   { id: 'SUP-REVIEW-BOTH-BLOCKED', title: 'review-loop: no Claude account ⊕ agy limit ⊕ codex L3 → grok under cap · grok over cap → one 판정국 delta-waiver card to OP (L0 · JUD 탭 은퇴 12-01) · GLM 0', run: bothBlockedScene },
-  { id: 'SUP-REVIEW-NO-RESULT', title: 'review-loop: no result for no_result_min → stop (exact pid) ⊕ retry once → again → incident', run: noResultScene },
+  { id: 'SUP-REVIEW-NO-RESULT', title: 'review-loop: no result for no_result_min → stop (exact pid) ⊕ run again · a stall is never charged (no retry count · no incident · #43764)', run: noResultScene },
+  { id: 'SUP-REVIEW-HOL-ROUND-CAP', title: 'review-loop: 3 r5-capped heads at the queue head + 10 plain → the 10 fill the slots · one LAND-REPAIR route per capped head · never re-dispatched · a new PR-own diff → reviewed again', run: holRoundCapScene },
   { id: 'SUP-REVIEW-ADOPT-STALE', title: 'review-loop: a same-head result no run owns (another host) → settled once (triage → land reads warn) · no review for it · an OLD-head result never applied to the new head', run: adoptStaleScene },
 ];

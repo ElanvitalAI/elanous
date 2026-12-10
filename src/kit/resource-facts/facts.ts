@@ -137,15 +137,26 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     });
     sources.add('policy');
   }
+  // GUARDIAN-SPOT-TAILNET-JOIN (12-09 P0): one machine can own two actors — `vm:<h>` (the onboard door's add) and `host:<h>` (the
+  // lease pulse's facts). The registry row is the actor host-registry.ts hostRowOf picks (the `host:` one when both exist) — every
+  // retire / restore lands there. Reading registry fields from the other actor too let a stale `vm:` «active · ready» override a
+  // retire: 68 dead spot rows stayed in `hosts`, the homeostasis kit probed them all (FED-AUDITOR «reach new signs 41 hosts»).
+  const rowActor = new Map<string, (typeof ledgerHosts)[number]>();
+  for (const a of ledgerHosts) {
+    const name = a.host ?? a.id.replace(/^(host|vm):/u, '');
+    if (name && (!rowActor.has(name) || (a.kind === 'host' && rowActor.get(name)!.kind !== 'host'))) rowActor.set(name, a);
+  }
   for (const a of ledgerHosts) {
     const name = a.host ?? a.id.replace(/^(host|vm):/u, '');
     if (!name) continue;
     const prev = hosts.get(name) ?? { host: name, roles: [], paid: a.kind === 'vm', paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'ledger' as FactSource };
     const m = a.meta;
     const roles = strList(m.roles)?.filter(isRole);
-    { const t = strList(m.tags); if (t) declaredTags.set(name, t); }
-    if (isState(m.registryState)) regState.set(name, m.registryState);
-    if (typeof m.registryHealth === 'string' && m.registryHealth) regHealth.set(name, m.registryHealth);
+    if (rowActor.get(name) === a) {
+      { const t = strList(m.tags); if (t) declaredTags.set(name, t); }
+      if (isState(m.registryState)) regState.set(name, m.registryState);
+      if (typeof m.registryHealth === 'string' && m.registryHealth) regHealth.set(name, m.registryHealth);
+    }
     const g: Record<string, unknown> = {};
     for (const k of GUARDIAN_META_KEYS) if (m[k] !== undefined) g[k] = m[k];
     if (Object.keys(g).length) guardianFields.set(name, g);
@@ -272,6 +283,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     (state === 'active' ? active : retired).push(f);
   }
   return {
+    ...(input.hqHost ? { activeHqHost: input.hqHost } : {}),
     hosts: active,
     retiredHosts: retired,
     warmPoolQuotas: Object.fromEntries(Object.keys(DEFAULT_WARM_POOL_QUOTAS).map(host => [host, {

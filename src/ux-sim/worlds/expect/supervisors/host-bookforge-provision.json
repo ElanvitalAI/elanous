@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-BOOKFORGE-PROVISION": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "HOST-BOOKFORGE-PROVISION-1: real CLI probe/run bookforge via simCli records pre-change unprovisioned probe result, provisioned ready + synthetic 1-page PDF result, and preserves current refusal on nonmatching input across 5 seeds on legacy+graph engines."
+    }
+  }
+}

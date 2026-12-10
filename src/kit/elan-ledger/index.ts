@@ -1,0 +1,269 @@
+// kit/elan-ledger — ELAN-V2 RX-LEDGER ⊕ KNOB-LEDGER ⊕ KPI-TREE-NO-NULL-MEASURE (내부 문서 `ELAN-V2` §2 · §3 ·
+// graphs/policies/elan-ledger.yaml). Owner of the cells = TC (CTO super Elan); slice 1 built by OP as stand-in.
+//
+// S: 12-09 every Elan grew its own v2-like rows — the OP organ's bottleneck doctor (cos/prescriptions.jsonl · owner/due/verify ·
+//    state/history) · the coordinator organs (elan/organs/<id>/prescriptions.jsonl · owner/door/due/verify) · the guardian's
+//    host-health transitions (world-host-cognition rows) · stage-slots knob step-ups — four shapes of one concept, none swept on
+//    one clock, none with a succession chain, and a knob changed four times with no effect was never frozen.
+// C: ELAN-V2 names one prescription row (actor · door · due · verify · succession · status) and one knob row (from → to · clamp ·
+//    reason · verify_at · revert_if) — and «unmeasured is not green».
+// Q: one row shape, one reader, one sweep — without moving any file a current reader reads?
+// A: this kit. Rx rows and knob rows are built (and refused when a field is missing) here · appended under one lock · read by one
+//    tolerant reader (the legacy row shapes above fold into the same Rx) · swept on a fake-able clock: verify true → verified ·
+//    due passed → the next succession address (same tick) · chain spent → escalated; a knob at verify_at → kept or reverted
+//    (revert_if true or unmeasured) · N reverted in a row → frozen ⊕ one escalation Rx to the parent. A KPI tree node whose
+//    measure is null (or read null) opens one «unmeasured» Rx per day to its owner instead of passing silently.
+//    File locations come from the path policy (family → template), so the existing readers keep their files.
+//
+// 세 얼굴: 관측 = the jsonl ledgers the path policy names (`readRx` · `readKnobs`) / 판단 근거 = the row's own verify / revert_if
+//   predicate on a KPI read ⊕ elan-ledger.yaml / 수복과 인계 = succession (same tick) → OP → DIRECTOR · a frozen knob = a parent Rx ·
+//   every step is an appended row (append-only · latest row per id wins).
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { withFileLockSync } from '../../storage/file-lock.js';
+
+const MIN_MS = 60_000; // not-policy: unit conversion
+export const ELAN_LEDGER_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/elan-ledger.yaml');
+
+// ── policy ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+export interface ElanLedgerPolicy {
+  readonly paths: { readonly rx: Readonly<Record<string, string>>; readonly knob: string };
+  readonly rx: { readonly handoffDueMin: number; readonly successionTail: readonly string[] };
+  readonly knob: { readonly freezeAfterNoEffect: number; readonly freezeDoor: string; readonly freezeDueMin: number };
+  readonly unmeasured: { readonly door: string; readonly dueMin: number; readonly ownerless: string };
+}
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const need = <T>(v: T | undefined | null, f: string): T => { if (v === undefined || v === null || v === '') throw new Error(`elan-ledger.yaml ${f}: required`); return v; };
+const num = (v: unknown, f: string): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`elan-ledger.yaml ${f}: number ≥ 0 required`); return v; };
+
+export function parseElanLedgerPolicy(raw: unknown): ElanLedgerPolicy {
+  if (!isObj(raw) || !isObj(raw.paths) || !isObj(raw.paths.rx) || !isObj(raw.rx) || !isObj(raw.knob) || !isObj(raw.unmeasured)) throw new Error('elan-ledger.yaml: paths.rx · rx · knob · unmeasured required');
+  const rx = Object.fromEntries(Object.entries(raw.paths.rx).map(([k, v]) => [k, need(typeof v === 'string' ? v : null, `paths.rx.${k}`)]));
+  need(rx.default, 'paths.rx.default');
+  const tail = Array.isArray(raw.rx.succession_tail) ? raw.rx.succession_tail.map(String) : [];
+  if (!tail.length) throw new Error('elan-ledger.yaml rx.succession_tail: at least one address');
+  return {
+    paths: { rx, knob: need(typeof raw.paths.knob === 'string' ? raw.paths.knob : null, 'paths.knob') },
+    rx: { handoffDueMin: num(raw.rx.handoff_due_min, 'rx.handoff_due_min'), successionTail: tail },
+    knob: { freezeAfterNoEffect: Math.max(1, num(raw.knob.freeze_after_no_effect, 'knob.freeze_after_no_effect')), freezeDoor: need(String(raw.knob.freeze_door ?? ''), 'knob.freeze_door'), freezeDueMin: num(raw.knob.freeze_due_min, 'knob.freeze_due_min') },
+    unmeasured: { door: need(String(raw.unmeasured.door ?? ''), 'unmeasured.door'), dueMin: num(raw.unmeasured.due_min, 'unmeasured.due_min'), ownerless: need(String(raw.unmeasured.ownerless ?? ''), 'unmeasured.ownerless') },
+  };
+}
+export const loadElanLedgerPolicy = (path = ELAN_LEDGER_POLICY_PATH): ElanLedgerPolicy => parseElanLedgerPolicy(parseYaml(readFileSync(path, 'utf8')));
+
+const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9-]+/gu, '-').replace(/^-+|-+$/gu, '') || 'unknown';
+const fill = (tpl: string, vars: Readonly<Record<string, string>>): string => tpl.replace(/\{(\w+)\}/gu, (_, k: string) => slug(need(vars[k], `path variable {${k}}`)));
+/** The Rx file of a family (`organ` · `op` · `guardian` · `kpi-tree` · else `default`) under the state root. */
+export const rxPath = (stateRoot: string, family: string, vars: Readonly<Record<string, string>>, p: ElanLedgerPolicy): string =>
+  join(stateRoot, fill(p.paths.rx[family] ?? p.paths.rx.default!, vars));
+export const knobPath = (stateRoot: string, elan: string, p: ElanLedgerPolicy): string => join(stateRoot, fill(p.paths.knob, { elan }));
+
+// ── predicate on a KPI read ──────────────────────────────────────────────────────────────────────────────────────────────
+export type KpiRead = (kpi: string) => number | null;
+export interface KpiPredicate { readonly kpi: string; readonly op: '<=' | '<' | '>=' | '>' | '==' | 'measured'; readonly value: number | null }
+/** `<kpi> <op> <number>` or `<kpi> measured` (an optional `kpi:` prefix is the doctor's legacy form) · anything else = text only (null). */
+export function parsePredicate(text: string | null | undefined): KpiPredicate | null {
+  const t = (text ?? '').trim().replace(/^kpi:/u, '');
+  const m = /^([A-Za-z_][\w.]*)\s*(<=|>=|==|<|>)\s*(-?\d+(?:\.\d+)?)$/u.exec(t);
+  if (m) return { kpi: m[1]!, op: m[2] as KpiPredicate['op'], value: Number(m[3]) };
+  const u = /^([A-Za-z_][\w.]*)\s+measured$/u.exec(t);
+  return u ? { kpi: u[1]!, op: 'measured', value: null } : null;
+}
+/** true / false on a read · null = the KPI is unmeasured (unknown is never green). */
+export function holds(p: KpiPredicate, read: KpiRead): boolean | null {
+  const v = read(p.kpi);
+  if (p.op === 'measured') return v !== null && Number.isFinite(v);
+  if (v === null || !Number.isFinite(v) || p.value === null) return null;
+  switch (p.op) { case '<=': return v <= p.value; case '<': return v < p.value; case '>=': return v >= p.value; case '>': return v > p.value; default: return v === p.value; }
+}
+
+// ── Rx rows ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+export type RxStatus = 'open' | 'assigned' | 'handoff' | 'done' | 'verified' | 'failed' | 'escalated';
+const OPEN: ReadonlySet<RxStatus> = new Set(['open', 'assigned', 'handoff', 'done']);
+export interface RxRow {
+  readonly kind: 'rx'; readonly id: string; readonly elan: string; readonly kpi: string; readonly symptom: string;
+  /** role address (liaison-map actor) — never a tab or seat name */
+  readonly actor: string; readonly door: string; readonly due: string;
+  /** `<kpi> <op> <number>` · `<kpi> measured` · or free text (then only the due/succession clock moves it) */
+  readonly verify: string;
+  /** next actors on a miss, in order — ends at OP / DIRECTOR */
+  readonly succession: readonly string[];
+  /** how many succession steps were taken */
+  readonly step: number;
+  readonly status: RxStatus; readonly at: string;
+  readonly why?: string;
+}
+export type RxInput = Omit<RxRow, 'kind' | 'status' | 'step' | 'at' | 'succession'> & { readonly succession?: readonly string[] };
+
+/** Build one open Rx (refused when a field is missing) · the succession chain gets the policy tail (OP · DIRECTOR) and never names its actor. */
+export function rxRow(i: RxInput, now: Date, p: ElanLedgerPolicy): RxRow {
+  for (const f of ['id', 'elan', 'kpi', 'symptom', 'actor', 'door', 'verify'] as const) if (!String(i[f] ?? '').trim()) throw new Error(`Rx ${i.id || '?'}: ${f} required`);
+  if (!Number.isFinite(Date.parse(i.due))) throw new Error(`Rx ${i.id}: due must be a time`);
+  const chain: string[] = [];
+  for (const a of [...(i.succession ?? []), ...p.rx.successionTail]) if (a && a !== i.actor && !chain.includes(a)) chain.push(a);
+  return { kind: 'rx', id: i.id, elan: i.elan, kpi: i.kpi, symptom: i.symptom, actor: i.actor, door: i.door, due: new Date(i.due).toISOString(), verify: i.verify, succession: chain, step: 0, status: 'open', at: now.toISOString() };
+}
+
+const LEGACY_STATUS: Readonly<Record<string, RxStatus>> = { ongoing: 'assigned', handed: 'handoff', acted: 'verified' };
+/** A legacy state word (doctor · COS tracker · cognition result) → the Rx status. */
+export const rxStatusOf = (state: string): RxStatus => (LEGACY_STATUS[state] ?? state) as RxStatus;
+const s = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+/** One reader for every prescription shape on disk today (v2 rows ⊕ doctor/COS ⊕ organ rows) · null = not a prescription. */
+export function normalizeRx(raw: unknown): RxRow | null {
+  if (!isObj(raw)) return null;
+  const pred = parsePredicate(s(raw.verify));
+  const id = s(raw.id) || (raw.unit && raw.since ? `${s(raw.organ)}:${s(raw.unit)}@${s(raw.since)}` : '');
+  const actor = s(raw.actor) || s(raw.owner) || s(raw.restorer);
+  const due = s(raw.due) || s(raw.due_at) || s(raw.dueAt) || s(raw.deadline);
+  if (!id || !actor || !Number.isFinite(Date.parse(due))) return null;
+  const st = s(raw.status) || s(raw.state) || 'open';
+  const deputy = s(raw.deputy);
+  return {
+    kind: 'rx', id, elan: s(raw.elan) || s(raw.issued_by) || s(raw.organ) || '?', kpi: s(raw.kpi) || pred?.kpi || s(raw.metric) || '?',
+    symptom: s(raw.symptom) || s(raw.cause_key) || s(raw.unit) || s(raw.finding) || '?', actor, door: s(raw.door) || s(raw.action) || '?',
+    due: new Date(due).toISOString(), verify: s(raw.verify), succession: Array.isArray(raw.succession) ? raw.succession.map(String) : deputy ? [deputy, 'OP'] : [],
+    step: typeof raw.step === 'number' ? raw.step : 0, status: rxStatusOf(st), at: s(raw.at) || new Date(due).toISOString(),
+    ...(raw.why ? { why: s(raw.why) } : {}),
+  };
+}
+
+function rows(path: string): unknown[] {
+  let text = '';
+  try { text = readFileSync(path, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []; throw e; }
+  const out: unknown[] = [];
+  for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* torn line */ } }
+  return out;
+}
+/** Latest row per id (append-only ledger) · `raw` = that row as written (a writer's own legacy fields). */
+function latestRx(path: string): Map<string, { row: RxRow; raw: Record<string, unknown> }> {
+  const latest = new Map<string, { row: RxRow; raw: Record<string, unknown> }>();
+  for (const r of rows(path)) { const n = normalizeRx(r); if (n) latest.set(n.id, { row: n, raw: r as Record<string, unknown> }); }
+  return latest;
+}
+export const readRx = (path: string): RxRow[] => [...latestRx(path).values()].map(x => x.row);
+const appendLine = (path: string, row: unknown): void => { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, `${JSON.stringify(row)}\n`); };
+/** Append rows under the ledger lock. `extra` keeps a writer's own legacy fields on the same line (its readers keep working). */
+export function appendRx(path: string, list: readonly RxRow[], extra: (r: RxRow) => Record<string, unknown> = () => ({})): void {
+  if (!list.length) return;
+  mkdirSync(dirname(path), { recursive: true });
+  withFileLockSync(`${path}.lock`, () => { for (const r of list) appendLine(path, { ...extra(r), ...r }); }, { breakDeadHolder: true });
+}
+/** Append only the rows whose id is not in the ledger yet (once per id). Returns what was written. */
+export function appendRxOnce(path: string, list: readonly RxRow[], extra?: (r: RxRow) => Record<string, unknown>): RxRow[] {
+  const have = new Set(readRx(path).map(r => r.id));
+  const fresh = list.filter(r => !have.has(r.id));
+  appendRx(path, fresh, extra);
+  return fresh;
+}
+
+export interface RxStep { readonly id: string; readonly from: RxStatus; readonly to: RxStatus; readonly row: RxRow }
+/** Pure sweep on one clock: verify true → verified · due passed → next succession address (same tick) · chain spent → escalated. */
+export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy): RxStep[] {
+  const at = now.toISOString(); const out: RxStep[] = [];
+  for (const r of list) {
+    if (!OPEN.has(r.status)) continue;
+    const pred = parsePredicate(r.verify);
+    const ok = pred ? holds(pred, read) : null;
+    if (ok === true) { out.push({ id: r.id, from: r.status, to: 'verified', row: { ...r, status: 'verified', at, why: `verify holds: ${r.verify}` } }); continue; }
+    if (now.getTime() <= Date.parse(r.due)) continue;
+    // a legacy row written without a chain still climbs the policy tail (OP · DIRECTOR) — never «spent» on an empty chain
+    const chain = r.succession.length ? r.succession : p.rx.successionTail.filter(a => a !== r.actor);
+    const next = chain[r.step];
+    const why = `due ${r.due} passed · ${ok === null ? (pred ? `${pred.kpi} unmeasured` : 'verify is text only') : `verify false: ${r.verify}`} · ${r.actor} missed`;
+    out.push(next
+      ? { id: r.id, from: r.status, to: 'handoff', row: { ...r, actor: next, succession: chain, step: r.step + 1, status: 'handoff', due: new Date(now.getTime() + p.rx.handoffDueMin * MIN_MS).toISOString(), at, why } }
+      : { id: r.id, from: r.status, to: 'escalated', row: { ...r, status: 'escalated', at, why: `${why} · succession spent` } });
+  }
+  return out;
+}
+/** Live sweep of one ledger file (read · sweep · append the steps) · each step row keeps its writer's own fields (readers keep working). */
+export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy): RxStep[] {
+  const latest = latestRx(path);
+  const steps = sweepRx([...latest.values()].map(x => x.row), now, read, p);
+  appendRx(path, steps.map(x => x.row), r => latest.get(r.id)?.raw ?? {});
+  return steps;
+}
+
+// ── knob rows ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+export type KnobStatus = 'applied' | 'kept' | 'reverted' | 'frozen';
+export interface KnobRow {
+  readonly kind: 'knob'; readonly id: string; readonly elan: string; readonly knob: string;
+  readonly from: number; readonly to: number; readonly clamp: readonly [number, number];
+  /** the triage / Rx id that justified the change */
+  readonly reason: string; readonly verify_at: string;
+  /** `<kpi> <op> <number>` — true at verify_at = no effect → revert (unmeasured counts as no effect) */
+  readonly revert_if: string;
+  readonly status: KnobStatus; readonly at: string; readonly clamped?: boolean; readonly why?: string;
+}
+export type KnobInput = Omit<KnobRow, 'kind' | 'status' | 'at' | 'clamped' | 'id'> & { readonly id?: string };
+/** Build one applied knob row · the new value is clamped (the one write door clamps) · refused while the knob is frozen. */
+export function knobChange(i: KnobInput, ledger: readonly KnobRow[], now: Date): KnobRow {
+  if (!i.elan || !i.knob || !i.reason || !parsePredicate(i.revert_if) || !Number.isFinite(Date.parse(i.verify_at))) throw new Error(`knob ${i.knob || '?'}: elan · knob · reason · revert_if predicate · verify_at required`);
+  const [lo, hi] = i.clamp; if (!(lo <= hi)) throw new Error(`knob ${i.knob}: clamp [${lo}, ${hi}] empty`);
+  const frozen = latestKnobs(ledger).find(r => r.elan === i.elan && r.knob === i.knob && r.status === 'frozen');
+  if (frozen) throw new Error(`knob ${i.knob} of ${i.elan} is frozen since ${frozen.at} (${frozen.why ?? 'no effect'}) — the parent decides`);
+  const to = Math.min(hi, Math.max(lo, i.to));
+  return { kind: 'knob', id: i.id ?? `${i.elan}:${i.knob}:${now.toISOString()}`, elan: i.elan, knob: i.knob, from: i.from, to, clamp: [lo, hi], reason: i.reason,
+    verify_at: new Date(i.verify_at).toISOString(), revert_if: i.revert_if, status: 'applied', at: now.toISOString(), ...(to !== i.to ? { clamped: true } : {}) };
+}
+const latestKnobs = (list: readonly KnobRow[]): KnobRow[] => { const m = new Map<string, KnobRow>(); for (const r of list) m.set(r.id, r); return [...m.values()]; };
+export const readKnobs = (path: string): KnobRow[] => rows(path).filter((r): r is KnobRow => isObj(r) && r.kind === 'knob') as KnobRow[];
+export const appendKnob = (path: string, list: readonly KnobRow[]): void => {
+  if (!list.length) return;
+  mkdirSync(dirname(path), { recursive: true });
+  withFileLockSync(`${path}.lock`, () => { for (const r of list) appendLine(path, r); }, { breakDeadHolder: true });
+};
+
+export interface KnobSweep {
+  /** closed rows (kept / reverted) and freeze rows to append */
+  readonly rows: KnobRow[];
+  /** the values to write back (the elan's own knob door does it) */
+  readonly reverts: ReadonlyArray<{ elan: string; knob: string; to: number }>;
+  /** one escalation Rx per newly frozen knob (to the parent) */
+  readonly escalations: RxRow[];
+}
+/** Pure: every applied row past verify_at closes kept / reverted · `freezeAfterNoEffect` reverted in a row → frozen ⊕ parent Rx. */
+export function sweepKnobs(ledger: readonly KnobRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy, parentOf: (elan: string) => string): KnobSweep {
+  const at = now.toISOString(); const out: KnobRow[] = []; const reverts: { elan: string; knob: string; to: number }[] = []; const escalations: RxRow[] = [];
+  const latest = latestKnobs(ledger);
+  for (const r of latest) {
+    if (r.status !== 'applied' || now.getTime() < Date.parse(r.verify_at)) continue;
+    const pred = parsePredicate(r.revert_if)!;
+    const noEffect = holds(pred, read);
+    if (noEffect === false) { out.push({ ...r, status: 'kept', at, why: `revert_if false at verify_at: ${r.revert_if}` }); continue; }
+    out.push({ ...r, status: 'reverted', at, why: noEffect === null ? `${pred.kpi} unmeasured at verify_at (unknown is no effect)` : `no effect: ${r.revert_if}` });
+    reverts.push({ elan: r.elan, knob: r.knob, to: r.from });
+  }
+  const all = latestKnobs([...ledger, ...out]);
+  for (const key of new Set(out.filter(r => r.status === 'reverted').map(r => `${r.elan}\u0000${r.knob}`))) {
+    const [elan, knob] = key.split('\u0000') as [string, string];
+    const closed = all.filter(r => r.elan === elan && r.knob === knob && (r.status === 'kept' || r.status === 'reverted')).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+    const tail = closed.slice(-p.knob.freezeAfterNoEffect);
+    if (tail.length < p.knob.freezeAfterNoEffect || tail.some(r => r.status !== 'reverted')) continue;
+    const why = `${tail.length} changes with no effect (${tail.map(r => `${r.from}→${r.to}`).join(' · ')}) — a structure problem, not a knob`;
+    const last = tail[tail.length - 1]!;
+    out.push({ ...last, id: `${elan}:${knob}:frozen:${at}`, status: 'frozen', at, why });
+    escalations.push(rxRow({ id: `knob-frozen:${elan}:${knob}:${at}`, elan, kpi: parsePredicate(last.revert_if)!.kpi, symptom: `knob ${knob} frozen: ${why}`,
+      actor: parentOf(elan), door: p.knob.freezeDoor, due: new Date(now.getTime() + p.knob.freezeDueMin * MIN_MS).toISOString(), verify: `the parent's decision row for knob ${knob} (unfreeze with a new range · or a structure cell)` }, now, p));
+  }
+  return { rows: out, reverts, escalations };
+}
+
+// ── KPI-TREE-NO-NULL-MEASURE ─────────────────────────────────────────────────────────────────────────────────────────────
+export interface KpiTreeNode { readonly stage: string; readonly owner: string; readonly kpi: string; readonly measure: string | null }
+/** Pure: every node whose measure is null — or whose measure read null — is unknown (red) → one «unmeasured» Rx per owner·kpi·day. */
+export function unmeasuredRx(nodes: readonly KpiTreeNode[], valueOf: (measure: string) => unknown, now: Date, p: ElanLedgerPolicy): RxRow[] {
+  const day = now.toISOString().slice(0, 10);
+  const out: RxRow[] = [];
+  for (const n of nodes) {
+    if (!n.kpi) continue;
+    const v = n.measure ? valueOf(n.measure) : null;
+    if (n.measure && typeof v === 'number' && Number.isFinite(v)) continue;
+    const actor = n.owner || p.unmeasured.ownerless;
+    out.push(rxRow({ id: `unmeasured:${n.kpi}:${day}`, elan: actor, kpi: n.kpi,
+      symptom: n.measure ? `unmeasured: ${n.stage} · measure ${n.measure} read null` : `unmeasured: ${n.stage} · measure: null on the KPI tree`,
+      actor, door: p.unmeasured.door, due: new Date(now.getTime() + p.unmeasured.dueMin * MIN_MS).toISOString(), verify: `${n.kpi} measured` }, now, p));
+  }
+  return out;
+}

@@ -34,7 +34,31 @@ export function diffWorld(prev: readonly WorldEntry[], next: readonly WorldEntry
 /** The pulse's last aggregate — the agent's own result file (like last-tick.json · the trigger goal), overwritten each pulse.
  *  Not a ledger: the resource SSOT is the Nexus lease ledger; status changes are guardian memory cases. */
 export const pulseSnapshotPath = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian', 'last-pulse.json');
-export interface PulseSnapshot { readonly at: string; readonly world: WorldEntry[]; readonly kpi: import('./subagents.js').KpiRow[]; readonly hqLoad?: import('../hq/load-receipt.js').HqLoadReceipt }
+/** Main pulse decision budget KPI recorded per tick (LOOP-V4-WAVE2-GUARDIAN). */
+export interface PulseBudgetKpi {
+  readonly limitSec: number;
+  readonly usedSec: number;
+  readonly withinBudget: boolean;
+  readonly deferred: readonly string[];
+}
+/** Per-sub job execution & KPI state recorded per pulse (LOOP-V4-WAVE2-GUARDIAN). */
+export interface PulseJobKpi {
+  readonly id: string;
+  readonly mode: 'detached' | 'inline' | 'deferred';
+  readonly status: 'running' | 'ok' | 'failed' | 'budget' | 'deferred';
+  readonly attempt: number;
+  readonly ms: number | null;
+  readonly ok: boolean | null;
+  readonly value: string | null;
+}
+export interface PulseSnapshot {
+  readonly at: string;
+  readonly world: WorldEntry[];
+  readonly kpi: import('./subagents.js').KpiRow[];
+  readonly hqLoad?: import('../hq/load-receipt.js').HqLoadReceipt;
+  readonly budget?: PulseBudgetKpi;
+  readonly jobs?: readonly PulseJobKpi[];
+}
 export function readPulseSnapshot(stateRoot: string): PulseSnapshot | null {
   try { return JSON.parse(readFileSync(pulseSnapshotPath(stateRoot), 'utf8')) as PulseSnapshot; } catch { return null; }
 }

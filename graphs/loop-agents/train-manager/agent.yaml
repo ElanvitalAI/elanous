@@ -89,6 +89,20 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # Allowance: the check runs before each re-measure, so one item may overrun — decide ≤ 180 s + one item (12-07 slowest 143 s → ≤ 323 s).
   # Parked work rings {stateRoot}/land-graph/parked.bell (a land trigger part) → the next tick fires after the 2-min cooldown. plan (dry) never parks.
   decide_budget_sec: 180
+  # LAND-DECIDE-BUDGET-STARVE (12-09 실측: 349 of 562 unlanded PRs' last verdict «decide budget spent» · 156 of 291 dirty PRs only
+  # «main-touched» · 47 of them on a verdict below): a PR whose last verdict is one of these classes is not re-measured on a main move
+  # alone — main moving cannot give it a receipt, clear a RED receipt or answer a must-fix review. A new head · receipt · review · hold
+  # still re-decides it at once. Remove a class here to re-measure it on every main move again.
+  decide_main_independent: [no-receipt, pregate-red, review-must-fix]
+  # LAND-DECIDE-BUDGET-MEMO (12-09 16:3x 실측: 608 decide-cache entries on 80 distinct main shas · 80 serial `git diff` = 35–43 s a tick):
+  # the decide pass reads this many commits of main's first-parent log ONCE and places every cache sha in it; an older sha falls back
+  # to its own diff. Remove the key to go back to one diff per sha.
+  decide_main_log_window: 1000
+  # TWO-TIER-CLOCK-REFLEX-THINK slice 2 (대표 12-09 19:5x · seat-state/OP/TWO-TIER-CLOCK-1209.md · kit/train-sense): the tick senses first
+  # (car fingerprints = head · draft · GREEN receipt · last decision — no git) and reads the feature overlap map (git per PR · the think
+  # step that ran the tick past its 30-min timeout 12-09 · #44715/#44728) only when a car changed, the last think found more items than
+  # max_per_tick, or this many minutes passed since the last think (a main move alone flags no car — it re-reads on this beat).
+  think_heartbeat_min: 30
   # TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x «의뢰 실패 시 옛 방식 자동 복귀 → 수정»): a desk that refuses a land (submit throws ·
   # its dispatch pass stopped firing) never sends the land back inside the tick — the reservation stays, the next try waits
   # min(base × 2^(k−1), max) ticks (1 · 2 · 4 · 4 …) and this many failed tries in a row raise ONE incident ⊕ OP card ⊕ run-doctor
@@ -101,7 +115,9 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # receipts all sit on hosts the guardian ledger rules out (unhealthy · reserved · not in hosts.pregate) gets ONE pregate-light desk
   # job on an available host (launchKey pr ⊕ head · a second tick reuses it). New jobs per tick — 12-03 had 26 stranded heads; 4 a
   # tick re-gates them inside 7 ticks without flooding the pregate lane the authors' own pregates share.
-  receipt_rehome_per_tick_max: 4
+  # LAND-30-RECEIPT-SUPPLY (대표 12-09 20:3x): the same port now also pregates a ready head with no same-head receipt (173 of 381 ready
+  # PRs at 20:2x · GREEN 20/h · trains left with 1.4 cars) — 4 → 8 a tick; the desk room (guardian) still bounds what runs at once.
+  receipt_rehome_per_tick_max: 8
   # RECEIPT-SOURCE-REGATE (12-06 12:4x · land refusal #1 «Receipt source could not be verified» 110–190/h): the same 12 heads were
   # re-checked by every land tick, train intake and review-waiver run and each check appended one ledger row (one head = 22 rows/h).
   # A (PR · head · verdict) row is written again only after this many minutes — the KPI still sees each stuck head once an hour.

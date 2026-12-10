@@ -1,0 +1,5 @@
+schema: 1
+world: fed-org
+scenarios:
+  - id: ORG-FROM-REGISTRY
+    module: src/ux-sim/sim-world/fed-org/org-from-registry.ts

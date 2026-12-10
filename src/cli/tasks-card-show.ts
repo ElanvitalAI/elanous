@@ -1,3 +1,4 @@
+import { contractFromDocument, settledFromContract } from '../kit/goal-contract/index.js';
 import { debug } from '../debug/log.js';
 import { cardPrNumber, LIVE_MOVE_HISTORY_EVENT, LIVE_MOVE_RESULT_EVENT, nextMoveFor, readTaskAgentState, readTaskCard, shellQuote, taskAgentStatePath as taskStatePathDefault, taskCardLabelContext, type TaskCard } from '../task-agent/task-hand.js';
 import { RUN_TAG_KEYS, runIdentityFieldText, runPriorityClass } from '../task-agent/run-identity.js';
@@ -110,7 +111,55 @@ export function cardIdentityLines(card: TaskCard): string[] {
   ];
 }
 
-function taskCardLines(card: TaskCard): string[] {
+async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlementReads']) {
+  const pr = cardPrNumber(card);
+  if (pr === undefined) return undefined;
+  const land = reads ?? (await import('./land-graph-cli.js')).defaultLandDeps();
+  const status = await land.prNow(pr);
+  const board = card.checklistVersion && card.checklistId
+    ? (await import('../release-loop/checklist.js')).listChecklist(card.checklistVersion).items.find(item => item.id === card.checklistId)
+    : undefined;
+  const preferred = contractFromDocument(status?.body ?? '');
+  const contract = board?.contract ? { value: board.contract }
+    : 'error' in preferred && preferred.missing ? contractFromDocument(card.text) : preferred;
+  if ('error' in contract) return undefined;
+  // The judge signs over every PR the cell cites (board evidence) — the card reads the same set, each at its own head.
+  const { evidencePrRefs } = await import('../release-loop/green-triage.js');
+  // Same PR set as the judge: the PRs bound on the cell's evidence; the card's own PR only when the cell cites none.
+  const bound = board?.evidence ? evidencePrRefs(board.evidence) : [];
+  const prs = bound.length ? bound : [pr];
+  const statuses = new Map<number, NonNullable<typeof status>>(status ? [[pr, status]] : []);
+  for (const other of prs) if (!statuses.has(other)) { const s = await land.prNow(other); if (s) statuses.set(other, s); }
+  const unread = prs.filter(n => !statuses.has(n));
+  // An unread PR state is not missing evidence — say unknown instead of naming a slot that may already be proven.
+  if (unread.length) return { settled: 'unknown' as const, next: `PR state unreadable: ${unread.map(n => `#${n}`).join(', ')} — evidence not judged` };
+  const { assessContractScenes, contractEvidence } = await import('../kit/requirement-judge/contract-evidence.js');
+  const { contractReviewEvidence } = await import('../kit/requirement-judge/contract-review.js');
+  const { readSimSummaries, simSummariesInText } = await import('../kit/requirement-judge/sim-evidence.js');
+  const heads = prs.map(n => ({ pr: n, head: statuses.get(n)!.head }));
+  let reviewCoreClear = true, securityClear = true;
+  const paths: string[] = [], focusedTests: string[] = [];
+  for (const { pr: n, head } of heads) {
+    const review = contractReviewEvidence(land.stateRoot, n, head);
+    if (review.error) throw new Error(review.error);
+    reviewCoreClear &&= !!review.reviewCoreClear;
+    securityClear &&= !!review.securityClear && !land.security(n, head).length;
+    paths.push(...(statuses.get(n)!.files ?? []));
+    const receipt = land.receipt(n, head);
+    if (receipt?.focusedExit === 0 && !receipt.red) focusedTests.push(...receipt.focused);
+  }
+  const sim = assessContractScenes(contract.value, { cellId: card.checklistId ?? card.id, criterion: '', e4Line: null, prs: heads },
+    { summaries: [...readSimSummaries(), ...heads.flatMap(({ pr: n }) => simSummariesInText(statuses.get(n)!.body))] });
+  const { simEvidenceLine } = await import('../judge-butler/done-when.js');
+  const eventReceipts = (board?.evidence && board ? board.evidence.split(/\r?\n/).flatMap(evidence => simEvidenceLine({ id: board.id, status: board.status, evidence }) ?? []) : []);
+  return settledFromContract(contract.value, contractEvidence(contract.value, {
+    sim, eventReceipts, paths, focusedTests, reviewCoreClear, securityClear,
+  }));
+}
+
+type CardSettlement = ReturnType<typeof settledFromContract> | { settled: 'unknown'; next: string };
+
+function taskCardLines(card: TaskCard, settlement?: CardSettlement): string[] {
   return [
     [card.id, card.status, card.seat ?? '-', card.checklistId ?? '-', card.createdAt, card.text].join('\t'),
     ...cardIdentityLines(card),
@@ -119,7 +168,7 @@ function taskCardLines(card: TaskCard): string[] {
     ...runLinkLine(card),
     ...(card.runId ? [taLaunchLine(card)] : []), // TA-LAUNCH-RESULT-LOOP — 발사마다 관측 한 줄(runId·칸·head·단계)
     ...liveMoveLines(card),
-    `다음 수: ${moveLine(card)}`,
+    settlement ? `Next: ${settlement.next ?? 'Settled'}` : `다음 수: ${moveLine(card)}`,
   ];
 }
 
@@ -212,9 +261,14 @@ export async function showTaskCard(id: string, opts: { json?: boolean }, deps: T
   try { salvage = await readCardSalvageBranch(card, deps.cardRunEvidence ?? {}); }
   catch (error) { salvage = { salvageBranch: null, readErrors: [error instanceof Error ? error.message : String(error)] }; }
   const salvageUnread = !salvage.salvageBranch && !!salvage.readErrors?.length;
-  if (opts.json) out(JSON.stringify({ card, nextMove: nextMoveFor(card), ...cardGoalEvidence(card, deps), salvageBranch: salvage.salvageBranch, ...(salvageUnread ? { salvageBranchUnread: true } : {}), ...(recycled.length ? { taRecycled: recycled } : {}) }));
+  const settlement = await prCardSettlement(card, deps.cardSettlementReads).catch((error): CardSettlement => {
+    const reason = error instanceof Error ? error.message : String(error);
+    debug.log('task-agent', 'pr-card-settlement-unavailable', { card: card.id, reason });
+    return { settled: 'unknown', next: `settlement evidence unavailable: ${reason}` };
+  });
+  if (opts.json) out(JSON.stringify({ card, settlement, nextMove: nextMoveFor(card), ...cardGoalEvidence(card, deps), salvageBranch: salvage.salvageBranch, ...(salvageUnread ? { salvageBranchUnread: true } : {}), ...(recycled.length ? { taRecycled: recycled } : {}) }));
   else {
-    for (const line of taskCardLines(card)) out(line);
+    for (const line of taskCardLines(card, settlement)) out(line);
     for (const outcome of recycled) out(taRecycleOutcomeLine(outcome)); // 부착 상태 네 갈래 표시(JUD-C #129833 mustFix 1)
     if (card.parentHost) out(`부모 호스트: ${card.parentHost.host}${card.parentHost.pid ? ` (pid ${card.parentHost.pid})` : ''} · PR 까지만 — 병합은 HQ${card.parentHost.log ? ` · 로그 ${card.parentHost.host}:${card.parentHost.log}` : ''}`);
     if (salvage.salvageBranch) out(`수확 가지: ${salvage.salvageBranch} (draft PR 대신)`);

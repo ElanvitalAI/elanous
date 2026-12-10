@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-REVIEW-LOOP-F2C428287E833B12-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 ELAN-GAP-REVIEW-LOOP-F2C428287E833B12 (this PR)",
+      "reason": "review-loop declares slot-reclaim in agent.yaml, exposes elan.organChoices/choices from review-loop-kind.ts observe(), and implements ReviewSlotLedger.reclaimOrphaned; replays running=0 & free=0 & 58 waiting & settle(44480,44429), reclaims orphan slots to move review_waiting down, and stops brain naming slot-reclaim (C1, E1, U1 across seeds 1..5)"
+    }
+  }
+}

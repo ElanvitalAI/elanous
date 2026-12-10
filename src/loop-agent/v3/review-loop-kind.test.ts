@@ -12,7 +12,8 @@ import { tickAgent } from '../runtime.js';
 import { withPolicies } from '../policy-context.js';
 import type { AgentBody, BodyCtx, Observation } from '../runtime.js';
 import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triagePath, writeTriageFile, type ReviewLoopDeps } from './review-loop-kind.js';
-import { emptyReviewLoopState, readReviewLoopState, writeReviewLoopState } from '../../kit/review-loop/index.js';
+import { ReviewSlotLedger } from '../../agent-substrate/review-runner-guard.js';
+import { emptyReviewLoopState, readReviewLoopState, withReviewLoopStateLock, writeReviewLoopState } from '../../kit/review-loop/index.js';
 import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 
 const policies = loadCard('review-loop').policies;
@@ -83,7 +84,8 @@ test('retry-exhausted wait remains visible after its incident has been recorded'
   writeReviewLoopState(w.home, state);
   const { obs, planned } = await w.tick();
   expect(planned).toEqual([]);
-  expect(obs.kpi).toBe(1);
+  // REVIEW-WAITING-KPI-DEAD-ROWS (#44423): a retry-exhausted head is a dead row, not review_waiting — it stays visible in the facts
+  expect(obs.kpi).toBe(0);
   expect(obs.facts.some(line => line.includes(`#${pr}`) && line.includes('결과 없는 리뷰 2회'))).toBe(true);
   expect(obs.incidents ?? []).toEqual([]);
 });
@@ -374,4 +376,169 @@ test('settling a successful fallback clears only the actual reviewer overload st
   expect(settled.settled[k(pr, head)]?.reviewer).toBe('terra');
   expect(settled.overload['claude-acp']).toEqual(state.overload['claude-acp']);
   expect(settled.overload.terra?.streak).toBe(0); // 출처: #43690 · successful reviewer has no consecutive overloads.
+});
+
+describe('review loop death root (REVIEW-LOOP-SLOT-RECLAIM · REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE · 12-09)', () => {
+  test('a slot held by a dead pid with a stale heartbeat is reclaimed by freeSlots — the loop never counts it as occupied', () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-loop-slot-reclaim-')); dirs.push(root);
+    const slots = join(root, 'slots');
+    const deps = liveReviewLoopDeps({ stateRoot: join(root, 'state'), card: loadCard('review-loop') }, {
+      slotRoot: slots, reviewCap: () => 2, resolveRepo: () => ({ root: null, slug: null }), now: () => now.getTime(),
+    });
+    const { hostname } = require('node:os') as typeof import('node:os');
+    const hold = (n: number, heartbeatAt: number, pid: number) => {
+      mkdirSync(join(slots, `${n}.d`), { recursive: true });
+      writeFileSync(join(slots, `${n}.d`, 'owner.json'), JSON.stringify({ ledger: 'review-slot-ledger/v1', token: `tok${n}`, pr: String(51300 + n), head: headOf(51300 + n), seat: 'REVIEW-LOOP', engine: 'terra', host: hostname(), pid, acquiredAt: heartbeatAt, heartbeatAt }));
+    };
+    hold(1, now.getTime() - 5 * 3_600_000, 2_147_483_000); // dead tick pid · 5 h old heartbeat (12-09 09:36 → 14:2x)
+    hold(2, now.getTime() - 5 * 3_600_000, 2_147_483_001);
+    expect(deps.freeSlots()).toBe(2);
+    expect(existsSync(join(slots, '1.d'))).toBe(false); // archived, not deleted
+    hold(1, now.getTime() - 60_000, 2_147_483_002); // fresh heartbeat = a live holder on another tick → still occupied
+    expect(deps.freeSlots()).toBe(1);
+  });
+
+  test('the cap lowered under held slots: stale dirs above today\'s width (3.d–10.d at cap 2) are reclaimed too', () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-loop-slot-width-')); dirs.push(root);
+    const slots = join(root, 'slots');
+    const deps = liveReviewLoopDeps({ stateRoot: join(root, 'state'), card: loadCard('review-loop') }, {
+      slotRoot: slots, reviewCap: () => 2, resolveRepo: () => ({ root: null, slug: null }), now: () => now.getTime(),
+    });
+    const { hostname } = require('node:os') as typeof import('node:os');
+    for (let n = 3; n <= 10; n++) {
+      mkdirSync(join(slots, `${n}.d`), { recursive: true });
+      writeFileSync(join(slots, `${n}.d`, 'owner.json'), JSON.stringify({ ledger: 'review-slot-ledger/v1', token: `w${n}`, pr: String(51350 + n), head: headOf(51350 + n), seat: 'REVIEW-LOOP', engine: 'terra', host: hostname(), pid: 2_147_483_100 + n, acquiredAt: now.getTime() - 5 * 3_600_000, heartbeatAt: now.getTime() - 5 * 3_600_000 }));
+    }
+    expect(deps.freeSlots()).toBe(2);
+    for (let n = 3; n <= 10; n++) expect(existsSync(join(slots, `${n}.d`))).toBe(false);
+  });
+
+  test('observe never writes back a stale whole state — a run recorded by another tick during observe survives', async () => {
+    const pr = 51400; const head = headOf(pr); const w = world([{ pr, head }], { freeSlots: 0 });
+    const other = { pr: 51401, head: headOf(51401), runKey: k(51401, headOf(51401)), reviewer: 'terra' as const, token: 'tother', pid: 4242, startedAt: now.toISOString(), attempt: 1, log: join(w.home, 'runs', 'other.log') };
+    const landRows = w.deps.landRows;
+    w.deps.landRows = () => { // another tick records its run while this observe is still measuring
+      const s = readReviewLoopState(w.home); s.runs.push(other); writeReviewLoopState(w.home, s);
+      return landRows();
+    };
+    await w.tick();
+    expect(w.state().runs.map(r => r.pr)).toContain(51401);
+  });
+});
+
+describe('review loop state lock (REVIEW-LOOP-STATE-LOCK · #44647 review core ①②)', () => {
+  test('another writer inside the lock between observe\'s fresh read and write → observe waits · that run survives', async () => {
+    const pr = 51500; const head = headOf(pr); const w = world([{ pr, head }], { freeSlots: 0 });
+    mkdirSync(w.home, { recursive: true });
+    const signal = join(w.home, 'child-in-lock');
+    const script = join(w.home, 'writer.ts');
+    writeFileSync(script, `
+      import { withReviewLoopStateLock, readReviewLoopState, writeReviewLoopState } from ${JSON.stringify(join(import.meta.dir, '../../kit/review-loop/index.ts'))};
+      import { writeFileSync } from 'node:fs';
+      const home = process.argv[2];
+      withReviewLoopStateLock(home, () => {
+        const s = readReviewLoopState(home);
+        writeFileSync(${JSON.stringify(signal)}, '1');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000); // observe arrives here and must wait (the child writes the state it read before observe)
+        s.runs.push({ pr: 51501, head: '${headOf(51501)}', runKey: '51501@x', reviewer: 'terra', token: 'tw', pid: 4343, startedAt: new Date().toISOString(), attempt: 1, log: 'w.log' });
+        writeReviewLoopState(home, s);
+      });
+    `);
+    const child = Bun.spawn(['bun', script, w.home]);
+    const deadline = Date.now() + 20_000;
+    while (!existsSync(signal) && Date.now() < deadline) await Bun.sleep(10);
+    expect(existsSync(signal)).toBe(true);
+    await w.tick();
+    await child.exited;
+    expect(w.state().runs.map(r => r.pr)).toContain(51501);
+    expect(w.state().kpi?.review_waiting).toBe(1); // observe wrote after the child, on a fresh read — neither write lost
+  });
+
+  test('two processes × 40 locked read-modify-writes → 80 runs, none lost', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-loop-lock-race-')); dirs.push(root);
+    const home = join(root, 'home'); mkdirSync(home, { recursive: true });
+    writeReviewLoopState(home, emptyReviewLoopState());
+    const script = join(root, 'w.ts');
+    writeFileSync(script, `
+      import { withReviewLoopStateLock, readReviewLoopState, writeReviewLoopState } from ${JSON.stringify(join(import.meta.dir, '../../kit/review-loop/index.ts'))};
+      const [home, id] = process.argv.slice(2);
+      for (let n = 0; n < 40; n++) withReviewLoopStateLock(home, () => {
+        const s = readReviewLoopState(home);
+        s.runs.push({ pr: Number(id) * 1000 + n, head: 'h', runKey: id + '-' + n, reviewer: 'terra', token: null, pid: null, startedAt: '', attempt: 1, log: '' });
+        writeReviewLoopState(home, s);
+      }, { waitMs: 60_000 });
+    `);
+    const kids = ['1', '2'].map(id => Bun.spawn(['bun', script, home, id]));
+    await Promise.all(kids.map(k => k.exited));
+    expect(readReviewLoopState(home).runs.length).toBe(80);
+  }, 120_000);
+
+  test('a retry reset planned on an old failure never wipes a newer failure recorded during observe (compare-and-set)', async () => {
+    const pr = 51600; const head = headOf(pr); const key = k(pr, head);
+    const w = world([{ pr, head }], { freeSlots: 0 });
+    const old = new Date(now.getTime() - 2 * 3_600_000).toISOString(); const newer = new Date(now.getTime() - 60_000).toISOString();
+    const s0 = w.state(); s0.retries[key] = 2; s0.retryFailedAt = { [key]: old }; writeReviewLoopState(w.home, s0);
+    w.deps.overCap = () => { // runs after the plan classified the reset → another writer records a newer failure
+      withReviewLoopStateLock(w.home, () => { const s = readReviewLoopState(w.home); s.retries[key] = 1; (s.retryFailedAt ??= {})[key] = newer; writeReviewLoopState(w.home, s); });
+      return null;
+    };
+    await w.tick();
+    expect(w.state().retryFailedAt?.[key]).toBe(newer);
+    expect(w.state().retries[key]).toBe(1);
+  });
+
+  test('control: with no concurrent change the expired reset applies', async () => {
+    const pr = 51601; const head = headOf(pr); const key = k(pr, head);
+    const w = world([{ pr, head }], { freeSlots: 0 });
+    const s0 = w.state(); s0.retries[key] = 2; s0.retryFailedAt = { [key]: new Date(now.getTime() - 2 * 3_600_000).toISOString() }; writeReviewLoopState(w.home, s0);
+    await w.tick();
+    expect(w.state().retries[key]).toBeUndefined();
+  });
+
+  test('slot-reclaim frees orphan/dead slots when running=0 & free=0 with 58 waiting PRs and exposes organChoices', async () => {
+    const slotRoot = mkdtempSync(join(tmpdir(), 'review-slots-reclaim-')); dirs.push(slotRoot);
+    const stateRoot = mkdtempSync(join(tmpdir(), 'review-slots-state-')); dirs.push(stateRoot);
+    const resultsDir = join(stateRoot, 'results'); mkdirSync(resultsDir, { recursive: true });
+    let clockMs = now.getTime();
+    const deadPid = 999999;
+    // Occupy both cap=2 slots with recent heartbeat (< 15m) held by an orphan REVIEW-LOOP token whose run is absent
+    const orphanLedger = new ReviewSlotLedger({
+      root: slotRoot, stateRoot, capOverride: () => 2, now: () => clockMs, host: 'sim-host', pid: deadPid, pidAlive: () => false,
+    });
+    expect(orphanLedger.acquire({ pr: '44001', head: headOf(44001), seat: 'REVIEW-LOOP', engine: 'terra' }).status).toBe('acquired');
+    expect(orphanLedger.acquire({ pr: '44002', head: headOf(44002), seat: 'REVIEW-LOOP', engine: 'claude-acp' }).status).toBe('acquired');
+
+    const waits = Array.from({ length: 58 }, (_, i) => ({ pr: 44400 + i, head: headOf(44400 + i) }));
+    const live = liveReviewLoopDeps({ stateRoot, card: loadCard('review-loop') }, {
+      slotRoot,
+      reviewCap: () => 2,
+      now: () => clockMs,
+    });
+    const started: number[] = [];
+    const deps: ReviewLoopDeps = {
+      ...live,
+      authorFamilies: () => ['sim-family'],
+      identityKey: () => null,
+      sameIdentity: (_pr, a, b) => a === b,
+      landQueueP0: () => new Set(),
+      overCap: () => null,
+      landRows: () => waits.map((w, i) => ({ at: new Date(clockMs - (60 - i) * 60_000).toISOString(), pr: w.pr, head: w.head, event: 'decision', cls: 'review-required' })),
+      decide: pr => ({ pr, primary: 'terra', reviewer: 'terra', order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: 'terra' }),
+      result: () => null,
+      start: pr => { started.push(pr); return { ok: true, token: `tok-${pr}`, pid: 8000 + pr }; },
+      post: () => null,
+    };
+    expect(deps.freeSlots()).toBe(0);
+    const card = loadCard('review-loop');
+    const body = createReviewLoopBody({ stateRoot, card }, deps);
+    const mem = fileAgentMemory(stateRoot, card.id, card.supervisor);
+    const ports = { memory: mem, post: () => 1, beat: () => {}, llm: null };
+    const r1 = await tickAgent(card, body, ports, new Date(clockMs));
+    expect(r1.acted).toEqual(['slot-reclaim:review-acp-slots']);
+    expect(deps.freeSlots()).toBe(2);
+    clockMs += 2 * 60_000;
+    const r2 = await tickAgent(card, body, ports, new Date(clockMs));
+    expect(r2.acted.filter(a => a.startsWith('review:'))).toHaveLength(2);
+    expect(started.length).toBe(2);
+  });
 });

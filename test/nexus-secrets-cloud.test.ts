@@ -1,7 +1,7 @@
 // NEXUS · cloud secret backend tests (Phase N-3.5 PR υ)
 //
 // Each backend is tested via injected stubs:
-//   - Keychain + 1Password — stub `runCli` (CLI-driven backends)
+//   - Keychain — stub `runCli` (CLI-driven backend)
 //   - AWS + GCP — stub `clientFactory` (SDK-driven backends)
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
@@ -9,7 +9,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createKeychainBackend, deleteKeychainIndex } from '../src/nexus/config/secrets/keychain-backend.js';
-import { createOnePasswordBackend } from '../src/nexus/config/secrets/onepassword-backend.js';
 import { createAwsBackend } from '../src/nexus/config/secrets/aws-backend.js';
 import { createGcpBackend } from '../src/nexus/config/secrets/gcp-backend.js';
 import { makeStubRunCli } from '../src/nexus/config/secrets/cli-helper.js';
@@ -135,83 +134,6 @@ describe('KeychainBackend (stubbed security CLI)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// OnePasswordBackend — stubbed `op` CLI
-// ---------------------------------------------------------------------------
-
-describe('OnePasswordBackend (stubbed op CLI)', () => {
-  function makeOp(stub: Record<string, (cmd: string[]) => { exitCode: number; stdout?: string; stderr?: string }>) {
-    return createOnePasswordBackend({
-      vault: 'Personal',
-      runCliImpl: makeStubRunCli(Object.fromEntries(Object.entries(stub).map(([k, fn]) => [k, async (cmd) => {
-        const r = fn(cmd);
-        return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', exitCode: r.exitCode };
-      }])) as Record<string, (cmd: string[]) => Promise<{ stdout: string; stderr: string; exitCode: number }>>),
-    });
-  }
-
-  test('isAvailable=false when vault empty', async () => {
-    const back = createOnePasswordBackend({ vault: '' });
-    expect((await back.isAvailable()).ok).toBe(false);
-  });
-
-  test('isAvailable ok with op installed', async () => {
-    const back = makeOp({ op: (cmd) => cmd.includes('--version') ? { exitCode: 0, stdout: '2.30.0' } : { exitCode: 0 } });
-    expect((await back.isAvailable()).ok).toBe(true);
-  });
-
-  test('isAvailable=false when op CLI missing', async () => {
-    const back = makeOp({ op: () => ({ exitCode: 127, stderr: 'op: command not found' }) });
-    const r = await back.isAvailable();
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain('op');
-  });
-
-  test('get reads via op://vault/id/credential', async () => {
-    let captured: string[] = [];
-    const back = makeOp({
-      op: (cmd) => {
-        if (cmd[1] === 'read') {
-          captured = cmd;
-          return { exitCode: 0, stdout: 'TOKEN-Y\n' };
-        }
-        return { exitCode: 1 };
-      },
-    });
-    expect(await back.get('mySecret')).toBe('TOKEN-Y');
-    expect(captured).toContain('op://Personal/mySecret/credential');
-  });
-
-  test('set tries edit first, falls back to create', async () => {
-    let calls: string[][] = [];
-    const back = makeOp({
-      op: (cmd) => {
-        calls.push(cmd);
-        if (cmd[1] === 'item' && cmd[2] === 'edit') return { exitCode: 1, stderr: 'not found' };
-        if (cmd[1] === 'item' && cmd[2] === 'create') return { exitCode: 0 };
-        return { exitCode: 1 };
-      },
-    });
-    await back.set('newId', 'NEW-VAL');
-    expect(calls.length).toBe(2);
-    expect(calls[0][2]).toBe('edit');
-    expect(calls[1][2]).toBe('create');
-  });
-
-  test('list parses JSON titles', async () => {
-    const back = makeOp({
-      op: (cmd) => cmd.includes('list')
-        ? { exitCode: 0, stdout: JSON.stringify([{ title: 'a' }, { title: 'b' }]) }
-        : { exitCode: 0 },
-    });
-    expect((await back.list()).sort()).toEqual(['a', 'b']);
-  });
-
-  test('delete returns true on exit 0', async () => {
-    const back = makeOp({ op: (cmd) => cmd[2] === 'delete' ? { exitCode: 0 } : { exitCode: 0 } });
-    expect(await back.delete('id')).toBe(true);
-  });
-});
 
 // ---------------------------------------------------------------------------
 // AWS Secrets Manager backend — stubbed client
@@ -390,7 +312,7 @@ describe('runNexus boot · cloud backend registration', () => {
       detachForTesting: true,
       supervisorSpawnBackend: makeTestSpawnBackend(),
     });
-    expect(listBackendIds().sort()).toEqual(['1password', 'aws', 'file', 'gcp', 'keychain']);
+    expect(listBackendIds().sort()).toEqual(['aws', 'file', 'gcp', 'keychain']);
   });
 
   test('global.secrets.backend=keychain → useBackend keychain', async () => {

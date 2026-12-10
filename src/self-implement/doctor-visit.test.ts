@@ -363,6 +363,91 @@ describe('RUN-DOCTOR-LIVE-QUALITY-FU — 실제 checked append 경로가 typed i
   });
 });
 
+// ── ELAN-CANARY-MISSION-1 — 카나리 완주율 0 사고(주인·기한) ────────────────────
+// 칸 계약(doneCriterion): 완주율이 0이면 런 닥터가 주인·기한이 있는 사고를 만든다.
+// 위 QUALITY-FU 규율을 그대로 따른다 — mock 없이 실제 checked append 를 지나 원장 «바이트»를
+// 관측하고, 멱등(창마다 정확히 한 행)·비0 불감(below-threshold)·원장 부재(missing-ledger)를 함께 못박는다.
+describe('ELAN-CANARY-MISSION-1 — 완주율 0은 주인·기한이 있는 사고 한 행을 남긴다', () => {
+  const CANARY_RUN_ID = 'run-1a2b3c4d-0000-4000-8000-000000000001';
+  const WINDOW = '2026-12-08';
+  const OWNER = 'RUN-DOCTOR';
+  const DEADLINE = '2026-12-08T21:00:00.000Z';
+
+  /** 빈 원장 파일 — 사고 함수는 이미 있는 원장에만 붙는다(조용히 새 원장을 만들지 않는다). */
+  function seedEmptyLedger(dir: string, runId: string): void {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(runLedgerPath(runId, dir), '', 'utf8');
+  }
+
+  test('완주율 0은 owner·deadline·rate·window가 담긴 doctor-visit 행을 실제 원장에 남긴다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'canary-zero-'));
+    try {
+      seedEmptyLedger(dir, CANARY_RUN_ID);
+      const result = doctorVisitModule.recordCanaryZeroRateIncident({
+        runId: CANARY_RUN_ID, window: WINDOW, completionRate: 0, owner: OWNER, deadline: DEADLINE, dir,
+      });
+      expect(result.status).toBe('recorded');
+      const rows = readFileSync(runLedgerPath(CANARY_RUN_ID, dir), 'utf8').split('\n').filter(Boolean);
+      expect(rows.length).toBe(1);
+      const appended = JSON.parse(rows.at(-1)!) as { runId: string; event: string;
+        data: { from: string; symptom: string; rate: number; owner: string; deadline: string; window: string } };
+      expect(appended.event).toBe('doctor-visit');
+      expect(appended.runId).toBe(CANARY_RUN_ID);
+      expect(appended.data.from).toBe('auto');
+      expect(appended.data.symptom).toBe('canary-zero-rate');
+      expect(appended.data.rate).toBe(0);
+      expect(appended.data.owner).toBe(OWNER);
+      expect(appended.data.deadline).toBe(DEADLINE);
+      expect(appended.data.window).toBe(WINDOW);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('같은 창 재시도는 already-recorded 로 정확히 한 행을 유지하고, 다른 창은 한 행 더 남긴다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'canary-zero-idem-'));
+    try {
+      seedEmptyLedger(dir, CANARY_RUN_ID);
+      doctorVisitModule.recordCanaryZeroRateIncident({ runId: CANARY_RUN_ID, window: WINDOW, completionRate: 0, owner: OWNER, deadline: DEADLINE, dir });
+      const retry = doctorVisitModule.recordCanaryZeroRateIncident({ runId: CANARY_RUN_ID, window: WINDOW, completionRate: 0, owner: OWNER, deadline: DEADLINE, dir });
+      expect(retry.status).toBe('already-recorded');
+      let rows = readFileSync(runLedgerPath(CANARY_RUN_ID, dir), 'utf8').split('\n').filter(Boolean);
+      expect(rows.length).toBe(1);
+      const nextDay = doctorVisitModule.recordCanaryZeroRateIncident({ runId: CANARY_RUN_ID, window: '2026-12-09', completionRate: 0, owner: OWNER, deadline: '2026-12-09T21:00:00.000Z', dir });
+      expect(nextDay.status).toBe('recorded');
+      rows = readFileSync(runLedgerPath(CANARY_RUN_ID, dir), 'utf8').split('\n').filter(Boolean);
+      expect(rows.length).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('완주율이 0이 아니면 below-threshold — 어떤 행도 남지 않는다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'canary-nonzero-'));
+    try {
+      seedEmptyLedger(dir, CANARY_RUN_ID);
+      const result = doctorVisitModule.recordCanaryZeroRateIncident({ runId: CANARY_RUN_ID, window: WINDOW, completionRate: 0.5, owner: OWNER, deadline: DEADLINE, dir });
+      expect(result.status).toBe('below-threshold');
+      const bytes = readFileSync(runLedgerPath(CANARY_RUN_ID, dir), 'utf8');
+      expect(bytes.trim()).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('원장이 없는 runId 는 missing-ledger — 사고도 원장도 지어내지 않는다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'canary-noleg-'));
+    try {
+      const result = doctorVisitModule.recordCanaryZeroRateIncident({ runId: CANARY_RUN_ID, window: WINDOW, completionRate: 0, owner: OWNER, deadline: DEADLINE, dir });
+      expect(result.status).toBe('missing-ledger');
+      const path = runLedgerPath(CANARY_RUN_ID, dir);
+      expect(existsSync(path) ? readFileSync(path, 'utf8').trim() : '').toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('RUN-DOCTOR-LIVE 0.2.36 F3 — recordDoctorComparison caller가 typed 거부·불일치를 삼키지 않는다', () => {
   const RUN_ID = 'run-0a1b2c3d-4e5f-4a7b-8c9d-0e1f2a3b4c5d';
   const JUDGMENT = { timestamp: '2026-10-22T10:00:00.000Z', result: 'agree' };

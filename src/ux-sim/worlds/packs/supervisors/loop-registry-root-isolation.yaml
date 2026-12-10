@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LOOP-ROOT-INVALID-ISOLATED
+    module: src/ux-sim/sim-world/supervisors/loop-registry-root-isolation.ts
+  - id: LOOP-ROOT-ALL-VALID
+    module: src/ux-sim/sim-world/supervisors/loop-registry-root-isolation.ts
+  - id: LOOP-ROOT-EVENT
+    module: src/ux-sim/sim-world/supervisors/loop-registry-root-isolation.ts

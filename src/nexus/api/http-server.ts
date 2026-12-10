@@ -5075,6 +5075,7 @@ retry.addEventListener('click',async()=>{
       policy: runtime.policy,
       graphRunsDir: join(instanceRoot, "graph-runs"),
       syncAsks: runtime.syncAsks,
+      snapshot: runtime.snapshot,
     });
     if (answer) return answer;
   }

@@ -64,7 +64,9 @@ export interface StageCapPolicy {
    *  binding bottleneck — the up rule then fires at waiting ÷ slots > waitPerSlotUp and steps by the queue. */
   /** holdDown (SLOTS-SMART-MERGE-AWARE): behind the target with a queue → the down rule never shrinks (fewer slots cannot raise the
    *  hourly output · a loss goes to the author's case either way). */
-  readonly behind: { readonly gapRatio: number; readonly waitPerSlotUp: number; readonly target: 'lands_per_hour' | 'greens_per_hour'; readonly holdDown: boolean };
+  /** stepUpOnQueue (STAGE-SLOTS-TEST-CAP-FLOOR): behind the target with any unit waiting for the sustain window → step up whatever
+   *  waiting ÷ slots says (a far-behind stage with a queue never holds) · absent = false. */
+  readonly behind: { readonly gapRatio: number; readonly waitPerSlotUp: number; readonly target: 'lands_per_hour' | 'greens_per_hour'; readonly holdDown: boolean; readonly stepUpOnQueue?: boolean };
   /** Review only: concurrent reviews per unblocked reviewer half (graphs/policies/review-mix.yaml terra · claude-acp). */
   readonly perReviewerSlots: number | null;
   /** PIPELINE-RNR-ONE-STREAM: the knob whose value in force is this stage's ceiling (COS decides it · graphs/contracts/pipeline.yaml
@@ -134,7 +136,8 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
       },
       silence: { incidentAfterMin: num(sil, 'incident_after_min', `${p}.silence.incident_after_min`, 1), owner: str(sil, 'owner', `${p}.silence.owner`), severity: str(sil, 'severity', `${p}.silence.severity`) },
       behind: { gapRatio: num(beh, 'gap_ratio', `${p}.behind_target.gap_ratio`, 0, 1), waitPerSlotUp: num(beh, 'wait_per_slot_up', `${p}.behind_target.wait_per_slot_up`, 0), target,
-        holdDown: (() => { const h = beh?.hold_down; if (h === undefined) return false; if (typeof h !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.behind_target.hold_down`); return h; })() },
+        holdDown: (() => { const h = beh?.hold_down; if (h === undefined) return false; if (typeof h !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.behind_target.hold_down`); return h; })(),
+        ...(() => { const q = beh?.step_up_on_queue; if (q === undefined) return {}; if (typeof q !== 'boolean') throw new Error(`stage-slots policy: invalid ${p}.behind_target.step_up_on_queue`); return { stepUpOnQueue: q }; })() },
       perReviewerSlots: stage === 'review' ? num(s, 'per_reviewer_slots', `${p}.per_reviewer_slots`, 1) : null,
       ceilingKnob: (() => {
         const k = s.ceiling_knob as Record<string, unknown> | undefined;
@@ -416,10 +419,16 @@ export function ratchetOrder(open: LanePlan['open'], n: number): string[] {
 
 // ── the cap plan ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type StageCapBlock = 'no-signal' | 'cooldown' | 'ceiling' | 'floor' | 'host-room' | 'gh-budget';
+// REVIEW-LOOP-HOL-ROUND-CAP: `reviewer-slots` = the review stage's room bound — reviewer halves × per-reviewer slots (the FAST
+// window's setting) — never hosts: labelled `host-room` it read as a host shortage (spot VMs for a reviewer-setting bound).
+export type StageCapBlock = 'no-signal' | 'cooldown' | 'ceiling' | 'floor' | 'host-room' | 'reviewer-slots' | 'gh-budget';
 export interface StageCapPlan {
   readonly stage: Stage;
   readonly cap: number;
+  /** Slot demand before applying the lane-room bound. */
+  readonly requestedCap?: number;
+  readonly queueDepth?: number;
+  readonly signalAgeMin?: number;
   readonly prev: number;
   readonly delta: number;
   /** Why the pressure rule wanted a change it could not make (or why no rule could judge). */
@@ -454,6 +463,8 @@ export function planStageCap(input: {
   activeTick?: ActiveTick | null;
   /** THROUGHPUT-FAST-MODE: an open FAST window (kit/stage-slots/fast.ts) · null/absent = the normal rules. */
   fast?: FastWindow | null;
+  /** REVIEW-LOOP-HOL-ROUND-CAP: how the room was made (review: «2 리뷰어 × 10 (FAST)») — named in the bound's why · absent = none. */
+  roomWhy?: string;
 }): StageCapPlan {
   const p = input.policy; const now = input.now;
   const prev = input.current ?? p.start;
@@ -470,8 +481,11 @@ export function planStageCap(input: {
   const conflicts = win.reduce((n, s) => n + conflictsOf(s, p.conflictClasses), 0);
   const attempts = win.reduce((n, s) => n + s.done, 0) + conflicts;
   const conflictRate = attempts ? round2(conflicts / attempts) : null;
-  const waitPerSlot = fresh ? round2(fresh.waiting / Math.max(1, fresh.cap)) : null;
-  const base = { stage: input.stage, prev, waitPerSlot, conflictRate, attempts };
+  // STAGE-SLOTS-TEST-CAP-FLOOR (12-09 08:32Z: «대기 3 ÷ 슬롯 10» with the cap in force 1): a consumer that read a stale snapshot
+  // writes its own fallback room as `cap` (10–26) — the slots that actually bound the queue are at most the cap in force.
+  const slotsOf = (s: StageSignal): number => Math.max(1, Math.min(s.cap, prev));
+  const waitPerSlot = fresh ? round2(fresh.waiting / slotsOf(fresh)) : null;
+  const base = { stage: input.stage, prev, waitPerSlot, conflictRate, attempts, ...(latest ? { queueDepth: latest.waiting, signalAgeMin: Math.max(0, (now - latest.at) / MIN) } : {}) };
   // The lane bound applies whatever the rule says: never more slots than the remote hosts can check (msb1 full → fewer).
   const roomLabel: Record<Stage, string> = {
     land: '원격 착지 레인',
@@ -481,18 +495,21 @@ export function planStageCap(input: {
     release: '발행 슬롯 상한',
     author: 'author concurrency limit',
   };
+  // REVIEW-LOOP-HOL-ROUND-CAP: the room's real binding constraint — the review stage's room is the reviewer setting, not hosts.
+  const roomBlock: StageCapBlock = input.stage === 'review' ? 'reviewer-slots' : 'host-room';
+  const roomTxt = input.roomWhy ? ` = ${input.roomWhy}` : '';
   const bound = (want: number, why: string, blocked?: StageCapBlock): StageCapPlan => {
     const c = clamp(want);
     if (c > input.laneRoom) {
       const cap = Math.max(0, Math.min(c, input.laneRoom));
-      return { ...base, cap, delta: cap - prev, blocked: 'host-room', why: `${why} — ${roomLabel[input.stage]} 여유 ${input.laneRoom} 슬롯에서 멈춤` };
+      return { ...base, cap, requestedCap: c, delta: cap - prev, blocked: roomBlock, why: `${why} — ${roomLabel[input.stage]} 여유 ${input.laneRoom}${roomTxt} 슬롯에서 멈춤` };
     }
     return { ...base, cap: c, delta: c - prev, ...(blocked ? { blocked } : {}), why };
   };
   const tp = input.throughput ?? null;
   const behind = isBehind(tp, p.behind.gapRatio);
   const tpTxt = tp ? ` · 시간당 ${tp.measured}/${tp.target}${behind ? ' (목표 미달 큼)' : ''}` : '';
-  const head = `대기 ${fresh ? `${fresh.waiting} ÷ 슬롯 ${fresh.cap} = ${waitPerSlot}` : '?'} (목표 ≤ ${behind ? p.behind.waitPerSlotUp : p.waitPerSlotUp}) · 충돌 거절 ${conflictRate === null ? '?' : `${Math.round(conflictRate * 100)}%`} (${conflicts}/${attempts} · 목표 ≤ ${Math.round(p.conflictRateDown * 100)}%)${tpTxt}`;
+  const head = `대기 ${fresh ? `${fresh.waiting} ÷ 슬롯 ${slotsOf(fresh)} = ${waitPerSlot}` : '?'} (목표 ≤ ${behind ? p.behind.waitPerSlotUp : p.waitPerSlotUp}) · 충돌 거절 ${conflictRate === null ? '?' : `${Math.round(conflictRate * 100)}%`} (${conflicts}/${attempts} · 목표 ≤ ${Math.round(p.conflictRateDown * 100)}%)${tpTxt}`;
   // No fresh signal: nothing can judge the pressure — never pin the floor (11-30 17:43: land cap 1 «no-signal» for 43 min with 6
   // ready). Hold the last judged cap, never under start: start is the policy's neutral count when the pressure is unknown.
   if (!fresh) {
@@ -522,17 +539,20 @@ export function planStageCap(input: {
   if (fast && fresh.waiting > prev) {
     if (input.ghShareLeft !== null && input.ghShareLeft < p.ghMinShareLeft) return bound(prev, `${head}${fastTxt} — GitHub 예산 남은 몫 ${Math.round(input.ghShareLeft * 100)}% < ${Math.round(p.ghMinShareLeft * 100)}%`, 'gh-budget');
     if (prev >= p.ceiling) return bound(prev, `${head}${fastTxt} — 상한 ${p.ceiling}`, 'ceiling');
-    if (prev >= input.laneRoom) return bound(prev, `${head}${fastTxt}`, 'host-room');
+    if (prev >= input.laneRoom) return bound(prev, `${head}${fastTxt} — ${roomLabel[input.stage]} 여유 ${input.laneRoom}${roomTxt}`, roomBlock);
     return bound(fresh.waiting, `${head}${fastTxt} → 슬롯 +${Math.min(fresh.waiting, p.ceiling, input.laneRoom) - prev} (FAST · 대기 전부)`);
   }
-  if (sustainedOver(effectiveSignals, now, p.sustainMin, p.signalMaxAgeMin, (s) => s.waiting / Math.max(1, s.cap) > upAt)) {
+  // STAGE-SLOTS-TEST-CAP-FLOOR: far behind the target with a queue the whole window → up regardless of the per-slot rate (12-09: test
+  // cap 1 held «그대로» at 4/50 lands/h with 3–6 pregates waiting · the lane closed msb1/minim5 as «not needed for the slot count»).
+  const queueUp = behind && p.behind.stepUpOnQueue === true;
+  if (sustainedOver(effectiveSignals, now, p.sustainMin, p.signalMaxAgeMin, (s) => (queueUp && s.waiting > 0) || s.waiting / slotsOf(s) > upAt)) {
     if (cooling) return bound(prev, `${head} ${p.sustainMin}분 지속 — 직전 변경 ${Math.round((now - input.lastChangeAt!) / MIN)}분 전(${p.cooldownMin}분에 한 걸음)`, 'cooldown');
     if (input.ghShareLeft !== null && input.ghShareLeft < p.ghMinShareLeft) return bound(prev, `${head} ${p.sustainMin}분 지속 — GitHub 예산 남은 몫 ${Math.round(input.ghShareLeft * 100)}% < ${Math.round(p.ghMinShareLeft * 100)}%`, 'gh-budget');
     if (prev >= p.ceiling) return bound(prev, `${head} ${p.sustainMin}분 지속 — 상한 ${p.ceiling}`, 'ceiling');
-    if (prev >= input.laneRoom) return bound(prev, `${head} ${p.sustainMin}분 지속`, 'host-room');
     // stepUp null = one jump to the slots the queue needs at the target rate (⌈waiting ÷ up bar⌉ · at least +1).
     const step = p.stepUp === null ? Math.max(1, Math.ceil(fresh.waiting / Math.max(1, upAt)) - prev)
       : behind ? Math.max(p.stepUp, Math.ceil(fresh.waiting / Math.max(1, p.waitPerSlotUp)) - prev) : p.stepUp;
+    if (prev >= input.laneRoom) return { ...bound(prev, `${head} ${p.sustainMin}분 지속 — ${roomLabel[input.stage]} 여유 ${input.laneRoom}${roomTxt}`, roomBlock), requestedCap: clamp(prev + step) };
     const shown = Math.min(step, p.ceiling - prev, Math.max(0, input.laneRoom - prev));
     return bound(prev + step, `${head} ${p.sustainMin}분 지속 → 슬롯 +${shown}${p.stepUp === null ? ' (대기 비례)' : ''}${behind ? ' (목표 연동)' : ''}`);
   }
@@ -558,6 +578,9 @@ export interface StageWaitDuration {
 }
 
 export interface StageSlotsSnapshotLand extends StageWaitDuration {
+  readonly requestedCap?: number;
+  readonly queueDepth?: number;
+  readonly signalAgeMin?: number;
   readonly wired?: true;
   readonly cap: number; readonly prev: number; readonly delta: number; readonly blocked: StageCapBlock | null; readonly why: string;
   readonly changedAt: string | null;
@@ -578,6 +601,9 @@ export interface StageSlotsSnapshotReview extends StageWaitDuration {
   readonly room: number; readonly reviewers: readonly string[];
 }
 export interface StageSlotsSnapshotStage extends StageWaitDuration {
+  readonly requestedCap?: number;
+  readonly queueDepth?: number;
+  readonly signalAgeMin?: number;
   readonly wired?: true;
   readonly cap: number; readonly prev: number; readonly delta: number; readonly blocked: StageCapBlock | null; readonly why: string;
   readonly changedAt: string | null; readonly lastGoodCap: number | null; readonly silence: StageSilence;
@@ -666,7 +692,7 @@ export function stageSlotsTick(input: {
     const changedAt = plan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: plan.waitPerSlot, conflictRate: plan.conflictRate };
     const silence = silenceOf(signals, input.now, p, input.landActiveTick);
-    stages.land = { waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why, changedAt, lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap, silence, kpi,
+    stages.land = { ...(plan.queueDepth !== undefined ? { queueDepth: plan.queueDepth, signalAgeMin: plan.signalAgeMin } : {}), ...(plan.requestedCap !== undefined ? { requestedCap: plan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why, changedAt, lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap, silence, kpi,
       lane: { open: lane.open, room: lane.room, roomAll: lane.roomAll, closed: lane.closed, dropped: lane.dropped }, ratchetHosts: ratchetOrder(lane.open, plan.cap) };
     lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);
   } else lines.push('착지 슬롯 미배선');
@@ -684,7 +710,7 @@ export function stageSlotsTick(input: {
     const changedAt = testPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: testPlan.waitPerSlot, conflictRate: testPlan.conflictRate };
     const silence = silenceOf(signals, input.now, tp);
-    stages.test = { waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
+    stages.test = { ...(testPlan.queueDepth !== undefined ? { queueDepth: testPlan.queueDepth, signalAgeMin: testPlan.signalAgeMin } : {}), ...(testPlan.requestedCap !== undefined ? { requestedCap: testPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
       cap: testPlan.cap, prev: testPlan.prev, delta: testPlan.delta, blocked: testPlan.blocked ?? null, why: testPlan.why, changedAt,
       lastGoodCap: testPlan.blocked === 'no-signal' ? prev.lastGood : testPlan.cap, silence, kpi, room,
       ...(testLane ? { lane: { open: testLane.open, room: testLane.room, roomAll: testLane.roomAll, closed: testLane.closed, dropped: testLane.dropped }, hostOrder: ratchetOrder(testLane.open, testPlan.cap) } : {}),
@@ -706,7 +732,7 @@ export function stageSlotsTick(input: {
     const changedAt = implPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: implPlan.waitPerSlot, conflictRate: implPlan.conflictRate };
     const silence = silenceOf(signals, input.now, ip);
-    stages.impl = { waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
+    stages.impl = { ...(implPlan.queueDepth !== undefined ? { queueDepth: implPlan.queueDepth, signalAgeMin: implPlan.signalAgeMin } : {}), ...(implPlan.requestedCap !== undefined ? { requestedCap: implPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
       cap: implPlan.cap, prev: implPlan.prev, delta: implPlan.delta, blocked: implPlan.blocked ?? null, why: implPlan.why, changedAt,
       lastGoodCap: implPlan.blocked === 'no-signal' ? prev.lastGood : implPlan.cap, silence, kpi, room,
       ...(implLane ? { lane: { open: implLane.open, room: implLane.room, roomAll: implLane.roomAll, closed: implLane.closed, dropped: implLane.dropped }, hostOrder: ratchetOrder(implLane.open, implPlan.cap) } : {}),
@@ -727,7 +753,8 @@ export function stageSlotsTick(input: {
     // Account bound: each unblocked reviewer half gives per_reviewer_slots · unmeasured this tick → the cap in force stands.
     const room = unblocked === null ? (prev.cap ?? r.start) : unblocked.length * r.perReviewerSlots;
     reviewPlan = planStageCap({ now: input.now, stage: 'review', policy: r, signals, current: prev.cap, lastChangeAt: prev.changedAt, lastGood: prev.lastGood, laneRoom: room,
-      ghShareLeft: null, throughput: input.throughput?.[r.behind.target] ?? null, fast });
+      ghShareLeft: null, throughput: input.throughput?.[r.behind.target] ?? null, fast,
+      roomWhy: unblocked === null ? '리뷰어 미측정 · 걸린 상한 유지' : `리뷰어 ${unblocked.length} × 리뷰어당 ${r.perReviewerSlots}${fast ? ' (FAST 설정)' : ''}` });
     const changedAt = reviewPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const silence = silenceOf(signals, input.now, r);
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: reviewPlan.waitPerSlot, overloadRate: reviewPlan.conflictRate };

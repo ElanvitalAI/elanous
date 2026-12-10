@@ -1,13 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readReceipt, redReceipts, retryHosts } from '../cli/land-graph-cli.js';
+import { hostsFor, resetResourceFactsCache, resolveFacts, resourceFacts } from '../kit/resource-facts/index.js';
 import { parseTrainSituations } from './train/adapt.js';
 import { codeOf } from './train/refusals.js';
 import { readBook } from './finisher.js';
 import { appendLedger, classifyLandExit, decide, readLedger, tickLand, type BaselineDiff, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
-import { guardErrorClass, legacyGuardError, nextHost, redVerdict, tscHostsFor, tscUnmeasuredCause as _tscCause } from './red-receipt.js';
+import { defaultRetryHosts, guardErrorClass, legacyGuardError, nextHost, redVerdict, tscHostsFor, tscUnmeasuredCause as _tscCause } from './red-receipt.js';
 
 const ORG = join(mkdtempSync(join(tmpdir(), 'rr-org-')), 'federation.yaml');
 writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
@@ -59,11 +60,11 @@ describe('guard error / host rotation', () => {
   });
   test('nextHost skips the timed-out host · tsc hosts rotate per attempt · config list validated', () => {
     expect(nextHost('msb1')).toBe('minim5');
-    expect(nextHost('minim5')).toBe('msb1');
+    expect(nextHost('minim5')).toBe('mbp');
     expect(tscHostsFor(0, ['minim5', 'msb1', 'mbp'])).toBe('minim5 msb1 mbp');
     expect(tscHostsFor(1, ['minim5', 'msb1', 'mbp'])).toBe('msb1 mbp minim5');
-    expect(retryHosts({}, 'minim5')).toEqual(['minim5', 'msb1', 'mbp']);
-    expect(retryHosts({ retryHosts: ['a;rm', 'b'] })).toEqual(['msb1', 'minim5', 'mbp']);
+    expect(retryHosts({}, 'minim5')).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
+    expect(retryHosts({ retryHosts: ['a;rm', 'b'] })).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
     expect(classifyLandExit(10, 'STOP tsc-preflight rc=2 (land-enqueue …)')).toBe('tsc-timeout');
     expect(classifyLandExit(10, 'STOP tsc-preflight rc=1 (land-enqueue …)')).toBe('tsc');
   });
@@ -249,4 +250,94 @@ test('tscUnmeasuredCause: reason · waited · runner tokens of the last unmeasur
     .toBe(' · reason=no-free-slot waited=120s runner=stale(land-checks-remote.ts)');
   expect(_tscCause('TSC_PREFLIGHT result=unmeasured reason=slots-unmeasured')).toBe(' · reason=slots-unmeasured');
   expect(_tscCause('STOP tsc-preflight rc=2')).toBe('');
+});
+
+describe('LAND-TSC-RETRY-HOST-INVALID: defaultRetryHosts derives from world ledger when policy omits retryHosts', () => {
+  const writeLedger = (path: string, events: readonly Record<string, unknown>[]) => {
+    writeFileSync(path, `${events.map(e => JSON.stringify(e)).join('\n')}\n`);
+  };
+
+  test('no policy retryHosts → facts.retryHosts is empty and defaultRetryHosts derives order from hostsFor("tsc")', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rr-retry-default-'));
+    try {
+      const ledger = join(dir, 'events.jsonl');
+      const policyFile = join(dir, 'policy.json');
+      writeFileSync(policyFile, JSON.stringify({}));
+      writeLedger(ledger, [
+        {
+          event: 'world-actor', at: '2026-12-09T00:00:00.000Z', by: 'loop:guardian',
+          actor: {
+            id: 'host:tsc-alpha', kind: 'host', mode: 'owner', registered: true, host: 'tsc-alpha', owner: 'RES',
+            meta: { roles: ['test', 'gate'], health: 'healthy', registryHealth: 'ready', priority: -2 },
+          },
+        },
+        {
+          event: 'world-actor', at: '2026-12-09T00:00:01.000Z', by: 'loop:guardian',
+          actor: {
+            id: 'host:tsc-beta', kind: 'host', mode: 'owner', registered: true, host: 'tsc-beta', owner: 'RES',
+            meta: { roles: ['test', 'gate'], health: 'healthy', registryHealth: 'ready', priority: -1 },
+          },
+        },
+      ]);
+      resetResourceFactsCache();
+      const facts = resourceFacts({ policyFile, ledgerPath: ledger, fresh: true });
+      expect(facts.retryHosts).toEqual([]);
+      const derived = defaultRetryHosts(facts);
+      expect(derived).toEqual(hostsFor('tsc', { facts }));
+      expect(derived.slice(0, 2)).toEqual(['tsc-alpha', 'tsc-beta']);
+
+      const resolved = resolveFacts({
+        policy: {},
+        actors: [
+          { id: 'host:tsc-alpha', kind: 'host', host: 'tsc-alpha', declaredState: 'live', state: 'live', reason: null, meta: { roles: ['test', 'gate'], health: 'healthy', registryHealth: 'ready', priority: -2 } },
+          { id: 'host:tsc-beta', kind: 'host', host: 'tsc-beta', declaredState: 'live', state: 'live', reason: null, meta: { roles: ['test', 'gate'], health: 'healthy', registryHealth: 'ready', priority: -1 } },
+        ],
+      });
+      expect(resolved.retryHosts).toEqual([]);
+      expect(defaultRetryHosts(resolved)).toEqual(hostsFor('tsc', { facts: resolved }));
+      expect(defaultRetryHosts(resolved).slice(0, 2)).toEqual(['tsc-alpha', 'tsc-beta']);
+    } finally {
+      resetResourceFactsCache();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('explicit policy retryHosts preserves order while filtering unroutable hosts via filterRoutable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rr-retry-policy-'));
+    try {
+      const ledger = join(dir, 'events.jsonl');
+      const policyFile = join(dir, 'policy.json');
+      writeLedger(ledger, [
+        {
+          event: 'world-actor', at: '2026-12-09T00:00:00.000Z', by: 'loop:guardian',
+          actor: {
+            id: 'host:tsc-alpha', kind: 'host', mode: 'owner', registered: true, host: 'tsc-alpha', owner: 'RES',
+            meta: { roles: ['test', 'gate'], health: 'healthy', registryHealth: 'ready', priority: 1 },
+          },
+        },
+        {
+          event: 'world-actor', at: '2026-12-09T00:00:01.000Z', by: 'loop:guardian',
+          actor: {
+            id: 'host:tsc-beta', kind: 'host', mode: 'owner', registered: true, host: 'tsc-beta', owner: 'RES',
+            meta: { roles: ['test', 'gate'], health: 'healthy', registryHealth: 'ready', priority: 2 },
+          },
+        },
+        {
+          event: 'world-actor', at: '2026-12-09T00:00:02.000Z', by: 'loop:guardian',
+          actor: {
+            id: 'host:tsc-down', kind: 'host', mode: 'owner', registered: true, host: 'tsc-down', owner: 'RES',
+            meta: { roles: ['test', 'gate'], health: 'unhealthy', registryHealth: 'down', priority: 0 },
+          },
+        },
+      ]);
+      writeFileSync(policyFile, JSON.stringify({ retryHosts: ['tsc-beta', 'tsc-down', 'tsc-alpha'] }));
+      resetResourceFactsCache();
+      const facts = resourceFacts({ policyFile, ledgerPath: ledger, fresh: true });
+      expect(facts.retryHosts).toEqual(['tsc-beta', 'tsc-down', 'tsc-alpha']);
+      expect(defaultRetryHosts(facts)).toEqual(['tsc-beta', 'tsc-alpha']);
+    } finally {
+      resetResourceFactsCache();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

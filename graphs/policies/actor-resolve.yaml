@@ -1,0 +1,37 @@
+# ACTOR-RESOLVE slice 1 (P0 · A=TC · built by OP as stand-in · 대표 12-09 20:0x «엘란은 군집을 이루는 살아 있는 세포 — 필요한 역할을 스스로 찾고 조직하고 흩어진다»).
+# 우산 = 내부 문서 `ELAN-V2` ② ACTOR-RESOLVE · 설계 seat-state/OP/ELAN-SWARM-GENESIS-1209.md 층 1(역할 찾기).
+#
+# S: 처방(Rx)·TF 가 «누가 이 역할을 하나» 를 물을 곳이 없다 — 주소는 liaison-map 리터럴이고, 맞는 엘란이 없으면 조용히 OP 로 떨어진다.
+# C: 엘란이 무엇을 할 수 있는지(동사 × 영역 × 쓸 수 있는 문 × 움직일 수 있는 KPI)가 어디에도 선언돼 있지 않다.
+# Q: 선언 한 줄(agent.yaml `capabilities:`)과 공용 해석기 하나로 «역할 R · 목표 G 를 누가» 에 순위로 답하고, 없으면 창조 요청을 남기는 법은?
+# A: 이 정책 ⊕ src/kit/actor-resolve. 적합도(fit) = 요청한 축(kpis · verbs · domains)의 덮은 비율 가중합 · 요청한 문(doors)은 전부
+#    그 엘란이 가진 문이어야 한다(문 밖 행동 0) · 점수 = fit ⊕ 여유(1−부하) ⊕ 건강 · down = 제외 · 측정 안 된 건강·부하는 초록이 아니다.
+#    후보 0 → 신호 원장(페로몬 · signal-receptors.yaml ledger)에 role-gap 줄 하나(같은 역할·목표·날짜 한 번) → 창조 엘란(GENESIS)이 읽는다.
+#
+# 세 얼굴: 관측 = `bun src/kit/actor-resolve/index.ts resolve --role … --json` ⊕ 신호 원장의 role-gap 줄 / 판단 근거 = 이 파일의 가중치 ⊕
+#   엘란 agent.yaml 의 capabilities / 수복과 인계 = 후보 0 → GENESIS(창조 엘란 · 아직 없으면 cc OP 가 읽는다) · capabilities 없는 엘란 =
+#   undeclared 로 보고(죽지 않는다).
+schema: actor-resolve/1
+
+agents_root: graphs/loop-agents                    # <repo> 기준 · <root>/<id>/agent.yaml (밑줄로 시작하는 폴더 = 템플릿·기관 · 건너뜀)
+signal_policy: graphs/policies/signal-receptors.yaml   # 신호 원장 경로의 정본(ledger 키) — 여기 다시 적지 않는다
+
+fit:
+  min: 0.5                       # 이 미만은 후보가 아니다
+  weights: { kpis: 0.4, verbs: 0.3, domains: 0.3 }   # 요청에 있는 축만 합쳐 다시 정규화
+
+score:
+  weights: { fit: 0.6, slack: 0.25, health: 0.15 }   # slack = 1 − load(0..1)
+
+health:                          # down = 후보에서 제외
+  ok: 1
+  stale: 0.3
+  unmeasured: 0.3                # 모르는 건강 = stale 과 같다(초록 아님)
+load:
+  unmeasured: 1                  # 모르는 부하 = 꽉 찬 것으로 본다
+
+genesis:
+  route: GENESIS                 # 창조 엘란 주소(층 2 · GENESIS-ELAN 칸)
+  cc: [OP]                       # 창조 엘란이 서기 전까지 읽는 주소 — 주인 없는 신호 0
+  topic: role-gap
+  severity: warn

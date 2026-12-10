@@ -13,6 +13,7 @@
 //    «unmet» — signs on the baseline with one line on the same cell naming the part nobody verified (NO-AUTO-PAPER-CELLS ·
 //    대표 11-29: no «-FU» / «-E4» / edge FU cell). The policy is YAML (graphs/policies/judging.yaml `baseline` ·
 //    `refuse_must_unmet_when` · `fallback`); this file only applies it.
+import { settledFromContract, type GoalContract, type SettlementEvidence } from '../goal-contract/index.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -101,7 +102,7 @@ const reasonLine: Record<FallbackKind, string> = {
   judgment_untrusted: '판정 불확실', must_unmet_uncited: '필수 미충족 주장에 기준 구절·반대 근거 인용 없음',
 };
 
-export interface AssessInput { readonly cellId: string; readonly criterion: string | undefined; readonly evidence: readonly BoardEvidence[] }
+export interface AssessInput { readonly cellId: string; readonly criterion: string | undefined; readonly evidence: readonly BoardEvidence[]; readonly settlement?: { contract: GoalContract; evidence: SettlementEvidence } }
 export interface AssessDeps {
   /** Present-and-undefined = unavailable (→ fallback); absent = the kit's own LLM. */
   decompose?: ((cellId: string, criterion: string) => Promise<CriterionDecomposition>) | undefined;
@@ -113,6 +114,10 @@ export interface AssessDeps {
 
 /** doneCriterion ⊕ evidence → the sign decision. Precondition: the baseline holds (judgeCell said «sign»). Never throws. */
 export async function assessCriterionForSign(input: AssessInput, deps: AssessDeps = {}): Promise<SignDecision> {
+  if (input.settlement) {
+    const result = settledFromContract(input.settlement.contract, input.settlement.evidence);
+    if (!result.settled) return { sign: false, why: result.next ?? 'Contract proof is incomplete', cited: [] };
+  }
   const policy = deps.policy ?? loadJudgingSignPolicy();
   const decompose = 'decompose' in deps ? deps.decompose : (id: string, c: string) => decomposeDoneCriterion(id, c);
   const judge = 'judge' in deps ? deps.judge : (i: BoardJudgmentInput) => classifyBoardRequirements(i);

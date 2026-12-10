@@ -14,6 +14,7 @@ import { parse as parseYaml } from 'yaml';
 import { formatRanking, liveCapacityRanking } from './land-check-hosts.js';
 import { radiusSkips } from '../kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy } from '../kit/tsc-radius/live.js';
+import { memoizeGit } from '../kit/hq-git-offload/index.js';
 
 export type LandCheckKind = 'tsc' | 'isolation';
 type CheckStatus = 'passed' | 'failed' | 'conflict' | 'unmeasured';
@@ -285,9 +286,15 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
   } finally { if (bundle !== null) io.removeLocal(bundle); }
 }
 
+// HQ-GIT-FETCH-OFFLOAD ②: the same (main, head) radius read rides the shared git-read cache.
+const radiusDiff = memoizeGit((repo: string, args: readonly string[]) => {
+  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+});
+
 /** The PR's own paths (`main...head`) in the land tree → the radius skip reason, or null (run the check). Any failure = null. */
 export function radiusSkipForRange(repo: string, head: string, main: string): string | null {
-  const r = spawnSync('git', ['-C', repo, 'diff', '--name-only', `${main}...${head}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const r = radiusDiff(repo, ['diff', '--name-only', `${main}...${head}`]);
   if (r.status !== 0) return null;
   try { return radiusSkips(r.stdout.split('\n').filter(Boolean), loadTscRadiusPolicy().radius)?.reason ?? null; }
   catch { return null; }

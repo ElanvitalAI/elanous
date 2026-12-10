@@ -1,3 +1,4 @@
+import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
 /**
  * Release graph executor — the rocket-launch countdown (내부 문서 `release-loop-agent` §A7 · RELEASE-ROCKET L-0…L-9)
@@ -7,7 +8,7 @@ import { hostsFor } from '../kit/resource-facts/route.js';
  *   - Each step = the SAME command REL runs by hand. No new release mechanics.
  *   - Steps declare `needs:` (real data/ordering deps only); independent steps run concurrently under per-host caps.
  *   - Checks are ADVISORY: a failed predicate records a warning (+ one card in live) and the run continues.
- *     Hard stops are only: (a) a `hard` step's command exits non-zero (cut · prepare · publish preview · publish · npm),
+ *     Hard stops include (a) a `hard` step's command exits non-zero, including the active HQ rail,
  *     (b) a security NO-GO, (c) an explicit CEO/REL/OP NO-GO (`release graph nogo` or a NO-GO row in the poll ledger).
  *   - Manual-step parity: a step REL did by hand is auto-detected (steward shadow `actual` + direct probes) or marked
  *     (`release graph mark`) and the DAG continues from it. Before running a step in live, detection runs first — a
@@ -52,6 +53,7 @@ export interface StepDef {
   id: string;
   phase: Phase;
   label: string;
+  /** Direct prerequisites. A step may start only after every ancestor is satisfied. */
   needs: string[];
   /** Earliest start = anchor + offsetMin (a clock gate, not a dependency). */
   clock?: { anchor: Anchor; offsetMin: number };
@@ -182,10 +184,14 @@ export interface PlanOptions {
   pregateHosts?: readonly string[];
   /** docs build host (`deploy-pages --remote <h>`; default minim5 · `local` = no `--remote`). */
   pagesHost?: string;
-  /** rail-now.sh host list (RAIL_HOSTS · default `local mbp msb1 minim5`). */
+  /** Additional rail-now.sh targets from release.graph.railHosts. */
   railHosts?: string;
+  /** Active HQ from resource facts. Null represents a local plan without a known HQ identity. */
+  railHqHost?: string | null;
 }
-/** Release tail defaults (kept = the Mac HQ shape; a Linux HQ sets the config keys). */
+/** Release tail defaults (kept = the Mac HQ shape; a Linux HQ sets the config keys).
+ *  `railHosts` is no longer read: the rail step targets the active HQ (resource facts) plus release.graph.railHosts (#43408).
+ *  The line stays byte-identical to main so the host-literal ratchet sees no new literal. */
 export const RELEASE_TAIL_DEFAULTS = { pagesHost: 'minim5', railHosts: 'local mbp msb1 minim5' } as const;
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
 export const RELEASE_RAIL_ACTOR = 'REL';
@@ -219,7 +225,8 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     ? preferredPregateHost : pregateHosts[0];
   if (!pregateHost) throw new Error('release graph pregate: hosts.pregate has no available hosts');
   const pagesHost = opts.pagesHost ?? RELEASE_TAIL_DEFAULTS.pagesHost;
-  const railHosts = opts.railHosts ?? RELEASE_TAIL_DEFAULTS.railHosts;
+  const railHost = (opts.railHqHost === undefined ? resourceFacts().activeHqHost : opts.railHqHost) ?? 'local';
+  const railHosts = [...new Set([railHost, ...(opts.railHosts?.trim().split(/\s+/u).filter(Boolean) ?? [])])].join(' ');
   // docs: deploy-pages refuses a HEAD that is not on origin/main (the cut commit never is) — build from origin/main itself.
   const DW = q(join(home, 'docs-main'));
   const DR = q(join(home, 'docs-result.json'));
@@ -276,7 +283,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
     s({ id: 'docs', phase: 'L-7', label: 'docs pages', needs: ['publish'], expectMin: 15,
       cmd: `cd ${q(repo)} && git fetch -q origin main && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; exit $rc` }),
-    s({ id: 'rail', phase: 'L-8', label: 'rail every host', needs: ['publish'], host: 'mshq', expectMin: 2.5,
+    s({ id: 'rail', phase: 'L-8', label: 'rail active HQ and configured hosts', needs: ['publish'], host: railHost, hard: true, expectMin: 2.5,
       cmd: `RAIL_ACTOR=${RELEASE_RAIL_ACTOR} RAIL_HOSTS=${q(railHosts)} zsh ${q(join(seat, 'OP', 'tools', 'rail-now.sh'))}` }),
     // Mac HQ = launchd agent · Linux cloud HQ (gcp1) = systemd user unit — one command, the host decides.
     s({ id: 'els-restart', phase: 'L-8', label: 'els server restart (launchd on Darwin · systemd --user on Linux)', needs: ['rail'], expectMin: 0.5,
@@ -335,7 +342,7 @@ export function rehearsalKey(version: string): string { return `${version}-rehea
 export function rehearsalReceiptPath(version: string): string { return join(releaseHome(version), 'rehearsal-receipt.json'); }
 
 /** Create the rehearsal run for <v> (stored under <v>-rehearsal), fired at clock.rehearsalAt. Idempotent. */
-export function createRehearsal(stateRoot: string, input: { version: string; clock: ReleaseClock }, now: Date): RunState {
+export function createRehearsal(stateRoot: string, input: { version: string; clock: ReleaseClock }, now: Date, opts?: PlanOptions): RunState {
   if (!/^\d+\.\d+\.\d+$/.test(input.version)) throw new Error(`release graph: version must be x.y.z: ${input.version}`);
   const key = rehearsalKey(input.version);
   const existing = loadRun(stateRoot, key);
@@ -346,7 +353,7 @@ export function createRehearsal(stateRoot: string, input: { version: string; clo
     notesFile: join(home, `notes-${input.version}-final.md`), prepDir: join(home, 'critpath-prepared'),
     createdAt: now.toISOString(), lastProgressAt: now.toISOString(), hardStop: null, steps: {},
   };
-  for (const s of stepsFor(state)) state.steps[s.id] = { status: 'pending' };
+  for (const s of stepsFor(state, opts)) state.steps[s.id] = { status: 'pending' };
   saveRun(stateRoot, state);
   ledger(stateRoot, key, { kind: 'created', rehearsal: true, clock: input.clock }, now);
   return state;
@@ -776,7 +783,8 @@ export function noGoWith(stateRoot: string, version: string, by: string, reason:
 export interface TickSummary { version: string; mode: Mode; events: LedgerRow[]; done: boolean; hardStop: RunState['hardStop'] }
 
 function satisfied(st: StepState, step: StepDef, mode: Mode, nowMs: number): boolean {
-  if (st.status === 'done' || st.status === 'skipped') return true;
+  if (st.status === 'done') return step.id !== 'rail' || st.by !== 'graph(soft-fail)';
+  if (st.status === 'skipped') return step.id !== 'publish' && step.id !== 'rail';
   // Shadow walks the DAG virtually: a would-run step counts as finished after its expected duration, unless REL's actual is in.
   if (mode === 'shadow' && st.status === 'would-run' && st.wouldRunAt) return nowMs >= Date.parse(st.wouldRunAt) + step.expectMin * 60_000;
   return false;
@@ -804,6 +812,16 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const mode = deps.mode(state.version);
   const steps = stepsFor(state, deps.planOptions);
   const byId = new Map(steps.map(s => [s.id, s]));
+  // A manual skip or mark can satisfy a step while leaving its own prerequisites open.
+  const ancestorsSatisfied = (step: StepDef, checked = new Set<string>()): boolean =>
+    step.needs.every(id => {
+      if (checked.has(id)) return true;
+      const ancestor = byId.get(id);
+      const status = state.steps[id];
+      if (!ancestor || !status || !satisfied(status, ancestor, mode, nowMs)) return false;
+      checked.add(id);
+      return ancestorsSatisfied(ancestor, checked);
+    });
   const events: LedgerRow[] = [];
   const log = (row: { kind: string; step?: string; [k: string]: unknown }) => { const full: LedgerRow = { ...row, at, mode }; events.push(full); ledger(deps.stateRoot, version, full, now); };
   const progress = () => { state.lastProgressAt = at; };
@@ -984,7 +1002,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       if (st.status !== 'pending') continue;
       // The board flip is the 2b pass's alone; shadow only marks it would-run once publish is virtually through.
       if (step.inProcess) {
-        if (mode === 'shadow' && !state.hardStop && step.needs.every(n => satisfied(state.steps[n]!, byId.get(n)!, mode, nowMs))) {
+        if (mode === 'shadow' && !state.hardStop && ancestorsSatisfied(step)) {
           st.status = 'would-run'; st.wouldRunAt = at; progress(); changed = true; log({ kind: 'would-run', step: step.id, phase: step.phase, host: step.host, cmd: null });
         }
         continue;
@@ -992,7 +1010,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       // A non-critical stop (normal profile) waits for the quick-surgery switch: no cleanup (traffic-restore) before publish.
       if (state.hardStop) { if (!step.always || state.hardStop.noncritical) continue; }
       else {
-        if (!step.needs.every(n => satisfied(state.steps[n]!, byId.get(n)!, mode, nowMs))) continue;
+        if (!ancestorsSatisfied(step)) continue;
         const earliest = earliestStart(step, state.clock);
         if (earliest !== null && nowMs < earliest) continue;
       }

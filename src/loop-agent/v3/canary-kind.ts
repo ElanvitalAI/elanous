@@ -25,16 +25,41 @@ import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { agentHome } from '../memory.js';
 import { pn } from '../policy-context.js';
+import { readLoopThreads, threadBacklog, type LoopThreadsDecl, type ThreadStat } from '../../kit/loop-threads/index.js';
 import {
-  buildOf, canaryPolicy, decide, expand, expandArgv, extractValue, handoverCard, isRegression, judgeReading, judging, kpiOf, noteBuild, noteRollback, parseCanaryPack,
-  parseProbeOverrides, preInstallStall, readCanaryState, rollbackCard, unmeasuredOf, writeCanaryState,
-  type BuildInfo, type CanaryPack, type CanaryPolicy, type CanaryState, type Decision, type ProbeSpec, type RawRead, type Reading, type SuspectRow, type TemplateVars,
+  buildOf, canaryPolicy, cancelSupersededWorkerJobs, decide, enqueueCanaryWorkerJob, expand, expandArgv, extractValue, handoverCard, isRegression, judgeReading, judging, kpiOf, noteBuild, noteRollback, noteRollbackReversed, parseCanaryPack,
+  parseProbeOverrides, preInstallStall, readCanaryState, rollbackCard, settleCanaryWorkerJob, unmeasuredOf, writeCanaryState,
+  type BuildInfo, type CanaryPack, type CanaryPolicy, type CanaryState, type CanaryV4Telemetry, type CanaryWorkerAction, type CanaryWorkerJob, type Decision, type ProbeSpec, type RawRead, type Reading, type SuspectRow, type TemplateVars,
 } from '../../kit/canary/index.js';
 
 export const CANARY_KIND = 'canary.check';
 const REPO = resolve(import.meta.dir, '../../..');
 
 export interface RunResult { readonly code: number | null; readonly stdout: string; readonly stderr: string; readonly timedOut: boolean }
+export interface CanaryWorkerDispatchResult {
+  readonly status: 'done' | 'queued' | 'running' | 'held' | 'failed';
+  readonly result?: ActionResult;
+  readonly heldReason?: string;
+}
+export interface CanaryWorkerCollection {
+  readonly id: string;
+  readonly action: CanaryWorkerAction;
+  readonly sha: string;
+  readonly targetSha: string | null;
+  readonly probes: readonly string[];
+  readonly status: 'done' | 'held' | 'failed';
+  readonly line: string;
+  readonly heldReason?: string;
+  readonly at?: string;
+}
+export interface CanaryWorkerPort {
+  run(
+    job: CanaryWorkerJob,
+    ctx: { readonly now: Date; readonly remainingMs: number; readonly holdReason: string | null },
+    exec: () => Promise<ActionResult>,
+  ): Promise<CanaryWorkerDispatchResult> | CanaryWorkerDispatchResult;
+  collect?(now: Date): Promise<readonly CanaryWorkerCollection[]> | readonly CanaryWorkerCollection[];
+}
 export interface CanaryDeps {
   /** The probe pack (throws when unreadable or refused — the runtime records observe-error, subject-lost after 3). */
   pack(): CanaryPack;
@@ -53,6 +78,14 @@ export interface CanaryDeps {
   load?(): string | null;
   /** RAIL-CANARY-ATTRIBUTION ④: the agent home's `probe-overrides.yaml` text (null = none) — expiring per-probe on_fail. */
   overrides?(): string | null;
+  /** LOOP-V4-WAVE2-RAIL-CANARY: injectable clock (ms) for deterministic budget enforcement. */
+  clock?(): number;
+  /** LOOP-V4-WAVE2-RAIL-CANARY: this agent's `threads:` declaration (kit/loop-threads). */
+  threads?(): LoopThreadsDecl | null;
+  /** LOOP-V4-WAVE2-RAIL-CANARY: HOLD lookup for worker-level restart/rollback execution and settlement. */
+  holdOn?(target: string, now: Date): string | null;
+  /** LOOP-V4-WAVE2-RAIL-CANARY: worker port executing the regression confirmation and restart/rollback ladder. */
+  worker?: CanaryWorkerPort;
   readonly vars: TemplateVars;
 }
 
@@ -100,22 +133,124 @@ export function packNameOf(id: string, defsRoot = join(REPO, 'graphs', 'loop-age
 
 export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps(env)): AgentBody {
   const home = agentHome(env.stateRoot, env.card.id);
+  const clock = deps.clock ?? Date.now;
   let pack: CanaryPack | null = null; let policy: CanaryPolicy | null = null;
   let st: CanaryState = readCanaryState(home); let build: BuildInfo | null = null;
   let decision: Decision = { kind: 'none', why: 'not observed' }; let readingsNow: Record<string, Reading> = {};
   let cardOnly: Set<string> = new Set(); let overrideNote: string[] = [];
+  let latestV4: CanaryV4Telemetry | undefined;
+  let workerDeferredInObserve = false;
+  let lastTickStartMs = 0;
   const holdHint = 'eln hold add --cells RAIL --owner OP --reason "<why>"';
   const undoLine = () => (pack ? shownArgv(pack.undo) : 'eln self-update --rollback');
   const kpiNow = (now: Date) => (policy ? kpiOf(st, policy, now) : { canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
-  const save = (now: Date) => writeCanaryState(home, st, kpiNow(now));
+  const save = (now: Date, v4: CanaryV4Telemetry | undefined = latestV4) => {
+    if (v4 !== undefined) latestV4 = v4;
+    writeCanaryState(home, st, kpiNow(now), v4);
+  };
+  const budgetLeftMs = () => (policy ? Math.max(0, policy.tickBudgetSec * 1000 - (clock() - lastTickStartMs)) : 0);
+  const hasBudget = (elapsedMs: number, sliceSec: number) =>
+    !policy || (budgetLeftMs() > policy.heavyFloorSec * 1000 && elapsedMs < sliceSec * 1000);
+  const run = (argv: readonly string[], now: Date): RunResult => deps.run(expandArgv(argv, deps.vars, now), policy?.stepTimeoutSec ?? 120);
+
+  const executeRestart = async (sha: string, probes: readonly string[], now: Date): Promise<ActionResult> => {
+    if (!pack || !policy) return { ok: false, line: `${sha}: pack not loaded` };
+    st.restarted = { ...(st.restarted ?? {}), [sha]: now.toISOString() };
+    save(now);
+    const restarts = pack.restart.map(s => { const r = run(s.argv, now); return `${s.id} ${r.code === 0 ? 'ok' : `${s.optional ? '건너뜀' : '실패'}(${exitLine(r, policy!.stepTimeoutSec)})`}`; });
+    return { ok: true, line: `${sha} 재기동 ${restarts.join(' · ') || '문 없음'} — ${policy.restartSettleMin}분 뒤 ${probes.join(', ')} 재탐침`, undo: 'observe-only — 같은 빌드를 다시 띄웠을 뿐' };
+  };
+
+  const applyRollbackEffects = (from: string, to: string, probes: readonly string[], now: Date): ActionResult => {
+    if (!pack || !policy) return { ok: false, line: `${from}: pack not loaded` };
+    const failed = probes.map(id => ({ id, base: st.readings[to]?.[id], now: readingsNow[id] }));
+    const swapAt = st.swapAt;
+    const restartedAt = st.restarted?.[from] ?? null;
+    const row = noteRollback(st, { kind: 'rollback', from, to, probes }, now);
+    save(now);
+    const restarts = pack.restart.map(s => { const r = run(s.argv, now); return `${s.id} ${r.code === 0 ? 'ok' : `${s.optional ? '건너뜀' : '실패'}(${exitLine(r, policy!.stepTimeoutSec)})`}`; });
+    const sus = deps.suspects(expand(pack.suspectsRepo, deps.vars, now), to, from);
+    const body = rollbackCard({ name: env.card.name, row, swapAt, failed, restarts, suspects: sus, suspectsMax: policy.suspectsMax, undo: undoLine(), holdHint, restartedAt });
+    const id = deps.post(`rail-canary:rollback:${from}`, env.card.supervisor, body, 'request');
+    return { ok: true, line: `${from} → ${to} 되돌림 · 재기동 ${restarts.join(' · ')} · OP 카드 ${id === false ? '실패' : id === null ? '이미' : `#${id}`}`,
+      ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}), undo: `${undoLine()} (새 빌드 ${from} 다시 설치)`, before: `installed ${from}`, after: `installed ${to}` };
+  };
+
+  const executeRollback = async (from: string, to: string, probes: readonly string[], now: Date): Promise<ActionResult> => {
+    if (!pack || !policy) return { ok: false, line: `${from}: pack not loaded` };
+    const before = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, now)), pack.build);
+    if (before?.sha !== from || before.previousSha !== to) return { ok: false, line: `RAIL@${from}: 설치 빌드가 이미 바뀌었다(${before?.sha ?? '?'} · previous ${before?.previousSha ?? '?'}) — 되돌림 문을 부르지 않는다` };
+    const out = run(pack.rollback, now);
+    const after = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, now)), pack.build);
+    if (out.code !== 0 || after?.sha !== to) {
+      const line = `되돌림 실패 — ${exitLine(out, policy.stepTimeoutSec)} · 설치 빌드 ${after?.sha ?? '?'} (원한 것 ${to}) · ${tail(out)}`;
+      const key = `refused:${from}`;
+      if (!st.carded.includes(key)) {
+        const id = deps.post(`rail-canary:${key}`, env.card.supervisor, `[${env.card.name} → OP · 되돌림 문 실패] 빌드 ${from} 회귀(${probes.join(', ')}) — ${line}\n  손으로: eln self-update --rollback · 상태: eln loop agent ${env.card.id} status`, 'request');
+        if (id !== false) { st.carded.push(key); save(now); }
+      }
+      return { ok: false, line };
+    }
+    return applyRollbackEffects(from, to, probes, now);
+  };
 
   const observe = async (ctx: { now: Date }): Promise<Observation> => {
     const now = ctx.now; const nowIso = now.toISOString();
+    lastTickStartMs = clock();
+    workerDeferredInObserve = false;
     pack = deps.pack(); policy = canaryPolicy(pn);
     st = readCanaryState(home);
     build = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, now)), pack.build);
     if (!build) { decision = { kind: 'none', why: 'install.json unreadable' }; return { kpi: null, subjects: [], facts: [`설치 빌드 모름 — ${expand(pack.build.file, deps.vars, now)} 를 못 읽었다`] }; }
+
+    // Settle any worker jobs that finished between ticks BEFORE noting builds/evaluating probes.
+    const collectStartMs = clock();
+    let ladderDone = 0;
+    let ladderDeferred = 0;
+    if (deps.worker?.collect) {
+      const settled = await deps.worker.collect(now);
+      for (const item of settled) {
+        const holdTarget = item.action === 'rollback' ? `RAIL@${item.sha}` : `RAIL-RESTART@${item.sha}`;
+        const held = (item.action === 'restart' || item.action === 'rollback') ? (deps.holdOn?.(holdTarget, now) ?? null) : null;
+        if (held) {
+          settleCanaryWorkerJob(st, item.id, { status: 'held', heldReason: held, resultLine: `HOLD ${held}` }, now);
+          continue;
+        }
+        if (item.status === 'held') {
+          settleCanaryWorkerJob(st, item.id, { status: 'held', ...(item.heldReason ? { heldReason: item.heldReason } : {}), resultLine: item.line }, now);
+          continue;
+        }
+        if (item.status === 'failed') {
+          settleCanaryWorkerJob(st, item.id, { status: 'failed', resultLine: item.line, incrementAttempt: true }, now);
+          continue;
+        }
+        if (item.action === 'restart' && item.sha === build.sha) {
+          st.restarted = { ...(st.restarted ?? {}), [item.sha]: item.at ?? nowIso };
+          settleCanaryWorkerJob(st, item.id, { status: 'done', resultLine: item.line, incrementAttempt: true }, now);
+          ladderDone += 1;
+        } else if (item.action === 'rollback' && item.targetSha) {
+          const lastRb = st.rollbacks[st.rollbacks.length - 1];
+          const reversed = lastRb?.from === item.sha && lastRb.verdict === 'reversed';
+          if (reversed) {
+            settleCanaryWorkerJob(st, item.id, { status: 'cancelled', resultLine: 'rollback verdict reversed — worker result skipped' }, now);
+          } else if (build.sha === item.targetSha && st.sha === item.sha) {
+            applyRollbackEffects(item.sha, item.targetSha, item.probes, now);
+            settleCanaryWorkerJob(st, item.id, { status: 'done', resultLine: item.line, incrementAttempt: true }, now);
+            ladderDone += 1;
+          } else {
+            settleCanaryWorkerJob(st, item.id, { status: 'cancelled', resultLine: `build moved to ${build.sha}` }, now);
+          }
+        } else if (item.action === 'restore-build') {
+          noteRollbackReversed(st, now, item.line);
+          settleCanaryWorkerJob(st, item.id, { status: 'done', resultLine: item.line, incrementAttempt: true }, now);
+          ladderDone += 1;
+        }
+      }
+    }
+    const collectMs = Math.max(0, clock() - collectStartMs);
+
     const swap = noteBuild(st, build, now);
+    if (swap === 'swap') cancelSupersededWorkerJobs(st, build.sha, now, `superseded by build ${build.sha}`);
     const watching = judging(st, policy, now);
     // ④ card-only probes: the pack's on_fail ⊕ the agent home's expiring overrides (an expired row is ignored and listed)
     const ov = parseProbeOverrides(deps.overrides?.() ?? null, now);
@@ -125,28 +260,109 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
     const base = (st.prevSha ? st.readings[st.prevSha] : undefined) ?? {};
     readingsNow = {};
     const regressed: string[] = [];
+    const observeStartMs = clock();
+    let observeDone = 0;
+    let observeDeferred = 0;
     for (const p of pack.probes) {
       let r = judgeReading(p, readProbe(p, deps, now), base[p.id], nowIso);
-      // a read that failed (timeout · exit ≠ 0) is «측정 못 함» — re-read inside the window before it counts as unmeasured
+      observeDone += 1;
+      // a read that failed (timeout · exit ≠ 0) is «측정 못 함» — re-read inside the window before it counts as unmeasured, within observe budget
       for (let i = 0; watching && r.unmeasured === true && i < policy.unmeasuredRetries; i++) {
+        if (!hasBudget(clock() - observeStartMs, policy.threadObserveBudgetSec)) {
+          observeDeferred += 1;
+          enqueueCanaryWorkerJob(st, { action: 'confirm-unmeasured', sha: st.sha!, targetSha: st.prevSha, probes: [p.id], why: 'observe thread budget exhausted — deferred to worker' }, now);
+          break;
+        }
         await deps.sleep(policy.confirmGapSec * 1000);
         r = judgeReading(p, readProbe(p, deps, now), base[p.id], nowIso);
+        observeDone += 1;
       }
-      // a candidate regression inside the window is confirmed by re-reads (a flap that recovers within confirm_gap_sec is not one)
+      // a candidate regression inside the window is confirmed by re-reads (bounded by observe budget)
       for (let i = 1; watching && isRegression(r, base[p.id]) && i < policy.confirmReads; i++) {
+        if (!hasBudget(clock() - observeStartMs, policy.threadObserveBudgetSec)) {
+          observeDeferred += 1;
+          enqueueCanaryWorkerJob(st, { action: 'confirm-regression', sha: st.sha!, targetSha: st.prevSha, probes: [p.id], why: 'confirm retries deferred to worker inside decision budget' }, now);
+          break;
+        }
         await deps.sleep(policy.confirmGapSec * 1000);
         r = judgeReading(p, readProbe(p, deps, now), base[p.id], nowIso);
+        observeDone += 1;
       }
       // ① attribution: an age probe whose stall began before the install is the previous build's (or the host's) — not a regression
-      //    (judged on every failing read, in or out of the window, so the build's own readings never carry a stall it did not cause)
       const pre = preInstallStall(p, r, st.swapAt, now.getTime());
       if (pre) r = { ok: null, value: r.value, detail: `${r.detail} · 설치(${pre.swapAt.slice(11, 16)}Z) 전부터 멈춤(${pre.since.slice(11, 16)}Z) — 새 판 탓 아님`, at: r.at };
       readingsNow[p.id] = r;
       if (watching && isRegression(r, base[p.id])) regressed.push(p.id);
     }
+    const observeUsedSec = Math.round((clock() - observeStartMs) / 100) / 10;
     st.readings[st.sha!] = { ...(st.readings[st.sha!] ?? {}), ...readingsNow };
     decision = await decide(st, build, regressed, readingsNow, policy, now, watching ? unmeasuredOf(pack.probes, readingsNow, base) : [], cardOnly, deps.recoveryPolicyPath);
-    save(now);
+
+    // Dispatch regression/rollback ladder through the worker port if an async worker handles execution or tick budget is spent.
+    const ladderDispatchStartMs = clock();
+    if (decision.kind === 'restart' || decision.kind === 'rollback') {
+      const d = decision;
+      const action: CanaryWorkerAction = d.kind;
+      const sha = d.kind === 'rollback' ? d.from : d.sha;
+      const targetSha = d.kind === 'rollback' ? d.to : null;
+      const holdTarget = d.kind === 'rollback' ? `RAIL@${sha}` : `RAIL-RESTART@${sha}`;
+      const holdReason = deps.holdOn?.(holdTarget, now) ?? null;
+      const job = enqueueCanaryWorkerJob(st, { action, sha, targetSha, probes: d.probes, why: `ladder ${action} ${sha}` }, now);
+      if (job.status === 'running') {
+        workerDeferredInObserve = true;
+        ladderDeferred += 1;
+      } else if (holdReason) {
+        settleCanaryWorkerJob(st, job.id, { status: 'held', heldReason: holdReason, resultLine: `HOLD ${holdReason}` }, now);
+      } else if (!hasBudget(collectMs + (clock() - ladderDispatchStartMs), policy.threadLadderBudgetSec)) {
+        workerDeferredInObserve = true;
+        ladderDeferred += 1;
+        settleCanaryWorkerJob(st, job.id, { status: 'queued', resultLine: 'tick budget exhausted — deferred to next tick / worker' }, now);
+      } else if (deps.worker) {
+        const res = await deps.worker.run(job, { now, remainingMs: budgetLeftMs(), holdReason: null }, () =>
+          action === 'rollback' ? executeRollback(sha, targetSha!, d.probes, now) : executeRestart(sha, d.probes, now));
+        if (res.status === 'queued' || res.status === 'running') {
+          workerDeferredInObserve = true;
+          ladderDeferred += 1;
+          settleCanaryWorkerJob(st, job.id, { status: res.status, resultLine: `dispatched to worker (${res.status})`, incrementAttempt: true }, now);
+        } else if (res.status === 'held') {
+          workerDeferredInObserve = true;
+          ladderDeferred += 1;
+          settleCanaryWorkerJob(st, job.id, { status: 'held', ...(res.heldReason ? { heldReason: res.heldReason } : {}), resultLine: res.heldReason ?? 'held' }, now);
+        } else if (res.status === 'failed') {
+          settleCanaryWorkerJob(st, job.id, { status: 'failed', resultLine: res.result?.line ?? 'worker failed', incrementAttempt: true }, now);
+        }
+      }
+    }
+
+    const ladderUsedSec = Math.round((collectMs + (clock() - ladderDispatchStartMs)) / 100) / 10;
+    const totalUsedSec = Math.round((clock() - lastTickStartMs) / 100) / 10;
+    const lastRb = st.rollbacks[st.rollbacks.length - 1];
+    const verifying = st.origin === 'rollback' && lastRb?.verdict === 'pending';
+    const umDates = Object.values(st.unmeasured ?? {}).map(d => Date.parse(d)).filter(Number.isFinite);
+    const observeLagMin = umDates.length
+      ? Math.max(0, Math.round((now.getTime() - Math.min(...umDates)) / 6_000) / 10)
+      : verifying ? Math.max(0, Math.round((now.getTime() - Date.parse(lastRb!.at)) / 6_000) / 10) : 0;
+    const openWorkerJobs = (st.worker?.jobs ?? []).filter(j => j.status === 'queued' || j.status === 'running' || j.status === 'held');
+    const doneWorkerJobs = (st.worker?.jobs ?? []).filter(j => j.status === 'done');
+    const queuedDates = openWorkerJobs.map(j => Date.parse(j.queuedAt)).filter(Number.isFinite);
+    const ladderLagMin = st.failSince
+      ? Math.max(0, Math.round((now.getTime() - Date.parse(st.failSince)) / 6_000) / 10)
+      : queuedDates.length ? Math.max(0, Math.round((now.getTime() - Math.min(...queuedDates)) / 6_000) / 10) : 0;
+
+    const threadStats: ThreadStat[] = [
+      { id: 'observe', usedSec: observeUsedSec, budgetSec: policy.threadObserveBudgetSec, lagMin: observeLagMin, done: observeDone, deferred: observeDeferred },
+      { id: 'ladder', usedSec: ladderUsedSec, budgetSec: policy.threadLadderBudgetSec, lagMin: ladderLagMin, done: ladderDone + doneWorkerJobs.length, deferred: ladderDeferred + openWorkerJobs.length },
+    ];
+    const decl = deps.threads?.() ?? null;
+    const backlog = decl ? threadBacklog(env.card.id, decl, threadStats, st.threadOver ?? {}) : { next: st.threadOver ?? {}, incidents: [], over: [] as string[] };
+    st.threadOver = backlog.next;
+
+    const v4: CanaryV4Telemetry = {
+      budget: { limitSec: policy.tickBudgetSec, usedSec: totalUsedSec, deferred: observeDeferred + ladderDeferred },
+      threads: threadStats.map(t => ({ ...t, over: backlog.next[t.id] ?? 0 })),
+      threadKpi: { observeLagMin, ladderLagMin, workerJobsOpen: openWorkerJobs.length, workerJobsDone: doneWorkerJobs.length },
+    };
+    save(now, v4);
     const k = kpiNow(now);
     const subjects: Subject[] = (decision.kind === 'none' ? [] : decision.probes)
       .map(id => ({ id, kind: decision.kind, summary: `${id}: 이전 ${base[id]?.detail ?? '?'} → 지금 ${readingsNow[id]?.detail ?? '?'}`.slice(0, 240) }));
@@ -155,14 +371,16 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
       `빌드 ${st.sha}${st.prevSha ? ` (이전 ${st.prevSha})` : ''} · ${swap === 'swap' ? '방금 교체' : st.origin} · 감시 창 ${watching ? '안' : '밖'} · 판정 ${decision.kind}${decision.kind === 'none' ? ` (${decision.why})` : ''}`,
       `탐침 ${pack.probes.map(p => `${p.id} ${readingsNow[p.id]?.ok === true ? 'ok' : readingsNow[p.id]?.ok === false ? `✗ ${readingsNow[p.id]!.detail}` : '?'}`).join(' · ')}`.slice(0, 400),
       `되돌림 ${st.rollbacks.length} · 거짓 되돌림 ${k.false_rollbacks} · 마지막 실패→되돌림 ${st.lastFailToRollbackMin ?? '—'}분${unknown.length ? ` · 모름 ${unknown.join(',')}` : ''}`,
+      `틱 예산 ${totalUsedSec}/${policy.tickBudgetSec}s · 미룸 ${observeDeferred + ladderDeferred} · 쓰레드 observe ${observeUsedSec}s(지연 ${observeLagMin}분) · ladder ${ladderUsedSec}s(지연 ${ladderLagMin}분 · 워커 대기 ${openWorkerJobs.length}/완료 ${doneWorkerJobs.length})${backlog.over.length ? ` · 목표 넘김 ${backlog.over.join(',')}` : ''}`,
       ...(overrideNote.length ? [`탐침 덮어쓰기: ${overrideNote.join(' · ')}`.slice(0, 400)] : []),
     ];
     // no outcome patterns: one decision per episode (limit · verdict) is the memory — a per-tick lesson candidate would be L0 noise
-    return { kpi: k.canary_fail_to_rollback_minutes, subjects, facts };
+    return { kpi: k.canary_fail_to_rollback_minutes, subjects, facts, ...(backlog.incidents.length ? { incidents: backlog.incidents } : {}) };
   };
 
   const plan: AgentBody['plan'] = (): PlannedAction[] => {
     const d = decision;
+    if (workerDeferredInObserve) return [];
     if (d.kind === 'rollback') return [{ action: 'rollback', target: `RAIL@${d.from}`, why: `${d.probes.join(', ')} 회귀 (교체 후 감시 창 · 이전 빌드 ${d.to} 에선 통과 · 재기동 뒤에도 빨강)` }];
     if (d.kind === 'restart') return [{ action: 'restart', target: `RAIL-RESTART@${d.sha}`, why: `${d.probes.join(', ')} 회귀 — 되돌리기 전에 재기동 한 번 ⊕ 재탐침(사다리)` }];
     if (d.kind === 'none') return [];
@@ -172,40 +390,17 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
     // (kind 'unmeasured' = a probe the window never measured → a card, never a rollback)
   };
 
-  const run = (argv: readonly string[], now: Date): RunResult => deps.run(expandArgv(argv, deps.vars, now), policy?.stepTimeoutSec ?? 120);
-
   const actions: AgentBody['actions'] = {
     rollback: {
       describe: '회귀한 설치 빌드를 이전 빌드로 되돌린다 — 기존 문 `eln self-update --rollback`(current ↔ previous) ⊕ 재기동 문(els · nexus) ⊕ OP 카드(prev..new 용의자) · 빌드당 1회 · HOLD 존중 · 되돌리기 = restore-build',
       async run(target, ctx): Promise<ActionResult> {
         const d = decision; const now = ctx.now;
         if (d.kind !== 'rollback' || target !== `RAIL@${d.from}` || !pack || !policy) return { ok: false, line: `${target}: 방금 판정의 되돌림 대상이 아니다` };
-        // the door toggles current ↔ previous: run it only while the regressed build is still the one installed (a second tick
-        // or a person that already moved it must not flip it back)
-        const before = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, now)), pack.build);
-        if (before?.sha !== d.from || before.previousSha !== d.to) return { ok: false, line: `${target}: 설치 빌드가 이미 바뀌었다(${before?.sha ?? '?'} · previous ${before?.previousSha ?? '?'}) — 되돌림 문을 부르지 않는다` };
-        const out = run(pack.rollback, now);
-        const after = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, now)), pack.build);
-        if (out.code !== 0 || after?.sha !== d.to) {
-          const line = `되돌림 실패 — ${exitLine(out, policy.stepTimeoutSec)} · 설치 빌드 ${after?.sha ?? '?'} (원한 것 ${d.to}) · ${tail(out)}`;
-          const key = `refused:${d.from}`;
-          if (!st.carded.includes(key)) {
-            const id = deps.post(`rail-canary:${key}`, env.card.supervisor, `[${env.card.name} → OP · 되돌림 문 실패] 빌드 ${d.from} 회귀(${d.probes.join(', ')}) — ${line}\n  손으로: eln self-update --rollback · 상태: eln loop agent ${env.card.id} status`, 'request');
-            if (id !== false) { st.carded.push(key); save(now); }
-          }
-          return { ok: false, line };
-        }
-        const failed = d.probes.map(id => ({ id, base: st.readings[d.to]?.[id], now: readingsNow[id] }));
-        const swapAt = st.swapAt;
-        const restartedAt = st.restarted?.[d.from] ?? null;
-        const row = noteRollback(st, d, now);
+        const job = enqueueCanaryWorkerJob(st, { action: 'rollback', sha: d.from, targetSha: d.to, probes: d.probes, why: target }, now);
+        const r = await executeRollback(d.from, d.to, d.probes, now);
+        settleCanaryWorkerJob(st, job.id, { status: r.ok ? 'done' : 'failed', resultLine: r.line, incrementAttempt: true }, now);
         save(now);
-        const restarts = pack.restart.map(s => { const r = run(s.argv, now); return `${s.id} ${r.code === 0 ? 'ok' : `${s.optional ? '건너뜀' : '실패'}(${exitLine(r, policy!.stepTimeoutSec)})`}`; });
-        const sus = deps.suspects(expand(pack.suspectsRepo, deps.vars, now), d.to, d.from);
-        const body = rollbackCard({ name: env.card.name, row, swapAt, failed, restarts, suspects: sus, suspectsMax: policy.suspectsMax, undo: undoLine(), holdHint, restartedAt });
-        const id = deps.post(`rail-canary:rollback:${d.from}`, env.card.supervisor, body, 'request');
-        return { ok: true, line: `${d.from} → ${d.to} 되돌림 · 재기동 ${restarts.join(' · ')} · OP 카드 ${id === false ? '실패' : id === null ? '이미' : `#${id}`}`,
-          ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}), undo: `${undoLine()} (새 빌드 ${d.from} 다시 설치)`, before: `installed ${d.from}`, after: `installed ${d.to}` };
+        return r;
       },
     },
     card: {
@@ -230,10 +425,11 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
       async run(target, ctx): Promise<ActionResult> {
         const d = decision; const now = ctx.now;
         if (d.kind !== 'restart' || target !== `RAIL-RESTART@${d.sha}` || !pack || !policy) return { ok: false, line: `${target}: 방금 판정의 재기동 대상이 아니다` };
-        st.restarted = { ...(st.restarted ?? {}), [d.sha]: now.toISOString() };
+        const job = enqueueCanaryWorkerJob(st, { action: 'restart', sha: d.sha, targetSha: null, probes: d.probes, why: target }, now);
+        const r = await executeRestart(d.sha, d.probes, now);
+        settleCanaryWorkerJob(st, job.id, { status: r.ok ? 'done' : 'failed', resultLine: r.line, incrementAttempt: true }, now);
         save(now);
-        const restarts = pack.restart.map(s => { const r = run(s.argv, now); return `${s.id} ${r.code === 0 ? 'ok' : `${s.optional ? '건너뜀' : '실패'}(${exitLine(r, policy!.stepTimeoutSec)})`}`; });
-        return { ok: true, line: `${d.sha} 재기동 ${restarts.join(' · ') || '문 없음'} — ${policy.restartSettleMin}분 뒤 ${d.probes.join(', ')} 재탐침`, undo: 'observe-only — 같은 빌드를 다시 띄웠을 뿐' };
+        return r;
       },
     },
     'restore-build': {
@@ -242,10 +438,20 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
         if (!pack) pack = deps.pack();
         const last = st.rollbacks[st.rollbacks.length - 1];
         if (!last || st.sha !== last.to) return { ok: false, line: '지금 설치본이 마지막 되돌림의 결과가 아니다 — 취소할 되돌림 없음' };
+        const job = enqueueCanaryWorkerJob(st, { action: 'restore-build', sha: last.from, targetSha: last.to, probes: last.probes, why: 'reverse rollback verdict' }, ctx.now);
         const out = run(pack.undo, ctx.now);
         const after = buildOf(deps.installRecord(expand(pack.build.file, deps.vars, ctx.now)), pack.build);
-        if (out.code !== 0 || after?.sha !== last.from) return { ok: false, line: `다시 설치 실패 — ${tail(out)} · 설치 빌드 ${after?.sha ?? '?'}` };
-        return { ok: true, line: `${last.to} → ${last.from} 다시 설치 (되돌림 취소 · 같은 빌드 자동 되돌림은 한도로 막힘)`, undo: shownArgv(pack.rollback) };
+        if (out.code !== 0 || after?.sha !== last.from) {
+          const line = `다시 설치 실패 — ${tail(out)} · 설치 빌드 ${after?.sha ?? '?'}`;
+          settleCanaryWorkerJob(st, job.id, { status: 'failed', resultLine: line, incrementAttempt: true }, ctx.now);
+          save(ctx.now);
+          return { ok: false, line };
+        }
+        noteRollbackReversed(st, ctx.now, `restore-build ${last.to} -> ${last.from}`);
+        const line = `${last.to} → ${last.from} 다시 설치 (되돌림 취소 · 같은 빌드 자동 되돌림은 한도로 막힘)`;
+        settleCanaryWorkerJob(st, job.id, { status: 'done', resultLine: line, incrementAttempt: true }, ctx.now);
+        save(ctx.now);
+        return { ok: true, line, undo: shownArgv(pack.rollback) };
       },
     },
   };
@@ -300,6 +506,13 @@ export function liveCanaryDeps(env: BodyEnv): CanaryDeps {
       const { availableParallelism, loadavg } = require('node:os') as typeof import('node:os');
       const [l1, l5] = loadavg();
       return `부하 ${(l1 ?? 0).toFixed(0)}/${(l5 ?? 0).toFixed(0)} (1분/5분 · 코어 ${availableParallelism()})`;
+    },
+    clock: Date.now,
+    threads: () => { try { return readLoopThreads(env.card.id, join(REPO, 'graphs', 'loop-agents')); } catch { return null; } },
+    holdOn(target, now) {
+      const hl = require('../../hold-ledger/hold-ledger.js') as typeof import('../../hold-ledger/hold-ledger.js');
+      const h = hl.holdOverTarget(hl.readHolds(env.stateRoot, now), target, now);
+      return h ? `${h.id} (${h.owner} · ${h.cells.join(',')} · ~${h.expiresAt.slice(11, 16)}Z)` : null;
     },
     post: (key, to, body, kind) => (require('../live.js') as typeof import('../live.js')).livePostResult(env.stateRoot, env.card, env.card.id)(key, to, body, kind),
     overrides() { try { const p = join(agentHome(env.stateRoot, env.card.id), 'probe-overrides.yaml'); return existsSync(p) ? readFileSync(p, 'utf8') : null; } catch { return null; } },

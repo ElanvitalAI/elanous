@@ -257,11 +257,12 @@ function shellQuote(arg: string): string {
 export const REMOTE_LEASE_SCRIPT = [
   'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
   'const p=JSON.parse(fs.readFileSync(0,"utf8"));if(!/^[A-Za-z0-9._/-]+$/.test(p.dir)||p.dir.includes(".."))process.exit(3);',
-  'const dir=path.join(os.homedir(),p.dir),file=path.join(dir,"auth.json");fs.mkdirSync(dir,{recursive:true,mode:0o700});',
+  'const dir=path.join(os.homedir(),p.dir),file=path.join(dir,"auth.json");if(p.mode!=="check")fs.mkdirSync(dir,{recursive:true,mode:0o700});',
   'for(const q of [dir,file]){try{if(fs.lstatSync(q).isSymbolicLink())process.exit(4)}catch{}}',
   'let s={};try{s=JSON.parse(fs.readFileSync(file,"utf8"))}catch(e){if(e.code!=="ENOENT")process.exit(5)}',
   's.version=typeof s.version==="number"?s.version:1;s.providers={...(s.providers||{})};const cur=s.providers["openai-codex"];',
   'const isLease=!!(cur&&cur.lease),t=(cur&&cur.tokens)||{},real=!!cur&&!isLease&&((typeof t.refreshToken==="string"&&t.refreshToken)||(typeof t.refresh_token==="string"&&t.refresh_token));',
+  'if(p.mode==="check")process.exit(isLease&&cur.lease.leaseId===p.leaseId&&!cur.lease.revokedAt&&cur.lease.expiresAt>p.now&&typeof t.accessToken==="string"&&t.accessToken.length>0&&t.expiresAt>p.now&&!t.refreshToken&&!t.refresh_token?0:9);',
   'if(p.mode==="install"){if(real)process.exit(6);s.providers["openai-codex"]=p.entry}',
   'else if(p.mode==="revoke"){if(!isLease||cur.lease.leaseId!==p.leaseId)process.exit(7);s.providers["openai-codex"]={...cur,tokens:{accessToken:"",refreshToken:"",refresh_token:"",expiresAt:0},lease:{...cur.lease,revokedAt:p.revokedAt}}}',
   'else process.exit(8);const tmp=file+"."+process.pid+".tmp";fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});fs.chmodSync(tmp,0o600);fs.renameSync(tmp,file);',
@@ -274,6 +275,32 @@ function runRemote(deps: CodexLeaseDeps, target: Extract<LeaseTarget, { kind: 'h
   if (result.status === 4) throw new CodexLeaseRefusedError('target-symlink', `host=${target.host}`);
   // Never echo remote stderr — it is not ours to vet for values.
   if (result.status !== 0) throw new CodexLeaseRefusedError('transport-failed', `host=${target.host}; rc=${result.status ?? 'unknown'}`);
+}
+
+function targetHasCurrentLease(deps: CodexLeaseDeps, target: LeaseTarget, leaseId: string, now: number): boolean {
+  if (target.kind === 'host') {
+    const result = deps.ssh(target.host, `umask 077; bun -e ${shellQuote(REMOTE_LEASE_SCRIPT)}`, 20_000,
+      JSON.stringify({ dir: target.remoteDir, mode: 'check', leaseId, now }));
+    if (result.status === 9) return false;
+    if (result.status === 4) throw new CodexLeaseRefusedError('target-symlink', `host=${target.host}`);
+    if (result.status !== 0) throw new CodexLeaseRefusedError('transport-failed', `host=${target.host}; rc=${result.status ?? 'unknown'}`);
+    return true;
+  }
+  const file = join(target.path, 'auth.json');
+  for (const p of [target.path, file]) {
+    try { if (lstatSync(p).isSymbolicLink()) throw new CodexLeaseRefusedError('target-symlink'); }
+    catch (error) { if (error instanceof CodexLeaseRefusedError) throw error; if (!existsSync(p)) return false; throw error; }
+  }
+  let store: { providers?: Record<string, Record<string, unknown>> };
+  try { store = JSON.parse(readFileSync(file, 'utf8')) as typeof store; }
+  catch { return false; }
+  const entry = store.providers?.['openai-codex'];
+  const marker = readCodexLeaseMarker(entry);
+  const tokens = entry?.tokens as { accessToken?: unknown; refreshToken?: unknown; refresh_token?: unknown } | undefined;
+  return !!marker && marker !== 'malformed' && marker.leaseId === leaseId && !marker.revokedAt
+    && marker.expiresAt > now && typeof tokens?.accessToken === 'string' && tokens.accessToken.length > 0
+    && typeof (entry?.tokens as { expiresAt?: unknown } | undefined)?.expiresAt === 'number'
+    && (entry?.tokens as { expiresAt: number }).expiresAt > now && !tokens.refreshToken && !tokens.refresh_token;
 }
 
 function installLease(deps: CodexLeaseDeps, target: LeaseTarget, entry: Record<string, unknown>): void {
@@ -340,7 +367,10 @@ export async function issueCodexLease(
 
   const active = findActiveLease(readLeaseRecords(ledger), target);
   if (input.renew && active && active.account === account && now < active.expiresAt && now < renewPoint(active)) {
-    return { action: 'fresh', leaseId: active.leaseId, target: describeTarget(target), account, owner: active.owner,
+    let present: boolean;
+    try { present = targetHasCurrentLease(deps, target, active.leaseId, now); }
+    catch (error) { refuse(targetKey, error instanceof CodexLeaseRefusedError ? error.reason : 'transport-failed', error); }
+    if (present) return { action: 'fresh', leaseId: active.leaseId, target: describeTarget(target), account, owner: active.owner,
       issuedAt: active.issuedAt, expiresAt: active.expiresAt, renewAfter: renewPoint(active) };
   }
 

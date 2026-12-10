@@ -1,0 +1,5 @@
+schema: 1
+world: renderer
+scenarios:
+  - id: REVIEW-FIX-43874-2
+    module: src/ux-sim/sim-world/renderer/review-fix-43874-2.ts

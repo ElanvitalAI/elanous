@@ -42,7 +42,7 @@ export type ConstraintKind =
 export type LeverActor = 'machine' | 'op';
 
 export interface TpRefusal { readonly pr: number; readonly cls: string; readonly at: string; readonly files: readonly string[] }
-export interface TpOpenPr { readonly pr: number; readonly head: string; readonly author: string; readonly files: readonly string[]; readonly draft: boolean; readonly updatedAt?: string; readonly body?: string; readonly headRefName?: string }
+export interface TpOpenPr { readonly pr: number; readonly head: string; readonly author: string; readonly files: readonly string[]; readonly draft: boolean; readonly updatedAt?: string; readonly body?: string; readonly headRefName?: string; readonly boardOwner?: string }
 export interface TpReceipt { readonly pr: number; readonly head: string; readonly host: string; readonly at: string; readonly tscExit: number | null; readonly author?: string }
 
 export type JudgeVerdictDecision = 'NOT_SIGNED' | 'SIGNABLE' | 'UNKNOWN';
@@ -794,7 +794,15 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   const blind = (s.receipts ?? []).filter(r => r.tscExit === null || !TSC_OWN_EXITS.includes(r.tscExit));
   if (s.receipts === null) unmeasured.push('receipts');
   if (blind.length) add('pregate-blind', `${blind.length} receipts with a tsc exit outside 0/1/2 (OOM/kill = no verdict): ${blind.slice(0, 4).map(r => `#${r.pr}@${r.host} exit ${r.tscExit ?? 'none'}`).join(' · ')}`);
-  const waiting = s.awaitingPregate ?? [];
+  // PULSE-PREGATE-WAIT-RED-RECEIPT-2 (12-08): a waiting PR whose current head has a measured RED receipt
+  // (tsc exit 1 — a measured red, never blind 134/137) is a repair (pregate-red → fix the failing tests),
+  // not «awaiting a receipt»: waiting for a receipt the head already has would route it to a re-run forever.
+  const redReceiptHeads = new Set((s.receipts ?? []).filter(r => r.tscExit === 1).map(r => `${r.pr}:${r.head}`));
+  const openHeadByPr = new Map((s.openPrs ?? []).map(p => [p.pr, p.head] as const));
+  const waiting = (s.awaitingPregate ?? []).filter(w => {
+    const head = openHeadByPr.get(w.pr);
+    return !(head !== undefined && redReceiptHeads.has(`${w.pr}:${head}`));
+  });
   if (s.awaitingPregate === null) unmeasured.push('awaiting-pregate');
   const waitMed = median(waiting.map(w => w.sinceMin));
   if (waiting.length >= PREGATE_WAIT_N && waitMed !== null && waitMed >= PREGATE_WAIT_MIN)
@@ -908,7 +916,7 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
         commands: ['git fetch origin && git merge origin/main   # in the PR worktree, then:', 'pregate.py <PR> --light --host minim5', '(new PRs on a hot file: wait for the lane — one open writer per hot file)'],
         doneWhen: 'no PR refused twice for churn in the next hour', actions: targets.map(p => {
           const writer = resolveWriterSeat({ pr: { body: p.body, headRef: p.headRefName } }, writerRules);
-          return { key: `merge-main:${p.pr}:${p.head.slice(0, 12)}`, do: 'merge-main-request' as const, to: [writer.basis === 'fallback' ? (p.author || 'OP') : writer.seat],
+          return { key: `merge-main:${p.pr}:${p.head.slice(0, 12)}`, do: 'merge-main-request' as const, to: [writer.basis === 'fallback' ? (p.boardOwner || 'OP') : writer.seat],
             body: `[처리량 · 핫 파일 레인] #${p.pr} @${p.head.slice(0, 12)} shares ${p.files.filter(f => lane.has(f)).slice(0, 3).join(', ')} with PRs that keep bouncing (merge conflict / stale base). Merge origin/main into it NOW, then pregate.py ${p.pr} --light — the land graph lands churn victims first. Do not open another PR on these files until this one lands.` };
         }) };
     }

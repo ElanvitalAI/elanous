@@ -4,7 +4,7 @@
     "ops/RAIL-HOSTS-FROM-WORLD-FACTS-2": {
       "expect": "green",
       "greenSince": "2026-12-07 RAIL-HOSTS-FROM-WORLD-FACTS-2",
-      "reason": "A migrated synthetic cron command exits 9 and the real graph records failure without a success stamp."
+      "reason": "A migrated synthetic cron command exits 9 and records failure without a success stamp, and partial-rail DESIRED.json updates follow Linux-headquarters eligibility rather than non-Linux-HQ workers."
     }
   }
 }

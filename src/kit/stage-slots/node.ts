@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { expireFast } from './fast.js';
-import { stageWaitP50Map } from './index.js';
+import { stageWaitP50Map, type StageSlotsPolicy, type StageSlotsSnapshot } from './index.js';
 import { measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, writeStageSlotsSnapshot } from './live.js';
 
 function stageOf(): string {
@@ -17,12 +17,28 @@ function stageOf(): string {
   } catch { return 'manual'; }
 }
 
+function knobGate(snapshot: StageSlotsSnapshot, policy: StageSlotsPolicy, actions: string[]): StageSlotsSnapshot {
+  try {
+    const el = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
+    const { gateStageSlots } = require('./knob.js') as typeof import('./knob.js');
+    const root = elanousStateRoot(); const ep = el.loadElanLedgerPolicy(); const elan = 'GUARDIAN';
+    const file = el.knobPath(root, elan, ep);
+    const g = gateStageSlots({ snapshot, policy, ledger: el.readKnobs(file), elan, parent: ep.rx.successionTail[0]!, now: new Date(), elanPolicy: ep });
+    el.appendKnob(file, g.rows);
+    if (g.escalations.length) el.appendRxOnce(el.rxPath(root, 'guardian', {}, ep), g.escalations);
+    for (const r of g.rows) actions.push(`knob ${r.knob} ${r.from}→${r.to} ${r.status}`);
+    return g.snapshot;
+  } catch (e) { actions.push(`knob-gate error: ${String(e).slice(0, 160)}`); return snapshot; }
+}
+
 export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
   // Live: the allocator's own rows first (a carried land row while the land tick is busy · the review row it measures itself).
   const signals = stage === 'live' ? recordAllocatorSignals() : [];
   // THROUGHPUT-FAST-MODE: a window past its end closes here (one `expired` ledger row) before the measure reads it.
   if (stage === 'live') { try { const x = expireFast(elanousStateRoot(), new Date()); if (x) signals.push(x); } catch { /* the window check never stops the tick */ } }
-  const m = measureStageSlots();
+  const measured = measureStageSlots();
+  // KNOB-LEDGER (ELAN-V2 · knob.ts): live up-steps are knob rows · a frozen stage holds its cap ⊕ one Rx to the parent
+  const m = stage === 'live' ? { ...measured, snapshot: knobGate(measured.snapshot, measured.policy, signals) } : measured;
   const actions = stage === 'live' ? [...signals, ...raiseLaneIncidents(m), ...raiseSilenceIncidents(m.snapshot)] : [];
   const wrote = writeStageSlotsSnapshot({ ...m.snapshot, stage, actions });
   const land = m.snapshot.stages.land as { cap?: number; blocked?: string | null } | undefined;

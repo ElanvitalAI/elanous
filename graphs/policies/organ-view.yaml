@@ -1,0 +1,43 @@
+# OP-ELAN-VIEW (crown 12-09 12:1x «OP 엘란이 스페이스에서 안 보인다 · 엘란 TUI 개선을 OP 엘란도 혜택 입나») — the organ views of
+# `eln loop view <organ>` · `els loop open <organ>` (the same tab layout as one loop agent · ELAN-VIEW-UX-1209) and of the
+# «★ <title>» row heading its space's group in the els left list. Read by src/loop-agent/v3/organ-view.ts loadOrganViewPolicy.
+#
+# S: OP is an organ (graphs/loop-agents/_organs/op/organ.yaml — captain COS ⊕ sensing members), not one loop agent, so
+#    `eln loop view OP` said «no loop agent OP» and no space showed the OP Elan.
+# C: every member already writes its own ledger; only the list of «which ledgers make this organ's view» was missing.
+# A: this file — one entry per organ view: aliases · title · seat role · space · captain (the talk panel's address) · KPI chips
+#    (each reads one metric of one feed) · the feeds (members' ledgers merged into one folded timeline). A feed whose agent /
+#    trigger file is not in the tree yet is drawn grey «아직 착지 전» — never hidden, never a false «alive».
+#    Members of the organ.yaml that are not listed here still appear in the member strip (resident agents · their own ticks).
+version: 1
+organs:
+  op:
+    aliases: [OP, op-organ, op]
+    title: "OP"                    # crown 12-09 14:3x «이름을 심플하게 OP» — the tab label and the header name
+    seat_role: COO
+    space: OP
+    # The seat whose folder (the `eln hq seat` layout · src/hq/seats.ts hqSeatPath) gives the header its git branch ⊕ dirty mark
+    # («OP * master») — read from git on refresh, never written here · a missing folder shows no branch · the organ pane runs there.
+    git_seat: OP
+    # Mail with these peers is the organ's conversation · every other mail of the captain folds into one «기관 활동» line.
+    talk_peers: [OP, CLAUDE-OP, CROWN]
+    # The els start/rail reconciler opens the organ tab when it is missing (the «OP» row heads its group without a manual open).
+    auto_open: true
+    captain: steward-mail          # the talk panel talks to the captain's address (COS intake) · crown mail stays with the Director
+    # «지금 가장 중요한 것» = this feed's latest frontmost red stage (state.json episodes · open first)
+    blocker_feed: doctor
+    kpis:
+      - { name: lands_per_hour, label: "착지/h", feed: doctor, metric: lands_per_hour, target_metric: "target:lands_per_hour", at_least: 20 }
+      - { name: greens_per_hour, label: "초록/h", feed: doctor, metric: greens_per_hour, target_metric: "target:greens_per_hour", at_least: 10 }
+      - { name: unanswered, label: "미답", source: unread, at_most: 0 }
+      - { name: open_blocks, label: "열린 막힘", source: open_episodes, at_most: 0 }
+    # Feeds — `log` is relative to the state root · `kind` names the row reader (organ-view.ts FEED_READERS) · fresh_min = the
+    # newest row older than this reads «멈춤» · `landed_by` = the file in the repo that makes the member real (absent = 아직 착지 전).
+    feeds:
+      - { id: cos, label: COS, agent: steward-mail, kind: cos-intake, log: cos/intake.jsonl, fresh_min: 30, landed_by: graphs/loop-agents/steward-mail/agent.yaml }
+      - { id: doctor, label: Doctor, agent: bottleneck-doctor, kind: doctor-observations, log: loop-agents/bottleneck-doctor/observations.jsonl, state: loop-agents/bottleneck-doctor/state.json, fresh_min: 30, landed_by: graphs/loop-agents/bottleneck-doctor/agent.yaml }
+      - { id: landing, label: 착지감사, trigger: op-landing-auditor, kind: landing-audit, log: elan/organs/op/landing-audit.jsonl, fresh_min: 90, landed_by: graphs/triggers/op-landing-auditor.yaml }
+      - { id: ceo, label: CEO틱, trigger: op-ceo-tick, kind: ceo-ticks, log: elan/organs/op/ceo-ticks.jsonl, fresh_min: 90, landed_by: graphs/triggers/op-ceo-tick.yaml, cell: OP-ELAN-THINK-LAYER }
+      - { id: inspector, label: 감독, agent: op-inspector, kind: none, fresh_min: 90, landed_by: graphs/loop-agents/op-inspector/agent.yaml, cell: OP-ELAN-INSPECTOR }
+    # Rows of the merged timeline kept (newest) · repeated rows of one feed with the same text inside one 30-minute window fold.
+    timeline_rows: 120

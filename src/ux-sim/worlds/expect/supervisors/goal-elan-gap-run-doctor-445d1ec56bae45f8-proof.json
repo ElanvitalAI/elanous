@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-RUN-DOCTOR-445D1EC56BAE45F8-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-GAP-RUN-DOCTOR-445D1EC56BAE45F8: run-doctor agent.yaml actions table and closed choice table include retry-loop for dead & first-failure loops, resolving re_success_ratio without naming missing organ retry-loop."
+    }
+  }
+}

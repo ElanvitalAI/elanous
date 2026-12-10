@@ -42,8 +42,11 @@ export function prFactsPolicyHash(root: string): string {
 }
 
 export function prFactsJobParams(i: PrFactsInput): Record<string, string> {
-  // The desk requires non-empty dedupe fields. A build or base change also needs a new job.
-  return { pr: String(i.pr), head: i.head, old: i.old ?? 'none', policy: digest(JSON.stringify([i.policyHash, i.build, i.main])),
+  // SMART-RECEIPT-ONE (12-09 22:58: pr-facts cancelled 8,632 vs done 3,148 — the dedupe token carried the code build ⊕ the main ref,
+  // so every main move and every rail install cancelled and re-queued every open PR's job). The token = the judging-rule hash ⊕ the
+  // main the facts are measured on (`main` = the port's basis: it stays put while main's changes miss the PR's files). `build` is
+  // where the worker runs — not part of the job's identity (the rules it applies are in policyHash).
+  return { pr: String(i.pr), head: i.head, old: i.old ?? 'none', policy: digest(JSON.stringify([i.policyHash, i.main])),
     policyHash: i.policyHash, build: i.build, main: i.main };
 }
 
@@ -56,7 +59,15 @@ export function prFactsJobInput(params: Readonly<Record<string, string>>): PrFac
   return params.policy === prFactsJobParams(input).policy ? input : null;
 }
 
-const envelopePath = (home: string, i: PrFactsInput): string =>
+/** The envelope on file for (pr · head · old · policyHash) — any main — or null (the port reads its basis main from it). */
+export function readEnvelopeMain(home: string, i: Pick<PrFactsInput, 'pr' | 'head' | 'old' | 'policyHash'>): string | null {
+  try {
+    const e = JSON.parse(readFileSync(envelopePath(home, i), 'utf8')) as Partial<PrFactsEnvelope>;
+    return e?.pr === i.pr && e.head === i.head && e.old === i.old && e.policyHash === i.policyHash && typeof e.main === 'string' && SHA40.test(e.main) ? e.main : null;
+  } catch { return null; }
+}
+
+const envelopePath = (home: string, i: Pick<PrFactsInput, 'pr' | 'head' | 'old' | 'policyHash'>): string =>
   join(home, 'pr-facts', `${i.pr}-${digest(JSON.stringify([i.head, i.old, i.policyHash]))}.json`);
 
 export function writeEnvelope(home: string, e: PrFactsEnvelope): string {
@@ -91,8 +102,9 @@ export function readVerifiedEnvelope(home: string, input: PrFactsInput):
   if (e?.schema !== 1 || e.kind !== 'pr-facts' || e.pr !== input.pr || e.head !== input.head || e.old !== input.old ||
       !strings([e.host, e.jobKey, e.at]) || !Number.isSafeInteger(e.attempt) || e.attempt < 1) return reject('schema');
   if (e.policyHash !== input.policyHash) return reject('policyHash');
-  if (e.build !== input.build) return reject('build');
-  if (e.main !== input.main || e.inputFp !== makeInputFp(input)) return reject('inputFp');
+  // The build the worker ran on is its own record (the job's identity is pr · head · old · policyHash · main).
+  if (typeof e.build !== 'string' || !SHA40.test(e.build)) return reject('build');
+  if (e.main !== input.main || e.inputFp !== makeInputFp({ ...input, build: e.build })) return reject('inputFp');
   if (!strings(e.reasons) || !e.reasons.length) return reject('reasons');
   if (!validPrFactsResult(e.result, input.old !== null)) return reject('result');
   return { status: 'hit', envelope: e };

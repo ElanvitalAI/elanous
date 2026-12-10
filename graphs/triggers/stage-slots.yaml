@@ -15,6 +15,7 @@ loop:
   title: 수호자 · 단계 슬롯 — 압력 규칙으로 착지 슬롯 ⊕ 원격 착지 레인
   root: 수호자
   managed_by: trigger-registry
+  lane: reflex   # TWO-TIER-CLOCK-REFLEX-THINK — deterministic sense tick (LLM 0): own lane, never against hq_max (trigger-registry.yaml reflex_lane)
   description: >-
     Every 5 min, LLM 0: land slots = the guardian's cap from the land graph's signal rows — waiting ÷ slots above
     wait_per_slot_up for sustain_min → +step_up · same-file conflict refusals above conflict_rate_down → −step_down · one

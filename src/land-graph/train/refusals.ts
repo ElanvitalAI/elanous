@@ -95,14 +95,14 @@ export function codeOf(r: Row, t: RefusalTable): { code: string; host: string | 
   return { code, host };
 }
 
-export interface CodeCount { readonly code: string; readonly count: number; readonly prs: number; readonly hosts: readonly string[]; readonly prIds: readonly number[] }
+export interface CodeCount { readonly code: string; readonly count: number; readonly prs: number; readonly hosts: readonly string[]; readonly prIds: readonly number[]; readonly sampleWhy?: string }
 export interface Window { readonly total: number; readonly top: readonly CodeCount[]; readonly identityRepeats: number }
 
 const atMs = (r: Row): number => (typeof r.at === 'string' ? Date.parse(r.at) : NaN);
 
 /** Rows in [fromMs, toMs) → code distribution (count ↓) ⊕ identity rework (same PR ⊕ head|patch-id ⊕ code beyond the max). */
 export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number, t: RefusalTable): Window {
-  const by = new Map<string, { count: number; prs: Set<number>; hosts: Set<string> }>();
+  const by = new Map<string, { count: number; prs: Set<number>; hosts: Set<string>; sampleWhy: string | null }>();
   const ident = new Map<string, number>();
   let total = 0;
   for (const r of rows) {
@@ -111,11 +111,15 @@ export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number
     const c = codeOf(r, t);
     if (!c) continue;
     total++;
-    const e = by.get(c.code) ?? { count: 0, prs: new Set<number>(), hosts: new Set<string>() };
+    const e = by.get(c.code) ?? { count: 0, prs: new Set<number>(), hosts: new Set<string>(), sampleWhy: null };
     e.count++;
     const prs = typeof r.pr === 'number' ? [r.pr] : Array.isArray(r.cars) ? r.cars.filter((x): x is number => typeof x === 'number') : [];
     for (const p of prs) e.prs.add(p);
     if (c.host) e.hosts.add(c.host);
+    if (!e.sampleWhy) {
+      const rawWhy = [r.why, r.detail].filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim()).join(' · ');
+      if (rawWhy) e.sampleWhy = rawWhy.slice(0, 160);
+    }
     by.set(c.code, e);
     if (typeof r.pr === 'number') {
       const id = `${r.pr}|${typeof r.patch_id === 'string' ? r.patch_id : typeof r.head === 'string' ? r.head : '-'}|${c.code}`;
@@ -124,7 +128,7 @@ export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number
   }
   let identityRepeats = 0;
   for (const k of ident.values()) if (k > t.identityRepeatMax) identityRepeats += k - t.identityRepeatMax;
-  const top = [...by.entries()].map(([code, e]) => ({ code, count: e.count, prs: e.prs.size, hosts: [...e.hosts].sort(), prIds: [...e.prs].sort((a, b) => a - b) }))
+  const top = [...by.entries()].map(([code, e]) => ({ code, count: e.count, prs: e.prs.size, hosts: [...e.hosts].sort(), prIds: [...e.prs].sort((a, b) => a - b), ...(e.sampleWhy ? { sampleWhy: e.sampleWhy } : {}) }))
     .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
   return { total, top, identityRepeats };
 }
@@ -160,6 +164,13 @@ export function classify(code: string, t: RefusalTable, learned: Readonly<Record
   return l && t.categories[l] ? l : null;
 }
 
+/** Structured next-step routing for a refusal act, naming the exact blocker and required change. */
+export interface RefusalNext {
+  readonly owner: string;
+  readonly blocker: string;
+  readonly requiredChange: string;
+}
+
 /** One supervision act (a ledger line `train.supervise` ⊕ for repair/hitl one signal-board line). */
 export interface SuperviseAct {
   readonly act: 'repair' | 'reroute' | 'hitl' | 'cleared' | 'learn';
@@ -167,6 +178,58 @@ export interface SuperviseAct {
   readonly count: number; readonly prs: number; readonly hosts: readonly string[]; readonly reason: string;
   /** the PRs that carry the code (the land-repair organ's units · act_prs_max) and the organ the category feeds (null = none) */
   readonly prIds?: readonly number[]; readonly organ?: string | null;
+  /** Identified blocker and required change for actionable refusal acts (repair | reroute | hitl). */
+  readonly next?: RefusalNext;
+}
+
+const REQUIRED_CHANGE_BY_CATEGORY: Readonly<Record<string, (o: { code: string; hosts: readonly string[]; prSuffix: string; organ?: string | null }) => string>> = {
+  host: ({ code, hosts }) => `exclude/reroute host(s) ${hosts.join(',') || '(listed)'} from check placement and restore healthy capacity for ${code}`,
+  receipt: ({ code, prSuffix }) => `repair receipt verification/re-issuance in gate-desk for ${code}${prSuffix}`,
+  judge: ({ code, prSuffix }) => `resolve failing judge/pregate check for ${code}${prSuffix}`,
+  review: ({ code, prSuffix }) => `clear blocking review/waiver disposition for ${code}${prSuffix}`,
+  code: ({ code, prSuffix, organ }) => `fix checker/ratchet failure for ${code}${organ ? ` via ${organ}` : ''}${prSuffix}`,
+  land: ({ code, prSuffix, organ }) => `resolve merge/finisher conflict blocking ${code}${organ ? ` via ${organ}` : ''}${prSuffix}`,
+  knob: ({ code }) => `stop ineffective ${code} knob adjustment and remediate the underlying blocker keeping signal elevated`,
+};
+
+/** Build a structured {@link RefusalNext} naming the blocker and required change for an actionable act. */
+export function identifyRefusalNext(input: {
+  act: SuperviseAct['act'];
+  code: string;
+  category: string;
+  to: string | null;
+  step: number;
+  count: number;
+  prs: number;
+  hosts: readonly string[];
+  prIds?: readonly number[];
+  organ?: string | null;
+  reason: string;
+  sampleWhy?: string;
+  categoryOwner?: string | null;
+}): RefusalNext | null {
+  if (!input.to || input.act === 'cleared' || input.act === 'learn') return null;
+  const prSuffix = input.prIds?.length ? ` (PRs #${input.prIds.join(',#')})` : '';
+  const scopeParts = [
+    input.count > 0 ? `${input.count}×/${input.prs}PR` : '',
+    input.hosts.length ? `hosts=${input.hosts.join(',')}` : '',
+    input.prIds?.length ? `prs=#${input.prIds.join(',#')}` : '',
+  ].filter(Boolean);
+  const scope = scopeParts.length ? ` (${scopeParts.join(' · ')})` : '';
+  const detail = input.sampleWhy ? ` — ${input.sampleWhy}` : '';
+  const blocker = input.category === 'knob'
+    ? `${input.code}: ${input.reason}`
+    : input.act === 'hitl'
+      ? `${input.code}${scope}: ${input.reason}${detail}`
+      : `${input.code}${scope}: ${input.sampleWhy || input.reason}`;
+  const buildChange = REQUIRED_CHANGE_BY_CATEGORY[input.category];
+  const baseChange = buildChange
+    ? buildChange({ code: input.code, hosts: input.hosts, prSuffix, organ: input.organ })
+    : `triage unclassified refusal ${input.code}, assign category owner, and resolve blocker${prSuffix}`;
+  const requiredChange = input.act === 'hitl' && input.category !== 'knob'
+    ? `escalate step ${input.step} to ${input.to} (${input.categoryOwner ? `${input.categoryOwner}/` : ''}${input.category} unresolved): ${baseChange}`
+    : baseChange;
+  return { owner: input.to, blocker, requiredChange };
 }
 export interface Supervision {
   readonly acts: readonly SuperviseAct[];
@@ -225,8 +288,17 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
       stillOpen.push(open);
       if (open.step < 2 && o.nowMs >= open.since + (open.step + 1) * t.escalateAfterMin * 60_000) {
         const step = open.step + 1; const c = now.top.find(x => x.code === open.code);
-        acts.push({ act: 'hitl', code: open.code, category: open.category, to: step === 1 ? up1 : up2, step, count: cur, prs: c?.prs ?? 0, hosts: c?.hosts ?? [],
-          reason: `not halved in ${t.escalateAfterMin * step} min (${open.baseCount} → ${cur})` });
+        const to = step === 1 ? up1 : up2;
+        const reason = `not halved in ${t.escalateAfterMin * step} min (${open.baseCount} → ${cur})`;
+        const hosts = c?.hosts ?? [];
+        const prIds = c?.prIds.slice(0, t.actPrsMax);
+        const cat = t.categories[open.category];
+        const next = identifyRefusalNext({
+          act: 'hitl', code: open.code, category: open.category, to, step, count: cur, prs: c?.prs ?? 0, hosts,
+          ...(prIds ? { prIds } : {}), organ: cat?.organ ?? null, reason,
+          ...(c?.sampleWhy ? { sampleWhy: c.sampleWhy } : {}), ...(cat?.r ? { categoryOwner: cat.r } : {}),
+        });
+        acts.push({ act: 'hitl', code: open.code, category: open.category, to, step, count: cur, prs: c?.prs ?? 0, hosts, reason, ...(next ? { next } : {}) });
       }
       // reroute holds while its pattern is open (every run · not only the run that opened it) — closed = the hosts come back
       if (open.act === 'reroute') avoidHosts.push(...open.hosts);
@@ -247,8 +319,16 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
     }
     const cat = t.categories[category];
     const act = cat?.act ?? 'repair';
-    acts.push({ act, code: top.code, category, to: cat?.r ?? o.accountable, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
-      reason: `top-${rank + 1} of ${now.total} refusals in ${t.windowMin} min${why}`, prIds: top.prIds.slice(0, t.actPrsMax), organ: cat?.organ ?? null });
+    const to = cat?.r ?? o.accountable;
+    const reason = `top-${rank + 1} of ${now.total} refusals in ${t.windowMin} min${why}`;
+    const prIds = top.prIds.slice(0, t.actPrsMax);
+    const organ = cat?.organ ?? null;
+    const next = identifyRefusalNext({
+      act, code: top.code, category, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
+      prIds, organ, reason, ...(top.sampleWhy ? { sampleWhy: top.sampleWhy } : {}), ...(cat?.r ? { categoryOwner: cat.r } : {}),
+    });
+    acts.push({ act, code: top.code, category, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
+      reason, prIds, organ, ...(next ? { next } : {}) });
     if (act === 'reroute') avoidHosts.push(...top.hosts);
     slots--;
   }
@@ -261,9 +341,14 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
     const firstSignal = typeof past[0]!.signal === 'number' ? past[0]!.signal : null;
     if (firstSignal !== null && a.signal < firstSignal) continue;   // the signal is dropping — the knob works
     dropped.push(a.situation);
-    if (!o.history.some(r => r.event === 'train.supervise' && r.act === 'hitl' && r.code === `situation:${a.situation}` && atMs(r) >= o.nowMs - w))
-      acts.push({ act: 'hitl', code: `situation:${a.situation}`, category: 'knob', to: up1, step: 1, count: past.length, prs: 0, hosts: [],
-        reason: `${a.knob} adjusted ${past.length}× in ${t.windowMin} min without effect (signal ${firstSignal ?? '?'} → ${a.signal}) — the knob is not the cause` });
+    if (!o.history.some(r => r.event === 'train.supervise' && r.act === 'hitl' && r.code === `situation:${a.situation}` && atMs(r) >= o.nowMs - w)) {
+      const code = `situation:${a.situation}`;
+      const reason = `${a.knob} adjusted ${past.length}× in ${t.windowMin} min without effect (signal ${firstSignal ?? '?'} → ${a.signal}) — the knob is not the cause`;
+      const next = identifyRefusalNext({
+        act: 'hitl', code, category: 'knob', to: up1, step: 1, count: past.length, prs: 0, hosts: [], reason,
+      });
+      acts.push({ act: 'hitl', code, category: 'knob', to: up1, step: 1, count: past.length, prs: 0, hosts: [], reason, ...(next ? { next } : {}) });
+    }
   }
   const prevTop = prev.top[0];
   const cleared1h = !isPattern(prevTop) || countOf(prevTop.code) <= prevTop.count * t.clearedRatio ? 1 : 0;
@@ -274,8 +359,9 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
 /** The board line for a repair / hitl act (data only — the receptor decides what to do). */
 export function actDetail(a: SuperviseAct, accountable: string, w: Window, topN: number): string {
   const rest = w.top.slice(0, topN).map(x => `${x.code} ${x.count}(${x.prs}PR)`).join(' · ');
+  const nextLine = a.next ? ` · 차단 ${a.next.blocker} · 필요 변경 ${a.next.requiredChange}` : '';
   return `[착지 열차 감독 ${a.act}] ${a.code} ${a.count}회 · PR ${a.prs} · 범주 ${a.category}${a.hosts.length ? ` · 호스트 ${a.hosts.join(',')}` : ''}`
-    + ` · A ${accountable}${a.step ? ` · 올림 ${a.step}단` : ''} · ${a.reason} · 상위: ${rest}`;
+    + ` · A ${accountable}${a.step ? ` · 올림 ${a.step}단` : ''} · ${a.reason}${nextLine} · 상위: ${rest}`;
 }
 
 /** The land-repair organ hand-off (대표 12-06 10:1x «열차 감독 결과 = 캡틴 엘란 기관의 판단 재료»): the PRs the supervisor routed to

@@ -13,6 +13,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { loadCosCapacity } from '../cos-capacity/index.js';
 import { firstClassReason, type FirstClassInput } from '../first-class-lane/index.js';
 
 export const COS_DOOR_FILE = resolve(import.meta.dir, '../../../graphs/policies/cos-door.yaml');
@@ -53,6 +54,11 @@ export interface CosDoorPolicy {
    *  old fail-open · the last safety). `open` (absent) = the old fail-open at once. */
   readonly staleMode?: 'first-class' | 'open';
   readonly staleOpenAfterMs?: number;
+  /** OP-ELAN-TERMINAL-RETIRE T3b (대표 12-09 08:5x «eln OP 탭 은퇴»): who reads the seat's box. `tab` (absent) = a seat tab (today) ·
+   *  `organ` = no tab reads it — every row that stayed at the seat for the tab (① urgent non-crown · an unknown wake-now · no
+   *  router verdict) goes to the steward (`door-tier:urgent` · the organ's captain intake); only crown mail (⊕ the pass senders'
+   *  cards and the stale-steward first-class lane) stays in the seat box = the Director's box (Claude OP · `eln msg list --to OP`). */
+  readonly seatReader?: 'tab' | 'organ';
 }
 
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
@@ -78,7 +84,8 @@ export function cosDoorPolicyFrom(raw: unknown): CosDoorPolicy | null {
   return { seat, steward, stewardAgent: agent, staleAfterMs: stale * 60_000, passSenders: new Set([seat, steward, ...pass]), urgentReasons: new Set(urgent), importantReasons: new Set(important),
     agenda: { senders: new Set(agendaSenders), keepRefPrefixes: keep },
     ...(signalOwnerBatch ? { signalOwnerBatch } : {}),
-    staleMode, ...(staleMode === 'first-class' ? { staleOpenAfterMs: openAfter! * 60_000 } : {}) };
+    staleMode, ...(staleMode === 'first-class' ? { staleOpenAfterMs: openAfter! * 60_000 } : {}),
+    ...(o.seat_reader === 'organ' ? { seatReader: 'organ' as const } : {}) };
 }
 
 function parseSignalOwnerBatch(raw: unknown): SignalOwnerBatchPolicy | undefined {
@@ -98,8 +105,9 @@ function parseSignalOwnerBatch(raw: unknown): SignalOwnerBatchPolicy | undefined
   const batchMin = posNum(s.batch_window_min);
   const targets = s.kpi_targets && typeof s.kpi_targets === 'object' && !Array.isArray(s.kpi_targets) ? s.kpi_targets as Record<string, unknown> : {};
   const baselines = s.ceo_baselines && typeof s.ceo_baselines === 'object' && !Array.isArray(s.ceo_baselines) ? s.ceo_baselines as Record<string, unknown> : {};
-  const opMax = posNum(targets.op_inbound_per_hour_max);
-  const ratioMax = posNum(targets.mail_trigger_turn_ratio_max);
+  const capacity = s.kpi_targets === 'cos-capacity' ? loadCosCapacity().budget : null;
+  const opMax = capacity?.op_inbound_per_hour_max ?? posNum(targets.op_inbound_per_hour_max);
+  const ratioMax = capacity?.mail_trigger_turn_ratio_max ?? posNum(targets.mail_trigger_turn_ratio_max);
   const baseIn = posNum(baselines.op_inbound_per_hour);
   const baseRatio = posNum(baselines.mail_trigger_turn_ratio);
   if (
@@ -151,7 +159,7 @@ export interface CosDoorPost extends Omit<FirstClassInput, 'refs'> { readonly fr
 export type CosDoorVerdict =
   | { readonly action: 'pass'; readonly why: string }
   /** held = COS-LOOP-V4: the steward is stale (stale_mode first-class) — the row waits in its box until it ticks again (lost 0). */
-  | { readonly action: 'steward'; readonly to: string; readonly tier: 'important' | 'routine' | 'held' }
+  | { readonly action: 'steward'; readonly to: string; readonly tier: 'urgent' | 'important' | 'routine' | 'held' }
   /** AUD-SUP-REPRESENTATIVE: stays at the door seat, folded into its 30-min card (ref `upward:fold` ⊕ `door-tier:agenda`). */
   | { readonly action: 'agenda'; readonly why: string }
   | { readonly action: 'open'; readonly why: string };
@@ -166,15 +174,20 @@ export function cosDoorVerdict(p: CosDoorPolicy, post: CosDoorPost, router: { re
   if ((post.refs ?? []).some((r) => r.startsWith(DOOR_TIER_REF))) return { action: 'pass', why: 'already through the door' };
   // UPWARD-MAIL (b) — a sub-coordinator's non-decision mail already belongs to the HQ's 30-min card (upward-mail.yaml)
   if ((post.refs ?? []).includes(UPWARD_CARD_REF)) return { action: 'pass', why: "the HQ's 30-min card" };
-  if (router === null) return { action: 'pass', why: 'no router verdict' };
-  const reason = router.reason.toLowerCase();
-  // ① urgent → OP at once · a wake-now reason the table does not name → OP (conservative)
-  if (router.verdict === 'wake-now' && (p.urgentReasons.has(reason) || !p.importantReasons.has(reason))) return { action: 'pass', why: `urgent (${reason})` };
+  // T3b organ mode: crown mail stays in the seat box = the Director's box (it is never folded into a captain's queue)
+  const organ = p.seatReader === 'organ';
+  if (organ && (router?.reason.toLowerCase() === 'crown' || firstClassReason({ ...post, refs: post.refs ?? [] }) === 'crown')) return { action: 'pass', why: 'crown → Director (seat box)' };
+  if (router === null && !organ) return { action: 'pass', why: 'no router verdict' };
+  const reason = (router?.reason ?? '').toLowerCase();
+  // ① urgent → OP at once · a wake-now reason the table does not name → OP (conservative) · organ mode: no tab reads OP → the
+  // steward's box at once (door-tier:urgent) — the stale-steward rules below still keep first-class mail with the Director
+  const urgent = router === null || (router.verdict === 'wake-now' && (p.urgentReasons.has(reason) || !p.importantReasons.has(reason)));
+  if (urgent && !organ) return { action: 'pass', why: `urgent (${reason})` };
   // AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): a space representative's decision requests are the HQ's 체계 회의 agenda — not a person's
   // question in the steward's box (11 SUPERVISOR-AUDITOR → COS requests sat unanswered) · its own slot card keeps the tiers
   const keep = (post.refs ?? []).some((r) => p.agenda.keepRefPrefixes.some((k) => r === k || r.startsWith(`${k}:`)));
-  if (p.agenda.senders.has(up(post.from)) && !keep) return { action: 'agenda', why: `agenda (${up(post.from)} · ${reason || router.verdict})` };
-  const tier = router.verdict === 'wake-now' ? 'important' : 'routine';
+  if (!urgent && p.agenda.senders.has(up(post.from)) && !keep) return { action: 'agenda', why: `agenda (${up(post.from)} · ${reason || router!.verdict})` };
+  const tier = urgent ? 'urgent' : router!.verdict === 'wake-now' ? 'important' : 'routine';
   if (stewardAgeMs === null || stewardAgeMs > p.staleAfterMs) {
     const why = stewardAgeMs === null ? 'steward never ticked' : `steward stale ${Math.round(stewardAgeMs / 60_000)}m`;
     // COS-LOOP-V4: a stale steward → first-class ⊕ crown straight to the seat · the rest waits in the steward's box (lost 0) ·

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN-2": {
+      "expect": "green",
+      "reason": "Checklist set rejects non-HQ writes with a nonzero exit and send-to-headquarters message while succeeding on HQ.",
+      "greenSince": "2026-12-08 OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN-2"
+    }
+  }
+}

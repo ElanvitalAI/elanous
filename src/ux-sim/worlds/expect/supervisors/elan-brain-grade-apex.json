@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-BRAIN-GRADE-APEX": {
+      "expect": "green",
+      "reason": "Host configuration retains explicit apex and preserves legacy input behavior.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

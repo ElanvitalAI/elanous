@@ -1,0 +1,5 @@
+# SUPPLY-AUTO-PULL-NEXT-VERSIONS — empty current supply pulls the next board.
+schema: 1
+world: supply
+scenarios:
+  - { id: auto-pull-next-versions, module: src/ux-sim/sim-world/supply/auto-pull-next-versions.ts }

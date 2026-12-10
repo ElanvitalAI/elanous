@@ -18,6 +18,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { probeCliBodies, runCliBody, type CliProbeFact } from './fleet-pool-cli-body.js';
 import { parse as parseYaml } from 'yaml';
 import {
@@ -56,6 +57,23 @@ export function readGoingAwayFacts(dir: string, nowMs: number): ReadonlyMap<stri
 }
 
 export const shortHost = (h: string): string => h.trim().toLowerCase().split('.')[0] ?? '';
+
+/** Hosts held from new work by the resource/world facts ledger (health === 'reserved' or retired). Never throws. */
+export function readReservedHostHolds(nowMs = Date.now()): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const facts = resourceFacts({ fresh: true, now: new Date(nowMs) });
+    for (const h of facts.hosts) {
+      if (h.health === 'reserved') {
+        out.set(shortHost(h.host), h.note ? `reserved (${h.note})` : 'host reserved');
+      }
+    }
+    for (const h of facts.retiredHosts ?? []) {
+      out.set(shortHost(h.host), h.note ? `retired (${h.note})` : `registry state ${h.state ?? 'retired'}`);
+    }
+  } catch { /* unreadable facts never crash world refresh */ }
+  return out;
+}
 
 // ---------- host facts ----------
 
@@ -109,6 +127,7 @@ export function createLiveWorld(opts: {
   readonly local?: { readonly host: string; readonly ramTotalMb: number; readonly ramFreeMb: number; readonly cpus: number; readonly load1?: number } | null;
   readonly cliProbe?: (host: string, local: boolean) => Promise<readonly CliProbeFact[]>;
   readonly probe?: (host: string) => Promise<HostProbe | null>;
+  readonly newWorkHold?: (host: string) => string | boolean | undefined;
   readonly now?: () => number;
 }): LiveWorld {
   const probe = opts.probe ?? probeHost;
@@ -117,6 +136,7 @@ export function createLiveWorld(opts: {
   const cliFacts = new Map<string, { at: number; rows: readonly CliProbeFact[] }>();
   let joins: BodyFact[] = [];
   let away: ReadonlyMap<string, GoingAwayFact> = new Map();
+  let holds: ReadonlyMap<string, string> = opts.newWorkHold ? new Map() : readReservedHostHolds(now());
   const readJoins = (): BodyFact[] => {
     const rows: BodyFact[] = [...opts.policy.join];
     if (opts.joinFile && existsSync(opts.joinFile)) {
@@ -159,11 +179,20 @@ export function createLiveWorld(opts: {
             cli, payer, cliProbe: { at: probe.at, reason }, ramTotalMb, ramFreeMb, cpus, load1 });
         }
       }
-      return out.map((b) => (away.has(shortHost(b.host)) ? { ...b, goingAway: true } : b));
+      return out.map((b) => {
+        const key = shortHost(b.host);
+        const hold = opts.newWorkHold ? opts.newWorkHold(b.host) : holds.get(key);
+        return {
+          ...b,
+          ...(away.has(key) ? { goingAway: true } : {}),
+          ...(hold ? { newWorkHold: hold } : {}),
+        };
+      });
     },
     async refresh(held) {
       joins = readJoins();
       away = readGoingAwayFacts(opts.goingAwayDir, now());
+      if (!opts.newWorkHold) holds = readReservedHostHolds(now());
       const hosts = [...new Set([...opts.hosts, ...joins.map((j) => j.host)])].filter((host) => host !== opts.local?.host);
       // a host that runs our attempts keeps its first reading (its free RAM already counts our children — never counted twice);
       // a host whose probe failed is re-probed every refresh (it may be back)
@@ -295,6 +324,7 @@ export async function runFleetPool(input: {
   readonly joinFile?: string;
   readonly goingAwayDir?: string;
   readonly local?: boolean;
+  readonly newWorkHold?: (host: string) => string | boolean | undefined;
   readonly onEvent?: (line: string) => void;
 }): Promise<LiveRunReport> {
   if (new Set(input.tasks.map((task) => task.id)).size !== input.tasks.length) throw new Error('Fleet task IDs must be unique');
@@ -308,6 +338,7 @@ export async function runFleetPool(input: {
   const world = createLiveWorld({
     hosts: input.hosts, universe: input.universe ?? 'prod', policy, joinFile: input.joinFile ?? (policy.joinFile ? join(seatStateRoot(), policy.joinFile) : undefined),
     goingAwayDir: input.goingAwayDir ?? join(seatStateRoot(), policy.goingAwayDir),
+    ...(input.newWorkHold ? { newWorkHold: input.newWorkHold } : {}),
     ...(cliTasks.length ? {} : { cliProbe: async () => [] }),
     local: localHost === null ? null : { host: localHost, ramTotalMb: h.totalRamMb ?? h.freeRamMb, ramFreeMb: h.freeRamMb, cpus: h.cpus, load1: h.load1 ?? 0 },
   });

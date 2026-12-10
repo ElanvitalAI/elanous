@@ -1,0 +1,3 @@
+organ-stage-observe:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../../src/kit/elan-organ/sources.ts" land-stage-tick'
+  timeout_ms: 30000

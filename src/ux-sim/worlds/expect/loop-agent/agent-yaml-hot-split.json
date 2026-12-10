@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/HOT-FILE-SPLIT-AGENT-YAML-EBF45A": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The synthetic seven-day receipt records agent YAML overlap falling from 18.28 to 13.08 after scale parser changes move to their own module."
+    }
+  }
+}

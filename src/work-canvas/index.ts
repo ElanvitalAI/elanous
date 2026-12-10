@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
 import { createArtifactsLedger, type ArtifactsLedger } from './artifacts-ledger.js';
+import { artifactSnapshot } from './artifact-snapshot.js';
 import { askStamper, hitlPolicy, syncAskAnswers } from './hitl.js';
 import { createOrganEventStore, type OrganEventStore } from './organ-event-store.js';
 import { workCanvasPolicy, type WorkCanvasPolicy } from './work-policy.js';
@@ -16,6 +17,8 @@ export interface WorkCanvasRuntime {
   readonly root: string;
   /** Close asks whose decision was answered elsewhere (also run before a board read). */
   readonly syncAsks: () => void;
+  /** DESKTOP-HTML-WIDGET-INLINE-RENDER — an HTML artifact file drawn as PNG (cached per file version · null = cannot draw). */
+  readonly snapshot: (file: string) => Promise<string | null>;
 }
 
 const runtimes = new Map<string, WorkCanvasRuntime>();
@@ -32,7 +35,7 @@ export function workCanvasRuntime(instanceRoot: string, decisions: DecisionLedge
     };
     const timer = setInterval(syncAsks, hitlPolicy().sync.everyMs);
     timer.unref?.();
-    r = { policy, ledger, store, root: instanceRoot, syncAsks };
+    r = { policy, ledger, store, root: instanceRoot, syncAsks, snapshot: (file) => artifactSnapshot(file, join(instanceRoot, 'artifacts')) };
     runtimes.set(instanceRoot, r);
   }
   return r;

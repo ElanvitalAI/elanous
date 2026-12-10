@@ -55,7 +55,8 @@ test('AUD-SUP-REPRESENTATIVE: the shipped agenda lane — AUD (⊕ its old addre
   expect(cosDoorVerdict(s, { from: 'AUD', to: 'OP', refs: ['incident:readback:wake:OP:msg:228297:2026-11-29T23:06:00Z:0'] }, wake('decision'), 60_000)).toEqual({ action: 'agenda', why: 'agenda (AUD · decision)' });
   expect(cosDoorVerdict(s, { from: 'SUPERVISOR-AUDITOR', to: 'OP', refs: [] }, { verdict: 'digest', reason: 'routine-request' }, 60_000)).toEqual({ action: 'agenda', why: 'agenda (SUPERVISOR-AUDITOR · routine-request)' });
   expect(cosDoorVerdict(s, { from: 'AUD', to: 'OP', refs: ['sup-report:20261130-13'] }, wake('decision'), 60_000)).toEqual({ action: 'steward', to: 'COS', tier: 'important' });
-  expect(cosDoorVerdict(s, { from: 'AUD', to: 'OP', refs: [] }, wake('p0'), 60_000)).toEqual({ action: 'pass', why: 'urgent (p0)' });
+  // ① urgent never folds into the agenda: seat_reader organ (OP-SENDERS-REROUTE) → the OP organ's captain intake at once
+  expect(cosDoorVerdict(s, { from: 'AUD', to: 'OP', refs: [] }, wake('p0'), 60_000)).toEqual({ action: 'steward', to: 'COS', tier: 'urgent' });
   // the agenda lane needs no fresh steward (it never goes to COS)
   expect(cosDoorVerdict(s, { from: 'AUD', to: 'OP', refs: [] }, wake('decision'), null)).toEqual({ action: 'agenda', why: 'agenda (AUD · decision)' });
   expect(cosDoorVerdict(s, { from: 'AUD', to: 'TC', refs: [] }, wake('decision'), 60_000)).toEqual({ action: 'pass', why: 'not the door seat' });

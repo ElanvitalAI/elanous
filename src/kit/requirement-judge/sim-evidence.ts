@@ -364,11 +364,11 @@ export interface SimPrIn { readonly pr: number; readonly head: string | null; /*
   /** JUDGE-SIM-TEST-IN-RECEIPT: its own sim test files the same-head receipt's focused stage ran and passed (collector) — read
    *  under the same condition as diffScenes, after them. */
   readonly simTests?: readonly string[] }
-export interface SimEvidenceInput { readonly cellId: string; readonly criterion: string; /** the cell's E4 run line (done-when simEvidenceLine) */ readonly e4Line: string | null; readonly prs: readonly SimPrIn[] }
+export interface SimEvidenceInput { readonly cellId: string; readonly criterion: string; /** the cell's E4 run line (done-when simEvidenceLine) */ readonly e4Line: string | null; readonly prs: readonly SimPrIn[]; readonly requiredScenes?: readonly string[] }
 export type SimEvidenceResult =
   | { readonly need: 'none' }
   | { readonly need: 'met'; readonly rows: BoardEvidence[]; readonly note: string; /** scenes red on main the same way (no gap · routed to a main-red cell) */ readonly mainRed?: readonly MainRedScene[] }
-  | { readonly need: 'missing'; readonly why: string; readonly request: string;
+  | { readonly need: 'missing'; readonly why: string; readonly request: string; readonly passedRows?: readonly BoardEvidence[];
       /** JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: every gap is a scene short only by runner failures — retry / infra card, never a refusal. */
       readonly infra?: { readonly scenes: readonly string[]; readonly records: number };
       /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the runs that would close it — scenes (world · scene) bound to the PR head the runIds
@@ -386,7 +386,8 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   mainIndependent?: (main12: string, pr: number, head: string) => boolean }): SimEvidenceResult {
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
-  let named = [...new Set([...scenesNamed(input.criterion, index), ...input.prs.flatMap(p => (p.scenes ?? []).filter(s => index.has(s)))])].sort();
+  if (input.requiredScenes?.length === 0) return { need: 'none' };
+  let named = input.requiredScenes ? [...input.requiredScenes] : [...new Set([...scenesNamed(input.criterion, index), ...input.prs.flatMap(p => (p.scenes ?? []).filter(s => index.has(s)))])].sort();
   const lower = input.criterion.toLowerCase();
   const marker = policy.markers.find(m => lower.includes(m.toLowerCase())) ?? null;
   // JUDGE-SCENE-FROM-PR-DIFF: «시뮬 꼴 · 장면 id 없음 · E4 없음» → the scenes the cell's own PR diff registers (the butler runs them)
@@ -426,7 +427,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = []; const mainRed: MainRedScene[] = [];
     const infraScenes: string[] = []; let infraRecords = 0;
     for (const scene of named) {
-      const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(r => r.scenario === scene).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
+      const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(r => r.scenario === scene && (!input.requiredScenes || r.world === index.get(scene))).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
       // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a runner failure measured nothing — it is set aside, never counted as the scene's regression
       const recs = all.filter(x => !policy.infra.verdicts.includes(x.r.verdict));
       const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);
@@ -443,7 +444,11 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       }
       const bad = recs.filter(x => !policy.passVerdicts.includes(x.r.verdict));
       const good = recs.filter(x => policy.passVerdicts.includes(x.r.verdict));
-      const seeds = new Set<number>(good.map(x => x.r.seed)); const engines = new Set<string>(good.map(x => x.r.engine));
+      const seeds = new Set<number>(good.map(x => x.r.seed));
+      if (input.requiredScenes) for (const seed of seeds) {
+        if (!policy.engines.every(engine => slot(good, seed, engine))) seeds.delete(seed);
+      }
+      const engines = new Set<string>(good.map(x => x.r.engine));
       const lacking = policy.engines.filter(e => !engines.has(e));
       // JUDGE-MAIN-RED-NOT-BLOCKING ②: every red record is red on main the same way → «main 기존 빨강 · PR 새 실패 0» (not a gap)
       const prOf = bound.find(b => recs.some(x => x.runId === b.runId));
@@ -491,6 +496,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     }
     const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
     if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
+      ...(input.requiredScenes ? { passedRows: rows } : {}),
       ...(infraOnly ? { infra: { scenes: infraScenes, records: infraRecords } } : {}),
       ...(first?.head ? { runs: { pr: first.pr, head: first.head, scenes: named.filter(s => index.has(s)).map(scene => ({ world: index.get(scene)!, scene })) } } : {}) };
     return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };

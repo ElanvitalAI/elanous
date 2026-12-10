@@ -116,6 +116,7 @@ export const NON_MENU_SIDEBAR_ROUTES: readonly NonMenuSidebarRoute[] = [
   { href: '/utility', category: 'workflow-subflow', reason: '데스크톱 사이드바 Utilities 구역·⌘K·앱 메뉴가 여는 유틸리티 한 칸(/utility?id=) — 목록은 graphs/policies/desktop-utilities.yaml (DESKTOP-UTILITIES-MENU).' },
   { href: '/note-view', category: 'workflow-subflow', reason: 'Desktop Files preview of a .md / .markdown note — rendered with the vault renderer, embedded in the Files pane (DESKTOP-NOTE-MARKDOWN-PREVIEW).' },
   { href: '/overview', category: 'workflow-subflow', reason: 'Desktop first screen Overview — every terminal pane and chat across projects, Needs you strip on top (DESKTOP-OVERVIEW-GRID).' },
+  { href: '/automations', category: 'workflow-subflow', reason: 'Desktop rail ⏰ Automations and the chat schedule card — the schedules the daemon lists (DESKTOP-RAIL-EMOJI-MENU).' },
   { href: '/home', category: 'workflow-subflow', reason: '데스크톱 첫 화면 Home — 데스크톱 레일·메뉴(⌘0)만 연다 (DESKTOP-HOME-FIRST-SCREEN).' },
   { href: '/project', category: 'workflow-subflow', reason: '데스크톱 메뉴 Project(Cmd+5)가 여는 프로젝트 지침·지식 파일 패널 (DESKTOP-PROJECT-KNOWLEDGE).' },
   { href: '/agents', category: 'beta-direct-link', reason: '데스크톱 메뉴 Agents(Cmd+4)가 여는 연방 에이전트 목록 화면.' },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-MODEL-CORE-PLUGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "plugins/elanous-design/plugin.json parses cleanly, declares extensions['ai.elanous'].desktopModule = apps/desktop/src/design/ backed by existing modules, and ships THIRD_PARTY_NOTICES.md."
+    }
+  }
+}

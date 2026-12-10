@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FOCUSED-RECEIPT-HOST-GONE-RECOVERY": {
+      "expect": "green",
+      "reason": "Land consumes the replacement receipt after host removal and clears focused-unreadable host-unavailable waiting without accepting stale heads.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

@@ -3,6 +3,7 @@
  * when ACP is unavailable, plus local meta-command dispatch.
  */
 
+import type { ConductorTurnMeta } from './conductor-view';
 import { terminalSnapshot } from './terminal-activity';
 import { cardTextFromToolOutput } from './elanous-card';
 import { citationBlocksFromToolOutput } from './elanous-citation';
@@ -1521,6 +1522,8 @@ export interface RunChatTurnAcpHandlers {
   userContent?: PromptUserContentBlock[];
   /** Opt-in debug envelope (`_meta.elanous.debugTap`) — ACP twin of `?debug-tap=on`; the daemon still requires an operator. */
   debugTap?: boolean;
+  /** DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — the open cells of the view that sends this turn (Terminal mode only). */
+  conductor?: ConductorTurnMeta | null;
 }
 
 export async function runChatTurnAcp(
@@ -1852,13 +1855,15 @@ export async function runChatTurnAcp(
   try {
     const personaId = chatPersonaId(sessionId);
     const projectId = chatProjectId();
+    // DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — a Terminal-mode turn carries the open cells (nothing in the Chat mode).
+    const conductor = handlers.conductor ?? null;
     const res = (await acp.send('session/prompt', {
       sessionId,
       prompt: promptBlocks,
       // H-1 — the ACP debug envelope is opt-in like SSE `?debug-tap=on` (daemon still requires an operator).
       // DESKTOP-PROJECT-CHAT-BIND — `projectId` names the project of a `/chat?project=<id>` conversation.
-      ...(personaId || projectId || handlers.debugTap === true
-        ? { _meta: { elanous: { ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } } }
+      ...(personaId || projectId || conductor || handlers.debugTap === true
+        ? { _meta: { elanous: { ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } } }
         : {}),
     })) as { stopReason?: string } | undefined;
     const stopReason = res?.stopReason ?? 'end_turn';

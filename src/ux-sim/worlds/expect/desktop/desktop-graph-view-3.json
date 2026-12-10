@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-GRAPH-VIEW-3": {
+      "expect": "green",
+      "reason": "The desktop-facing graph action starts the targeted template through the driver and fails closed when missing or unmapped.",
+      "greenSince": "2026-12-08 DESKTOP-GRAPH-VIEW-3"
+    }
+  }
+}

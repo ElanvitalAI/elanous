@@ -1,0 +1,18 @@
+apiVersion: elanous/immune@1
+# ELAN-IMMUNE-HEAL-TKILLER — kit/immune/t-killer.ts (guardian pulse · patrol sub). A process is killed only when it has no owner
+# (parent gone/launchd and no unexpired reaper registration for its group) AND it outlived max_age_min AND burns >= min_cpu,
+# and Treg (immune.yaml tolerance · storm) allows it. Exact PID through kit/reap killExact (command prefix re-checked).
+killer:
+  owner: GUARDIAN
+  window_min: 1440          # storm window: earlier treatments (immune-host cases) counted by Treg same_target_same_action_max
+  targets:
+    # 12-07 A1: four plain `bun test` runs under launchd at 99% CPU for 10–14 h (outside the reaper's test-universe shapes)
+    - id: orphan-bun-test
+      command: '(^|/)bun(\s+--?\S+)*\s+test(\s|$)'
+      max_age_min: 240
+      min_cpu: 50
+  # command → Treg tolerance class (immune.yaml tolerance). A tolerated process is never treated.
+  tolerance_classes:
+    - { class: hq-resident-service, command: 'land-train-serve|nexus' }
+    - { class: seat-tui, command: '(^|/)(eln|elanous)(\s|$)' }
+    - { class: human-session, command: '(^|/)(claude|codex|tmux|herdr|zsh|bash)(\s|$)' }

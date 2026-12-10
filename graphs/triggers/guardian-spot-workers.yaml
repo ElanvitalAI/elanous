@@ -11,8 +11,10 @@ loop:
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Every window the guardian reads the spot fleet ledger, the guardian-vm-autoscale pressure (and whether the on-demand start pool is
-    exhausted), the month VM spend and the load of each ready spot worker; guards launch (sustained pressure · fleet cap · failed launch backoff ·
+    Every window the guardian reads stage-slots demand, available local lane capacity, queue depth, wait P50 and signal age alongside the spot fleet ledger,
+    guardian-vm-autoscale pressure, month VM spend and the load of each ready spot worker. The bottleneck stage's local shortfall drives spot supply;
+    after a mass-preemption hold it is re-evaluated on the next tick. The policy's stage daily and monthly budget caps guard leases and trigger
+    a Telegram decision card on budget denial. Legacy snapshots use the existing autoscale path. The graph guards launch (fleet cap · failed launch backoff ·
     budget) and retire (idle · max life · drained · stuck); asks Jev one closed question (launch · retire · keep) only when a guard
     allowed something; reserves a demand-sized batch within budget and cloud vCPU quota, then launches it in parallel (live price · no stock → next ·
     spot out → on-demand within budget); joins each worker to the tailnet and the worker mesh with its preemption watcher; and admits it

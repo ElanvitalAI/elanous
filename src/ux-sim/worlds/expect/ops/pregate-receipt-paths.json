@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-RECEIPT-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "PREGATE-RECEIPT-TO-HQ-1: live pregate writer, landing reader, and HQ lease ownership paths identified and verified before editing."
+    }
+  }
+}

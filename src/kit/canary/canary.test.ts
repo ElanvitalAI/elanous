@@ -4,12 +4,15 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  buildOf, decide, emptyCanaryState, expandArgv, extractValue, healthyBuild, isRegression, judgeReading, kpiOf, lastHealthyBuild, noteBuild, noteRollback, parseCanaryPack,
-  parseProbeOverrides, preInstallStall, readCanaryState, rollbackCard, unmeasuredOf, versionDirSha, writeCanaryState, type CanaryPolicy, type CanaryState, type ProbeSpec, type Reading,
+  buildOf, cancelSupersededWorkerJobs, decide, emptyCanaryState, enqueueCanaryWorkerJob, expandArgv, extractValue, healthyBuild, isRegression, judgeReading, kpiOf, lastHealthyBuild, noteBuild, noteRollback, noteRollbackReversed, parseCanaryPack,
+  parseProbeOverrides, preInstallStall, readCanaryState, rollbackCard, settleCanaryWorkerJob, unmeasuredOf, versionDirSha, writeCanaryState, type CanaryPolicy, type CanaryState, type ProbeSpec, type Reading,
 } from './index.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
-const P: CanaryPolicy = { windowMin: 30, confirmReads: 2, confirmGapSec: 60, rollbacksPerShaMax: 1, verifyMin: 15, stepTimeoutSec: 120, suspectsMax: 12, falseRollbackWindowH: 168, unmeasuredRetries: 1, restartSettleMin: 5 };
+const P: CanaryPolicy = {
+  windowMin: 30, confirmReads: 2, confirmGapSec: 60, rollbacksPerShaMax: 1, verifyMin: 15, stepTimeoutSec: 120, suspectsMax: 12, falseRollbackWindowH: 168, unmeasuredRetries: 1, restartSettleMin: 5,
+  tickBudgetSec: 90, heavyFloorSec: 15, threadObserveBudgetSec: 45, threadLadderBudgetSec: 30, threadObserveLagTargetMin: 10, threadLadderLagTargetMin: 15, threadBacklogTicks: 3, canaryStallAfterMin: 15,
+};
 /** RAIL-CANARY-ATTRIBUTION: the previous build was seen healthy and the restart rung already ran on the new one (→ a rollback is judged). */
 const ready = (s: CanaryState, prev: string, sha: string): void => { s.readings[prev] = { 'seat-panes': ok(24), 'fed-hands': ok(16) }; s.restarted[sha] = T(0).toISOString(); };
 const T = (min: number) => new Date(Date.parse('2026-11-28T14:00:00Z') + min * 60_000);
@@ -183,6 +186,36 @@ describe('the swap state machine', () => {
     writeCanaryState(home, s, { canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
     expect(readCanaryState(home).readings).toEqual({ aaaaaaaaaaaa: { 'seat-panes': { ok: true, value: 24, detail: '24', at: '2026-11-28T14:00:00.000Z' } } });
     expect((JSON.parse(readFileSync(join(home, 'canary.json'), 'utf8')) as { kpi: unknown }).kpi).toEqual({ canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
+  });
+  test('worker jobs and rollback verdict reversal keep limit and telemetry intact', () => {
+    const s = emptyCanaryState();
+    noteBuild(s, B('aaaaaaaaaaaa', null, -60), T(-10));
+    noteBuild(s, B('bbbbbbbbbbbb', 'aaaaaaaaaaaa', 0), T(1));
+    const j1 = enqueueCanaryWorkerJob(s, { action: 'rollback', sha: 'bbbbbbbbbbbb', targetSha: 'aaaaaaaaaaaa', probes: ['seat-panes'], why: 'ladder rollback' }, T(6));
+    const j1Dup = enqueueCanaryWorkerJob(s, { action: 'rollback', sha: 'bbbbbbbbbbbb', targetSha: 'aaaaaaaaaaaa', probes: ['seat-panes'], why: 'dup' }, T(7));
+    expect(j1Dup.id).toBe(j1.id);
+    expect(s.worker?.jobs).toHaveLength(1);
+    noteRollback(s, { kind: 'rollback', from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', probes: ['seat-panes'] }, T(8));
+    settleCanaryWorkerJob(s, j1.id, { status: 'done', resultLine: 'rolled back', incrementAttempt: true }, T(8));
+    const j2 = enqueueCanaryWorkerJob(s, { action: 'restart', sha: 'cccccccccccc', targetSha: null, probes: ['fed-hands'], why: 'stale job' }, T(9));
+    expect(j2.status).toBe('queued');
+    const reversed = noteRollbackReversed(s, T(10), 'verdict reversed via restore-build');
+    expect(reversed).toMatchObject({ from: 'bbbbbbbbbbbb', to: 'aaaaaaaaaaaa', verdict: 'reversed', reversedReason: 'verdict reversed via restore-build' });
+    expect(s.sha).toBe('bbbbbbbbbbbb');
+    expect(s.prevSha).toBe('aaaaaaaaaaaa');
+    expect(s.origin).toBe('swap');
+    expect(s.bad).toContain('bbbbbbbbbbbb');
+    expect(s.worker?.jobs.find(j => j.id === j2.id)?.status).toBe('cancelled');
+    const home = mkdtempSync(join(tmpdir(), 'canary-v4-'));
+    writeCanaryState(home, s, { canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 }, {
+      budget: { limitSec: 90, usedSec: 1.2, deferred: 0 },
+      threads: [{ id: 'observe', usedSec: 0.8, budgetSec: 45, lagMin: 0, done: 6, deferred: 0, over: 0 }],
+      threadKpi: { observeLagMin: 0, ladderLagMin: 0, workerJobsOpen: 0, workerJobsDone: 1 },
+    });
+    const written = JSON.parse(readFileSync(join(home, 'canary.json'), 'utf8')) as Record<string, unknown>;
+    expect(written.kpi).toEqual({ canary_fail_to_rollback_minutes: 0, false_rollbacks: 0 });
+    expect(written.threadKpi).toEqual({ observeLagMin: 0, ladderLagMin: 0, workerJobsOpen: 0, workerJobsDone: 1 });
+    expect(written.budget).toEqual({ limitSec: 90, usedSec: 1.2, deferred: 0 });
   });
 });
 

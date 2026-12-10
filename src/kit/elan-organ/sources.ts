@@ -3,9 +3,11 @@
 // (kit/elan-resident elanContractPath — written every tick of a resident Elan) is younger than `members_fresh_min`, down when
 // older, unobserved when absent. Task Elans have no live slots in shadow (nothing is launched) · hands are not read in shadow
 // (null — slots do not wait for a hand; the hand board is exercised by the sims until the live slice).
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanContractPath } from '../elan-resident/contract.js';
+import { stageSignals } from '../stage-slots/index.js';
+import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
 import type { OrganSpec } from './spec.js';
 import type { MemberStatus, OrganFacts } from './tick.js';
 
@@ -61,8 +63,160 @@ async function elanEscalations(stateRoot: string): Promise<Pending | string> {
   return [...last.entries()].filter(([, r]) => !r.closed).map(([id, r]) => ({ id, since: r.since, ...(r.files ? { files: r.files } : {}) }));
 }
 
-const SOURCES: Readonly<Record<string, (stateRoot: string) => Promise<Pending | string>>> = { 'land-ledger-refused': landLedgerRefused, 'elan-escalation': elanEscalations };
-export const organSourceNames = (): string[] => Object.keys(SOURCES);
+export interface LandStageObservation {
+  readonly ledgerKey: string;
+  readonly staleDiverts: readonly { readonly id: string; readonly since: string }[];
+  readonly trains: readonly { readonly id: string; readonly since: string; readonly cars: number }[];
+  readonly stageSlots: unknown;
+  readonly stage: 'land';
+  readonly queueDepth: number | null;
+  readonly waitP50Min: number | null;
+  readonly signalAgeMs: number | null;
+  /** Queue presence is not eligibility: the train owns admission and review. */
+  readonly eligibleSupply: null;
+}
+
+/** Read the train ledger and guardian snapshot without treating queued PRs as eligible cars. */
+export function landStageObservation(stateRoot: string, now = new Date()): LandStageObservation | string {
+  const ledgerKey = join(stateRoot, 'land-graph', 'train.jsonl');
+  const snapshot = join(stateRoot, 'loop-agents', 'guardian', 'stage-slots.json');
+  try {
+    const lines = readFileSync(ledgerKey, 'utf8').split('\n');
+    const stageSlots: unknown = JSON.parse(readFileSync(snapshot, 'utf8'));
+    const staleDiverts: { id: string; since: string }[] = [];
+    const trains: { id: string; since: string; cars: number }[] = [];
+    lines.forEach((line, index) => {
+      if (!line) return;
+      let row: { event?: unknown; at?: unknown; cars?: unknown };
+      try { row = JSON.parse(line) as typeof row; } catch { return; }
+      if (typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) || Date.parse(row.at) > now.getTime()) return;
+      const id = `${ledgerKey}:${index + 1}`;
+      if (row.event === 'train.stale-divert') staleDiverts.push({ id, since: row.at });
+      if (row.event === 'train.compose' && Array.isArray(row.cars)) trains.push({ id, since: row.at, cars: row.cars.length });
+    });
+    const signal = stageSignals(readStageSignals(stageSignalsPath(stateRoot)), 'land').filter(row => row.at <= now.getTime()).at(-1);
+    const land = (stageSlots as { stages?: { land?: { waitP50Min?: unknown } } } | null)?.stages?.land;
+    const waitP50Min = typeof land?.waitP50Min === 'number' && Number.isFinite(land.waitP50Min) ? land.waitP50Min : null;
+    return { ledgerKey, staleDiverts, trains, stageSlots, stage: 'land', queueDepth: signal?.waiting ?? null,
+      waitP50Min, signalAgeMs: signal ? now.getTime() - signal.at : null, eligibleSupply: null };
+  } catch (error) {
+    return `land stage observation unreadable: ${String(error).slice(0, 120)}`;
+  }
+}
+
+/** A decision is a handoff to TRAIN-MANAGER, never permission to launch a train or promote a PR. */
+export interface LandStageDecision {
+  readonly input: LandStageObservation;
+  readonly staleDiverts: number;
+  readonly singleCarRatio: number | null;
+  readonly order: 'main-first' | 'unchanged';
+  readonly slots: { readonly current: number | null; readonly target: number | null };
+  readonly blocked: string | null;
+}
+
+/** Fold one observation using the declared organ thresholds and formation window. */
+export function decideLandStage(spec: OrganSpec, observation: LandStageObservation, now: Date): LandStageDecision {
+  if (spec.form.source !== 'land-stage') throw new Error('land-stage decision requires its own source');
+  const target = (name: string): number => {
+    const kpi = spec.contract.kpis.find(k => k.name === name && k.dir === 'at_most');
+    if (!kpi || !Number.isFinite(kpi.target)) throw new Error(`missing land-stage policy: ${name}`);
+    return kpi.target;
+  };
+  const since = now.getTime() - spec.form.windowMin * 60_000;
+  const within = (at: string): boolean => Date.parse(at) >= since && Date.parse(at) <= now.getTime();
+  const staleDiverts = observation.staleDiverts.filter(row => within(row.since)).length;
+  const trains = observation.trains.filter(row => within(row.since));
+  const singleCarRatio = trains.length ? trains.filter(row => row.cars === 1).length / trains.length : null;
+  const stage = (observation.stageSlots as { stages?: { land?: { cap?: unknown } } } | null)?.stages?.land;
+  const current = typeof stage?.cap === 'number' && Number.isSafeInteger(stage.cap) && stage.cap > 0 ? stage.cap : null;
+  const congested = singleCarRatio !== null && singleCarRatio > target('single_car_ratio');
+  return {
+    input: observation,
+    staleDiverts,
+    singleCarRatio,
+    order: staleDiverts > target('stale_diverts') ? 'main-first' : 'unchanged',
+    slots: { current, target: current },
+    blocked: current === null ? 'landing slot cap unobserved' : congested && observation.eligibleSupply === null
+      ? 'eligible supply unobserved; no expansion or PR promotion' : null,
+  };
+}
+
+type SourceResult = Pending | string | { pending: Pending; landStage: LandStageObservation };
+async function landStage(stateRoot: string, now: Date): Promise<SourceResult> {
+  const observation = landStageObservation(stateRoot, now);
+  return typeof observation === 'string' ? observation : {
+    pending: [
+      ...observation.staleDiverts,
+      ...observation.trains.filter(train => train.cars === 1).map(({ id, since }) => ({ id, since })),
+    ],
+    landStage: observation,
+  };
+}
+
+/** OP organ (OP-ELAN-ORGAN-DECL): the rows COS admitted to OP (`decision: op`) inside the window — read from the COS intake ledger
+ *  (<state>/cos/intake.jsonl · src/kit/cos-capacity). No ledger yet = a quiet organ (no units), not an unreadable one. */
+async function opIntake(stateRoot: string, now: Date): Promise<SourceResult> {
+  const p = join(stateRoot, 'cos', 'intake.jsonl');
+  if (!existsSync(p)) return [];
+  const out: { id: string; since: string }[] = [];
+  for (const line of readFileSync(p, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let r: { id?: unknown; at?: unknown; decision?: unknown };
+    try { r = JSON.parse(line); } catch { continue; }
+    if (r.decision !== 'op' || typeof r.id !== 'string' || typeof r.at !== 'number' || r.at > now.getTime()) continue;
+    out.push({ id: r.id, since: new Date(r.at).toISOString() });
+  }
+  return out;
+}
+
+/** Coordinator organs (UX-SUPER-ELAN-LIVE · MK-SUPER-ELAN-LIVE · TC-SUPER-ELAN-LIVE · No shadow mode): `seat-cells:<SEAT>` = the seat's
+ *  open work — yellow cells whose owner (the assignment's owner, else the feature's) is SEAT on the board window
+ *  (graphs/policies/coordinator-organs.yaml board_window: the first N boards not yet cut, in cut order = current..current+N-1) ·
+ *  ordered board → priority (priority_order) → longest wait · unit id `<cell>@<board>` · since = the assignment's updated_at.
+ *  Read from <state>/release/features.sqlite (the file the coordinators' wake watches). No ledger = a quiet organ (no units). */
+export interface CoordinatorOrganPolicy { readonly boardWindow: number; readonly priorityOrder: readonly string[] }
+export function loadCoordinatorOrganPolicy(path = join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml')): CoordinatorOrganPolicy {
+  const { parse } = require('yaml') as typeof import('yaml');
+  const doc = (parse(readFileSync(path, 'utf8')) ?? {}) as { board_window?: unknown; priority_order?: unknown };
+  const w = doc.board_window;
+  if (typeof w !== 'number' || !Number.isSafeInteger(w) || w < 1) throw new Error(`${path}: board_window must be a positive integer`);
+  const order = Array.isArray(doc.priority_order) ? doc.priority_order.filter((x): x is string => typeof x === 'string') : [];
+  return { boardWindow: w, priorityOrder: order };
+}
+export function seatCellRows(stateRoot: string, seat: string, now: Date, policy: CoordinatorOrganPolicy = loadCoordinatorOrganPolicy()): Pending | string {
+  const p = join(stateRoot, 'release', 'features.sqlite');
+  if (!existsSync(p)) return [];
+  try {
+    const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+    const db = new Database(p, { readonly: true });
+    try {
+      const boards = (db.query('SELECT version FROM release_schedules WHERE cut_at > ?1 ORDER BY cut_at, version LIMIT ?2')
+        .all(now.toISOString(), policy.boardWindow) as { version: string }[]).map(b => b.version);
+      if (!boards.length) return [];
+      const rows = db.query(`SELECT a.feature_id AS id, a.version AS version, a.updated_at AS since, a.priority AS priority FROM assignments a
+        JOIN features f ON f.id = a.feature_id WHERE a.status = 'yellow' AND COALESCE(NULLIF(a.owner, ''), f.owner) = ?1
+        AND a.version IN (${boards.map(() => '?').join(', ')})`).all(seat, ...boards) as { id: string; version: string; since: string; priority: string | null }[];
+      const rank = (pr: string | null): number => { const k = pr ? policy.priorityOrder.indexOf(pr) : -1; return k < 0 ? policy.priorityOrder.length : k; };
+      return rows.filter(r => Number.isFinite(Date.parse(r.since)))
+        .sort((a, b) => boards.indexOf(a.version) - boards.indexOf(b.version) || rank(a.priority) - rank(b.priority) || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id))
+        .map(r => ({ id: `${r.id}@${r.version}`, since: new Date(Date.parse(r.since)).toISOString() }));
+    } finally { db.close(); }
+  } catch (e) { return `seat-cells:${seat}: ${(e as Error).message}`; }
+}
+
+const SOURCES: Readonly<Record<string, (stateRoot: string, now: Date) => Promise<SourceResult>>> = { 'land-ledger-refused': landLedgerRefused, 'elan-escalation': elanEscalations, 'land-stage': landStage, 'op-intake': opIntake };
+/** Parameterised families (`<family>:<arg>`) — the argument is the organ's own scope (a seat address). */
+const SOURCE_FAMILIES: Readonly<Record<string, (arg: string) => (stateRoot: string, now: Date) => Promise<SourceResult>>> = {
+  'seat-cells': (seat) => async (stateRoot, now) => seatCellRows(stateRoot, seat, now),
+};
+export const organSourceNames = (): string[] => [...Object.keys(SOURCES), ...Object.keys(SOURCE_FAMILIES).map(f => `${f}:<arg>`)];
+function sourceFor(name: string): ((stateRoot: string, now: Date) => Promise<SourceResult>) | null {
+  if (Object.hasOwn(SOURCES, name)) return SOURCES[name]!;
+  const at = name.indexOf(':');
+  const fam = at > 0 ? name.slice(0, at) : '';
+  const arg = at > 0 ? name.slice(at + 1).trim() : '';
+  return Object.hasOwn(SOURCE_FAMILIES, fam) && arg ? SOURCE_FAMILIES[fam]!(arg) : null;
+}
 
 export function residentStatus(stateRoot: string, agent: string, nowMs: number, freshMin: number): MemberStatus | null {
   const p = elanContractPath(stateRoot, agent);
@@ -71,12 +225,40 @@ export function residentStatus(stateRoot: string, agent: string, nowMs: number, 
 }
 
 export async function liveOrganFacts(spec: OrganSpec, stateRoot: string, now: Date): Promise<OrganFacts> {
-  const src = SOURCES[spec.form.source];
-  const got = src ? await src(stateRoot) : `no source adapter named ${spec.form.source} (known: ${organSourceNames().join(', ')})`;
+  const src = sourceFor(spec.form.source);
+  const got = src ? await src(stateRoot, now) : `no source adapter named ${spec.form.source} (known: ${organSourceNames().join(', ')})`;
   const members: Record<string, MemberStatus> = {};
   for (const m of spec.members) if (m.kind === 'resident') {
     const s = residentStatus(stateRoot, m.agent!, now.getTime(), spec.membersFreshMin);
     if (s) members[m.role] = s;
   }
-  return typeof got === 'string' ? { pending: null, unreadable: got, members, hands: null } : { pending: got, members, hands: null };
+  if (typeof got === 'string') return { pending: null, unreadable: got, members, hands: null };
+  if ('landStage' in got) return { pending: got.pending, landStage: got.landStage, members, hands: null };
+  return { pending: got, members, hands: null };
+}
+
+/** Run a single observation and record a decision without starting or modifying the train. */
+export async function recordLandStageDecision(stateRoot: string, now: Date): Promise<LandStageDecision> {
+  const { loadOrgans } = await import('./spec.js');
+  const { organDir } = await import('./store.js');
+  const organ = loadOrgans().find(row => row.name === 'land-stage');
+  if (!organ?.spec || organ.spec.level !== 'live') throw new Error(`land-stage organ unavailable: ${organ?.errors.join('; ') ?? 'missing'}`);
+  const facts = await liveOrganFacts(organ.spec, stateRoot, now);
+  if (!facts.landStage) throw new Error(facts.unreadable ?? 'land-stage observation missing');
+  const decision = decideLandStage(organ.spec, facts.landStage, now);
+  const dir = organDir(stateRoot, organ.spec.id);
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(join(dir, 'decisions.jsonl'), `${JSON.stringify({ at: now.toISOString(), organ: organ.spec.id, ...decision })}\n`);
+  return decision;
+}
+
+if (import.meta.main && process.argv[2] === 'land-stage-tick') {
+  const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+  try {
+    const decision = await recordLandStageDecision(effectiveInstanceRoot(), new Date());
+    console.log(JSON.stringify({ outcome: 'ok', result: decision }));
+  } catch (error) {
+    console.log(JSON.stringify({ outcome: 'error', error: String(error) }));
+    process.exitCode = 1;
+  }
 }

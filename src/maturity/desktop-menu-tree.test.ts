@@ -4,6 +4,8 @@ import {
   desktopChromeShown,
   desktopEntryShown,
   desktopRailActions,
+  desktopRailOwner,
+  desktopRailRows,
   desktopRailScreen,
   desktopRailShown,
   groupChatsByProject,
@@ -15,8 +17,8 @@ import {
 const tree = parseDesktopMenuTree(policy);
 const RAIL_ROUTES = ['/overview', '/home', '/search', '/chat', '/copilot', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
 
-test('a normal user sees only Overview, Chat, Copilot, Terminal, Apps and Settings on the rail; advanced brings every other route back', () => {
-  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/chat', '/copilot', '/term', '/apps', '/settings']);
+test('a normal user reaches Home, Overview, Chat, Copilot, Terminal, Apps, Design and Settings; advanced brings every other route back', () => {
+  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/home', '/chat', '/copilot', '/term', '/apps', '/design-check', '/settings']);
   expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: true }))).toEqual(RAIL_ROUTES);
   expect(desktopRailShown(tree, '/chat/', { advanced: false })).toBe(true);
   expect(desktopRailShown(tree, '/chat?view=x', { advanced: false })).toBe(true);
@@ -94,7 +96,7 @@ test('Chat groups by project (newest first), then No project; Apps only under a 
 test('a malformed policy throws at load', () => {
   const base = () => structuredClone(policy) as Record<string, any>;
   const hiddenForever = base();
-  hiddenForever.rail[1].requires = [];
+  hiddenForever.rail.find((r: { id: string }) => r.id === 'search').requires = [];
   expect(() => parseDesktopMenuTree(hiddenForever)).toThrow(/does not list «advanced»/);
   const unknownWord = base();
   unknownWord.chrome[0].requires = ['admin-mode'];
@@ -108,10 +110,9 @@ test('a malformed policy throws at load', () => {
   expect(() => parseDesktopMenuTree({ ...base(), version: 2 })).toThrow(/version must be 1/);
 });
 
-test('Rooms sits under Chat and is shown to everyone — personal users included (ROOMS-PWA-VIEW · 12-03 23:59)', () => {
-  const routes = tree.rail.map((entry) => entry.route);
-  expect(routes[routes.indexOf('/chat') + 1]).toBe('/rooms');
+test('Rooms is listed for everyone but disabled on the rail (ROOMS-PWA-VIEW · DESKTOP-RAIL-EMOJI-MENU)', () => {
   expect(tree.rail.find((entry) => entry.route === '/rooms')?.label).toBe('Rooms');
+  expect(tree.rail.find((entry) => entry.route === '/rooms')?.disabled).toBe(true);
   expect(desktopRailShown(tree, '/rooms', { advanced: false })).toBe(true);
   expect(desktopRailShown(tree, '/rooms', { advanced: false, enterprise: true })).toBe(true);
   // enterprise never reveals an entry that does not list it.
@@ -129,4 +130,47 @@ test('the Browser rail item is an action on the cells page for everyone, never a
   const bad = structuredClone(policy) as Record<string, any>;
   bad.rail.find((r: { id: string }) => r.id === 'browser').action = 'open-everything';
   expect(() => parseDesktopMenuTree(bad)).toThrow(/not a known rail action/);
+});
+
+// DESKTOP-RAIL-EMOJI-MENU (polish goal · Figma xq2JyLt9… 5:55 · 11:75) — written out here, not read back from the policy.
+test('the rail is ten emoji items in order — Rooms disabled, Settings at the bottom', () => {
+  const rows = desktopRailRows(tree, { advanced: false });
+  expect([...rows.top, ...rows.bottom].map((row) => [row.entry.emoji, row.entry.label, row.entry.disabled === true])).toEqual([
+    ['🏠', 'Home', false], ['💬', 'Chat', false], ['🖥️', 'Terminal', false], ['🌐', 'Browser', false], ['🎨', 'Design', false],
+    ['🏢', 'Rooms', true], ['🧩', 'Apps', false], ['🗂️', 'Utilities', false], ['⏰', 'Automations', false], ['🔧', 'Settings', false],
+  ]);
+  expect(rows.bottom.map((row) => row.entry.id)).toEqual(['settings']);
+  // The Browser row is still the one action (never a screen).
+  expect(rows.top.find((row) => row.entry.id === 'browser')?.entry.action).toBe('open-browser');
+});
+
+test('older destinations stay inside Home · Chat · Apps · Settings (Figma E) and light their owner', () => {
+  const rows = desktopRailRows(tree, { advanced: false });
+  const inside = Object.fromEntries([...rows.top, ...rows.bottom].filter((row) => row.inside.length > 0).map((row) => [row.entry.id, row.inside.map((e) => e.route)]));
+  expect(inside).toEqual({ home: ['/overview', '/work', '/copilot'], chats: ['/project'], apps: ['/agents'], settings: ['/space'] });
+  expect(['/overview', '/work', '/copilot', '/project', '/agents', '/space', '/home', '/rooms'].map((route) => desktopRailOwner(tree, route)?.id))
+    .toEqual(['home', 'home', 'home', 'chats', 'apps', 'settings', 'home', 'rooms']);
+  expect(desktopRailOwner(tree, '/ops/release')).toBeUndefined();
+  // Advanced adds the hidden routes as their own rows after the ten, never inside another item.
+  const advanced = desktopRailRows(tree, { advanced: true });
+  expect(advanced.top.map((row) => row.entry.id)).toEqual(['home', 'search', 'chats', 'runs', 'board', 'terminal', 'browser', 'design-check', 'rooms', 'graph', 'apps', 'utilities', 'automations', 'vault', 'voice-notes', 'credentials']);
+});
+
+test('a malformed emoji rail throws at load', () => {
+  const base = () => structuredClone(policy) as Record<string, any>;
+  const orphan = base();
+  orphan.rail.find((r: { id: string }) => r.id === 'overview').inside = 'nowhere';
+  expect(() => parseDesktopMenuTree(orphan)).toThrow(/is not a rail id/);
+  const nested = base();
+  nested.rail.find((r: { id: string }) => r.id === 'overview').inside = 'work';
+  expect(() => parseDesktopMenuTree(nested)).toThrow(/must be a top rail screen/);
+  const intoAction = base();
+  intoAction.rail.find((r: { id: string }) => r.id === 'overview').inside = 'browser';
+  expect(() => parseDesktopMenuTree(intoAction)).toThrow(/must be a top rail screen/);
+  const badDisabled = base();
+  badDisabled.rail.find((r: { id: string }) => r.id === 'rooms').disabled = 'yes';
+  expect(() => parseDesktopMenuTree(badDisabled)).toThrow(/disabled must be true or false/);
+  const disabledDefault = base();
+  disabledDefault.rail.find((r: { id: string }) => r.id === 'chats').disabled = true;
+  expect(() => parseDesktopMenuTree(disabledDefault)).toThrow(/must be a visible rail route/);
 });

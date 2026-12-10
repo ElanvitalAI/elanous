@@ -10,6 +10,8 @@
 // 판단 근거 = KPI hot_file_churn_refusals (60 min) ≤ 0 · a lane whose PRs churned and has no pin (pack or runtime) /
 // 수복과 인계 = apply-pin (runtime pin ⊕ FYI to TC · undo release-pin) · a pin write that fails → propose-pin (the old mail) · a
 // breach it cannot close → TC.
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { isChurnRow, type LedgerRow, type PrInfo } from '../../land-graph/land-graph.js';
 import { lanes as stewardLanes, loadLandPolicy, trainOrderOf, type Lane, type LandPolicy } from '../../land-graph/lane-order.js';
 import { landOrder } from '../../land-graph/land-graph.js';
@@ -23,6 +25,7 @@ import { livePostResult } from '../live.js';
 import type { BodyEnv } from '../registry.js';
 import type { AgentBody, Observation } from '../runtime.js';
 import { pn } from '../policy-context.js';
+import { carFingerprints, readSenseState, senseCars, writeSenseState, type SenseState } from '../../kit/train-sense/index.js';
 import { recoverStalledTrain, type QueueLockCheck, type ServeEventCheck, type StallProgress, type StallReceipt } from '../../kit/train-stall/train-stall.js';
 
 export const AGENT_ID = 'train-manager';
@@ -48,6 +51,9 @@ export interface TrainManagerDeps {
   trainStall?(now: Date): { lastProgress: StallProgress | null; queued: number; queueLock: QueueLockCheck | null; serve: ServeEventCheck | null } | null;
   /** Restart the stalled serve loop. The body records the receipt; this must not send mail. */
   restartTrain?(now?: Date): StallProgress | null;
+  /** TWO-TIER-CLOCK-REFLEX-THINK slice 2 (kit/train-sense): the sense state (null = absent → think) · its write · the GREEN receipt
+   *  names. Absent = every tick thinks (the overlap map each tick, as before). */
+  sense?: { read(): SenseState | null; write(s: SenseState): void; greens(): readonly string[] };
 }
 
 // ④ only what smart-merge could not merge counts (a refusal handed to the refresh is a step · land-graph isChurnRow).
@@ -115,10 +121,29 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
       const open = lastLanes.filter(l => l.churn > 0 && !pinned.has(l.file));
       // a runtime pin whose lane has fewer than two of its PRs still open has nothing left to order → release it (auto-release)
       const done = lastRuntime.filter(p => (lastLanes.find(l => l.file === p.file)?.prs.filter(n => p.prs.includes(n)).length ?? 0) < 2);
+      // TWO-TIER-CLOCK-REFLEX-THINK slice 2 — sense first (no git · no LLM): the overlap map (the think step · git per PR) runs only
+      // when a car changed, the last think left items over max_per_tick, or the heartbeat is due. Unreadable sense = think.
+      let sensed: ReturnType<typeof senseCars> | null = null;
+      try {
+        if (deps.sense) {
+          const decisions = new Map<number, { head?: string; action?: string }>();
+          for (const r of rows) if (r.event === 'decision') if (!r.synthetic) decisions.set(r.pr, { head: r.head, action: r.action });
+          sensed = senseCars(deps.sense.read(), carFingerprints(prs, deps.sense.greens(), decisions), nowMs, pn('think_heartbeat_min'));
+        }
+      } catch { sensed = null; }
       // FEATURE-OVERLAP-MAP: the map is computed here (the train manager owns it · D18) and acted on in the same tick
-      try { lastOverlap = deps.overlap?.(nowMs) ?? null; } catch { lastOverlap = null; }
+      if (sensed && !sensed.think) lastOverlap = null;
+      else { try { lastOverlap = deps.overlap?.(nowMs) ?? null; } catch { lastOverlap = null; } }
       const items = lastOverlap ? overlapPlan(lastOverlap.map, { cases: lastOverlap.ports.cases, runtimePins: () => lastRuntime }) : [];
       overlapItems = new Map(items.map(i => [i.target, i]));
+      // a think that read the map commits the sense (fingerprints · time · carry-over); a skipped or failed think keeps the old state
+      // (a failed map is retried next tick — the changed cars stay changed)
+      if (sensed && deps.sense) {
+        try {
+          if (sensed.think && lastOverlap) deps.sense.write({ fp: sensed.next, thoughtAt: ctx.now.toISOString(), carry: Math.max(0, items.length - pn('max_per_tick')) });
+        } catch { /* the sense file is an optimisation — the next tick thinks again */ }
+      }
+      const senseFact = sensed ? [`sense: ${sensed.think ? `think — ${sensed.why}` : `think skipped — ${sensed.why}`}${sensed.gone.length ? ` · ${sensed.gone.length} car(s) left` : ''}`] : [];
       const lc = lastOverlap ? levelCounts(lastOverlap.map) : null;
       let opsPol: OverlapOpsPolicy | null = null;
       try { opsPol = loadOverlapOpsPolicy(); } catch { opsPol = null; }
@@ -146,7 +171,8 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
           ...items.map(i => ({ id: i.target, kind: i.action, summary: i.why.slice(0, 160) })),
         ],
         facts: [`lands ${recent.filter(r => r.event === 'landed' && !r.synthetic).length} in ${pn('churn_window_min')} min`, `lanes ${lastLanes.length} · pinned ${pinned.size}${deps.putPin ? ` (runtime ${lastRuntime.length}/${pn('pins_active_max')})` : ''}`, 'body = land-steward train manager ⊕ policies.yaml ⊕ runtime pins',
-          ...(lastOverlap && lc ? [`feature overlap · nodes ${lastOverlap.map.nodes.length} · strong ${lc.strong} · medium ${lc.medium} · weak ${lc.weak} · abandon-suspect ${lastOverlap.map.suspects.length}${earlyTriggers.length ? ` · early-integrate ${earlyTriggers.length}` : ''}${lastOverlap.unmeasured.length ? ` · unmeasured ${lastOverlap.unmeasured.join(',')}` : ''}`] : deps.overlap ? ['feature overlap map unreadable'] : []),
+          ...senseFact,
+          ...(lastOverlap && lc ? [`feature overlap · nodes ${lastOverlap.map.nodes.length} · strong ${lc.strong} · medium ${lc.medium} · weak ${lc.weak} · abandon-suspect ${lastOverlap.map.suspects.length}${earlyTriggers.length ? ` · early-integrate ${earlyTriggers.length}` : ''}${lastOverlap.unmeasured.length ? ` · unmeasured ${lastOverlap.unmeasured.join(',')}` : ''}`] : deps.overlap && !(sensed && !sensed.think) ? ['feature overlap map unreadable'] : []),
           ...gapFacts,
           ...(semanticKpi ? [semanticKpi.line] : []),
           ...stallReceipts.map(r => r.line)],
@@ -229,6 +255,17 @@ export function liveDeps(stateRoot: string, card?: AgentCard): TrainManagerDeps 
     // HOMEOSTASIS-MEASURE-TO-ACTION-1: the real queue · lock · ledgers; restart = a request row (kit/train-stall/live.ts — never a kickstart)
     trainStall() { try { return (require('../../kit/train-stall/live.js') as typeof import('../../kit/train-stall/live.js')).liveTrainStall(stateRoot); } catch { return null; } },
     restartTrain(now = new Date()) { return (require('../../kit/train-stall/live.js') as typeof import('../../kit/train-stall/live.js')).requestTrainRestart(stateRoot, now); },
+    sense: {
+      read: () => readSenseState(join(stateRoot, 'loop-agents', AGENT_ID, 'train-sense.json')),
+      write: (st) => writeSenseState(join(stateRoot, 'loop-agents', AGENT_ID, 'train-sense.json'), st),
+      greens() {
+        try {
+          const dir = (require('../../kit/receipt/index.js') as typeof import('../../kit/receipt/index.js')).pregateLaneDir('PREGATE-GREEN',
+            (require('../../knowledge/docs-roots.js') as typeof import('../../knowledge/docs-roots.js')).defaultSeatStateRoot());
+          return existsSync(dir) ? readdirSync(dir) : [];
+        } catch { return []; }
+      },
+    },
     overlap(nowMs) {
       try {
         const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');

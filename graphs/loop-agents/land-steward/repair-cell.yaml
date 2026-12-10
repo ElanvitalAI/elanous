@@ -6,7 +6,9 @@
 # Read by name; change a value here, not in TS. There is no on/off switch — scope is the class list below.
 version: 1
 # Most new cells per land tick (live adds and plan/shadow would-adds alike).
-per_tick_max: 5
+# 12-10 OP (CONFLICT-REWORK-SKIP-VERDICT): 5 → 15 — 62 open rework heads had no cell · land tick ~28 min · ~10 cells/h → ~30/h.
+# A reversible capacity knob (lower it back here if the fleet cannot absorb the cells).
+per_tick_max: 15
 cell:
   id_prefix: LAND-REPAIR-
   priority: P0

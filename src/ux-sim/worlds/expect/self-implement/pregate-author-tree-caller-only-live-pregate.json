@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/PREGATE-AUTHOR-TREE-CALLER-ONLY-LIVE-PREGATE": {
+      "expect": "green",
+      "reason": "The real pregate.main() entry admits a clean caller with a dirty same-PR sibling and refuses a dirty invoking caller before dispatch.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

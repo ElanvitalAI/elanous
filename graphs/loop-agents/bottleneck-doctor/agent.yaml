@@ -1,0 +1,53 @@
+apiVersion: elanous/loop-agent@3
+authority: supervisor
+mode: resident
+manifest:
+  name: bottleneck-doctor
+  version: 1.0.0
+  description: First red stage diagnosis and owner prescription for COS
+  requires:
+    executor: loop-agent@3
+    kits: [bottleneck-doctor]
+    node_kinds: [bottleneck-doctor.diagnose, gate]
+    facts: []
+  provides:
+    agent: bottleneck-doctor
+    kpis: [bottleneck_detect_to_prescription_min, missed_kpi_drops]
+    nodes: []
+identity:
+  id: bottleneck-doctor
+  address: BOTTLENECK-DOCTOR
+  rank: supervisor
+  soul: soul.md
+rights: { profile: coordinator }
+supervisor: { duty: escalation-parent }
+space: SUP
+goal: Deliver one actionable prescription for the first red stage and verify recovery.
+done_when: [COS can inspect the prescription and its verification result]
+never_auto: [Wake OP directly]
+kpis:
+  - { name: bottleneck_detect_to_prescription_min, from: kpi.bottleneck_detect_to_prescription_min, at_most: 5, unit: min }
+  - { name: missed_kpi_drops, from: kpi.missed_kpi_drops, at_most: 0, unit: drops }
+supervises:
+  - { graph: bottleneck-doctor, file: triggers/bottleneck-doctor.yaml, kpis: [bottleneck_detect_to_prescription_min, missed_kpi_drops] }
+body:
+  entry_node: diagnose
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: diagnose, kind: bottleneck-doctor.diagnose, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: diagnose, on: outcome, map: { ok: done } }
+levels:
+  start: live
+  values: [live, off]
+wake:
+  registered_as: bottleneck-doctor
+  owner: COS
+  trigger: { cron: '*/5 * * * *' }
+soul:
+  purpose: Detect the first red stage and track the owner prescription.
+  values: [Use measured evidence, Fold ongoing causes]
+  do_not: [Wake OP directly]
+  voice: State the stage, owner, deadline and verification expression.
+  serves: [COS]

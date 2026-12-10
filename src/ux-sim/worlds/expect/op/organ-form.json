@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/organ-form": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "The OP organ loads live with COS as captain, forms on OP-admitted intake rows only, and stays resident on an empty window."
+    }
+  }
+}

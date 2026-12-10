@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/PREGATE-INFRA-RED-RERUN": { "expect": "green", "reason": "Unmeasured RED is requeued and its host avoided.", "greenSince": "PREGATE-INFRA-RED-NOT-REUSED" },
+    "gate-host/PREGATE-REAL-RED-REUSED": { "expect": "green", "reason": "Measured RED remains reusable inside the retry window.", "greenSince": "PREGATE-INFRA-RED-NOT-REUSED" },
+    "gate-host/PREGATE-INFRA-RED-EVENT": { "expect": "green", "reason": "A synthetic RED receipt is followed by reassignment.", "greenSince": "PREGATE-INFRA-RED-NOT-REUSED" }
+  }
+}

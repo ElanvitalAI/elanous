@@ -12,7 +12,7 @@ import {
 } from './sidebar-nav-items';
 
 const app = resolve(dirname(import.meta.path), '../../app');
-const retainedRoutes = ['/', '/404', '/agents', '/apps', '/apps/report', '/board', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/term', '/utility', '/vault', '/voice-notes', '/work'];
+const retainedRoutes = ['/', '/404', '/agents', '/apps', '/automations', '/apps/report', '/board', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/term', '/utility', '/vault', '/voice-notes', '/work'];
 
 function builtRoutes(directory = app): string[] {
   const pages: string[] = [];

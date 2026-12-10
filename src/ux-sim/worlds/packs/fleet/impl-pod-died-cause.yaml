@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-IMPL-POD-DIED-EARLY
+    module: src/ux-sim/sim-world/fleet/impl-pod-died-cause.ts

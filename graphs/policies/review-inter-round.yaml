@@ -1,0 +1,82 @@
+# REVIEW-INTER-ROUND-TRIAGE (0.4.10 P0 · owner REVIEW-LOOP · CEO 12-09 12:4x «round-cap 은 중간에 골도 쪼개고 여러 트리아지를 해야 하지
+# 않나 · 리뷰 라운드 사이에 무엇을 해야 할지»).
+# Reader: src/kit/review-loop/inter-round.ts (one reader · pure · no LLM).
+#
+# S: the review door caps a PR at five reviewed heads; the land train's green intake then skips the PR with `round-cap` on every sweep.
+# C: 12-08~12-09 the train skipped 18 PRs 404 times (#44387 61× · #43813 53×). Nothing decided what to do between rounds, so the cap
+#    only refused. Replay: ~/elanous-hq/seat-state/OP/ROUND-CAP-TRIAGE-1209.md (also the test fixture).
+# Q: what does each round from round 2 decide, so that reaching the cap executes a verdict instead of refusing?
+# A: convergence facts (new · resolved · repeated findings · diff growth · reviewer drift · main movement) ⊕ one class per finding
+#    (core · edge · scope · over-strict · security4 · stale) → exactly one verdict per round, written as a prescription row
+#    (actor role address · door · due · verify). The vocabulary below is data; the code holds no thresholds.
+# 세 얼굴: 관측 = review-results rounds of the PR ⊕ triage rejections ⊕ main commits on the PR files /
+#          판단 근거 = this file / 수복과 인계 = the prescription row's actor runs the door by the due time; verify closes it.
+version: 1
+
+# The first round the triage runs on (round 1 has no previous round to compare).
+from_round: 2
+
+facts:
+  # Two findings are the same finding when this share of the smaller one's tokens (length >= token_min) appear in the other.
+  same_overlap: 0.5
+  token_min: 3
+  # Diff growth: this round's reviewed diff chars ÷ the previous round's.
+  diff_growth_ratio: 1.3
+
+# Finding classes. First matching class wins in this order; no match = core. Patterns are case-insensitive regular expressions.
+classes:
+  order: [security4, stale, over-strict, scope, edge]
+  # The four security classes of graphs/policies/security-review.yaml score_weights (auth · secret · remote-exec · destroy).
+  security4:
+    auth: ['인증 우회', '권한 (상승|우회)', 'auth(entication|orization)? bypass', 'loopback', '메타데이터 주소', 'metadata (address|endpoint)', '\bssrf\b', '169\.254']
+    secret: ['(키|토큰|비밀|secret|token|credential)[^.]{0,40}(유출|노출|평문|로그에|leak|expos|plaintext)']
+    remote-exec: ['원격 (코드 )?실행', '임의 (명령|코드)[^.]{0,10}실행', 'command injection', '명령 주입', '\brce\b']
+    destroy: ['(사용자|데이터|저장소)[^.]{0,20}(삭제|손실|덮어)', 'data loss', 'rm -rf', '\bwipe']
+  stale: ['구버전 main', '옛 main', 'old(er)? main', '경로 미확인', 'already (landed|on main)', '이미 (main|착지)']
+  over-strict: ['backward compat', '하위 호환', '문구', 'wording', 'naming', '주석만', 'comment only', '스타일', '\bstyle\b']
+  # Scope = the finding names a requirement or file outside the PR (the goal contract core/edge/target files are passed in).
+  scope: ['범위 밖', 'out of scope', '별도 (기능|칸|PR)', 'unrelated']
+  edge: ['좁은', 'narrow', '\d+px 이하', '지연된', '늦은', '\blate\b', '\brace\b', '경합', '동시', 'concurren', '재시도', '\bretry', '유실', '\blost\b',
+    '실패하면', '실패해도', 'cors', 'timeout', '타임아웃', '순서로 진행', '유예', 'grace']
+  # Core findings that ask for stronger proof (a scene / a real path) rather than a code change — when every core finding of the round
+  # is one of these, a «prove» verdict (a sim scene on the head) closes them.
+  proof_demand: ['시뮬레이션(은|이)', '장면(은|이)', 'test renderer', '\bstub\b', '직접 (주입|호출|넣)', '실제 [^.]{0,30}(경로|dom|컴포넌트|layout|shell)[^.]{0,40}(검증|관찰)', '검증하지 못']
+
+verdict:
+  # Evaluation order — the first verdict whose rule holds is the round's one verdict.
+  order: [security-only, brain-swap, reroll, prove, split, delegate, continue]
+  # brain-swap: the same core (not proof-demand) finding seen in this many consecutive rounds (OP 12-09: 3 — two rounds was too eager).
+  brain_swap_same_core_rounds: 3
+  # reroll: main commits on the PR files per PR file since the first review, when the PR has not merged main since its last review …
+  reroll_main_touch_per_file: 1.5
+  # … or the finding count grew in each of the last N rounds with new findings in each (and the diff is not oversized → split).
+  reroll_growth_rounds: 3
+  # split: scope ⊕ edge share of this round's findings, or an oversized diff still drawing new findings.
+  split_share: 0.5
+  split_files: 25
+  split_new_rounds: 2
+
+# The prescription row of each verdict: who (role address) · which door · due in minutes · how it is verified.
+prescriptions:
+  continue:      { actor: AUTHOR,         door: 'eln self review <pr> — a delta round on the new head',                     due_min: 60,  verify: 'next round has fewer findings or passes' }
+  split:         { actor: BRD,            door: 'eln release checklist add <child> <title> --contract <file> — then a PR comment «scope → <child>»', due_min: 30,  verify: 'child cell on the board ⊕ the PR lands core-only' }
+  prove:         { actor: AUTHOR,         door: 'sim world run <world> --only <scene> on the PR head',              due_min: 60,  verify: 'the scene is GREEN on the head and the review ledger reads it (review-core-edge-proof)' }
+  delegate:      { actor: REVIEW-LOOP,    door: '[review-over-strict] comment → review-waiver delegation tick',     due_min: 15,  verify: 'a DELEGATION review-waiver row for the head' }
+  brain-swap:    { actor: DSP,            door: 'repair mission on a different brain than the last author (DSP assign door)',   due_min: 60,  verify: 'the repeated core finding is gone in the next round' }
+  reroll:        { actor: TRAIN-MANAGER,  door: 'STALE-REROLL: re-implement the cell on fresh main · close the old PR with the reason', due_min: 120, verify: 'a new PR on fresh main for the same cell · the old PR closed with the reason' }
+  security-only: { actor: AUTHOR,         door: 'fix the security-4 finding only (other findings ride the delegation)', due_min: 60, verify: 'next round has no security-4 finding' }
+
+# INTER-ROUND-VERDICT-DRIVES-STOP (0.4.11 P0 · owner TC) — the self-implement «unconvergeable» stop OBEYS the round verdict.
+# S: #44650 ran this unit at the stop, but only appended the verdict to the detail line — the stop executed anyway.
+# C: fleet capsule run-a5bcc544 (and six more that night) recorded `continue · converging → AUTHOR: one delta review round` and
+#    stopped in the same breath with PR 0 (the stop's salvage branch replaced the draft PR) — implemented work left no PR.
+# Q: what does the stop do with each verdict? A: continue → one more rework round, never past hard_cap_rounds ·
+#    prove → stop on a draft PR so the scene runs on its head · any other verdict → stop. Every review stop with work opens a draft PR.
+# Reader: decideInterRoundStop (src/graph-runner/review-inter-round-handler.ts) · consumer: src/self-implement/orchestrator.ts.
+stop_override:
+  # Rework rounds one `continue` verdict buys.
+  continue_extra_rounds: 1
+  # The rework-round budget a run may reach through `continue` verdicts (the stop's hard cap — reaching it stops on a draft PR).
+  hard_cap_rounds: 4
+  # A review stop with work and no PR opens a draft PR (bypasses the salvage-branch-only stop) — implemented work is never PR-less.
+  draft_pr_before_stop: true

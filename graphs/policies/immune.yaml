@@ -42,3 +42,79 @@ antigens:
       grade: auto
       approval: "immune.yaml antigens[loops.trigger-tick.stale].first_aid (auto · exact pid ⊕ start time ⊕ `loop trigger tick` command)"
     owner: GUARDIAN
+  # ── 12-09 antigen catalogue (ELAN-IMMUNE-OBSERVE-PATROL) — today's real incidents. One row = the «normal» sentence, the
+  # first-class door that measures it, the first aid and its owner. `inject` names the synthetic event that replays it
+  # (shared with the chaos harness / incident replay — its injections are these antigens). first_aid.grade signal-only =
+  # the patrol only observes and signals the owner until a vaccine (below) proves a treatment in a sim scene.
+  - id: queue.car-left-queue
+    zone: queue
+    normal: "a car that left the lane queue without landing is back in the queue (or landed) within one patrol"
+    door: "train ledger (train.jsonl serve-done) ⊕ lane queue (hq-lane.queue) — kit/immune/queue-patrol.ts"
+    first_aid: { action: requeue, undo: drop-row, grade: auto }
+    inject: "train.serve-done naming the car in requeued[] while the queue line is gone"
+    owner: TRAIN-MANAGER
+  - id: queue.car-stuck
+    zone: queue
+    normal: "no queued car waits past the train's max wait without a train row naming it"
+    door: "lane queue ⊕ train ledger (last row naming the car)"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    inject: "a queue line whose PR no train row names for longer than the max wait"
+    owner: TRAIN-MANAGER
+  - id: loops.trigger-retry-storm
+    zone: loop
+    normal: "no live trigger repeats the same failure (memo-skipped «same») more than the registry's retry ladder allows"
+    door: "eln loop trigger list --json (lastStatus · consecutive failures)"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    inject: "a trigger whose command exits 1 every fire"
+    owner: RUN-DOCTOR
+  - id: loops.supervisor-starved
+    zone: loop
+    normal: "a supervisor trigger deferred by run_concurrency is done within its own period"
+    door: "eln loop trigger list --json (deferred vs done in the last window)"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    inject: "hq_max reached for longer than one supervisor period"
+    owner: GUARDIAN
+  - id: ledger.card-ownerless
+    zone: ledger
+    normal: "every open decision card / case has an owner in liaison-map"
+    door: "case ledger ⊕ decisions (owner field) ⊕ graphs/policies/liaison-map.yaml"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    inject: "a case opened with an owner not in liaison-map"
+    owner: COS
+  - id: ledger.stale-clamp
+    zone: ledger
+    normal: "a stage clamp is re-derived within its own TTL from current signals"
+    door: "guardian stage-clamp.json (at) ⊕ stage-signals.jsonl"
+    first_aid: { action: owner-signal, undo: none, grade: signal-only }
+    inject: "stage-clamp.json older than its TTL while signals moved"
+    owner: GUARDIAN
+  - id: host.dead-but-ready
+    zone: host
+    normal: "a host marked ready in the world ledger answered its last probe within the probe window"
+    door: "guardian last-pulse world rows (status · lastSeen) ⊕ fleet pool"
+    first_aid: { action: mark-unready, undo: mark-ready, grade: signal-only }
+    inject: "a host row status ok whose lastSeen is past the probe window"
+    owner: GUARDIAN
+  - id: hand.llm-account-exhausted
+    zone: hand
+    normal: "no hand is placed on a host whose LLM account window is exhausted"
+    door: "guardian fuel KPI (account window %) ⊕ hand placement"
+    first_aid: { action: unplace-hand, undo: replace-hand, grade: signal-only }
+    inject: "fuel row 100% for an account a placed hand uses"
+    owner: GUARDIAN
+  - id: pr.pregate-infra-red
+    zone: pr
+    normal: "a pregate RED names a code failure — infra failures (host unreachable · timeout · disk) re-run on another host"
+    door: "pregate receipt ledger (verdict · detail)"
+    first_aid: { action: rerun-other-host, undo: none, grade: signal-only }
+    inject: "pregate RED whose detail is ssh/timeout/disk"
+    owner: GATE-DESK
+# Vaccines (ELAN-HEMATO-IMMUNE §4.5 ③) — a sim scene that replays the antigen passed on proof_sha. The guardian pulse folds
+# each row into T-memory as one success receipt (kit/immune/vaccine.ts) so the first live sighting is a second response.
+vaccines:
+  - id: car-left-queue-unloaded
+    signature: { zone: queue, antigen: car-left-queue, cause: unloaded }
+    treatment: { action: requeue, undo: drop-row }
+    scene: ELAN-IMMUNE-T0-WIRE
+    proof_sha: 8502b9c8116136e0029702908ceff9045b44452a
+    proven_at: "2026-12-09T00:07:04Z"

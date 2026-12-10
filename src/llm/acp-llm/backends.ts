@@ -265,18 +265,29 @@ export function mcpToolLabel(profile: AcpLlmBackendProfile, server: string, tool
  *  A backend may rename our server to keep names unique when a continued session already
  *  holds one of that name (agy 1.5.22 on resume/load: `mcp_elanous_b5d263fa_MsgList`, captured
  *  gcp3 12-03) — a hex suffix after the server name is still ours. Only the declared tool names match. */
-export function mcpToolMatcher(profile: AcpLlmBackendProfile, server: string, tools: Iterable<string>): { has(label: string): boolean } {
+export function mcpToolMatcher(profile: AcpLlmBackendProfile, server: string, tools: Iterable<string>): McpToolMatcher {
   const names = new Set(tools);
   const esc = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const [head, tail] = profile.mcp.toolLabel.template.split('{tool}') as [string, string?];
   const shape = (serverPattern: string): RegExp => new RegExp(`^${esc(head!).replace(esc('{server}'), serverPattern)}(.+)${esc(tail ?? '')}$`);
   // Exact server name first, then a renamed one — a tool whose own name starts with hex digits stays matchable either way.
   const patterns = [shape(esc(server)), shape(`${esc(server)}_[0-9a-f]{4,}`)];
+  const renamed = new RegExp(`^${esc(server)}_[0-9a-f]{4,}$`);
   return {
     has(label: string): boolean {
       return patterns.some((p) => { const m = p.exec(label); return !!m && names.has(m[1]!); });
     },
+    // agy ≥ 1.5.27 names the call structurally (protocol.ts mcpCallOf) — same rule: our server (or its renamed twin) ⊕ a declared tool
+    hasCall(call: { readonly server: string; readonly tool: string } | null | undefined): boolean {
+      return !!call && names.has(call.tool) && (call.server === server || renamed.test(call.server));
+    },
   };
+}
+
+/** Our MCP tools as a backend names them — by label (title / claude tool name) or by a structured call (agy ≥ 1.5.27). */
+export interface McpToolMatcher {
+  has(label: string): boolean;
+  hasCall(call: { readonly server: string; readonly tool: string } | null | undefined): boolean;
 }
 
 /** ACP-TOOL-CALL-NAMES — the caller's instructions name its tools bare (`RunShell` · `MsgPost`), but a backend that

@@ -30,6 +30,7 @@ import { registerSecretLeaseCommands } from './secret-lease-cli.js';
 import { registerSecretSupplyCommand } from './secret-supply-cli.js';
 import { registerSecretSiteCommand } from './secret-site-cli.js';
 import { registerSecretShellKeysCommand } from './secret-shell-keys.js';
+import { registerSecretSsotCommands } from './secret-ssot-cli.js';
 import { appSecretId, appSecretIdForExistingApp } from '../nexus/config/secrets/app-secret-ledger.js';
 import type { SecretBackendId } from '../nexus/config/secrets/types.js';
 import { revokeAppSecretValues, setAppSecretValue, type AppSecretRevokeResult } from '../nexus/config/secrets/file-backend.js';
@@ -253,6 +254,18 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
       return persistProviderKeysToCache(env as NodeJS.ProcessEnv).written;
     },
     initializeBackend: cli.initializeBackend,
+    output: cli.output,
+    setExitCode: cli.setExitCode,
+  });
+
+  // SECRETS-SSOT-GCP — GCP Secret Manager SSOT ⇄ this vault (mirror) ⇄ operator shell cache files (names only).
+  registerSecretSsotCommands(secret, {
+    getLocal: cli.getSecret,
+    // A `cred:` alias (a plugin secretRef such as cred:gemini.api_key) is a typed slot — it goes through the slot door.
+    setLocal: (id, value) => (id.startsWith('cred:') ? cli.saveCredentialSlot(id, value) : cli.saveSecret(id, value)),
+    initializeBackend: cli.initializeBackend,
+    promptSecret: cli.promptSecret,
+    readStdin: async () => (cli.isTerminalFd(0) ? undefined : cli.readValueFd(0)),
     output: cli.output,
     setExitCode: cli.setExitCode,
   });

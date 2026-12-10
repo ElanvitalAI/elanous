@@ -3,6 +3,7 @@
  * Lives under src/git-fs/ so the spawn-discipline ratchet (I-T4) sees every smart-merge git call go through the seam.
  */
 import { spawnSync } from 'node:child_process';
+import { memoizeGit } from '../kit/hq-git-offload/index.js';
 
 export interface GitOut { status: number | null; stdout: string; stderr: string }
 /** A git runner bound to one directory. `input` = stdin · `env` = extra environment (merged over process.env). */
@@ -16,8 +17,15 @@ export function isAncestor(git: (args: string[]) => { status: number | null }, a
 /** Identity for synthetic commits the smart-merge writes (merge / rebuild commits). */
 export const SMART_MERGE_IDENTITY = ['-c', 'user.name=land-graph', '-c', 'user.email=land-graph@elanous.local'] as const;
 
+// HQ-GIT-FETCH-OFFLOAD ②: a pure SHA-keyed read (no stdin · no env) rides the shared git-read cache (kit/hq-git-offload).
+const memoRead = memoizeGit((cwd: string, args: readonly string[], timeoutMs: number) => {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? String(r.error) : '') };
+});
+
 export function gitAt(cwd: string, base: { timeoutMs?: number } = {}): GitRun {
   return (args, opts = {}) => {
+    if (opts.input === undefined && !opts.env) return memoRead(cwd, args, opts.timeoutMs ?? base.timeoutMs ?? 120_000);
     const r = spawnSync('git', ['-C', cwd, ...args], {
       encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: opts.timeoutMs ?? base.timeoutMs ?? 120_000,
       ...(opts.input !== undefined ? { input: opts.input } : {}),

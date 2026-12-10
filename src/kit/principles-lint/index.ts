@@ -30,7 +30,7 @@ export type CellOrigin =
   | { readonly by: 'hand'; readonly via?: string }
   | { readonly by: 'generator'; readonly generator: string; readonly purpose: 'work' | 'edge-fu' | 'e4-paper' };
 
-interface ContractContext { readonly goalText?: string; readonly repoRoot?: string }
+interface ContractContext { readonly goalText?: string; readonly repoRoot?: string; readonly targetPaths?: readonly string[] }
 
 export interface CellSubject extends ContractContext {
   readonly subject: 'cell';
@@ -231,7 +231,7 @@ export function lintPrinciples(stage: PrincipleStage, subject: PrincipleSubject,
       rule: rule.name, stage, subject: subject.id,
       level: row ? 'refuse' : level,
       message: row ? `${message} · 예외 만료 ${row.expires} (${row.reason})` : message,
-      fix: row ? `예외를 새 이유로 갱신하거나 규칙을 채운다 — ${rule.fix}` : rule.fix,
+      fix: row ? `예외를 새 이유로 갱신하거나 규칙을 채운다 — ${rule.fix}` : contract?.fix ?? rule.fix,
     });
   }
   return out;

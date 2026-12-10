@@ -35,9 +35,9 @@ export function doorReasonOf(why: string): DoorReason {
 
 /** The inputs a refusal depends on. Any change (a new evidence line · receipt · PR head · criterion · build) = a new door. */
 export function doorFingerprint(input: { readonly status: string; readonly title?: string | null; readonly evidence?: string | null; readonly doneCriterion?: string | null;
-  readonly facts: Iterable<readonly [number, unknown]>; readonly build?: string | null }): string {
+  readonly contract?: unknown; readonly facts: Iterable<readonly [number, unknown]>; readonly build?: string | null }): string {
   const facts = [...input.facts].sort((a, b) => a[0] - b[0]);
-  return createHash('sha256').update(JSON.stringify([input.status, input.title ?? '', input.evidence ?? '', input.doneCriterion ?? '', facts, input.build ?? ''])).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify([input.status, input.title ?? '', input.evidence ?? '', input.doneCriterion ?? '', facts, input.build ?? '', ...(input.contract ? [input.contract] : [])])).digest('hex').slice(0, 16);
 }
 
 /** Does this block still hold the cell? Same fingerprint and younger than `holdMs` (0 = the door is off). */

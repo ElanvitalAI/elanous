@@ -121,7 +121,7 @@ describe('runTrainGateOnHost', () => {
       expect(result.outcome, result.reason).toBe('pass');
       expect(runner.scripts[0]).toContain('ELANOUS_GATE_RECEIPT_REGISTRY_PATH');
       expect(runner.scripts[0]).toContain(`cat > "$W/payload-0" <<'__GATE_REMOTE_PAYLOAD_0__' || infra payload\n{}\n__GATE_REMOTE_PAYLOAD_0__`);
-      expect(loadGateReceipts(join(registryRoot, 'elanous-host-regate', 'gate-receipts.json'))[receipt.key]).toEqual(receipt);
+      expect(loadGateReceipts(join(registryRoot, 'elanous-host-regate', 'gate-receipts.json'))[receipt.key] as unknown).toEqual(receipt);
     } finally { rmSync(registryRoot, { recursive: true, force: true }); }
   });
 
@@ -199,7 +199,7 @@ describe('runTrainGateOnHost', () => {
       const result = await runTrainGateOnHost({ repo: '/r', commit: COMMIT, baseSha: BASE, changedFiles: ['src/a.test.ts'], settings }, runner, { observe: () => {} });
 
       expect(result).toMatchObject({ outcome: 'pass', rc: 0 });
-      expect(loadGateReceipts(registryPath)[receipt.key]).toEqual(receipt);
+      expect(loadGateReceipts(registryPath)[receipt.key] as unknown).toEqual(receipt);
     } finally { rmSync(registryRoot, { recursive: true, force: true }); }
   });
 

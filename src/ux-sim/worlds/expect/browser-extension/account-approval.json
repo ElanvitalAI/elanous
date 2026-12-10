@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-extension/ACCOUNT-APPROVAL": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELANOUS-BROWSER-EXT-ACCOUNT-6-1",
+      "reason": "Simulated side-panel account approval reaches real CompanionHub + decideCompanionAccountPairing over loopback WebSocket without requesting a 6-digit code."
+    }
+  }
+}

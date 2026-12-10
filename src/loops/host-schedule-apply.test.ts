@@ -38,7 +38,7 @@ describe('HOST-SCHEDULE-APPLY — --apply of the anonymised 12-01 crontab into o
     const scopes: Record<string, number> = {};
     for (const f of files) {
       const decl = readTriggerDecl(join(ops, f), REPO);
-      expect(decl.owner).toBe('OP');
+      expect(decl.owner).toBe('GUARDIAN'); // OP-SENDERS-REROUTE: guardian supervises and owns moved crontab lines
       expect(decl.supervisor).toBe('guardian');
       expect(detectorOwnerRefusal(decl, ownerAgentsDir(REPO, join(ops, f)))).toBeNull();
       expect(decl.maxAttempts).toBe(1);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CORE-EDGE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "REVIEW-CORE-EDGE-PROOF-1: real review handlers replay all five 12-07 PRs (#43182, #43204, #43636, #43678, #43684) with round-1 edge settlement, core hold, security-4 core promotion, and unchanged out-of-condition main behavior."
+    }
+  }
+}

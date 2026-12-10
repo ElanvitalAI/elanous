@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, posix, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { contractFromCard, parseGoalContract, type GoalProof } from '../goal-contract/index.js';
 import { SIM_WORLD_IDS } from '../../ux-sim/sim-world/types.js';
@@ -11,12 +12,20 @@ interface ContractPolicy {
   core_max: number;
   scenes_max: number;
   synthetic_prefixes: string[];
+  docs_check_scene: string;
+  default_device: string;
+  device_paths: Record<string, string[]>;
+  invalid_scene_drivers: string[];
   edge_catalogue: Record<string, { match: string; cases: Record<string, string> }>;
 }
 
 function isFile(file: string): boolean {
   try { return statSync(file).isFile(); } catch { return false; }
 }
+function isDir(dir: string): boolean {
+  try { return statSync(dir).isDirectory(); } catch { return false; }
+}
+const SIM_WORLD_PACK_DIR = (): string => (require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js')).SIM_WORLD_PACK_ROOT;
 
 function proofExists(proof: GoalProof, root: string, policy: ContractPolicy): boolean {
   if (proof.kind === 'synthetic') return policy.synthetic_prefixes.some(prefix => proof.ref === prefix || proof.ref.startsWith(prefix + ' '));
@@ -25,28 +34,132 @@ function proofExists(proof: GoalProof, root: string, policy: ContractPolicy): bo
     if (!parts) return false;
     const [, world, scene] = parts;
     if (proof.status === 'new') return SIM_WORLD_IDS.some(id => id === world);
+    if (resolve(root) !== ROOT && isDir(resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR())))) return !!sceneRow(world!, scene!, root);
     const { simSceneIndex } = require('../requirement-judge/sim-evidence.js') as typeof import('../requirement-judge/sim-evidence.js');
     return simSceneIndex().get(scene!) === world;
   }
   if (isAbsolute(proof.ref) || proof.ref.split(/[\\/]/).includes('..')) return false;
   const path = resolve(root, proof.ref);
-  return isFile(path) || (proof.status === 'new' && /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && isFile(path.replace(/\.(test|spec)(?=\.)/, '')));
+  return isFile(path) || (proof.kind === 'test' && root === ROOT && inWorkingRepo(proof.ref)) || (proof.status === 'new' && /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && isFile(path.replace(/\.(test|spec)(?=\.)/, '')));
 }
 
-export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubject): { error?: string; suggestions?: string[] } {
+/** CELL-DOOR-TEST-PROOF-REPO (OP 12-09): an installed build ships no *.test.ts, so a door run from the install refused every
+ *  existing test proof («proof unavailable») and authors fell back to naming scenes nobody wrote (186/188 open contract cells).
+ *  A test proof also exists when the repo the caller works in has it — on disk, or on its main branch (a landed PR's test). */
+export function inWorkingRepo(ref: string, cwd: string = process.cwd()): boolean {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 5_000 });
+  if (top.status !== 0 || !top.stdout.trim()) return false;
+  const repo = top.stdout.trim();
+  if (isFile(resolve(repo, ref))) return true;
+  for (const rev of ['origin/main', 'main']) {
+    if (spawnSync('git', ['cat-file', '-e', `${rev}:${ref}`], { cwd: repo, timeout: 5_000 }).status === 0) return true;
+  }
+  return false;
+}
+
+function targetPaths(subject: PrincipleSubject): string[] {
+  const declared = (subject.goalText ?? '').split('## CONTRACT')[0]!.split('\n')
+    .filter(line => /^\s*(?:[-*]\s+)?(?:target (?:paths|files)|changed (?:paths|files)|대상 (?:경로|파일)):/i.test(line))
+    .flatMap(line => line.slice(line.indexOf(':') + 1).split(/[·,;\s]+/u))
+    .map(path => path.replace(/^`+|`+$/g, ''))
+    .filter(Boolean);
+  return [...(subject.targetPaths ?? []), ...declared].map(path => posix.normalize(path));
+}
+
+/** A scene row from the packs of the repo the goal targets (`--repo`), not only this checkout's. */
+function sceneRow(world: string, scene: string, root: string): { module?: string } | undefined {
+  if (!SIM_WORLD_IDS.includes(world as (typeof SIM_WORLD_IDS)[number])) return undefined;
+  const { loadSimWorldPack, SIM_WORLD_PACK_ROOT } = require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js');
+  const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_ROOT));
+  // A root without a SimKit pack tree (a scratch dir, a non-repo cwd) is not another repo — judge with this checkout's packs.
+  if (!isDir(packRoot)) return resolve(root) === ROOT ? undefined : sceneRow(world, scene, ROOT);
+  try { return loadSimWorldPack(world as (typeof SIM_WORLD_IDS)[number], packRoot).scenarios.find(row => row.id === scene); } catch { return undefined; }
+}
+
+const CODE = /\.[cm]?[jt]sx?$/;
+/** A declared directory target (`src/kit/foo/` · an existing directory) — a scene covers it by importing any file under it. */
+const isDirTarget = (path: string, root: string): boolean => path.endsWith('/') || (!/\.[a-z0-9]+$/i.test(path) && isDir(resolve(root, path)));
+/** Targets a scene must import: non-test code files (src/ux-sim included — a scene module covers itself) and declared directories. */
+const sourceTargets = (paths: readonly string[], root = ROOT): string[] =>
+  paths.filter(path => (CODE.test(path) && !/\.(?:test|spec)\./.test(path)) || isDirTarget(path, root));
+
+/** The targeted source paths a scene module imports · `all` = a planned scene (no module yet) or no source targets. */
+export function sceneImportedTargets(proof: GoalProof, paths: readonly string[], root = ROOT): ReadonlySet<string> | 'all' {
+  const sourcePaths = sourceTargets(paths, root);
+  if (!sourcePaths.length) return 'all';
+  const [world, scene] = proof.ref.split('/');
+  if (!world || !scene) return new Set();
+  const row = sceneRow(world, scene, root);
+  // A planned scene is checked once its module exists.
+  if (!row) return proof.status === 'new' ? 'all' : new Set();
+  if (!row.module) return new Set();
+  const module = resolve(root, row.module);
+  const stem = (abs: string) => abs.replace(/\.[cm]?[jt]sx?$/, '');
+  const files = sourcePaths.filter(path => !isDirTarget(path, root));
+  const dirs = sourcePaths.filter(path => isDirTarget(path, root)).map(path => [resolve(root, path).replace(/\/+$/, '') + '/', path] as const);
+  const byStem = new Map(files.map(path => [stem(resolve(root, path)), path] as const));
+  // the scene module itself counts when it is a target (a goal that writes its own scene under src/ux-sim)
+  const hits = (abs: string): string[] => [...(byStem.has(stem(abs)) ? [byStem.get(stem(abs))!] : []), ...dirs.filter(([dir]) => abs.startsWith(dir)).map(([, path]) => path)];
+  try {
+    return new Set([...hits(module), ...new Bun.Transpiler({ loader: 'tsx' }).scanImports(readFileSync(module, 'utf8'))
+      .filter(ref => ref.path.startsWith('.'))
+      .flatMap(ref => hits(resolve(dirname(module), ref.path)))]);
+  } catch { return new Set(); }
+}
+
+export function sceneImportsTarget(proof: GoalProof, paths: readonly string[], root = ROOT): boolean {
+  const hit = sceneImportedTargets(proof, paths, root);
+  return hit === 'all' || hit.size > 0;
+}
+
+export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubject): { error?: string; fix?: string; suggestions?: string[] } {
   if (subject.subject === 'cell' && subject.contract === undefined && subject.dispatchKind !== 'code' && !(stage === 'claim' && subject.doneCriterion)) return {};
   if (subject.subject === 'cell' && stage === 'cell-door' && subject.contract === undefined && subject.existingCard) return {};
   const result = subject.subject === 'cell' ? contractFromCard(subject) : subject.contract ?? parseGoalContract(undefined);
-  if (stage === 'cell-door' && 'legacy' in result && result.legacy) return { error: 'New code cells need an explicit goal contract' };
   try {
     const policy = parse(readFileSync(resolve(ROOT, 'graphs/policies/goal-contract.yaml'), 'utf8')) as ContractPolicy;
     if (policy?.schema !== 1 || !Number.isSafeInteger(policy.core_max) || policy.core_max < 1 || !Number.isSafeInteger(policy.scenes_max) || policy.scenes_max < 1
-      || !Array.isArray(policy.synthetic_prefixes) || policy.synthetic_prefixes.some(p => typeof p !== 'string' || !p.trim()) || !policy.edge_catalogue) {
+      || !Array.isArray(policy.synthetic_prefixes) || policy.synthetic_prefixes.some(p => typeof p !== 'string' || !p.trim()) || typeof policy.docs_check_scene !== 'string' || !policy.docs_check_scene.trim() || !policy.edge_catalogue || !policy.device_paths || !Array.isArray(policy.invalid_scene_drivers) || !SIM_WORLD_IDS.includes(policy.default_device)) {
       return { error: 'Invalid goal-contract proof policy' };
     }
-    const { core, edges, proof_budget } = 'value' in result ? result.value : { core: [], edges: [], proof_budget: undefined };
-    const rows = [...core, ...edges];
+    const paths = targetPaths(subject);
+    const docsOnly = paths.length > 0 && paths.every(path => path.startsWith('docs/'));
+    const { core, edges, sim, universe, proof_budget } = 'value' in result ? result.value
+      : { core: [], edges: [], sim: undefined, universe: undefined, proof_budget: undefined };
+    const docsScene = docsOnly && 'value' in result && !!result.value.edges_none_reason && core.some(row => row.proof.kind === 'sim' && row.proof.status === 'exists' && row.proof.ref === policy.docs_check_scene);
+    const missing = 'value' in result ? result.incomplete ?? [] : ['sim', 'edges', 'universe'];
+    const device = Object.entries(policy.device_paths).find(([, prefixes]) => paths.some(path => prefixes.some(prefix => path.startsWith(prefix))))?.[0] ?? policy.default_device;
+    const slug = subject.id.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const scene = `${sim?.device ?? device}/GOAL-${slug ? slug + '-' : ''}PROOF`;
+    const fix = docsOnly
+      ? `Add edges_none_reason and a sim proof for ${policy.docs_check_scene}`
+      : `Add sim: {device: ${device}, status: exists} · edges: [{id: E1, case: "Describe an input boundary", expect: pinned, proof: {kind: sim, ref: ${scene}, status: new}}] · universe: [{id: U1, universe: test, event: "Inject a synthetic event at the real entry point", proof: {kind: sim, ref: ${scene}, status: new}}]`;
+    const rows = [...core, ...edges, ...(universe ?? [])];
     const errors = rows.filter(row => !proofExists(row.proof, subject.repoRoot ?? ROOT, policy)).map(row => `${row.id} proof unavailable: ${row.proof.ref}`);
+    // the command a completion runs must run the ref that was checked (a real test file as ref ⊕ another command is refused · #43818 r4)
+    for (const row of rows) {
+      const { kind, ref, command } = row.proof;
+      if (command && (kind === 'test' || kind === 'sim') && !command.includes(ref)) errors.push(`${row.id} proof command does not run ${ref}: ${command}`);
+    }
+    if (!docsScene && missing.length) errors.unshift(`Incomplete contract: ${missing.join(', ')}`);
+    for (const row of rows) {
+      const driver = (row.proof as GoalProof & { driver?: unknown }).driver;
+      if (typeof driver === 'string' && policy.invalid_scene_drivers.includes(driver)) errors.push(`${row.id} scene driver ${driver} is not a real entry point`);
+    }
+    if (!docsOnly) {
+      // Every targeted source path needs a scene that imports it — one scene importing the first target does not prove the second.
+      const covered = new Set<string>();
+      let anySim = false;
+      for (const row of rows) {
+        if (row.proof.kind !== 'sim' || !proofExists(row.proof, subject.repoRoot ?? ROOT, policy)) continue;
+        anySim = true;
+        const hit = sceneImportedTargets(row.proof, paths, subject.repoRoot ?? ROOT);
+        if (hit !== 'all' && hit.size === 0) errors.push(`${row.id} scene must import a targeted entry point`);
+        for (const path of hit === 'all' ? sourceTargets(paths, subject.repoRoot ?? ROOT) : hit) covered.add(path);
+      }
+      const uncovered = anySim ? sourceTargets(paths, subject.repoRoot ?? ROOT).filter(path => !covered.has(path)) : [];
+      if (uncovered.length) errors.push(`No sim scene imports ${uncovered.join(', ')}`);
+    }
     if (core.length > policy.core_max) errors.unshift(`At most ${policy.core_max} core rows allowed`);
     const scenes = new Set(rows.filter(row => row.proof.kind === 'sim').map(row => row.proof.ref));
     if (scenes.size > (proof_budget?.scenes_max ?? policy.scenes_max)) errors.push('Sim scenes exceed proof_budget.scenes_max');
@@ -57,7 +170,7 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
         .map(([id, name]) => `${name} (${group}/${id})`);
     });
     if ('error' in result) errors.unshift(result.error);
-    return { ...(errors.length ? { error: errors.join('; ') } : {}), suggestions };
+    return { ...(errors.length ? { error: errors.join(' · '), ...(missing.length ? { fix } : {}) } : {}), suggestions };
   } catch (error) {
     return { error: `Cannot read goal-contract proof policy: ${String(error)}` };
   }

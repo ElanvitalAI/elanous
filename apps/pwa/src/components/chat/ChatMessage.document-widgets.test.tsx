@@ -31,3 +31,36 @@ test('tool artifacts, malformed fence, and overdue edge', () => {
   expect(bad).not.toContain('data-elanous-inline-decision');
   expect(render([{ kind: 'decision', card: { ...card, deadline: '2020-01-01T00:00:00Z' } }])).toContain('Overdue');
 });
+
+test('a decision fence with a JSON array renders three decision cards', () => {
+  const cards = [card, { ...card, id: 'D-2', title: 'Adjust the delivery date' },
+    { ...card, id: 'D-3', title: 'Notify the project team' }];
+  const html = render([{ kind: 'text', text: `\`\`\`decision\n${JSON.stringify(cards)}\n\`\`\`` }]);
+
+  expect(html.match(/data-elanous-inline-decision=/g) ?? []).toHaveLength(3);
+  for (const decision of cards) expect(html).toContain(decision.title);
+  expect(html).not.toContain('language-decision');
+});
+
+test('a decision fence with two JSON lines renders two decision cards', () => {
+  const second = { ...card, id: 'D-2', title: 'Adjust the delivery date' };
+  const lines = [JSON.stringify(card), JSON.stringify(second)].join('\n');
+  const html = render([{ kind: 'text', text: `\`\`\`decision\n${lines}\n\`\`\`` }]);
+
+  expect(html.match(/data-elanous-inline-decision=/g) ?? []).toHaveLength(2);
+  expect(html).toContain(card.title);
+  expect(html).toContain(second.title);
+  expect(html).not.toContain('language-decision');
+});
+
+test('a decision fence with an invalid entry preserves the entire code block', () => {
+  const lines = [
+    JSON.stringify(card),
+    '{"title":"No options"}',
+    JSON.stringify({ ...card, id: 'D-2', title: 'Adjust the delivery date' }),
+  ].join('\n');
+  const html = render([{ kind: 'text', text: `\`\`\`decision\n${lines}\n\`\`\`` }]);
+
+  expect(html.match(/data-elanous-inline-decision=/g) ?? []).toHaveLength(0);
+  expect(html).toContain(`<code class="language-decision">${lines.replaceAll('"', '&quot;')}\n</code>`);
+});

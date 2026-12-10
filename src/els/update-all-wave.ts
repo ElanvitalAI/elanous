@@ -4,7 +4,42 @@
 // run killed by a rail timeout (12-01 09:1x rc 124 · 7 min cap) loses nothing. File: <stateRoot>/els/update-all/wave.json.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { withFileLockSync } from '../storage/file-lock.js';
 import type { CarriedWait, UpdateResultRow } from './update-all.js';
+import { appendAuditSafe, AUDIT_KEEP } from '../kit/audit-ledger/index.js';
+
+export interface UpdateAllWaveHistory {
+  waveId: string;
+  startedAt: string;
+  rc: number | null;
+  reason: string | null;
+  rows: { target: string; ok: boolean; cause: string | null }[];
+  causeCounts: Record<string, number>;
+}
+
+export function readUpdateAllWaveHistory(stateRoot: string, limit: number): UpdateAllWaveHistory[] {
+  if (!Number.isFinite(limit) || limit < 1) return [];
+  const path = join(stateRoot, 'els', 'update-all', 'history.jsonl');
+  const records: UpdateAllWaveHistory[] = [];
+  for (let generation = AUDIT_KEEP; generation >= 0; generation--) {
+    let text: string;
+    try { text = readFileSync(generation ? `${path}.${generation}` : path, 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      try {
+        const value = JSON.parse(line);
+        if (value && value.schema === 'update-all-wave-history/1' && typeof value.waveId === 'string'
+          && typeof value.startedAt === 'string' && (value.rc === null || typeof value.rc === 'number')
+          && (value.reason === null || typeof value.reason === 'string') && Array.isArray(value.rows)
+          && value.rows.every((row: any) => row && typeof row.target === 'string' && typeof row.ok === 'boolean'
+            && (row.cause === null || typeof row.cause === 'string'))
+          && value.causeCounts && typeof value.causeCounts === 'object' && !Array.isArray(value.causeCounts)
+          && Object.values(value.causeCounts).every(count => typeof count === 'number')) records.push(value);
+      } catch { /* skip malformed or incomplete lines */ }
+    }
+  }
+  return records.slice(-Math.floor(limit));
+}
 
 export const WAVE_SCHEMA = 'update-all-wave/1';
 
@@ -28,6 +63,7 @@ export interface UpdateWave {
   launch: 'cli' | 'tick';
   phase: WavePhase;
   reason: string | null;
+  waveId?: string;
   startedAt: string;
   updatedAt: string;
   ticks: number;
@@ -49,7 +85,7 @@ export function waveLedgerPath(stateRoot: string): string { return join(stateRoo
 
 export function newWave(now: Date, launch: 'cli' | 'tick'): UpdateWave {
   const at = now.toISOString();
-  return { schema: WAVE_SCHEMA, desired: null, installed: null, actor: null, actorBasis: null, sender: null, launch, phase: 'running',
+  return { schema: WAVE_SCHEMA, waveId: randomUUID(), desired: null, installed: null, actor: null, actorBasis: null, sender: null, launch, phase: 'running',
     reason: null, startedAt: at, updatedAt: at, ticks: 0, railRequestId: null, install: null, targets: null, remote: {}, waits: {},
     rows: [], requested: null, engineOk: null, rc: null, incidents: [], lock: null };
 }
@@ -70,15 +106,34 @@ export interface WaveIo {
 
 export function fileWaveIo(stateRoot: string): WaveIo {
   const path = waveLedgerPath(stateRoot);
+  const historyPath = join(dirname(path), 'history.jsonl');
+  const read = (): UpdateWave | null => {
+    try { return existsSync(path) ? parseWave(JSON.parse(readFileSync(path, 'utf8'))) : null; } catch { return null; }
+  };
+  const archive = (wave: UpdateWave | null): void => {
+    if (!wave || (wave.phase !== 'done' && wave.phase !== 'failed')) return;
+    // Before waveId existed, startedAt was the ledger identity.
+    const waveId = wave.waveId ?? wave.startedAt;
+    if (readUpdateAllWaveHistory(stateRoot, Number.MAX_SAFE_INTEGER).some(row => row.waveId === waveId)) return;
+    const rows = wave.rows.map(row => ({ target: row.tab, ok: row.result === 'updated' || row.result === 'skipped', cause: row.cause ?? null }));
+    const causeCounts: Record<string, number> = Object.create(null);
+    for (const row of rows) if (row.cause !== null) causeCounts[row.cause] = (causeCounts[row.cause] ?? 0) + 1;
+    if (!appendAuditSafe(historyPath, 'update-all-wave-history/1',
+      { waveId, startedAt: wave.startedAt, rc: wave.rc, reason: wave.reason, rows, causeCounts })) {
+      throw new Error(`update-all history append failed: ${historyPath}; retry after repairing the ledger`);
+    }
+  };
   return {
-    read: () => {
-      try { return existsSync(path) ? parseWave(JSON.parse(readFileSync(path, 'utf8'))) : null; } catch { return null; }
-    },
+    read,
     write: (wave) => {
       mkdirSync(dirname(path), { recursive: true });
-      const tmp = `${path}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify(wave, null, 2)}\n`);
-      renameSync(tmp, path);
+      withFileLockSync(`${path}.lock`, () => {
+        archive(read());
+        const tmp = `${path}.${process.pid}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify(wave, null, 2)}\n`);
+        renameSync(tmp, path);
+        archive(wave);
+      }, { breakDeadHolder: true });
     },
   };
 }

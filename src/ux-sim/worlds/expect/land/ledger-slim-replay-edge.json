@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LEDGER-SLIM-REPLAY-EDGE": {
+      "expect": "green",
+      "reason": "The live train writes a run header, folds 100 intake observations, preserves legacy rows, and separates states and runs.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

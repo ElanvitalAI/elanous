@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-ELAN-LANDING-AUDITOR-2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "OP-ELAN-LANDING-AUDITOR-2: C1 (top reasons carry PR lists with build-red joined to train.jsonl build/check cars, culprit or unattributed; COS/OP receivers observed from own ledgers; verify compares this hour's #1 count with previous row; non-consuming owner escalates to RUN-DOCTOR with COS notice), E1 (red multi-car train with no shard detail naming a car stays unattributed), U1 (fixture train/cos/op ledgers and previous audit row fed to runAudit)"
+    }
+  }
+}

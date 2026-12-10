@@ -1,0 +1,52 @@
+# TRIGGER-SELF-EVAL 실례 ② (대표 12-01 11:0x · HOST-SCHEDULE-INTERNAL §2 ③): 호스트 기준선 어긋남 → 수호자 기준선관(state-converge ·
+# STATE-CONVERGE #41228 의 host-baseline 서브 · 60분 주기)을 즉시 깨운다 — 주기는 그대로, 어긋남이 보이면 그 자리에서 한 번 더.
+# 술어 = mismatch: 기준선관이 쓰는 원하는 판(desiredSha · host-baseline.yaml 판) ≠ 수렴한 판(convergedSha) 이 두 번 연속.
+# #41228 이 이 두 칸을 쓰기 전에는 값이 없어(unmeasured) 발화하지 않는다 — 조건만 선언하고 대상 그래프 id(guardian)로 연결해 둔다.
+graph_id: cond-host-baseline-drift
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 호스트 기준선 어긋남 → 수호자 기준선관 즉시 (mismatch)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `mismatch`: host-baseline.json desiredSha ≠ convergedSha on two consecutive evaluations → one registry fire of the
+    guardian (its host-baseline state-converge sub runs on that tick instead of waiting for its 60-min sweep). Unmeasured (the
+    file or a field missing) is never a disagreement. Effect = the mismatch clears within 90 min.
+  owner: OP # resource supervision L0 (the guardian's failure cards)
+  scope: hq
+  trigger:
+    condition:
+      predicate:
+        kind: mismatch
+        name: host-baseline
+        a: { json: '{stateRoot}/loop-agents/guardian/host-baseline.json', field: desiredSha }
+        b: { json: '{stateRoot}/loop-agents/guardian/host-baseline.json', field: convergedSha }
+        for: 2
+      cooldown_min: 30
+  effect:
+    within_min: 90
+    clears: true
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/trigger-requests.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: fire
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: fire
+    kind: agent
+    recipe: 'cmd:trigger-fire-request'
+    max_visits: 1
+    input:
+      target: guardian
+      receipt: '{stateRoot}/loops/trigger-requests.jsonl'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: fire, on: outcome, map: { ok: done, fail: failed, error: failed } }

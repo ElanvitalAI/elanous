@@ -123,6 +123,8 @@ export function renderHostsList(ledger: HostLedger | undefined, desired: string 
 }
 
 export function registerHostsCommands(program: Command, deps: HostsCliDeps = {}): void {
+  // HOST-SOURCE-ONE-LEDGER: `eln host list|get` (host@1 read door) rides on this registration — one require, no new fast root.
+  (require('./host-cli.js') as typeof import('./host-cli.js')).registerHostDoor(program);
   const hosts = program.command('hosts').description('원격 호스트 설치본(installedSha) 원장');
   hosts.command('util').description('최근 UTIL 수집본의 호스트 부하·Pod·리뷰 슬롯 (수집 시각 표시)')
     .action(() => (deps.write ?? console.log)(renderUtilSnapshot((deps.utilSnapshot ?? latestUtilSnapshot)(), (deps.now ?? Date.now)())));

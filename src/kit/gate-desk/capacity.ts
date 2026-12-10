@@ -197,6 +197,8 @@ export interface CapacityInput {
   readonly policy: CapacityPolicy;
   readonly nowMs: number;
   readonly candidates: readonly LeaseCandidate[];
+  /** Eligible paid hosts for each lane before applying the RES catalog and hold filters. */
+  readonly paidHostCounts?: ReadonlyMap<string, number>;
   /** Every lease the lease graph knows (state · host · when it changed). */
   readonly leases: readonly LeaseFact[];
   /** Host come-up failures (failed leases ⊕ failed ready checks) with their time. */
@@ -269,12 +271,16 @@ export function decideCapacity(i: CapacityInput, ports: CapacityPorts): Capacity
     const allowed = Math.min(req.slots, i.planCapSlots - heldSlots);
     if (allowed <= 0) { answer(req, 'refused', `서명 계획 상한 ${i.planCapSlots}슬롯 도달(임대 ${heldSlots}) — room 안에서만 돈다`); continue; }
     const busyHosts = new Set(i.leases.filter((l) => LIVE.has(l.state)).map((l) => l.host));
-    const pool = i.candidates.filter((c) => c.lanes.includes(req.lane) && !busyHosts.has(c.host) && !cool.has(c.host))
+    const laneCandidates = i.candidates.filter((c) => c.lanes.includes(req.lane));
+    const pool = laneCandidates.filter((c) => !busyHosts.has(c.host) && !cool.has(c.host))
       .sort((a, b) => a.ratePerHourUsd - b.ratePerHourUsd || a.host.localeCompare(b.host));
     const wantHosts = Math.ceil(allowed / policy.slotsPerHost);
     if (!pool.length) {
-      const cooling = i.candidates.filter((c) => c.lanes.includes(req.lane) && cool.has(c.host)).map((c) => `${c.host}(쿨다운 ~${iso(cool.get(c.host)!.until).slice(11, 16)}Z)`);
-      answer(req, 'refused', `빈 후보 호스트 없음${cooling.length ? ` · ${cooling.join(', ')}` : ''}`); continue;
+      const cooling = laneCandidates.filter((c) => cool.has(c.host)).map((c) => `${c.host}(쿨다운 ~${iso(cool.get(c.host)!.until).slice(11, 16)}Z)`);
+      const leased = laneCandidates.filter((c) => busyHosts.has(c.host)).length;
+      const paid = i.paidHostCounts?.get(req.lane);
+      const facts = paid === undefined ? '' : ` · 목적별 유료 호스트 ${paid}`;
+      answer(req, 'refused', `빈 후보 호스트 없음${facts} · 카탈로그·보류 검사 통과 ${laneCandidates.length} · 활성 임대 ${leased}${cooling.length ? ` · ${cooling.join(', ')}` : ''}`); continue;
     }
     if (i.spend.capKrw === null || i.spend.usdKrw === null) { answer(req, 'refused', '예산 상한 모름(graphs/policies/res-budget.yaml) — 유료 임대 안 함'); continue; }
     const hoursOf = policy.leaseTtlMin / 60;

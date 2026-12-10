@@ -118,22 +118,33 @@ export function sayToLoopAgent(d: SayDeps): SayResult {
     writeFileSync(p, `${JSON.stringify({ at: d.now.toISOString(), msg: msgId, by: d.speaker })}\n`);
     woke = true;
   } catch { notes.push('깨움 신호 실패(자기 주기에 답한다)'); }
-  return { ok: true, msgId, busId, woke, line: `→ #${msgId} ${d.address} 에 보냄${woke ? ' · 다음 틱에 깨움' : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}` };
+  return { ok: true, msgId, busId, woke, line: `→ #${msgId} ${d.address} 에 보냄${woke ? ' · 지금 깨움 신호' : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}` };
 }
 
 // ── the thread drawn in the tab ─────────────────────────────────────────────────────────────────────────────────────
 
-export interface ThreadRow { readonly id: number; readonly at: string; readonly from: string; readonly to: string; readonly kind: string | null; readonly replyTo: number | null; readonly body: string }
+export interface ThreadRow {
+  readonly id: number; readonly at: string; readonly from: string; readonly to: string; readonly kind: string | null; readonly replyTo: number | null; readonly body: string;
+  /** ELAN-VIEW-UX-1209: the 대표 crown directive id this mail carries (pinned on top of the tab's conversation) · absent = none. */
+  readonly crown?: string | null;
+}
 
-/** The newest `max` conversation rows between the agent and the speakers, oldest first (null = unreadable). */
+/**
+ * The newest `max` conversation rows between the agent and the speakers, oldest first (null = unreadable): their requests to it ·
+ * everything it sent them (replies AND the lines it starts itself — ELAN-VIEW-UX-1209 «엘란이 먼저 거는 말») · any 대표 crown directive
+ * to it. A ledger without the crown column (older store) reads the same rows without the crown mark.
+ */
 export function threadRows(store: MsgStore, addresses: readonly string[], max: number, speakers: readonly string[] = THREAD_SPEAKERS): ThreadRow[] | null {
-  try {
-    if (!addresses.length || !speakers.length) return [];
-    const a = addresses.map(() => '?').join(','); const s = speakers.map(() => '?').join(',');
-    const rows = store.db.query(`SELECT id, sender, recipient, kind, reply_to, body, created_at FROM msg_messages
+  if (!addresses.length || !speakers.length) return [];
+  const a = addresses.map(() => '?').join(','); const s = speakers.map(() => '?').join(',');
+  type Raw = { id: number; sender: string; recipient: string; kind: string | null; reply_to: number | null; body: string; created_at: string; crown_directive?: string | null };
+  const read = (crown: boolean): Raw[] => store.db.query(`SELECT id, sender, recipient, kind, reply_to, body, created_at${crown ? ', crown_directive' : ''} FROM msg_messages
       WHERE (recipient IN (${a}) AND sender IN (${s}) AND (kind = 'request' OR intent = 'request'))
-         OR (sender IN (${a}) AND recipient IN (${s}) AND reply_to IS NOT NULL)
-      ORDER BY id DESC LIMIT ?`).all(...addresses, ...speakers, ...addresses, ...speakers, max) as Array<{ id: number; sender: string; recipient: string; kind: string | null; reply_to: number | null; body: string; created_at: string }>;
-    return rows.reverse().map(r => ({ id: r.id, at: r.created_at, from: r.sender, to: r.recipient, kind: r.kind, replyTo: r.reply_to, body: r.body }));
-  } catch { return null; }
+         OR (sender IN (${a}) AND recipient IN (${s}))${crown ? `
+         OR (recipient IN (${a}) AND crown_directive IS NOT NULL AND crown_directive <> '')` : ''}
+      ORDER BY id DESC LIMIT ?`).all(...addresses, ...speakers, ...addresses, ...speakers, ...(crown ? addresses : []), max) as Raw[];
+  let rows: Raw[];
+  try { rows = read(true); } catch { try { rows = read(false); } catch { return null; } }
+  return rows.reverse().map(r => ({ id: r.id, at: r.created_at, from: r.sender, to: r.recipient, kind: r.kind, replyTo: r.reply_to, body: r.body,
+    ...(r.crown_directive ? { crown: r.crown_directive } : {}) }));
 }

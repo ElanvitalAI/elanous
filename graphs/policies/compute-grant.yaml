@@ -38,3 +38,28 @@ jobs:
     max_seconds: 600
     max_usd_per_hour: 0.6 # hold = 600 s × $0.6/h = $0.10 — the per-conversion ceiling (BOOTH-STUDIO-GPU-SOURCE)
     output_fields: [modelUrl, format]
+
+# Class code v1 (대표 12-08 17:3x «그날만 쓸 수 있는 한도로 OpenRouter 키 공급 — 오피셜로 키 공급에 문제 없게») — a grant whose provider
+# is listed here mints one official key per seat through the provider's provisioning API: hard credit limit = the seat's share,
+# expiry = the end of the class day. The management key lives only in `eln secret` on the sharer's machine. Two fences: the
+# per-key limit ⊕ the provider workspace's own budget cap (set by the sharer in the provider console). 🔗 COMPUTE-GRANT.md §9
+llm_keys:
+  openrouter:
+    management_secret: openrouter-mgmt # `eln secret set openrouter-mgmt` — the management (provisioning) key · per class: `eln grant class --secret <id>`
+    workspace: null # default workspace for keys · per class: `eln grant class --workspace <slug>` (live 12-08: workspace_id on create)
+    api_base: https://openrouter.ai/api/v1
+    key_name_prefix: eln-class
+    max_per_seat_usd: 5 # clamp: no seat key above this, whatever `--per-member` says
+    max_keys_per_grant: 300
+    pending_mint_grace_sec: 60 # a mint in flight blocks its seat this long (a lost answer stays tracked past it · §9b)
+    # What Codex desktop (and Elanous chat) is pointed at — written by redeem into ~/.codex/config.toml (never the key itself).
+    codex:
+      provider_id: elanous-openrouter
+      profile: elanous-class
+      env_key: ELANOUS_OPENROUTER_KEY # our own name — never fights a key the person keeps for other tools (Terra #44400 ⓖ)
+      model_route: class-light-openrouter # a route of llm/catalog.yaml — light model for class · confirmed by the rehearsal's per-seat cost
+      wire_api: responses
+
+display:
+  krw_per_usd: 1400 # ₩ shown next to $ (amounts given in won are converted at this rate)
+  expiry_utc_offset_minutes: 540 # `--expires YYYY-MM-DD` on a key grant = 23:59:59 KST of that day

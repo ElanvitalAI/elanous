@@ -2,7 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
-export type SkillCli = 'gh' | 'gws' | 'op' | 'himalaya';
+// One list: the probed CLIs and their read-only status argv. The type follows the list (1Password `op` removed 12-09).
+const STATUS_COMMANDS = [
+  { cli: 'gh', args: ['auth', 'status'] },
+  { cli: 'gws', args: ['auth', 'status'] },
+  { cli: 'himalaya', args: ['account', 'check'] },
+] as const satisfies readonly { cli: string; args: readonly string[] }[];
+
+export type SkillCli = (typeof STATUS_COMMANDS)[number]['cli'];
 
 export interface CliAuthStatus {
   cli: SkillCli;
@@ -16,13 +23,6 @@ export interface CliAuthStatusDeps {
   findExecutable?: (name: SkillCli, path: string) => string | null;
   runStatus?: (executable: string, args: readonly string[]) => { status: number | null; stdout?: string; error?: unknown };
 }
-
-const STATUS_COMMANDS: readonly { cli: SkillCli; args: readonly string[] }[] = [
-  { cli: 'gh', args: ['auth', 'status'] },
-  { cli: 'gws', args: ['auth', 'status'] },
-  { cli: 'op', args: ['whoami'] },
-  { cli: 'himalaya', args: ['account', 'check'] },
-];
 
 function findOnPath(name: SkillCli, path: string): string | null {
   for (const directory of path.split(delimiter).filter(Boolean)) {

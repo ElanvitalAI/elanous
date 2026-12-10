@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-HOL": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Checked-green train lands without head-of-line hold while another train's stale-refresh pre-tsc holds past pretsc_timeout_sec."
+    }
+  }
+}

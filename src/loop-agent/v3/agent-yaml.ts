@@ -16,6 +16,7 @@
 //
 // 세 얼굴: 관측 = lint result (errors · warnings · compiled) · `eln loop agent lint <id>` · 판단 근거 = node-kinds.ts (what
 // this install runs) ⊕ org duties ⊕ trigger parser · 수복과 인계 = refusalReport() → L0 mail (deduped by error digest).
+import { loadCosCapacity } from '../../kit/cos-capacity/index.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
@@ -25,6 +26,7 @@ import { DUTY_ROLES, orgDuty, type OrgDeps } from '../../org/org-map.js';
 import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-conditions.js';
 import { parseFireSpec, type FireSpec } from '../../kit/fire/index.js';
 import { parseElanResident, type ElanResidentSpec } from '../../kit/elan-resident/spec.js';
+import { parseCapabilities } from '../../kit/actor-resolve/index.js';
 import { EXECUTOR, EXECUTOR_TAG, INSTALLED_KITS, SUB_KINDS, nodeKind } from './node-kinds.js';
 import type { SmartAction } from './smart.js';
 import { parseKpiRollup, type RollupSpec } from '../../kit/kpi/rollup.js';
@@ -33,6 +35,10 @@ import { resolveAgentRights } from '../../kit/agent-rights/profile.js';
 import { parseStateConverge, type ConvergeSpec } from './state-converge.js';
 import { fleetDriverIds, parseAgentMode, parseTaskBlock, type AgentMode, type TaskSpec } from '../v5/task-spec.js';
 import { parseWorkersTarget, type WorkersTarget } from './worker-watch-kind.js';
+import { parseAgentScale, type AgentScalePolicy } from './agent-yaml-scale.js';
+import { isObj, str, strs } from './agent-yaml-values.js';
+
+export { SCALE_SHARD_KEYS, type AgentScalePolicy, type ScaleShardBy } from './agent-yaml-scale.js';
 
 export const AGENT_API_VERSION = 'elanous/loop-agent@3';
 export const AGENT_FILE = 'agent.yaml';
@@ -139,7 +145,7 @@ export interface CompiledAgent {
    *  its L0 seat (src/org/org-map.ts orgSpaceOfSeat — read through src/kit/supervisor-index/owners.ts loopMembership). */
   readonly space?: string | null;
   readonly goal: string;
-  /** Resolved numbers (facts read now, defaults when a fact is absent). */
+  /** Resolved numbers (facts read now, defaults when a fact is absent). Verdict-class lists stay in the yaml; consumers read them there. */
   readonly policies: Readonly<Record<string, number>>;
   readonly kpis: readonly AgentKpi[];
   readonly doneWhen: readonly string[];
@@ -215,24 +221,6 @@ export interface AgentShadowAgreementSpec {
   readonly maxPerTick: number;
   readonly minModelIntervalMin: number;
 }
-export const SCALE_SHARD_KEYS = ['cell+head', 'cell', 'pr+head', 'item'] as const;
-export type ScaleShardBy = (typeof SCALE_SHARD_KEYS)[number];
-export interface AgentScalePolicy {
-  readonly queueAgeTargetMin: number;
-  readonly maxParallel: number;
-  readonly perHost: number;
-  readonly shardBy: ScaleShardBy;
-  readonly leaseTtlMin: number;
-  /** SCALE-POISON-PARK: door failures of one item (same id = same cell/PR@head) before it is parked · null = never park (legacy). */
-  readonly retryMax?: number | null;
-  /** SCALE-POISON-PARK: back-off before a failed item may be leased again (doubles per attempt). */
-  readonly retryBackoffMin?: number | null;
-  /** SCALE-POISON-PARK: how long a parked item stays out of the queue (a new head = a new item, so it re-enters at once). */
-  readonly parkMin?: number | null;
-  /** ELAN-CAPSULE-TASK (대표 12-06 «판정국·리뷰 캡슐은 엘란이긴 한 거죠?»): the work kinds whose capsule is a task Elan of `template`
-   *  (kit/loop-scale-out/elan-runner — startElan through the one assignment door · its own lease · body · memory) · absent = plain door. */
-  readonly elan?: { readonly template: string; readonly kinds: readonly string[] } | null;
-}
 /** One `supervises:` row: the graph id (graphs/triggers/<graph>.yaml unless `file:` names another graphs/ path) ⊕ the KPIs kept. */
 export interface AgentSupervises { readonly graph: string; readonly file: string | null; readonly kpis: readonly string[] }
 /** SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x «자동으로 돌아가게 = 루프 에이전트들이 본인 임무를 문제없이 해내는 것»):
@@ -271,10 +259,6 @@ function installedFleetDrivers(): string[] {
   const p = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'worker-fleet.yaml');
   try { return existsSync(p) ? fleetDriverIds(readFileSync(p, 'utf8')) : []; } catch { return []; }
 }
-
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
-const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()).map(x => x.trim()) : []);
 
 /** Portability: values that only make sense on one install (absolute paths · home · emails · tailnet / IP hosts). */
 function nonPortable(s: string): string | null {
@@ -317,6 +301,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   // COORD-PROBE-30M: `diagnosis` (the diagnosis elan's own table pointer — `table` → read by src/loop-agent/v3/coord-homeostasis-kind.ts ·
   // kept apart from `homeostasis`, which is the shared duty/SLA contract above)
   'diagnosis',
+  // ACTOR-RESOLVE: `capabilities` (verbs × domains × doors × KPIs this elan can move · read by src/kit/actor-resolve — validated below)
+  'capabilities',
 ]);
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
@@ -327,6 +313,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   if (j.apiVersion !== AGENT_API_VERSION) errors.push(`apiVersion must be ${AGENT_API_VERSION} (got ${String(j.apiVersion ?? '—')})`);
   // ELAN-V5 S8.e: a top-level key nobody reads (a typo · a field not built yet) used to pass silently — now one warning each.
   for (const k of Object.keys(j)) if (!AGENT_TOP_KEYS.has(k)) warnings.push(`${k}: unknown top-level key — nothing reads it (typo, or a field that is not built)`);
+  if (j.capabilities !== undefined) errors.push(...parseCapabilities(j.capabilities).errors);
 
   // ── identity ──
   const ident = isObj(j.identity) ? j.identity : {};
@@ -401,6 +388,11 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   for (const [k, v] of Object.entries(rawPol)) {
     if (!/^[a-z][a-z0-9_]*$/u.test(k)) { errors.push(`policies.${k}: bad name`); continue; }
     if (typeof v === 'number' && Number.isFinite(v)) { policies[k] = v; continue; }
+    if (v === '$cos-capacity.op_wakes_per_hour_max') {
+      try { policies[k] = loadCosCapacity().budget.op_wakes_per_hour_max; }
+      catch (error) { errors.push(`policies.${k}: ${String(error)}`); }
+      continue;
+    }
     const tm = TARGET_REF_RE.exec(str(v));
     if (tm) {
       const got = standingThroughputTarget(tm[1]!);
@@ -418,7 +410,12 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
       else errors.push(`policies.${k}: fact ${fact} not available and no default`);
       continue;
     }
-    errors.push(`policies.${k}: must be a number, $targets.<key> or {fact, default}`);
+    if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && /^[a-z][a-z0-9-]*$/u.test(x))) {
+      // LAND-DECIDE-BUDGET-STARVE: a verdict-class list is not a number. Land consumers read the yaml directly
+      // (liveLandDeskDeps). Keeping it out of the number map stops the exported policy type from widening every caller.
+      continue;
+    }
+    errors.push(`policies.${k}: must be a number, $targets.<key>, {fact, default} or a verdict-class list`);
   }
   const used = new Set<string>();
   const resolve = (v: unknown, at: string): { n: number; ref: string | null } | null => {
@@ -427,7 +424,9 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (!m) { errors.push(`${at}: must be $policies.<name>`); return null; }
     used.add(m[1]!);
     if (!Object.hasOwn(policies, m[1]!)) { errors.push(`${at}: missing policy ref $policies.${m[1]}`); return null; }
-    return { n: policies[m[1]!]!, ref: m[1]! };
+    const got = policies[m[1]!];
+    if (typeof got !== 'number') { errors.push(`${at}: $policies.${m[1]} is not a number`); return null; }
+    return { n: got, ref: m[1]! };
   };
 
   // ── kpis ──
@@ -756,59 +755,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     authority = { executes, undo, limits, respectHold: au.respect_hold !== false };
   }
 
-  // ── scale (LOOP-AGENT-SCALE-OUT): agent 1 plans/dispatches, leased worker capsules execute bounded by queue_age_target_min · max_parallel · per_host · shard_by ──
-  let scale: AgentScalePolicy | null = null;
-  if (j.scale !== undefined) {
-    const sc = isObj(j.scale) ? j.scale : null;
-    if (!sc) {
-      errors.push('scale: must be an object { queue_age_target_min, max_parallel, per_host, shard_by, lease_ttl_min? }');
-    } else {
-      const qTarget = sc.queue_age_target_min === undefined ? null : resolve(sc.queue_age_target_min, 'scale.queue_age_target_min');
-      const maxPar = sc.max_parallel === undefined ? null : resolve(sc.max_parallel, 'scale.max_parallel');
-      const perHost = sc.per_host === undefined ? null : resolve(sc.per_host, 'scale.per_host');
-      const leaseTtl = sc.lease_ttl_min === undefined ? null : resolve(sc.lease_ttl_min, 'scale.lease_ttl_min');
-      const shardRaw = str(sc.shard_by);
-      // SCALE-POISON-PARK: optional retry / back-off / park numbers (absent = legacy · every value from agent.yaml)
-      const optNum = (k: 'retry_max' | 'retry_backoff_min' | 'park_min'): number | null => {
-        if (sc[k] === undefined) return null;
-        const r = resolve(sc[k], `scale.${k}`);
-        if (!r || !(r.n > 0) || (k === 'retry_max' && !Number.isInteger(r.n))) { errors.push(`scale.${k} must be a positive ${k === 'retry_max' ? 'integer' : 'number'} or $policies.<name>`); return null; }
-        return r.n;
-      };
-      const retryMax = optNum('retry_max'); const retryBackoffMin = optNum('retry_backoff_min'); const parkMin = optNum('park_min');
-      // ELAN-CAPSULE-TASK: `elan: { template, kinds }` — which work kinds run as task Elans (names only · the template lints on its own)
-      let scaleElan: { template: string; kinds: string[] } | null = null;
-      if (sc.elan !== undefined) {
-        const e = isObj(sc.elan) ? sc.elan : null;
-        const kinds = e && Array.isArray(e.kinds) ? e.kinds.map(x => str(x)).filter(Boolean) : [];
-        if (!e || !/^[a-z][a-z0-9-]{0,62}$/u.test(str(e.template)) || !kinds.length) errors.push('scale.elan must be { template: <_templates id>, kinds: [judge-candidate | e4-run | security-review | generic …] }');
-        else scaleElan = { template: str(e.template), kinds };
-      }
-      if (!qTarget || !(qTarget.n > 0)) errors.push('scale.queue_age_target_min must be a positive number or $policies.<name>');
-      if (!maxPar || !Number.isInteger(maxPar.n) || maxPar.n < 1) errors.push('scale.max_parallel must be a positive integer or $policies.<name>');
-      if (!perHost || !Number.isInteger(perHost.n) || perHost.n < 1) errors.push('scale.per_host must be a positive integer or $policies.<name>');
-      if (maxPar && perHost && perHost.n > maxPar.n) errors.push(`scale.per_host (${perHost.n}) cannot exceed scale.max_parallel (${maxPar.n})`);
-      if (!(SCALE_SHARD_KEYS as readonly string[]).includes(shardRaw)) {
-        errors.push(`scale.shard_by must be one of ${SCALE_SHARD_KEYS.join('|')} (got ${shardRaw || '—'})`);
-      }
-      if (sc.lease_ttl_min !== undefined && (!leaseTtl || !(leaseTtl.n > 0))) {
-        errors.push('scale.lease_ttl_min must be a positive number or $policies.<name>');
-      }
-      if (qTarget && qTarget.n > 0 && maxPar && Number.isInteger(maxPar.n) && maxPar.n >= 1 && perHost && Number.isInteger(perHost.n) && perHost.n >= 1 && perHost.n <= maxPar.n && (SCALE_SHARD_KEYS as readonly string[]).includes(shardRaw)) {
-        scale = {
-          queueAgeTargetMin: qTarget.n,
-          maxParallel: maxPar.n,
-          perHost: perHost.n,
-          shardBy: shardRaw as ScaleShardBy,
-          leaseTtlMin: leaseTtl && leaseTtl.n > 0 ? leaseTtl.n : qTarget.n,
-          ...(retryMax !== null ? { retryMax } : {}),
-          ...(retryBackoffMin !== null ? { retryBackoffMin } : {}),
-          ...(parkMin !== null ? { parkMin } : {}),
-          ...(scaleElan ? { elan: scaleElan } : {}),
-        };
-      }
-    }
-  }
+  const scale = parseAgentScale(j.scale, resolve, errors);
 
   // ── shadow_agreement (SHADOW-AGREEMENT-OBSERVE): target_seat · categories · canonical sources · thresholds ──
   let shadowAgreement: AgentShadowAgreementSpec | null = null;

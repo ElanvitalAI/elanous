@@ -1,0 +1,283 @@
+# SUPPLY-CONTRACTS (LAUNCH-ON-LIVE-SUPPLY · P0 · owner GUARDIAN · 대표 12-09 10:1x «발사 전에 두뇌·몸을 책임지고 공급하는 역할 ·
+# 그 둘의 살아 있는 공급을 받고 출발»). Read by src/kit/brain-supply (the one brain-receipt function the guardian's quartermaster
+# — and every launch door: fleet batch · capsule child · TA · Pod · hand tab · subagent — calls).
+#
+# A launch asks with a requisition {who, what, shape, how_many} (+ optional spot_ok, brain). The shape preset below says what the
+# body's brain must be able to do and the ladder of brains to try. The function seeds the brain, pings it with ONE tool call, and
+# only a ping that reached a tool call becomes a receipt (short-lived). No receipt = the launch is refused with the attempts.
+#
+# 12-09 why: 89 capsule implement children on the agy Claude Opus route «tool calls 0» — the brain answered text but never reached a
+# tool (agy 1.5.27 MCP call shape · #44546). A text-only ping would have passed; the ping must call a tool.
+version: 1
+
+# A ladder names LLM catalog ROUTES (graphs/policies/llm/catalog.yaml — the one place a model id lives): the route says the
+# provider, the channel and the billing (account pinning of a codex route = follow-up). billing = subscription is the only billing a receipt is ever issued for (the
+# paid «credits» path is never a fallback).
+shapes:
+  # a code body (child-harness graph runtime: self implement → draft PR) — its brain must call tools
+  code:
+    brain:
+      needs: [tools]
+      ladder: [supply.agy-apex, gemini-acp, terra]
+    receipt_ttl_min: 20
+  # a document / data / media body (work-graph runtime) — same needs, lighter brain first
+  document:
+    brain:
+      needs: [tools]
+      ladder: [gemini-acp, supply.agy-apex, terra]
+    receipt_ttl_min: 20
+
+# One ping's bound (s) — a brain that cannot reach a tool in this long cannot start a body either.
+ping_timeout_s: 90
+
+# The shape a requisition that names none (or an unknown one) is read as.
+default_shape: code
+
+# --- quartermaster bill (one file · two readers): brain-supply reads the top-level keys above; the quartermaster
+# (src/kit/res-organs/requisition.ts · `eln loop guardian requisition`) reads the block below. Merged on #44547.
+# GUARDIAN-QUARTERMASTER (P0 · 대표 12-09 10:2x «수호자 밑에 조력자 · 두뇌·몸을 항상 계약이나 형태에 따라 주는 구조») ⊕ SUPPLY-REQUISITION-SPEC
+# (10:3x 정정 «너무 복잡하지 않게 청구서 구조»). The quartermaster (보급관 = the guardian's 임대관 · 연료관 · 열쇠지기 merged) issues a
+# paired supply receipt (body ⊕ brain) per requisition. Read by src/kit/res-organs/requisition.ts · `eln loop guardian requisition`.
+#
+# S: 12-09 launches found out on the host: offline spots · a stopped aws2 · codex on the exhausted default account's credit path.
+# C: every launcher said what it wanted differently (or nothing); the guardian had no form to fill and no contract to fill it from.
+# Q: what is the smallest bill a launcher writes, and where does the rest come from?
+# A: the bill = 4 required fields (who · what · shape · how_many=1) ⊕ 2 optional (spot_ok=true · brain = one preference). Everything
+#    else — body purpose and conditions, brain ladder and bans, credential seed, receipt life, expected calls — is the SHAPE preset
+#    below. The one refusal reason is «shape 없음/모름». Measured use rides on the receipt and only tunes the shape presets.
+#
+# 세 얼굴: 관측 = {stateRoot}/supply/ledger.jsonl (requisition · body receipt · brain receipt · refusal per line) / 판단 근거 = this file
+#   ⊕ guardian-world-rows.yaml (body conditions) / 수복과 인계 = a body refusal names the failed fact (the world rows hold its door) ·
+#   a brain refusal names the ladder step that failed.
+quartermaster:
+  bill:
+    required: [who, what, shape]
+    defaults: { how_many: 1, spot_ok: true }
+  shapes:
+    impl:      { body: { purpose: fleet,     worktree: true  }, brain: { use: implement, ladder: [codex, agy, claude], forbid: [zai] },          credential: codex-lease, receipt_ttl_min: 180, est_calls: 60 }
+    review:    { body: { purpose: review,    worktree: true  }, brain: { use: review,    ladder: [codex, claude, grok], forbid: [zai] },          credential: codex-lease, receipt_ttl_min: 60,  est_calls: 8 }
+    judge:     { body: { purpose: gate,      worktree: false }, brain: { use: review,    ladder: [codex, claude], forbid: [zai] },                credential: codex-lease, receipt_ttl_min: 30,  est_calls: 4 }
+    sim:       { body: { purpose: test-run,  worktree: true  }, brain: { use: none,      ladder: [], forbid: [] },                                credential: none,        receipt_ttl_min: 60,  est_calls: 0 }
+    immune:    { body: { purpose: test-run,  worktree: true  }, brain: { use: hand,      ladder: [codex, agy], forbid: [zai] },                   credential: codex-lease, receipt_ttl_min: 120, est_calls: 20 }
+    pwa-build: { body: { purpose: gate,      worktree: true  }, brain: { use: none,      ladder: [], forbid: [] },                                credential: none,        receipt_ttl_min: 60,  est_calls: 0 }
+    browser:   { body: { purpose: browser,   worktree: false }, brain: { use: hand,      ladder: [agy, claude], forbid: [] },                     credential: none,        receipt_ttl_min: 60,  est_calls: 30 }
+
+# SUPPLY-REQUISITION-SPEC (#44568) — requisition schema: work kinds · bodies · brains · calibration (read by src/kit/supply-requisition/contracts.ts).
+contract_version: supply-contracts@1
+owner: GUARDIAN
+
+tier_order:
+  - basic
+  - standard
+  - high
+  - frontier
+
+work_kinds:
+  implement:
+    preferred_bodies: [child-harness, capsule, hand-tab, ta, pod]
+    default_coding_tier: high
+    tool_calling: true
+    long_context: true
+    repo_required: true
+    worktree_required: true
+    network: true
+    isolated_universe: true
+    default_cpu: 2
+    default_memory_mb: 2048
+    default_disk_mb: 4096
+    default_calls: 24
+    default_tokens: 180000
+    default_duration_min: 30
+  review:
+    preferred_bodies: [subagent, capsule, hand-tab, ta]
+    default_coding_tier: high
+    tool_calling: true
+    long_context: true
+    repo_required: true
+    worktree_required: false
+    network: false
+    isolated_universe: false
+    default_cpu: 1
+    default_memory_mb: 512
+    default_disk_mb: 512
+    default_calls: 10
+    default_tokens: 90000
+    default_duration_min: 15
+  judge:
+    preferred_bodies: [subagent, hand-tab, capsule]
+    default_coding_tier: high
+    tool_calling: true
+    long_context: false
+    repo_required: true
+    worktree_required: false
+    network: false
+    isolated_universe: false
+    default_cpu: 1
+    default_memory_mb: 512
+    default_disk_mb: 256
+    default_calls: 8
+    default_tokens: 60000
+    default_duration_min: 10
+  sim:
+    preferred_bodies: [capsule, child-harness, ta, pod]
+    default_coding_tier: standard
+    tool_calling: true
+    long_context: false
+    repo_required: true
+    worktree_required: false
+    network: false
+    isolated_universe: true
+    default_cpu: 2
+    default_memory_mb: 2048
+    default_disk_mb: 2048
+    default_calls: 12
+    default_tokens: 80000
+    default_duration_min: 20
+  immune:
+    preferred_bodies: [subagent, capsule, hand-tab]
+    default_coding_tier: standard
+    tool_calling: true
+    long_context: false
+    repo_required: false
+    worktree_required: false
+    network: false
+    isolated_universe: true
+    default_cpu: 1
+    default_memory_mb: 512
+    default_disk_mb: 512
+    default_calls: 6
+    default_tokens: 40000
+    default_duration_min: 10
+  pwa-build:
+    preferred_bodies: [pod, child-harness, capsule]
+    default_coding_tier: standard
+    tool_calling: true
+    long_context: false
+    repo_required: true
+    worktree_required: true
+    network: true
+    isolated_universe: true
+    default_cpu: 4
+    default_memory_mb: 4096
+    default_disk_mb: 8192
+    default_calls: 10
+    default_tokens: 70000
+    default_duration_min: 25
+  browser:
+    preferred_bodies: [pod, hand-tab, capsule]
+    default_coding_tier: basic
+    tool_calling: true
+    long_context: false
+    repo_required: false
+    worktree_required: false
+    network: true
+    isolated_universe: true
+    default_cpu: 2
+    default_memory_mb: 2048
+    default_disk_mb: 2048
+    default_calls: 8
+    default_tokens: 50000
+    default_duration_min: 15
+
+bodies:
+  subagent:
+    max_cpu: 1
+    max_memory_mb: 512
+    max_disk_mb: 512
+    supports_repo: true
+    supports_worktree: false
+    supports_network: true
+    supports_gpu: false
+    supports_isolated_universe: true
+    spot_interruptible: true
+    cost_usd_per_min: 0.002
+  capsule:
+    max_cpu: 4
+    max_memory_mb: 4096
+    max_disk_mb: 8192
+    supports_repo: true
+    supports_worktree: true
+    supports_network: true
+    supports_gpu: false
+    supports_isolated_universe: true
+    spot_interruptible: true
+    cost_usd_per_min: 0.01
+  child-harness:
+    max_cpu: 4
+    max_memory_mb: 4096
+    max_disk_mb: 16384
+    supports_repo: true
+    supports_worktree: true
+    supports_network: true
+    supports_gpu: false
+    supports_isolated_universe: true
+    spot_interruptible: true
+    cost_usd_per_min: 0.015
+  hand-tab:
+    max_cpu: 2
+    max_memory_mb: 2048
+    max_disk_mb: 4096
+    supports_repo: true
+    supports_worktree: true
+    supports_network: true
+    supports_gpu: false
+    supports_isolated_universe: false
+    spot_interruptible: false
+    cost_usd_per_min: 0.008
+  ta:
+    max_cpu: 4
+    max_memory_mb: 4096
+    max_disk_mb: 8192
+    supports_repo: true
+    supports_worktree: true
+    supports_network: true
+    supports_gpu: false
+    supports_isolated_universe: true
+    spot_interruptible: true
+    cost_usd_per_min: 0.012
+  pod:
+    max_cpu: 16
+    max_memory_mb: 32768
+    max_disk_mb: 65536
+    supports_repo: true
+    supports_worktree: true
+    supports_network: true
+    supports_gpu: true
+    supports_isolated_universe: true
+    spot_interruptible: true
+    cost_usd_per_min: 0.04
+
+brains:
+  brain-basic:
+    provider: lite-route
+    tier: basic
+    tool_calling: true
+    long_context: false
+    cost_per_call_usd: 0.001
+    cost_per_1k_tokens_usd: 0.0005
+  brain-standard:
+    provider: core-route
+    tier: standard
+    tool_calling: true
+    long_context: false
+    cost_per_call_usd: 0.004
+    cost_per_1k_tokens_usd: 0.002
+  brain-high:
+    provider: pro-route
+    tier: high
+    tool_calling: true
+    long_context: true
+    cost_per_call_usd: 0.012
+    cost_per_1k_tokens_usd: 0.006
+  brain-frontier:
+    provider: frontier-route
+    tier: frontier
+    tool_calling: true
+    long_context: true
+    cost_per_call_usd: 0.03
+    cost_per_1k_tokens_usd: 0.015
+
+calibration:
+  min_samples: 1
+  min_factor: 0.5
+  max_factor: 3.0

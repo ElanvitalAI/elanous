@@ -2789,6 +2789,12 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
             .then(({ sweepTriggerClock }) => sweepTriggerClock({ stateRoot: effectiveInstanceRoot(), schedules: listScheduleRows(bridgeScheduleDb), spawn: defaultSpawnJob }))
             .then((r) => { if (r.status !== 'ok' && r.status !== 'not-installed') console.log(`[nexus] trigger-clock ${r.status}: ${r.line}`); })
             .catch(() => { /* best-effort */ });
+          // ESCALATION-LADDER-FIELD-FIRST R1 — the nexus keeps the OP organ alive (graphs/policies/op-mandate.yaml revival · src/kit/op-mandate/nexus-watch.ts):
+          // OP's CEO tick stale → restart through the mandate door once per CEO tick → past nexus_attempts one mail to the Director. Hosts without op-ceo-tick skip.
+          const runOpRevival = () => import('../kit/op-mandate/nexus-watch.js')
+            .then(({ sweepOpRevival }) => sweepOpRevival({ stateRoot: effectiveInstanceRoot(), spawn: defaultSpawnJob }))
+            .then((r) => { if (r.status !== 'ok' && r.status !== 'not-installed') console.log(`[nexus] op-revival ${r.status}: ${r.line}`); })
+            .catch(() => { /* best-effort */ });
           // HOST-SCHEDULE-INTERNAL — the daemon IS the registry tick's beat (graphs/policies/trigger-clock.yaml `pulse:` · 60 s);
           // the crontab line only ticks when this beat went quiet (`--if-stale`). Hosts without the tick entry are skipped.
           if (process.env.NODE_ENV !== 'test') {
@@ -2800,7 +2806,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
             }
           }
           // 주기 sweep(데몬 wake-from-sleep 복구) — 5분마다.
-          const cuTimer = setInterval(() => { void runCatchUp(); if (process.env.NODE_ENV !== 'test') void runTriggerClock(); }, 5 * 60_000);
+          const cuTimer = setInterval(() => { void runCatchUp(); if (process.env.NODE_ENV !== 'test') { void runTriggerClock(); void runOpRevival(); } }, 5 * 60_000);
           if (typeof (cuTimer as { unref?: () => void }).unref === 'function') {
             (cuTimer as { unref: () => void }).unref();
           }

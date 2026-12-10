@@ -33,6 +33,7 @@ import * as localChatTurnOriginal from '../tui-client/local-chat-turn.js';
 import * as localProviderCommandOriginal from '../tui-client/local-provider-command.js';
 import * as composerOriginal from './input/composer.js';
 import * as backgroundJobStatusOriginal from './chat/background-job-status.js';
+import { setActiveAgentWorkerBridge } from '../nexus/worker-registry/agent-worker.js';
 import * as executionBadgeOriginal from './chat/execution-badge.js';
 import {
   _resetDefaultControlSignalObserverForTesting,
@@ -324,8 +325,9 @@ mock.module('./input/composer.js', () => ({
 mock.module('./chat/background-job-status.js', () => ({
   BackgroundJobStatus: class {
     snapshot(): null { return null; }
-    line(): string | null {
-      return mockBackgroundLine;
+    // Production BackgroundJobStatus.line() returns '' when idle (never null); notice-gate backgroundRow splits it.
+    line(): string {
+      return mockBackgroundLine ?? '';
     }
     setSessionId(): void {}
     clear(): void {}
@@ -407,6 +409,9 @@ afterEach(() => {
   if (priorSimWorldId === undefined) delete process.env.ELANOUS_SIM_WORLD_ID;
   else process.env.ELANOUS_SIM_WORLD_ID = priorSimWorldId;
   setTestStateRoot(priorTestStateRoot ?? null);
+  // showNextTui wires a process-global worker-registry bridge (#42099) on this test's state root; drop it (closing its
+  // sqlite) before the root is deleted, or the next test renders through a handle to a deleted file (SQLITE_IOERR_VNODE).
+  setActiveAgentWorkerBridge(null);
   if (testRoot) rmSync(testRoot, { recursive: true, force: true });
   expect(process.env.ELANOUS_STATE_DIR).toBe(priorStateDir);
   expect(process.env.ELANOUS_SIM_WORLD_ID).toBe(priorSimWorldId);

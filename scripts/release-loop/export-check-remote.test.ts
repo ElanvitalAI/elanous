@@ -169,7 +169,7 @@ test('remote infrastructure failure is reported without local fallback', () => {
 
 test('remote node exit code and result must agree', () => {
   const invoke: ExportCheckRemoteInvoker = (options) => ({
-    kind: 'ran', rc: 1, stdout: Buffer.from(`${PASS}\n`), stderr: Buffer.alloc(0), commit: options.commit, host: 'aws1', ms: 42,
+    kind: 'ran', rc: 1, stdout: Buffer.from(`${PASS}\n`), stderr: Buffer.alloc(0), commit: options.commit ?? '', host: 'aws1', ms: 42,
   });
   expect(runExportCheckRemote({ repo: '/repo', host: 'aws1', commit: COMMIT, version: '0.3.6' }, invoke, undefined, readRedactions, { readLedger: () => undefined })).toMatchObject({
     outcome: 'error', verdict: 'fail', summary: 'remote export-check result inconsistent with exit code (rc=1, outcome=ok, verdict=pass)',

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SETTLED-FORMULA-ONE
+    module: src/ux-sim/sim-world/supervisors/settled-formula-one.ts

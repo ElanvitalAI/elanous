@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SETTLED-FORMULA-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 SETTLED-FORMULA-ONE",
+      "reason": "Each individual missing slot refuses settlement and signing"
+    }
+  }
+}

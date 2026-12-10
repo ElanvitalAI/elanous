@@ -110,6 +110,8 @@ export function scanRepo(root = ROOT): Counts {
   for (const f of files) {
     const rel = relative(root, f);
     if (/\.test\.ts$/.test(rel) || rel.startsWith('scripts/ratchets/')) continue;
+    // Simulated worlds spell host names as scenario data. host-literals-new already exempts these dirs.
+    if (SIM_WORLD_DIRS.some((d) => rel.startsWith(d))) continue;
     // Policy files are the source of truth, not consumers of fixed values.
     if (rel.startsWith('policies/')) continue;
     const bytes = readFileSync(f);

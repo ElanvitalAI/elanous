@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELS-HOSTS-FROM-WORLD-LEDGER-PROOF": {
+      "expect": "green",
+      "reason": "ELS-HOSTS-FROM-WORLD-LEDGER: derives els/hosts.json from world host ledger, immediately excludes retired hosts, and bounds parallel els ls queries by remote_ls.timeout_ms.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

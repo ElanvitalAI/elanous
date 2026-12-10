@@ -17,8 +17,13 @@ export interface SimKitIsolationPolicy {
   readonly staleLockMs: number;
   readonly stateDir: string;
 }
+export interface SimKitSiteFixturePolicy {
+  readonly maxBytes: number;
+  readonly schemes: readonly string[];
+}
 export interface SimKitPolicy {
   readonly isolation: SimKitIsolationPolicy;
+  readonly siteFixture: SimKitSiteFixturePolicy;
   readonly run: { readonly wallBudgetMs: number; readonly parallel: number; readonly defaultSeeds: number; readonly engines: readonly string[] };
   readonly ab: { readonly tieBand: number; readonly maxCostRatio: number; readonly decision: GraphDecisionNodeSpec;
     readonly worktreeDir: string; readonly sideTimeoutMs: number };
@@ -54,6 +59,14 @@ export function parseSimKitPolicy(text: string, judge: SimEvidencePolicy = loadS
   const root: unknown = parseYaml(text);
   if (!isRecord(root) || root.version !== 1) throw new Error('simkit policy: version must be 1');
   const iso = section(root, 'isolation');
+  const fixture = section(root, 'site_fixture');
+  const schemes = fixture.schemes;
+  if (!Array.isArray(schemes) || schemes.length === 0 || schemes.some((s) => typeof s !== 'string' || !/^[a-z][a-z0-9+.-]*$/.test(s)))
+    throw new Error('simkit policy: site_fixture.schemes must be a non-empty list of scheme names');
+  if (schemes.some((scheme: string) => scheme !== 'data' && scheme !== 'file'))
+    throw new Error('simkit policy: site_fixture.schemes only supports data and file');
+  const maxBytes = int(fixture, 'max_bytes', 'site_fixture', 1);
+  const siteFixture: SimKitSiteFixturePolicy = { maxBytes, schemes };
   const run = section(root, 'run');
   const ab = section(root, 'ab');
   const scaffold = section(root, 'new');
@@ -68,6 +81,12 @@ export function parseSimKitPolicy(text: string, judge: SimEvidencePolicy = loadS
   };
   if (isolation.portBase + isolation.portBlock * isolation.portSlots > 65536)
     throw new Error('simkit policy: isolation port range runs past 65535');
+  if (int(fixture, 'size_limit', 'site_fixture', 1) !== maxBytes)
+    throw new Error('simkit policy: site_fixture.size_limit must match max_bytes');
+  const allowedSchemes = fixture.allowed_schemes;
+  if (!Array.isArray(allowedSchemes) || allowedSchemes.length !== schemes.length ||
+      allowedSchemes.some((scheme, i) => scheme !== schemes[i]))
+    throw new Error('simkit policy: site_fixture.allowed_schemes must match schemes');
   const errors: { path: string; message: string }[] = [];
   const decision = parseGraphDecisionNodeSpec(ab.decision, 'ab.decision', errors);
   if (!decision || errors.length > 0 || decision.mode !== 'rule')
@@ -76,6 +95,7 @@ export function parseSimKitPolicy(text: string, judge: SimEvidencePolicy = loadS
   if (tieBand >= 1) throw new Error('simkit policy: ab.tie_band must be below 1');
   return {
     isolation,
+    siteFixture,
     run: { wallBudgetMs: int(run, 'wall_budget_ms', 'run', 1), parallel: int(run, 'parallel', 'run', 1), defaultSeeds: judge.minSeeds, engines: judge.engines },
     ab: { tieBand, maxCostRatio: num(ab, 'max_cost_ratio', 'ab'), decision, worktreeDir: str(ab, 'worktree_dir', 'ab'),
       sideTimeoutMs: int(ab, 'side_timeout_ms', 'ab', 1) },

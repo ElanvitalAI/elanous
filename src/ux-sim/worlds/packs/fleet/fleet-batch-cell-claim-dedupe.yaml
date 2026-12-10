@@ -3,3 +3,18 @@ world: fleet
 scenarios:
   - id: FLEET-BATCH-CELL-CLAIM-DEDUPE
     module: src/ux-sim/sim-world/fleet/fleet-batch-cell-claim-dedupe.ts
+# FLEET-BATCH-CELL-CLAIM-DEDUPE-1 — at least three seeds: one uncontested claim, one competing-batch claim.
+seeds:
+  - id: uncontested-claim
+    kind: uncontested
+    seat: batch-solo
+    expectState: done
+  - id: competing-claim-holder
+    kind: competing
+    seat: batch-a
+    expectState: done
+  - id: competing-claim-refused
+    kind: competing
+    seat: batch-b
+    expectState: refused
+    holder: BATCH-A

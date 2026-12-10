@@ -15,7 +15,8 @@ const fakeLlm = (answers: string[], log: Array<{ system: string; user: string }>
   async complete(system, user) { log.push({ system, user }); return { text: answers.shift() ?? '{"summary":"없음","commands":[]}', model: 'fake/sim' }; },
 });
 
-function world(o: { ready: number | null; tabLive?: boolean; turn?: string[]; noLlm?: boolean }) {
+type Cell = { id: string; priority: string | null };
+function world(o: { ready: number | null; claims?: number | null; tabLive?: boolean; turn?: string[]; noLlm?: boolean; pull?: boolean; boards?: Record<string, Cell[]> }) {
   const root = mkdtempSync(join(tmpdir(), 'brd-loop-'));
   const card = loadCard('brd');
   const calls: string[] = [];
@@ -25,12 +26,25 @@ function world(o: { ready: number | null; tabLive?: boolean; turn?: string[]; no
     record: (kind, subject, why) => { calls.push(`record ${kind} ${subject} | ${why}`); return 'case:rights:sim'; },
     receipt: (m, s) => { calls.push(`receipt ${m} ${s}`); return true; },
     mail: (to, body, kind) => { calls.push(`mail ${to} ${kind} ${body}`); return 501; },
-    eln: argv => { calls.push(`eln ${JSON.stringify(argv)}`); return { ok: true, out: '' }; },
+    eln: argv => {
+      calls.push(`eln ${JSON.stringify(argv)}`);
+      // the sim board: a move takes the cell off the source board and onto the target board (and the stock rises)
+      if (argv[0] === 'release' && argv[2] === 'move' && o.boards) {
+        const id = argv[3]!; const from = argv[argv.indexOf('--from') + 1]!; const to = argv[argv.indexOf('--to') + 1]!;
+        const c = (o.boards[from] ?? []).find(x => x.id === id);
+        if (!c) return { ok: false, out: `${id} not on ${from}` };
+        o.boards[from] = o.boards[from]!.filter(x => x.id !== id); (o.boards[to] ??= []).push(c); if (o.ready !== null) o.ready += 1;
+      }
+      return { ok: true, out: '' };
+    },
   };
   const deps: RightsTurnDeps = {
-    spec: () => ({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyCells', context: [['release', 'checklist', 'green-triage', '--json']], tab: 'BRD' }),
+    spec: () => ({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyToClaimPerH', context: [['release', 'checklist', 'green-triage', '--json']], tab: 'BRD',
+      ...(o.pull ? { pull: { stock: 'readyCells', action: 'cell-move', then: 'ask-dsp', priorities: ['P0', 'P1'], max: 30 } } : {}) }),
     table: ref => loadRights(ref),
-    measure: key => (key === 'readyCells' ? o.ready : null),
+    measure: key => (key === 'readyToClaimPerH' ? (o.claims === undefined ? o.ready : o.claims) : key === 'readyCells' ? o.ready : null),
+    boards: () => ({ current: '0.4.10', next: '0.4.11' }),
+    readyOn: v => [...(o.boards?.[v] ?? [])],
     situation: () => '상황 sim · 준비 칸 3',
     tabLive: seat => seat === 'BRD' && !!o.tabLive,
     context: argv => (argv.join(' ') === 'release checklist green-triage --json' ? '{"supply":["GRAPH-NODE-A","GRAPH-NODE-B"]}' : null),
@@ -46,11 +60,11 @@ function world(o: { ready: number | null; tabLive?: boolean; turn?: string[]; no
 }
 
 describe('BRD-LOOP-AGENT · the plugin and its rights table', () => {
-  test('the shipped card: address BRD · L0 OP · KPI ready_cells ≥ 20 · one body action rights-turn', () => {
+  test('the shipped card: address BRD · L0 OP · KPI ready_to_claim_per_hour ≥ 50 (the flow, BRD-SUPPLY-PULL-HONEST-KPI) · one body action rights-turn', () => {
     const c = loadCard('brd');
     expect(c.address).toBe('BRD');
     expect(c.supervisor).toBe('OP');
-    expect(c.kpi).toMatchObject({ name: 'ready_cells', dir: 'at_least', target: 20 });
+    expect(c.kpi).toMatchObject({ name: 'ready_to_claim_per_hour', dir: 'at_least', target: 50 });
     expect(c.rights.actions).toEqual(['rights-turn']);
   });
   test('graphs/policies/brd.yaml#rights: 16 actions · deny list of 9 (release-publish · cut-time-change · merge …)', () => {
@@ -64,6 +78,9 @@ describe('BRD-LOOP-AGENT · the plugin and its rights table', () => {
     expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyCells', tab: 'BRD' }).spec).toEqual({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyCells', context: [], tab: 'BRD' });
     expect(parseRightsTurnSpec({ rights: '/etc/passwd', measure: 'readyCells' }).spec).toBeNull();
     expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyCells', tab: 'brd tab!' }).spec).toBeNull();
+    expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyToClaimPerH', pull: { stock: 'readyCells', action: 'cell-move', then: 'ask-dsp' } }).spec?.pull)
+      .toEqual({ stock: 'readyCells', action: 'cell-move', then: 'ask-dsp', priorities: ['P0', 'P1'], max: 30 });
+    expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyToClaimPerH', pull: { stock: 'readyCells', action: 'cell-move', max: 500 } }).spec).toBeNull();
     expect(parseTurn('잡음 {"summary":"당김","commands":[{"cmd":"cell-move"},{"x":1}]}')).toEqual({ summary: '당김', commands: [{ cmd: 'cell-move' }] });
   });
   test('liveReplacedTab: the brd plugin names tab BRD — live probe → BRD · dead → null · an agent without rights_turn → null', () => {
@@ -74,7 +91,7 @@ describe('BRD-LOOP-AGENT · the plugin and its rights table', () => {
 });
 
 describe('BRD-LOOP-AGENT · synthetic supply (준비 칸 < 목표 → BRD 틱이 칸을 승격·당김·등록)', () => {
-  test('ready 3 < 20 → one rights-turn → unblock · pull · add run as eln argv · DSP asked', async () => {
+  test('claims 3 < 50 → one rights-turn → unblock · pull · add run as eln argv · DSP asked', async () => {
     const w = world({ ready: 3, turn: [JSON.stringify({ summary: '선행 비우기 1 · 당김 1 · 새 칸 1', commands: [
       { cmd: 'cell-unblock', version: '0.4.2', cell: 'GRAPH-NODE-A', why: '선행 GRAPH-ROOT 는 이미 착지' },
       { cmd: 'cell-move', cell: 'GRAPH-NODE-B', from: '0.4.3', to: '0.4.2', reason: '준비 칸 부족' },
@@ -84,7 +101,7 @@ describe('BRD-LOOP-AGENT · synthetic supply (준비 칸 < 목표 → BRD 틱이
     const r = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-01T03:00:00Z'));
     expect(r.kpi).toBe(3);
     expect(r.kpiOk).toBe(false);
-    expect(r.acted).toEqual(['rights-turn:kpi:ready_cells']);
+    expect(r.acted).toEqual(['rights-turn:kpi:ready_to_claim_per_hour']);
     expect(w.calls).toEqual([
       'eln ["release","checklist","set","GRAPH-NODE-A","--version","0.4.2","--no-predecessor"]',
       'eln ["release","checklist","evidence","add","GRAPH-NODE-A","BRD unblock: 선행 GRAPH-ROOT 는 이미 착지","--version","0.4.2"]',
@@ -100,8 +117,8 @@ describe('BRD-LOOP-AGENT · synthetic supply (준비 칸 < 목표 → BRD 틱이
     const r2 = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-01T03:10:00Z'));
     expect(r2.acted).toEqual([]);
   });
-  test('ready 25 ≥ 20 → no turn · no LLM call', async () => {
-    const w = world({ ready: 25, turn: ['{"commands":[{"cmd":"cell-add"}]}'] });
+  test('claims 55 ≥ 50 → no turn · no LLM call', async () => {
+    const w = world({ ready: 55, turn: ['{"commands":[{"cmd":"cell-add"}]}'] });
     const r = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-01T03:00:00Z'));
     expect(r.kpiOk).toBe(true);
     expect(r.acted).toEqual([]);
@@ -119,6 +136,45 @@ describe('BRD-LOOP-AGENT · synthetic supply (준비 칸 < 목표 → BRD 틱이
     const r = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-01T03:00:00Z'));
     expect(r.failed.length).toBe(1);
     expect(w.calls).toEqual([]);
+  });
+});
+
+describe('BRD-SUPPLY-PULL-HONEST-KPI · the flow decides kpiOk · the policy pull runs before (and without) the LLM', () => {
+  const next40 = (): Cell[] => Array.from({ length: 40 }, (_, i) => ({ id: `NEXT-P${i % 2}-${String(i + 1).padStart(2, '0')}`, priority: `P${i % 2}` }));
+  test('the live shape: stock readyCells 110 ≥ 50 but claims 12 < 50 → kpiOk false (was true) · a subject · DSP asked · nothing pulled', async () => {
+    const w = world({ ready: 110, claims: 12, noLlm: true, pull: true, boards: { '0.4.10': [{ id: 'CUR-P0-A', priority: 'P0' }], '0.4.11': next40() } });
+    const r = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-10T00:30:00Z'));
+    expect(r.kpi).toBe(12);
+    expect(r.kpiOk).toBe(false);
+    expect(r.acted).toEqual(['rights-turn:kpi:ready_to_claim_per_hour']);
+    expect(w.calls.filter(c => c.includes('"move"'))).toEqual([]);
+    expect(w.calls).toContain('record rights supply-pull 0.4.10 | ready_to_claim_per_hour 12 < 50 · readyCells 110 · 모자람 0 · 당김 0 0.4.11→0.4.10');
+    expect(w.calls.at(-1)).toBe('mail DSP request [BRD · 배정 요청] CUR-P0-A 준비됨 — 준비 칸 110(당김 0) · ready_to_claim_per_hour 12 < 50 — 배정(claim)을 늘려 주세요');
+  });
+  test('scene: current ready 0 · next ready 40 · target 50 → 30 then 10 moved (≤ deficit 50 · ≤ max 30 a turn · P2 never) · DSP asked · kpiOk false → true after claims rise', async () => {
+    const boards: Record<string, Cell[]> = { '0.4.10': [], '0.4.11': [...next40(), { id: 'NEXT-P2-X', priority: 'P2' }] };
+    const w = world({ ready: 0, claims: 0, noLlm: true, pull: true, boards });
+    const r1 = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-10T00:30:00Z'));
+    expect(r1.kpiOk).toBe(false);
+    const moves = w.calls.filter(c => c.includes('"move"'));
+    expect(moves.length).toBe(30);   // deficit 50 · next has 40 P0/P1 · the per-turn cap is 30
+    expect(moves[0]).toBe('eln ["release","checklist","move","NEXT-P0-01","--from","0.4.11","--to","0.4.10","--reason","BRD 공급 당김 — readyCells 0 < 50 · ready_to_claim_per_hour 0"]');
+    expect(moves.some(c => c.includes('NEXT-P2-X'))).toBe(false);   // P2 never pulled
+    expect(boards['0.4.10']!.length).toBe(30);
+    expect(w.calls).toContain('record rights supply-pull 0.4.10 | ready_to_claim_per_hour 0 < 50 · readyCells 0 · 모자람 50 · 당김 30 0.4.11→0.4.10 · NEXT-P0-01, NEXT-P1-02, NEXT-P0-03, NEXT-P1-04, NEXT-P0-05, NEXT-P1-06, NEXT-P0-07, NEXT-P1-08, NEXT-P0-09, NEXT-P1-10, NEXT-P0-11, NEXT-P1-12 …');
+    expect(w.calls.at(-1)).toBe('mail DSP request [BRD · 배정 요청] NEXT-P0-01 준비됨 — 준비 칸 30(당김 30) · ready_to_claim_per_hour 0 < 50 — 배정(claim)을 늘려 주세요');
+    // the next turn (after turn_every_min) pulls the rest — 10 left on 0.4.11 (P0/P1) · deficit 50 − 30 = 20
+    await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-10T01:01:00Z'));
+    expect(boards['0.4.10']!.length).toBe(40);
+    expect(boards['0.4.11']!.map(c => c.id)).toEqual(['NEXT-P2-X']);
+    // DSP claimed: the flow is back → kpiOk true · no subject · nothing moves
+    const before = w.calls.length;
+    const w2 = world({ ready: 40, claims: 52, noLlm: true, pull: true, boards });
+    const r3 = await tickAgent(w2.card, w2.body, w2.agentPorts, new Date('2026-12-10T01:40:00Z'));
+    expect(r3.kpiOk).toBe(true);
+    expect(r3.acted).toEqual([]);
+    expect(w2.calls).toEqual([]);
+    expect(w.calls.length).toBe(before);
   });
 });
 

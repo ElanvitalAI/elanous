@@ -94,6 +94,19 @@ interface ChecklistSnapshot {
   readonly history: ReadonlyArray<{ id: string; field: string; from: unknown; to: unknown; by: string }>;
 }
 
+export function readChecklistAuditSnapshot(raw: string, observe: (line: string) => void): ChecklistSnapshot | null {
+  const snapshot = JSON.parse(raw) as Partial<ChecklistSnapshot>;
+  if (!Array.isArray(snapshot.history)) {
+    observe('checklist.list history omitted; audit unavailable');
+    return null;
+  }
+  if (!Array.isArray(snapshot.items)) {
+    observe('checklist.list items missing; audit unavailable');
+    return null;
+  }
+  return snapshot as ChecklistSnapshot;
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'J-JUD-GREEN-CREDENTIAL',
   title: 'Isolated --test universe: ELANOUS_TRACK=JUD writes green, HOLD, and veto (rc=0 + by=JUD audit); non-JUD hand green is refused (rc!=0)',
@@ -148,13 +161,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
       const listRes = runIsolatedElanousCli(
         root,
-        ['release', 'checklist', 'list', '--version', version, '--json'],
+        ['release', 'checklist', 'list', '--version', version, '--json', '--history'],
         { env: { ELANOUS_TRACK: 'JUD' } },
       );
 
-      const snapshot: ChecklistSnapshot = listRes.status === 0
-        ? (JSON.parse(listRes.stdout) as ChecklistSnapshot)
-        : { items: [], history: [] };
+      const snapshot = listRes.status === 0
+        ? readChecklistAuditSnapshot(listRes.stdout, line => ctx.recorder.event('checklist.list.consumer', { line }))
+        : null;
+      if (!snapshot) return { ok: false, reason: 'checklist-audit-unavailable', diff: 'checklist audit snapshot unavailable' };
 
       const itemById = (id: string) => snapshot.items.find((row) => row.id === id);
       const historyFor = (id: string, field: string) =>

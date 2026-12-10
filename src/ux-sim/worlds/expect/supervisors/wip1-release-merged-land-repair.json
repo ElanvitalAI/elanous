@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIP1-RELEASE-MERGED-LAND-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "WIP1-RELEASE-MERGED-LAND-REPAIR-1: merged PR #N closes LAND-REPAIR-N in one land-graph tick; work next skips merged LAND-REPAIR and releases WIP-1 held on merged-PR cells."
+    }
+  }
+}

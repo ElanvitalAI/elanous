@@ -23,6 +23,17 @@ describe('rich widgets in the chat', () => {
     expect(html).toContain('aria-label="Open example.com"');
   });
 
+  it('DESKTOP-DIRECTOR-CHAT: a markdown picture / link at a file:// address comes from the daemon · root-relative web paths stay', () => {
+    const text = '![kpi](file:///Users/me/seat/kpi.png)\n\n![shot](file:///data/project/shot.png)\n\n![logo](/assets/logo.png)\n\n![tmp](/tmp/logo.png)\n\n[mock](file:///Users/me/seat/mock.html) · [manual](/docs/manual.html)';
+    const html = renderToStaticMarkup(<ChatMessageView message={msg({ text, blocks: [{ kind: 'text', text }] })} />);
+    expect(html).toContain('src="/v1/project-files/raw?path=%2FUsers%2Fme%2Fseat%2Fkpi.png"');
+    expect(html).toContain('src="/v1/project-files/raw?path=%2Fdata%2Fproject%2Fshot.png"');
+    expect(html).toContain('src="/tmp/logo.png"');
+    expect(html).toContain('src="/assets/logo.png"');
+    expect(html).toContain('href="/v1/project-files/raw?path=%2FUsers%2Fme%2Fseat%2Fmock.html"');
+    expect(html).toContain('href="/docs/manual.html"');
+  });
+
   it('three pictures next to each other are one grid', () => {
     const html = renderToStaticMarkup(<ChatMessageView message={msg({
       blocks: [1, 2, 3].map((n) => ({ kind: 'image' as const, src: `https://cdn.example.com/${n}.png`, mediaType: 'image/png' })),

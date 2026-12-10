@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READBACK-REPEAT-FOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "READBACK-BUSY-HAND-FALSE-INCIDENT-2: repeated and concurrent readback watches on one target fold into one canonical incident row."
+    }
+  }
+}

@@ -4,6 +4,7 @@
 // 종류(`MessageWake`)마다 하는 일:
 //   sse        — 아무것도 안 한다(구독자가 이미 듣는다)
 //   cron       — 다음 틱에 읽는다 · `wake-deferred` 로그만
+// ⭐ 루프 에이전트가 가진 주소(agent.yaml identity.address)는 경로와 무관하게 그 몸의 wake.signal(숙고 클록 깃발)을 한 번 올린다.
 //   pty-inject — elanous TUI(pty 별명 = 자리 소문자)가 턴 idle 일 때만 한 줄 주입
 //   herdr      — 자리 폴더 `herdr.pane` 의 pane 이 idle(·done) 일 때만 한 줄 주입 — `eln herdr prompt` 와 같은 생산 함수
 //                (`herdrPrompt` · `agent get` 상태 확인 → bracketed `pane run` 한 번). working/blocked 는 넣지 않고 busy.
@@ -75,7 +76,7 @@ export type WakeResult = 'none-sse' | 'wake-deferred' | 'injected' | 'busy' | 'd
   /** runtime=eln ⊕ autowake: the seat's own idle mail watch (#38164) delivers — no typing into its pane. */
   | 'eln-mail-watch';
 
-export interface WakeOutcome extends WakeResolution { address: string; msgId: number; result: WakeResult }
+export interface WakeOutcome extends WakeResolution { address: string; msgId: number; result: WakeResult; /** SUPER-ELAN-MAIL-WAKE: the owning loop agent's wake.signal touch (or why it failed). */ agentSignal?: string }
 
 export type RegistrySnapshot = {
   routed: ReturnType<typeof readSeatRegistry>;
@@ -88,6 +89,8 @@ export interface WakeDeps {
   seatStateRoot?: string;
   /** Debounce claims live here (`<stateRoot>/msg/wake-claims.db`). */
   stateRoot?: string;
+  /** SUPER-ELAN-MAIL-WAKE: touch a loop agent's wake.signal (tests inject · default touchAgentWakeSignal). */
+  touchWakeSignal?: (id: string, stateRoot: string, nowMs: number) => void;
   now?: () => number;
   /** Real pty/herdr calls are allowed (default: prod universe or ELANOUS_MSG_WAKE_LIVE=1). */
   live?: boolean;
@@ -878,6 +881,27 @@ export function seatHasIdleMailWatch(address: string, deps: WakeDeps = {}): bool
  * Wake the reader of a just-saved message. Never throws; the caller's post outcome is already final.
  * `message.from`/`kind` decide the skips (a reply or a self-addressed note never wakes anyone).
  */
+/** The loop agent whose agent.yaml identity.address is this mail address (graphs/loop-agents · e.g. TC → tc-super-agent since the
+ *  seat tabs retired) · null = no loop agent owns it. Read once per process. */
+let addressOwners: Map<string, string> | null = null;
+export function loopAgentIdOf(address: string): string | null {
+  if (!addressOwners) {
+    addressOwners = new Map();
+    try {
+      const { readLoopAgentFacts } = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+      for (const a of readLoopAgentFacts()) if (a.address && !addressOwners.has(a.address.toUpperCase())) addressOwners.set(a.address.toUpperCase(), a.id);
+    } catch { /* no agent facts = no signal (the old behaviour) */ }
+  }
+  return addressOwners.get(address.trim().toUpperCase().replace(/^SEAT:/, '')) ?? null;
+}
+
+/** `<stateRoot>/loop-agents/<id>/wake.signal` ← now (the file the agent's condition trigger watches). */
+export function touchAgentWakeSignal(id: string, stateRoot: string, nowMs: number): void {
+  const dir = join(stateRoot, 'loop-agents', id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'wake.signal'), `${new Date(nowMs).toISOString()} mail\n`);
+}
+
 export async function wakeRecipient(address: string, msgId: number, message: { from: string; kind?: string; /** 60s safety-net knock: skips the eln mail-watch rule and types {@link fallbackWakeLine}. */ fallback?: boolean }, deps: WakeDeps = {}): Promise<WakeOutcome> {
   const timeoutMs = deps.timeoutMs ?? (resolveWake(address, deps).wake === 'els' ? 20_000 : WAKE_TIMEOUT_MS);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -889,11 +913,20 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
   const expired = () => controller.signal.aborted || now() >= deadline;
   let claim: WakeClaim | null = null;
   let injecting = false;
+  let agentSignal: string | undefined;
   const attempt = (async (): Promise<WakeOutcome> => {
     const done = (result: WakeResult, reason?: string): WakeOutcome =>
-      ({ ...resolution, ...(reason ? { reason } : {}), address, msgId, result });
+      ({ ...resolution, ...(reason ? { reason } : {}), address, msgId, result, ...(agentSignal ? { agentSignal } : {}) });
     if (message.kind === 'reply') return done('skipped-reply', 'kind=reply');
     if (message.from.toUpperCase() === address.toUpperCase()) return done('skipped-self', 'from=to');
+    // SUPER-ELAN-MAIL-WAKE (OP 12-09 20:5x · mail #346913 to TC «받는 쪽 패널이 자동 깨우기 대상이 아님 · 글만 저장»): an address a
+    // loop agent owns (agent.yaml identity.address — TC · UX · MK since their seat tabs retired) raises that agent's needs-thought flag
+    // (its wake.signal · the file its condition trigger watches) whatever a pane route says — one touch, never typed into a pane.
+    const owner = loopAgentIdOf(address);
+    if (owner && (deps.touchWakeSignal || isLive(deps))) {
+      try { (deps.touchWakeSignal ?? touchAgentWakeSignal)(owner, deps.stateRoot ?? effectiveInstanceRoot(), now()); agentSignal = `wake-signal:${owner}`; }
+      catch (e) { agentSignal = `wake-signal-failed:${owner}:${e instanceof Error ? e.message : String(e)}`; }
+    }
     const hint = seatRouteHint(address, deps);
     resolution = hint.wake === 'els' || hint.wake === 'tmux' ? resolveWake(address, deps)
       : (await resolveElsSeat(address, deps, hint)).wake ?? resolveWake(address, deps);

@@ -75,9 +75,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await Promise.race([started.promise, tick]);
     clock = new Date('2026-12-07T05:21:00Z');
     try {
-      deepStrictEqual(await runLockedTick(home, async () => {
+      const skip = await runLockedTick(home, async () => {
         throw new Error('Overlapping tick ran');
-      }, now), { skipped: 'tick-running' });
+      }, now);
+      // TRAIN-MANAGER-RETRY-WAIT-STALL-1209: the skip also names the holder (pid ⊕ age) — no staleSec here, so never stale
+      deepStrictEqual('skipped' in skip ? { skipped: skip.skipped, stale: 'stale' in skip } : skip, { skipped: 'tick-running', stale: false });
       deepStrictEqual(JSON.parse(readFileSync(lastTick, 'utf8')), { at: '2026-12-07T00:00:00.000Z' });
     } finally { hold.resolve(); }
     await tick;

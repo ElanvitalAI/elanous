@@ -1,0 +1,75 @@
+apiVersion: elanous/cos-capacity@1
+budget:
+  op_items_per_hour_max: 8
+  op_wakes_per_hour_max: 6
+  think_minutes_reserved_per_hour: 30
+  op_inbound_per_hour_max: 10
+  mail_trigger_turn_ratio_max: 0.30
+grades:
+  - { id: crown, match: crown-directive, budget: unlimited, wake: now }
+  - { id: first-class, match: first-class-decision-lane, budget: 3, wake: now }
+  - { id: kpi-drop, match: 'kpi-drop|op.bottleneck', budget: 2, wake: batch }
+  - { id: structure, match: 'op.pattern|missing-organ', budget: 2, wake: batch }
+  - { id: info, match: '*', budget: 0, wake: never }
+senders:
+  default: 1
+  RUN-DOCTOR: 1
+  TRAIN-MANAGER: 1
+  GUARDIAN: 1
+  CLAUDE-OP: unlimited
+over_budget: [fold, defer, direct-to-owner]
+summary:
+  require_prescription_draft: true
+dedupe: { keys: [msg_id, incident_key, family], window_min: 120 }
+prescriptions:
+  remind_after_ratio: 1.0
+  hand_to_deputy_after_reminders: 1
+  escalate_to_op_after_handoffs: 1
+inspector:
+  owner_window_min: 30
+  owner_max: 1
+  narrow_at: 3
+  stop_at: 5
+  crown_sla_min: 2
+doctor:
+  order: [main, supply, impl, test, review, judge, land, resources]   # main first: a red main reddens every stage after it (12-09 09:50 audit)
+  stage_aliases: { none: supply }
+  due_min: 30
+  ongoing_min: 240
+  remeasure_min: 0
+  max_fact_age_min: 90
+  missed_after_min: 5
+  owner_window_min: 30
+  failures_before_card: 2
+  storm_stop_after: 3
+  brain_attempts: 2
+  brain_grades: [brain-high, brain-base]
+  brain_timeout_ms: 25000
+  checks:
+    # red that is not the car (train classify «hold») ⊕ a red main probe, per window — main's own red outranks every stage
+    main_red_not_car: { stage: main, max: 1, liaison: 착지, action: Rule the culprit or repair the main baseline before any downstream stage }
+    idle_with_work: { stage: supply, max: 0, risk: idle-hands, action: Assign idle hands to ready work }
+    ready_to_claim_per_hour: { stage: supply, target: landsPerHour, liaison: 공급, action: Replenish ready-to-claim work against the canonical throughput target }
+    stalled_hands: { stage: impl, max: 0, liaison: 손 정지, action: Diagnose and recover stalled implementation runs }
+    pregate_waiting: { stage: test, max: 3, liaison: pregate, action: Drain the pregate queue and verify gate progress }
+    review_tick_health: { stage: review, max: 0, liaison: 리뷰, action: Recover the review tick and clear backoff }
+    greens_per_hour: { stage: judge, target: greensPerHour, liaison: 판정, action: Restore verdict throughput }
+    # JUDGE-GREEN-ZERO-1209: the judge queue's median wait (judge butler kpi) — 764 min with greens 0/h read as «clear» before
+    judge_queue_median_wait: { stage: judge, max: 15, liaison: 판정, action: Read the judge refusal classes and supply the missing receipts or scenes }
+    lands_per_hour: { stage: land, target: landsPerHour, liaison: 착지, action: Restore landing throughput }
+    host_load_per_cpu: { stage: resources, max: 1, liaison: 자원-부하, action: Reduce overloaded host pressure and defer delegation }
+  review: { waiting_max: 0, tick_gap_min: 10, backoff_sec: 600 }
+  # A prescription receiver whose tick file is older than fresh_min is not alive (12-09 09:2x: REVIEW-LOOP tick 80 min old, brain acts 0
+  # in the census) — the prescription goes to stand_in instead (ELAN-DETOUR-BY-ROLE minimum) and COS gets one notice.
+  receivers:
+    REVIEW-LOOP: { tick: review-loop/last-tick.json, fresh_min: 30 }
+    TRAIN-MANAGER: { tick: train-manager/train-supervision.json, fresh_min: 30 }
+    GUARDIAN: { tick: guardian/last-tick.json, fresh_min: 30 }
+    DSP: { tick: dsp/last-tick.json, fresh_min: 30 }
+    GATE-DESK: { tick: gate-desk/last-tick.json, fresh_min: 30 }
+    JUDGE-BUTLER: { tick: judge-butler/last-tick.json, fresh_min: 30 }
+  stand_in: RUN-DOCTOR
+  main_red_window_min: 60
+  train_tail_bytes: 4000000   # the train ledger tail read for main_red_not_car (a 60-min window ≈ 1 MB on the HQ · 12-09)
+  # a check metric the doctor cannot observe is an observation defect of its own: one notice per metric per day to its source owner
+  unobserved_owner: COS

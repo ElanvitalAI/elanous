@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "entries": {
+    "land/GOAL-LIFE-CHAIN": { "expect": "green", "reason": "One goal and own diff from contract through landing", "greenSince": "pending first green" },
+    "land/GOAL-LIFE-CHAIN-EDGE": { "expect": "green", "reason": "Main-only merges preserve the same own diff chain", "greenSince": "pending first green" },
     "land/HOT-FILE-SPLIT-RED-RECEIPT-736136": {
       "expect": "green",
       "reason": "Synthetic refusal autopsy work moves off the RED receipt path and its seven-day weight drops from 15.11 to 0.50",

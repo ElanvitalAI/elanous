@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { requestEls } from './client.js';
+import { requestEls } from './public-client.js';
 import { elsSocketPath, startElsServer } from './server.js';
 import { resolveBatonIdentity } from './baton-identity.js';
 import { updateAllElsTabs, type UpdateAllDeps, type UpdatePane, type UpdateSeatRow } from './update-all.js';
 
-test('ambiguous baton identity leaves OP on its old build during update-all', async () => {
+test('ambiguous baton identity restarts OP onto the desired build during update-all', async () => {
   const old = 'a'.repeat(40), desired = 'b'.repeat(40);
   const pane = (seat: string, pid: number): UpdatePane => ({ address: `host:${seat}`, host: 'host', reach: 'local', seat, state: 'idle', cwd: `/w/${seat}`, kind: 'eln', pid });
   const row = (seat: string, pid: number, sha: string): UpdateSeatRow => ({ id: seat, seat, kind: 'tui', sessionId: seat, ownerPid: pid, workdir: `/w/${seat}`, alive: true, build: { sha, source: 'installed' } });
@@ -17,14 +17,46 @@ test('ambiguous baton identity leaves OP on its old build during update-all', as
     sender: () => 'OP', target: () => ({ desired, installed: desired }),
     list: async () => ({ panes: [pane('OP', 101), pane('TC', 102)], hosts: [{ name: 'host', reach: 'local' }] }),
     seats: () => seats,
-    migrate: async seat => { migrations.push(seat); return { status: 'accepted' }; },
+    migrate: async seat => {
+      migrations.push(seat);
+      if (seat === 'OP') seats[0] = row('OP', 103, desired);
+      return { status: 'success', reason: 'accepted' };
+    },
     now: () => now, sleep: async ms => { now += ms; }, timeoutMs: 1000,
     baton: {
       acting: 'TC',
       hand: async () => {
         const identity = resolveBatonIdentity({ automatic: true, credential: { seat: 'HAND-1', pane: 'op-pane' }, peer: { seat: 'OP', pane: 'op-pane' } });
-        return identity.kind === 'ambiguous' ? { ok: false, reason: 'ambiguous identity' } : { ok: true };
+        return identity.kind === 'ambiguous' ? { ok: false, reason: 'els baton: ambiguous identity' } : { ok: true };
       },
+      giveBack: async () => true,
+      skip: async reason => { skipped.push(reason); },
+    },
+  };
+  const result = await updateAllElsTabs(deps);
+  expect(result.ok).toBe(true);
+  expect(migrations).toContain('OP');
+  expect(seats[0]!.build?.sha).toBe(desired);
+  expect(result.rows.find(row => row.seat === 'OP')).toMatchObject({ result: 'updated', executedSha: desired });
+  expect(skipped).toHaveLength(0);
+});
+
+test('non-ambiguous baton hand refusal still skips OP during update-all', async () => {
+  const old = 'a'.repeat(40), desired = 'b'.repeat(40);
+  const pane = (seat: string, pid: number): UpdatePane => ({ address: `host:${seat}`, host: 'host', reach: 'local', seat, state: 'idle', cwd: `/w/${seat}`, kind: 'eln', pid });
+  const row = (seat: string, pid: number, sha: string): UpdateSeatRow => ({ id: seat, seat, kind: 'tui', sessionId: seat, ownerPid: pid, workdir: `/w/${seat}`, alive: true, build: { sha, source: 'installed' } });
+  const seats = [row('OP', 101, old), row('TC', 102, desired)];
+  const migrations: string[] = [], skipped: string[] = [];
+  let now = 0;
+  const deps: UpdateAllDeps = {
+    sender: () => 'OP', target: () => ({ desired, installed: desired }),
+    list: async () => ({ panes: [pane('OP', 101), pane('TC', 102)], hosts: [{ name: 'host', reach: 'local' }] }),
+    seats: () => seats,
+    migrate: async seat => { migrations.push(seat); return { status: 'success', reason: 'accepted' }; },
+    now: () => now, sleep: async ms => { now += ms; }, timeoutMs: 1000,
+    baton: {
+      acting: 'TC',
+      hand: async () => ({ ok: false, reason: 'baton already active' }),
       giveBack: async () => true,
       skip: async reason => { skipped.push(reason); },
     },
@@ -32,7 +64,7 @@ test('ambiguous baton identity leaves OP on its old build during update-all', as
   const result = await updateAllElsTabs(deps);
   expect(migrations).not.toContain('OP');
   expect(seats[0]!.build?.sha).toBe(old);
-  expect(result.rows.find(row => row.seat === 'OP')?.detail).toContain('ambiguous identity');
+  expect(result.rows.find(row => row.seat === 'OP')?.detail).toContain('baton already active');
   expect(skipped).toHaveLength(1);
 });
 
@@ -63,7 +95,7 @@ test('moving a tab preserves a real holder PTY, cwd and authenticated pane crede
     const before = (await list()).panes.find(p => p.pane === pane)!;
     expect(before.ptyId).toBeTruthy();
     expect(before.cwd).toBe(root);
-    const client = new URL('./client.js', import.meta.url).pathname;
+    const client = new URL('./public-client.js', import.meta.url).pathname;
     writeFileSync(join(root, 'probe.mjs'), `import {writeFileSync, renameSync} from 'node:fs';\nimport {requestEls} from ${JSON.stringify(client)};\nconst r=await requestEls(process.env.ELANOUS_ELS_SOCKET,{op:'ls'});\nconst out=JSON.stringify({token:process.env.ELANOUS_ELS_PANE_TOKEN,cwd:process.cwd(),result:r.exitCode});\nwriteFileSync(process.argv[2]+'.tmp',out);renameSync(process.argv[2]+'.tmp',process.argv[2]);\n`);
     const probe = async (file: string) => {
       const sent = await requestEls(socket, { op: 'input', pane, bytes: `${process.execPath} ./probe.mjs ${file}\r` });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-REVIEW-LOOP-11D2241B1D14019C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-GAP-REVIEW-LOOP-11D2241B1D14019C: review-loop.observe exposes review organ in Elan choices during slot/account exhaustion breach and stops naming missing review."
+    }
+  }
+}

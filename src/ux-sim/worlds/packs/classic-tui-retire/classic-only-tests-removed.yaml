@@ -1,0 +1,5 @@
+schema: 1
+world: classic-tui-retire
+scenarios:
+  - id: CLASSIC-ONLY-TESTS-REMOVED
+    module: src/ux-sim/sim-world/classic-tui-retire/classic-only-tests-removed.ts

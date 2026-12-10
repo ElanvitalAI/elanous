@@ -71,6 +71,18 @@ models:
       - { name: luna-third, provider: openai-codex, channel: cli, billing: subscription, account: third }
       - { name: or-luna, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6-luna }
       - { name: luna-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6-luna }
+  gpt-5-mini:
+    family: gpt
+    version: '5'
+    label: GPT-5 mini
+    aliases: []
+    status: reserve
+    brain_grade: none
+    context: 400000
+    price: { input: 0.25, output: 2, cached_input: 0.025 }
+    routes:
+      # class code keys (COMPUTE-GRANT §9c) — what a student's Codex is pointed at through the class OpenRouter key
+      - { name: class-light-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-5-mini }
   gpt-6-astra:
     family: gpt
     version: '6'
@@ -297,3 +309,5 @@ defaults:
   chain.or-glm: or-glm
   # HQ-ACP-RELAY 백엔드 경로(graphs/policies/llm/mix.yaml hq_relay.backends.*.route · src/llm/brain-relay/policy.ts).
   relay.agy: agy-claude-sonnet
+  # LAUNCH-ON-LIVE-SUPPLY 두뇌 사다리 경로(graphs/policies/supply-contracts.yaml shapes.*.brain.ladder · src/kit/brain-supply).
+  supply.agy-apex: agy-claude-opus

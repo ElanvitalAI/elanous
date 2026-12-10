@@ -44,3 +44,21 @@ test('infra retry budget is bounded and goal errors use the normal budget', asyn
   expect(goal.tries.length).toBe(policy.fanOut.subcellAttempts);
   expect(goal.autopsy).toContain('assertion failed');
 });
+
+test('a contract-less parent whose plan names an unregistered sim world is re-planned at verify, never registered (#43818 r4)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-legacy-world-'));
+  const registered: string[] = [];
+  const plan = { subcells: ['A', 'B'].map((id) => ({ id: `CELL-${id}`, title: id, files: [`src/${id}.ts`], done_when: 'test passes', depends_on: [], sim: `eln sim new nowhere/S-${id} --cell CELL-${id}` })) };
+  const ports: FleetDecomposePorts = {
+    policy: loadFleetDecomposePolicy(), fileExists: () => true, pathState: () => 'file', listFiles: () => [], radiusOf: () => [], pastFailures: () => 9,
+    llm: async () => JSON.stringify(plan), register: async (sub) => { registered.push(sub.id); return { ok: true, detail: 'ok' }; },
+    runSubCell: async () => ({ ok: true, pr: 1, summary: 'done' }),
+    verifyParent: async () => ({ verdict: 'pass', detail: 'ok' }), raiseCard: async () => ({ ok: true, id: 'x', detail: 'ok' }),
+    markBlocked: async () => ({ ok: true, detail: 'ok' }),
+  };
+  try {
+    const out = await runGoalDecompose({ id: 'CELL', goal: 'CELL big goal' }, ports, { root });
+    expect(out.terminal).not.toBe('decomposed');
+    expect(registered).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

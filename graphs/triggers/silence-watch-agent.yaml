@@ -10,6 +10,7 @@ supervisors:
 loop:
   title: "침묵 감시 (silence-watch) — 강등 그래프 · 주인 guardian"
   managed_by: trigger-registry
+  lane: reflex   # TWO-TIER-CLOCK-REFLEX-THINK — deterministic sense tick (LLM 0): own lane, never against hq_max (trigger-registry.yaml reflex_lane)
   description: "SLA 넘은 미결 요청 0 (받는 이가 결정했거나 · 보낸 이가 읽는 몸 없음을 안다)"
   owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
   trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/msg/messages.db"}]},"cooldown_min":2,"max_wait_min":5,"on_max_wait":"fire"}}

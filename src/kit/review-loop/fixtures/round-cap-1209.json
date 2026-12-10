@@ -1,0 +1,1063 @@
+{
+ "source": "ROUND-CAP-TRIAGE-1209 — train green-intake-skip why=round-cap 12-08~12-09 · review-results last 4 rounds per PR (findings cut at 240 chars) · reviewer ids anonymised (a = the usual reviewer, b and c = fallbacks)",
+ "prs": [
+  {
+   "pr": 44387,
+   "rounds": [
+    {
+     "head": "891e90680b67",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`srcdocWithReporter`가 최초 iframe 뷰포트 높이 이상인 `scrollHeight`를 보고하고 카드는 60vh에서 시작하므로 짧은 보고서도 내용 높이로 줄지 않는다. 짧은 문서와 동적으로 작아지는 문서에서 실제 카드 높이를 검증하고 수정해야 한다.",
+      "`renderPlan`은 CORS로 읽지 못한 웹 주소를 무조건 iframe으로 넘기지만, 해당 페이지가 `X-Frame-Options` 또는 `frame-ancestors`로 임베딩도 거부하면 빈 프레임이 남는다. 차단된 페이지에서도 빈 칸 대신 실패 안내와 상세 보기 수단이 나오도록 해야 한다.",
+      "스냅샷까지 실패한 상태에서도 Full screen 버튼이 활성화되지만 `drawn`이 거짓이라 전체 화면 레이어와 종료 버튼은 생성되지 않고 데스크톱의 옆 브라우저만 숨겨진다. 실패 상태에서 버튼을 비활성화하거나 안내와 종료 수단이 있는 전체 화면을 제공해야 한다.",
+      "`artifactSnapshot`은 캐시 미스인 동일 파일의 동시 요청을 합치지 않고 임시 파일명도 PID와 밀리초만 사용한다. 같은 밀리초에 시작하면 두 요청이 같은 파일을 그리고 먼저 끝난 요청이 rename한 뒤 다른 요청은 `ENOENT`로 실패할 수 있으며, 시간이 달라도 파일 버전당 한 번만 그린다는 보장이 없다. 버전별 in-flight 작업을 공유하고 동시 요청 테스트를 추가하라."
+     ],
+     "diffChars": 848423,
+     "diffFiles": 25
+    },
+    {
+     "head": "9d0117114be1",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`HtmlArtifactCard.tsx`는 `where === 'browser'`에서 `ReportView`를 언마운트하고 별도 브라우저에서 주소를 다시 열어 W7의 동일 iframe·재로드 및 스크롤 유지 요구를 위반한다. 데스크톱에서 스크롤한 뒤 옆 브라우저로 열고 닫는 장면을 실행해 같은 문서 상태와 스크롤이 유지되도록 수정해야 한다.",
+      "`srcdoc`를 `allow-same-origin` 없이 실행하면 보고서의 상대 API `fetch`가 불투명 origin에서 발생하므로 원래 주소에서는 정상인 동원본 요청도 CORS로 차단될 수 있다. 상대 JSON 요청으로 내용을 채우는 실제 카드 경로를 검증하고, 안전하게 렌더링하거나 실패를 감지해 대체 수단을 제공해야 한다.",
+      "`webSnapshot`은 HTTP(S) 스킴만 검사한 뒤 데몬 호스트의 Chrome으로 임의 주소를 열어 내부 서비스·메타데이터 엔드포인트에 접근하고 PNG로 반환할 수 있다. 리다이렉트와 페이지 하위 요청까지 포함해 데몬의 사설망 접근을 차단하거나 격리해야 한다.",
+      "짧은 보고서 높이 검증은 주입된 reporter를 실행하지 않고 테스트가 계산한 `shortH`를 `message`로 직접 보내므로 실제 reporter→카드 경로의 통과 증거가 아니다. 실제 카드의 srcdoc reporter를 실행하는 브라우저 테스트에서 짧아진 문서의 카드 높이를 관찰하면 통과한다."
+     ],
+     "diffChars": 877378,
+     "diffFiles": 25
+    },
+    {
+     "head": "e3596ecb53ec",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`HtmlArtifactCard.tsx`의 «Open beside chat»은 기존 iframe을 숨긴 채 `window.open(target.url, ...)`으로 별도 문서를 열어 W7의 동일 iframe 요구를 위반한다. 스크롤·입력 상태를 가진 보고서를 옆으로 열고 닫는 장면에서 같은 문서와 상태가 유지되도록 수정해야 한다.",
+      "`srcdoc`는 `allow-same-origin` 없이 실행되어 `<base>`가 있어도 보고서의 상대 API 요청이 불투명 origin에서 발생한다. 동원본 JSON으로 내용을 채우는 보고서가 CORS로 빈 내용이 될 수 있으므로 실제 카드 경로에서 이를 검증하고 안전한 렌더링 또는 실패 감지·대체를 제공해야 한다.",
+      "`resolvePublicUrl`은 DNS로 공인 주소를 검사한 뒤 `fetchNextHop`에서 고정하지 않은 호스트명으로 다시 연결하므로 DNS 리바인딩으로 검사 직후 데몬이 사설 주소에 GET 요청을 보낼 수 있다. 검증한 IP에 연결을 고정하고 리바인딩 장면을 실행해야 한다.",
+      "`allow-same-origin` 없는 `srcdoc` 보고서의 상대 API 요청은 불투명 origin에서 나가므로 원래 보고서 주소에서 성공하던 동원본 요청도 CORS로 차단되어 내용이 비어 있을 수 있다. 상대 JSON 요청으로 결과를 채우는 카드 경로를 검증하고 안전한 렌더링 또는 감지된 실패의 대체 수단을 제공해야 한다.",
+      "웹 페이지의 «Open beside chat»은 카드 iframe을 숨긴 채 별도 내장 브라우저에서 URL을 다시 열어 W7의 카드·옆 패널 간 동일 문서와 스크롤 유지 요구를 충족하지 않는다. 스크롤 후 옆 브라우저로 이동하고 돌아오는 장면에서 문서 상태가 유지되도록 수정해야 한다.",
+      "`webSnapshot`은 최초 검증된 최종 호스트만 Chrome에 고정하고 이후 리다이렉트와 하위 요청은 브라우저의 실험적 네트워크 플래그에 맡긴다. 해당 플래그를 무시하거나 지원하지 않는 Chrome에서는 공개 페이지가 사설망·메타데이터에 접근할 수 있으므로, 모든 네비게이션과 하위 요청에 강제되는 네트워크 격리를 적용하고 공개 URL에서 사설 주소로의 리다이렉트 및 하위 요청 차단을 검증해야 한다.",
+      "`drawOnce`는 생성한 PNG를 영구 보관하는데 웹 스냅샷 키에는 시간 버킷이, 파일 스냅샷 키에는 파일 버전이 포함되어 정상 사용만으로도 캐시가 무한 증가한다. 용량 또는 수명 제한과 정리를 추가하고 여러 버킷·파일 버전을 생성하는 장면에서 디스크 사용량이 제한되는지 검증해야 한다."
+     ],
+     "diffChars": 919082,
+     "diffFiles": 28
+    },
+    {
+     "head": "041ca6e84cfb",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`HtmlArtifactCard.tsx`의 «Open beside chat»은 카드 iframe을 숨기고 `window.open(target.url, ...)`으로 별도 문서를 열어 W7의 동일 iframe 요구를 위반한다. 스크롤·입력 상태가 있는 보고서를 옆으로 열고 닫을 때 동일 문서와 상태가 유지되도록 수정하라.",
+      "`srcdoc` iframe은 불투명 origin이므로 `<base>`를 넣어도 보고서의 동원본 JSON 요청이 CORS로 실패할 수 있는데, HTML 읽기 성공만으로 `srcdoc`를 선택해 빈 보고서를 보여줄 수 있다. 실제 카드 경로에서 동적 데이터 로딩을 검증하고 안전한 렌더링 또는 실패 감지·대체를 제공하라.",
+      "CORS로 HTML 읽기가 거부된 웹 페이지에 대해 `renderPlan`은 주소 iframe 대신 `unavailable`을 반환하므로 PR에서 선언한 주소 frame 대체 동작을 제공하지 않는다. 프레이밍 가능한 CORS 거부 페이지로 카드 경로를 실행해 인라인 표시를 검증하고 계약을 충족하라.",
+      "웹 보고서의 «Open beside chat»은 카드 iframe을 숨기고 별도 브라우저 문서를 열어 W7의 동일 iframe 요구를 위반한다. 스크롤·입력 상태가 옆 패널과 복귀 후에도 유지되도록 수정하고 PR head에서 검증해야 한다.",
+      "HTML 읽기에는 성공하지만 보고서가 상대 URL의 동원본 JSON을 fetch하는 경우, `allow-same-origin` 없는 `srcdoc`의 불투명 origin 때문에 CORS로 본문이 비어도 대체 경로로 전환되지 않는다. 실제 카드 경로에서 이 장면을 검증하고 안전한 렌더링 또는 실패 감지·대체를 제공해야 한다.",
+      "`artifact-snapshot.ts`는 등록된 HTML을 네트워크 접근 제한 없이 Chrome으로 실행하므로 보고서의 스크립트나 리소스가 데몬 호스트의 loopback·메타데이터 주소에 요청할 수 있다. 스냅샷 렌더러의 네트워크 접근을 차단하고 해당 HTML을 통한 요청이 발생하지 않는지 검증해야 한다.",
+      "CORS로 읽지 못한 웹 페이지에 대해 장면이 iframe 대신 안내문만 요구하므로, 주소로 frame한다는 명시된 대체 동작을 충족하지 못한다. frame 가능한 CORS 거부 페이지를 실제 카드 경로에서 표시하도록 수정하고 frame 불가 시 안내문도 검증해야 한다."
+     ],
+     "diffChars": 882303,
+     "diffFiles": 25
+    }
+   ],
+   "prFiles": 27,
+   "mainTouches": 23,
+   "mainMergedSinceReview": true
+  },
+  {
+   "pr": 43813,
+   "rounds": [
+    {
+     "head": "02ccb04fb6e1",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`src/kit/pr-card/store.ts`의 `dirtyTarget`은 저장된 이전 head를 우선하므로, PR B가 새 head로 이동한 뒤 receipt가 기록되고 PR A를 읽으면 B의 인덱스가 이전 head로 재접힘되어 전체 fold와 달라진다. 현재 head를 해석해 갱신하고 이 장면을 검증해야 한다.",
+      "기존 인덱스에 없는 신규 PR의 receipt만 dirty로 기록된 경우, `dirtyTarget`은 저장된 meta와 head가 있는 ledger 행이 없으면 해당 PR을 건너뛰면서 dirty offset은 전진시킨다. 열린 PR 목록을 이용해 대상을 복구하고 A를 읽은 뒤에도 신규 PR이 인덱스에 생기는지 검증해야 한다.",
+      "`src/kit/pr-card/index.test.ts`의 train dirty 시험은 실제 train writer 대신 행과 dirty 마크를 직접 작성하므로 writer 배선이 깨져도 통과한다. 통과 기준: 실제 train writer 진입점을 호출하고 다른 PR을 읽은 뒤 해당 PR의 인덱스가 갱신된 것을 `cards/index.json`에서 확인한다."
+     ],
+     "diffChars": 841492,
+     "diffFiles": 24
+    },
+    {
+     "head": "b519df0017ce",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`shrinkSources`가 크기 제한을 맞추려고 존재하는 원본의 `ref`를 null로 만들면 `expandPrCard`도 그 원본을 찾지 못하므로, 긴 경로의 receipt·review·train을 가진 PR에서 `--expand`가 계약과 달리 실패한다. 카드 포인터를 생략하더라도 확장은 원본을 재해결해야 한다.",
+      "train dirty 테스트는 실제 train writer 대신 행을 직접 append하고 `markCardDirty`까지 직접 호출하므로 writer의 배선이 제거되어도 통과하는 Goodhart다. 통과 관찰: 실제 train writer 진입점을 외부 경계만 모킹해 호출한 뒤 다른 PR을 읽고, 대상 PR의 index 상태가 갱신된 것을 확인한다."
+     ],
+     "diffChars": 844203,
+     "diffFiles": 24
+    },
+    {
+     "head": "20f4822df807",
+     "reviewer": "reviewer-b",
+     "verdict": "fail",
+     "mustFix": [
+      "train dirty 테스트는 실제 train writer 대신 행을 직접 append하고 `markCardDirty`까지 직접 호출하므로 writer의 배선이 제거되어도 통과하는 Goodhart다. 통과 관찰: 실제 train writer 진입점을 외부 경계만 모킹해 호출한 뒤 다른 PR을 읽고, 대상 PR의 index 상태가 갱신된 것을 확인한다.",
+      "train dirty 테스트는 실제 train writer 대신 행을 직접 append하고 `markCardDirty`까지 직접 호출하므로 writer의 배선이 제거되어도 통과하는 Goodhart다. 통과 관찰: 실제 train writer 진입점을 외부 경계만 모킹해 호출한 뒤 다른 PR을 읽고, 대상 PR의 index 상태가 갱신된 것을 확인한다."
+     ],
+     "diffChars": 4842,
+     "diffFiles": 0
+    },
+    {
+     "head": "92863c5f9ae6",
+     "reviewer": "reviewer-a",
+     "verdict": "pass",
+     "mustFix": [],
+     "diffChars": 6717,
+     "diffFiles": 0
+    }
+   ],
+   "prFiles": 24,
+   "mainTouches": 25,
+   "mainMergedSinceReview": true
+  },
+  {
+   "pr": 44233,
+   "rounds": [
+    {
+     "head": "b3644756fc48",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "대화 전환 시 `useEffect`가 side를 지우기 전에 이전 터미널 ID가 새 `sessionId`와 함께 커밋되므로, 렌더 단계에서 대화별 side를 격리하거나 동기적으로 비워야 한다.",
+      "SimKit이 여전히 내부 `XtermView`를 가짜 `Terminal`로 대체해 swap·Resume 경로를 건너뛴다. 통과 증거는 실제 `CellShell`과 `XtermView`를 실행하고 외부 ACP 경계만 모킹한 장면에서 같은 PTY의 attach·replay, swap 시 destroy 없음, Resume 후 재attach를 ACP 호출과 렌더 출력에서 관찰하는 것이다.",
+      "`CellShell`의 `side`는 `sessionId`가 바뀌어도 유지되어 이전 대화의 터미널 ID를 새 대화의 `sessionId`로 다시 렌더링한다. 대화 전환 시 side를 비우거나 대화별로 격리하고, 열린 side에서 대화를 전환하는 장면을 검증하라.",
+      "SimKit이 내부 `XtermView`를 가짜 `Terminal`로 대체하면서 attach·destroy 부재·Resume 재연결을 주장해 실제 변경 경로를 건너뛴다. 통과 증거는 실제 `XtermView`를 실행하고 외부 ACP 경계만 모킹한 장면에서 같은 PTY의 attach·replay, swap 시 destroy 없음, Resume 후 재attach를 관찰하는 것이다.",
+      "`CellShell`의 `side`는 `sessionId`가 바뀌어도 유지되어 이전 대화의 터미널 ID를 새 대화의 `sessionId`로 다시 렌더링한다. 대화 전환 시 side를 비우거나 대화별로 격리하고, 열린 side에서 대화를 전환하는 장면을 검증하라.",
+      "SimKit이 내부 `XtermView`를 가짜 `Terminal`로 대체하면서 attach·destroy 부재·Resume 재연결을 주장해 실제 변경 경로를 건너뛴다. 통과 증거는 실제 `XtermView`를 실행하고 외부 ACP 경계만 모킹한 장면에서 같은 PTY의 attach·replay, swap 시 destroy 없음, Resume 후 재attach를 관찰하는 것이다."
+     ],
+     "diffChars": 12484,
+     "diffFiles": 0
+    },
+    {
+     "head": "37ed1fb8a967",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`TerminalRunWidget.tsx`는 모든 채팅 카드에 «Open beside chat»을 표시하지만 `CellShell.tsx`의 이벤트 수신기는 `desktopSpaces`가 false이면 요청을 버리므로 해당 화면에서 버튼이 아무 동작도 하지 않는다. 실제 비데스크톱 채팅 경로에서 버튼을 숨기거나 동작을 연결하고 회귀 테스트를 추가하라."
+     ],
+     "diffChars": 677025,
+     "diffFiles": 43
+    },
+    {
+     "head": "c94c8e174632",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`apps/desktop/src/shell/app-menu.ts`가 `APP_MENU_LAYOUT`을 모듈 로드 시 파싱하므로 잘못된 메뉴 정책에서 `startupDiagnostics.run('Menu', ...)`에 도달하기 전에 프로세스가 중단된다. 파싱을 보호된 메뉴 빌드 경로로 옮기고, 잘못된 정책에서도 창이 열리고 진단이 기록되는 scene을 실행하라.",
+      "Chat 옆 단일 터미널과 무관하게 `apps/desktop/src/shell/`에서 Electron 내비게이션 가드·창 수명주기·메뉴 조립까지 재구성해 공유 동작의 회귀 범위를 크게 넓혔습니다. 이 위험한 비요청 리팩터링은 별도 PR로 분리하고, PR head에서 기존 데스크톱 내비게이션·메뉴 회귀 scene을 실행하세요.",
+      "`TerminalRunWidget.tsx`의 «Open in Terminal mode»는 `data.ptyId`가 별도로 있어도 `sessionId`를 `requestTerminalFocus`에 넘겨 카드의 PTY가 아닌 다른 셀을 열거나 포커스할 수 있다. 사이드 열기와 동일하게 실제 PTY ID를 전달하고, 두 ID가 다른 카드로 전환 후 해당 PTY 셀에 포커스되는지 검증하라."
+     ],
+     "diffChars": 875480,
+     "diffFiles": 44
+    },
+    {
+     "head": "56ce3f55d0ec",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`CellShell.tsx`의 `chatSideWidth`는 콘텐츠 폭이 480px 이하이면 터미널 열을 0px로 만들어 카드 클릭 후 터미널과 닫기 버튼을 볼 수 없게 한다. 좁은 화면에서 접근 가능한 대체 배치를 제공하고, PR head에서 실제 CellShell로 카드 클릭·터미널 표시·닫기를 검증하라."
+     ],
+     "diffChars": 686119,
+     "diffFiles": 44
+    }
+   ],
+   "prFiles": 14,
+   "mainTouches": 1,
+   "mainMergedSinceReview": false
+  },
+  {
+   "pr": 44214,
+   "rounds": [
+    {
+     "head": "c6e50243a5ab",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "기존 #1의 동시 세션 검증은 두 번째 창을 열지 않고 `turn('elsewhere', 'conv-2')`만 호출한다. 통과 기준: 두 세션의 실제 CellShell을 동시에 마운트하고 각 세션의 실제 prompt 메타데이터에서 다른 세션의 셀이 없는지 확인하라.",
+      "기존 #2의 SimKit은 여전히 자체 `history`와 별도 `data-chat-history` 노드를 검사하므로 실제 ChatLayout에서 생성된 요약의 모드 전환 후 유지를 증명하지 못한다. 통과 기준: 실제 ChatLayout을 마운트하고 Summary 실행 후 모드를 전환해 대화 DOM에 생성된 요약이 남는지 확인하라.",
+      "`currentConductorTurnMeta()`는 세션 식별자 없는 전역 스냅샷이라 터미널 모드가 열린 동안 다른 세션의 `runChatTurnAcp`에도 해당 터미널의 마지막 줄이 전달된다. 게시·조회 시 세션을 일치시키고, 두 세션을 동시에 열어 다른 세션의 prompt에 conductor 문맥이 없는지 검증하라.",
+      "SimKit은 실제 ChatLayout 대신 자체 `history` 배열에 이벤트를 기록하면서 요약과 전송 결과가 같은 대화에 남는다고 판정하므로 핵심 기록 경로를 건너뛴다. 통과 기준: 실제 ChatLayout을 마운트해 Summary 후 모드를 전환하고 대화 DOM에서 생성된 요약이 유지되는 것을 확인하라.",
+      "`currentConductorTurnMeta()`는 세션 식별자 없는 전역 스냅샷이라 터미널 모드가 열린 동안 다른 세션의 `runChatTurnAcp`에도 해당 터미널의 마지막 줄이 전달된다. 게시·조회 시 세션을 일치시키고, 두 세션을 동시에 열어 다른 세션의 prompt에 conductor 문맥이 없는지 검증하라.",
+      "SimKit은 실제 ChatLayout 대신 자체 `history` 배열에 이벤트를 기록하면서 요약과 전송 결과가 같은 대화에 남는다고 판정하므로 핵심 기록 경로를 건너뛴다. 통과 기준: 실제 ChatLayout을 마운트해 Summary 후 모드를 전환하고 대화 DOM에서 생성된 요약이 유지되는 것을 확인하라."
+     ],
+     "diffChars": 16592,
+     "diffFiles": 0
+    },
+    {
+     "head": "4b3383a85376",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`CellShell.tsx`의 conductor 노트 이벤트에 `sessionId`가 없고 `ChatLayout.tsx`의 모든 인스턴스가 이를 수신하므로, 동시에 열린 다른 대화에도 전송 내용과 터미널 요약이 기록된다. 이벤트를 대화에 바인딩하고 다른 대화에는 기록되지 않게 해야 한다.",
+      "SimKit의 `ChatHistoryStub`은 이벤트 수신과 히스토리 유지를 직접 구현한 뒤 그 출력을 검증하므로 실제 `ChatLayout`에서 모드 전환 후 기록이 남는다는 증거가 아니다. 통과 조건: 실제 `ChatLayout`을 마운트해 conductor 노트를 생성하고 모드 전환 후 같은 대화의 실제 히스토리에서 해당 노트를 확인한다."
+     ],
+     "diffChars": 538693,
+     "diffFiles": 32
+    },
+    {
+     "head": "1a18bfda6d5c",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "같은 `sessionId`의 Terminal·Chat 뷰가 동시에 열리면 `published`가 대화당 스냅샷 하나만 보관하고 plain 뷰의 삭제는 자기 publisher만 허용하므로, Chat 뷰에서 보낸 턴에도 Terminal 셀 컨텍스트가 실린다. 턴을 발생시킨 뷰 기준으로 메타데이터를 선택하고, 두 뷰를 실제 `CellShell`과 `runChatTurnAcp`로 동시에 실행해 각각 컨텍스트 유무를 검증하라.",
+      "같은 대화의 두 Terminal 뷰가 게시한 뒤 마지막 게시 뷰가 닫히거나 Chat 모드로 바뀌면 `published` 항목이 삭제되어 남은 Terminal 뷰의 턴에서 셀 컨텍스트가 사라진다. publisher별 스냅샷을 유지하거나 턴을 해당 뷰에 직접 결합하고, 남은 뷰의 실제 ACP 요청을 검증하라."
+     ],
+     "diffChars": 548734,
+     "diffFiles": 32
+    },
+    {
+     "head": "752346cd4d36",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "SimKit 장면이 실제 `ChatLayout` 대신 `ChatHistoryStub`을 사용하고 `conductor`를 `runChatTurnAcp`에 직접 전달하므로, 실제 채팅의 턴 메타데이터 배선과 모드 전환 후 대화 이력을 건너뛴다; 통과 기준은 실제 `CellShell` 안의 `ChatLayout`에서 턴을 보내 fake ACP의 `session/prompt`에 셀 컨텍스트가 도착하고, Chat 모드 전환 후 실제 `"
+     ],
+     "diffChars": 546917,
+     "diffFiles": 32
+    }
+   ],
+   "prFiles": 32,
+   "mainTouches": 30,
+   "mainMergedSinceReview": false
+  },
+  {
+   "pr": 43854,
+   "rounds": [
+    {
+     "head": "09ae21586df9",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`aggregate-package.ts`는 실제 `rnd.rollup.xlsx`가 아니라 envelope의 `facts`만 비교하고, `weekly-rnd-package.ts`는 워크북 작성 전 계산한 동일한 값을 envelope에 넣습니다. 따라서 워크북의 합계나 지연 건수가 잘못되거나 변경돼도 envelope가 정상이라면 모든 정합성 검사가 통과합니다. 실제 생성된 XLSX에서 합계와 건수를 다시 읽어 독립 수집기 및 지연",
+      "`aggregate-package.ts`는 실제 `rnd.rollup.xlsx`가 아니라 envelope의 `facts`만 비교하고, `weekly-rnd-package.ts`는 워크북 작성 전 계산한 동일한 값을 envelope에 넣습니다. 따라서 워크북의 합계나 지연 건수가 잘못되거나 변경돼도 envelope가 정상이라면 모든 정합성 검사가 통과합니다. 실제 생성된 XLSX에서 합계와 건수를 다시 읽어 독립 수집기 및 지연"
+     ],
+     "diffChars": 32377,
+     "diffFiles": 2
+    },
+    {
+     "head": "035e768a8852",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라."
+     ],
+     "diffChars": 553171,
+     "diffFiles": 49
+    },
+    {
+     "head": "c6d3f5254b5f",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라.",
+      "PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).",
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라."
+     ],
+     "diffChars": 15010,
+     "diffFiles": 0
+    },
+    {
+     "head": "16d2e1e33829",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라.",
+      "PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).",
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라.",
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라.",
+      "PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).",
+      "`weekly-rnd-package.ts`의 rollup 검증은 부서별 합계와 전체 행 합계를 `===`로 비교해 정상적인 부동소수점 예산도 거부한다. 예를 들어 첫 부서에 0.1, 둘째 부서에 0.2와 0.3이 있으면 합산 순서에 따라 값이 달라진다. `organ.yaml`의 예산 허용오차와 일관되게 비교하고, 이 입력으로 실제 rollup 경로가 성공하는 장면을 등록해 실행하라.",
+      "`artifactFact`가 가장 긴 ID를 무조건 선택해 기존 `a.b`의 fact `c.d`를 `a.b.c` 산출물이 함께 존재할 때 더 이상 조회하지 못한다. 기존 fact 조회를 보존하도록 충돌을 해소하고 두 산출물이 공존하는 회귀 장면을 실행하라.",
+      "주간 R&D 롤업과 무관하게 추가된 `src/kit/inquiry/normalize.ts`는 호출자가 지정한 디렉터리의 `contact.private.json`, `inquiry.public.json`, `mission.txt`를 확인 없이 교체한다. 요청되지 않은 이 기능은 기존 파일 손실 위험이 있으므로 제거하거나 변경 범위와 안전한 교체 계약을 명시하고 보호하라."
+     ],
+     "diffChars": 15831,
+     "diffFiles": 0
+    }
+   ]
+  },
+  {
+   "pr": 42944,
+   "rounds": [
+    {
+     "head": "88049f318ebf",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`rightWidth`의 좁은 창 분기는 `clamp(wanted, 0, width)`를 사용하므로 비율이 0 또는 1이거나 반올림으로 끝에 닿으면 한쪽 폭이 0이 된다. 유효한 양쪽 최소 폭을 보장하고 좁은 창의 양 끝 드래그를 시험하라.",
+      "드래그 시뮬레이션은 실제 RightPanel 드래그 경로를 건너뛰고 `widthRatioForDrag` 결과로 앱 폭을 직접 계산하므로 디바이더 연결이나 적용 실패를 발견하지 못한다. 통과 기준: 합성 드래그 이벤트를 실제 RightPanel에 전달한 뒤 fake appView가 받은 bounds에서 중단점 이상인 폭을 확인하라."
+     ],
+     "diffChars": 69586,
+     "diffFiles": 6
+    },
+    {
+     "head": "7c5574edc13f",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`rightWidth`의 좁은 창 분기는 `clamp(wanted, 0, width)`를 사용하므로 비율이 0 또는 1이거나 반올림으로 끝에 닿으면 한쪽 폭이 0이 된다. 유효한 양쪽 최소 폭을 보장하고 좁은 창의 양 끝 드래그를 시험하라.",
+      "드래그 시뮬레이션은 실제 RightPanel 드래그 경로를 건너뛰고 `widthRatioForDrag` 결과로 앱 폭을 직접 계산하므로 디바이더 연결이나 적용 실패를 발견하지 못한다. 통과 기준: 합성 드래그 이벤트를 실제 RightPanel에 전달한 뒤 fake appView가 받은 bounds에서 중단점 이상인 폭을 확인하라.",
+      "PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱)."
+     ],
+     "diffChars": 11919,
+     "diffFiles": 0
+    },
+    {
+     "head": "7e39e706b76b",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱)."
+     ],
+     "diffChars": 6054,
+     "diffFiles": 0
+    },
+    {
+     "head": "2aceed8d68f6",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱)."
+     ],
+     "diffChars": 9985,
+     "diffFiles": 0
+    }
+   ],
+   "rejected": [
+    "앞 지적(직전 head must #1): 앞 지적(직전 head must #3): PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱). — 근거: 직전 지적에 구체적인 결함이 파싱되지 않았고, 제공된 delta에는 `panels-layout.ts`의 최소 폭 계산과 시뮬레이션 검증 변경만 표시되어 해당 지적의 해소 여부를 판정할 수 없다. — 근거: 직"
+   ]
+  },
+  {
+   "pr": 44400,
+   "rounds": [
+    {
+     "head": "03a14eb330fe",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`redeemWithBenefits`는 서버의 `benefit.kind`를 확인하기 전에 `onLlm`으로 자격 증명을 적용하므로, 미지원 kind와 `llm`을 함께 받은 경우 좌석만 반환하고 Codex 설정·키를 남긴다. kind 검증을 적용보다 앞에 두고, 해당 응답을 실제 진입점에 주입해 원래 설정과 좌석이 모두 유지되는지 확인하라.",
+      "`provider-credential` 응답에 `llm`이 없으면 핸들러를 실행하지 않고도 `applied = true`로 성공을 표시한다. 필수 payload 누락을 실패로 처리하고 좌석을 반환하라.",
+      "`removeBenefit`은 로컬 복원이 실패해도 `releaseSeat`를 호출하므로, 반환이 성공하면 복구에 필요한 좌석 기록이 사라져 Settings에서 재시도할 수 없다. 복원 실패 시 기록을 보존하고 재시도 가능하게 하라.",
+      "`renderer.ts`가 만료된 적용 코드를 목록에서 제외해 Remove를 제공하지 않으므로, 만료 후에도 남은 Codex 설정과 키를 사용자가 Settings에서 복원할 수 없다. 만료된 코드도 복원·좌석 반환이 가능하도록 하라.",
+      "두 그랜트가 각각 `class-001`부터 발급하는데 유실 발급을 이름으로 찾아 비활성화하므로, 같은 OpenRouter workspace에서 두 그랜트가 겹치면 다른 그랜트의 키를 회수하거나 유실 키를 놓칠 수 있다. 그랜트 간에도 고유한 발급 식별자로 입양·회수하고, 두 그랜트의 첫 키가 겹치는 상태에서 한쪽 발급 응답을 유실시키는 장면을 PR head에서 검증하라.",
+      "서로 다른 grant 코드 두 개를 적용한 뒤 첫 코드를 제거하면 공유된 단일 Codex 관리 블록을 undo하여 아직 유효한 두 번째 코드의 설정과 키까지 제거한다. 적용 코드를 격리하거나 제거 후 남은 코드의 설정을 복구하고, 실제 redeem·remove 경로로 두 번째 코드가 계속 동작하는지 검증하라.",
+      "기존 `.env` 또는 Codex 프로세스 환경에 같은 `envKey`가 있으면 새 키를 뒤에 추가해도 기존 값이 우선될 수 있는데 적용 성공을 반환한다. 기존 키를 보존하면서 발급 키가 실제 Codex에 선택되도록 처리하고, 기존 값이 있는 상태에서 실제 적용 경로와 dotenv 로딩 결과를 검증하라.",
+      "존재하지 않는 `CODEX_HOME`에서 `codexHomeDir`은 `~/.codex`로 폴백해 적용 성공을 반환하지만 Codex 자체는 해당 환경값을 거부하므로 혜택을 사용할 수 없다. 같은 조건에서 적용을 실패로 보고하고 실제 적용 경로를 테스트하라.",
+      "`reserveKey`는 키 이름을 grant 안에서만 유일하게 만들지만 `resolvePending`은 provider 전체 목록에서 이름으로 찾고 현재 grant의 추적 키만 제외하므로, 두 grant가 `class-001`을 발급하면 응답 유실 복구가 다른 grant의 정상 키를 끄고 실제 유실 키는 추적하지 못할 수 있다. Provider 전체에서 충돌하지 않는 이름으로 발급·복구하고 두 grant의 동시 발급 및 응답",
+      "`issueSeatKey`는 기존 키의 사용액을 기록한 뒤에도 매 재발급마다 전체 `per_seat_micros` 한도의 키를 발급하고 `reserveKey`는 grant 전체 예산만 검사하므로, 한 좌석이 재시도로 자기 몫을 반복 소비할 수 있다. 좌석의 확정 사용액과 미해결 예약을 차감해 재발급 한도를 강제하고 사용 후 재시도 장면을 검증하라.",
+      "`writeSecretFile`은 키 내용을 쓴 뒤 `chmod(0600)`만 호출하는데 Windows에서는 이것이 소유자 전용 ACL을 설정하지 않으므로 상속된 권한으로 다른 사용자가 키 시트를 읽을 수 있다. 쓰기 전에 임시 파일에 소유자 전용 ACL을 적용하고 Windows 경계 모의 및 ACL 검증 장면을 추가하라."
+     ],
+     "diffChars": 213691,
+     "diffFiles": 24
+    },
+    {
+     "head": "2aba8ef0b9f5",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`code-benefits.ts`의 `removeBenefit`은 좌석 반환이 실패해도 `{ ok: true, released: false }`를 반환하고 `renderer.ts`는 이를 완전 제거 성공으로 표시한다. Settings에서 실제 Remove를 실행해 릴레이 반환 실패를 주입하고, 미반환을 사용자에게 알리며 좌석 반환을 재시도할 수 있게 하라.",
+      "이전 head에서 `redeemWithBenefits`는 서버의 `benefit.kind`를 확인하기 전에 `onLlm`으로 자격 증명을 적용해 미지원 kind의 좌석을 반환한 뒤에도 Codex 설정과 키를 남겼다. 현재 head에서 kind를 먼저 검증하고 설정과 좌석이 모두 원상 유지되는지 확인하라.",
+      "이전 head에서 `provider-credential` 응답에 `llm`이 없어도 핸들러 실행 없이 성공을 표시했다. 현재 head에서 필수 payload 누락을 실패 처리하고 좌석을 반환하는지 확인하라.",
+      "이전 head에서 `removeBenefit`은 로컬 복원이 실패해도 좌석을 반환해 Settings에서 재시도할 기록을 잃었다. 현재 head에서 복원 실패 시 기록을 보존하고 재시도할 수 있는지 확인하라.",
+      "이전 head에서 `renderer.ts`가 만료된 적용 코드를 목록에서 제외해 남은 Codex 설정과 키를 Settings에서 복원할 수 없었다. 현재 head에서 만료 후에도 복원과 좌석 반환이 가능한지 확인하라.",
+      "이전 head에서 같은 workspace의 두 그랜트가 같은 키 이름을 발급해 유실 발급 복구 시 다른 그랜트의 키를 비활성화하거나 유실 키를 놓칠 수 있었다. 현재 head에서 두 그랜트의 첫 발급 중 한쪽 응답을 유실시켜 자기 키만 입양·회수되는지 확인하라.",
+      "`eln grant redeem`가 `redeemCode`에 `onLlm`을 직접 넘기고, `redeemCode`는 `benefit.kind` 검증 전에 이를 호출하므로 미지원 kind와 `llm`이 함께 오면 Codex에 키를 적용하고 좌석도 유지한다. 실제 CLI 경로에 해당 응답을 주입해 설정이 바뀌지 않고 좌석이 반환되는지 검증하고, 적용 전에 kind를 검증하라.",
+      "`applyClassLlm`이 코드 A 적용 후 코드 B의 `.env`를 쓴 다음 config 또는 state 쓰기에 실패하면, 롤백 `undoClassLlm(..., owner=B)`가 기존 state의 owner A와 다르다는 이유로 즉시 반환해 B의 키와 불일치한 설정을 남긴다. 쓰기 실패를 주입해 A의 설정·키·state가 모두 복원되는지 검증하고 교체 작업을 원자적으로 롤백하라.",
+      "이전 head에서 `redeemWithBenefits`는 서버의 `benefit.kind`를 확인하기 전에 `onLlm`으로 자격 증명을 적용하므로, 미지원 kind와 `llm`을 함께 받은 경우 좌석만 반환하고 Codex 설정·키를 남긴다. kind 검증을 적용보다 앞에 두고, 해당 응답을 실제 진입점에 주입해 원래 설정과 좌석이 모두 유지되는지 확인하라.",
+      "이전 head에서 `provider-credential` 응답에 `llm`이 없으면 핸들러를 실행하지 않고도 `applied = true`로 성공을 표시한다. 필수 payload 누락을 실패로 처리하고 좌석을 반환하라.",
+      "이전 head에서 `removeBenefit`은 로컬 복원이 실패해도 `releaseSeat`를 호출하므로, 반환이 성공하면 복구에 필요한 좌석 기록이 사라져 Settings에서 재시도할 수 없다. 복원 실패 시 기록을 보존하고 재시도 가능하게 하라.",
+      "이전 head에서 `renderer.ts`가 만료된 적용 코드를 목록에서 제외해 Remove를 제공하지 않으므로, 만료 후에도 남은 Codex 설정과 키를 사용자가 Settings에서 복원할 수 없다. 만료된 코드도 복원·좌석 반환이 가능하도록 하라.",
+      "`issueSeatKey`의 `client.create` 응답이 지연되는 동안 `syncGrantKeys`가 방금 생성된 키를 유실 발급으로 입양·비활성화할 수 있으며, 이후 `issueSeatKey`는 그 비활성 키를 성공 응답으로 반환한다. 실제 발급과 동기화를 교차 실행해 사용 가능한 키만 성공으로 반환하도록 하라."
+     ],
+     "diffChars": 692891,
+     "diffFiles": 25
+    },
+    {
+     "head": "738ae76e340b",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`code-benefits.ts`의 `redeemWithBenefits`는 provider 핸들러가 `applied: false`를 반환하면 실패만 표시하고 이미 확보한 좌석을 반환하지 않는다. 실제 진입점에서 설정 쓰기 실패를 주입해 로컬 변경을 복구하고 좌석을 반환하며, 반환 실패 시 사용자에게 알리고 재시도할 수 있도록 하라.",
+      "이전 head에서 `removeBenefit`은 좌석 반환이 실패해도 `{ ok: true, released: false }`를 반환하고 `renderer.ts`는 완전 제거 성공으로 표시했다. 현재 head의 Settings Remove에서 반환 실패를 주입해 사용자에게 미반환을 알리고 재시도할 수 있는지 확인하라.",
+      "이전 head에서 `redeemWithBenefits`는 `benefit.kind` 확인 전에 자격 증명을 적용해 미지원 kind의 좌석을 반환한 뒤에도 Codex 설정과 키를 남겼다. 현재 head에서 kind를 먼저 검증하고 설정과 좌석이 원상 유지되는지 확인하라.",
+      "이전 head에서 `provider-credential` 응답에 `llm`이 없어도 핸들러 실행 없이 성공을 표시했다. 현재 head에서 필수 payload 누락을 실패 처리하고 좌석을 반환하는지 확인하라.",
+      "이전 head에서 `removeBenefit`은 로컬 복원이 실패해도 좌석을 반환해 Settings에서 재시도할 기록을 잃었다. 현재 head에서 복원 실패 시 기록을 보존하고 재시도할 수 있는지 확인하라.",
+      "이전 head에서 `renderer.ts`가 만료된 적용 코드를 목록에서 제외해 남은 Codex 설정과 키를 Settings에서 복원할 수 없었다. 현재 head에서 만료 후에도 복원과 좌석 반환이 가능한지 확인하라.",
+      "`client.ts`의 `redeemCode`는 `llm`이 없는 미지원 benefit kind를 성공으로 반환하므로 이를 직접 호출하는 `eln grant redeem`이 좌석을 반환하지 않고 성공을 표시한다. 실제 CLI 경로에서 미지원 kind 응답을 주입해 실패와 좌석 반환을 확인하라.",
+      "`client.ts`의 `redeemCode`는 `provider-credential` 응답에 `llm`이 없어도 성공을 반환하므로 CLI가 적용되지 않은 혜택을 수락했다고 표시한다. 실제 CLI 경로에서 payload 누락을 주입해 실패와 좌석 반환을 확인하라.",
+      "`issueSeatKey`가 provider 응답을 기다리는 동안 `syncGrantKeys`의 `resolvePending`이 같은 키를 발견하면, `keyMinted` 후 `disable` 완료 전의 틈에 발급 경로가 아직 비활성화되지 않은 같은 hash를 보고 성공을 반환할 수 있다. 실제 발급·동기화 경로를 병행하고 provider `disable`을 지연해 재현한 뒤, 반환된 키가 동기화에 의해 꺼지지 않도록 소유권 ",
+      "`pendingMintGraceMs`가 지난 미완료 발급을 `issueSeatKey`와 `reserveKey`가 더 이상 차단하지 않으므로, 첫 `create`가 늦게 성공하는 동안 같은 좌석에 두 번째 키가 발급되면 두 호출 모두 성공해 좌석당 한도를 초과할 수 있다. grace를 provider 응답보다 짧게 설정해 실제 발급 경로 두 개를 병행하고, 늦은 첫 결과가 전달되지 않으며 키가 비활성화되는지 검증하라."
+     ],
+     "diffChars": 706549,
+     "diffFiles": 25
+    },
+    {
+     "head": "c001935b5d2f",
+     "reviewer": "reviewer-b",
+     "verdict": "fail",
+     "mustFix": [
+      "`redeemWithBenefits`는 onLlm이 `{ok:false}`여도 `r.ok`가 참인 계약(미지원 kind의 `refusedKind` 반납이 그 뒤에 있음)인데, provider 적용 실패로 `r.llm.applied`가 거짓이면 payload 누락 분기와 달리 `releaseSeat`·undo 없이 실패 문구만 반환한다. 설정 쓰기 실패를 실제 진입점에 주입해 로컬 Codex 변경을 되돌리고 좌석을 반환하며, 반",
+      "미지원 kind·payload 누락 경로는 `releaseSeat`의 `{ok:false}`(서버 실패 시 로컬 좌석 유지, remove r2와 동일)를 버리고, `removeBenefit`은 핸들러가 없으면 `releaseSeat` 전에 실패한다. 반납 실패로 남은 미지원 좌석은 Settings Remove로도 끝낼 수 없다. 반납 실패를 알리고, 기기에 쓰지 않은 좌석은 핸들러 없이 재반납하라.",
+      "applyClassLlm은 클래스 마커가 이미 있는데 `.eln-class-state.json`을 읽지 못하면 `config.original`을 `'absent'`로 저장한다. 백업이 있어도 `undoClassLlm`은 `original==='absent'`이면 `config.toml`을 삭제하고, `.env`는 키가 포함된 현재 파일을 원본으로 되돌려 `envCleared=true`를 반환한다.",
+      "`undoClassLlm`은 `state.owner`가 다르면 키를 남긴 채 `{envCleared:true, notOwner:true}`를 반환하는데, `eln grant release`는 `notOwner`를 보지 않고 첫 `llm` 좌석을 반납한 뒤 해당 envKey가 removed라고 출력한다. A 다음 B를 적용하면 첫 실행이 A만 반납하고 B의 클래스 키는 Codex `.env`에 남는다.",
+      "`redeemCode`는 `onLlm`/`applyClassLlm`이 `applied:false`여도 `releaseSeat` 없이 `{ok:true}`를 반환하고, `eln grant redeem`은 Accepted를 출력한 뒤 `process.exit(0)` 한다. Codex 설정이 실패해도 성공으로 끝난다.",
+      "`issueSeatKey`는 pendingMintGraceMs가 지난 미확정 민트(provider_hash 없음·disabled_at 없음)를 spent에서 빼지 않아, 유실 키가 예산에 남은 채 같은 좌석에 좌석 전액 키를 다시 발급한다. 유예 이후 재호출 시 두 번째 create가 좌석 전액이면 안 된다.",
+      "`resolvePending`이 유실 키를 채택한 뒤 disable이 실패하면 `syncGrantKeys`는 provider_hash만 있는 그 키를 정상 라이브로 두고 disable을 다시 호출하지 않는다. hash만 남고 disabled_at가 없는 키에 sync를 재실행하면 disable이 재시도되어야 한다."
+     ],
+     "diffChars": 721648,
+     "diffFiles": 28
+    }
+   ],
+   "prFiles": 28,
+   "mainTouches": 8,
+   "mainMergedSinceReview": false
+  },
+  {
+   "pr": 44413,
+   "rounds": [
+    {
+     "head": "e3c9b6e6cc7c",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`memoKey`가 Git diff 설정과 속성을 키에 반영하지 않아, 같은 SHA에 대해 `diff.renames` 또는 `.gitattributes`가 바뀐 뒤에도 이전 파일 목록을 반환할 수 있다. 실제 저장소에서 설정 변경 전후의 캐시 결과를 직접 `git diff`와 비교하고, 결과가 달라지는 조건에서는 키를 분리하거나 캐시를 우회하라. 잘못된 목록은 radius 검사를 건너뛰게 할 수 있다.",
+      "같은 저장소·SHA라도 `git replace` ref가 추가·변경되면 조상 관계와 이력 결과가 바뀌는데 캐시 키는 이를 반영하지 않는다. 실제 저장소에서 `merge-base --is-ancestor`를 캐시한 뒤 replace ref를 바꾸고 직접 Git 결과와 일치하도록 캐시를 무효화하거나 우회하라.",
+      "train의 실제 Git 실행은 `GIT_DIR` 등을 제거하지만 `memoKey`의 `defaultResolve`와 shallow 조회는 상속 환경을 사용한다. 다른 저장소를 가리키는 `GIT_DIR`이 설정된 상태에서 train 경로의 심볼릭 ref 읽기를 실행하면 잘못된 저장소의 SHA로 고정되거나 실패할 수 있으므로, 키 생성에도 실제 실행과 같은 정제 환경을 적용하라."
+     ],
+     "diffChars": 338876,
+     "diffFiles": 12
+    },
+    {
+     "head": "b9942e361cc1",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`defaultContext`가 `.git/info/grafts`를 확인하지 않아 graft 추가·변경 후에도 이전 `merge-base`·`rev-list` 결과를 최대 48시간 재사용한다. 실제 저장소에서 캐시 생성 후 graft로 부모 관계를 바꾸고 직접 Git 결과와 비교하는 장면을 추가하고, graft 사용 시 캐시를 우회하거나 변경을 키에 반영하라.",
+      "`defaultContext`는 저장소 루트의 `.gitattributes`만 추적하므로 하위 디렉터리의 `.gitattributes` 변경으로 `diff --numstat` 등의 출력이 달라져도 이전 결과를 반환한다. 하위 경로의 binary 속성을 변경한 뒤 메모된 결과와 직접 Git 출력을 비교하는 장면을 추가하고, 영향을 받는 속성 변경을 추적하거나 해당 diff 캐싱을 우회하라."
+     ],
+     "diffChars": 349237,
+     "diffFiles": 12
+    },
+    {
+     "head": "a6c41db9a055",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`src/kit/hq-git-offload/index.ts`의 캐시 키는 Git `include.path`로 읽는 설정 파일을 추적하지 않아, 포함 파일의 `diff.renames` 변경 후에도 이전 파일 목록을 반환할 수 있다. 실제 저장소에서 포함 설정을 변경한 뒤 memoized `diff --name-status`와 직접 Git 결과를 비교하고, 일치하도록 키를 보완하거나 캐시를 우회해야 한다.",
+      "SHA가 인자로 직접 주어지면 객체 존재를 확인하지 않고 캐시를 조회하므로, 캐시 작성 후 해당 객체가 prune된 저장소에서도 직접 Git이 실패할 읽기에 이전 성공 결과를 반환한다. 실제 저장소에서 캐시 작성·객체 prune 후 직접 Git과 상태를 비교하고, 유효하지 않은 객체의 캐시 적중을 막아야 한다."
+     ],
+     "diffChars": 354021,
+     "diffFiles": 12
+    },
+    {
+     "head": "c58515821995",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`defaultContext`가 `GIT_CONFIG_GLOBAL`로 지정한 설정 파일의 내용을 추적하지 않아, 같은 경로의 `diff.renames` 변경 후에도 이전 `--name-status` 결과를 최대 48시간 재사용한다. 실제 저장소에서 해당 설정을 변경하고 `memoizeGit` 결과가 직접 Git 실행과 일치하는지 검증하도록 키를 보완하거나 캐시를 우회해야 한다."
+     ],
+     "diffChars": 358424,
+     "diffFiles": 12
+    }
+   ]
+  },
+  {
+   "pr": 44182,
+   "rounds": [
+    {
+     "head": "e42249cb48e9",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`src/agent/stop-request.ts`의 기본 `worker` 문은 활성 agent bridge만 조회하므로 같은 프로세스의 unified registry가 보유한 shell·CLI·child harness에도 `not-found`를 반환한다. 실제 기본 `requestStop` 경로에서 네 종류 모두 보유 핸들로 연결하고 각각 신호·완료·원장 한 건을 검증해야 한다.",
+      "기본 `worker` 문은 `bridge.holds(id)`가 false이면 행의 종료 상태를 조회하지 않아, 이미 끝난 subagent에 대한 재요청도 `alreadyEnded` 대신 `not-found`로 답한다. 실제 기본 문에서 종료된 행을 재요청해 신호 없이 `alreadyEnded`와 원장 한 건을 확인해야 한다.",
+      "기본 `worker` 문은 `req.requester`를 `bridge.stopWorker`의 소유자 검사에 전달하지 않아 다른 소유자의 subagent도 중지할 수 있다. 실제 기본 `requestStop`에서 불일치 requester를 거부하고 신호·상태 변경이 없음을 검증해야 한다."
+     ],
+     "diffChars": 470671,
+     "diffFiles": 14
+    },
+    {
+     "head": "a23660518e3e",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`workerStopDoor`는 소유자가 있는 행에서도 requester가 생략되면 소유권 검사를 건너뛰므로, 일반 호출자가 requester를 빼고 타인 소유 워커를 중지할 수 있다. 자동 sweep의 권한을 일반 요청과 분리하고 requester 없는 일반 요청은 fail-closed로 거부하라.",
+      "기본 `worker` 문은 활성 agent bridge가 없으면 레지스트리 조회 없이 무조건 `not-found`를 반환하므로, 실제 존재하는 타 프로세스 소유 행도 `not-owner`가 아니라 없는 행으로 보고하고 완료된 행도 `alreadyEnded`로 답하지 못한다. 공유 store를 조회해 존재·종료 상태를 판정하고 live handle 소유 프로세스가 아닐 때는 거부하라."
+     ],
+     "diffChars": 476137,
+     "diffFiles": 14
+    },
+    {
+     "head": "57f15a9fdea1",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`src/agent/stop-request.ts`의 기본 `worker:` 문은 활성 agent bridge를 통해서만 로컬 registry 핸들을 찾지만 `src/els/server.ts`는 별도 `workerRegistry`를 보유한다. bridge가 없는 els 보유 프로세스에서는 자신이 가진 shell·CLI·child worker도 `not-owner`로 거부하므로, 실제 보유 registry를 기본 문에 연결하고 해"
+     ],
+     "diffChars": 484384,
+     "diffFiles": 14
+    },
+    {
+     "head": "9c120de636c2",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`claimStalled` 성공 직후 다른 프로세스의 `touchWorker`가 새 heartbeat를 기록해도 `workerStopDoor`는 갱신 시각을 다시 확인하지 않아 살아 있는 작업자를 중지할 수 있다. heartbeat와 중지 결정을 동기화하고, 실제 sweep에서 claim 직후 heartbeat를 넣어 신호 없이 `working`을 유지하는 장면을 등록·실행하라."
+     ],
+     "diffChars": 495801,
+     "diffFiles": 14
+    }
+   ]
+  },
+  {
+   "pr": 43013,
+   "rounds": [
+    {
+     "head": "c54baa6a9f80",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`browser-suggest.ts`는 URL의 임의 조각이 아니라 `.` 또는 `/` 뒤에서 시작하는 조각만 3순위로 취급하므로, `hub` 검색에서 `github.com`이 제목 낱말 일치 결과보다 뒤로 밀린다; 주소 부분 문자열을 제목 낱말보다 앞에 정렬해야 한다.",
+      "`browser-toolbar.html`의 위쪽 화살표 계산은 초기 `picked = -1`에서 마지막 행이 아닌 끝에서 두 번째 행을 선택하며, 행이 하나면 선택하지 못한다; 최초 ↑가 마지막 제안을 선택하도록 고쳐야 한다.",
+      "제안이 열린 동안 사이드 탭을 열면 `placeSide()`가 새 뷰를 툴바 뒤가 아닌 위에 추가하지만 툴바는 `suggestPx === 0`에서 열릴 때만 다시 맨 앞으로 올리므로, 제안이 사이드 탭에 가려진다; 열린 상태에서 뷰 순서가 바뀌어도 툴바가 앞에 있어야 한다.",
+      "`desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입하므로 화면 이벤트 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행해 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다."
+     ],
+     "diffChars": 755497,
+     "diffFiles": 39
+    },
+    {
+     "head": "ee0a4ec5e85d",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입하므로 화면 이벤트 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행해 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다.",
+      "제안 시뮬레이션이 여전히 `nav('elanous-browser://suggest?...')`와 `nav('elanous-browser://suggestclose')`를 직접 호출해 실제 툴바 입력·Esc 연결이 깨져도 통과한다; 실제 툴바 입력과 Esc를 실행하고 `BrowserPane`의 제안 목록 생성·닫힘을 시뮬레이션에서 관찰하면 통과한다."
+     ],
+     "diffChars": 16340,
+     "diffFiles": 0
+    },
+    {
+     "head": "181cb34156e2",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입하므로 화면 이벤트 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행해 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다.",
+      "제안 시뮬레이션이 여전히 `nav('elanous-browser://suggest?...')`와 `nav('elanous-browser://suggestclose')`를 직접 호출해 실제 툴바 입력·Esc 연결이 깨져도 통과한다; 실제 툴바 입력과 Esc를 실행하고 `BrowserPane`의 제안 목록 생성·닫힘을 시뮬레이션에서 관찰하면 통과한다.",
+      "제안 시뮬레이션이 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입해 실제 툴바 입력·Esc 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행하고 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다."
+     ],
+     "diffChars": 11487,
+     "diffFiles": 0
+    },
+    {
+     "head": "0d8108b6e33e",
+     "reviewer": "reviewer-c",
+     "verdict": "fail",
+     "mustFix": [
+      "`desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입하므로 화면 이벤트 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행해 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다.",
+      "제안 시뮬레이션이 여전히 `nav('elanous-browser://suggest?...')`와 `nav('elanous-browser://suggestclose')`를 직접 호출해 실제 툴바 입력·Esc 연결이 깨져도 통과한다; 실제 툴바 입력과 Esc를 실행하고 `BrowserPane`의 제안 목록 생성·닫힘을 시뮬레이션에서 관찰하면 통과한다.",
+      "제안 시뮬레이션이 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입해 실제 툴바 입력·Esc 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행하고 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다.",
+      "`desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 넣는다. 그래서 화면 이벤트 연결이 고장 나도 통과한다. 실제 툴바의 입력과 Esc를 실행해 `BrowserPane`의 제안 목록이 생기고 닫히는지 보면 통과한다.",
+      "제안 시뮬레이션이 여전히 `nav('elanous-browser://suggest?...')`와 `nav('elanous-browser://suggestclose')`를 직접 호출한다. 그래서 실제 툴바 입력·Esc 연결이 깨져도 통과한다. 실제 툴바 입력과 Esc를 실행하고 시뮬레이션에서 `BrowserPane`의 제안 목록이 생기고 닫히는지 보면 통과한다."
+     ],
+     "diffChars": 4477,
+     "diffFiles": 0
+    }
+   ],
+   "rejected": [
+    "앞 지적(직전 head must #1): 앞 지적(직전 head must #1): 앞 지적(직전 head must #4): `desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입하므로 화면 이벤트 연결이 고장 나도 ",
+    "앞 지적(직전 head must #2): 앞 지적(직전 head must #2): 제안 시뮬레이션이 여전히 `nav('elanous-browser://suggest?...')`와 `nav('elanous-browser://suggestclose')`를 직접 호출해 실제 툴바 입력·Esc 연결이 깨져도 통과한다; 실제 툴바 입력과 Esc를 실행하고 `Brow",
+    "앞 지적(직전 head must #3): 제안 시뮬레이션이 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 주입해 실제 툴바 입력·Esc 연결이 고장 나도 통과한다; 실제 툴바의 입력과 Esc를 실행하고 `BrowserPane`의 제안 목록 생성·닫힘을 관찰하면 통과한다. — 근거: 시뮬레이션이 여전히 `will-n",
+    "앞 지적(직전 head must #1): `desktop-browser-suggest.ts` 시뮬레이션은 실제 주소창 입력·Esc/blur 대신 `will-navigate`에 `suggest`/`suggestclose` URL을 직접 넣는다. 그래서 화면 이벤트 연결이 고장 나도 통과한다. 실제 툴바의 입력과 Esc를 실행해 `BrowserPane`의 제안",
+    "앞 지적(직전 head must #2): 제안 시뮬레이션이 여전히 `nav('elanous-browser://suggest?...')`와 `nav('elanous-browser://suggestclose')`를 직접 호출한다. 그래서 실제 툴바 입력·Esc 연결이 깨져도 통과한다. 실제 툴바 입력과 Esc를 실행하고 시뮬레이션에서 `BrowserPane`의"
+   ],
+   "prFiles": 11,
+   "mainTouches": 54,
+   "mainMergedSinceReview": true
+  },
+  {
+   "pr": 44096,
+   "rounds": [
+    {
+     "head": "d0ab592971cd",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "원격 로그와 범위 행이 함께 누락되면 `collectRailParkEvidence`가 수집된 행만으로 기대 범위를 만들어 유실 0을 단정할 수 있다. 독립적인 기대 범위와 수집 완료 증거를 연결하고 해당 장면에서 `UNMEASURED`를 확인해야 한다.",
+      "`rail-park@1` 생산자에서 실제 저장 원장을 거쳐 KPI에 이르는 경로가 연결·검증되지 않았다. 통과 조건: SimKit 두 시나리오에서 실제 제품 입구에 이벤트를 주입하고 저장 원장과 KPI 출력을 확인하며, 생산자 동작을 제거하면 시험이 실패해야 한다.",
+      "`collectRailParkEvidence`가 수집된 행에서만 기대 범위를 만들기 때문에 원격 로그와 그 범위 행이 함께 누락되면 로컬 범위만으로 `coverage: complete`와 유실 0을 출력할 수 있다. 독립적인 기대 범위 목록과 수집 완료 증거를 연결하고, 원격 행 전체를 누락한 장면에서 `UNMEASURED`를 검증해야 한다.",
+      "변경분에는 `rail-park@1` 행을 실제 저장 원장에 쓰는 생산자 연결이 없고 시험도 행 배열을 주입하므로, 기존 제품 입구에서 발생한 이벤트가 실제 원장을 거쳐 KPI에 도달하는 필수 경로가 검증되지 않았다. 실제 생산자를 연결하거나 기존 연결을 확인하고 SimKit 두 시나리오에서 입구·저장 원장·출력을 검증해야 한다.",
+      "`collectRailParkEvidence`가 수집된 행에서만 기대 범위를 만들기 때문에 원격 로그와 그 범위 행이 함께 누락되면 로컬 범위만으로 `coverage: complete`와 유실 0을 출력할 수 있다. 독립적인 기대 범위 목록과 수집 완료 증거를 연결하고, 원격 행 전체를 누락한 장면에서 `UNMEASURED`를 검증해야 한다.",
+      "변경분에는 `rail-park@1` 행을 실제 저장 원장에 쓰는 생산자 연결이 없고 시험도 행 배열을 주입하므로, 기존 제품 입구에서 발생한 이벤트가 실제 원장을 거쳐 KPI에 도달하는 필수 경로가 검증되지 않았다. 실제 생산자를 연결하거나 기존 연결을 확인하고 SimKit 두 시나리오에서 입구·저장 원장·출력을 검증해야 한다."
+     ],
+     "diffChars": 40954,
+     "diffFiles": 2
+    },
+    {
+     "head": "e313f2d2dba6",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`collectRailParkEvidence`가 누락된 로컬 호스트의 와일드카드 범위를 추가한 뒤 `scope.host === host`만으로 측정 완료 처리한다. 로컬 범위 없이 원격 행만 있는 장면에서 로컬도 미측정으로 남도록 수정하고 coverage를 검증해야 한다.",
+      "독립적인 호스트 목록만으로는 같은 호스트의 누락된 서비스 범위와 수집 완료 여부를 확인할 수 없어 여전히 유실 0을 단정할 수 있다. 독립적인 기대 범위와 완료 증거를 연결해야 한다.",
+      "`rail-park@1` 생산자에서 실제 저장 원장을 거쳐 KPI에 이르는 경로가 연결·검증되지 않았다. SimKit 두 시나리오에서 실제 제품 입구, 저장 원장 및 KPI를 검증해야 한다.",
+      "원격 로그와 범위 행이 함께 누락되면 `collectRailParkEvidence`가 수집된 행만으로 기대 범위를 만들어 유실 0을 단정할 수 있다. 독립적인 기대 범위와 수집 완료 증거를 연결하고 해당 장면에서 `UNMEASURED`를 확인해야 한다.",
+      "`rail-park@1` 생산자에서 실제 저장 원장을 거쳐 KPI에 이르는 경로가 연결·검증되지 않았다. 통과 조건: SimKit 두 시나리오에서 실제 제품 입구에 이벤트를 주입하고 저장 원장과 KPI 출력을 확인하며, 생산자 동작을 제거하면 시험이 실패해야 한다.",
+      "`collectRailParkEvidence`가 수집된 행에서만 기대 범위를 만들기 때문에 원격 로그와 그 범위 행이 함께 누락되면 로컬 범위만으로 `coverage: complete`와 유실 0을 출력할 수 있다. 독립적인 기대 범위 목록과 수집 완료 증거를 연결하고, 원격 행 전체를 누락한 장면에서 `UNMEASURED`를 검증해야 한다.",
+      "변경분에는 `rail-park@1` 행을 실제 저장 원장에 쓰는 생산자 연결이 없고 시험도 행 배열을 주입하므로, 기존 제품 입구에서 발생한 이벤트가 실제 원장을 거쳐 KPI에 도달하는 필수 경로가 검증되지 않았다. 실제 생산자를 연결하거나 기존 연결을 확인하고 SimKit 두 시나리오에서 입구·저장 원장·출력을 검증해야 한다.",
+      "`collectRailParkEvidence`가 수집된 행에서만 기대 범위를 만들기 때문에 원격 로그와 그 범위 행이 함께 누락되면 로컬 범위만으로 `coverage: complete`와 유실 0을 출력할 수 있다. 독립적인 기대 범위 목록과 수집 완료 증거를 연결하고, 원격 행 전체를 누락한 장면에서 `UNMEASURED`를 검증해야 한다.",
+      "변경분에는 `rail-park@1` 행을 실제 저장 원장에 쓰는 생산자 연결이 없고 시험도 행 배열을 주입하므로, 기존 제품 입구에서 발생한 이벤트가 실제 원장을 거쳐 KPI에 도달하는 필수 경로가 검증되지 않았다. 실제 생산자를 연결하거나 기존 연결을 확인하고 SimKit 두 시나리오에서 입구·저장 원장·출력을 검증해야 한다.",
+      "`collectRailParkEvidence`가 누락된 로컬 호스트의 와일드카드 범위를 추가한 뒤 `scope.host === host`만으로 측정 완료 처리한다. 로컬 범위 없이 원격 행만 있는 장면에서 로컬도 미측정으로 남도록 수정하고 coverage를 검증해야 한다.",
+      "원격 로그와 범위 행이 함께 누락되면 `collectRailParkEvidence`가 수집된 행만으로 기대 범위를 만들어 유실 0을 단정할 수 있다. 독립적인 기대 범위와 수집 완료 증거를 연결하고 해당 장면에서 `UNMEASURED`를 확인해야 한다.",
+      "`rail-park@1` 생산자에서 실제 저장 원장을 거쳐 KPI에 이르는 경로가 연결·검증되지 않았다. 통과 조건: SimKit 두 시나리오에서 실제 제품 입구에 이벤트를 주입하고 저장 원장과 KPI 출력을 확인하며, 생산자 동작을 제거하면 시험이 실패해야 한다.",
+      "`collectRailParkEvidence`가 수집된 행에서만 기대 범위를 만들기 때문에 원격 로그와 그 범위 행이 함께 누락되면 로컬 범위만으로 `coverage: complete`와 유실 0을 출력할 수 있다. 독립적인 기대 범위 목록과 수집 완료 증거를 연결하고, 원격 행 전체를 누락한 장면에서 `UNMEASURED`를 검증해야 한다.",
+      "변경분에는 `rail-park@1` 행을 실제 저장 원장에 쓰는 생산자 연결이 없고 시험도 행 배열을 주입하므로, 기존 제품 입구에서 발생한 이벤트가 실제 원장을 거쳐 KPI에 도달하는 필수 경로가 검증되지 않았다. 실제 생산자를 연결하거나 기존 연결을 확인하고 SimKit 두 시나리오에서 입구·저장 원장·출력을 검증해야 한다.",
+      "`collectRailParkEvidence`가 수집된 행에서만 기대 범위를 만들기 때문에 원격 로그와 그 범위 행이 함께 누락되면 로컬 범위만으로 `coverage: complete`와 유실 0을 출력할 수 있다. 독립적인 기대 범위 목록과 수집 완료 증거를 연결하고, 원격 행 전체를 누락한 장면에서 `UNMEASURED`를 검증해야 한다.",
+      "변경분에는 `rail-park@1` 행을 실제 저장 원장에 쓰는 생산자 연결이 없고 시험도 행 배열을 주입하므로, 기존 제품 입구에서 발생한 이벤트가 실제 원장을 거쳐 KPI에 도달하는 필수 경로가 검증되지 않았다. 실제 생산자를 연결하거나 기존 연결을 확인하고 SimKit 두 시나리오에서 입구·저장 원장·출력을 검증해야 한다."
+     ],
+     "diffChars": 50152,
+     "diffFiles": 2
+    },
+    {
+     "head": "82edb5bbd108",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "diff에는 `rail-park@1` 이벤트를 실제 제품 입구에서 생성·원장에 저장하는 연결이 없고 시험은 행을 직접 합성하므로, 실제 park·resume·유실 시 KPI가 동작한다는 필수 SimKit 검증이 미충족이다. 실제 입구와 저장 원장을 거쳐 clean·loss·중복·원격 누락을 검증하고 핵심 동작 제거 시 시험이 실패하게 해야 한다.",
+      "`collectRailParkEvidence`는 `railId`·`host`·`service` 중 하나가 없는 계약 행을 조용히 버리므로, 정상 scope의 완료 영수증과 service가 빠진 다른 park 행이 함께 있으면 누락된 작업을 제외하고 `lostWork: 0`을 확정할 수 있다. 식별할 수 없는 계약 행도 전체 측정을 불완전하게 만들어야 한다.",
+      "원격 원장을 포함한 모든 `rail-park@1` 행이 없으면 기대 호스트가 존재하거나 읽을 수 없어도 `collectRailParkEvidence`가 `null`을 반환하여 `UNMEASURED` 대신 KPI 행 자체가 사라진다. 원장 미수집과 작업 없음이 구별되지 않는 장면에서 미측정 상태를 출력해야 한다."
+     ],
+     "diffChars": 75825,
+     "diffFiles": 3
+    },
+    {
+     "head": "da10d49cb5e5",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "실제 제품 입구에서 `rail-park@1` 이벤트를 생성하고 원장에 저장하는 연결과 이를 거치는 SimKit 검증이 여전히 없다. 통과 조건: 실제 입구로 park·resume·유실을 실행해 저장 원장과 KPI를 확인하고, 핵심 동작을 제거하면 해당 시험이 실패해야 한다.",
+      "기대 호스트가 로컬뿐이고 계약 행이 없을 때 원장 미수집과 작업 없음을 구별하지 못하면서 KPI 행을 생략한다. 이 장면에서 `UNMEASURED`를 출력해야 한다.",
+      "diff에는 `rail-park@1` 이벤트를 실제 제품 입구에서 생성·원장에 저장하는 연결이 없고 시험은 행을 직접 합성하므로, 실제 park·resume·유실 시 KPI가 동작한다는 필수 SimKit 검증이 미충족이다. 실제 입구와 저장 원장을 거쳐 clean·loss·중복·원격 누락을 검증하고 핵심 동작 제거 시 시험이 실패하게 해야 한다.",
+      "원격 원장을 포함한 모든 `rail-park@1` 행이 없으면 기대 호스트가 존재하거나 읽을 수 없어도 `collectRailParkEvidence`가 `null`을 반환하여 `UNMEASURED` 대신 KPI 행 자체가 사라진다. 원장 미수집과 작업 없음이 구별되지 않는 장면에서 미측정 상태를 출력해야 한다.",
+      "diff에는 `rail-park@1` 이벤트를 실제 제품 입구에서 생성·원장에 저장하는 연결이 없고 시험은 행을 직접 합성하므로, 실제 park·resume·유실 시 KPI가 동작한다는 필수 SimKit 검증이 미충족이다. 실제 입구와 저장 원장을 거쳐 clean·loss·중복·원격 누락을 검증하고 핵심 동작 제거 시 시험이 실패하게 해야 한다.",
+      "원격 원장을 포함한 모든 `rail-park@1` 행이 없으면 기대 호스트가 존재하거나 읽을 수 없어도 `collectRailParkEvidence`가 `null`을 반환하여 `UNMEASURED` 대신 KPI 행 자체가 사라진다. 원장 미수집과 작업 없음이 구별되지 않는 장면에서 미측정 상태를 출력해야 한다."
+     ],
+     "diffChars": 47050,
+     "diffFiles": 2
+    }
+   ]
+  },
+  {
+   "pr": 43890,
+   "rounds": [
+    {
+     "head": "ecf838ee9c92",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "[core scene=desktop/LOOKUP-AGENT-OPEN-BRIDGE] 조회 시나리오는 실제 에이전트 open을 실행하지 않고 `withPersonAskedBrowserShow`를 직접 호출해 완료 조건을 대체한다. 통과하려면 실제 `runCoreTurn`의 도구 호출을 발생시켜 `toolSurface('chat')` bridge body에 `show`가 없는 것을 확인해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/BROWSER-OPEN-ROUTE-PRIORITY] `orchestrationSkipReason`의 앞선 분기에서 `pool-tool-named` 또는 `coordinator-orchestrates`가 반환되면 open 요청이어도 `seatSkip === 'browser-open-request'`가 아니어서 도구가 pin되지 않는다. 지연 도구 풀에서 해당 우선순위가 겹쳐도 첫 호출에 `de",
+      "[core scene=desktop/UNUSED-OPEN-ADDRESS] 새 export `browserOpenAddress`는 diff에서 테스트 외 프로덕션 소비자가 없다. 실제 요구에 맞게 연결하거나 삭제해야 한다."
+     ],
+     "diffChars": 34607,
+     "diffFiles": 10
+    },
+    {
+     "head": "55156158f753",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다."
+     ],
+     "diffChars": 174000,
+     "diffFiles": 4
+    },
+    {
+     "head": "977447c0baa5",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다."
+     ],
+     "diffChars": 171190,
+     "diffFiles": 4
+    },
+    {
+     "head": "7ed40fa01ecc",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다.",
+      "[core scene=desktop/OPEN-REQUEST-MULTIPLE-OPENS] 사용자 open 요청 턴의 모든 `desktop_browser_open`에 `show: true`가 주입되어, 같은 턴에서 에이전트가 별도로 여는 조회 페이지도 노출된다. 요청한 페이지의 open만 표시하고 후속 자체 조회 open은 숨기는 장면을 추가해 수정해야 한다."
+     ],
+     "diffChars": 170587,
+     "diffFiles": 4
+    }
+   ]
+  },
+  {
+   "pr": 44174,
+   "rounds": [
+    {
+     "head": "3e8deaa3c395",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "이전 desktop main은 `answered`를 보내지 않아 `fullRequestStep`이 닫힘 보고 두 번 뒤 요청 추적을 지운다. 레일 열기 → Back → 닫힘 두 번 → 지연된 열림 순서에서 터미널 포커스가 브라우저로 이동하므로, 이전 main에서도 복귀한 레이아웃을 보존하고 실제 CellShell 경로로 검증해야 한다.",
+      "`CellShell`의 `fullGen`은 재마운트마다 0으로 초기화되지만 `RightPanel.requestAnswered`는 유지된다. 페이지 재마운트 후 새 요청을 기다리는 동안 이전 세대 번호가 붙은 사용자 측 브라우저 열림 보고가 오면 현재 요청의 답으로 오인해 일반 포커스 동작을 억제하므로, 양쪽 수명에 걸쳐 요청을 식별하고 재마운트 순서를 검증해야 한다."
+     ],
+     "diffChars": 244445,
+     "diffFiles": 12
+    },
+    {
+     "head": "5a8053484f4a",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "이전 main에서 레일 열기 → Back → 닫힘 보고 → 사용자가 ⌘⇧B로 브라우저를 열면 `fullRequestStep`이 이를 레일의 늦은 응답으로 취급해 일반 브라우저 포커스 동작을 억제한다. 기존 사이드 열기 동작을 보존하도록 경계를 수정하고 실제 `CellShell`에서 이 순서를 검증해야 한다.",
+      "새 main의 `requestAnswered`는 마지막 요청 ID를 계속 보고하므로 레일 요청이 닫힌 상태로 보고된 뒤 사용자가 브라우저를 열어도 같은 ID가 붙을 수 있다. `fullRequestStep`은 이를 레일 요청의 열린 답으로 오인해 포커스를 억제하므로, 실제 `RightPanel`과 `CellShell` 경로에서 닫힘 후 사용자 열기를 구별하고 검증해야 한다."
+     ],
+     "diffChars": 249608,
+     "diffFiles": 12
+    },
+    {
+     "head": "ea55c3e24b6f",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "구버전 main에서 Terminal → 레일 Browser → Back → 닫힘 보고 → 지연된 열림 보고 순서로 진행하면 `fullRequestStep`이 요청을 폐기해 브라우저가 기존 터미널 포커스를 빼앗는다. 구버전 wire에서도 돌아온 레이아웃을 보존하고 실제 `CellShell` 경로에서 검증해야 한다.",
+      "첫 레일 요청의 답이 오기 전에 Back 후 다시 레일을 누르면 `fullAsked.current`가 남아 두 열기 요청에 같은 ID를 재사용한다. 첫 답이 요청을 종료한 뒤 두 번째 답이 도착하면 지연 응답을 구별하지 못해 포커스를 바꿀 수 있으므로, 요청마다 고유 ID를 부여하고 실제 `CellShell`에서 두 답의 지연 순서를 검증해야 한다."
+     ],
+     "diffChars": 257254,
+     "diffFiles": 13
+    },
+    {
+     "head": "f93ff56ecb29",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "구버전 main에서 Terminal → 레일 Browser → Back → 닫힘 보고 → 지연된 열림 보고 순서로 진행하면 `fullRequestStep`이 요청을 폐기해 브라우저가 기존 터미널 포커스를 빼앗는다. 구버전 wire에서도 돌아온 레이아웃을 보존하고 실제 `CellShell` 경로에서 검증해야 한다.",
+      "구버전 main에서 Terminal → 레일 Browser → Back → 닫힘 보고 → 지연된 열림 보고 순서로 진행하면 `fullRequestStep`이 요청을 폐기해 브라우저가 기존 터미널 포커스를 빼앗는다. 구버전 wire에서도 돌아온 레이아웃을 보존하고 실제 `CellShell` 경로에서 검증해야 한다."
+     ],
+     "diffChars": 15849,
+     "diffFiles": 0
+    }
+   ],
+   "prFiles": 13,
+   "mainTouches": 1,
+   "mainMergedSinceReview": false
+  },
+  {
+   "pr": 44140,
+   "rounds": [
+    {
+     "head": "dcd5a1f2a7bb",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`docs/conductor/REFACTORING.md` §0은 동작 불변을 반드시 «장면으로 보인다»고 명시해, §3 걸음 5의 시험·장면·바이트 비교 중 정본에 맞는 증명과 충돌한다. 장면 없이 기존 시험과 바이트 비교로 증명하는 이동 PR에도 새 조건이 생기지 않도록 §0을 정본 참조로 고치고, 그 사례를 PR head에서 문구와 대조하라."
+     ],
+     "diffChars": 338264,
+     "diffFiles": 8
+    },
+    {
+     "head": "5b5ea6bfd4f3",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`docs/conductor/REFACTORING.md` §5 ②는 각각 `main.ts` 하나만 잡은 묶음 9골의 발사를 골별 `hot` 2개 이상 거부 규칙의 미적용 사례로 제시하고 9골 합성 발사에서 거부를 요구하지만, 각 골은 해당 한도를 넘지 않는다. 골별 예산 위반과 형제 골 간 동일 파일 경쟁을 별도 조건·판정으로 구분하고, PR head에서 각각의 거부·재배열 기대를 대조하라."
+     ],
+     "diffChars": 338418,
+     "diffFiles": 8
+    },
+    {
+     "head": "c4d9a63fb7b2",
+     "reviewer": "reviewer-a",
+     "verdict": "warn",
+     "mustFix": [],
+     "diffChars": 338121,
+     "diffFiles": 8
+    },
+    {
+     "head": "7c1e571d7254",
+     "reviewer": "reviewer-b",
+     "verdict": "pass",
+     "mustFix": [],
+     "diffChars": 9515,
+     "diffFiles": 0
+    }
+   ],
+   "prFiles": 8,
+   "mainTouches": 2,
+   "mainMergedSinceReview": false
+  },
+  {
+   "pr": 44178,
+   "rounds": [
+    {
+     "head": "3c822b7b3e07",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`dispatch()`에서 바인딩 실패 후 `writeFireGuarded()`까지 잠금 등으로 실패하면 오류 이벤트만 내고 `running` 클레임을 그대로 남긴다. 동일 DB의 쓰기 경합으로 두 쓰기가 연속 실패하는 실제 경로를 재현하고, 복구 가능한 상태를 보장해야 한다.",
+      "`holderAlive()`는 기록된 시작 시간이 없어도 명령줄만 맞으면 stale holder로 인정하며, 검증과 `SIGTERM` 사이의 PID 재사용도 막지 못한다. 시작 시간을 확인할 수 없거나 검증 이후 프로세스가 바뀐 경우에는 종료하지 않도록 하고, 같은 명령의 재사용 PID를 대상으로 검증해야 한다.",
+      "`applyRegistryPragmas()`는 WAL 전환 실패를 모두 삼킨 뒤 rollback journal 상태로 tick을 계속 실행한다. 기존 reader가 전환을 막는 장면에서 WAL이 확인되기 전에는 안전하지 않은 전체 pass를 진행하지 않도록 해야 한다.",
+      "`staleTickFirstAid()`는 면역 원장 읽기 실패를 이력 없음으로 취급해 Treg storm 제한을 우회하고, 기록 실패도 무시한 채 종료 성공을 반환한다. 원장 장애 시 안전하게 거부하고 거부·처치 결과의 기록 실패를 관측 가능하게 처리해야 한다."
+     ],
+     "diffChars": 289490,
+     "diffFiles": 9
+    },
+    {
+     "head": "49220e762b2d",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`acquireTickLock`는 잠금 획득과 holder 카드 갱신을 원자적으로 묶지 않아, 새 보유자가 잠금을 잡은 직후 카드를 쓰기 전에 경쟁자가 이전의 오래된 카드를 읽으면 이미 잠금을 반납했지만 아직 살아 있는 이전 tick을 종료할 수 있다. 종료 직전에 해당 PID가 현재 잠금 보유자임을 보장하도록 인계·식별을 수정하고, 실제 잠금 경로에서 이 교차 실행을 재현해 이전 PID에 신호가 가지 않는지 검증하라.",
+      "`dispatch`는 바인딩 실패 후 `retry-wait` 기록까지 실패해도 오류를 삼키고 반환하므로 `running`/무 run id 고아가 남은 상태에서 전체 tick이 성공한 것처럼 완료된다. 실패를 상위에 전파하고 후속 tick의 복구를 확인하라. 기존 테스트도 첫 tick에 고아가 남는 것을 확인하지만 성공 보고는 검사하지 않는다."
+     ],
+     "diffChars": 302753,
+     "diffFiles": 9
+    },
+    {
+     "head": "c7090331877e",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`acquireTickLock`가 stale holder 카드를 읽고 `holderAlive`를 확인한 직후 기존 holder가 lock을 해제하고 계속 살아 있으면, contender는 이미 lock을 보유하지 않은 PID에 `firstAid`를 실행해 정상 프로세스를 종료할 수 있다. 카드 삭제를 lock 해제보다 먼저 하더라도 이미 읽은 스냅샷은 무효화되지 않는다. 실제 handover와 신호 사이를 동기화하는 회귀 장면"
+     ],
+     "diffChars": 309004,
+     "diffFiles": 9
+    },
+    {
+     "head": "8a260c14bb5f",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`staleTickFirstAid`의 `stillHolding()` 확인 직후 기존 tick이 정상 종료해 lock을 넘겨도 `liveTickLockProcess.kill`은 PID 시작 시각만 재확인하므로 이미 lock을 놓은 프로세스에 TERM 또는 3초 후 KILL을 보낼 수 있다. 확인과 신호 사이의 해제·재획득 경합을 안전하게 처리하고, 실제 first-aid 경로에서 확인 직후 holder를 해제하는 시나리오로 신호"
+     ],
+     "diffChars": 312879,
+     "diffFiles": 9
+    }
+   ]
+  },
+  {
+   "pr": 44322,
+   "rounds": [
+    {
+     "head": "a36b8073b7b0",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "예산 거부 시 `cards` 개수를 검사하지 않아 결정 카드가 0개여도 E3가 GREEN이다. 통과 조건: 실제 guardian 경로의 `raiseCard` 관측값이 정확히 1개임을 장면 이벤트에서 확인하고, 카드 발행을 제거하면 장면이 실패해야 한다.",
+      "실제로 미배선된 gate 대신 `test` 단계를 gate로 취급하므로 E1의 gate 축소를 검증하지 못하면서 GREEN이다. 통과 조건: 실제 gate 신호와 단계 결과에서 선행 단계 축소 및 land 단독 확대를 장면 이벤트로 관측해야 한다.",
+      "sustain 전 첫 틱에서 대상 단계의 `firstCaps[stage]`를 검사하지 않아 그 틱의 조기 확대가 이후 복구되면 L1이 통과할 수 있다. 첫 틱을 포함한 모든 부적격 틱에서 대상 cap이 유지되는지 검증해야 한다."
+     ],
+     "diffChars": 59490,
+     "diffFiles": 4
+    },
+    {
+     "head": "b2c03a6adb91",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "예산 거부 시 `cards` 개수를 검사하지 않아 결정 카드가 0개여도 E3가 GREEN이다. 실제 guardian 경로의 `raiseCard` 관측값이 정확히 1개인지 장면 이벤트에서 확인해야 한다.",
+      "미배선된 실제 `gate` 대신 `test` 단계를 gate로 취급하므로 E1의 gate 축소를 검증하지 못하면서 GREEN이다. 통과 조건: 실제 gate 신호와 단계 결과에서 선행 단계 축소 및 land 단독 확대가 장면 이벤트에 관측되어야 한다.",
+      "게이트 대기 이벤트를 5시간 정지 중이 아니라 `stalledTick` 완료 후에만 주입하므로 U1의 동시 발생을 검증하지 못한다. tick이 대기 중인 동안 연속 주입하고 그 상태와 결과를 관측해야 한다."
+     ],
+     "diffChars": 64014,
+     "diffFiles": 4
+    },
+    {
+     "head": "3373e93a3acd",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "E1은 실제 `gate` 단계가 아닌 pregate의 `test` 슬롯을 gate로 간주하고 축소도 land 확대 다음 틱에 검사하므로 선언된 gate→land 이동이 없어도 GREEN이다. 통과 조건: 실제 gate 신호를 넣은 틱의 단계 결과에서 gate 축소와 land 단독 확대를 관측해야 한다.",
+      "5시간 동안 중단된 tick을 재개한 **뒤에야** gate 이벤트를 주입하므로 정지 중 연속 주입과 그 영향을 검증하지 않고 GREEN이다. 통과 조건: probe가 대기 중인 동안 실제 신호 원장에 이벤트를 연속 기록하고 재개 전후 실제 tick 결과를 관측해야 한다.",
+      "리뷰 실패 원장과 단계 신호가 연결되지 않고 테스트가 `review`·`land` 대기 행을 별도로 작성하므로 리뷰 무한 라운드나 열차 공급 경로가 잘려도 GREEN이다. 통과 조건: 실제 리뷰·공급 경로의 결과로 생성된 신호를 `stageSlotsTick`에 전달하고 blocked 결과를 관측해야 한다.",
+      "재공급 후 `world.ready(host)`를 수집하지만 판정하지 않아 신규 워커 7개가 실제로 준비되지 않아도 GREEN이다. 다음 tick의 각 재공급 워커가 사용 가능한 상태인지 검증해야 한다."
+     ],
+     "diffChars": 73599,
+     "diffFiles": 4
+    },
+    {
+     "head": "eb727507e833",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "E1은 land 확대 후 cooldown이 끝난 별도 틱에서 gate 축소를 검사하므로 선언된 병목 이동 시점의 앞 단계 축소와 뒷 단계 확대를 증명하지 못한다. 통과 조건: 실제 gate-desk 신호를 사용한 이동 틱의 `stageSlotsTick` 결과에서 gate 축소와 land 확대를 함께 관측하고, 전체 틱에서 이중 확대가 없음을 확인한다.",
+      "5시간 정지 중에는 신호를 주입하지 않고 probe를 해제한 뒤에야 gate 이벤트를 두 번 기록하므로 U1의 정지 중 연속 주입과 그 영향을 검증하지 않고 GREEN이다. 통과 조건: probe가 대기 중인 동안 실제 신호 원장에 연속 이벤트가 쌓인 것을 확인하고 재개 후 실제 tick 결과를 검증한다.",
+      "리뷰 무한 라운드 원장과 슬롯 입력이 연결되지 않아 리뷰 결과를 없애도 별도로 합성한 review·land 대기 행과 빈 hosts만으로 blocked 검사가 통과한다. 통과 조건: 실제 리뷰 라운드에서 생성된 입력이 `stageSlotsTick`에 전달되고 공급이 없을 때의 blocked 행을 관측하며, 해당 입력을 제거하면 장면이 실패해야 한다."
+     ],
+     "diffChars": 77205,
+     "diffFiles": 4
+    }
+   ]
+  },
+  {
+   "pr": 43818,
+   "rounds": [
+    {
+     "head": "74e6138a531e",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`src/kit/goal-contract/index.ts`의 `legacyProof`는 `bun test --timeout 120000 src/kit/goal-contract/index.test.ts`처럼 옵션이 테스트 경로보다 먼저 오는 유효한 기존 완료 증명에서 경로를 추출하지 못한다. 이후 `proofExists`가 명령 전체를 파일 경로로 취급해 거부하므로, 원래 명령과 증명 대상을 보존해 승격 후에도 유효하게 판정하도",
+      "`src/release-loop/checklist.ts`의 `contractCompletion`은 proof의 `kind`와 `ref`만 비교하므로 같은 ref에 서로 다른 `command`를 지정한 두 core의 claim을 첫 명령 하나가 모두 증명하는 것처럼 완료 조건에 합친다. 명령까지 일치할 때만 합치거나 각 proof를 실행하도록 수정하고, 서로 다른 명령을 가진 두 core로 저장 결과와 실행 범위를 검증하라."
+     ],
+     "diffChars": 2695260,
+     "diffFiles": 45
+    },
+    {
+     "head": "69f63df95cf8",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`src/kit/principles-lint/core-edge-proof.ts`의 `sourceTargets`는 선언된 디렉터리 경로와 모든 `src/ux-sim/` 경로를 검사 대상에서 제외하므로, 해당 코드 범위의 진입점을 전혀 import하지 않는 등록 장면도 통과할 수 있다. PR head에서 각 경로 유형을 선언하고 무관한 장면을 제출하는 거부 장면을 추가해 검사를 적용하라.",
+      "`setItemsGuarded`가 반복문 안에서 공유 `patch`에 첫 카드의 계약 파생 완료 필드를 추가하므로, 여러 카드에 계약만 설정할 때 이후 카드의 기존 `doneCriterion`·`doneProof`를 덮어쓸 수 있다. 카드별 독립 patch를 만들고 서로 다른 완료 필드를 가진 두 카드로 회귀 시험을 추가해야 한다.",
+      "`src/worker/fleet-decompose-live.ts`의 `register`는 계약이 없는 기존 부모에도 `Sub-cell is missing its parent contract selection`을 반환하지만 `verifyPlan`은 계약 없는 계획을 허용하므로, 기존 목표의 분해가 등록 단계에서 실패한다. 계약 없는 부모의 기존 동작을 보존하거나 등록 전에 명시적으로 거부·수정안을 제시하고, 실제 분해 경로에서 "
+     ],
+     "diffChars": 2691811,
+     "diffFiles": 44
+    },
+    {
+     "head": "a456d5734b6a",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`core-edge-proof.ts`는 코드 대상이 있어도 모든 proof가 test/synthetic이면 `anySim`이 false여서 import 검사와 미커버 대상 검사를 모두 건너뛴다; 실제 lint 진입점에서 이런 계약을 거부하고 대상 엔트리포인트를 가져오는 등록 scene을 요구해야 한다.",
+      "새 device의 C0를 `core` 맨 앞에 삽입한 뒤 `checklist.ts`의 `contractCompletion`이 `core[0]`만 완료 proof로 투영하므로 새 코드 셀의 완료 조건이 실제 C1 작업 대신 device 빌드로 바뀐다; 셀 추가 경로에서 C1 완료 조건과 proof를 보존해야 한다.",
+      "`src/worker/fleet-decompose.ts`의 `subcellContract`는 `edge_ids: []`를 유효한 선택으로 받아 코드 하위 칸에 빈 `edges`를 반환하지만, 새 코드 칸 door는 edge 없는 계약을 거부하므로 검증을 통과한 분해 계획이 등록 단계에서 실패한다. 각 코드 하위 칸에 실제 적용할 edge를 계획하게 하고 검증 단계에서 거부하라."
+     ],
+     "diffChars": 1864867,
+     "diffFiles": 28
+    },
+    {
+     "head": "10aa3ab9491c",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`contractCompletion`이 검증된 `proof.ref`와 실제로 다른 `proof.command`를 그대로 완료 증명으로 투영하므로, 존재하는 테스트 파일을 ref로 제시하면서 다른 테스트 명령으로 완료 조건을 통과시킬 수 있다. 명령과 ref의 실행 대상 일치를 검증하고 실제 완료 경로에서 불일치 명령을 거부하라.",
+      "`core-edge-proof`는 코드 대상이 있어도 모든 proof가 test 또는 synthetic이면 `anySim`이 false여서 대상 entry point의 scene import 검사를 건너뛴다. 코드 대상과 등록 scene 증명이 없는 계약을 각 door에서 거부하고, 실제 entry point를 import하는 scene으로 통과하는 회귀 장면을 추가하라.",
+      "`verifyPlan`은 `eln sim new nowhere/SCENE`을 유효한 계획으로 승인하지만 `legacySubcellContract`는 미등록 world를 거부하므로, 계약이 없는 부모의 분해가 계획 검증을 통과한 뒤 등록 단계에서 실패한다. 동일한 world·scene 검증을 계획 단계에 적용하고 재계획할 수 있게 하라.",
+      "`legacySubcellContract`는 실제 경계와 합성 이벤트를 모르는 상태에서 제목으로 일반적인 E1을 만들고 단순 scene 실행을 U1 이벤트로 기재해 완전한 계약으로 등록한다. 실제 입력 경계와 주입할 이벤트를 계획에서 받거나 미완성으로 거부하도록 하라."
+     ],
+     "diffChars": 1869310,
+     "diffFiles": 28
+    }
+   ]
+  },
+  {
+   "pr": 44153,
+   "rounds": [
+    {
+     "head": "4443554ea790",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleBoot.tsx`와 `UiScaleCard.tsx`는 `window.localStorage` getter 자체가 throw할 때 접근을 보호하지 않으며, `setItem`만 실패해도 변경 이벤트의 boot가 저장소를 다시 읽어 선택한 배율을 적용하지 못한다. 접근 실패와 쓰기 실패에서도 창 내 조정·Reset이 동작하도록 처리하고 각각 합성 시험을 추가하라.",
+      "`UiScaleCard.tsx`는 저장값이 문자열 오류 등으로 기본값으로 해석되면 Reset을 비활성화하므로, 사용자가 잘못된 저장 키를 삭제할 수 없다. 키가 남은 기본값 상태에서도 Reset이 키를 삭제하는 장면을 검증하라."
+     ],
+     "diffChars": 47959,
+     "diffFiles": 8
+    },
+    {
+     "head": "2eeb0e74caf9",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`setItem` 실패 후 조정뿐 아니라 Reset도 기본 배율을 적용하는지 합성 시험으로 검증하라.",
+      "`setItem` 실패 후 다른 키의 `storage` 이벤트가 오면 `UiScaleBoot`가 `chosen`을 지우고 저장소에서 이전 값을 다시 읽으며 카드도 이전 값으로 돌아간다. 관련 키의 변경만 처리하도록 수정하고 해당 장면을 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleBoot.tsx`와 `UiScaleCard.tsx`는 `window.localStorage` getter 자체가 throw할 때 접근을 보호하지 않으며, `setItem`만 실패해도 변경 이벤트의 boot가 저장소를 다시 읽어 선택한 배율을 적용하지 못한다. 접근 실패와 쓰기 실패에서도 창 내 조정·Reset이 동작하도록 처리하고 각각 합성 시험을 추가하라.",
+      "`setItem` 실패 후 다른 키의 `storage` 이벤트가 오면 `UiScaleBoot`가 `chosen`을 지우고 저장소에서 이전 값을 다시 읽으며 카드도 이전 값으로 돌아간다. 관련 키의 변경만 처리하도록 수정하고 해당 장면을 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleBoot.tsx`와 `UiScaleCard.tsx`는 `window.localStorage` getter 자체가 throw할 때 접근을 보호하지 않으며, `setItem`만 실패해도 변경 이벤트의 boot가 저장소를 다시 읽어 선택한 배율을 적용하지 못한다. 접근 실패와 쓰기 실패에서도 창 내 조정·Reset이 동작하도록 처리하고 각각 합성 시험을 추가하라."
+     ],
+     "diffChars": 20135,
+     "diffFiles": 0
+    },
+    {
+     "head": "9ba696479871",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "직전 지적 #1·#4·#7은 여전히 열려 있다. 새 시험은 정책 수치의 단계 정합성만 계산하므로 실제 DOM에서 range의 기본값과 Reset 후 값이 1.125이고 표시가 112.5%인지 검증하지 못한다.",
+      "새 단계 정합성 시험은 명시된 정책값에서 `(1.125 - 0.85) / 0.05 = 5.5`인데 정수와의 차이가 1e-9 미만이라고 기대하므로 실패한다. 정책과 컨트롤의 기본값 표현 방식을 일치시킨 뒤 시험을 통과시켜라.",
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "새 단계 정합성 시험은 명시된 정책값에서 `(1.125 - 0.85) / 0.05 = 5.5`인데 정수와의 차이가 1e-9 미만이라고 기대하므로 실패한다. 정책과 컨트롤의 기본값 표현 방식을 일치시킨 뒤 시험을 통과시켜라.",
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라."
+     ],
+     "diffChars": 10701,
+     "diffFiles": 0
+    },
+    {
+     "head": "44e37494a034",
+     "reviewer": "reviewer-a",
+     "verdict": "fail",
+     "mustFix": [
+      "기존 결함이 열려 있다: 새 시험은 실제 `UiScaleCard`를 DOM에 렌더링하지 않고 test renderer의 props로 별도 range를 만들어 확인하며, 주석대로 jsdom도 step 스냅을 검증하지 않는다. 실제 컴포넌트를 DOM에 렌더링하고 기본·변경·Reset 후 입력값과 표시값을 관찰하며, step 적합성도 검증해야 통과한다.",
+      "기존 결함이 열려 있다: 기본값 1.125는 min 0.85, step 0.05의 유효 단계가 아니고 기존 단계 정합성 시험도 실패한다. 정책과 컨트롤의 표현을 일치시키고 112.5% 표시와 시험 통과를 확인하라.",
+      "직전 지적 #1·#4·#7은 여전히 열려 있다. 새 시험은 정책 수치의 단계 정합성만 계산하므로 실제 DOM에서 range의 기본값과 Reset 후 값이 1.125이고 표시가 112.5%인지 검증하지 못한다.",
+      "새 단계 정합성 시험은 명시된 정책값에서 `(1.125 - 0.85) / 0.05 = 5.5`인데 정수와의 차이가 1e-9 미만이라고 기대하므로 실패한다. 정책과 컨트롤의 기본값 표현 방식을 일치시킨 뒤 시험을 통과시켜라.",
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "새 단계 정합성 시험은 명시된 정책값에서 `(1.125 - 0.85) / 0.05 = 5.5`인데 정수와의 차이가 1e-9 미만이라고 기대하므로 실패한다. 정책과 컨트롤의 기본값 표현 방식을 일치시킨 뒤 시험을 통과시켜라.",
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "직전 지적 #1·#4·#7은 여전히 열려 있다. 새 시험은 정책 수치의 단계 정합성만 계산하므로 실제 DOM에서 range의 기본값과 Reset 후 값이 1.125이고 표시가 112.5%인지 검증하지 못한다.",
+      "새 단계 정합성 시험은 명시된 정책값에서 `(1.125 - 0.85) / 0.05 = 5.5`인데 정수와의 차이가 1e-9 미만이라고 기대하므로 실패한다. 정책과 컨트롤의 기본값 표현 방식을 일치시킨 뒤 시험을 통과시켜라.",
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "새 단계 정합성 시험은 명시된 정책값에서 `(1.125 - 0.85) / 0.05 = 5.5`인데 정수와의 차이가 1e-9 미만이라고 기대하므로 실패한다. 정책과 컨트롤의 기본값 표현 방식을 일치시킨 뒤 시험을 통과시켜라.",
+      "실제 DOM에서 range의 기본값과 Reset 후 값이 1.125로 유지되고 112.5%로 표시되는지 검증하라. 현재 테스트는 React test renderer의 props만 확인해 브라우저의 range 값 보정은 검증하지 못한다.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라.",
+      "`UiScaleCard.tsx`의 기본 1.125는 `min=0.85`, `step=0.05`인 HTML range의 유효 단계가 아니며 표시도 `Math.round`로 113%가 되어 실제 적용된 112.5%와 어긋난다. 기본값을 표현할 수 있는 컨트롤과 정확한 표시를 제공하고 실제 DOM에서 기본·Reset 상태를 검증하라."
+     ],
+     "diffChars": 9966,
+     "diffFiles": 0
+    }
+   ],
+   "prFiles": 9,
+   "mainTouches": 0,
+   "mainMergedSinceReview": false
+  }
+ ]
+}

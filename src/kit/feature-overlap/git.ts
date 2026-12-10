@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import { memoizeGit } from '../hq-git-offload/index.js';
 
 export interface GitRun { readonly status: number | null; readonly out: string }
 /** `input` = stdin (a `--batch` read) · `noLazyFetch` = never fetch a missing object from the promisor remote (repo.git is a
@@ -11,10 +12,21 @@ export interface GitRun { readonly status: number | null; readonly out: string }
 export interface GitCallOpts { readonly input?: string; readonly noLazyFetch?: boolean }
 export type GitRunner = (cwd: string, args: readonly string[], timeoutMs: number, opts?: GitCallOpts) => GitRun;
 
-export const spawnGit: GitRunner = (cwd, args, timeoutMs, opts) => {
+const spawnGitRaw: GitRunner = (cwd, args, timeoutMs, opts) => {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, // not-policy: a buffer size, not a knob
     ...(opts?.input !== undefined ? { input: opts.input } : {}), ...(opts?.noLazyFetch ? { env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } } : {}) });
   return { status: r.error ? null : r.status, out: String(r.stdout ?? '') };
+};
+
+// HQ-GIT-FETCH-OFFLOAD ②: a pure SHA-keyed read without stdin rides the shared git-read cache (kit/hq-git-offload).
+const memoRead = memoizeGit((cwd: string, args: readonly string[], timeoutMs: number, opts?: GitCallOpts) => {
+  const r = spawnGitRaw(cwd, args, timeoutMs, opts);
+  return { status: r.status, stdout: r.out, stderr: '' };
+});
+export const spawnGit: GitRunner = (cwd, args, timeoutMs, opts) => {
+  if (opts?.input !== undefined) return spawnGitRaw(cwd, args, timeoutMs, opts);
+  const r = memoRead(cwd, args, timeoutMs, opts);
+  return { status: r.status, out: r.stdout };
 };
 
 const SHA = /^[0-9a-f]{40}$/iu;
@@ -76,6 +88,17 @@ export function mergeTreeConflicts(git: GitRunner, repo: string, a: string, b: s
   return parseMergeTree(git(repo, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', a, b], timeoutMs));
 }
 
+/** TRAIN-MANAGER-HEAD-SYMBOLS: merge-tree of two heads is a function of the two shas alone — cached per ordered pair (a failed /
+ *  unknown exit is never cached · [] = merges clean is a real answer). Live 12-09 20:0x: 40 pairs ≈ 4 of an 8-minute tick. */
+export function cachedMergeTreeConflicts(git: GitRunner, repo: string, a: string, b: string, timeoutMs: number, cache: HeadFilesCache | null): string[] | null {
+  const key = `${a.toLowerCase()}:${b.toLowerCase()}`;
+  const cacheable = cache !== null && SHA.test(a) && SHA.test(b);
+  if (cacheable) { const hit = cache.get(key); if (hit) return [...hit]; }
+  const r = mergeTreeConflicts(git, repo, a, b, timeoutMs);
+  if (r && cacheable) cache.set(key, r);
+  return r;
+}
+
 const DECL = /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let|var|def)\s+([A-Za-z_$][\w$]*)/u;
 const METHOD = /^(?:(?:public|private|protected|static|readonly|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^={]+)?\{\s*$/u;
 
@@ -110,6 +133,18 @@ export function headSymbols(git: GitRunner, repo: string, base: string, head: st
   return d.status === 0 ? changedSymbols(d.out) : null;
 }
 
+/** TRAIN-MANAGER-HEAD-SYMBOLS (OP 12-09 20:0x KST): a head's changed symbols keyed by its sha alone — the diff is from the
+ *  merge-base, so a forward-moving main leaves it unchanged (the same rule as {@link prHeadFiles}). `cached` = answered without git
+ *  (the caller's symbol budget only pays for real git work). A failed read is never cached. */
+export function prHeadSymbols(git: GitRunner, repo: string, base: string, head: string, timeoutMs: number, cache: HeadFilesCache | null): { symbols: string[] | null; cached: boolean } {
+  const key = head.toLowerCase();
+  const cacheable = cache !== null && SHA.test(key);
+  if (cacheable) { const hit = cache.get(key); if (hit) return { symbols: [...hit], cached: true }; }
+  const symbols = headSymbols(git, repo, base, head, timeoutMs);
+  if (symbols && cacheable) cache.set(key, symbols);
+  return { symbols, cached: false };
+}
+
 export function hasCommit(git: GitRunner, repo: string, sha: string, timeoutMs: number): boolean {
   return git(repo, ['cat-file', '-e', `${sha}^{commit}`], timeoutMs).status === 0;
 }
@@ -132,6 +167,20 @@ export function localPrDiffFiles(git: GitRunner, repo: string, base: string, rev
   const r = git(repo, ['diff', '--name-only', `${base}...${rev}`], timeoutMs);
   if (r.status !== 0) return null;
   return [...new Set(r.out.split('\n').map(s => s.trim()).filter(Boolean))].sort();
+}
+
+/** TRAIN-MANAGER-HEAD-FILES (12-09 18:3x KST): a PR's changed files keyed by its HEAD sha alone. `base...rev` is the diff from the
+ *  merge-base, so a main that only moved forward (squash lands) leaves the answer unchanged — keying on (main, head) missed on
+ *  every land and re-ran one `git diff` per open PR each tick (~560 PRs · 11+ min under load · the train-manager tick outran its
+ *  30-min run timeout and its tick-lock). The cache is the caller's (TTL-bounded); a failed diff is never cached. */
+export interface HeadFilesCache { get(head: string): readonly string[] | undefined; set(head: string, files: readonly string[]): void }
+export function prHeadFiles(git: GitRunner, repo: string, base: string, rev: string, timeoutMs: number, cache: HeadFilesCache | null): string[] | null {
+  const key = rev.toLowerCase();
+  const cacheable = cache !== null && SHA.test(key);
+  if (cacheable) { const hit = cache.get(key); if (hit) return [...hit]; }
+  const files = localPrDiffFiles(git, repo, base, rev, timeoutMs);
+  if (files && cacheable) cache.set(key, files);
+  return files;
 }
 
 export function commitTimeMs(git: GitRunner, repo: string, rev: string, timeoutMs: number): number | null {

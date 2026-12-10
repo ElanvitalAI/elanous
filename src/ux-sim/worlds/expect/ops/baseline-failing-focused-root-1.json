@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BASELINE-FAILING-FOCUSED-ROOT-1": {
+      "expect": "green",
+      "greenSince": "2026-12-08 BASELINE-FAILING-FOCUSED-ROOT-1",
+      "reason": "Simulated land train verifies clean-main focused checks land cleanly and single-car focused failures are isolated to the culprit."
+    }
+  }
+}

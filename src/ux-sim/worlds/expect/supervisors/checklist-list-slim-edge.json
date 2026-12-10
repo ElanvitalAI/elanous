@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECKLIST-LIST-SLIM-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "JUD audit consumer records that history is unavailable without throwing."
+    }
+  }
+}

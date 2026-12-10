@@ -28,7 +28,7 @@ async function runSetup(state: SetupState = {}) {
   let doctorCalls = 0;
   const doctorFixCalls: string[][] = [];
   let currentProvider = state.provider;
-  let deniedSkills = state.deniedSkills ?? ['github', 'google-workspace', '1password', 'himalaya'];
+  let deniedSkills = state.deniedSkills ?? ['github', 'google-workspace', 'himalaya'];
   const files = new Map<string, string>();
   if (state.elanous) files.set('/home/fake/.elanous/auth.json', state.elanousAuth ?? ELANOUS_AUTH);
   if (state.codex) files.set('/home/fake/.codex/auth.json', state.codexAuth ?? CODEX_AUTH);
@@ -307,7 +307,6 @@ describe('setup CLI', () => {
       const bodies: Partial<Record<SkillCli, string>> = {
         gh: `exit 1`,
         gws: `printf '%s\\n' '{"token_valid":true}'`,
-        op: `exit 1`,
         himalaya: `exit 0`,
       };
       for (const [cli, body] of Object.entries(bodies)) {
@@ -321,21 +320,20 @@ describe('setup CLI', () => {
       expect(report.writes).toEqual([]);
       expect(report.text).toContain('gh: found=yes / enabled=no / skipped (not authenticated)');
       expect(report.text).toContain('gws: found=yes / enabled=no / skipped (not enabled; run setup to apply)');
-      expect(report.text).toContain('op: found=yes / enabled=no / skipped (not authenticated)');
       expect(report.text).toContain('himalaya: found=yes / enabled=yes / enabled');
       expect(report.text).toContain('public GitHub repository reads remain available without login');
 
       const applied = await runSetup({ cliPath: path, deniedSkills: previous, provider: 'openai-codex', nonInteractive: false, yes: true });
-      expect(applied.deniedSkills).toEqual(['my-private-skill', 'github', '1password']);
+      expect(applied.deniedSkills).toEqual(['my-private-skill', 'github']);
       expect(applied.writes).toHaveLength(1);
       expect(applied.text).toContain('gws: found=yes / enabled=yes / enabled');
       expect(applied.text).toContain('gh: found=yes / enabled=no / skipped (not authenticated)');
       expect(applied.deniedSkills).not.toContain('omni-digest');
       expect(applied.text).not.toContain('skipped (SECRET');
       expect(readFileSync(calls, 'utf8').trim().split('\n')).toEqual([
-        'gh auth status', 'gws auth status', 'op whoami', 'himalaya account check',
-        'gh auth status', 'gws auth status', 'op whoami', 'himalaya account check',
-        'gh auth status', 'gws auth status', 'op whoami', 'himalaya account check',
+        'gh auth status', 'gws auth status', 'himalaya account check',
+        'gh auth status', 'gws auth status', 'himalaya account check',
+        'gh auth status', 'gws auth status', 'himalaya account check',
       ]);
       const again = await runSetup({ cliPath: path, deniedSkills: applied.deniedSkills, provider: 'openai-codex', nonInteractive: false, yes: true });
       expect(again.writes).toEqual([]);
@@ -379,7 +377,7 @@ describe('setup CLI', () => {
     const path = mkdtempSync(join(tmpdir(), 'setup-empty-path-'));
     try {
       const report = await runSetup({ cliPath: path, provider: 'openai-codex' });
-      for (const cli of ['gh', 'gws', 'op', 'himalaya']) {
+      for (const cli of ['gh', 'gws', 'himalaya']) {
         expect(report.text).toContain(`${cli}: found=no / enabled=no / skipped (not on PATH)`);
       }
       expect(report.writes).toEqual([]);

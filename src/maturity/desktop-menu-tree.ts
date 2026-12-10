@@ -27,6 +27,12 @@ export interface DesktopRailEntry extends DesktopMenuEntry {
   readonly shortcut?: string;
   /** The icon name the rail draws (an action item has no screen icon to borrow). */
   readonly icon?: string;
+  /** DESKTOP-RAIL-EMOJI-MENU — the glyph the rail draws in place of an icon. */
+  readonly emoji?: string;
+  /** Drawn, greyed and inert on the rail (a click or Enter does nothing); the route itself stays reachable. */
+  readonly disabled?: boolean;
+  /** An older destination kept inside a top rail item (its id) — listed under it, never its own rail row. */
+  readonly inside?: string;
 }
 export interface DesktopAppMenuEntry extends DesktopMenuEntry {
   readonly route: `/${string}`;
@@ -112,8 +118,18 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
       ...(action ? { action } : {}),
       ...(doc.shortcut !== undefined ? { shortcut: text(doc.shortcut, `${field}.shortcut`) } : {}),
       ...(doc.icon !== undefined ? { icon: text(doc.icon, `${field}.icon`) } : {}),
+      ...(doc.emoji !== undefined ? { emoji: text(doc.emoji, `${field}.emoji`) } : {}),
+      ...(doc.disabled !== undefined ? { disabled: typeof doc.disabled === 'boolean' ? doc.disabled : fail(`${field}.disabled`, 'must be true or false') } : {}),
+      ...(doc.inside !== undefined ? { inside: text(doc.inside, `${field}.inside`) } : {}),
     };
   }), 'rail');
+  for (const item of rail) {
+    if (item.inside === undefined) continue;
+    const parent = rail.find((candidate) => candidate.id === item.inside);
+    if (!parent) fail(`rail (${item.id}).inside`, `«${item.inside}» is not a rail id`);
+    if (parent!.inside !== undefined || parent!.action) fail(`rail (${item.id}).inside`, `«${item.inside}» must be a top rail screen (not an action, not itself inside another)`);
+    if (item.action) fail(`rail (${item.id}).inside`, 'an action item cannot sit inside another item');
+  }
   const menu = uniqueIds(list(doc.menu, 'menu').map((item, index) => {
     const field = `menu[${index}]`;
     return { ...entry(item, field), route: route(record(item, field).route, `${field}.route`), accelerator: text(record(item, field).accelerator, `${field}.accelerator`) };
@@ -124,7 +140,7 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
     accelerators.add(item.accelerator);
   }
   const defaultRoute = route(doc.default_route, 'default_route');
-  if (!rail.some((item) => !item.action && item.route === defaultRoute && item.visible)) fail('default_route', `«${defaultRoute}» must be a visible rail route`);
+  if (!rail.some((item) => !item.action && !item.disabled && item.route === defaultRoute && item.visible)) fail('default_route', `«${defaultRoute}» must be a visible rail route`);
   const chrome = uniqueIds(list(doc.chrome, 'chrome').map((item, index) => entry(item, `chrome[${index}]`)), 'chrome');
   const chats = record(doc.chats, 'chats');
   if (chats.group_by !== 'project') fail('chats.group_by', 'must be project');
@@ -182,6 +198,45 @@ export function desktopRailShown(tree: DesktopMenuTree, href: string, context: D
 export function desktopRailScreen(tree: DesktopMenuTree, href: string): DesktopRailEntry | undefined {
   const path = href.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') || '/';
   return tree.rail.find((candidate) => !candidate.action && candidate.route === path);
+}
+
+export interface DesktopRailRow {
+  readonly entry: DesktopRailEntry;
+  /** Older destinations kept inside this item (Figma E), shown to this viewer, in the policy's order. */
+  readonly inside: readonly DesktopRailEntry[];
+}
+
+/**
+ * DESKTOP-RAIL-EMOJI-MENU — the rail as the person sees it: top rows (screens and actions) in the policy's order, each with
+ * the older destinations kept inside it, split into the top block and the bottom block (Settings). A row's `inside` is
+ * empty when none of its inside entries is shown. An inside entry whose parent is hidden is not shown either.
+ */
+export function desktopRailRows(tree: DesktopMenuTree, context: DesktopMenuContext): { readonly top: readonly DesktopRailRow[]; readonly bottom: readonly DesktopRailRow[] } {
+  const rows = tree.rail
+    .filter((item) => item.inside === undefined && desktopEntryShown(item, context))
+    .map((entry) => ({ entry, inside: tree.rail.filter((child) => child.inside === entry.id && desktopEntryShown(child, context)) }));
+  return { top: rows.filter((row) => row.entry.position === 'top'), bottom: rows.filter((row) => row.entry.position === 'bottom') };
+}
+
+/** The top rail item a route belongs to — itself, or the item it is kept inside (for the rail's «you are here»). */
+export function desktopRailOwner(tree: DesktopMenuTree, href: string): DesktopRailEntry | undefined {
+  const screen = desktopRailScreen(tree, href);
+  if (!screen) return undefined;
+  return screen.inside === undefined ? screen : tree.rail.find((item) => item.id === screen.inside);
+}
+
+/**
+ * What a click on a rail row does — the one answer DesktopRail draws and the sim scene walks: inert (disabled) · an action
+ * on its page · a link. Chat opens the cells page in Chat mode, Apps keeps the project, Utilities opens its first utility.
+ */
+export type DesktopRailTarget = { readonly kind: 'none' } | { readonly kind: 'action'; readonly action: DesktopRailAction; readonly route: `/${string}` } | { readonly kind: 'link'; readonly href: string };
+export function desktopRailTarget(entry: DesktopRailEntry, where: { readonly project?: string | null; readonly firstUtilityHref?: string | null; readonly modeQuery?: string } = {}): DesktopRailTarget {
+  if (entry.disabled) return { kind: 'none' };
+  if (entry.action) return { kind: 'action', action: entry.action, route: entry.route };
+  if (entry.route === '/chat') return { kind: 'link', href: `/chat/?${where.modeQuery ?? 'mode'}=chat` };
+  if (entry.route === '/apps') return { kind: 'link', href: where.project ? `/apps?project=${encodeURIComponent(where.project)}` : '/apps' };
+  if (entry.route === '/utility') return { kind: 'link', href: where.firstUtilityHref ?? '/utility' };
+  return { kind: 'link', href: entry.route };
 }
 
 /** DESKTOP-BROWSER-RAIL — the rail's action items (Browser …) shown to this viewer, in the policy's order. */

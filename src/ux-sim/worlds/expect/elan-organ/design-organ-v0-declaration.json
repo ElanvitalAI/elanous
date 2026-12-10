@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-08",
       "reason": "Live elanous-design organ loads with zero errors, resolves existing templates and verbs, and maps all task brains to codex-only without a Claude path."
+    },
+    "elan-organ/DESIGN-ORGAN-V0-2-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "A single design unit passes formation (convene · channel · elect), captain decomposition (the mission line becomes three role units each split to its own task Elan), and dissolution (dissolve · close-channel · dormant) via the actual organTick on the live elanous-design declaration."
     }
   }
 }

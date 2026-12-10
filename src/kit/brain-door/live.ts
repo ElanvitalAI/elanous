@@ -57,6 +57,17 @@ export interface DoorIo {
   gradeSteps(grade: string): readonly string[];
   append(fact: BrainFact): void;
   card?(key: string, owner: string, detail: string): void;
+  /** REMOTE-CODEX-ACCOUNT-ROWS: the account a host's live OAuth lease gives this provider (the owner pushes ONE access mirror per
+   *  host) · null = no live lease (the host's own sign-in = default). */
+  leasedAccount?(host: string, provider: string, nowMs: number): string | null;
+}
+
+/** REMOTE-CODEX-ACCOUNT-ROWS (12-09 21:3x P0): the newest live lease of `provider` to `host` names the account that host thinks
+ *  with · null = none. Pure over the lease ledger rows (revoked / expired rows are not live). */
+export function liveLeaseAccount(rows: ReadonlyArray<{ provider: string; account: string; target: { kind: string; host?: string }; issuedAt: number; expiresAt: number; revokedAt?: number }>,
+  host: string, provider: string, nowMs: number): string | null {
+  const live = rows.filter(r => r.provider === provider && r.target.kind === 'host' && r.target.host === host && r.revokedAt === undefined && nowMs < r.expiresAt);
+  return live.sort((a, b) => b.issuedAt - a.issuedAt)[0]?.account ?? null;
 }
 
 export interface ReportIn {
@@ -132,7 +143,10 @@ export class BrainDoor {
           (row.signedIn !== true && !row.lastOkAt)) return [];
       if (row.account === '*' && rows.some(r => r.host === host && r.provider === row.provider &&
           r.account === 'default' && r.factAccount === r.account)) return [];
-      const account = row.account === '*' ? 'default' : row.account;
+      // REMOTE-CODEX-ACCOUNT-ROWS (12-09 21:3x P0 · msb1/minim5 carried only the host `*` fact → «default» → codex:default 100%
+      // → no terra on any remote host while their live lease was `third` at 25%): a host-level fact thinks with the account its
+      // live lease names, not «default».
+      const account = row.account === '*' ? this.io.leasedAccount?.(host, row.provider, this.io.now()) ?? 'default' : row.account;
       if (candidate.accounts.length && !candidate.accounts.includes(account)) return [];
       const window = rows.find(r => r.host === host && r.provider === row.provider && r.account === account) ?? row;
       if (requireMeasuredWindow && window.usedPercent === null) return [];
@@ -284,6 +298,13 @@ export function liveDoorIo(stateRoot?: string): DoorIo {
       try { return (require('../../loop-agent/role-llm.js') as typeof import('../../loop-agent/role-llm.js')).loopVoicePolicy().grades[grade] ?? []; } catch { return []; }
     },
     append: (fact) => rl.recordBrainObservation(fact, ledgerPath),
+    leasedAccount(host, provider, nowMs) {
+      try {
+        const ls = require('../../secret/lease-store.js') as typeof import('../../secret/lease-store.js');
+        const root = stateRoot ?? (require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js')).elanousStateRoot();
+        return liveLeaseAccount(ls.readLeaseRecords(ls.secretLeaseStorePath(root)), host, provider, nowMs);
+      } catch { return null; }
+    },
     card(key, owner, detail) {
       const root = stateRoot ?? (require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js')).elanousStateRoot();
       (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).raiseCard(root, key, owner, 'GUARDIAN', detail, new Date());

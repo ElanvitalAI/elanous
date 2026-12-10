@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-PROJECTION-SECURITY-FIELD": {
+      "expect": "green",
+      "reason": "REVIEW-PROJECTION-SECURITY-FIELD-1: real review entrypoint always writes securityFindings (even when []) plus ledgerId/reviewId equal to stage-ledger/review row and preserves E1 out-of-condition behavior.",
+      "greenSince": "2026-12-10 REVIEW-PROJECTION-SECURITY-FIELD-1"
+    }
+  }
+}

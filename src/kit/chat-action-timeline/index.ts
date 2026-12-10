@@ -127,11 +127,7 @@ export function expandInPlace(view: ChatWorkView, sessionId: string): ChatWorkVi
 /** The real stop: one request through the one stop door (agent/stop-request.ts) for this body's session. */
 export type StopPort = (sessionId: string, reason: string) => Promise<{ readonly stopped: boolean; readonly alreadyEnded: boolean }>;
 
-export const stopDoorPort = (who: string): StopPort => async (sessionId, reason) => {
-  const { requestStop } = await import('../../agent/stop-request.js');
-  const { outcome } = await requestStop({ who, target: sessionId, reason });
-  return { stopped: outcome.stopped, alreadyEnded: outcome.alreadyEnded };
-};
+// The server-side port lives in ./stop-door.ts — this module is bundled into the PWA, which cannot resolve agent/stop-request.
 
 /** Stop pressed on a running card: the port asks the session to stop; the card reads Stopped only when it did (or had ended). */
 export async function stopCard(view: ChatWorkView, sessionId: string, port: StopPort, reason = 'stopped from chat work view'): Promise<ChatWorkView> {

@@ -70,10 +70,10 @@ describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean ·
   test('every shipped agent.yaml lints ok (9: 8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary ⊕ steward-mail OP-CHIEF-OF-STAFF ⊕ admin ADMIN-STEWARD-LOOP ⊕ review-loop JUD-LOOP-REVIEW = 11 · land-steward absorbed into train-manager 12-01 = 10) · the guardian declares 8 subs with detectors (+ 기준선관 STATE-CONVERGE 12-01)', () => {
     const root = join(REPO, 'graphs', 'loop-agents');
     const ids = readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
-    expect(ids).toEqual(['admin', 'brd', 'dsp', 'gate-desk', 'guardian', 'judge-butler', 'memory-steward', 'mk-super-agent', 'rail-canary', 'release-rocket', 'review-loop', 'run-doctor', 'steward-mail', 'tc-super-agent', 'train-manager', 'ux-super-agent']); // ⊕ brd (BRD-LOOP-AGENT) ⊕ memory-steward · hand-steward → dsp (DSP-RENAME) ⊕ gate-desk/mk-super-agent/tc-super-agent/ux-super-agent (OP-PHASE-SUBSCRIBERS #41925 · COS-CALIBRATE-AUTO-ADOPT #42005)
+    expect(ids).toEqual(['admin', 'bottleneck-doctor', 'brd', 'dsp', 'fed-auditor', 'gate-desk', 'guardian', 'judge-butler', 'memory-steward', 'mk-super-agent', 'rail-canary', 'release-rocket', 'review-loop', 'run-doctor', 'steward-mail', 'tc-super-agent', 'train-manager', 'ux-super-agent']); // ⊕ brd (BRD-LOOP-AGENT) ⊕ memory-steward · hand-steward → dsp (DSP-RENAME) ⊕ gate-desk/mk-super-agent/tc-super-agent/ux-super-agent (OP-PHASE-SUBSCRIBERS #41925 · COS-CALIBRATE-AUTO-ADOPT #42005) ⊕ bottleneck-doctor·fed-auditor (main drift — 목록 동기화 · land-steward dir has no agent.yaml)
     for (const id of ids) { const r = lintSupervisor(id, root, { parity: true }); expect(`${id}:${r.ok}:${r.errors.join('|')}`).toBe(`${id}:true:`); }
     // LOOP-AGENT-DEMOTE (D18): the guardian owns four demoted graphs ⊕ the hand pool — each names loop:guardian@1 back (the lint checked the pair) · res-planner leads (OP-PHASE-LEDGER #41553)
-    expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 7)).toEqual(['res-planner', 'plugin-scout', 'watchers-check-agent', 'silence-watch-agent', 'macrophage-agent', 'fed-analyst-agent', 'hand-pool']);
+    expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 7)).toEqual(['cos-capacity', 'receipt-ledger-rollup', 'res-planner', 'plugin-scout', 'watchers-check-agent', 'silence-watch-agent', 'macrophage-agent']);
     const def = guardianDef();
     expect(def.source).toBe('agent.yaml');
     expect(def.subs.map(s => `${s.id}:${s.name}:${s.everyMin}:${s.ttlMin}`)).toEqual(['pulse:맥박:15:5', 'lease:임대관:15:10', 'fuel:연료관:30:5', 'keys:열쇠지기:60:5', 'macrophage:대식세포:15:10', 'patrol:순찰대:30:10', 'post:우체국·레일지기:30:5', 'host-baseline:기준선관:60:10', 'neuron:신경:2:5', 'vm:VM 감각:10:5']);
@@ -242,5 +242,49 @@ describe('KNOWHOW · RETRO · VOICE — v3 hooks on the guardian pulse', () => {
     expect(lkg.errors.at(-1)).toBe('last-known-good predates 1 policy key(s) — merged from the shipped agent.yaml: fuel_pace_min_window_min');
     expect(gp('fuel_pace_min_window_min')).toBe(15);
     expect(() => gp('no_such_policy_key')).toThrow('guardian policy no_such_policy_key unavailable (last-known-good');
+  });
+
+  test('ELAN-GAP-GUARDIAN: 9 baseline drifts offer host-converge and a pick moves the KPI', () => {
+    const h = harness();
+    const hosts = ['minim5', 'msb1', 'minih', 'mbp'];
+    const named = ['minim5:remote-codex-access-only-zshenv', 'minim5:remote-codex-access-only-launchctl', 'minim5:els-server-installed', 'msb1:remote-codex-access-only-zshenv', 'msb1:remote-codex-access-only-launchctl', 'msb1:els-server-installed', 'minih:colorterm-zshenv', 'mbp:colorterm-zshenv', 'hq:colorterm-zshenv'];
+    const converge = () => ({
+      exec: (t: { id: string }, program: string) => {
+        const raw = program.match(/ARGS = '([^']+)'/)?.[1] ?? '';
+        const args = JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) as { op?: string; senses?: Array<{ file?: string }> };
+        if (args.op === 'senses' && Array.isArray(args.senses)) {
+          return JSON.stringify({ values: args.senses.map(s => {
+            const blob = JSON.stringify(s);
+            const item = named.find(k => k.startsWith(`${t.id}:`))?.split(':')[1] ?? '';
+            const hit = !!item && blob.includes(item);
+            if (!hit) {
+              if (blob.includes('absent')) return null;
+              if (blob.includes('dirs')) return 0;
+              if (blob.includes('count')) return 1;
+              if (blob.includes('true')) return true;
+              if (blob.includes('contains') || blob.includes('ProgramArguments')) return '--http';
+              return 'truecolor';
+            }
+            return null;
+          }) });
+        }
+        return JSON.stringify({ ok: true, value: 'ok', line: 'fixed' });
+      },
+      ledgerHosts: () => hosts,
+      selfHost: () => 'hq',
+      appendLedger: () => {},
+    });
+    const first = runResidentPulse({ ...h.deps(T0), converge });
+    const choices = first.elan?.facet.organChoices.filter(c => c.action === 'host-converge') ?? [];
+    expect(choices.length).toBeGreaterThanOrEqual(9);
+    expect(choices.some(c => c.target.startsWith('minim5:')) && choices.some(c => c.target.startsWith('msb1:'))).toBe(true);
+    const before = first.elan?.facet.kpis.find(k => k.name === 'host_baseline_drift')?.reading;
+    expect(before && before.kind === 'value' && before.value >= 9).toBe(true);
+    mkdirSync(join(h.root, 'loop-agents', 'guardian'), { recursive: true });
+    writeFileSync(join(h.root, 'loop-agents', 'guardian', 'elan-picks.json'), JSON.stringify({ at: at(61).toISOString(), picks: choices.slice(0, 1) }));
+    const picked = choices[0]!;
+    const second = runResidentPulse({ ...h.deps(new Date(at(61).getTime() + 1000)), converge });
+    expect(second.elan?.ranPicks.some(p => p.startsWith(`host-converge ${picked.target}`) && p.includes(' → ok '))).toBe(true);
+    expect(second.elan?.facet.pickResults[`${picked.action}:${picked.target}`]?.ok).toBe(true);
   });
 });

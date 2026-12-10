@@ -54,6 +54,7 @@ card:
   actions:
     - review
     - settle
+    - slot-reclaim
     - waiver-card
     - over-cap-note
   wake_events:
@@ -73,6 +74,11 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request
   # first asked longer ago than this is no longer served (the train re-reads its holds every backoff; a forgotten head draws nothing).
   train_request_max_age_min: 720
+  # LOOP-TICK-BUDGET-INCREMENTAL (12-09 death root): identity facts (git) are measured only for waits whose heads changed, inside the
+  # tick budget (graphs/policies/loop-tick-budget.yaml) · kept in <home>/identity-memo.json · a head's identity is immutable while its
+  # merge-base with main holds — re-measured after this long (an unmeasured head after the miss TTL).
+  identity_memo_ttl_min: 180
+  identity_memo_miss_ttl_min: 10
   priority_p0_first: 1
   priority_train_asks_first: 1
   # Review starts use the stage-slots ledger. This budget applies to other actions.
@@ -128,7 +134,7 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
   contract:
     organs:
-      review_waiting: [review, settle, waiver-card, over-cap-note]
+      review_waiting: [review, settle, slot-reclaim, waiver-card, over-cap-note]
       review_capsule_success_ratio: [capsule-scale]
     graph_organs:
       capsule-scale: { graph: review-loop-agent, file: organs/capsule-scale.json }
@@ -211,3 +217,6 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
+capabilities:
+  - { verbs: [review, triage, reroute-reviewer], domains: [review, pr.security4], doors: [self.review, waiver-card], kpis: [review_waiting, review_capsule_success_ratio] }

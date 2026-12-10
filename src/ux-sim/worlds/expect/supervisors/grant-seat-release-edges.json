@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRANT-SEAT-RELEASE-EDGES": {
+      "expect": "green",
+      "reason": "Grant seat release/undo/pending-mint/hash-only sync retry edges are covered and verified.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

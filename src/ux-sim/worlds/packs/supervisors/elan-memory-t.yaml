@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-MEMORY-T
+    module: src/ux-sim/sim-world/supervisors/elan-memory-t.ts

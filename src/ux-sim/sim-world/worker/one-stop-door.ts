@@ -36,7 +36,7 @@ function world(ctx: SimWorldScenarioContext, name: string, state: { agent: strin
   const shells = { get: (id: string) => (id === shellId ? handle : undefined) } as never;
   const agentDoor: StopDoor = async (id, req) =>
     (await dispatchAgentStop({ taskId: id, reason: req.reason }, { registry, ...(req.requester ? { requester: req.requester } : {}), ledger: false })).stop!;
-  const doors: Record<StopTargetKind, StopDoor> = {
+  const doors: Partial<Record<StopTargetKind, StopDoor>> = {
     agent: agentDoor, task: agentDoor,
     shell: async (id, req) => (await dispatchShellKill({ id }, shells, req.requester, { ledger: false })).stop!,
     capsule: (id, req) => stopDetachedShellCapsuleOutcome(id, req.requester, { ledger: false }),

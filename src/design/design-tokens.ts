@@ -169,6 +169,37 @@ export interface DesignTokenReport {
   readonly contrastPairs: DeclaredPairs;
 }
 
+export interface ReversedProjectToken {
+  readonly name: string;
+  readonly value: string;
+  readonly file: string;
+}
+
+const PROJECT_TOKEN = /(--[A-Za-z0-9_\u{80}-\u{10FFFF}-]+)\s*:\s*([^;{}]+);/gu;
+
+/**
+ * Recover declared custom properties from project style text.
+ * The caller passes file text it already read. This function does not open
+ * the network, and a value that is not a custom-property declaration is not
+ * a token.
+ */
+export function reverseProjectTokens(
+  files: readonly { readonly path: string; readonly text: string }[],
+): ReversedProjectToken[] {
+  const out: ReversedProjectToken[] = [];
+  const seen = new Set<string>();
+  for (const file of files) {
+    for (const match of file.text.matchAll(PROJECT_TOKEN)) {
+      const name = match[1];
+      const value = match[2].trim();
+      if (value === '' || seen.has(name)) continue;
+      seen.add(name);
+      out.push({ name, value, file: file.path });
+    }
+  }
+  return out;
+}
+
 export function reportDesignTokens(document: string): DesignTokenReport {
   const palette = readTokenSection(document, PALETTE_HEADING);
   const typography = readTokenSection(document, TYPOGRAPHY_HEADING);

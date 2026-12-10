@@ -1,15 +1,17 @@
 /**
  * `eln land rail-watch` — post-rail regression watch (src/land-graph/rail-watch.ts). The trigger graph
  * graphs/triggers/rail-watch.yaml runs it every 10 min; it does work only on the first tick after a new rail.
- * Read-only toward GitHub and git (one `git log` on the HQ clone): it never reverts — the card carries the revert command.
+ * Read-only toward GitHub and git (one `git log` on the HQ clone): it never reverts a PR — the card carries the revert command.
+ * RAIL-WATCH-ROLLBACK: a confirmed regression of a RAIL install rolls the installed build back (graphs/policies/rail-watch.yaml).
  */
 import type { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { landingOwner } from '../org/land-authority.js';
-import { installJsonCommit, parseSuspects, SMOKES, tickRailWatch, type RailWatchDeps, type SmokeResult } from '../land-graph/rail-watch.js';
-import { defaultInstallRoot } from './self-update.js';
+import { installJsonCommit, parseSuspects, SMOKES, tickRailWatch, type RailWatchDeps, type RailWatchRollbackPolicy, type SmokeResult } from '../land-graph/rail-watch.js';
+import { defaultInstallRoot, rollbackDevInstall } from './self-update.js';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolveLandRepo } from './land-graph-cli.js';
 import { homedir } from 'node:os';
 
@@ -27,6 +29,22 @@ export function runSmokesWith(bin: string, runtime = process.execPath, timeoutMs
 
 /** CLI of the installed build (<install root>/current/node_modules/elanous/bin/elanous.mjs). */
 export const installedBin = (root = defaultInstallRoot()): string => join(root, 'current', 'node_modules', 'elanous', 'bin', 'elanous.mjs');
+
+/** graphs/policies/rail-watch.yaml `rollback:` — unreadable or malformed = no rollback (card only), never a guess. */
+export function loadRailWatchRollbackPolicy(path = join(import.meta.dir, '../../graphs/policies/rail-watch.yaml')): RailWatchRollbackPolicy | undefined {
+  try {
+    const { parse } = require('yaml') as typeof import('yaml');
+    const r = ((parse(readFileSync(path, 'utf8')) ?? {}) as { rollback?: Record<string, unknown> }).rollback ?? {};
+    const n = (k: string): number => { const v = r[k]; if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(k); return v; };
+    if (typeof r.enabled !== 'boolean' || typeof r.rail_source_pattern !== 'string' || !r.rail_source_pattern) return undefined;
+    new RegExp(r.rail_source_pattern);
+    return { enabled: r.enabled, confirmReads: n('confirm_reads'), maxPerDay: n('max_per_day'), cooldownMin: n('cooldown_min'), verifyMin: n('verify_min'), railSourcePattern: r.rail_source_pattern };
+  } catch { return undefined; }
+}
+
+const installSourceOf = (root: string): string | null => {
+  try { const p = join(root, 'install.json'); if (!existsSync(p)) return null; const v = (JSON.parse(readFileSync(p, 'utf8')) as { source?: unknown }).source; return typeof v === 'string' ? v : null; } catch { return null; }
+};
 
 export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWatchDeps {
   const repo = resolveLandRepo({ defaultRoot: join(homedir(), 'elanous-hq', 'repo.git') });
@@ -49,12 +67,15 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
       try { store.post({ from: 'rail-watch', to, kind: 'info', body } as Parameters<typeof store.post>[0]); } finally { store.close(); }
     },
     recipients: [...new Set([landingOwner(), 'OP'])],
+    ...(() => { const p = loadRailWatchRollbackPolicy(); return p ? { rollbackPolicy: p } : {}; })(),
+    installSource: () => installSourceOf(defaultInstallRoot()),
+    rollback: () => { const r = rollbackDevInstall(); return r.ok ? { ok: true as const, to: r.record.commit ?? null } : { ok: false as const, reason: r.reason }; },
     ...over,
   };
 }
 
 export function registerRailWatch(land: Command, deps: () => RailWatchDeps = () => defaultRailWatchDeps()): void {
-  land.command('rail-watch').description('Post-rail regression watch: smoke the installed build once per rail · card suspects + revert commands (never reverts)')
+  land.command('rail-watch').description('Post-rail regression watch: smoke the installed build once per rail · confirmed regression of a rail install → roll back to the previous build ⊕ Rx · card suspects + revert commands')
     .option('--json').action((o: { json?: boolean }) => {
       try {
         const r = tickRailWatch(deps());

@@ -202,7 +202,8 @@ export function requestChatStop(win: { dispatchEvent(e: Event): boolean; CustomE
   win.dispatchEvent(new Ctor(CHAT_STOP_EVENT, { detail: { from: 'browser-widget' } }));
 }
 
-/** The line the widget writes for the desktop (it shows the side browser on the agent's tab). */
-export function browserWidgetLine(kind: 'expand'): string {
+/** The line the widget writes for the desktop: «expand» shows the side browser on the agent's tab · «cover» / «uncover»
+ *  (DESKTOP-HTML-WIDGET-INLINE-RENDER W3) = a chat card went full screen: the side browser steps aside until it comes back. */
+export function browserWidgetLine(kind: 'expand' | 'cover' | 'uncover'): string {
   return `${BROWSER_WIDGET_LINE}${JSON.stringify({ kind })}`;
 }

@@ -1,3 +1,4 @@
+import { contractReviewEvidence } from '../kit/requirement-judge/contract-review.js';
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
 import { readSimSummaries, SIM_E4_PREFIX, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import type { Job } from '../kit/gate-desk/index.js';
@@ -30,6 +31,7 @@ import { collectPrFacts, type CollectorDeps } from './collector.js';
 import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { GREEN_RULES } from './done-when.js';
 import type { CellIn } from './done-when.js';
+import { liveSecurityReviewState } from '../land-graph/security-review-policy.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
 import type { VoiceInbox, VoiceLlm, VoiceMessage } from './voice.js';
 
@@ -55,7 +57,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   };
   const cells: CellIn[] = items.map(i => {
     const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat;
-    return { id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
+    return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
   });
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
   const lg = require('../land-graph/land-graph.js') as typeof import('../land-graph/land-graph.js');
@@ -72,6 +74,23 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   const deskStore = deskLive.liveDeskStore(stateRoot);
   let kinds: ReturnType<typeof deskLive.loadJobKinds> | undefined;
   const deskKinds = () => kinds ??= deskLive.loadJobKinds();
+  // SMART-RECEIPT-ONE stale-overlap: main's changes since the facts' main ∩ the PR's own files (diff merge-base(main, head)..head).
+  // File sets are memoised per wake (a merged head's own files and a main range never change); unreadable = null (re-measure).
+  const ownFiles = new Map<string, Set<string> | null>();
+  const mainFiles = new Map<string, Set<string> | null>();
+  const names = (args: string[]): Set<string> | null => {
+    const r = gitAt(HQ_REPO_DIR)(['diff', '--name-only', '--no-renames', ...args]);
+    return r.status === 0 ? new Set(r.stdout.split('\n').map(l => l.trim()).filter(Boolean)) : null;
+  };
+  const prFactsOverlap = (_pr: number, head: string, fromMain: string, toMain: string): boolean | null => {
+    if (!ownFiles.has(head)) ownFiles.set(head, names([`${toMain}...${head}`]));
+    const k = `${fromMain}..${toMain}`;
+    if (!mainFiles.has(k)) mainFiles.set(k, names([fromMain, toMain]));
+    const own = ownFiles.get(head); const moved = mainFiles.get(k);
+    if (!own || !moved) return null;
+    for (const f of own) if (moved.has(f)) return true;
+    return false;
+  };
   const envelope = createPrFactsPort({
     home: butlerHome(stateRoot),
     inputs: () => {
@@ -81,6 +100,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     desk: () => ({ store: deskStore, kinds: deskKinds() }),
     by: BUTLER_SEAT,
     prefetchMax: GREEN_RULES.prMetaFetchPerTick,
+    overlap: prFactsOverlap,
     log: (outcome, row) => {
       try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.pr-facts', outcome, row); }
       catch { /* observation only */ }
@@ -96,6 +116,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   }
   const prs = cells.filter(c => c.status === 'yellow' || (simJobs.has(c.id) && c.evidence?.includes(SIM_E4_PREFIX)))
     .flatMap(c => evidencePrRefs(c.evidence ?? '')).filter(pr => triage.merged.has(pr));
+  const contractPrs = new Set(cells.filter(c => c.contract).flatMap(c => evidencePrRefs(c.evidence ?? '')));
   const collectorDeps: CollectorDeps = {
     envelope, merged: triage.merged, landedHead: pr => landed.get(pr) ?? null, cacheDir: butlerHome(stateRoot),
     cells: items, pipelineCells: binding.pipeline!, ...(binding.trail ? { trail: binding.trail } : {}), metaFetchPerTick: GREEN_RULES.prMetaFetchPerTick,
@@ -132,7 +153,11 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       return receiptDeltaVerdict({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) });
     },
     security: (pr, head) => landDeps.security(pr, head),
+    contractReview: (pr, head) => contractPrs.has(pr)
+      ? contractReviewEvidence(stateRoot, pr, head) : { reviewCoreClear: false, securityClear: false },
     ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
+    // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x): post-land = an unreviewed security-4 path does not hold the green sign.
+    securityPostLand: () => liveSecurityReviewState(new Date()).advisory,
   };
   // JUDGE-COLLECT-BUDGET: the tick's view pass is budgeted (stalest first · past the budget the last facts carry); the fresh read
   // before a sign (freshFacts below) is not — a carried fact never signs on its own
@@ -163,10 +188,10 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   };
   const ports: ButlerPorts = {
     memory, merged: new Set(triage.merged.keys()),
-    sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion'>, attribution); },
+    sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
-    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; const c = { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; return withSimE4(c, () => freshFacts(c)); },
+    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; const c = { id: i.id, title: i.title, status: i.status, contract: i.contract, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; return withSimE4(c, () => freshFacts(c)); },
     simLinks: {
       cells: () => [...simJobs.keys()],
       // every required scene's receipt is linked (one per tick) — null once all desk-backed lines are on the cell

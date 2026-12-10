@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: READBACK-BUSY-HAND-FALSE-INCIDENT
+    module: src/ux-sim/sim-world/supervisors/readback-busy-hand-false-incident.ts

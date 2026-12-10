@@ -1,3 +1,4 @@
+import type { GoalContract } from '../kit/goal-contract/index.js';
 // 판정 집사 — done-when per cell (pure · LLM 0). GREEN-DEFINITION-ONE (대표 rule · OPS-RULES §판정·증거 11-22→11-25 · memory
 // judging-evidence-not-overstrict «같은 head 영수 + focused exit 0 이면 충분 · 미재현 추론 = FU»): a 🟡 cell is green when EVERY
 // merged PR it cites has ① a same-head receipt (receipt head == the PR's landed head) and ② focused exit 0 (pass > 0 ∧ fail = 0,
@@ -72,7 +73,7 @@ export function security4Hits(files: readonly string[], table: Security4Table = 
 
 export interface CellIn { readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string;
   /** AUTHOR-RESOLVE: the hand writing a coordinator-held cell (board `writer` event) — refusals go to it first. */
-  readonly writerSeat?: string;
+  readonly writerSeat?: string; readonly contract?: GoalContract;
   /** Desk-backed line verified by the live reader against the current cell and landing. */
   readonly verifiedSimE4?: string }
 export type FocusedIn = { readonly pass: number; readonly fail: number } | { readonly exit: number } | null;
@@ -94,6 +95,12 @@ export interface PrFacts {
   /** JUD-LOOP-STANDARDS: the review verdict of the landed head (read only for security-4 paths) · absent/null = none on file.
    *  A clear verdict (judge-standards.yaml security4.clear_verdicts) with no finding = the path is reviewed — no security-4 hold. */
   readonly terraVerdict?: string | null;
+  /** SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 보안 리뷰는 하루 두 번»): graphs/policies/security-review.yaml
+   *  is post-land at read time — an unreviewed security-4 path then does not hold the green sign (no immediate security-only
+   *  review request); the land graph's twice-daily window turns it into a security FU by score. A real finding still vetoes. */
+  readonly securityPostLand?: boolean;
+  readonly reviewCoreClear?: boolean;
+  readonly securityClear?: boolean;
   /** JUDGE-GREEN-PR-BINDING: what the PR says about itself (body «칸» · title · branch · its post-merge sweep row);
    *  null = unknown (body not read yet · not merged) → the PR counts for no cell. */
   readonly binding: PrCellBinding | null;
@@ -179,6 +186,7 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
     if (f.files === null) missing.push(`#${f.pr} files unknown (security-4 check needs them)`);
     // JUD-LOOP-STANDARDS (judge-standards.yaml security4.reviewed_clear): a security-4 path reviewed clear on this head binds nothing
     else if (pathHits.length && !f.securityFindings.length && f.terraVerdict && SEC4_CLEAR.includes(f.terraVerdict.toLowerCase())) reviewed.push(`#${f.pr} 보안 4종 경로 Terra ${f.terraVerdict.toLowerCase()} 지적 0`);
+    else if (pathHits.length && !f.securityFindings.length && f.securityPostLand === true) reviewed.push(`#${f.pr} 보안 4종 경로 · 사후 리뷰(security-review.yaml 창 · 점수 FU) — 서명 막지 않음`);
     else hits.push(...pathHits);
     hits.push(...f.securityFindings.map(s => `terra:${s}`));
     findings.push(...f.securityFindings);

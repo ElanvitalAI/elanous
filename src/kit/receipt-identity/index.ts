@@ -93,7 +93,7 @@ function rev(git: GitRun, ref: string): string | null {
 }
 
 /** `head` resolved ⊕ its merge-base with the policy's main ref (what the identity is measured against). */
-export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy): { ok: true; head: string; mergeBase: string } | { ok: false; reason: string } {
+export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy): { ok: true; head: string; mergeBase: string; main: string } | { ok: false; reason: string } {
   try {
     const h = rev(git, head);
     if (!h) return { ok: false, reason: `head ${head.slice(0, 12)} unreadable` };
@@ -102,7 +102,8 @@ export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy
     const mb = git(['merge-base', m, h]);
     const mergeBase = mb.stdout.trim().toLowerCase();
     if (mb.status !== 0 || !SHA40.test(mergeBase)) return { ok: false, reason: NO_MERGE_BASE };
-    return { ok: true, head: h, mergeBase };
+    // RECEIPT-IDENTITY-KEY-MEASURED-MAIN: the main sha this merge-base was measured against (a cache key must name THIS sha).
+    return { ok: true, head: h, mergeBase, main: m };
   } catch (e) {
     return { ok: false, reason: `identity error: ${String(e).slice(0, 120)}` };
   }
@@ -136,6 +137,8 @@ export function identityAt(git: GitRun, h: string, mergeBase: string, policy: Re
 }
 
 export const NO_MERGE_BASE = 'no merge-base with main';
+/** The failure says the head itself could not be read (ownBase's own wording) — the only miss worth sharing across processes. */
+export const headUnreadable = (id: OwnIdentity): boolean => !id.ok && /^head \S+ unreadable$/u.test(id.reason);
 
 /**
  * RECEIPT-IDENTITY-NO-MERGE-BASE (12-06: 1,551 `receipt.unmeasured` «old: no merge-base with main» in 8 h on 35 PRs — the HQ land
@@ -168,6 +171,35 @@ export function deepenShallowMain(git: GitRun, head: string, policy: ReceiptIden
  */
 export interface IdentityStore { get(key: string): OwnIdentity | undefined; set(key: string, id: OwnIdentity): void }
 /** File-backed identity store: loaded once per process · appended on set · compacted to the newest `max()` rows when it doubles. */
+/** LAND-DECIDE-BUDGET-STARVE (12-09: the review-loop tick ran 20–38 min on the loaded HQ — thousands of rev-parse · merge-base calls,
+ *  0.1 % CPU): the measured identities every process of this state root shares (the land graph's disk store · keys are shas, so the
+ *  repo checkout that measured them does not matter). Positive results only — a miss stays per process. */
+export function sharedIdentityStore(stateRoot: string): IdentityStore {
+  return fileIdentityStore(resolve(stateRoot, 'land-graph', 'receipt-identity-cache.jsonl'), () => { try { return loadReceiptIdentityPolicy().diskCacheMax; } catch { return undefined; } });
+}
+
+/** LAND-DECIDE-BUDGET-STARVE: a small JSON map of unreadable heads → last miss (ms) · entries older than keepMs are dropped on write. */
+export function fileMissStore(file: string, keepMs = 3_600_000): { get(key: string): number | undefined; set(key: string, atMs: number): void } {
+  let map: Record<string, number> | null = null;
+  const load = (): Record<string, number> => {
+    if (map) return map;
+    try { const j = JSON.parse(readFileSync(file, 'utf8')) as unknown; map = j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, number> : {}; } catch { map = {}; }
+    return map;
+  };
+  return {
+    get(key) { const v = load()[key]; return typeof v === 'number' && Number.isFinite(v) ? v : undefined; },
+    set(key, atMs) {
+      const m = load();
+      m[key] = atMs;
+      for (const [k, v] of Object.entries(m)) if (typeof v !== 'number' || atMs - v > keepMs) delete m[k];
+      mkdirSync(dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(m));
+      renameSync(tmp, file);
+    },
+  };
+}
+
 export function fileIdentityStore(file: string, max: () => number | undefined): IdentityStore {
   let map: Map<string, OwnIdentity> | null = null;
   let lines = 0;
@@ -242,8 +274,30 @@ export function createReceiptIdentity(o: {
   readonly retryMs?: number;
   /** LAND-DECIDE-IDENTITY-DISK-CACHE: a measured identity outlives the process (key = head ⊕ merge-base ⊕ whitespace — all immutable). */
   readonly store?: IdentityStore;
+  /** LAND-DECIDE-BUDGET-STARVE: how long one read of the main ref is trusted (default 15 s · 0 = every call reads it). */
+  readonly mainRefTtlMs?: number;
+  readonly now?: () => number;
+  /** LAND-DECIDE-BUDGET-STARVE: when a head was last found unreadable (a gone head · a failed fetch) — shared across tick processes so
+   *  a gone head is not fetched again by every tick before retryMs passes. Absent = the in-process memo only. */
+  readonly missStore?: { get(key: string): number | undefined; set(key: string, atMs: number): void };
 }): ReceiptIdentity {
   const ids = new Map<string, OwnIdentity>();
+  // LAND-DECIDE-BUDGET-STARVE (12-09 실측: one land decide re-measure of a PR with reviews on older heads took 17–40 s on the loaded
+  // HQ — every carry check re-ran ensure · rev-parse ×2 · merge-base for BOTH heads, and the current head once per older review).
+  // The identity of a head is a function of (head, main sha, whitespace knob): measured once per main sha in a process. The main ref
+  // itself is read at most once per mainRefTtlMs, so a main that moves mid-tick is seen within that window.
+  const clock = o.now ?? Date.now;
+  const byMain = new Map<string, OwnIdentity>();
+  let mainRead: { ref: string; sha: string | null; at: number } | null = null;
+  const mainShaNow = (ref: string): string | null => {
+    const ttl = o.mainRefTtlMs ?? 15_000;
+    const t = clock();
+    if (mainRead && mainRead.ref === ref && ttl > 0 && t - mainRead.at < ttl) return mainRead.sha;
+    const r = o.git(['rev-parse', '--verify', `${ref}^{commit}`]);
+    const sha = r.stdout.trim().toLowerCase();
+    mainRead = { ref, sha: r.status === 0 && SHA40.test(sha) ? sha : null, at: t };
+    return mainRead.sha;
+  };
   const failed = new Map<string, { at: number; id: OwnIdentity }>();
   let deepenTried = false;
   const reported = new Set<string>();
@@ -255,6 +309,23 @@ export function createReceiptIdentity(o: {
     const fk = `${h}\0${policy.mainRef}\0${policy.whitespaceCounts}`;
     const miss = failed.get(fk);
     if (miss && Date.now() - miss.at < (o.retryMs ?? 600_000)) return miss.id;
+    const missAt = (() => { try { return o.missStore?.get(fk); } catch { return undefined; } })();
+    if (!miss && missAt !== undefined && Date.now() - missAt < (o.retryMs ?? 600_000)) {
+      return { ok: false, reason: `head ${h.slice(0, 12)} unreadable (seen ${Math.round((Date.now() - missAt) / 1000)} s ago · retried after ${Math.round((o.retryMs ?? 600_000) / 1000)} s)` };
+    }
+    const mainSha = SHA40.test(h) ? mainShaNow(policy.mainRef) : null;
+    // `main\0` keys share the disk store (the next tick process reads them back while main has not moved).
+    const mk = mainSha ? `main\0${h}\0${mainSha}\0${policy.whitespaceCounts}` : null;
+    const known = mk ? byMain.get(mk) ?? (() => { try { return o.store?.get(mk); } catch { return undefined; } })() : undefined;
+    if (known) { byMain.set(mk!, known); return known; }
+    // RECEIPT-IDENTITY-KEY-MEASURED-MAIN (#44540 review must #1): a measured identity is stored under the `main\0` key of the main
+    // sha it was MEASURED against (ownBase reads main live) — never under the TTL-cached sha when main moved inside mainRefTtlMs.
+    let measuredMain: string | null = null;
+    const remember = (id: OwnIdentity): OwnIdentity => {
+      const key = measuredMain ? `main\0${h}\0${measuredMain}\0${policy.whitespaceCounts}` : mk;
+      if (key && id.ok) { byMain.set(key, id); try { o.store?.set(key, id); } catch { /* the in-process memo still holds it */ } }
+      return id;
+    };
     try { o.ensure?.(h); } catch { /* the read below reports the missing head */ }
     // The identity is cached on everything it is computed from: the head ⊕ its merge-base with main (re-read every call, one
     // git call — a moved main that moves the merge-base re-measures) ⊕ the whitespace knob.
@@ -266,12 +337,21 @@ export function createReceiptIdentity(o: {
       if (d.attempted) deepenTried = true;
       if (d.deepened) b = ownBase(o.git, h, policy);
     }
+    if (b.ok && SHA40.test(h)) {
+      measuredMain = b.main;
+      if (b.main !== mainSha) mainRead = { ref: policy.mainRef, sha: b.main, at: clock() };  // the newest main read wins the TTL
+    }
     const k = b.ok ? `${b.head}\0${b.mergeBase}\0${policy.whitespaceCounts}` : fk;
     const hit = ids.get(k) ?? (b.ok ? (() => { try { return o.store?.get(k); } catch { return undefined; } })() : undefined);
-    if (hit) { ids.set(k, hit); return hit; }
+    if (hit) { ids.set(k, hit); return remember(hit); }
     const id = b.ok ? identityAt(o.git, b.head, b.mergeBase, policy) : b;
-    if (id.ok) { ids.set(k, id); try { o.store?.set(k, id); } catch { /* the in-process memo still holds it */ } }
-    else failed.set(fk, { at: Date.now(), id });
+    if (id.ok) { ids.set(k, id); remember(id); try { o.store?.set(k, id); } catch { /* the in-process memo still holds it */ } }
+    else {
+      failed.set(fk, { at: Date.now(), id });
+      // RECEIPT-IDENTITY-MISS-HEAD-ONLY (#44540 review must #2): only a head that cannot be read is shared with the next tick
+      // processes — a transient main lookup · merge-base · identity failure is re-measured by the next process at once.
+      if (headUnreadable(id)) { try { o.missStore?.set(fk, Date.now()); } catch { /* the in-process memo still holds it */ } }
+    }
     if (!id.ok && !reported.has(fk)) { reported.add(fk); try { o.onUnmeasured?.(h, id.reason); } catch { /* observation only */ } }
     return id;
   };

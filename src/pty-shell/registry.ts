@@ -994,7 +994,10 @@ export function startPty(opts: StartOpts): PtyHandle {
   }
   adapter.onExit(({ exitCode: code, signal }) => {
     // ⭐ Mark death from the FACT that the adapter fired, never from the code
-    //    (which may legitimately be null — "죽었지만 모름").
+    //    (which may legitimately be null — "죽었지만 모름"). Assign code & signal
+    //    before firing exit listeners so observers see the settled exit facts.
+    exitCode = code;
+    exitSignal = signal;
     exited = true;
     stopHolderControlIfIdle(id);
     for (const cb of exitListeners.splice(0)) {
@@ -1002,8 +1005,6 @@ export function startPty(opts: StartOpts): PtyHandle {
     }
     if (killEscalationTimer) clearTimeout(killEscalationTimer);
     killEscalationTimer = null;
-    exitCode = code;
-    exitSignal = signal;
     try { autoStopPtyRecording(id); }
     catch (error) { debug.log('pty.record', 'auto-stop-error', { ptyId: id, error: String(error) }); }
     emitPtyEvent({ type: 'exit', id, exitCode: code, signal });

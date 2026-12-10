@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "id": "steward-mail",
   "name": "steward-mail",
-  "version": "2.0.0",
-  "description": "OP 대기열에는 OP 만 정할 일만 — 정해진 답은 답하고 닫고 · 소식은 카드 1장 · 결정은 한 장 요약 1통 · CEO 원문은 그대로",
+  "version": "2.2.0",
+  "description": "OP 대기열에는 OP 만 정할 일만 — 정해진 답은 답하고 닫고 · 소식은 카드 1장 · 주인 있는 결정은 주인에게 · OP 결정은 한 장 요약 1통 · CEO 원문은 그대로 · 연방 용량 결정(v4 쓰레드 3 · 국면 보정 ⊕ 파이프라인 단계 상한)",
   "extensions": {
     "ai.elanous": {
       "graphs": [],
@@ -23,7 +23,12 @@
             "auto_closed_share",
             "op_wakes_per_hour",
             "block_auto_answer_share",
-            "op_inbound_from_cos_per_hour"
+            "op_inbound_from_cos_per_hour",
+            "queue_oldest_age_min",
+            "op_inbound_total_per_day",
+            "thread_delegate_lag_min",
+            "thread_calibrate_lag_min",
+            "stage_balance_breaches"
           ]
         }
       ]

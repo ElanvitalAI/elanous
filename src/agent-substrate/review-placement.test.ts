@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrainDoor } from '../kit/brain-door/live.js';
 import { decideReviewer, loadReviewMixPolicy, reviewerModel } from '../kit/review-mix/index.js';
-import { placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
+import { explicitReviewerOf, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { opAllowsReviewOverCap } from './self-review-cli.js';
 import { decideReviewPlacement, EX_TEMPFAIL, filesBackCommand, mergeOutboxRows, seedOutboxTar, loadReviewPlacementPolicy, placeSelfReview, prNumbersOf, remoteReviewCommand, selfReviewArgvOf, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
 
@@ -264,7 +264,8 @@ describe('REVIEW-PLACE-PIN-FALLBACK', () => {
     const root = mkdtempSync(join(tmpdir(), 'review-mix-scene-'));
     try {
       const door = ledger(root, outcome === 'grok capped' ? 80 : 10);
-      door.signin('mshq', 'claude', true, 'scene');
+      // REVIEW-BUSY-NOT-LIMITED: a signed-in claude whose HQ slots are busy waits for its slot; grok runs only when claude is OUT.
+      door.signin('mshq', 'claude', outcome === 'claude-acp', 'scene');
       door.signin('msb1', 'claude', false, 'scene');
       door.signin('msb1', 'grok', true, 'scene');
       door.signin('minim5', 'grok', true, 'scene');
@@ -319,5 +320,29 @@ describe('REVIEW-PLACE-PIN-FALLBACK', () => {
         console.log(`[synthetic] EX_TEMPFAIL ${failures[0]}`);
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+// REVIEW-CAP-ZERO-1209 (12-09 20:4x P0): review-loop assigned gemini-acp (terra streak · claude-acp no account) and spawned
+// `self review <pr> --acp --acp-backend agy --acp-model <gemini model>`; placement re-decided terra by PR number → «terra: mshq: review
+// cap 0» on every run · 0 reviews. The flags the caller gives name the reviewer placement runs first.
+describe('REVIEW-CAP-ZERO-1209 explicit reviewer', () => {
+  const mix = loadReviewMixPolicy();
+  const modelOf = (r: Parameters<typeof reviewerModel>[0]) => { try { return reviewerModel(r, mix); } catch { return null; } };
+  test('acp backend agy names gemini-acp · claude names claude-acp · --model of terra names terra · nothing = null', () => {
+    expect(explicitReviewerOf({ acp: true, acpBackend: 'agy', acpModel: modelOf('gemini-acp') ?? undefined }, mix, modelOf)).toBe('gemini-acp');
+    expect(explicitReviewerOf({ acp: true, acpBackend: 'claude' }, mix, modelOf)).toBe('claude-acp');
+    expect(explicitReviewerOf({ model: modelOf('terra') ?? 'x' }, mix, modelOf)).toBe('terra');
+    expect(explicitReviewerOf({}, mix, modelOf)).toBeNull();
+    expect(explicitReviewerOf({ acp: true, acpBackend: 'nope' }, mix, modelOf)).toBeNull();
+  });
+  test('reviewBrainRequest keeps the caller-named gemini-acp for a PR whose mix primary is terra or claude-acp', () => {
+    for (const pr of [44540, 44541]) {
+      const { brain } = reviewBrainRequest(pr, { acp: true, acpBackend: 'agy', acpModel: modelOf('gemini-acp') ?? undefined }, {});
+      expect(brain?.reviewer).toBe('gemini-acp');
+      const plain = reviewBrainRequest(pr, {}, {}).brain;
+      expect(plain?.reviewer).toBe(plain!.decision.primary);
+      expect(['terra', 'claude-acp']).toContain(plain!.reviewer);
+    }
   });
 });

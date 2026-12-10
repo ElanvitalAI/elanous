@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-ORGANS-FOUR-LOAD-SHED": {
+      "expect": "green",
+      "reason": "Across guardian seeds 1-5, an overloaded host (load/ncpu > 1.0) produces a host-load-shed action record and fire-receipt within one tick.",
+      "greenSince": "2026-12-08 GUARDIAN-ORGANS-FOUR-3"
+    }
+  }
+}

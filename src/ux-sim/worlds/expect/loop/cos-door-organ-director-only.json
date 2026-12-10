@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/COS-DOOR-ORGAN-DIRECTOR-ONLY": {
+      "expect": "red",
+      "reason": "OP-SENDERS-REROUTE: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

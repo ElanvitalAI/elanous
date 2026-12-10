@@ -1,7 +1,6 @@
 // NEXUS · CLI helper for backend implementations (Phase N-3.5 PR υ)
 //
-// Shared spawn + capture for KeychainBackend (`security`) and
-// OnePasswordBackend (`op`). Pluggable for tests via the
+// Shared spawn + capture for KeychainBackend (`security`). Pluggable for tests via the
 // `runCli` injection point.
 
 interface BunSpawnLike {

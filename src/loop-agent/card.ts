@@ -100,7 +100,10 @@ export function parseCard(goalYaml: string, soulText = '', where = 'card'): Agen
       const p = j.policies && typeof j.policies === 'object' && !Array.isArray(j.policies) ? j.policies as Record<string, unknown> : null;
       if (!p) return {};
       const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(p)) if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+      // Verdict-class lists (decide_main_independent) are not numbers. Land reads them from agent.yaml, not this card.
+      for (const [k, v] of Object.entries(p)) {
+        if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+      }
       return { policies: out };
     })(),
     ...((): { authority?: NonNullable<AgentCard['authority']> } => {

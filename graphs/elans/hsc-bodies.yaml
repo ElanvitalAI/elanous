@@ -1,0 +1,13 @@
+schema: hsc-bodies/1
+owner: GUARDIAN
+idle_zero_minutes: 30
+immune_min: 1
+immune_recipe: patrol-queue
+general_recipe: smart-merge
+weights: { queue: 1, stale: 0.5, review: 1, must_fix: 1, antigens: 1 }
+bodies:
+  - {kind: capsule, warm: [checkout, dependencies, actor], reset: [clean_worktree, revoke_temporary_credentials, release_actor], reuse_max: 10, residue: {orphan_minutes: 0, worktree: false, credentials: false}, hosts: [fleet, spot], refuse_hosts: [hq], min: 1, max: 10}
+  - {kind: ta-pod, warm: [pod, dependencies, actor], reset: [clean_worktree, revoke_temporary_credentials, release_actor], reuse_max: 10, residue: {orphan_minutes: 0, worktree: false, credentials: false}, hosts: [fleet, spot], refuse_hosts: [hq], min: 0, max: 5}
+  - {kind: hand-tab, warm: [browser, profile, actor], reset: [clean_worktree, revoke_temporary_credentials, release_actor], reuse_max: 10, residue: {orphan_minutes: 0, worktree: false, credentials: false}, hosts: [fleet, spot], refuse_hosts: [hq], min: 0, max: 5}
+  - {kind: harness-child, warm: [checkout, runtime, actor], reset: [clean_worktree, revoke_temporary_credentials, release_actor], reuse_max: 10, residue: {orphan_minutes: 0, worktree: false, credentials: false}, hosts: [fleet, spot], refuse_hosts: [hq], min: 0, max: 10}
+  - {kind: subagent, warm: [context, tools, actor], reset: [clean_worktree, revoke_temporary_credentials, release_actor], reuse_max: 10, residue: {orphan_minutes: 0, worktree: false, credentials: false}, hosts: [fleet, spot], refuse_hosts: [hq], min: 0, max: 10}

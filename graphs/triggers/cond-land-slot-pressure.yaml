@@ -1,0 +1,61 @@
+# TRIGGER-SELF-EVAL 실례 ③ (대표 12-01 11:0x · HOST-SCHEDULE-INTERNAL §2 ③): 착지 대기 ÷ 착지 슬롯 > 3 이 10분 지속되면 수호자
+# 단계 슬롯(stage-slots)을 즉시 재평가하고 사건 하나를 연다. 술어의 값 = 수호자 스냅샷 stages.land.kpi.waitPerSlot(보드 줄
+# «대기 N ÷ 슬롯 M = r» 과 같은 값 · src/kit/stage-slots). effect = 20분 안에 그 값이 3 이하로 돌아옴.
+graph_id: cond-land-slot-pressure
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 착지 대기 ÷ 슬롯 > 3 지속 → 단계 슬롯 즉시 재평가 ⊕ 사건 (threshold)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `threshold`: stage-slots.json stages.land.kpi.waitPerSlot above 3 for 10 min → one registry fire of stage-slots
+    (instead of its */5 clock) ⊕ one kit/incident to the guardian's L0 (OP · P2). One fire per episode. Effect = the ratio
+    back to 3 or under within 20 min.
+  owner: OP
+  scope: hq
+  trigger:
+    condition:
+      predicate:
+        kind: threshold
+        name: land-wait-per-slot
+        quantity: { json: '{stateRoot}/loop-agents/guardian/stage-slots.json', field: stages.land.kpi.waitPerSlot }
+        above: 3
+        for_min: 10
+      cooldown_min: 20
+  effect:
+    within_min: 20
+    when: { kind: threshold, name: land-wait-per-slot-back, quantity: { json: '{stateRoot}/loop-agents/guardian/stage-slots.json', field: stages.land.kpi.waitPerSlot }, at_most: 3 }
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/trigger-requests.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: fire
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: fire
+    kind: agent
+    recipe: 'cmd:trigger-fire-request'
+    max_visits: 1
+    input:
+      target: stage-slots
+      receipt: '{stateRoot}/loops/trigger-requests.jsonl'
+  - node_id: incident
+    kind: agent
+    recipe: 'cmd:trigger-outcome-incident'
+    max_visits: 1
+    input:
+      owner: OP
+      by: GUARDIAN
+      severity: P2
+      detail: '[착지 슬롯 압력] 착지 대기 ÷ 슬롯 > 3 이 10분 넘게 지속 — 단계 슬롯을 즉시 재평가했다. eln pulse throughput 과 graphs/policies/stage-slots.yaml stages.land 를 본다.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: fire, on: outcome, map: { ok: incident, fail: failed, error: failed } }
+  - { from: incident, on: outcome, map: { ok: done, fail: failed, error: failed } }

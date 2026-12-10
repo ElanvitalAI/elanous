@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/INSTALLER-BUN-PIN-REPRO": {
+      "expect": "red",
+      "reason": "INSTALLER-BUN-PIN-MATCH-1: origin/main installer ignores source archive .bun-version and reuses a mismatched PATH bun.",
+      "redReason": "installer ignored archive .bun-version (1.4.9 vs bun-v1.4.2) and reused mismatched PATH bun"
+    }
+  }
+}

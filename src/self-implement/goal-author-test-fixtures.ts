@@ -1,3 +1,4 @@
+// The three mandatory blocks (CONTRACT-SIM-EDGE-UNIVERSE): sim device · one edge scene · one universe ⊕ synthetic event.
 export const goalContractFixture = (claim: string, ref: string): string => [
   '## CONTRACT',
   '```yaml',
@@ -7,6 +8,16 @@ export const goalContractFixture = (claim: string, ref: string): string => [
   `    claim: ${JSON.stringify(claim)}`,
   '    security4: none',
   `    proof: { kind: test, ref: ${JSON.stringify(ref)}, status: exists }`,
-  'edges_none_reason: This focused fixture covers one goal behavior.',
+  'edges:',
+  '  - id: E1',
+  '    case: "An empty goal document still reports findings instead of throwing"',
+  '    expect: pinned',
+  `    proof: { kind: test, ref: ${JSON.stringify(ref)}, status: exists }`,
+  'sim: { device: supervisors, status: exists }',
+  'universe:',
+  '  - id: U1',
+  '    universe: test',
+  '    event: "Run the focused goal-author fixture at the lint entry point"',
+  `    proof: { kind: synthetic, ref: ${JSON.stringify(`bun test ${ref}`)}, status: exists }`,
   '```',
 ].join('\n');

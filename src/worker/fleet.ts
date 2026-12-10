@@ -37,6 +37,10 @@ export interface FleetDriverPolicy {
   readonly collectTailLines: number;
   readonly defaultRuntime: string | null;
   readonly runtimes: Readonly<Record<string, readonly string[]>>;
+  /** CHILD-HARNESS-ELN-MODEL-ARGV: runtimes whose brain rides the child env (ELANOUS_LLM_MODEL) instead of an argv {model} slot —
+   *  the door's brain pick treats them the same as an argv slot (a named-brain runtime with no params.model takes the door's brain).
+   *  Optional: a driver with no such runtime (or a hand-written literal) leaves it unset. */
+  readonly modelEnvRuntimes?: readonly string[];
   /** Measured cost per capsule — null = not measured yet (CAPSULE-LADDER-RAM-PER-RESULT cost table). */
   readonly cost: { readonly rssMb: number | null; readonly minutes: number | null; readonly source: string };
   /** child-harness: capsule worktrees and salvage patches, relative to the repo the capsule works in. */
@@ -95,6 +99,11 @@ export function parseWorkerFleetPolicy(text: string): { policy: WorkerFleetPolic
     }
     const defaultRuntime = typeof d.default_runtime === 'string' ? d.default_runtime : null;
     if (defaultRuntime !== null && !runtimes[defaultRuntime]) errors.push(`drivers.${id}.default_runtime: ${defaultRuntime} is not in runtimes`);
+    const modelEnvRuntimes = strings(d.model_env).filter((r) => {
+      if (runtimes[r]) return true;
+      errors.push(`drivers.${id}.model_env: ${r} is not in runtimes`);
+      return false;
+    });
     const c = (d.cost && typeof d.cost === 'object' ? d.cost : {}) as Record<string, unknown>;
     const rssMb = measured(c.rss_mb);
     const minutes = measured(c.minutes);
@@ -114,6 +123,7 @@ export function parseWorkerFleetPolicy(text: string): { policy: WorkerFleetPolic
       collectTailLines: tail ?? 0,
       defaultRuntime,
       runtimes,
+      modelEnvRuntimes,
       cost: { rssMb: rssMb ?? null, minutes: minutes ?? null, source: typeof c.source === 'string' ? c.source : '' },
       workspaceDir,
       salvageDir,
@@ -530,10 +540,12 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       if (!request.command && model === null) {
         const runtime = typeof request.params?.runtime === 'string' ? request.params.runtime : dp.defaultRuntime;
         // WORKER-UNIFY-ONE-DOOR — a runtime that runs on a named brain and was given none takes the door's brain
-        // (worker-fleet.yaml assign.family_order ⊕ spawn_brains) instead of a refusal.
-        const picked = runtime && dp.runtimes[runtime]?.some((a) => a.includes('{model}')) ? safeDoor(() => opts.door?.brain(request) ?? null, null) : null;
+        // (worker-fleet.yaml assign.family_order ⊕ spawn_brains) instead of a refusal. A named-brain runtime is one with an
+        // argv {model} slot (CHILD-HARNESS-ELN-MODEL-ARGV: or one declared in model_env — its brain rides the child env).
+        const needsBrain = !!(runtime && (dp.runtimes[runtime]?.some((a) => a.includes('{model}')) || (dp.modelEnvRuntimes ?? []).includes(runtime!)));
+        const picked = needsBrain ? safeDoor(() => opts.door?.brain(request) ?? null, null) : null;
         if (picked) { model = picked; request = { ...request, params: { ...(request.params ?? {}), model: picked } }; }
-        else if (runtime && dp.runtimes[runtime]?.some((a) => a.includes('{model}'))) {
+        else if (needsBrain) {
           return { ok: false, refused: refusalLine(policy, 'runtime-needs-model', { driver: target, runtime }), selection };
         }
       }

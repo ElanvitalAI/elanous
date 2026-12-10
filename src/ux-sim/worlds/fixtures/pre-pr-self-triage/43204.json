@@ -1,0 +1,96 @@
+{
+ "pr": 43204,
+ "source": {
+  "command": "git diff 79a3def95629d3e2b46066af910670e5cb05292e 047165593a0363e15565a6df668e717bb9cf782f",
+  "base": "79a3def95629d3e2b46066af910670e5cb05292e",
+  "head": "047165593a0363e15565a6df668e717bb9cf782f",
+  "files": 21,
+  "addedLines": 1152,
+  "note": "every changed path · only the added lines a policy pattern (edge_catalogue match · self_triage.security_patterns) hits — the rest cannot change a prediction"
+ },
+ "files": {
+  "graphs/policies/homeostasis.yaml": [],
+  "src/kit/homeostasis/homeostasis.test.ts": [],
+  "src/kit/homeostasis/inner.ts": [],
+  "src/kit/homeostasis/judge.ts": [],
+  "src/kit/homeostasis/ledger.ts": [],
+  "src/kit/homeostasis/live.ts": [
+   "    try { c = spawn(cmd!, args, { detached: true, stdio: ['ignore', fd, fd], env }); } finally { closeSync(fd); } // the child holds its own copy",
+   "    if (!c.pid) return { ok: false, line: 'tick process failed to spawn' };",
+   "      signal: (signal: NodeJS.Signals) => { c.kill(signal); },",
+   "    now: Date.now, alive, identity: processIdentity, signal: (pid, signal) => { process.kill(pid, signal); },"
+  ],
+  "src/kit/homeostasis/outer.test.ts": [
+   "    kill: () => false,"
+  ],
+  "src/kit/homeostasis/outer.ts": [],
+  "src/kit/homeostasis/scenes.ts": [
+   "  if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');"
+  ],
+  "src/kit/homeostasis/spec.ts": [],
+  "src/kit/homeostasis/tick-deadline.ts": [
+   "import { spawn } from 'node:child_process';",
+   "/** Consume the watchdog's absolute deadline before the tick can spawn descendants. */",
+   "      process.kill(process.pid, 'SIGKILL');",
+   "    process.kill(process.pid, 'SIGTERM');",
+   "/** The detached reaper can enforce the deadline while both other event loops are unavailable. */",
+   "  // Windows keeps the in-process deadline timers. The reaper uses Unix process groups.",
+   "    const reaper = spawn(process.execPath, [",
+   "      join(import.meta.dir, 'tick-reaper.ts'), String(process.pid), identity, String(deadlineAt), String(termGraceMs),",
+   "    reaper.once('error', reportReaperError);",
+   "      try { reaper.kill('SIGKILL'); } catch (error) { reportReaperError(error); }",
+   "    reaper.once('exit', (code, signal) => {",
+   "    reaper.unref();",
+   "  console.error(`Tick deadline reaper for pid ${process.pid}: ${String(error)}`);"
+  ],
+  "src/kit/homeostasis/tick-door.test.ts": [
+   "test('an overdue watchdog child receives SIGKILL after TERM grace only if it is still the same process', () => {",
+   "    const noSpawn = () => { throw new Error('must not spawn over a live tick'); };",
+   "test.each([undefined, 97008])('unverified spawn PID %s reserves dispatch across door instances', pid => {",
+   "    const result = withTickDoor(spec, root, p).door(() => ({ ok: true, line: 'unverified spawn', pid }));",
+   "    const retry = () => withTickDoor(spec, root, p).door(() => ({ ok: false, line: 'retry reached spawn' }));",
+   "      expect(retry().line).toBe('retry reached spawn');",
+   "test('a launch arms termination without a subsequent watchdog turn', () => {",
+   "  let child: ReturnType<typeof Bun.spawn> | undefined;",
+   "      child = Bun.spawn([process.execPath, '-e', `",
+   "      child.kill('SIGKILL');"
+  ],
+  "src/kit/homeostasis/tick-door.ts": [
+   "    door(spawn: (deadlineAt?: number) => SpawnedDoor): DoorResult {",
+   "        if (previous && !previous.identity) return { ok: false, busy: true, line: 'tick dispatch is reserved by an unverified spawn' };",
+   "        const { handle, ...result } = spawn(budgetMs ? startedAt + budgetMs : undefined);",
+   "        const line = `tick spawn could not be verified (${child.pid ?? 'no PID'}); dispatch reserved`;"
+  ],
+  "src/kit/homeostasis/tick-process.ts": [
+   "import { spawnSync } from 'node:child_process';",
+   "  try { process.kill(pid, 0); return true; } catch (error) {"
+  ],
+  "src/kit/homeostasis/tick-reaper.test.ts": [
+   "import { reapTick } from './tick-reaper.js';",
+   "test.skipIf(process.platform === 'win32')('a detached reaper kills a tick blocked in synchronous work', async () => {",
+   "  const child = Bun.spawn([process.execPath, '-e', `",
+   "  // The cleanup signal uses the same signal as the reaper, so record who fired first.",
+   "    child.kill('SIGKILL');",
+   "      child.kill('SIGKILL');",
+   "test.each([false, true])('reaper rejects PID reuse (original present at TERM: %s)', async (presentAtTerm) => {"
+  ],
+  "src/kit/homeostasis/tick-reaper.ts": [
+   "      try { process.kill(pid, signal); } catch (error) {"
+  ],
+  "src/loop-agent/cli.ts": [],
+  "src/ux-sim/sim-world/homeostasis/retick-pile.sim.test.ts": [],
+  "src/ux-sim/sim-world/homeostasis/retick-pile.ts": [
+   "    const spawn = () => {",
+   "      recorder.event('tick.spawn', { pid, live: running.size });",
+   "      door: () => inner.door(spawn),",
+   "      innerPid: () => null, isInner: () => false, kill: unexpected, spawnInner: unexpected,",
+   "        const result = outer.door(spawn);",
+   "      recorder.step('watchdog-sample');",
+   "    if (signals.join(',') !== '101 SIGTERM') return { ok: false, diff: 'The tick exceeded its deadline without a watchdog call or SIGTERM' };",
+   "    const whileCancelling = outer.door(spawn);",
+   "    const replacement = outer.door(spawn);"
+  ],
+  "src/ux-sim/worlds/expect/homeostasis/retick-pile.json": [],
+  "src/ux-sim/worlds/packs/homeostasis/retick-pile.yaml": []
+ }
+}

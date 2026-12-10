@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop-bundled-git/LIVE-SHADOW-GIT": {
+      "expect": "green",
+      "greenSince": "2026-12-09 DESKTOP-BUNDLED-GIT-2",
+      "reason": "Live shadow-repo worktree and commit operations use the selected system or bundled Git executable, preserve original project files on executable failure, and avoid installation or PATH mutation."
+    }
+  }
+}

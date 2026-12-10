@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "expect/ALL-ELANOUS-DIFF-MEASURES": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Seeded events purely compute the three-arm, seven-measure benchmark table, every seeded mutation changes its corresponding measure, and unseeded arms remain undefined rather than zero."
+    }
+  }
+}

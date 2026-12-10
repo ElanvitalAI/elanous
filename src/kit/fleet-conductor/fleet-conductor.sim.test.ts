@@ -199,7 +199,9 @@ describe('fleet conductor verbs', () => {
 
   test('pregate verdicts ⊕ next host ⊕ evidence line', () => {
     expect(pregateVerdict(0, '{"status":"LIGHT_PASS_NOT_FULL_GATE","head":"abc"}', policy).verdict).toBe('pass');
-    expect(pregateVerdict(1, '{"status":"RED","head":"abc"}', policy).verdict).toBe('red');
+    expect(pregateVerdict(1, '{"status":"RED","head":"abc","receipt":"/worker/receipt.json","receiptSha256":"deadbeef"}', policy).verdict).toBe('red');
+    // PREGATE-INFRA-RED-NOT-REUSED: a RED with no receipt pointer is unmeasured (host fault) → requeue, never a sealed red.
+    expect(pregateVerdict(1, '{"status":"RED","head":"abc","reason":"release-worker-failed"}', policy).verdict).toBe('requeue');
     expect(pregateVerdict(124, 'killed', policy).verdict).toBe('timeout');
     expect(pregateVerdict(3, 'PREGATE_INFLIGHT_REFUSED', policy).verdict).toBe('requeue');
     expect(nextPregateHost(['g1', 'g2'], ['g1'], {})).toBe('g2');

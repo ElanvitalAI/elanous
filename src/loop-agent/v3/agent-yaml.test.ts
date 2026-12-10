@@ -65,6 +65,28 @@ test('an agent authority profile is compiled independently of its execution safe
   expect(lintAgentYaml(minimal('authority: owner'), dir).errors).toContain('authority must be coordinator, super, supervisor or hand');
 });
 
+test('scale resolves policy references and reports missing policies through the YAML entry point', () => {
+  const dir = soulDir();
+  const yaml = minimal(`scale:
+  queue_age_target_min: $policies.slots
+  max_parallel: $policies.k1_min
+  per_host: 2
+  shard_by: cell+head
+  retry_max: 3
+  elan: { template: review-capsule, kinds: [security-review] }`);
+  const env = { facts: (name: string) => name === 'res.slots' ? 6 : undefined };
+  const valid = lintAgentYaml(yaml, dir, env);
+  expect(valid.errors).toEqual([]);
+  expect(valid.compiled?.scale).toMatchObject({
+    queueAgeTargetMin: 6, maxParallel: 3, perHost: 2, shardBy: 'cell+head',
+    leaseTtlMin: 6, retryMax: 3, elan: { template: 'review-capsule', kinds: ['security-review'] },
+  });
+
+  const invalid = lintAgentYaml(yaml.replace('$policies.slots', '$policies.missing'), dir, env);
+  expect(invalid.compiled).toBeNull();
+  expect(invalid.errors).toContain('scale.queue_age_target_min: missing policy ref $policies.missing');
+});
+
 test('brain is an optional grade or route id, not an ignored key', () => {
   const dir = soulDir();
   expect(lintAgentYaml(minimal(), dir).compiled?.brain).toBeNull();

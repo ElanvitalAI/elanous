@@ -18,8 +18,8 @@
  *          through the registry's retry ladder; missing graph file → deferred to the next tick.
  */
 import type { Database } from 'bun:sqlite';
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { graphDigest, resultFingerprint, warnMemo } from './trigger-memo.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
@@ -156,11 +156,130 @@ export function openLaunches(db: Database): LaunchRow[] {
 }
 
 // ── launch policy ───────────────────────────────────────────────────────────────────────────────────────────────────
-export interface RunTimeoutPolicy { defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number }
+/**
+ * TRIGGER-SUPERVISOR-RESERVED-SLOTS (12-09 08:2x · train-manager 2 h without a tick while hq_max 12 stayed full of ordinary
+ * runs): supervisor loops own slots outside the shared cap, and a supervisor deferred past `lagMin` sheds the newest ordinary
+ * runs (exact pid ⊕ start time) and cards `cardTo`. Absent block = no reservation (tests and old packs keep the shared cap only).
+ */
+export interface SupervisorReserve {
+  slots: number; graphs: readonly string[]; lagMin: number; shedMax: number; cardTo: string;
+  /** SUPERVISOR-RESERVE-DERIVED (OP 12-09 19:0x KST): agent.yaml `authority:` values whose loop agents join the reserve by their
+   *  wake.registered_as trigger — membership follows the definition, not a hand list (empty = the listed graphs only). */
+  deriveAuthority?: readonly string[];
+  /** TRIGGER-RESERVE-CARVE (OP 11:0x KST · HQ load 60–70): `carve` (default) = the reserve is cut out of hq_max — total open never
+   *  exceeds hq_max, ordinary runs fit in hq_max − slots, reserved graphs take any free slot · `additive` = the #44519 meaning
+   *  (reserve on top of hq_max · total ≤ hq_max + slots). */
+  mode?: 'carve' | 'additive';
+}
+export interface RunTimeoutPolicy {
+  defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number;
+  reserve?: SupervisorReserve;
+  /** TWO-TIER-CLOCK-REFLEX-THINK: the reflex lane (absent = every trigger is a think run · old packs and sims keep one pool). */
+  reflex?: ReflexLane;
+}
+
+/**
+ * TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «클록을 2단계로»): the reflex/sense clock's own lane. A `loop.lane: reflex` trigger
+ * (deterministic · LLM 0) admits against `max` only — never hq_max, never the supervisor reserve — and its run is capped at
+ * `runTimeoutSec` whatever its goal deadline says (a reflex that needs more is a think job).
+ */
+export interface ReflexLane { max: number; runTimeoutSec: number }
+
+/** The two clocks' lanes: `reflex` (sense · cheap) or `think` (deliberate · hq_max). */
+export type TriggerLane = 'reflex' | 'think';
+
+/** One open launch as admission sees it: only slot holders (a live runner or a PID-less reservation) are passed in. */
+export interface SlotHolder { graphId: string; live: boolean; lane?: TriggerLane }
+
+/**
+ * TWO-TIER-CLOCK-REFLEX-THINK admission: a reflex run counts reflex holders against `reflex.max`; a think run is judged by
+ * `admitLaunch` over the think holders only (a reflex run never takes a think slot, so a cap full of LLM turns cannot
+ * starve the sensors, and a burst of sensors cannot starve a supervisor). No reflex block = one pool, as before.
+ */
+export function admitLaneLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve' | 'reflex'>, graphId: string, lane: TriggerLane,
+  holders: readonly SlotHolder[]): { ok: true } | { ok: false; why: string } {
+  if (!policy.reflex) return admitLaunch(policy, graphId, holders);
+  const reflexHolders = holders.filter(h => h.lane === 'reflex');
+  if (lane === 'reflex') {
+    if (reflexHolders.length < policy.reflex.max) return { ok: true };
+    const live = reflexHolders.filter(h => h.live).length;
+    return { ok: false, why: `run_concurrency.reflex_lane.max=${policy.reflex.max} reached (live=${live}, pending=${reflexHolders.length - live})` };
+  }
+  return admitLaunch(policy, graphId, holders.filter(h => h.lane !== 'reflex'));
+}
+
+/**
+ * Pure admission (TRIGGER-SUPERVISOR-RESERVED-SLOTS). An ordinary run counts ordinary holders plus any supervisor overflow past
+ * the reserve against hq_max. A supervisor run is admitted while the reserve has room, or while the shared cap has room.
+ * Total open never exceeds hq_max + reserve.slots.
+ */
+export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>, graphId: string, holders: readonly SlotHolder[]):
+  { ok: true } | { ok: false; why: string } {
+  const reserved = new Set(policy.reserve?.graphs ?? []);
+  const slots = policy.reserve?.slots ?? 0;
+  let live = 0; let pending = 0; let sup = 0;
+  for (const h of holders) {
+    if (h.live) live++; else pending++;
+    if (reserved.has(h.graphId)) sup++;
+  }
+  const ordinary = holders.length - sup;
+  if (policy.reserve && (policy.reserve.mode ?? 'carve') === 'carve') {
+    // TRIGGER-RESERVE-CARVE: total ≤ hq_max · ordinary ≤ hq_max − slots (the reserve stays free for its graphs) · a reserved graph
+    // takes any free slot (its own or an ordinary one nobody uses).
+    const keep = Math.min(slots, policy.hqMax - 1);
+    const total = holders.length;
+    if (reserved.has(graphId)) {
+      if (total < policy.hqMax) return { ok: true };
+      return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached · supervisor reserve ${sup}/${keep} carved inside (live=${live}, pending=${pending})` };
+    }
+    if (total < policy.hqMax && ordinary < policy.hqMax - keep) return { ok: true };
+    return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} − supervisor reserve ${keep} reached for ordinary runs (live=${live}, pending=${pending})` };
+  }
+  const sharedUsed = ordinary + Math.max(0, sup - slots);
+  if (reserved.has(graphId)) {
+    if (sup < slots || sharedUsed < policy.hqMax) return { ok: true };
+    return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached and supervisor reserve ${sup}/${slots} full (live=${live}, pending=${pending})` };
+  }
+  if (sharedUsed < policy.hqMax) return { ok: true };
+  return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached (live=${live}, pending=${pending})` };
+}
+
+function parseReflexLane(raw: unknown): ReflexLane | undefined {
+  if (raw === undefined) return undefined;
+  const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.reflex_lane${key ? `.${key}` : ''} must be ${what}`); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('', 'a map');
+  const r = raw as Record<string, unknown>;
+  const int = (key: string): number => {
+    const v = r[key];
+    return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
+  };
+  return { max: int('max'), runTimeoutSec: int('run_timeout_sec') };
+}
+
+function parseReserve(raw: unknown): SupervisorReserve | undefined {
+  if (raw === undefined) return undefined;
+  const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.supervisor_reserve.${key} must be ${what}`); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('', 'a map');
+  const r = raw as Record<string, unknown>;
+  const int = (key: string): number => {
+    const v = r[key];
+    return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
+  };
+  const graphs = r.graphs;
+  if (!Array.isArray(graphs) || !graphs.length || !graphs.every(g => typeof g === 'string' && g.length > 0)) fail('graphs', 'a non-empty list of graph ids');
+  const cardTo = r.card_to;
+  if (typeof cardTo !== 'string' || !cardTo) fail('card_to', 'an owner address');
+  const mode = r.mode ?? 'carve';
+  if (mode !== 'carve' && mode !== 'additive') fail('mode', 'carve | additive');
+  const derive = r.derive_authority ?? [];
+  if (!Array.isArray(derive) || !derive.every(a => typeof a === 'string' && a.length > 0)) fail('derive_authority', 'a list of agent.yaml authority values');
+  return { slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive',
+    ...((derive as string[]).length ? { deriveAuthority: derive as string[] } : {}) };
+}
 
 /** Pure: the trigger-registry pack text → its launch policy. Throws on a missing / non-positive value. */
 export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
-  const y = (parseYaml(text) ?? {}) as { version?: unknown; run_timeout?: Record<string, unknown>; run_concurrency?: { hq_max?: unknown } };
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; run_timeout?: Record<string, unknown>; run_concurrency?: { hq_max?: unknown; supervisor_reserve?: unknown; reflex_lane?: unknown } };
   if (y.version !== 1) throw new Error('trigger-registry policy: version must be 1');
   const block = y.run_timeout;
   if (!block || typeof block !== 'object') throw new Error('trigger-registry policy: run_timeout block is required');
@@ -177,19 +296,44 @@ export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
   if (typeof hqMax !== 'number' || !Number.isSafeInteger(hqMax) || hqMax <= 0) {
     throw new Error('trigger-registry policy: run_concurrency.hq_max must be a positive integer');
   }
+  const reserve = parseReserve(y.run_concurrency?.supervisor_reserve);
+  const reflex = parseReflexLane(y.run_concurrency?.reflex_lane);
   return { hqMax, defaultSec, perGraph: per, lagWarnSec: pos(block.lag_warn_sec, 'lag_warn_sec'),
-    deferSec: pos(block.defer_sec, 'defer_sec') };
+    deferSec: pos(block.defer_sec, 'defer_sec'), ...(reserve ? { reserve } : {}), ...(reflex ? { reflex } : {}) };
 }
 
 export function loadRunTimeoutPolicy(path = resolve(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml')): RunTimeoutPolicy {
-  return parseRunTimeoutPolicy(readFileSync(path, 'utf8'));
+  const policy = parseRunTimeoutPolicy(readFileSync(path, 'utf8'));
+  const r = policy.reserve;
+  if (!r?.deriveAuthority?.length) return policy;
+  // the pack's sibling graphs/loop-agents (a pinned install reads its own tree)
+  const derived = loopAgentReserveGraphs(join(dirname(dirname(path)), 'loop-agents'), r.deriveAuthority);
+  return { ...policy, reserve: { ...r, graphs: [...new Set([...r.graphs, ...derived])] } };
+}
+
+/** SUPERVISOR-RESERVE-DERIVED: the wake.registered_as trigger of every graphs/loop-agents/<id>/agent.yaml whose top-level
+ *  `authority:` is one of `authorities` (sorted · an unreadable / trigger-less agent.yaml is skipped — fail-open to the hand list). */
+export function loopAgentReserveGraphs(loopAgentsDir: string, authorities: readonly string[]): string[] {
+  const want = new Set(authorities); const out = new Set<string>();
+  let ids: string[] = [];
+  try { ids = readdirSync(loopAgentsDir); } catch { return []; }
+  for (const id of ids) {
+    try {
+      const y = parseYaml(readFileSync(join(loopAgentsDir, id, 'agent.yaml'), 'utf8')) as { authority?: unknown; wake?: { registered_as?: unknown } } | null;
+      const trig = y?.wake?.registered_as;
+      if (typeof y?.authority === 'string' && want.has(y.authority) && typeof trig === 'string' && trig) out.add(trig);
+    } catch { /* not an agent dir */ }
+  }
+  return [...out].sort();
 }
 
 /**
  * The kill cap for one run (TRIGGER-RUN-CAP-DEADLINE): a per_graph entry is authoritative (it may be shorter on purpose — gate-desk);
  * otherwise the graph's own declared goal_deadline_min wins over the default when it is longer — a 70-min repair is never cut at 20 min.
  */
-export const runTimeoutSec = (policy: RunTimeoutPolicy, graphId: string, goalDeadlineMin?: number): number => {
+export const runTimeoutSec = (policy: RunTimeoutPolicy, graphId: string, goalDeadlineMin?: number, lane?: TriggerLane): number => {
+  // TWO-TIER-CLOCK-REFLEX-THINK: a reflex run is bounded by its lane, not by its goal deadline.
+  if (lane === 'reflex' && policy.reflex) return policy.reflex.runTimeoutSec;
   const listed = policy.perGraph[graphId];
   if (listed !== undefined) return listed;
   const declared = typeof goalDeadlineMin === 'number' && Number.isFinite(goalDeadlineMin) && goalDeadlineMin > 0 ? Math.round(goalDeadlineMin * 60) : 0;

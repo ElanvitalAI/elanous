@@ -27,7 +27,7 @@ import { agentHome } from '../memory.js';
 import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scanRunLedgers, seatStateRoot } from './run-lifecycle-shared.js';
 import { pn } from '../policy-context.js';
 import { deskRepeatDiagnosis, type RepeatedWhy } from '../../kit/gate-desk/index.js';
-import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault } from './loop-exceptions.js';
+import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault, type LoopScan } from './loop-exceptions.js';
 import { attemptsOf, moveCase, noteCase, readCases, type Case } from '../../kit/case-ledger/index.js';
 import { DEPUTY_PREFIX, deputyDue, escalatedPeer } from '../../kit/case-ledger/episode.js';
 import { questionIncidentKey, questionVerdict, repromptIncidentKey, repromptVerdict, type HandQuestion, type HandReprompt, type InFlightWork } from '../../kit/stuck-hands/index.js';
@@ -404,6 +404,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
 const STALL_KPIS = ['stalled_hands_over_10m', 'hand_stall_p50_min', 'hands_stalled_min', 'stall_to_resolve_p50'];
 const ELAN_SERVES: Readonly<Record<string, readonly string[]>> = {
   diagnose: ['re_success_ratio'], 'retry-other-host': ['re_success_ratio'],
+  'retry-loop': ['re_success_ratio'], 'card-loop-owner': ['re_success_ratio'],
   'safe-approve': STALL_KPIS, 'retarget-hand': [...STALL_KPIS, 'hands_idle_with_work'], 'deadline-card': [...STALL_KPIS, 'hands_idle_with_work'],
   'probe-zombie': STALL_KPIS, 'quarantine-zombie': STALL_KPIS,
   'escalate-stall': [...STALL_KPIS, 'hands_idle_with_work'], 'restart-hand': STALL_KPIS, 'provider-repair': STALL_KPIS, 'release-lease': [...STALL_KPIS, 'hands_idle_with_work'],
@@ -411,11 +412,36 @@ const ELAN_SERVES: Readonly<Record<string, readonly string[]>> = {
 const ELAN_REPAIRS = new Set(['probe-zombie', 'quarantine-zombie', 'safe-approve', 'retarget-hand', 'restart-hand', 'provider-repair', 'release-lease']);
 const retryKey = (g: Pick<RedGate, 'pr' | 'head'>): string => `${g.pr ?? 'x'}-${g.head.slice(0, 12)}`;
 
+function loopChoicesOf(loops: ReadonlyMap<string, LoopFault>, cases: readonly Case[], nowMs: number): PlannedAction[] {
+  const byId = new Map(cases.map(c => [c.id, c] as const));
+  return [...loops.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([target, f]) => {
+      const c = byId.get(target);
+      const age = Math.max(0, Math.round((nowMs - f.at) / 60_000));
+      return [
+        {
+          action: 'retry-loop',
+          target,
+          why: c?.state === 'escalated'
+            ? `${f.graphId} ${age}분째 죽어 있음(권고: 레지스트리로 다시 돌림)`
+            : `${f.graphId} 예외 ${age}분(${c && attemptsOf(c) ? `시도 ${attemptsOf(c)}` : '첫 실패'} · 레지스트리로 다시 돌림)`,
+        },
+        {
+          action: 'card-loop-owner',
+          target,
+          why: `${f.graphId} 예외를 주인(${f.owner})에게 카드로 알림`,
+        },
+      ];
+    });
+}
+
 export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
   const accountability = new WeakMap<BodyCtx, { readings: readonly KpiReading[]; organs: Readonly<Record<string, string>>; demand: number | null; kpi: number | null }>();
   const plans = new WeakMap<BodyCtx, ReturnType<typeof select>>();
   // the last observation's loop exceptions (an action only touches what observe just saw)
   let loops = new Map<string, LoopFault>(); let liveFaults = new Set<string>(); let railAt: number | null = null; let cases: Case[] = [];
+  let lastLoopScan: LoopScan | null = null;
   let hotAlerts = new Map<string, OverlapAlert>();
   /** RUN-DOCTOR-HAND-STALL-OWNER — the last observation's hand verdicts (an action only touches what observe just saw). */
   let stalls = new Map<string, HandStall>();
@@ -656,14 +682,71 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       stallFacts.push(bh ? bh.line : '막힌 칸 자가 치유 읽기 실패(모름)');
     }
     const extra = [...questionCards, ...loopStallCards];
+    const loopChoices = loopChoicesOf(loops, cases, ctx.now.getTime());
+    if (loopChoices.length > 0) {
+      const hasStalledDemand = elanFacet ? (elanFacet.demand > 0 || (elanFacet.kpi?.value ?? 0) > 0) : false;
+      if (elanFacet && hasStalledDemand) {
+        elanFacet = { ...elanFacet, choices: [...elanFacet.choices, ...loopChoices] };
+      } else {
+        const unresolvedCount = cases.filter(c => c.state !== 'resolved').length || loops.size;
+        elanFacet = {
+          demand: obs.kpi ?? 0,
+          demandLine: loopFactLine(lastLoopScan, ctx.now.getTime(), unresolvedCount),
+          choices: [...(elanFacet?.choices ?? []), ...loopChoices],
+          kpi: { name: 're_success_ratio', dir: 'at_least', target: pn('re_success_ratio_min'), value: obs.kpi },
+        };
+      }
+    }
     const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects, ...boardStallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...boardStallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
     const selection = select(out, ctx);
     plans.set(ctx, selection);
+    const epNow = elanPolicy();
+    if (epNow) {
+      const baseChoices = elanFacet?.choices ?? [];
+      const diagExec = selection.executable.filter(p => (p.action === 'card-loop-owner' || p.action === 'retry-loop' || p.action === 'diagnose' || p.action === 'retry-other-host' || p.action === 'overlap-notice') && !baseChoices.some(c => c.action === p.action && c.target === p.target));
+      const mergedChoices = [...baseChoices, ...diagExec];
+      const diagOrgan: PlannedAction[] = [...(elanFacet?.organChoices ?? [])];
+      for (const p of diagExec) {
+        if ((p.action === 'card-loop-owner' || p.action === 'retry-loop') && !diagOrgan.some(c => c.action === p.action && c.target === p.target)) {
+          diagOrgan.push(p);
+        }
+      }
+      if (!mergedChoices.some(c => c.action === 'diagnose')) {
+        for (const s of out.subjects) {
+          if (!s.kind.startsWith('red-') && s.kind !== 'run-fail' && !s.id.startsWith('red:') && !s.id.startsWith('run:')) continue;
+          if (!diagOrgan.some(c => c.action === 'diagnose' && c.target === s.id)) {
+            diagOrgan.push({ action: 'diagnose', target: s.id, why: `${s.summary} — 진단 카드 기록 (diagnose)` });
+          }
+          if (diagOrgan.length >= 4) break;
+        }
+      }
+      const reTarget = pn('re_success_ratio_min');
+      const reBreached = out.kpi !== null && out.kpi < reTarget;
+      const redOrRunCount = out.subjects.filter(s => s.kind.startsWith('red-') || s.kind === 'run-fail' || s.id.startsWith('red:') || s.id.startsWith('run:')).length;
+      const reKpi = reBreached ? { name: 're_success_ratio', target: reTarget, dir: 'at_least' as const, value: out.kpi! } : undefined;
+      if (elanFacet) {
+        const stallQuiet = (elanFacet.demand ?? 0) === 0 && (elanFacet.kpi?.value ?? 0) === 0;
+        elanFacet = {
+          ...elanFacet,
+          ...(stallQuiet && reKpi ? { demand: redOrRunCount, demandLine: `실패/RED 대상 ${redOrRunCount}건 · re_success_ratio ${out.kpi}`, kpi: reKpi } : {}),
+          choices: mergedChoices,
+          ...(diagOrgan.length ? { organChoices: diagOrgan } : {}),
+        };
+      } else if (mergedChoices.length || diagOrgan.length || reBreached) {
+        elanFacet = {
+          demand: redOrRunCount,
+          demandLine: `실패/RED 대상 ${redOrRunCount}건 · re_success_ratio ${out.kpi ?? '?'}`,
+          ...(reKpi ? { kpi: reKpi } : {}),
+          choices: mergedChoices,
+          ...(diagOrgan.length ? { organChoices: diagOrgan } : {}),
+        };
+      }
+    }
     const reasons = [...new Set(selection.skipped.map(s => s.reason))].sort();
     const facts = reasons.map(reason => `skipped ${reason}`);
     if (selection.warning) facts.push(selection.warning);
-    const withSelection = { ...out, facts: [...facts, ...out.facts] };
-    return elanPolicy() ? elanContract(withSelection, ctx) : withSelection;
+    const withSelection: ElanObservation = { ...out, ...(elanFacet ? { elan: elanFacet } : {}), facts: [...facts, ...out.facts] };
+    return epNow ? elanContract(withSelection, ctx) : withSelection;
   };
   /** RUN-DOCTOR-FULL-ELAN — the «엘란 지능 계약» for this tick: every KPI in breach gets an action record or a «missing organ»
    *  record (silence = defect) · an unreadable KPI source is a record, never «?» · the activation proof (build sha) is one
@@ -729,9 +812,10 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     } else facts.push('런 원장 읽기 실패(모름)');
     // LOOP-EXCEPTION-WATCH: trigger runs in `exception` (retry once · card the owner with the reason)
-    loops = new Map(); liveFaults = new Set(); cases = [];
+    loops = new Map(); liveFaults = new Set(); cases = []; lastLoopScan = null;
     if (deps.loops) {
       const lf = deps.loops.faults(ctx.now);
+      lastLoopScan = lf;
       railAt = deps.loops.railAt();
       // reconcile: a case per exception · resolved only when the normal state (last fire done) is seen again
       const rec = lf ? reconcileLoopCases(deps.loops, lf, env.card.address, ctx.now) : null;

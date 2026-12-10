@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHECKLIST-LIST-SLIM-EDGE
+    module: src/ux-sim/sim-world/supervisors/checklist-list-slim-edge.ts

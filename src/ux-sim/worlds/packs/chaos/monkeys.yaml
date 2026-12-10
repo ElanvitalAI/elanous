@@ -1,0 +1,71 @@
+schema: 1
+world: chaos
+scenarios:
+  - id: chaos_cos-down
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_trigger-tick-holder-hung
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_loop-agent-killed
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: trigger_stale-marker
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: trigger_cap-starvation
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: trigger_retry-wait-storm
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: trigger_unregistered-yaml
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: org_dead-seat-mail
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: org_owner-deleted
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: org_ownerless-cards
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: org_kpi-ownerless
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: latency_stale-world-guide
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: latency_slow-ssh-git-gh
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: latency_clock-skew
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: doctor_host-overloaded
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: doctor_disk-full
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: doctor_mirror-zero-bytes
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: doctor_account-exhausted
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: doctor_batch-brain-unleased
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: janitor_orphan-test-universe
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: janitor_ghost-host
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: conformity_elan-without-brain
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: security_secret-in-file
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: security_sold-device-in-candidates
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: gorilla_host-down-mid-batch
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: kong_hq-overload
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: meta_op-organ-all-down
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: meta_guardian-tick-stopped
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_extinction_all
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_extinction_guardian-only
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_extinction_cos-only
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_extinction_guardian-cos
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: chaos_extinction_op-guardian
+    module: src/ux-sim/sim-world/chaos/monkeys.ts
+  - id: memory_wrong-lesson-discarded
+    module: src/ux-sim/sim-world/chaos/monkeys.ts

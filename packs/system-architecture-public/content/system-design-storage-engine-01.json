@@ -1,0 +1,6 @@
+{
+  "type": "document",
+  "title": "시스템 디자인 — 인덱스·LSM 트리 vs B-tree·특수 저장소",
+  "source": "https://www.youtube.com/watch?v=ViFC4lhO55c",
+  "body": "적용 시점: 특정 화면·쿼리가 느릴 때와 저장 엔진을 고를 때. 첫 의심은 인덱스 누락이다. 실제로 검색하는 열(예: email)에만 인덱스를 건다.\n용량 단계: 읽기 중심(쇼핑몰·프로필) → B-tree(Postgres·SQLite, 고정 페이지·분할). 쓰기 중심(이벤트·로그 대량 기록) → LSM(memtable→SSTable flush→compaction, Cassandra). 둘 다 WAL 로 충돌 뒤 복구한다. 텍스트 검색=역색인, 시간창 집계=시계열, 집계 분석=컬럼형은 해당 쿼리가 계속 느릴 때만 더한다.\nGCP 대응: Cloud SQL 인덱스·Query Insights, 쓰기 대량은 Bigtable, 검색은 Vertex AI Search 또는 Elasticsearch, 시계열·분석은 BigQuery.\n비용 축: 인덱스는 공간과 쓰기마다 갱신 비용, LSM 은 읽기 증폭과 compaction 공간, B-tree 는 페이지 갱신과 분할 뒤 빈 공간이 비용이다.\n앱 빌드 규칙: 설계 문서에 앱이 읽기 중심인지 쓰기 중심인지 적고 그에 맞춰 엔진을 고른다. 느린 쿼리 상위와 필요한 인덱스를 시험 단계에서 점검한다.\n결정과 반증: 대표 조회를 인덱스 전후로 측정해 전체 스캔이 사라졌는지, 쓰기 처리량 저하가 허용 범위인지 확인한다."
+}

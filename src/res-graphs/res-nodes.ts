@@ -23,6 +23,8 @@ import { liveStepdownHold } from './od-stop-door.js';
 import { loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
 import { activeHolds, classifyStartFailure, readAbsent, redactTail } from '../kit/res-organs/index.js';
 import { readVmOrgans } from '../kit/res-organs/live.js';
+import { recordHostChange } from '../resource-ledger/host-change.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 
 export interface NodeContext {
   graphId?: string; runId?: string;
@@ -231,7 +233,9 @@ function burstReadySnapshot(r: string, maxAgeDays: number, now: Date, pool: read
 
 function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', deps: NodeDeps, now: Date): boolean {
   const r = root(ctx);
-  const isLocal = loadLeases(r).find(l => l.id === run.leaseId)?.local === true;
+  const existing = loadLeases(r).find(l => l.id === run.leaseId);
+  if (existing?.state === 'stopped' || (existing?.state === 'failed' && existing.stoppedAt)) return true;
+  const isLocal = existing?.local === true;
   // OD-STOP-ONE-DOOR: while the guardian step-down runs, a lease end releases the lease but never stops a host the plan keeps
   const held = isLocal ? null : (deps.stepdownHold ?? liveStepdownHold)(r, run.host);
   if (held) {
@@ -259,11 +263,23 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
     writeBoard(r, now);
     return true;
   }
+  let note: string | undefined;
+  if (res.status === 0 && !isLocal) {
+    try {
+      const change = recordHostChange(
+        { host: run.host, change: 'stopped', by: 'res-burst-lease', reason: `lease ${run.leaseId} ${final}`, key: `res-burst-lease:${run.leaseId}:stopped` },
+        { ledgerPath: resourceLedgerPath(stateRoot(ctx)), now },
+      );
+      if (change.result === 'refused') note = `machine change record failed: ${change.why} · record host change manually`;
+    } catch (error) {
+      note = `machine change record failed: ${error instanceof Error ? error.message : String(error)} · record host change manually`;
+    }
+  }
   const lease = loadLeases(r).find(l => l.id === run.leaseId);
   const spent = lease ? spentUsd(lease, now) : null;
   if (lease) updateLease(r, lease.id, { state: res.status === 0 ? final : 'draining', ...(res.status === 0 ? { stoppedAt: now.toISOString() } : { note: `stop exit ${res.status}` }) });
   receipt(r, { kind: res.status === 0 ? 'lease-stopped' : 'lease-stop-failed', lease: run.leaseId, host: run.host, exit: res.status,
-    spentUsd: spent === null ? null : Math.round(spent * 100) / 100, final }, now);
+    spentUsd: spent === null ? null : Math.round(spent * 100) / 100, final, ...(note ? { note } : {}) }, now);
   writeBoard(r, now);
   return res.status === 0;
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostTagSchema } from '../../../../src/kit/resource-facts/host-tags.js';
 import { resolveFacts } from '../../../../src/kit/resource-facts/facts.js';
-import { ledgerPath, runNode, type NodeDeps } from './codex-mirror.js';
+import { ledgerPath, mirrorTargets, runNode, type NodeDeps } from './codex-mirror.js';
 
 const schema = loadHostTagSchema();
 let root: string;
@@ -46,4 +46,19 @@ test('a failed push fails verify · no target is a quiet run', () => {
   // targets that never wrote a run still get an autopsy
   rmSync(join(root, 'host-registry'), { recursive: true, force: true });
   expect(runNode('autopsy', deps({}))).toMatchObject({ outcome: 'ok', cls: 'targets-failed' });
+});
+test('CODEX-MIRROR-TARGETS-DROP-TAGGED-HOST-1: two active tagged non-HQ hosts are targets and excluded HQ hosts are recorded skipped reason hq', () => {
+  const d = deps({
+    m1: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
+    m2: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
+    hq1: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
+    hq2: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'], state: 'retired' },
+    gone: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'], state: 'retired' },
+  }, [], 'hq1');
+  const t = mirrorTargets(d.facts(), d.schema());
+  expect(t.targets).toEqual(['m1', 'm2']);
+  expect(t.skipped).toEqual([{ host: 'hq1', reason: 'hq' }]);
+  // retired hq2 is not a selected host at all: no target, no skipped row
+  expect(t.skipped.map(s => s.host)).not.toContain('hq2');
+  expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', targets: ['m1', 'm2'], skipped: [{ host: 'hq1', reason: 'hq' }] });
 });

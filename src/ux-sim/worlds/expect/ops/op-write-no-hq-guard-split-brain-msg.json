@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN-MSG": {
+      "expect": "green",
+      "reason": "Real msg post CLI command rejects non-HQ ledger writes without touching the local store and succeeds on HQ.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

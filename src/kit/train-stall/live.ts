@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
+import { probeInheritedQueueLockHolder, type QueueLockEvidence } from '../../self-implement/train-no-progress.js';
 import type { QueueLockCheck, ServeEventCheck, StallProgress } from './train-stall.js';
 
 const TAIL_BYTES = 6_000_000; // not-policy: ~2 h of the land ledger (12-06: 9.5 MB/day) — the same window as the refusal supervisor
@@ -33,7 +34,7 @@ function tailRows(file: string): Record<string, unknown>[] | null {
   } catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
 }
 
-export interface TrainStallPaths { ledger: string; trainLedger: string; queue: string; queueLock: string }
+export interface TrainStallPaths { ledger: string; trainLedger: string; queue: string; queueLock: string; procRoot?: string }
 
 export function trainStallPaths(stateRoot: string, env: NodeJS.ProcessEnv = process.env): TrainStallPaths {
   const queue = landTrainQueuePath(stateRoot, env);
@@ -43,6 +44,7 @@ export function trainStallPaths(stateRoot: string, env: NodeJS.ProcessEnv = proc
     queue,
     // the same lock path `eln land train serve` uses (src/cli/land-train-cli.ts)
     queueLock: env.LAND_TRAIN_QUEUE_LOCK ?? `${queue.replace(/\.[^./]+$/, '')}.queue.lk`,
+    ...(env.LAND_TRAIN_PROC_ROOT ? { procRoot: env.LAND_TRAIN_PROC_ROOT } : {}),
   };
 }
 
@@ -55,7 +57,12 @@ function probeQueueLock(path: string): QueueLockCheck | null {
 }
 
 export function liveTrainStall(stateRoot: string, paths: TrainStallPaths = trainStallPaths(stateRoot)): {
-  lastProgress: StallProgress | null; queued: number; queueLock: QueueLockCheck | null; serve: ServeEventCheck | null;
+  lastProgress: StallProgress | null;
+  queued: number;
+  queueLock: QueueLockCheck | null;
+  serve: ServeEventCheck | null;
+  lockHolder: QueueLockEvidence;
+  stateRoot: string;
 } {
   let queued = 0;
   try { queued = existsSync(paths.queue) ? parseQueue(readFileSync(paths.queue, 'utf8')).length : 0; } catch { queued = 0; }
@@ -64,8 +71,27 @@ export function liveTrainStall(stateRoot: string, paths: TrainStallPaths = train
   const lastProgress = p ? { at: p.at as string, event: p.event as StallProgress['event'] } : null;
   const train = tailRows(paths.trainLedger);
   const s = train?.find((r) => typeof r.event === 'string' && (r.event as string).startsWith('train.') && typeof r.at === 'string');
-  const serve = s ? { at: s.at as string, event: s.event as string, inFlight: s.event !== 'train.serve-done' && s.event !== 'train.serve-crash' } : null;
-  return { lastProgress, queued, queueLock: probeQueueLock(paths.queueLock), serve };
+  const servePid = s && typeof s.pid === 'number' && Number.isInteger(s.pid) && s.pid > 0 ? s.pid : null;
+  const serve: ServeEventCheck | null = s
+    ? {
+        at: s.at as string,
+        event: s.event as string,
+        inFlight: s.event !== 'train.serve-done' && s.event !== 'train.serve-crash',
+        ...(servePid !== null ? { pid: servePid } : {}),
+      }
+    : null;
+  const flock = probeQueueLock(paths.queueLock);
+  const lockHolder = probeInheritedQueueLockHolder({
+    lockPath: paths.queueLock,
+    servePid,
+    ...(paths.procRoot ? { procRoot: paths.procRoot } : {}),
+  });
+  const held = Boolean(flock?.held) || lockHolder.held;
+  const owner = lockHolder.holderPid !== null
+    ? `pid:${lockHolder.holderPid}${lockHolder.inheritedFromPid !== null ? `<-serve:${lockHolder.inheritedFromPid}` : ''}`
+    : flock?.owner ?? null;
+  const queueLock: QueueLockCheck | null = flock === null && !lockHolder.held ? null : { path: paths.queueLock, held, owner };
+  return { lastProgress, queued, queueLock, serve, lockHolder, stateRoot };
 }
 
 /** The restart door: one request row in the train ledger. Returns null — no progress is claimed until a landing row shows it. */

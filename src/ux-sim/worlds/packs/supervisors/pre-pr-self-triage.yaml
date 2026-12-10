@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PRE-PR-SELF-TRIAGE
+    module: src/ux-sim/sim-world/supervisors/pre-pr-self-triage.ts
+  - id: PRE-PR-SELF-TRIAGE-EDGE
+    module: src/ux-sim/sim-world/supervisors/pre-pr-self-triage.ts

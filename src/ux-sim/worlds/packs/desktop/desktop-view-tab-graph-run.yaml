@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-VIEW-TAB-GRAPH-RUN
+    module: src/ux-sim/sim-world/desktop/desktop-view-tab-graph-run.ts

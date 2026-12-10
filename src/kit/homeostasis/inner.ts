@@ -56,7 +56,11 @@ export function innerSample(spec: HomeostasisSpec, p: InnerPorts): Heartbeat {
   if (action) {
     const r = action === 'cancel-turn' ? (turn ? p.cancelTurn(turn.pid) : { ok: false, line: 'no turn' })
       : action === 'fold-backlog' ? p.fold()
-      : action === 're-tick' ? p.door(fill(spec.doors.tick, spec.agent))
+      // HOMEOSTASIS-RETICK-SINGLE-FLIGHT (OP 12-09 20:2x KST): the registry ticked inside the tick band → a second tick from here
+      // only races it for the tick lock (12-09: duty lag held by a 7.8-day unacked mail re-ticked train-manager every 10 min)
+      : action === 're-tick' ? (vitals.find(v => v.id === 'tick_lag_min')?.state === 'ok'
+        ? { ok: true, line: `skip — last tick ${vitals.find(v => v.id === 'tick_lag_min')!.value} min ago (within band) · the registry owns the tick` }
+        : p.door(fill(spec.doors.tick, spec.agent)))
       : p.door(fill(spec.doors.restart, spec.agent));
     line = `${r.ok ? 'ok' : 'fail'} · ${r.line}`.slice(0, 300);
     const why = vitals.filter(v => v.state === 'high').map(v => `${v.id} ${v.value}>${v.high}`).join(' · ');

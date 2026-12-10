@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: HOST-SCHEDULE-OWNER-GUARDIAN
+    module: src/ux-sim/sim-world/loop/host-schedule-owner-guardian.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "op/bottleneck-night-1207": {
+      "expect": "green",
+      "greenSince": "2026-12-07 bottleneck-night-1207",
+      "reason": "Frontmost red stage, DSP and review owner delivery, ongoing fold, COS escalation, host overload hold, eight KPI drops, and brain refusal fallback."
+    }
+  }
+}

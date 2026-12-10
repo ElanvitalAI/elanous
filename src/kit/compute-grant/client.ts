@@ -1,11 +1,17 @@
-// kit/compute-grant — the seat holder's side (desktop Settings › Credits · Booth Studio · `eln grant redeem|me|run`).
+// kit/compute-grant — the seat holder's side (desktop Settings › Connections & codes · Booth Studio · `eln grant redeem|me|run`).
 // Keeps only the seat token (0600 file), never a provider key. GPU source order for a job: own key → a seat → local CPU.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseShareInput } from './policy.js';
 
-export interface SeatEntry { relay: string; grant: string; seat: string; token: string; from: string; jobs: string[]; until: string; redeemedAt: string }
+export interface SeatEntry { relay: string; grant: string; seat: string; token: string; from: string; jobs: string[]; until: string; redeemedAt: string;
+  /** class code v1 — where the class key went (never the key itself) */
+  llm?: { provider: string; envKey: string; profile: string; providerId: string; model: string; limit?: string; expiresAt?: string };
+  /** what the code gave, as the server named it (provider-credential · credits · …) — older seats: inferred from `llm` */
+  benefit?: CodeBenefit }
+/** A code's benefit as the server names it: the device chooses a handler by `kind`; `name` ⊕ `until` make the result line. */
+export interface CodeBenefit { kind: string; name: string; until: string }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export const seatsFile = (instanceRoot: string) => join(instanceRoot, 'compute-grant', 'seats.json');
@@ -79,7 +85,12 @@ export async function previewCode(input: string, opts: { relay?: string | null; 
 
 /** Accept: take one seat for this install and keep its token locally. A retry key is written down before asking, so an answer
  *  lost on the way (or a local write that failed) is recovered by asking again with the same code — the same seat comes back. */
-export async function redeemCode(input: string, opts: { install: string; name: string; seatsPath: string; relay?: string | null; fetch?: Fetch; now?: () => Date }) {
+export async function redeemCode(input: string, opts: { install: string; name: string; seatsPath: string; relay?: string | null; fetch?: Fetch; now?: () => Date;
+  /** class code v1 — set up Codex desktop / Elanous chat with the key the relay issued (codex-setup.ts · applyClassLlm). The key
+   *  is handed to this callback only; it is not written to the seat file. */
+  onLlm?: (llm: import('./codex-setup.js').ClassLlmSetup, ctx: { grant: string; benefit: CodeBenefit }) => Promise<{ ok: boolean; detail?: string }>;
+  /** benefit kinds this caller can put on the device (the desktop passes its handler registry) — any other kind is refused */
+  knownKinds?: readonly string[] }) {
   const parsed = parseShareInput(input);
   if (!parsed) return { ok: false as const, code: 'invalid-code', message: 'Invalid code.' };
   const relay = parsed.relay ?? opts.relay;
@@ -104,13 +115,44 @@ export async function redeemCode(input: string, opts: { install: string; name: s
     await updateState(opts.seatsPath, dropPending).catch(() => {});
     return { ok: false as const, code: 'not-credit', message: 'This code is for an app — add it in Apps.' };
   }
-  const entry: SeatEntry = { relay: base(relay), grant: r.body.grant, seat: r.body.seat, token: r.body.token, from: r.body.badge.from, jobs: r.body.badge.jobs, until: r.body.badge.until, redeemedAt: at };
+  const llmBody = r.body?.llm && typeof r.body.llm === 'object' && typeof r.body.llm.key === 'string' ? r.body.llm as import('./codex-setup.js').ClassLlmSetup : null;
+  const b = r.body?.benefit;
+  const benefit: CodeBenefit = b && typeof b.kind === 'string' && /^[a-z][a-z0-9-]{0,40}$/.test(b.kind)
+    ? { kind: b.kind, name: String(b.name ?? r.body.badge.from ?? ''), until: String(b.until ?? r.body.badge.until ?? '') }
+    : { kind: llmBody ? 'provider-credential' : 'credits', name: String(r.body.badge.from ?? ''), until: String(llmBody?.expiresAt ?? r.body.badge.until ?? '') };
+  const entry: SeatEntry = { relay: base(relay), grant: r.body.grant, seat: r.body.seat, token: r.body.token, from: r.body.badge.from, jobs: r.body.badge.jobs, until: r.body.badge.until, redeemedAt: at, benefit,
+    ...(llmBody ? { llm: { provider: llmBody.provider, envKey: llmBody.envKey, profile: llmBody.profile, providerId: llmBody.providerId, model: llmBody.model, limit: llmBody.limit, expiresAt: llmBody.expiresAt } } : {}) };
   try {
-    await updateState(opts.seatsPath, (st) => { const d = dropPending(st); return { ...d, seats: [...d.seats.filter((s) => s.grant !== entry.grant), entry] }; });
+    // a class key that is not set up yet keeps the retry key: redeeming the same code again re-issues it (the old key is disabled)
+    await updateState(opts.seatsPath, (st) => { const d = llmBody ? st : dropPending(st); return { ...d, seats: [...d.seats.filter((s) => s.grant !== entry.grant), entry] }; });
   } catch (e) {
-    return { ok: false as const, code: 'seat-file', message: `${(e as Error).message} — your seat is kept: redeem the same code again on this device (${opts.seatsPath})` };
+    // If the seat could not be saved locally (no way to list/remove it from Settings), hand it back on the relay so it is not left counted.
+    await call(opts.fetch ?? fetch, `${entry.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${entry.token}` }, body: '{}' });
+    return { ok: false as const, code: 'seat-file', message: `${(e as Error).message} — try redeeming the same code again on this device (${opts.seatsPath})` };
   }
-  return { ok: true as const, seat: entry.seat, badge: r.body.badge as { from: string; left: string; until: string } };
+  // a key payload is written only for a benefit the server named as a provider credential — any other kind with a payload is
+  // refused before anything is written, and the seat goes back (every caller: desktop · `eln grant redeem` · Terra #44400 r2)
+  const known = opts.knownKinds ?? ['provider-credential', 'credits'];
+  const refuse = async (code: string, message: string) => {
+    const back = await releaseSeat(entry, opts.seatsPath, opts.fetch ?? fetch).catch(() => ({ ok: false as const }));
+    return { ok: false as const, code, message: back.ok ? message : `${message} (the code could not be handed back yet — it stays on this device; run the same command again later)` };
+  };
+  if (!known.includes(benefit.kind) || (llmBody && benefit.kind !== 'provider-credential')) {
+    return refuse('unsupported-benefit', `This code gives «${benefit.kind}», which this version of Elanous cannot set up — update Elanous and try again.`);
+  }
+  // a provider credential without its settings is not «applied» (Terra #44400 r3 — every caller, the CLI too)
+  if (benefit.kind === 'provider-credential' && !llmBody) return refuse('missing-payload', 'The code came without its settings — nothing was set up; try again or ask whoever shared it.');
+  let llm: { applied: boolean; detail?: string } | undefined;
+  if (llmBody) {
+    if (!opts.onLlm) llm = { applied: false, detail: 'no setup step on this device' };
+    else { try { const a = await opts.onLlm(llmBody, { grant: entry.grant, benefit }); llm = { applied: a.ok, ...(a.detail ? { detail: a.detail } : {}) }; } catch (e) { llm = { applied: false, detail: String((e as Error)?.message ?? e).replaceAll(llmBody.key, '[key]') }; } }
+    // not set up on this device → not «accepted»: the seat goes back (its key is switched off) and nothing is kept half-done.
+    // The retry key stays: redeeming the same code again on this device takes the same seat back (its spend carried — no
+    // refill) — train review ② · every caller, the CLI included.
+    if (llm.applied) await updateState(opts.seatsPath, dropPending).catch(() => {});
+    if (!llm.applied) return refuse('setup-failed', `Could not set it up on this device: ${llm.detail ?? 'not set up'} — nothing was kept; fix that and redeem the code again.`);
+  }
+  return { ok: true as const, seat: entry.seat, badge: r.body.badge as { from: string; left: string; until: string }, benefit, ...(llm ? { llm } : {}) };
 }
 
 export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch) {
@@ -142,6 +184,16 @@ export async function redeemAppCode(input: string, opts: { install: string; name
   const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/redeem`, { method: 'POST', body: JSON.stringify({ code: parsed.code, install: opts.install, name: opts.name, kind: 'app' }) });
   if (r.status === 0) return { ok: false as const, code: 'unreachable', message: 'The person who shared this is not reachable right now. Try again later.' };
   if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not redeem.') };
-  if (r.body?.kind !== 'app') return { ok: false as const, code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Credits.' };
+  if (r.body?.kind !== 'app') return { ok: false as const, code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Connections & codes.' };
   return { ok: true as const, code: parsed.code, relay: base(relay), from: String(r.body.from ?? ''), app: r.body.app as unknown };
+}
+
+/** Give a seat back (a paid account of one's own · leaving the class): the relay stops it and switches its key off, then the seat
+ *  leaves this device's seat file. The Codex setup is undone by the caller (codex-setup.ts · undoClassLlm). */
+export async function releaseSeat(seat: SeatEntry, seatsPath: string, fetchImpl: Fetch = fetch) {
+  const r = await call(fetchImpl, `${seat.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: '{}' });
+  // 401 = the relay no longer knows this seat (already given back) · anything else but 200 keeps the seat for a retry
+  if (r.status !== 200 && r.status !== 401) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not reach the credit.') };
+  await updateState(seatsPath, (st) => ({ ...st, seats: st.seats.filter((s) => s.seat !== seat.seat) }));
+  return { ok: true as const };
 }

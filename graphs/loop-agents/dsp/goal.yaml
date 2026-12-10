@@ -28,6 +28,9 @@ rights:
     - claim-for
     - unclaim
     - release-unhealthy-lease
+    - requeue-stalled-hand
+    - recover-stalled-hand
+    - recover-stopped-hand
     - risk-report-answer
   never_auto:
     - 칸 주인 강제 변경(claim --force)
@@ -108,12 +111,18 @@ authority:
     - claim-for
     - unclaim
     - release-unhealthy-lease
+    - requeue-stalled-hand
+    - recover-stalled-hand
+    - recover-stopped-hand
     - risk-report-answer
   undo:
     assign: unassign
     claim-for: unclaim
     unclaim: claim-for
     release-unhealthy-lease: claim-for
+    requeue-stalled-hand: unassign
+    recover-stalled-hand: unclaim
+    recover-stopped-hand: unassign
     risk-report-answer: observe-only
   limits:
     - claim_after_hint_min

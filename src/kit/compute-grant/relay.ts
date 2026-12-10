@@ -12,8 +12,9 @@ import { holdMicros, normalizeShareCode, usd, type GrantPolicy } from './policy.
 import type { GrantProviderAdapter } from './providers.js';
 import { maskKey, sanitizeOutput } from './providers.js';
 import type { GrantRow, GrantStore, RefusalCode, SeatRow } from './store.js';
+import { issueSeatKey, llmSetup, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 
-export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string }
+export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me' | 'release'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string }
 
 export interface GrantRelayDeps {
   store: GrantStore;
@@ -23,13 +24,16 @@ export interface GrantRelayDeps {
   keyFor(grant: GrantRow): Promise<string | null>;
   peer(request: Request): string | null;
   record(row: GrantAuditRow): void;
+  /** class code v1 — the provisioning client for a key-issuing grant (OpenRouter), built from the management key on this
+   *  machine · null = not stored. Only grants whose provider is a policy `llm_keys` entry use it. */
+  llmKeysFor?(grant: GrantRow): Promise<LlmKeysClient | null>;
   now?: () => number;
 }
 
 const STATUS: Record<RefusalCode, number> = {
   'unknown-code': 404, 'code-revoked': 410, 'code-expired': 410, 'seats-full': 409, 'already-redeemed': 409,
   'unknown-seat': 401, 'seat-revoked': 403, 'grant-revoked': 403, 'grant-expired': 403,
-  'grant-paused': 503, 'job-not-allowed': 403, 'job-not-ready': 501, 'budget-exhausted': 402, 'seat-cap-reached': 402, 'rate-limited': 429, busy: 429,
+  'grant-paused': 503, 'job-not-allowed': 403, 'job-not-ready': 501, 'budget-exhausted': 402, 'seat-cap-reached': 402, 'rate-limited': 429, busy: 429, 'not-yet-open': 425,
 };
 export const REFUSAL_TEXT: Record<RefusalCode, string> = {
   'unknown-code': 'This code is not valid.', 'code-revoked': 'This code was withdrawn by the person who shared it.',
@@ -40,6 +44,7 @@ export const REFUSAL_TEXT: Record<RefusalCode, string> = {
   'job-not-ready': 'That task is not available yet.', 'budget-exhausted': 'This credit is used up.',
   'seat-cap-reached': 'You have used your share of this credit.', 'rate-limited': 'Too many runs — try again later.',
   busy: 'One run at a time — wait for the current one to finish.',
+  'not-yet-open': 'This credit opens later — try again when the class starts.',
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
@@ -74,7 +79,9 @@ async function readJson(request: Request, maxBytes: number): Promise<Record<stri
 export function badge(store: GrantStore, grant: GrantRow, seat?: SeatRow) {
   const leftGrant = Math.max(0, grant.budget_micros - store.committed(grant.id));
   const leftSeat = seat ? Math.max(0, grant.per_seat_micros - store.committed(grant.id, seat.id)) : grant.per_seat_micros;
-  const left = Math.min(leftGrant, leftSeat);
+  // a key-issuing grant: what is left is the seat's live key limit minus what the provider says it used
+  const live = seat ? store.keys(grant.id, { seatId: seat.id, live: true }) : [];
+  const left = live.length ? live.reduce((a, k) => a + Math.max(0, k.limit_micros - k.usage_micros), 0) : Math.min(leftGrant, leftSeat);
   return { from: grant.label, provider: grant.provider, jobs: JSON.parse(grant.allow_json) as string[], perSeat: usd(grant.per_seat_micros), left: usd(left), leftMicros: left, until: grant.expires_at, status: grant.status, ...(seat ? { seat: seat.id, revoked: !!seat.revoked_at } : {}) };
 }
 
@@ -116,7 +123,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elanous credit</title></head>`
           + `<body style="font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem"><h1>You were given compute credit</h1>`
           + `<p>Open it in the Elanous desktop app:</p><p><a href="${esc(deep)}" style="font-size:1.2rem">Open in Elanous</a></p>`
-          + `<p>Or enter this code in Settings › Credits › Redeem code:</p><p style="font-size:1.6rem;letter-spacing:.1em"><b>${esc(code)}</b></p></body></html>`;
+          + `<p>Or enter this code in Settings › Connections &amp; codes:</p><p style="font-size:1.6rem;letter-spacing:.1em"><b>${esc(code)}</b></p></body></html>`;
         return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } });
       }
 
@@ -131,7 +138,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         if (body.kind === 'app' && !deps.store.appShare(code)) {
           if (!deps.store.code(code)) { audit({ event, outcome: 'refused', code: 'unknown-code', peer, detail: 'app' }); return refuse('unknown-code'); }
           audit({ event, outcome: 'refused', code: 'not-an-app', peer });
-          return json({ error: { code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Credits.' } }, 409);
+          return json({ error: { code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Connections & codes.' } }, 409);
         }
         // A credit redeem (or preview) that meets an app code takes nothing.
         if (body.kind === 'credit' && deps.store.appShare(code)) {
@@ -159,15 +166,71 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         const redeemKey = typeof body.redeemKey === 'string' && /^egr_[A-Za-z0-9_-]{32,64}$/.test(body.redeemKey) ? body.redeemKey : undefined;
         const r = deps.store.redeem(code, install, name, redeemKey);
         if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return refuse(r.refusal); }
+        const spec = policy.llmKeys[grant.provider];
+        if (spec) {
+          // class code v1: one official key for this seat, limited to its share and ending with the class day. Shown once.
+          let client: LlmKeysClient | null = null;
+          try { client = (await deps.llmKeysFor?.(grant)) ?? null; } catch { client = null; }
+          if (!client) {
+            if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+            audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'error', code: 'key-missing', peer });
+            return json({ error: { code: 'unavailable', message: 'The person who shared this credit has to reconnect it.' } }, 503);
+          }
+          const issued = await issueSeatKey(deps.store, client, spec, grant, r.seat);
+          if (!issued.ok) {
+            if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+            audit({ event, grant: grant.id, seat: r.seat.id, outcome: issued.refusal === 'provider-error' ? 'error' : 'refused', code: issued.refusal, peer, ...(issued.detail ? { detail: issued.detail } : {}) });
+            if (issued.refusal === 'provider-error') return json({ error: { code: 'key-issue-failed', message: 'Could not make your key right now — try again in a minute.' } }, 502);
+            return refuse(issued.refusal);
+          }
+          audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: `key:${issued.issued.keyId}` });
+          return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat),
+            // what the code gives, named by the server — the device picks the handler by `kind` (code-benefits.ts)
+            benefit: { kind: 'provider-credential', name: grant.label, until: issued.issued.expiresAt },
+            llm: { ...llmSetup(spec), key: issued.issued.key, limit: usd(issued.issued.limitMicros), expiresAt: issued.issued.expiresAt } });
+        }
         audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer });
-        return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat) });
+        return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat), benefit: { kind: 'credits', name: grant.label, until: grant.expires_at } });
       }
 
       if (url.pathname === '/v1/grant/me' && request.method === 'GET') {
         const token = bearer(request);
         const seat = token ? deps.store.seatByToken(token) : null;
         if (!seat) return refuse('unknown-seat');
-        return json({ badge: badge(deps.store, deps.store.grant(seat.grant_id)!, seat) });
+        const g = deps.store.grant(seat.grant_id)!;
+        // a key-issuing grant: refresh what the provider says this seat's key used (best effort — the last known value otherwise)
+        const live = policy.llmKeys[g.provider] ? deps.store.keys(g.id, { seatId: seat.id, live: true }) : [];
+        if (live.length) {
+          try {
+            const client = await deps.llmKeysFor?.(g);
+            for (const k of live) { const i = k.provider_hash && client ? await client.get(k.provider_hash) : null; if (i) deps.store.keyUsage(k.id, Math.round(i.usageUsd * 1e6)); }
+          } catch { /* last known usage */ }
+        }
+        return json({ badge: badge(deps.store, g, seat) });
+      }
+
+      // the holder gives the seat back (e.g. «I have a paid ChatGPT account»): seat stops · its key is disabled · place freed
+      if (url.pathname === '/v1/grant/release' && request.method === 'POST') {
+        const token = bearer(request);
+        const seat = token ? deps.store.seatByToken(token) : null;
+        if (!seat) return refuse('unknown-seat');
+        const g = deps.store.grant(seat.grant_id)!;
+        // stop the seat first (no new key) · switch its keys off · only then is the seat given back and its place freed
+        deps.store.revokeSeat(g.id, seat.id);
+        let failed = 0;
+        if (deps.store.keys(g.id, { seatId: seat.id, live: true }).length) {
+          let client: LlmKeysClient | null = null;
+          try { client = (await deps.llmKeysFor?.(g)) ?? null; } catch { client = null; }
+          failed = client ? (await withdrawKeys(deps.store, client, g.id, seat.id)).failed : deps.store.keys(g.id, { seatId: seat.id, live: true }).length;
+        }
+        if (failed) {
+          // the key may still work: not «released» — the seat stays stopped and tracked, and the holder can ask again
+          audit({ event: 'release', grant: g.id, seat: seat.id, outcome: 'error', code: 'key-still-live', peer });
+          return json({ error: { code: 'release-incomplete', message: 'Your seat is stopped, but its key could not be switched off yet — try again in a minute.' } }, 503);
+        }
+        deps.store.releaseSeat(seat.id);
+        audit({ event: 'release', grant: g.id, seat: seat.id, outcome: 'ok', peer });
+        return json({ released: true });
       }
 
       if (url.pathname === '/v1/grant/run' && request.method === 'POST') {

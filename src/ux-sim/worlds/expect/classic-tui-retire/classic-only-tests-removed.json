@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "classic-tui-retire/CLASSIC-ONLY-TESTS-REMOVED": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "CLASSIC-DEL-MOUSE-STATUS-LINE-2: proves both dedicated classic mouse-status-line test files are deleted with zero references across product/test dirs while status-bar-live coverage and source modules remain intact."
+    }
+  }
+}

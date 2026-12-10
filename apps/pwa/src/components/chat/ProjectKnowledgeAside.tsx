@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { loadKnowledge, saveInstructions, type ProjectKnowledgeView } from '@/lib/project-knowledge';
 import { replaceInstructionLine } from '@/lib/project-living';
@@ -13,24 +13,42 @@ export function ProjectKnowledgeAside({ projectId }: { projectId: string }) {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // DESKTOP-KNOWLEDGE-PANEL-COLLAPSE — folded by default: no aside in the row (zero width), only a floating toggle.
+  const [open, setOpen] = useState(false);
+  // A read applies only if nothing newer (another read or a finished save) happened since it started.
+  const latest = useRef(0);
+  // The project this panel shows now — a save that answers for another project never lands here.
+  const current = useRef(projectId);
+  current.current = projectId;
   useEffect(() => {
+    if (!open) return;
     let active = true;
+    const mine = ++latest.current;
     setView(null); setError(''); setEditing(null);
-    void loadKnowledge(fetcher, projectId).then((v) => { if (active) setView(v); })
+    void loadKnowledge(fetcher, projectId).then((v) => { if (active && mine === latest.current) setView(v); })
       .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : 'Could not load project knowledge.'); });
     return () => { active = false; };
-  }, [fetcher, projectId]);
+  }, [fetcher, projectId, open]);
   const update = async (index: number, value: string) => {
     if (!view) return;
     setBusy(true); setError('');
+    const forProject = projectId;
     try {
-      const next = await saveInstructions(fetcher, projectId, replaceInstructionLine(view.instructions, index, value));
+      const next = await saveInstructions(fetcher, forProject, replaceInstructionLine(view.instructions, index, value));
+      if (forProject !== current.current) return;
+      // The save's answer is the newest truth: any read still in flight (started before this landed) is dropped.
+      latest.current += 1;
       setView(next); setEditing(null);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save project knowledge.'); }
     finally { setBusy(false); }
   };
-  return <aside aria-label="What Elanous knows here" className="hidden w-72 shrink-0 overflow-y-auto border-l p-4 lg:block">
-    <h2 className="font-semibold">What Elanous knows here</h2>
+  if (!open) return <button type="button" data-el="knowledge-panel-toggle" aria-expanded={false} onClick={() => setOpen(true)}
+    className="absolute right-3 top-2 z-10 hidden rounded border bg-background px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground lg:block">What Elanous knows</button>;
+  return <aside aria-label="What Elanous knows here" data-el="knowledge-panel" className="hidden w-72 shrink-0 overflow-y-auto border-l p-4 lg:block">
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="font-semibold">What Elanous knows here</h2>
+      <button type="button" data-el="knowledge-panel-collapse" aria-expanded disabled={busy} onClick={() => setOpen(false)} aria-label="Hide what Elanous knows here" className="text-xs text-muted-foreground underline">Hide</button>
+    </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!view && !error && <p role="status">Loading…</p>}
     {view && !view.instructions.trim() && view.entries.length === 0 && <p className="mt-3 text-sm text-muted-foreground">Nothing added yet.</p>}

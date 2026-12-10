@@ -16,6 +16,16 @@ isolation:
   stale_lock_ms: 21600000
   state_dir: simkit
 
+# SIMKIT-SITE-FIXTURE-SAVE-1 — a saved site fixture is a local asset pack, never a live fetch.
+# size_limit is the whole pack before any file is written. allowed_schemes lists what a document may name;
+# anything else (http, https, and schemes not listed) is refused.
+site_fixture:
+  size_limit: 8388608
+  allowed_schemes: [data, file]
+  # Legacy keys stay in sync for existing SimKit consumers.
+  max_bytes: 8388608
+  schemes: [data, file]
+
 # `eln sim run <pack>` — seeds 1..N (N = judging.sim_evidence.min_seeds unless --seeds) · engine both unless --engine.
 run:
   # wall budget for one `sim run` (all seeds × scenes); over it the receipt carries an over-budget event, never a silent pass.

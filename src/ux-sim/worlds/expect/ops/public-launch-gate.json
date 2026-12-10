@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-04",
       "reason": "PUBLIC-LAUNCH-GATE: all-green 0.4.5 release receipts, desktop SHA/version/URL coherence, signup+join, MK launch kit schedule, and zero pre-approval public posts verified."
+    },
+    "ops/PUBLIC-LAUNCH-GATE-047": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "PUBLIC-LAUNCH-GATE-047: synthetic 0.4.7 receipts match the release artifact, a mismatched SHA-256 stays blocked, and a public post before approval is refused."
     }
   }
 }

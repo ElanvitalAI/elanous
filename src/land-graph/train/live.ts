@@ -4,14 +4,16 @@
 // this PR@head, a main that is an ancestor of the current main, and is younger than the policy age). Every other guard of the land
 // command (base · stale-base revert · name diff · waiver · JUD hold at merge · squash --match-head-commit) still runs per car.
 // v2 absorbs the preflight scripts into graph nodes (map-reduce check units on the worker pool).
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { loadavg, cpus, hostname } from 'node:os';
-import { join, resolve } from 'node:path';
-import { defaultLandDeps, refreshLandLocalGit } from '../../cli/land-graph-cli.js';
-import { appendLedger, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type PrInfo } from '../land-graph.js';
+import { dirname, join, resolve } from 'node:path';
+import { defaultLandDeps } from '../../cli/land-graph-cli.js';
+import { assessLocalGitLatest, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
+import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
+import { appendLedger, graphLandingClaims, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type PrInfo } from '../land-graph.js';
 import { appendRepairRow, noteRepairWake, readRepairRows, readRepairWake, repairLedgerPath, repairWakePath } from '../../kit/smart-merge/repair-lane.js';
 import { liveSecurityReviewState } from '../security-review-policy.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
@@ -22,18 +24,24 @@ import { parseTrainSituations, type TrainSituations } from './adapt.js';
 import { seatStateRoot } from '../../loops/trigger-cli.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { gitAt } from '../../git-fs/smart-run.js';
-import { createReceiptIdentity, loadReceiptIdentityPolicy } from '../../kit/receipt-identity/index.js';
+import { memoizeGit } from '../../kit/hq-git-offload/index.js';
+import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore } from '../../kit/receipt-identity/index.js';
 import type { Car, LandTrainPolicy, ShardKind, TrainBoardingEnvelope } from './plan.js';
+import { pretscHostFit, pretscWithRepick, readPretscAttempts } from './pretsc-fit.js';
 import { dispatchTrainReview, reviewSettledOn, trainReviewVerdict } from './review-dispatch.js';
 import { fileReviewLedgerStore, projectReviewLedger, REVIEW_STAGE, type ReviewLedgerProjection } from '../../kit/stage-ledger/review.js';
 import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
 import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
-import { LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard } from './body.js';
+import { LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
+import { landTrainQueuePath } from './queue.js';
 
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
-import { indexPregateReceiptDirs } from '../../kit/receipt/index.js';
-import { greenIntakeReviewOverCap } from '../../agent-substrate/self-review-cli.js';
-import { greenReceiptIn, type GreenPr } from './green-intake.js';
+import { appendGoalContract, appendReceiptRow, indexPregateReceiptDirs, readReceiptRows } from '../../kit/receipt/index.js';
+import { contractFromDocument } from '../../kit/goal-contract/index.js';
+import { greenIntakeReviewOverCap, type RoundCapReleaseFacts } from '../../agent-substrate/self-review-cli.js';
+import { loadReviewHoldPolicy, readReviewWaivers } from '../review-hold.js';
+import { loadInterRoundPolicy, readSavedRounds, triageRound, type RoundTriage } from '../../kit/review-loop/inter-round.js';
+import { greenReceiptIn, type GreenCarries, type GreenPr } from './green-intake.js';
 
 function greenGitHub(paths: LivePaths) {
   const d = defaultLandDeps();
@@ -63,9 +71,15 @@ export function liveGreenSource(paths: LivePaths, github: GreenGitHub = greenGit
       return { head: row.head.sha, state: row.merged_at ? 'MERGED' : row.state.toUpperCase(), draft: row.draft };
     }
   };
+  // SMART-RECEIPT-ONE: the intake asks the same identity door (shared disk store) the train's verifyReceipt asks for its cars.
+  let identity: ReturnType<typeof createReceiptIdentity> | undefined;
+  const carries: GreenCarries = (_pr, receiptHead, head, recorded) =>
+    (identity ??= createReceiptIdentity({ git: gitAt(paths.repo), policy: loadReceiptIdentityPolicy, store: sharedIdentityStore(paths.stateRoot) }))
+      .carries('pregate-green', receiptHead, head, recorded);
   return {
     dir: liveGreenDir(paths.seatState, env),
     readCurrent,
+    carries,
     async facts(prs: readonly number[], checkRounds = true) {
       const open = new Set((await github.listPrs()).map(pr => pr.number));
       const heads = github.heads(prs.filter(n => open.has(n)));
@@ -76,11 +90,29 @@ export function liveGreenSource(paths: LivePaths, github: GreenGitHub = greenGit
         const pr = (listed ? await github.prNow(n) : null) ?? readCurrent(n);
         if (!pr) continue;
         const head = listed && pr.state === 'OPEN' ? heads.get(n) ?? github.head(n) : pr.head;
-        if (head) facts.set(n, { ...pr, head, roundCap: checkRounds && pr.state === 'OPEN' && greenIntakeReviewOverCap(n, head, paths.stateRoot) });
+        if (!head) continue;
+        const roundCap = checkRounds && pr.state === 'OPEN' && greenIntakeReviewOverCap(n, head, paths.stateRoot, roundCapFacts(paths, n));
+        facts.set(n, { ...pr, head, roundCap, ...(roundCap ? { roundVerdict: roundCapVerdict(paths, n) } : {}) });
       }
       return facts;
     },
   };
+}
+
+/** REVIEW-INTER-ROUND-TRIAGE: what can release the round cap — DELEGATION waiver heads ⊕ git to recognise a main-merge-only head. */
+function roundCapFacts(paths: LivePaths, pr: number): RoundCapReleaseFacts {
+  let delegatedHeads: Set<string> | undefined;
+  try {
+    delegatedHeads = new Set(readReviewWaivers(paths.stateRoot, loadReviewHoldPolicy(), pr).filter(w => w.by.startsWith('DELEGATION:')).map(w => w.head));
+  } catch { delegatedHeads = undefined; } // an unreadable policy releases nothing — the cap keeps binding
+  const main = git(paths.repo, ['rev-parse', 'origin/main']);
+  return { delegatedHeads, baseRefOid: main.ok ? main.out : undefined, git: (args) => gitRead(paths.repo, args) };
+}
+
+/** REVIEW-INTER-ROUND-TRIAGE: the verdict of the capped PR's last saved round (null = unreadable policy or fewer than from_round rounds). */
+function roundCapVerdict(paths: LivePaths, pr: number): RoundTriage | null {
+  try { return triageRound({ pr, ...readSavedRounds(pr, paths.stateRoot) }, loadInterRoundPolicy(), new Date()); }
+  catch { return null; }
 }
 
 export const LAND_TRAIN_POLICY = LAND_TRAIN_GRAPH.replace(/graphs\/land\/train\.yaml$/, 'graphs/policies/land-train.yaml');
@@ -105,21 +137,54 @@ export function livePaths(env: NodeJS.ProcessEnv = process.env): LivePaths {
 }
 
 const gitEnv = () => { const e = { ...process.env }; delete e.GIT_DIR; delete e.GIT_WORK_TREE; delete e.GIT_COMMON_DIR; return e; };
-function git(repo: string, args: string[]): { ok: boolean; out: string; status: number | null } {
+// HQ-GIT-FETCH-OFFLOAD ②: merge-base · diff · rev-list --count of the same (main, head) every wake ride the shared cache.
+const gitRead = memoizeGit((repo: string, args: readonly string[]) => {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv(), maxBuffer: 64 * 1024 * 1024 });
-  return { ok: r.status === 0, status: r.status, out: (r.stdout ?? '').trim() };
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+});
+function git(repo: string, args: string[]): { ok: boolean; out: string; status: number | null } {
+  const r = gitRead(repo, args);
+  return { ok: r.status === 0, status: r.status, out: r.stdout.trim() };
 }
 
-/** Async child with a wall-clock cap · rc 124 on timeout. */
-function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): Promise<{ rc: number; out: string }> {
+/** Async child with a wall-clock cap · rc 124 on timeout.
+ *  TRAIN-PRETSC-ONE-CAR-NOT-BLOCK (12-09): the cap is a real wall. Live #44306 pre-tsc ran 962 s against a 600 s cap — SIGTERM went
+ *  to the zsh runner only, its ssh/tsc children kept the pipes open and 'close' waited for them. The child now leads its own process
+ *  group: at the cap the whole group gets SIGTERM, after killGraceMs SIGKILL, and the answer (rc=124) does not wait for the pipes. */
+export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; killGraceMs?: number; signal?: AbortSignal }): Promise<{ rc: number; out: string }> {
+  if (opts.signal?.aborted) return Promise.resolve({ rc: 124, out: '' });
   return new Promise((done) => {
-    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let out = '';
+    let settled = false;
+    let timedOut = false;
+    let grace: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const signalChild = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+    const killGroup = () => {
+      if (settled || timedOut) return;
+      timedOut = true;
+      signalChild('SIGTERM');
+      grace = setTimeout(() => {
+        signalChild('SIGKILL');
+        child.stdout.destroy(); child.stderr.destroy();
+        finish({ rc: 124, out });
+      }, opts.killGraceMs ?? 10_000);
+    };
+    const finish = (r: { rc: number; out: string }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (grace) clearTimeout(grace);
+      opts.signal?.removeEventListener('abort', killGroup);
+      done(r);
+    };
     const take = (b: Buffer) => { out += b.toString(); if (out.length > 400_000) out = out.slice(-200_000); };
     child.stdout.on('data', take); child.stderr.on('data', take);
-    const timer = setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs);
-    child.on('close', (code, signal) => { clearTimeout(timer); done({ rc: signal ? 124 : code ?? 1, out }); });
-    child.on('error', (e) => { clearTimeout(timer); done({ rc: 127, out: String(e) }); });
+    timer = setTimeout(killGroup, opts.timeoutMs);
+    opts.signal?.addEventListener('abort', killGroup, { once: true });
+    child.on('close', (code, sig) => finish({ rc: sig || timedOut ? 124 : code ?? 1, out }));
+    child.on('error', (e) => finish({ rc: 127, out: String(e) }));
   });
 }
 
@@ -189,27 +254,51 @@ function boardingEnvelope(d: LandDeps, repo: string, pr: PrInfo, boarded?: Train
 }
 
 /** PR numbers → cars (same-head GREEN receipt = admission ticket · base main · not draft). Refusals come back with a reason. */
-export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths(), d = defaultLandDeps(), refresh = refreshLandLocalGit): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
+/** TRAIN-CLOSED-PR-NOT-UNREADABLE: one direct GitHub read of a PR the open-PR snapshot does not list → its state (MERGED · CLOSED · OPEN)
+ *  or null (the read failed — a real transient). */
+export function readPrStateDirect(repo: string, pr: number): string | null {
+  try {
+    const r = runGhCliWithResult(['api', `repos/{owner}/{repo}/pulls/${pr}`], { cwd: repo });
+    if (!r.ok) return null;
+    const row = JSON.parse(r.stdout.toString()) as { state?: string; merged_at?: string | null };
+    return row.merged_at ? 'MERGED' : typeof row.state === 'string' ? row.state.toUpperCase() : null;
+  } catch { return null; }
+}
+
+export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths(), d = defaultLandDeps(), _refresh?: (prs: readonly number[]) => unknown,
+  stateDirect: (pr: number) => string | null = (pr) => readPrStateDirect(paths.repo, pr)): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
+  void _refresh; // GIT-OCCAM-TRAIN-SERVE: a caller-supplied refresher is not run. The shared snapshot is the only head source.
   const refusals = new Map<number, number>();
-  try { for (const r of readLedger(d.stateRoot)) if (r.event === 'refused' && !r.synthetic) refusals.set(r.pr, (refusals.get(r.pr) ?? 0) + 1); } catch { /* no ledger yet */ }
-  // 12-04 07:5x live lesson: prNow reads the local git latest and fails closed once it is stale; only the land graph's listPrs
-  // refreshed it, and listPrs is refused during a GitHub cooldown → every PR was «pr unreadable». Refresh it here for exactly
-  // these PRs (git fetch only, API 0 — works through a cooldown).
-  try { refresh(prs); } catch { /* prNow still fails closed on its own → transient skip */ }
+  // TRAIN-LANE-DOUBLE-CLAIM: a PR the single-PR land graph is landing right now (its open `landing` row) is that lane's — the train
+  // parks it (stays queued · re-read after the hold backoff) instead of boarding a car the graph merges under the bundle check.
+  let graphClaims = new Map<number, string>();
+  try { const rows = readLedger(d.stateRoot); for (const r of rows) if (r.event === 'refused' && !r.synthetic) refusals.set(r.pr, (refusals.get(r.pr) ?? 0) + 1); graphClaims = graphLandingClaims(rows); } catch { /* no ledger yet */ }
+  // GIT-OCCAM-TRAIN-SERVE: the serve reads PR heads from the shared local-git-latest snapshot. It never refreshes that
+  // snapshot and never spawns git fetch — a stale or missing snapshot fails the head closed (transient skip).
   const diverted = repairDiversions(paths.stateRoot);
   const newerGreen = greenAfterDiversion(paths);
   const cars: Car[] = []; const skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] = [];
-  // 12-04 14:0x live lesson: one fetch round trip per PR (24 per pick, synchronous) held the serve loop ~70 s per pick and the
-  // trains in flight waited behind it (intake → compose 2+ min). All window heads come in ONE fetch; a miss falls back per PR.
-  const fetched = fetchPrHeads(paths.repo, prs);
+  const fetched = readSharedPrHeads(paths, prs);
+  // the open-PR list once per resolve (snapshot read · API 0) · unreadable = empty → every absent PR gets its direct read
+  let openCache: Promise<Set<number>> | null = null;
+  const openList = (): Promise<Set<number>> => openCache ??= d.listPrs().then((l) => new Set(l.map((p) => p.number))).catch(() => new Set<number>());
   for (const n of prs) {
+    const claimHead = graphClaims.get(n);
+    if (claimHead !== undefined) { skipped.push({ pr: n, why: 'claimed by the single-PR land graph (landing in flight)', hold: { head: claimHead } }); continue; }
     let pr = await d.prNow(n).catch(() => null);
-    if (!pr) { skipped.push({ pr: n, why: 'pr unreadable', transient: true }); continue; }
+    // TRAIN-CLOSED-PR-NOT-UNREADABLE (12-10 00:1x KST: 18 of 88 queue lines were MERGED/CLOSED PRs — prNow answers null for a PR the
+    // open-PR snapshot no longer lists, and each was struck «pr unreadable» every pick · 112 backoffs with GitHub healthy). A PR
+    // absent from the open list gets ONE direct read: not OPEN = a definitive skip (the line leaves the queue) · read failed = transient.
+    if (!pr) {
+      const state = (await openList()).has(n) ? null : stateDirect(n);
+      if (state && state !== 'OPEN') { skipped.push({ pr: n, why: `state ${state}` }); continue; }
+      skipped.push({ pr: n, why: 'pr unreadable', transient: true }); continue;
+    }
     if (pr.state !== 'OPEN') { skipped.push({ pr: n, why: `state ${pr.state}` }); continue; }
     if (pr.draft) { skipped.push({ pr: n, why: 'draft' }); continue; }
     if (pr.base !== 'main') { skipped.push({ pr: n, why: `base ${pr.base}` }); continue; }
-    // The head is read fresh from GitHub's ref (a cached PR view may be minutes old · 12-04 07:21 lane lesson): the fetched ref wins.
-    const head = fetched.get(n) ?? fetchPrHead(paths.repo, n);
+    // The head is the shared snapshot's (a cached PR view may be minutes old). A miss is not fetched here.
+    const head = fetched.get(n) ?? null;
     if (head === null) { skipped.push({ pr: n, why: 'PR head ref unreadable (fetch failed)', transient: true }); continue; }
     if (head !== pr.head) pr = { ...pr, head };
     const blocked = boardingBlock(d, pr, diverted, newerGreen);
@@ -254,7 +343,8 @@ export function smartMergeCarried(d: { stateRoot: string; receipt(pr: number, he
 export function liveStackEdges(paths: LivePaths = livePaths()): { baseLanded(pr: number): boolean | null; retarget(child: number): boolean; green(child: number): boolean | null; fetchMain(): boolean } {
   const d = defaultLandDeps();
   return {
-    fetchMain: () => git(paths.repo, ['fetch', '-q', 'origin', 'main']).ok,
+    // GIT-OCCAM-TRAIN-SERVE: origin/main is the shared snapshot's main, already in the checkout. No git fetch.
+    fetchMain: () => sharedMainFresh(paths) && git(paths.repo, ['rev-parse', '--verify', 'origin/main']).ok,
     baseLanded(pr) {
       const r = git(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', '--fixed-strings', `--grep=(#${pr})`, '--since=30.days']);
       return r.ok ? r.out.length > 0 : null;
@@ -264,7 +354,7 @@ export function liveStackEdges(paths: LivePaths = livePaths()): { baseLanded(pr:
       try { return runGhCliWithResult(['pr', 'edit', String(child), '--base', 'main'], { cwd: paths.repo, timeoutMs: 60_000 }).exitCode === 0; } catch { return false; }
     },
     green(child) {
-      const head = fetchPrHead(paths.repo, child);
+      const head = readSharedPrHeads(paths, [child]).get(child) ?? null;
       return head === null ? null : d.receipt(child, head) !== null;
     },
   };
@@ -284,7 +374,42 @@ export function liveRepair(timeoutMs: number): (car: { pr: number; head: string 
   };
 }
 
-/** Fetch every refs/pull/<n>/head in one round trip (private refs) · the heads read back (a PR missing here = fetch it alone). */
+/** Shared local-git-latest snapshot target for this checkout (slug from origin, else cwd). Read-only. */
+function snapshotTarget(repo: string): SnapshotTarget {
+  const url = git(repo, ['remote', 'get-url', 'origin']).out;
+  const m = url.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/);
+  return m ? { slug: m[1]!, cwd: repo } : { slug: null, cwd: repo };
+}
+
+/** Fresh shared snapshot → PR number to head. Absent, failed, or stale → empty (callers fail closed, no fetch). */
+export function readSharedPrHeads(
+  paths: LivePaths,
+  prs: readonly number[],
+  nowMs: number = Date.now(),
+  policy: GhGovernorPolicy | null = liveGhGovernorPolicy(),
+): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!policy) return out;
+  const fresh = assessLocalGitLatest(paths.stateRoot, snapshotTarget(paths.repo), policy, nowMs);
+  if (!fresh.ok) return out;
+  for (const n of prs) {
+    const head = fresh.state.prHeads[String(n)];
+    if (typeof head === 'string' && /^[0-9a-f]{40}$/i.test(head)) out.set(n, head);
+  }
+  return out;
+}
+
+export function sharedMainFresh(
+  paths: LivePaths,
+  nowMs: number = Date.now(),
+  policy: GhGovernorPolicy | null = liveGhGovernorPolicy(),
+): boolean {
+  if (!policy) return false;
+  return assessLocalGitLatest(paths.stateRoot, snapshotTarget(paths.repo), policy, nowMs).ok;
+}
+
+/** Fetch every refs/pull/<n>/head in one round trip (private refs) · the heads read back (a PR missing here = fetch it alone).
+ *  Not used by `eln land train serve` (GIT-OCCAM-TRAIN-SERVE reads the shared snapshot). */
 export function fetchPrHeads(repo: string, prs: readonly number[]): Map<number, string> {
   const out = new Map<number, string>();
   if (!prs.length || !git(repo, ['fetch', '-q', 'origin', ...prs.map((n) => `+refs/pull/${n}/head:refs/land-train/pr-${n}`)]).ok) return out;
@@ -429,7 +554,8 @@ export function repeatedUnmeasuredHosts(lines: string, kind: ShardKind, cars: re
 }
 
 /** One check shard (the v1 preflight scripts, one per shard) on one pool host · a spot host that dies under it = preempted. */
-async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[]): Promise<ShardResult> {
+async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { signal?: AbortSignal; timeoutMs?: number }): Promise<ShardResult> {
+  if (runtime?.signal?.aborted) return { verdict: 'unmeasured', detail: `${pretscHosts ? 'pre-' : ''}${kind}@- rc=124 · aborted`, signature: `${kind}:124` };
   let lines = '';
   try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* first attempt */ }
   const excluded = repeatedUnmeasuredHosts(lines, kind, cars);
@@ -444,17 +570,18 @@ async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKi
   if (!chosen) return { verdict: 'unmeasured', detail: `${kind}: no eligible shard host`, signature: `${kind}:no-eligible-host` };
   const pr = String(cars[0]?.pr ?? 1);
   const env = { ...process.env, LAND_TSC_NO_CACHE: '1', LAND_RATCHET_FALLBACK: '' };
-  const timeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
+  const defaultTimeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
+  const timeoutMs = Math.max(1, Math.min(defaultTimeoutMs, runtime?.timeoutMs ?? defaultTimeoutMs));
   const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, () => pretscOrder ?? [], excluded);
   const startedAt = Date.now();
-  const r = await sh(cmd, args, { env: { ...env, ...extra }, timeoutMs });
+  const r = await sh(cmd, args, { env: { ...env, ...extra }, timeoutMs, ...(runtime?.signal ? { signal: runtime.signal } : {}) });
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.
   const sec = Math.round((Date.now() - startedAt) / 1000);
   const errors = failLines(r.out);
   const detail = `${pretscOrder ? 'pre-' : ''}${kind}@${chosen} rc=${r.rc} · ${r.out.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300)}`;
   const verdict = r.rc === 0 ? 'green' : unmeasuredRc(r.rc) || (pretscOrder && (r.rc !== 1 || !/^TSC_PREFLIGHT result=failed\b/m.test(r.out))) ? 'unmeasured' : 'red';
   const carsKey = JSON.stringify(cars.map(c => [c.pr, c.head]).sort((a, b) => Number(a[0]) - Number(b[0])));
-  try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, host: chosen, carsKey, verdict, sec, timeoutSec: timeoutMs / 1000 }) + '\n'); } catch { /* next attempt starts without this history */ }
+  try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, host: chosen, carsKey, verdict, sec, timeoutSec: timeoutMs / 1000, ...(pretscOrder ? { pretsc: true } : {}), rc: r.rc }) + '\n'); } catch { /* next attempt starts without this history */ }
   if (verdict === 'green') return { verdict, detail };
   if (verdict === 'unmeasured') return { verdict: host.spot && chosen === host.host && r.rc !== 2 ? 'preempted' : verdict, detail, signature: `${kind}:${r.rc}` };
   return { verdict, detail: pretscOrder ? `${detail} · ${errors.join(' | ').slice(0, 600)}` : detail, signature: JSON.stringify([kind, r.rc, errors]), failingFiles: [...new Set(namedFiles(r.out))] };
@@ -479,6 +606,20 @@ function ledgerRulesOut(host: string): boolean {
 /** LAND-REFUSAL-PATTERN — the supervisor's live doors (body.ts TrainPorts.supervise): the land body's ledger tail · one signal-board
  *  line per act (owner = the act's address · receptor vocabulary health.stall — the land lane stalls on one cause · subscribers =
  *  the accountable ⊕ cross-check) · liaison-map up · the KPI file graphs/loop-agents/train-manager/agent.yaml reads. */
+/** KNOB-LEDGER (ELAN-V2 · kit/elan-ledger path policy): the train manager's knob ledger <stateRoot>/elan/<address>/knobs.jsonl ·
+ *  a freeze's Rx goes to the parent (liaison-map up of the supervisor · else OP) in <stateRoot>/elan/<address>/rx.jsonl. */
+function liveKnobs(stateRoot: string): NonNullable<TrainPorts['knobs']> {
+  const el = require('../../kit/elan-ledger/index.js') as typeof import('../../kit/elan-ledger/index.js');
+  const elan = supervisorAddress();
+  const policy = () => el.loadElanLedgerPolicy();
+  return {
+    elan, policy,
+    parent: () => liveSupervise(stateRoot).upOf(elan) ?? policy().rx.successionTail[0]!,
+    read: () => el.readKnobs(el.knobPath(stateRoot, elan, policy())),
+    append: rows => el.appendKnob(el.knobPath(stateRoot, elan, policy()), rows),
+    escalate: rows => { el.appendRxOnce(el.rxPath(stateRoot, 'default', { elan }, policy()), rows); },
+  };
+}
 function liveSupervise(stateRoot: string): NonNullable<TrainPorts['supervise']> {
   // the accountable = the address of the supervisor train-situations.yaml names (loop:<id>@<n> → graphs/loop-agents/<id>/agent.yaml identity.address)
   const accountable = supervisorAddress();
@@ -538,8 +679,52 @@ function crossCheck(): string[] { try { return loadTrainSituations().refusals?.c
 /** The train manager's situations (graphs/land/train-situations.yaml). */
 export function loadTrainSituations(path = process.env.ELANOUS_LAND_TRAIN_SITUATIONS ?? LAND_TRAIN_SITUATIONS): TrainSituations { return parseTrainSituations(readFileSync(path, 'utf8')); }
 
+function matchingTrainContracts(
+  rows: readonly Record<string, unknown>[], pr: number, head: string, patchId: string,
+  same: (oldHead: string, newHead: string) => boolean,
+): Record<string, unknown>[] {
+  if (!/^[a-f0-9]{40}$/u.test(patchId)) return [];
+  return rows.filter(row => row !== null && typeof row === 'object' && row.kind === 'contract' && row.pr === pr &&
+    typeof row.goal === 'string' && row.goal.trim() && typeof row.odi === 'string' && /^[a-f0-9]{40}$/u.test(row.odi) &&
+    (row.odi === patchId || (typeof row.head === 'string' && same(row.head, head))));
+}
+
+export function trainLifeIdentity(
+  rows: readonly Record<string, unknown>[], pr: number, head: string, patchId: string,
+  same: (oldHead: string, newHead: string) => boolean,
+): { goal: string; pr: number; odi: string } | null {
+  const matches = matchingTrainContracts(rows, pr, head, patchId, same);
+  const keys = new Set(matches.map(row => JSON.stringify([row.goal, row.odi])));
+  if (keys.size !== 1) return null;
+  return { goal: matches[0]!.goal as string, pr, odi: matches[0]!.odi as string };
+}
+
+/** TRAIN-CLASSIFY-MEMORY: the re-check / flaky-hold memory file next to the queue (`classify-memory.json`) — read-merge-write on
+ *  every mark (two trains run side by side), newest `keep` cars kept. A serve restart reads it back. */
+export function trainClassifyMemory(file: string, keep = 400): NonNullable<TrainPorts['classifyMemory']> {
+  const read = (): TrainClassifyMemory => {
+    try { const m = JSON.parse(readFileSync(file, 'utf8')) as Partial<TrainClassifyMemory>; return { rechecked: m.rechecked ?? {}, flaky: m.flaky ?? {} }; }
+    catch { return { rechecked: {}, flaky: {} }; }
+  };
+  const trim = <T>(o: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(o).slice(-keep));
+  return {
+    load: read,
+    mark(kind, pr, head, n = 1) {
+      const m = read();
+      if (kind === 'rechecked') { delete m.rechecked[String(pr)]; m.rechecked[String(pr)] = head; }
+      else { delete m.flaky[String(pr)]; m.flaky[String(pr)] = { head, n }; }
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        const tmp = `${file}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify({ rechecked: trim(m.rechecked), flaky: trim(m.flaky) }) + '\n');
+        renameSync(tmp, file);
+      } catch { /* the next mark writes again · this run still has it in memory */ }
+    },
+  };
+}
+
 export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps()): TrainPorts {
-  const identity = createReceiptIdentity({ git: gitAt(paths.repo), policy: loadReceiptIdentityPolicy });
+  const identity = createReceiptIdentity({ git: gitAt(paths.repo), policy: loadReceiptIdentityPolicy, store: sharedIdentityStore(paths.stateRoot) });
   const dispatchReview = liveReviewDispatcher(policy, paths);
   const repairFiles = [repairLedgerPath(paths.stateRoot), repairWakePath(paths.stateRoot)];
   let repairStamp: string | undefined;
@@ -581,15 +766,50 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         const touched = touch?.status === 0 && /^\d+$/.test(touchOut) ? Number(touchOut) : undefined;
         return { base: base.out, behind: Number(count.out), ageH: Math.max(0, (Date.now() - Number(date.out) * 1000) / 3_600_000), conflict: tree.status === 1, ...(touched !== undefined ? { touched } : {}) };
       },
-      async pretsc(car, commit, main) {
+      async pretsc(car, commit, main, signal) {
+        const deadlineMs = Date.now() + policy.freshness.pretscTimeoutSec * 1000;
+        const timedOut = (): ShardResult => ({ verdict: 'unmeasured', detail: 'pre-tsc@- rc=124 · wall budget exhausted', signature: 'tsc:124' });
+        if (signal?.aborted) return timedOut();
         const ranked = capacityHosts();
         const pinned = policy.freshness.pretscHosts.split(/\s+/).filter(h => ranked.includes(h));
+        const note = (row: Record<string, unknown>) => { try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), pr: car.pr, head: car.head, ...row }) + '\n'); } catch { /* observation only */ } };
+        // TRAIN-PRETSC-HOST-FIT: the measured pre-tsc attempts order the pool (fit first · unfit behind · timing-out hosts benched)
+        // before the RAM ranking · absent policy block = the old pool.
+        let base = pinned.length ? pinned : ranked;
+        const fitPolicy = policy.freshness.pretscHostFit;
+        if (fitPolicy) {
+          const now = Date.now();
+          let lines = '';
+          try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* no history = every host unmeasured */ }
+          const attempts = readPretscAttempts(lines, policy.freshness.pretscTimeoutSec, policy.check.timeoutSec, now - (fitPolicy.windowMin + fitPolicy.benchMin) * 60_000);
+          const fit = pretscHostFit(base, attempts, fitPolicy, policy.freshness.pretscTimeoutSec, now);
+          if (fit.benched.length || fit.unfit.length) note({ event: 'train.pretsc-host-fit', hosts: fit.hosts, allBenched: fit.allBenched,
+            benched: fit.benched.map(b => ({ host: b.host, streak: b.streak, until: new Date(b.untilMs).toISOString() })), unfit: fit.unfit });
+          base = fit.hosts;
+        }
         // TSC-HOST-RANK-MEM: hosts measured short of tsc RAM leave the pool before the CPU-ranked first pick.
-        const pool = await pretscHostsByMemory(pinned.length ? pinned : ranked, liveSlotProbe());
-        if (pool.row) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), pr: car.pr, head: car.head, ...pool.row }) + '\n'); } catch { /* observation only */ }
-        // Check the merged car's changed roots against main.
-        const prePool = pinned.length ? pinned : ranked;
-        const r = await runShard(paths, policy, 'tsc', { host: '', spot: false }, commit, main, [car], pool.hosts, prePool);
+        const probePool = await new Promise<PretscPool | 'aborted'>((resolvePool) => {
+          const leftMs = deadlineMs - Date.now();
+          if (signal?.aborted || leftMs <= 0) { resolvePool('aborted'); return; }
+          let settled = false;
+          const onAbort = () => { if (settled) return; settled = true; clearTimeout(timer); resolvePool('aborted'); };
+          const timer = setTimeout(onAbort, leftMs);
+          signal?.addEventListener('abort', onAbort, { once: true });
+          pretscHostsByMemory(base, liveSlotProbe()).then(
+            (res) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolvePool(res); },
+            () => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolvePool({ hosts: [...base], row: null }); },
+          );
+        });
+        if (probePool === 'aborted') return timedOut();
+        const pool = probePool;
+        if (pool.row) note(pool.row);
+        // Check the merged car's changed roots against main · a timeout re-picks the next host within one shared car deadline.
+        const r = await pretscWithRepick(pool.hosts, base, fitPolicy?.repick ?? 0,
+          (hosts, prePool) => {
+            const remMs = deadlineMs - Date.now();
+            if (signal?.aborted || remMs <= 0) return Promise.resolve(timedOut());
+            return runShard(paths, policy, 'tsc', { host: '', spot: false }, commit, main, [car], hosts, prePool, { signal, timeoutMs: remMs });
+          }, note, { signal, deadlineMs });
         return pool.row?.reason === NO_TSC_MEMORY && r.verdict !== 'green' ? { ...r, detail: `${NO_TSC_MEMORY} · ${r.detail}` } : r;
       },
       divert(row) {
@@ -634,6 +854,15 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       return classifyCheck({ ratchet, tsc, isolation: iso });
     },
     async land(car, receipt) {
+      const lifeLedger = join(paths.stateRoot, 'land-graph', 'receipts.jsonl');
+      let life: ReturnType<typeof trainLifeIdentity> = null;
+      if (existsSync(lifeLedger)) {
+        try {
+          const measured = identity.of(car.head);
+          if (measured.ok) life = trainLifeIdentity(readReceiptRows(lifeLedger), car.pr, car.head, measured.patchId, (from, to) => identity.same(from, to).same);
+          if (life) appendReceiptRow(lifeLedger, { ...life, kind: 'train', head: car.head, at: new Date().toISOString(), state: 'boarded' });
+        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger train write failed: ${String(error)}`); }
+      }
       const file = join(paths.stateRoot, 'land-graph', 'train-receipts', `${receipt.commit.slice(0, 12)}.json`);
       writeFileSync(file, JSON.stringify({ status: 'passed', main: receipt.main, commit: receipt.commit, epoch: Date.now() / 1000, prs: receipt.prs, checks: receipt.checks, by: 'land-train' }) + '\n');
       const extra = join(paths.stateRoot, 'land-graph', 'train-receipts', 'extra-empty.json');
@@ -664,6 +893,11 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       }
       git(paths.repo, ['fetch', '-q', 'origin', 'main']);
       const sha = git(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', `--grep=(#${car.pr})`]);
+      if (life) {
+        try {
+          appendReceiptRow(lifeLedger, { ...life, kind: 'land', head: car.head, at: new Date().toISOString(), ...(sha.ok && sha.out ? { merged: sha.out } : {}) });
+        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger land write failed: ${String(error)}`); }
+      }
       return { landed: true, detail: last, ...(sha.ok && sha.out ? { mergeSha: sha.out } : {}) };
     },
     // Map-reduce shards: placed round robin on the policy's tsc hosts · empty = the capacity ranking (no facts = one pseudo host).
@@ -723,6 +957,21 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         return { why: verdict.why };
       }
       if (patchId !== undefined) this.ledger({ event: 'train.car-follow', pr: car.pr, from: car.head, to: pr.head, patch_id: patchId });
+      const contract = contractFromDocument(pr.body ?? '');
+      if ('value' in contract && contract.value.goal) {
+        try {
+          const measured = identity.of(head);
+          if (measured.ok) {
+            const ledger = join(paths.stateRoot, 'land-graph', 'receipts.jsonl');
+            const same = (from: string, to: string) => identity.same(from, to).same;
+            const matches = matchingTrainContracts(readReceiptRows(ledger), car.pr, head, measured.patchId, same);
+            const existing = trainLifeIdentity(matches, car.pr, head, measured.patchId, same);
+            if ((matches.length === 0 || existing) && (!existing || existing.goal === contract.value.goal)) {
+              appendGoalContract(ledger, { document: pr.body ?? '', pr: car.pr, head, odi: existing?.odi ?? measured.patchId });
+            } else log(`LAND_TRAIN #${car.pr} life ledger contract goal conflict`);
+          } else log(`LAND_TRAIN #${car.pr} life ledger identity unavailable: ${measured.reason}`);
+        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger contract write failed: ${String(error)}`); }
+      }
       return { reviewRequired: verdict.lane === 'review', head, receipt: verdict.receipt, boarding: verdict };
     },
     securityRequired(car) {
@@ -760,10 +1009,38 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       try { const p = JSON.parse(readFileSync(paths.predictorFile, 'utf8')) as TrainPredictor; return { cars: p.cars ?? {}, paths: p.paths ?? {} }; } catch { return { cars: {}, paths: {} }; }
     },
     savePredictor(p) { try { writeFileSync(paths.predictorFile, JSON.stringify(p) + '\n'); } catch { /* the next run starts from the previous file */ } },
+    classifyMemory: trainClassifyMemory(join(dirname(landTrainQueuePath(paths.stateRoot)), 'classify-memory.json')),
     situations: () => loadTrainSituations(),
     supervise: liveSupervise(paths.stateRoot),
+    knobs: liveKnobs(paths.stateRoot),
     // the measuring code's identity: every ledger event of this process carries it (rev) · the supervisor reads only its own rev
     codeRevision: () => LOADED_REVISION,
+    slimLedgerRun() {
+      const run = randomUUID();
+      const path = join(paths.stateRoot, 'land-graph', 'train.slim.jsonl');
+      let pending: { key: string; event: Record<string, unknown>; at: string; lastAt: string; seen: number } | undefined;
+      let failed = false; // one log line per run — an unwritable slim path never floods the log (the legacy ledger is untouched)
+      const append = (row: Record<string, unknown>) => {
+        try { appendFileSync(path, JSON.stringify(row) + '\n'); }
+        catch (error) { if (!failed) log(`LAND_TRAIN slim ledger not written: ${String(error)}`); failed = true; }
+      };
+      const flush = () => {
+        if (!pending) return;
+        append({ ...pending.event, at: pending.at, lastAt: pending.lastAt, ledgerRun: run, seen: pending.seen });
+        pending = undefined;
+      };
+      append({ event: 'train.run-header', ledgerRun: run, at: new Date().toISOString(), rev: LOADED_REVISION });
+      return {
+        record(event) {
+          const key = JSON.stringify(event);
+          const at = new Date().toISOString();
+          if (pending?.key === key) { pending.seen++; pending.lastAt = at; return; }
+          flush();
+          pending = { key, event: JSON.parse(key) as Record<string, unknown>, at, lastAt: at, seen: 1 };
+        },
+        finish: flush,
+      };
+    },
     lesson(line) { try { appendFileSync(paths.knowhowFile, line + '\n'); } catch (e) { log(`LAND_TRAIN lesson not written: ${String(e)}`); } },
     now: () => Date.now(),
     ledger(event) {

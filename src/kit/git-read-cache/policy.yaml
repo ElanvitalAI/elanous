@@ -21,6 +21,12 @@ ttl_ms:
   churn_top: 600000
   # the flight of one missing-sha batch (the commit times themselves are immutable and kept in commit-time.tsv).
   commit_time_flight: 60000
+  # HQ-GIT-FETCH-OFFLOAD ② pure reads keyed by SHAs (merge-base · rev-list --count · diff A...B — graphs/policies/hq-git-offload.yaml):
+  # the answer never changes; 48 h only bounds disk (kit/hq-git-offload sweeps the shared dir past it).
+  pure_git: 172800000
+  # TRAIN-MANAGER-HEAD-FILES (12-09 18:3x KST): a PR head's changed files (`git diff --name-only main...head` = from the merge-base) —
+  # a forward-moving main leaves it unchanged; 6 h only bounds a merge-base that moved under an unchanged head (a merge-commit land).
+  pr_head_files: 21600000
 
 # Capsule estimator: MiB, nearest-rank p90 over the latest valid measurements.
 # The default matches worker-fleet batch.capsule_rss_mb; bounds are estimator policy, not measured facts.

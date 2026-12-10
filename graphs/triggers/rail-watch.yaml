@@ -12,7 +12,10 @@ loop:
     Every 10 min read the installed commit (install.json). On the first tick after a new rail, run a small read-only smoke
     set against that build (version · land graph status · loop trigger list · decisions list). A smoke that passed on the
     previous rail and fails now raises ONE card to the landing owner and OP naming the PRs landed between the two rails,
-    each with a ready revert command. Never reverts by itself. Done-when = land-graph/rail-watch.json rewritten.
+    each with a ready revert command. RAIL-WATCH-ROLLBACK (rail-canary's duty since 12-09): a regression confirmed by re-reads on
+    a RAIL install rolls the installed build back to install.json previous (graphs/policies/rail-watch.yaml · once per sha ·
+    daily cap · cooldown) with one Rx row, and the next tick verifies it. A PR is never reverted by itself. Done-when =
+    land-graph/rail-watch.json rewritten.
   owner: TC # org duty «landing» — a revert PR goes through the normal land path
   trigger:
     cron: '*/10 * * * *'

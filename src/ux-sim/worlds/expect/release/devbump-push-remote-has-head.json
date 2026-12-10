@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/DEVBUMP-PUSH-TIMEOUT-EVENT": {
+      "expect": "green",
+      "reason": "A timed-out hold push with the remote at HEAD reaches PR creation and the p0 train queue through the version node.",
+      "greenSince": "2026-12-09 DEVBUMP-PUSH-TIMEOUT-EVENT"
+    },
+    "release/DEVBUMP-REMOTE-HAS-HEAD": {
+      "expect": "green",
+      "reason": "An already published HEAD skips the failed push boundary and creates one p0 queue entry.",
+      "greenSince": "2026-12-09 DEVBUMP-REMOTE-HAS-HEAD"
+    },
+    "release/DEVBUMP-REMOTE-DIFFERS": {
+      "expect": "green",
+      "reason": "A different remote and failed push leave the PR and queue untouched.",
+      "greenSince": "2026-12-09 DEVBUMP-REMOTE-DIFFERS"
+    }
+  }
+}

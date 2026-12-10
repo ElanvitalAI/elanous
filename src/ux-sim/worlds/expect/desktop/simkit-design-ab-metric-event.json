@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SIMKIT-DESIGN-AB-METRIC-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "SIMKIT-DESIGN-AB-VERDICT-3: proves measured design metrics emitted as simkit.metric events flow through readSceneMetrics and runSimKitAb into b-better, b-regressed, and tie verdicts."
+    }
+  }
+}

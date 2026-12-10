@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../../debug/log.js';
 
 export const GATE_DESK_SCHEMA = 1;
 export const GATE_DESK_ACTOR = 'gate-desk';
@@ -38,11 +39,11 @@ export interface JobKind {
   readonly hostRegistry: boolean;
   /** false = a declared seat whose executor has not landed — submit is refused with the reason (never queued to fail). */
   readonly wired: boolean;
-  /** DESK-SCENE-INSTALL-PWA: the remote checkout also installs apps/pwa deps (`install_pwa: true`) — a scene that imports a
-   *  PWA module (desktop world) otherwise reads «Cannot find package 'react'» and is measured as infra-error, never run. */
   /** GATE-DESK-INFRA-REQUEUE: a measuring kind (`infra_requeue: true`) whose infra outcome the desk re-queues itself and that
    *  never burns an attempt · absent = the requester's case (land-run · land-finisher re-decide from the PR state). */
   readonly infraRequeue?: boolean; // optional: a required exported field promotes changed-tsc to the full repo + PWA check
+  /** DESK-SCENE-INSTALL-PWA: the remote checkout also installs apps/pwa deps (`install_pwa: true`) — a scene that imports a
+   *  PWA module (desktop world) otherwise reads «Cannot find package 'react'» and is measured as infra-error, never run. */
   readonly installPwa?: boolean; // optional: a required exported field promotes changed-tsc to the full repo + PWA check
   /** `lane` (default) = the guardian's room for `lane` bounds the launches · `requester` = the requester already holds the
    *  capacity (the land tick counts open land-run jobs against the guardian's land slot cap) — the desk launches at once on the
@@ -220,8 +221,9 @@ export function fileDeskStore(root: string, nowMs: () => number = Date.now): Des
 // ── verbs ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const iso = (ms: number) => new Date(ms).toISOString();
 const minutes = (n: number) => n * 60_000; // not-policy: unit conversion
+const avoidHosts = (...lists: (string | undefined)[]): string[] => [...new Set(lists.flatMap((list) => (list ?? '').split(',').map((h) => h.trim()).filter(Boolean)))];
 
-export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; readonly requeued: boolean }
+export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; readonly requeued: boolean; readonly reason?: string }
 /** Submit (idempotent by launchKey): an open job → that job · a done rc 0 job → its receipt · a done rc ≠ 0 job → again after
  *  retry_after_min · lost / failed (timeout · infra) → again while attempt < max_attempts · cancelled → again. */
 export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, nowMs: number): SubmitOutcome {
@@ -233,10 +235,19 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
   return store.withLock(key, () => {
     const cur = store.read(key);
     const now = iso(nowMs);
-    if (cur && !TERMINAL.has(cur.status)) return { job: cur, reused: true, requeued: false };
+    if (cur && !TERMINAL.has(cur.status)) {
+      const avoid = avoidHosts(cur.params.avoid_hosts, input.params.avoid_hosts).join(',');
+      if (!avoid || avoid === cur.params.avoid_hosts) return { job: cur, reused: true, requeued: false };
+      const job = { ...cur, params: { ...cur.params, avoid_hosts: avoid }, updatedAt: now };
+      store.write(job);
+      store.event({ ev: 'avoid-updated', key, avoid });
+      return { job, reused: true, requeued: false };
+    }
     if (cur) {
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
-      const again = cur.status === 'cancelled'
+      const unmeasuredRed = kind.id === 'pregate-light' && cur.status === 'done' && cur.result?.rc != null && cur.result.rc !== 0
+        && (!cur.result.outTail?.trim() || (!!cur.host && hostLossState(store, nowMs, kinds).has(cur.host)));
+      const again = unmeasuredRed || cur.status === 'cancelled'
         // GATE-DESK-INFRA-REQUEUE: an infra outcome of a measuring kind never burns an attempt (12-07 #43640: two dead runners left it
         // lost at max) — the requester bounds its own re-submits (the desk's own re-queue is bounded by infra_requeue_max)
         || ((cur.status === 'lost' || cur.status === 'failed') && (kind.infraRequeue === true
@@ -249,18 +260,27 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
         // RECEIPT-SOURCE-REGATE: a requester's NEW regate token re-runs a finished job once even when it passed — its output was
         // refused downstream (a receipt written before its source digest existed). The requester bounds the count (one token per reason).
         || (cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate);
-      if (!again) return { job: cur, reused: true, requeued: false };
+      if (!again) {
+        const avoid = avoidHosts(cur.params.avoid_hosts, input.params.avoid_hosts).join(',');
+        if (!avoid || avoid === cur.params.avoid_hosts) return { job: cur, reused: true, requeued: false };
+        const job = { ...cur, params: { ...cur.params, avoid_hosts: avoid }, updatedAt: now };
+        store.write(job);
+        store.event({ ev: 'avoid-updated', key, avoid });
+        return { job, reused: true, requeued: false };
+      }
       // an infra retry / a regate is a new run the requester must collect (collect marks per attempt) — it counts as one
       const infraRetry = cur.status === 'done' && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
       const regate = cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate;
-      const attempt = cur.status === 'done' && !infraRetry && !regate ? cur.attempt : cur.attempt + 1;
+      const attempt = cur.status === 'done' && !infraRetry && !regate && !unmeasuredRed ? cur.attempt : cur.attempt + 1;
       const infra = kind.infraRequeue === true && isInfraOutcome(cur);
       const infraAttempts = (cur.infraAttempts ?? 0) + (infra ? 1 : 0);
-      // the hosts an infra outcome already failed on stay avoided (a re-submit must not go back to the host without a mirror)
-      const params = cur.params.avoid_hosts && !input.params.avoid_hosts ? { ...input.params, avoid_hosts: cur.params.avoid_hosts } : { ...input.params };
+      // Keep all requested exclusions and avoid the host of an infra outcome or unmeasured red.
+      const avoid = avoidHosts(cur.params.avoid_hosts, input.params.avoid_hosts, infra || unmeasuredRed ? cur.host : undefined).join(',');
+      const params = { ...input.params, ...(avoid ? { avoid_hosts: avoid } : {}) };
       const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now, ...(infraAttempts ? { infraAttempts } : {}), timeoutMin: kind.timeoutMin };
-      store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status });
-      return { job: next, reused: false, requeued: true };
+      const reason = unmeasuredRed ? (!cur.result?.outTail?.trim() ? 'outputless-red' : 'host-held-red') : undefined;
+      store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status, ...(reason ? { reason, host: cur.host, action: 'retry-other-host' } : {}) });
+      return { job: next, reused: false, requeued: true, ...(reason ? { reason } : {}) };
     }
     const job: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt: 1, submittedAt: now, queuedAt: now, updatedAt: now, timeoutMin: kind.timeoutMin };
     store.write(job); store.event({ ev: 'submitted', key, kind: kind.id, by: input.by });
@@ -322,7 +342,10 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
 }
 
 // ── desk: reap ⊕ plan ⊕ launch ⊕ gc ─────────────────────────────────────────────────────────────────────────────────
-export interface RoomHost { readonly host: string; readonly free: number }
+/** `free` = the host's room for this lane. GATE-DESK-UNDERFILL-1209: when `slotCap` is set, `free` is the MEASURED room (free cores
+ *  from load1 — the desk's own runs there are already in that load) and `slotCap` the host's gate-remote flock pool; the desk's
+ *  own runs are subtracted from the pool only. Absent = `free` is a slot count (a leased room row) and the runs come off it. */
+export interface RoomHost { readonly host: string; readonly free: number; readonly slotCap?: number }
 export interface DeskDeps {
   readonly nowMs: number;
   readonly runnerHost: string;
@@ -341,6 +364,20 @@ export interface DeskDeps {
   laneCap?(lane: string): number | null;
   /** STAGE-SLOTS-BY-PRESSURE: optional host priority order per lane for tie-breaking among equally loaded hosts. */
   laneHostOrder?(lane: string): readonly string[] | null;
+  /** HOST-HEALTH-ONE-WRITER-GUARDIAN: report one transport observation of a host (an infra push-failed / ssh failure) to the
+   *  guardian's observation stream — the desk never writes host health itself · absent = not reported (sims). */
+  observeHost?(o: { host: string; signal: 'push' | 'ssh'; ok: boolean; rc: number | null; detail: string }): void;
+}
+/** Pure: the host transport observation an infra outcome carries (push-failed / ssh) · null = not a transport failure. */
+export function infraHostObservation(j: Pick<Job, 'status' | 'result' | 'host'>): { host: string; signal: 'push' | 'ssh'; ok: false; rc: number | null; detail: string } | null {
+  const why = j.result?.why ?? '';
+  if (!j.host || j.status !== 'failed' || !/^infra /u.test(why)) return null;
+  // a refused push (permission · non-fast-forward · base drift) reached the host — not a transport failure
+  if (/permission|denied|non-fast-forward|rejected|base[- ]env/iu.test(why)) return null;
+  const signal = /push-failed|push failed/u.test(why) ? 'push' as const : /\bssh\b|unreachable|timed out|connection (refused|closed)/iu.test(why) ? 'ssh' as const : null;
+  if (!signal) return null;
+  const m = /\brc[=: ]?(\d{1,3})\b/u.exec(why);
+  return { host: j.host, signal, ok: false, rc: m ? Number(m[1]) : (typeof j.result?.rc === 'number' ? j.result.rc : null), detail: why.slice(0, 300) };
 }
 export interface DispatchReport {
   readonly at: string;
@@ -354,6 +391,7 @@ export interface DispatchReport {
   readonly removed: number;
   /** OP-PHASE RECOVERY: queued jobs left waiting this pass by kind (absent = none held). */
   readonly held?: Record<string, number>;
+  readonly avoidOnlyRoom?: Array<{ key: string; why: string }>;
   /** GATE-DESK-LAUNCH-ZERO: lanes that had room > 0 and launchable (not held) jobs queued yet launched 0 this pass — with the
    *  reason read from the plan (12-03: an empty host registry on the new HQ narrowed every host away · room 9 · launched []). */
   readonly stalled?: Record<string, LaneStall>;
@@ -365,7 +403,10 @@ export function dispatchLaneRoom(lane: string, hosts: readonly RoomHost[], runni
   const free = new Map<string, number>();
   for (const h of hosts) {
     const mine = running.filter((r) => r.host === h.host).reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
-    free.set(h.host, Math.max(0, h.free - mine));
+    // GATE-DESK-UNDERFILL-1209 (12-09 22:1x: pregate room 9 · running 2 · queue 39 — a sawtooth 12 → 2 → 12): the measured room
+    // already pays for the desk's runs through load1, so subtracting them again closed a busy host twice (msb1 load 16.6 with 6
+    // runs → measured 7 − 6 = 1). The runs come off the slot pool only; the measured room bounds the rest.
+    free.set(h.host, typeof h.slotCap === 'number' ? Math.max(0, Math.min(h.free, h.slotCap - mine)) : Math.max(0, h.free - mine));
   }
   let total = [...free.values()].reduce((a, b) => a + b, 0);
   let budget: number | undefined;
@@ -456,6 +497,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         const cur = store.read(j.key);
         if (!cur || cur.attempt !== j.attempt || !infraDue(cur)) return;
         const avoid = [...new Set([...(cur.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean), ...(cur.host ? [cur.host] : [])])].join(',');
+        const seen = infraHostObservation(cur);
+        if (seen) { try { deps.observeHost?.(seen); } catch { /* reporting never blocks the requeue */ } }
         const { host: _h, runner: _r, startedAt: _s, endedAt: _e, result: _res, ...rest } = cur;
         const attempt = cur.attempt + 1;
         const infraAttempts = (cur.infraAttempts ?? 0) + 1;
@@ -488,24 +531,39 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
   }
   const registry = deps.registryHosts?.() ?? null;
+  const avoidOnlyRoom: Array<{ key: string; why: string }> = [];
+  const avoidLastResort = new Set<string>();
   const take = (job: Job): string | null => {
     const kind = kinds.kinds.get(job.kind)!;
-    if (kind.room === 'requester') return deps.runnerHost; // the requester bounds it (land slots) — no lane room spent
+    const avoid = new Set(avoidHosts(job.params.avoid_hosts));
+    if (kind.room === 'requester') {
+      if (avoid.has(deps.runnerHost)) avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });
+      return avoid.has(deps.runnerHost) ? null : deps.runnerHost;
+    }
     const budget = laneBudget.get(kind.lane);
     if (budget !== undefined && budget < kind.slots) return null;
     const m = free.get(kind.lane);
     if (!m) return null;
     const reg = kind.hostRegistry ? registry : null;
     const rank = laneOrder.get(kind.lane);
-    // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: params.avoid_hosts (comma list) = hosts the job's runner failed on — another host first;
-    // only when no other host is in the lane's room at all does an avoided one take it (never a job stuck forever)
-    const avoid = new Set((job.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean));
     const eligible = (h: string) => (!reg || reg.has(h)) && !(kind.lane === 'pregate' && hostHolds.has(h));
-    const others = avoid.size ? [...m.keys()].some((h) => !avoid.has(h) && eligible(h)) : false;
-    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && eligible(h) && !(others && avoid.has(h)))
+    // GATE-DESK-AVOID-LAST-RESORT: avoid_hosts is honored while any other host is known for this lane (room listing ∪ host
+    // registry — a full host still counts, the job waits for it · #44488). Only when the avoid list covers every known host does an
+    // avoided host take the job (a single-host lane after a runner loss / both hosts infra-failed — never a job stuck forever).
+    const known = new Set([...m.keys(), ...(registry ?? [])]);
+    const lastResort = avoid.size > 0 && ![...known].some((h) => !avoid.has(h) && (!reg || reg.has(h)));
+    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && eligible(h) && (lastResort || !avoid.has(h)))
       .sort((a, b) => b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
-    if (!best) return null;
-    m.set(best[0], best[1] - kind.slots);
+    if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
+    if (!best) {
+      if ([...m.entries()].some(([h, f]) => f >= kind.slots && eligible(h) && avoid.has(h)))
+        avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });
+      return null;
+    }
+    // GATE-DESK-DISPATCH-ZERO (12-09 16:4x): a host's gate-remote slots are one physical pool shared by every lane — a launch
+    // spends them in each lane's view, else pregate ⊕ pr-facts both fill the same 2-slot host in one pass and lose the remote flock
+    // race (rc 98 «busy» → requeue → next pass · pregate 0 running for 25 min with room 20).
+    for (const view of free.values()) { const f = view.get(best[0]); if (f !== undefined) view.set(best[0], Math.max(0, f - kind.slots)); }
     if (budget !== undefined) laneBudget.set(kind.lane, budget - kind.slots);
     return best[0];
   };
@@ -526,7 +584,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     if (!host) continue;
     const ok = store.withLock(j.key, () => {
       const cur = store.read(j.key);
-      if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt) return false;
+      if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt
+        || (avoidHosts(cur.params.avoid_hosts).includes(host) && !(avoidLastResort.has(j.key) && cur.params.avoid_hosts === j.params.avoid_hosts))) return false;
       store.write({ ...cur, status: 'running', host, runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
       return true;
     });
@@ -550,7 +609,11 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const room = roomTotal[lane] ?? 0;
     const waiting = queued.filter((j) => { const k = kinds.kinds.get(j.kind); return !!k && k.room === 'lane' && k.lane === lane && !deps.held?.(j); });
     if (room <= 0 || !waiting.length || launched.some((l) => kinds.kinds.get(l.kind)?.lane === lane)) continue;
-    stalled[lane] = { queued: waiting.length, room, why: laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
+    stalled[lane] = { queued: waiting.length, room, why: avoidOnlyRoom.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
+  }
+  for (const item of avoidOnlyRoom) {
+    store.event({ ev: 'avoid-only-room', key: item.key, why: item.why });
+    debug.log('gate-desk', 'avoid-only-room', item);
   }
   // ③ gc — collected terminal jobs older than keep_done_min (their receipts with them)
   let removed = 0;
@@ -576,7 +639,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
     q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
   }
-  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
+  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(avoidOnlyRoom.length ? { avoidOnlyRoom } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
 }
 
 /** Why a lane with room launched nothing — stable words (no counts) so the same cause is the same incident. Pure. */

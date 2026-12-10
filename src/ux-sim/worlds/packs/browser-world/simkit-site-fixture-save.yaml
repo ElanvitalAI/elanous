@@ -1,0 +1,11 @@
+schema: 1
+world: browser-world
+scenarios:
+  - id: SIMKIT-SITE-FIXTURE-SAVE
+    module: src/ux-sim/sim-world/browser-world/simkit-site-fixture-save.ts
+  - id: SIMKIT-SITE-FIXTURE-OVERSIZE
+    module: src/ux-sim/sim-world/browser-world/simkit-site-fixture-save.ts
+  - id: SIMKIT-SITE-FIXTURE-REMOTE-LEFT
+    module: src/ux-sim/sim-world/browser-world/simkit-site-fixture-save.ts
+  - id: SIMKIT-SITE-FIXTURE-EVENT
+    module: src/ux-sim/sim-world/browser-world/simkit-site-fixture-save.ts

@@ -608,3 +608,8 @@ html, body {
   margin-top: 0.125rem;
   font-size: 0.6875rem;
 }
+
+/* DESKTOP-HTML-WIDGET-INLINE-RENDER W2 (mbpo 12-08: the report card was held to the 48rem prose column — 45% of the chat).
+   A message that carries an HTML report spans the chat; its prose and other pieces keep the reading width. */
+[data-elanous-message-body]:has([data-elanous-html-card]) { max-width: none; }
+[data-elanous-message-body]:has([data-elanous-html-card]) > * > *:not([data-elanous-html-card]):not(:has([data-elanous-html-card])) { max-width: 48rem; }

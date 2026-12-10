@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-NO-SPIN-REFUSAL": {
+      "expect": "green",
+      "reason": "LAND-NO-SPIN-1: baseline-failing-focused refusals resolve as baseline-debt (prFault=false) with owner from graphs/policies/land-no-spin.yaml and every land refusal carries a non-empty next action.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

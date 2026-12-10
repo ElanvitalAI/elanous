@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser-world/SIMKIT-SITE-FIXTURE-SAVE": { "expect": "green", "greenSince": "2026-12-09", "reason": "Local asset pack is saved and loaded." },
+    "browser-world/SIMKIT-SITE-FIXTURE-OVERSIZE": { "expect": "green", "greenSince": "2026-12-09", "reason": "Oversized pack is rejected before writing." },
+    "browser-world/SIMKIT-SITE-FIXTURE-REMOTE-LEFT": { "expect": "green", "greenSince": "2026-12-09", "reason": "Remote references are reported and rejected." },
+    "browser-world/SIMKIT-SITE-FIXTURE-EVENT": { "expect": "green", "greenSince": "2026-12-09", "reason": "Synthetic event loads the fixture." }
+  }
+}

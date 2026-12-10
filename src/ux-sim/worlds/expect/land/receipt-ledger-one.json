@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RECEIPT-LEDGER-ONE": { "expect": "green", "reason": "eln receipt put writes pregate and review rows into one ledger, each named by its row id; an undeclared kind is refused", "greenSince": "2026-12-09" },
+    "land/RECEIPT-LEDGER-ONE-EDGE": { "expect": "green", "reason": "Two simultaneous puts of one PR receipt fold into one row; another PR on the same own diff carries dupOf", "greenSince": "2026-12-09" }
+  }
+}

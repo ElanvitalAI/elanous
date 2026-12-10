@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-V4-WAVE2-RAIL-CANARY": {
+      "expect": "green",
+      "reason": "RAIL-CANARY v4 completes main ticks within decision budget, executes regression/rollback ladder in worker threads with visible KPIs, preserves HOLD/verification/rollback-reversal recovery, and opens one RUN-DOCTOR incident on stall (seeds 1-5).",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

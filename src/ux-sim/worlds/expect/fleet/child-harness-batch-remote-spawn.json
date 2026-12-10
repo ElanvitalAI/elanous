@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-07",
       "reason": "The production SSH adapter forwards a placed capsule and its stop to the selected worker and returns completion before release."
+    },
+    "fleet/CHILD-HARNESS-BATCH-REMOTE-SPAWN-3": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Tagged census fallback skips an unreachable worker, then exactly one redispatch follows lease expiry."
     }
   }
 }

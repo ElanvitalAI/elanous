@@ -23,3 +23,11 @@ test('a decision without a recommendation in its source still renders, with the 
   expect(card?.recommendation).toEqual({ skipped: true, reason: 'No recommendation in the source' });
   expect(parseDecisionJson(JSON.stringify({ title: 'x', background: [], options: [{ id: 'a', label: 'A' }], recommendation: { option: 'z', why: 'no such option' }, deadline: '2026-12-09T18:00:00+09:00' }))).toBeNull();
 });
+
+test('a decision block carrying several cards (array or one per line) renders each; one bad entry keeps the plain block', async () => {
+  const { parseDecisionBlock } = await import('./rich-widgets');
+  const c = (id: string) => ({ id, title: id, background: ['b'], options: [{ id: 'a', label: 'A' }], recommendation: { option: 'a', why: 'w' }, deadline: '2026-12-09T18:00:00+09:00' });
+  expect(parseDecisionBlock(JSON.stringify([c('x'), c('y')])).map(d => d.id)).toEqual(['x', 'y']);
+  expect(parseDecisionBlock([c('x'), c('y'), c('z')].map(v => JSON.stringify(v)).join('\n')).map(d => d.id)).toEqual(['x', 'y', 'z']);
+  expect(parseDecisionBlock([JSON.stringify(c('x')), '{"title":""}'].join('\n'))).toEqual([]);
+});

@@ -14,12 +14,24 @@ import { LOOP_VIEW_VISIBILITY_DIR, loopViewVisibility } from '../../els/loop-vie
 import { cardsRoot } from '../card.js';
 import { liveStateRoot } from '../live.js';
 import { ageLoopView, collectLoopView, loadLoopViewPolicy, resolveLoopTarget, storeMailPort, type LoopMailPort, type LoopViewPolicy, type LoopViewSnapshot } from './loop-view.js';
-import { historyFrame, renderLoopAgentView, renderLoopAgentViewNoData, type LoopHistoryView } from '../../tui/widgets/scenes/loop-agent-view.js';
+import { formatKstStamp, historyFrame, organHeader, renderLoopAgentView, renderLoopAgentViewNoData, SPLIT_DEFAULT, SPLIT_MAX, SPLIT_MIN, type LoopHistoryView } from '../../tui/widgets/scenes/loop-agent-view.js';
 import { historyEntries, historyKey, historyScaleLine, initialHistoryScroll, type HistoryDump, type HistoryScroll } from './loop-history.js';
 import type { BoardTerminalOptions, BoardTerminalSession } from '../../tui/board-terminal.js';
 import type { OrgMap } from '../../org/org-map.js';
 import type { LoopTalkView } from '../../tui/widgets/scenes/loop-agent-view.js';
 import type { ThreadRow } from './loop-tab-talk.js';
+import type { OrganViewDecl, OrganViewSnapshot } from './organ-view.js';
+import { expectedReply, quickAnswer, quickCommandOf, type LocalAnswer } from './loop-quick.js';
+
+/** Quick-command answers a tab keeps (newest). */
+const LOCAL_ANSWERS_KEPT = 8; // not-policy: a screen bound
+
+/** OP-ELAN-VIEW — the organ tab's status bar (members alive · captain's last tick · newest fact). */
+export function organBar(o: OrganViewSnapshot): string {
+  const cap = o.members.find(m => m.ref === `resident:${o.captain.agent}`);
+  const alive = o.members.filter(m => m.state === 'alive').length;
+  return `기관 ${o.id.toUpperCase()} · 멤버 ${alive}/${o.members.length} · 캡틴 ${o.captain.label} 마지막 틱 ${cap?.ageMin === null || cap === undefined ? '—' : `${cap.ageMin}분 전`} · 사실 ${o.entries.length}`;
+}
 
 /** LOOP-TAB-TALK — what a talking tab needs: the thread and one send (the speaker proof ⊕ the doors · `at` = when Enter came). */
 export interface LoopTalkPort {
@@ -38,8 +50,17 @@ export interface LoopViewSessionInput {
    * of the fixed sections. `load` is the dump collector (runLoopDump · no second collector); `timeZone` only for sims.
    */
   readonly history?: { key?(agentId: string): string; load(): Promise<HistoryDump | null>; readonly timeZone?: string };
+  /**
+   * OP-ELAN-VIEW — present = an organ tab: `target` is the organ's captain (the talk panel's address) and the header card ⊕ the
+   * history are the organ's (organ-view.ts collectOrganView · members' ledgers merged) instead of the captain's own.
+   */
+  readonly organ?: { collect(now: Date): OrganViewSnapshot };
 }
 
+const CTRL_O = '\u000f';
+const CTRL_LEFT = '\u001b[1;5D';
+const CTRL_RIGHT = '\u001b[1;5C';
+const SHIFT_ENTER: ReadonlySet<string> = new Set(['\u001b[13;2u', '\u001b[27;2;13~', '\u001b\r', '\u001b\n']);
 const PASTE_MARK = /\u001b\[20[01]~/gu;
 // eslint-disable-next-line no-control-regex
 const ESC_SEQ = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|O.|.)/gu;
@@ -47,8 +68,11 @@ const ESC_SEQ = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|O.|.)/gu;
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/gu;
 
 /** One view session: the newest snapshot (or why there is none) and one frame per paint. Exported for the sims. */
-export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession & { snapshot(): LoopViewSnapshot | null; error(): string | null; talk(): (LoopTalkView & { sending: boolean }) | null; settled(): Promise<void>; historyReady(): Promise<void> } {
+export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession & { snapshot(): LoopViewSnapshot | null; organ(): OrganViewSnapshot | null; error(): string | null; talk(): (LoopTalkView & { sending: boolean }) | null; settled(): Promise<void>; historyReady(): Promise<void> } {
   let snap: LoopViewSnapshot | null = null;
+  let organSnap: OrganViewSnapshot | null = null;
+  let organErr: string | null = null;
+  let local: readonly LocalAnswer[] = [];
   let err: string | null = null;
   let thread: readonly ThreadRow[] | null = null;
   let draft = '';
@@ -62,6 +86,9 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
   let wantedHistoryKey: string | undefined;
   let loadedHistoryKey: string | undefined;
   let scroll: HistoryScroll = initialHistoryScroll;
+  // ELAN-VIEW-UX-1209: ctrl+o folds/unfolds the detail lines · ctrl+←/→ moves the talk panel's share of the width
+  let expanded = false;
+  let split = SPLIT_DEFAULT;
   let layout = { rows: 1, total: 0, keys: [] as string[] };
   const loadHistory = (): Promise<void> => {
     if (!i.history) return Promise.resolve();
@@ -78,18 +105,33 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
     return loading;
   };
   const historyView = (): LoopHistoryView | undefined => {
+    if (i.organ) return { entries: organSnap ? organSnap.entries : null, scroll, scale: null, note: organErr ?? '읽는 중', letters: !i.talk, expanded, split };
     if (!i.history) return undefined;
     const entries = dump && snap ? historyEntries(dump, snap.address, i.talk ? thread : null, i.history.timeZone) : null;
-    return { entries, scroll, scale: historyScaleLine(dump), note: historyNote ?? '읽는 중', letters: !i.talk };
+    return { entries, scroll, scale: historyScaleLine(dump), note: historyNote ?? '읽는 중', letters: !i.talk, expanded, split };
   };
   const submit = (): void => {
     if (!i.talk || sending) return;
     const text = draft;
     if (!text.trim()) return;
     const at = i.talk.now?.() ?? Date.now();
+    // OP-ELAN-VIEW-FU (crown 12-09 14:3x): a quick command is answered here at once from the tab's own facts — never mailed
+    const cmd = quickCommandOf(text);
+    if (cmd) {
+      if (!snap) { note = '✕ 아직 읽는 중 — 잠시 뒤 다시'; return; }
+      const entries = organSnap ? organSnap.entries : dump ? historyEntries(dump, snap.address, thread, i.history?.timeZone) : null;
+      local = [...local, { at: new Date(at).toISOString(), cmd, body: quickAnswer(cmd, ageLoopView(snap, new Date(at)), organSnap, entries, new Date(at)) }].slice(-LOCAL_ANSWERS_KEPT);
+      draft = ''; note = `✓ ${cmd} 로컬 계산 (우편 아님)`;
+      return;
+    }
     note = '보내는 중…';
     sending = i.talk.speak(text, at)
-      .then(r => { note = r.line; if (r.ok) draft = ''; }, (e: unknown) => { note = `✕ 보내지 못함(${e instanceof Error ? e.message : String(e)})`; })
+      .then(r => {
+        // a plain sentence: the wake signal went out now · say when the answer is likely (its recent reply gaps · else one cadence)
+        const eta = r.ok && snap ? expectedReply(thread, snap.cadenceMin, new Date(at)) : null;
+        note = eta ? `${r.line} · 예상 답 ~${formatKstStamp(eta.at.toISOString()).slice(6)} (${eta.why})` : r.line;
+        if (r.ok) draft = '';
+      }, (e: unknown) => { note = `✕ 보내지 못함(${e instanceof Error ? e.message : String(e)})`; })
       .finally(() => { sending = null; refresh(); repaint(); });
   };
   /** One chunk of keys into the input line. Returns true to quit. */
@@ -98,6 +140,8 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
     if (data === '\u001b') { if (!draft) return true; draft = ''; note = null; return false; }
     if (data === '\u0012') { refresh(); return false; }
     if (data === '\u007f' || data === '\b') { draft = Array.from(draft).slice(0, -1).join(''); return false; }
+    // Shift+Enter (kitty CSI-u · xterm modifyOtherKeys) or Alt+Enter = a new row in the draft, not a send
+    if (SHIFT_ENTER.has(data)) { draft += '\n'; return false; }
     const enter = /[\r\n]$/u.test(data);
     // a paste may carry newlines inside — they become spaces · only a chunk that ENDS with Enter sends
     const text = data.replace(PASTE_MARK, '').replace(ESC_SEQ, '').replace(/[\r\n]+$/u, '').replace(/[\r\n]+/gu, ' ').replace(CONTROL, '');
@@ -111,11 +155,12 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
         ...(i.org ? { org: i.org } : {}), ...(i.msgPath ? { msgPath: i.msgPath } : {}) });
       err = null;
     } catch (e) { err = e instanceof Error ? e.message : String(e); }
+    if (i.organ) { try { organSnap = i.organ.collect(i.now?.() ?? new Date()); organErr = null; } catch (e) { organErr = `기관을 읽지 못함(${e instanceof Error ? e.message : String(e)})`; } }
     if (i.talk) { try { thread = i.talk.thread(); } catch { thread = null; } }
     if (snap && i.history?.key) wantedHistoryKey = i.history.key(snap.id);
     void loadHistory();
   };
-  const talkView = (): LoopTalkView | undefined => (i.talk ? { thread, draft, note } : undefined);
+  const talkView = (): LoopTalkView | undefined => (i.talk ? { thread, draft, note, local, ...(organSnap?.talkPeers.length ? { peers: organSnap.talkPeers } : {}) } : undefined);
   return {
     refresh,
     frame: (w, h) => {
@@ -123,13 +168,16 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
       const aged = ageLoopView(snap, i.now?.() ?? new Date());
       const hv = historyView();
       if (!hv) return renderLoopAgentView(aged, w, h, talkView());
-      const f = historyFrame(aged, w, h, hv, talkView());
+      const o = organSnap;
+      const f = historyFrame(aged, w, h, hv, talkView(), o ? { head: (lw) => organHeader(o, lw), bar: organBar(o) } : undefined);
       layout = { rows: f.rows, total: f.total, keys: f.keys };
       return f.lines;
     },
     key: (data) => {
+      if (data === CTRL_O) { expanded = !expanded; return false; }
+      if (data === CTRL_LEFT || data === CTRL_RIGHT) { split = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, split + (data === CTRL_RIGHT ? -0.05 : 0.05))); return false; }
       // LOOP-VIEW-HISTORY: scroll keys move the history (letters too when there is no input line); everything else as before
-      if (i.history) { const next = historyKey(scroll, data, layout.total, layout.rows, layout.keys, !i.talk); if (next) { scroll = next; return false; }
+      if (i.history || i.organ) { const next = historyKey(scroll, data, layout.total, layout.rows, layout.keys, !i.talk); if (next) { scroll = next; return false; }
         // other mouse reports (a click) are not typing
         if (/^(?:\u001b\[<\d+;\d+;\d+[Mm])+$/u.test(data)) return false; }
       if (i.talk) return typeKeys(data);
@@ -137,8 +185,9 @@ export function loopViewSession(i: LoopViewSessionInput): BoardTerminalSession &
     },
     onRepaint: (fn) => { repaint = fn; },
     snapshot: () => snap,
-    error: () => err,
-    talk: () => (i.talk ? { thread, draft, note, sending: sending !== null } : null),
+    organ: () => organSnap,
+    error: () => err ?? organErr,
+    talk: () => (i.talk ? { thread, draft, note, local, sending: sending !== null } : null),
     settled: () => sending ?? Promise.resolve(),
     historyReady: () => loading ?? Promise.resolve(),
   };
@@ -169,6 +218,24 @@ export function loopViewBoardOptions(policy: LoopViewPolicy, home: () => string,
   };
 }
 
+/**
+ * ELAN-VIEW-UX-1209 — terminal texture for the view (대표 «질감은 터미널 근사»): KPI chips on a coloured background (brackets become
+ * spaces · width unchanged) · the liveness badge reversed · ✕ red · ⚠ / ↻ yellow · the answer's conclusion (▍) bold · ✉ cards dim.
+ */
+export function colorizeLoopView(l: string): string {
+  return l
+    .replace(/\[(✕ [^\]]*)\]/gu, (_m, t: string) => `\x1b[41;97m ${t} \x1b[0m`)
+    .replace(/\[(✓ \d+)\]/gu, (_m, t: string) => `\x1b[42;30m ${t} \x1b[0m`)
+    .replace(/\[(● 살아 있음)\]/u, (_m, t: string) => `\x1b[7;32m ${t} \x1b[0m`)
+    .replace(/\[((?:✕ 멈춤|○ 틱 없음|○ 꺼짐))\]/u, (_m, t: string) => `\x1b[7;31m ${t} \x1b[0m`)
+    .replace(/^●/u, '\x1b[32m●\x1b[39m')
+    .replace(/(?<=^ {2})⚠ [^│]*|(?<=^ {2}(?:\d\d:\d\d )?)(?:↻|⏸) [^│]*/u, m => `\x1b[33m${m}\x1b[39m`)
+    .replace(/(?<=^ {2})✕ [^│]*|^ {8}✕ [^│]*/u, m => `\x1b[31m${m}\x1b[39m`)
+    .replace(/▍ [^│]*$/u, m => `\x1b[1m${m}\x1b[22m`)
+    .replace(/▲ 고정 [^│]*$/u, m => `\x1b[33;1m${m}\x1b[0m`)
+    .replace(/\[아직 착지 전 · [^\]]*\]/gu, m => `\x1b[2m${m}\x1b[22m`);
+}
+
 export function loopHistoryKey(home: string, journals: readonly string[]): string {
   const inputs = ['state.json', 'cases.jsonl', 'speak.jsonl', 'last-tick.json', 'last-scale.json', 'v3/state.json'].map(file => join(home, file));
   return JSON.stringify([...inputs, ...journals].map(path => {
@@ -185,6 +252,11 @@ export function registerViewCommand(loop: Command): void {
     .option('--width <n>').option('--height <n>').option('--state-root <dir>', 'State root (default the instance state root)')
     .action(async (target: string, o: { once?: boolean; json?: boolean; width?: string; height?: string; stateRoot?: string }) => {
       let close = (): void => {};
+      // OP-ELAN-VIEW: an organ (OP · op-organ) is not one loop agent — its own tab (organ-view.ts · graphs/policies/organ-view.yaml)
+      const { findOrganView, loadOrganViewPolicy } = await import('./organ-view.js');
+      let organ: OrganViewDecl | null = null;
+      try { organ = findOrganView(loadOrganViewPolicy(), target); } catch (e) { console.error(`loop view: organ-view policy refused — ${e instanceof Error ? e.message : String(e)}`); }
+      if (organ) { await runOrganView(organ, o); return; }
       try {
         const policy = loadLoopViewPolicy();
         const { defaultMsgStorePath } = await import('../../msg/msg-path.js');
@@ -229,7 +301,7 @@ export function registerViewCommand(loop: Command): void {
           ...loopViewBoardOptions(policy, () => agentHome(stateRoot, decl.id), msgPath, [decl.address, ...(decl.voices ?? [])]),
           ...(width ? { width } : {}), ...(height ? { height } : {}), mouse: true,
           ...(visibilityDir ? { visibility: loopViewVisibility(visibilityDir) } : {}),
-          colorize: (l) => l.replace(/^ {2}\S+ \S+ (?:행동|판단|실행|발화) (?:failed|denied|exception|timeout|refused|rc=\S+)\b.*$|^ {8}✕ .*$|^ {2}.*⏸ 멈춤.*$/u, m => `\x1b[31m${m}\x1b[39m`).replace(/^✕.*$|(?<= )멈춤(?= )/u, m => `\x1b[31m${m}\x1b[39m`).replace(/^●/u, '\x1b[32m●\x1b[39m') });
+          colorize: colorizeLoopView });
       } catch (e) { console.error(`loop view: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { close(); }
     });
 }
@@ -283,4 +355,52 @@ async function liveTalkPort(a: { target: string; stateRoot: string; msgPath: str
     },
   };
   return { port, close: () => { try { reader?.close(); } catch { /* closed */ } } };
+}
+
+/** OP-ELAN-VIEW — `eln loop view OP`: the organ tab (the captain's talk panel ⊕ the organ's header and merged timeline). */
+async function runOrganView(decl: OrganViewDecl, o: { once?: boolean; json?: boolean; width?: string; height?: string; stateRoot?: string }): Promise<void> {
+  let close = (): void => {};
+  try {
+    const { collectOrganView } = await import('./organ-view.js');
+    const { resolve: resolvePath } = await import('node:path');
+    const policy = loadLoopViewPolicy();
+    const { defaultMsgStorePath } = await import('../../msg/msg-path.js');
+    const { openMsgStoreReadOnly } = await import('../../msg/msg-store.js');
+    const { loadOrgMap } = await import('../../org/org-map.js');
+    const msgPath = defaultMsgStorePath();
+    let mail: LoopMailPort | null = null;
+    try { const store = openMsgStoreReadOnly(msgPath); close = () => { try { store.close(); } catch { /* closed */ } }; mail = storeMailPort(store); } catch { /* «모름» */ }
+    const stateRoot = o.stateRoot ?? liveStateRoot();
+    const repo = resolvePath(import.meta.dir, '../../..');
+    const org = loadOrgMap().org;
+    const { decl: captain } = resolveLoopTarget(cardsRoot(), decl.captain, org);
+    const out = process.stdout;
+    const live = !o.json && !o.once && out.isTTY === true;
+    const talk = live ? await liveTalkPort({ target: decl.captain, stateRoot, msgPath, policy }) : undefined;
+    if (talk) { const prev = close; close = () => { prev(); talk.close(); }; }
+    const unread = mail ? (addresses: readonly string[]) => mail!.unread(addresses, 0)?.count ?? null : null;
+    let watchDirs: readonly string[] = [];
+    const session = loopViewSession({ target: decl.captain, cardsRoot: cardsRoot(), stateRoot, policy, mail, msgPath, org, ...(talk ? { talk: talk.port } : {}),
+      organ: { collect: (now) => { const s = collectOrganView({ repo, stateRoot, now, decl, unread, unreadAddresses: [decl.id.toUpperCase()] }); watchDirs = s.watch; return s; } } });
+    const width = o.width ? Number(o.width) : undefined; const height = o.height ? Number(o.height) : undefined;
+    if (!live) session.refresh();
+    if (o.json) { const s = session.organ(); if (!s) throw new Error(session.error() ?? 'no snapshot'); console.log(JSON.stringify({ organ: s, captain: session.snapshot() })); return; }
+    if (o.once || !out.isTTY) {
+      if (!session.snapshot() || !session.organ()) { console.error(`loop view: ${session.error() ?? 'no snapshot'}`); process.exitCode = 1; return; }
+      out.write(`${session.frame(width ?? out.columns ?? 120, height ?? out.rows ?? 40).join('\n')}\n`);
+      return;
+    }
+    session.refresh();
+    const { runBoardTerminal } = await import('../../tui/board-terminal.js');
+    const base = loopViewBoardOptions(policy, () => agentHome(stateRoot, captain.id), msgPath, [captain.address, ...(captain.voices ?? [])]);
+    const visibilityDir = process.env[LOOP_VIEW_VISIBILITY_DIR];
+    await runBoardTerminal(session, {
+      ...base,
+      // the members' ledger dirs redraw the organ tab too (a member's row · a doctor episode)
+      watch: () => [...new Set([...(base.watch?.() ?? []), ...watchDirs])],
+      acceptWatchEvent: (path, name) => (base.acceptWatchEvent?.(path, name) ?? false) || (watchDirs.includes(path) && !!name && /\.jsonl?$/u.test(name)),
+      ...(width ? { width } : {}), ...(height ? { height } : {}), mouse: true,
+      ...(visibilityDir ? { visibility: loopViewVisibility(visibilityDir) } : {}),
+      colorize: colorizeLoopView });
+  } catch (e) { console.error(`loop view: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { close(); }
 }

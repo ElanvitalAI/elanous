@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   childResultPr, subCellVerdict, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
-  runLane, sizeGoal, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
+  runLane, sizeGoal, subcellContract, subcellContractFor, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
 } from './fleet-decompose.js';
 
 const policy = loadFleetDecomposePolicy();
@@ -189,5 +189,42 @@ describe('FLEET-BATCH-NO-REFUSE size', () => {
   test('4 listed files > as_is_max_listed_files 3 → the bounds decide', () => {
     const v = sizeGoal({ goal: { id: 'g', goal: text, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts'] }, parsed: parseCellText(text, policy), files: [], radiusFiles: 0, pastFailures: 0 }, policy);
     expect([v.size_class, v.as_is, v.listed_files]).toEqual(['big', false, 4]);
+  });
+});
+
+describe('subcellContract (#43790 review: omitted edge_ids is not «no edge applies»)', () => {
+  const proof = { kind: 'test', ref: 'src/worker/fleet-decompose.test.ts', status: 'exists' } as const;
+  const parent = {
+    contract: 'goal-contract@1' as const,
+    core: [{ id: 'C1', claim: 'first', security4: 'none' as const, proof }, { id: 'C2', claim: 'second', security4: 'none' as const, proof }],
+    edges: [{ id: 'E1', case: 'shared boundary', expect: 'pinned' as const, proof }],
+  };
+  test('a parent with edges refuses a sub-cell that omits or empties edge_ids (a code cell carries ≥1 edge · #43818 review r3)', () => {
+    expect(subcellContract(parent, s('P-1', ['a.ts'], [], { coreId: 'C1' }))).toBeUndefined();
+    expect(subcellContract(parent, s('P-2', ['b.ts'], [], { coreId: 'C2', edgeIds: [] }))).toBeUndefined();
+    expect(subcellContract(parent, s('P-1', ['a.ts'], [], { coreId: 'C1', edgeIds: ['E1'] }))?.edges.map(e => e.id)).toEqual(['E1']);
+  });
+  test('verifyPlan names both sub-cells and still requires every parent edge to be carried', () => {
+    const v = verifyPlan({ subcells: [s('P-1', ['a.ts'], [], { coreId: 'C1' }), s('P-2', ['b.ts'], ['P-1'], { coreId: 'C2', edgeIds: [] })] }, policy, () => 'file', [], parent);
+    expect(v.reasons).toEqual(['P-1: choose one parent core_id and at least one parent edge_id it carries', 'P-2: choose one parent core_id and at least one parent edge_id it carries', 'No sub-cell covers edge E1']);
+    expect(verifyPlan({ subcells: [s('P-1', ['a.ts'], [], { coreId: 'C1', edgeIds: ['E1'] }), s('P-2', ['b.ts'], ['P-1'], { coreId: 'C2', edgeIds: ['E1'] })] }, policy, () => 'file', [], parent).reasons).toEqual([]);
+  });
+  test('a parent without edges accepts an omitted edge_ids', () => {
+    expect(subcellContract({ ...parent, edges: [], edges_none_reason: 'none' }, s('P-1', ['a.ts'], [], { coreId: 'C1' }))?.edges_none_reason).toBe('The parent contract has no edge rows');
+  });
+});
+
+describe('subcellContractFor (#43818 review: a parent without a contract still splits)', () => {
+  test('a legacy parent promotes each sub-cell from its done-when and the planned scene of its sim line — complete, all three blocks', () => {
+    const sub = s('P-1', ['src/worker/a.ts'], [], { sim: 'eln sim new worker/P-ONE-SCENE --cell P-1' });
+    const c = subcellContractFor({ goal: 'LEGACY big goal without a contract' }, sub);
+    const scene = { kind: 'sim', ref: 'worker/P-ONE-SCENE', status: 'new' };
+    expect(c).toMatchObject({ core: [{ id: 'C1', claim: 'bun test x.test.ts passes', proof: scene }], sim: { device: 'worker', status: 'exists' },
+      edges: [{ id: 'E1', proof: scene }], universe: [{ id: 'U1', universe: 'test', proof: scene }] });
+    expect(c?.edges_none_reason).toBeUndefined();
+  });
+  test('an unknown sim world or a broken parent contract gives no contract (register names why)', () => {
+    expect(subcellContractFor({ goal: 'LEGACY' }, s('P-1', ['a.ts'], [], { sim: 'eln sim new nowhere/SCENE --cell P-1' }))).toBeUndefined();
+    expect(subcellContractFor({ goal: 'G', contract: { contract: 'goal-contract@1', core: [] } }, s('P-1', ['a.ts']))).toBeUndefined();
   });
 });

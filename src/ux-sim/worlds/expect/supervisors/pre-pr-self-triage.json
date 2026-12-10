@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRE-PR-SELF-TRIAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "Replays the #43204 and #43182 diffs through the live self-triage step: every actual review edge is predicted and in the goal contract before the PR, one receipt row each."
+    },
+    "supervisors/PRE-PR-SELF-TRIAGE-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "An edge outside the contract is appended with a planned scene (idempotent); a security-4 core outside it goes back to implement; a goal without a contract is recorded, not crashed."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FOCUSED-HOST-GONE-REGATE
+    module: src/ux-sim/sim-world/land/focused-host-gone-regate.ts

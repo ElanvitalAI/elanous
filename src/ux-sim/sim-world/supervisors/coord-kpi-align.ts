@@ -49,13 +49,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return fail(`Unexpected train KPI: ${train}`);
     }
     const home = join(root, 'loop-agents', 'tc-super-agent');
-    write('loop-agents/tc-super-agent/shadow-agreement.json', [{ report: { agreementPct: 75 } }]);
+    write('loop-agents/tc-super-agent/organ-observe.json', [{ kpi: { breaches: 1 } }]);   // TC-SUPER-ELAN-LIVE: the live organ body's KPI file
     const kpi = compiledFirstKpi('tc-super-agent');
     if (!kpi || !writeWalkTickFile({
       home, agentId: 'tc-super-agent', level: 'live', kpi, now, startedMs: now.getTime(), runs: [], failed: null,
     })) return fail('The walked tick did not persist its KPI');
     const tick = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'));
-    if (!tick.kpiLine?.startsWith('shadow_agreement_pct 75 ') || lintFlowTick('TC-SUPER-AGENT', 'shadow_agreement_pct', tick).length) {
+    if (!tick.kpiLine?.startsWith('organ_contract_breaches 1 ') || lintFlowTick('TC', 'organ_contract_breaches', tick).length) {
       return fail(`Unexpected TC KPI: ${JSON.stringify(tick)}`);
     }
     return { ok: true };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/GUARDIAN-SPOT-TAILNET-JOIN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 GUARDIAN-SPOT-TAILNET-JOIN",
+      "reason": "Retired host:spot-* beats stale active vm:spot-* regardless of actor arrival order; 68 dead spot hosts leave ResourceFacts.hosts and homeostasis reach probes only live spot instances (5 seeds, both engines)"
+    }
+  }
+}

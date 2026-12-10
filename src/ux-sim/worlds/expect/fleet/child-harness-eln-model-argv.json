@@ -2,8 +2,9 @@
   "schema": 1,
   "entries": {
     "fleet/CHILD-HARNESS-ELN-MODEL-ARGV": {
-      "expect": "red",
-      "reason": "The child-harness eln-model runtime still uses root-only flags instead of the environment contract.",
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The child-harness eln-model runtime passes the selected brain through the child env (ELANOUS_LLM_MODEL) with no root-only provider/model flags, and a bad model id is refused before any child starts.",
       "redReason": "eln-model child argv still contains root-only provider/model flags"
     }
   }

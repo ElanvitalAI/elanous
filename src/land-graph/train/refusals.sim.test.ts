@@ -10,7 +10,7 @@ import { parse } from 'yaml';
 import { parseTrainSituations } from './adapt.js';
 import { trainHandlers, type TrainPorts, type TrainRunResult } from './body.js';
 import { parseLandTrainPolicy } from './plan.js';
-import { codeOf, readyButZeroRuns, superviseRefusals, type Row } from './refusals.js';
+import { actDetail, codeOf, identifyRefusalNext, readyButZeroRuns, superviseRefusals, type Row } from './refusals.js';
 import { hostUnavailable } from '../receipt-rehome.js';
 import { rankHostsByCapacity } from '../../kit/resource-facts/capacity.js';
 
@@ -117,6 +117,26 @@ describe('S6 — inside the v2 graph: the adapt node supervises (brain learns an
     return { p, ledger, posts, kpis };
   }
   const out = (): TrainRunResult => ({ status: '', path: [], runId: undefined, trains: [], landed: [], culprits: [], sentBack: [], deferred: [], human: [], adjustments: [], speculation: { started: 0, kept: 0, discarded: 0 }, kpis: {} } as unknown as TrainRunResult);
+
+  test('landing refusal table gaps: stale head · decide budget · wrong owner · unknown code reach their repair owners', async () => {
+    const cases = [
+      { cls: 'stale-head', category: 'receipt', owner: 'GATE-DESK' },
+      { cls: 'decide-budget', category: 'judge', owner: 'JUDGE-BUTLER' },
+      { cls: 'owner-misassigned', category: 'land', owner: 'TRAIN-MANAGER' },
+    ];
+    for (const { cls, category, owner } of cases) {
+      const land = rows(40, T0 - 60 * MIN, 60, 8, { event: 'refused', cls });
+      expect(sup(land, [], T0).acts.map(a => [a.code, a.category, a.to, a.act])).toEqual([[cls, category, owner, 'repair']]);
+    }
+    const land = rows(40, T0 - 60 * MIN, 60, 8, { event: 'refused', cls: 'unlisted-refusal' });
+    const brain: string[] = [];
+    const w = ports([], land, brain);
+    await trainHandlers([], w.p, POLICY, out())['land-train-adapt']!({} as never);
+    expect(brain).toHaveLength(1);
+    expect(w.ledger.filter(e => e.event === 'train.supervise').map(e => [e.act, e.code, e.to ?? null])).toEqual([
+      ['learn', 'unlisted-refusal', null], ['reroute', 'unlisted-refusal', 'GUARDIAN'],
+    ]);
+  });
 
   test('unknown code → one brain turn → learn line · its category acts · next run asks no brain', async () => {
     const land = rows(40, T0 - 60 * MIN, 60, 8, { event: 'decision', action: 'wait', cls: 'brand-new-reason' });
@@ -267,5 +287,69 @@ describe('LAND-REFUSAL-TOPN — the top 3 patterns each go to their own R · tsc
     const cat = (why: string) => sup(rows(30, T0 - 60 * MIN, 60, 5, { event: 'refused', cls: 'tsc-timeout', why }), [], T0).acts.map(a => [a.to, a.category]);
     expect(cat('reason=slots-unmeasured')).toEqual([['TC', 'code']]);
     expect(cat('reason=no-free-slot waited=120s')).toEqual([['GUARDIAN', 'host']]);
+  });
+});
+
+describe('LAND-REPAIR-42858-2 — refusal next names the blocker and required change', () => {
+  test('repair · reroute · multi-host checker · unknown · hitl escalation all identify owner, blocker, and requiredChange', () => {
+    const receiptLand = rows(25, T0 - 60 * MIN, 60, 4, { event: 'receipt.security-repair', why: 'Receipt source could not be verified' });
+    const sReceipt = sup(receiptLand, [], T0);
+    expect(sReceipt.acts[0]!.next).toEqual({
+      owner: 'GATE-DESK',
+      blocker: 'receipt.security-repair (25×/4PR · prs=#42800,#42801,#42802,#42803): Receipt source could not be verified',
+      requiredChange: 'repair receipt verification/re-issuance in gate-desk for receipt.security-repair (PRs #42800,#42801,#42802,#42803)',
+    });
+    const detail = actDetail(sReceipt.acts[0]!, 'TRAIN-MANAGER', sReceipt.now, T.topN);
+    expect(detail).toContain('차단 receipt.security-repair (25×/4PR');
+    expect(detail).toContain('필요 변경 repair receipt verification/re-issuance in gate-desk');
+
+    const hostLand = rows(30, T0 - 60 * MIN, 60, 5, { event: 'decision', action: 'wait', cls: 'focused-unreadable', why: 'focused raw unreadable · host-unavailable gcp3 (not in hosts.pregate)' });
+    const sHost = sup(hostLand, [], T0);
+    expect(sHost.acts[0]!.next).toMatchObject({ owner: 'GUARDIAN' });
+    expect(sHost.acts[0]!.next!.blocker).toContain('host-unavailable');
+    expect(sHost.acts[0]!.next!.blocker).toContain('hosts=gcp3');
+    expect(sHost.acts[0]!.next!.requiredChange).toContain('exclude/reroute host(s) gcp3');
+
+    const multiHostLand = [
+      ...rows(15, T0 - 60 * MIN, 60, 4, { event: 'train.shard', verdict: 'unmeasured', host: 'msb1', detail: 'slot probe linux-only' }),
+      ...rows(15, T0 - 60 * MIN, 60, 4, { event: 'train.shard', verdict: 'unmeasured', host: 'mbp', detail: 'slot probe linux-only' }),
+    ];
+    const sCode = sup(multiHostLand, [], T0);
+    expect(sCode.acts[0]!.next!.owner).toBe('TC');
+    expect(sCode.acts[0]!.next!.blocker).toContain('train.shard:unmeasured');
+    expect(sCode.acts[0]!.next!.requiredChange).toContain('fix checker/ratchet failure for train.shard:unmeasured via land-repair');
+
+    const sHitl = sup(
+      rows(25, T0, 60, 4, { event: 'receipt.security-repair', why: 'Receipt source could not be verified' }),
+      asLedger(sReceipt.acts, T0),
+      T0 + 61 * MIN,
+    );
+    expect(sHitl.acts[0]!.next!.owner).toBe('COS');
+    expect(sHitl.acts[0]!.next!.blocker).toContain('not halved in 60 min (25 → 24)');
+    expect(sHitl.acts[0]!.next!.requiredChange).toContain('escalate step 1 to COS (GATE-DESK/receipt unresolved)');
+
+    const sCleared = sup(rows(2, T0 + 120 * MIN, 5, 1, { event: 'receipt.security-repair' }), asLedger(sReceipt.acts, T0), T0 + 130 * MIN);
+    expect(sCleared.acts[0]!.act).toBe('cleared');
+    expect(sCleared.acts[0]!.next).toBeUndefined();
+
+    expect(identifyRefusalNext({
+      act: 'repair', code: 'mystery-gate', category: 'unknown', to: 'TRAIN-MANAGER', step: 0,
+      count: 20, prs: 3, hosts: [], prIds: [101, 102], reason: 'top-1 of 20 refusals in 60 min',
+    })).toEqual({
+      owner: 'TRAIN-MANAGER',
+      blocker: 'mystery-gate (20×/3PR · prs=#101,#102): top-1 of 20 refusals in 60 min',
+      requiredChange: 'triage unclassified refusal mystery-gate, assign category owner, and resolve blocker (PRs #101,#102)',
+    });
+  });
+
+  test('knob hitl next names the stagnant knob blocker and required remediation', () => {
+    const history: Row[] = [0, 10, 20].map(m => ({ at: new Date(T0 - (50 - m) * MIN).toISOString(), event: 'train.adapt', situation: 'unmeasured-high', knob: 'train.target_green', from: 0.8, to: 0.85, signal: 0.8 }));
+    const pending = [{ situation: 'unmeasured-high', knob: 'train.target_green' as const, from: 0.8, to: 0.85, reason: 'r', signal: 0.87 }];
+    const s = sup([], history, T0, { pendingAdjust: pending });
+    expect(s.acts[0]!.next).toEqual({
+      owner: 'COS',
+      blocker: 'situation:unmeasured-high: train.target_green adjusted 3× in 60 min without effect (signal 0.8 → 0.87) — the knob is not the cause',
+      requiredChange: 'stop ineffective situation:unmeasured-high knob adjustment and remediate the underlying blocker keeping signal elevated',
+    });
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/FLEET-PLACED-FAILURES": {
+      "expect": "green",
+      "greenSince": "2026-12-09 CHILD-HARNESS-BATCH-REMOTE-SPAWN-7-2 (this PR)",
+      "reason": "Exercises live gate-remote entry points (decideGateDispatch, runOnRemote, dispatchHeavyCheck) across placed-run, unreachable-host fallback, mid-run loss (ssh-incomplete), and oversized-output (ENOBUFS) cases using synthetic GateRemoteRunner transport events across seeds 1..5 on legacy+graph engines"
+    }
+  }
+}

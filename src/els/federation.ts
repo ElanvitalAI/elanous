@@ -9,6 +9,7 @@ import { parsePaneSeatStatus, type PaneSeatStatus } from './seat-status.js';
 import { formatAddress, parseAddress } from './address.js';
 import type { ElsResult } from './core.js';
 import type { FederatedHost, HostRegistry, HostRouteKind } from './hosts.js';
+import { operatorFallbackRefusal } from './local-operator.js';
 import type { ElsRequest } from './protocol.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 
@@ -175,7 +176,19 @@ export function createFederation(deps: FederationDeps) {
   const routeFor = (host: FederatedHost): RemoteTabRoute | undefined => routes[hostRoute(host)];
   return {
     async list(): Promise<ElsResult> {
-      const local = await deps.askLocal({ op: 'ls' });
+      const localPromise = deps.askLocal({ op: 'ls' });
+      const remotePromise = Promise.all(hosts.map(async (host) => {
+        try {
+          const answer = await deps.fetchJson(host, '/els/ls');
+          const rows = answer.status === 200 ? remotePanes(answer.body, host.name) : undefined;
+          const body = answer.body as { workspaces?: unknown } | null;
+          const spaces = Array.isArray(body?.workspaces) ? body.workspaces : [];
+          return rows ? { host, rows, spaces } : { host, error: answer.status === 200 ? 'malformed answer' : `http ${answer.status}` };
+        } catch (error) {
+          return { host, error: reason(error) };
+        }
+      }));
+      const [local, remote] = await Promise.all([localPromise, remotePromise]);
       const hostRows: { name: string; reach: HostReach; reason?: string }[] = [];
       let localBody: { workspaces: unknown[]; tabs: unknown[]; panes: Record<string, unknown>[]; hqCoordinatorSeat?: string } = { workspaces: [], tabs: [], panes: [] };
       if (local.exitCode === 0) {
@@ -192,17 +205,6 @@ export function createFederation(deps: FederationDeps) {
       const panes: Record<string, unknown>[] = localBody.panes.map((row) => ({ ...row, host: deps.localHost, reach: 'local',
         address: `${deps.localHost}:${String(row.address)}` }));
       const remoteWorkspaces: { id: string; name: string; host: string; reach: 'up'; role: 'coordinator' }[] = [];
-      const remote = await Promise.all(hosts.map(async (host) => {
-        try {
-          const answer = await deps.fetchJson(host, '/els/ls');
-          const rows = answer.status === 200 ? remotePanes(answer.body, host.name) : undefined;
-          const body = answer.body as { workspaces?: unknown } | null;
-          const spaces = Array.isArray(body?.workspaces) ? body.workspaces : [];
-          return rows ? { host, rows, spaces } : { host, error: answer.status === 200 ? 'malformed answer' : `http ${answer.status}` };
-        } catch (error) {
-          return { host, error: reason(error) };
-        }
-      }));
       for (const result of remote) {
         if ('error' in result) { hostRows.push({ name: result.host.name, reach: 'down', reason: result.error }); continue; }
         hostRows.push({ name: result.host.name, reach: 'up' });
@@ -226,9 +228,9 @@ export function createFederation(deps: FederationDeps) {
     /** `els do <address> <text>`: local → this host's owner; remote → the owner on that host (never written from here). */
     async do(ref: string, text: string, from: string): Promise<ElsResult> {
       const address = parseAddress(ref);
-      if (!address) return deps.askLocal({ op: 'do', pane: ref, text, from });
+      if (!address) return this.doLocalOrQueue(ref, text, { op: 'do', pane: ref, text, from });
       if (address.host === '' || address.host === deps.localHost) {
-        return deps.askLocal({ op: 'do', pane: address.pane, text, from, at: { ws: address.ws, tab: address.tab } });
+        return this.doLocalOrQueue(address.pane, text, { op: 'do', pane: address.pane, text, from, at: { ws: address.ws, tab: address.tab } });
       }
       const host = hosts.find((row) => row.name === address.host);
       if (!host) return { exitCode: 1, message: `els do: host ${address.host} is not registered in els/hosts.json` };
@@ -244,6 +246,19 @@ export function createFederation(deps: FederationDeps) {
       } catch (error) {
         return { exitCode: 1, message: `els do: ${address.host} ? ${reason(error)} (not sent)` };
       }
+    },
+
+    /** OPERATOR-DO-SEND-FALLBACK (RUN-DOCTOR #340491): a same-uid caller whose pane token cannot be proven is
+     *  refused for raw typing (`do`) — and the refusal line itself names the standard path: «queue a line with
+     *  `els send`». When the local owner returns exactly that refusal, the same line travels once more as the
+     *  queued `send` op (LOCAL_OPERATOR_OPS · the server audits it). Any other failure is returned untouched,
+     *  and a remote owner's refusal is never retried from here. */
+    async doLocalOrQueue(pane: string, text: string, request: ElsRequest): Promise<ElsResult> {
+      const answer = await deps.askLocal(request);
+      if (answer.exitCode === 1 && answer.message === operatorFallbackRefusal('do')) {
+        return deps.askLocal({ op: 'send', pane, text });
+      }
+      return answer;
     },
 
     /** STUCK-HAND-DETECTION ③ — `els status <address>` on any host: local → the owner's status; a remote pane → its screen

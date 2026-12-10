@@ -1,45 +1,38 @@
-# TC 슈퍼 에이전트 (tc-super-agent · 주소 TC-SUPER-AGENT) — LOOP-AGENT v3 YAML plugin definition
-# (TC-SUPER-AGENT · 대표 18:0x «12월 안 TC 도 루프 에이전트로» · OP #247606 · TC #247797).
-#
-# A pure YAML plugin using ONLY shared executor node kinds (에이전트별 TS 0):
-#   - 0.3.40 / 0.4.2 scope: shadow mode (`levels.start: shadow`) — non-executing judgment mirror for
-#     TC's technical, landing, and repair decisions compared against >=30 canonical decision records (seat-mail, land, repair).
-#   - Assignment ownership belongs solely to DSP (OP #247606 / TC #247797); assignment rows are
-#     attributed to DSP and excluded from TC shadow agreement numerator/denominator.
-#   - Capsule scale-out runs through the shared `loop-scale-out.dispatch` kind (`kit/loop-scale-out`).
+# TC 슈퍼 엘란 (tc-super-agent · 주소 TC) — CTO 조율자 · LOOP-AGENT v3 YAML plugin (에이전트별 TS 0).
+# TC-SUPER-ELAN-LIVE (CEO 12-09 16:4x «슈퍼 엘란으로» · 16:5x «손탭 다 은퇴 · 셋 다 바로 실전») — No shadow mode.
+# 몸통 = 공용 kind elan-organ.observe (src/kit/elan-organ/coordinator-observe.ts): 자기가 캡틴인 기관(graphs/loop-agents/_organs/tc)의
+# form.source(seat-cells:TC) → 기관 틱 → 가장 앞 빨강 → 처방 행(주인 · 문 · 기한 · 검증) → loop-scale-out.dispatch(손·함대·하니스 공급).
+# 옛 shadow-agreement.observe(그림자 일치율 승격 관문)는 CEO 지시로 관문 생략 — 자리(손탭) 은퇴 뒤 주소 TC 를 이 엘란이 승계한다.
+# 설계 = ~/elanous-hq/seat-state/OP/UX-MK-SUPER-ELAN-1209.md
 apiVersion: elanous/loop-agent@3
 authority: super
 manifest:
   name: tc-super-agent
-  version: 1.0.0
-  description: "TC 슈퍼 에이전트 그림자 판정 루프(기술·착지·수리 판단 그림자 일치율 ≥90% 측정판 ⊕ 임대 캡슐 스케일아웃 · 배정은 DSP 단일 주인)"
+  version: 2.0.0
+  description: "TC(CTO) 슈퍼 엘란 — 기술 파이프라인 판단·위임·쓰레드 우선순위 · 실행은 조력 엘란(DSP · REVIEW-LOOP · GATE-DESK · TRAIN-MANAGER · RUN-DOCTOR)"
   requires:
     executor: loop-agent@3.2
     kits: [kpi, loop-scale-out]
-    node_kinds: [shadow-agreement.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
+    node_kinds: [elan-organ.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: tc-super-agent
-    kpis: [shadow_agreement_pct, shadow_agreement_samples, capsule_reassignments]
+    kpis: [organ_contract_breaches, capsule_reassignments]
     nodes: []
 identity:
   id: tc-super-agent
-  address: TC-SUPER-AGENT
+  address: TC
   rank: sub-coordinator
   soul: soul.md
 supervisor:
   duty: escalation-parent
 space: TC
-goal: "TC 기술·착지·수리 판단 그림자 일치율 ≥90%(30건 이상 대조)를 측정하고, 임대 캡슐 5건 배정·죽음 시 재배정 1건을 공용 스케일아웃으로 보장한다"
+goal: "TC 칸이 아직 컷 안 된 판에서 기다리지 않는다 — TC 기관(_organs/tc)이 가장 오래 기다린 칸에 처방(주인 · 문 · 기한 · 검증)을 붙여 손·함대·하니스로 보낸다"
 policies:
-  shadow_agreement_min_pct: 90
-  shadow_min_samples: 30
+  organ_contract_breaches_max: 0   # the targets themselves live in the organ's contract (_organs/tc/organ.yaml policies) — one source
   capsule_reassignments_max: 5
   cost_act: 1
   max_per_tick: 5
-  shadow_window_h: 24
-  shadow_max_per_tick: 10
-  shadow_min_model_interval_min: 15
   cooldown_min: 5
   escalate_after_min: 60
   heartbeat_every_min: 10
@@ -66,24 +59,24 @@ scale:
   shard_by: cell+head
   lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
-  - { name: shadow_agreement_pct, at_least: $policies.shadow_agreement_min_pct, unit: "%", from: { file: shadow-agreement.json, path: report.agreementPct } }
-  - { name: shadow_agreement_samples, at_least: $policies.shadow_min_samples, unit: "건", from: { file: shadow-agreement.json, path: report.inScopeTotal } }
+  - { name: organ_contract_breaches, at_most: $policies.organ_contract_breaches_max, unit: "건", from: { file: organ-observe.json, path: kpi.breaches } }
   - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
 never_auto: &never
-  - "칸 배정·강제 회수(배정의 단일 주인은 DSP — OP #247606)"
-  - "실제 pane 전환·OAuth 자격 발급/회수(독립 선행 계약 CLI-WORKER-ADAPTER 경계)"
-  - "그림자 단계(0.3.40/0.4.2)에서의 직접 PR 머지 또는 체크리스트 초록 서명"
+  - "칸 배정·강제 회수를 직접 하지 않는다 — 배정의 문은 DSP 단독(처방 행만 쓴다)"
+  - "호스트·두뇌·스팟을 직접 바꾸지 않는다 — 수호자 소유 문에 처방 행만"
+  - "PR 머지·발행 영수 서명을 직접 하지 않는다"
+  - "CEO 직지시 일을 덮어쓰거나 재배정하지 않는다"
 soul:
-  purpose: "TC 의 기술·착지·수리 판단을 그림자 모드로 대조해 ≥90% 일치 근거를 쌓고, 공용 스케일아웃으로 임대 캡슐 생애주기를 검증한다"
+  purpose: "TC 도메인의 조율자 — 가장 오래 기다린 칸부터 처방을 붙여 손·함대·하니스로 공급하고, 실행 문은 조력 엘란에게 둔다"
   values:
     - "에이전트별 TS 0 — 공용 kind 와 YAML 선언만으로 동작한다"
-    - "배정은 DSP 단일 주인 — TC 그림자 비교 분자·분모에서 배정 항목을 제외한다"
-    - "실가동(0.3.45)은 30건 이상 실측 일치율 ≥90% 와 선행 계약 충족 뒤에만 연다"
+    - "처방 행(주인 · 문 · 기한 · 검증)만 쓰고 행동 문은 그 문의 주인 엘란 단독"
+    - "CEO 의 말은 접수(intake) — 직지시 일은 덮지 않는다"
   do_not: *never
-  voice: "짧고 사실 중심 한국어 · 표본 수 · 일치율 · 제외(DSP 귀속) · 캡슐 상태만 보고한다"
+  voice: "짧고 사실 중심 한국어 · 기다리는 칸 수 · 가장 오래 기다린 칸 · 처방 · 주인 · 기한"
   serves:
-    - "TC (기술·착지·수리 판단 그림자 대조)"
-    - "OP (실가동 승격 판단 근거)"
+    - "TC 기술 파이프라인 (판단·위임·쓰레드)"
+    - "OP (L0 · 연방 KPI 나무)"
 wake:
   registered_as: tc-super-agent
   owner: TC
@@ -92,30 +85,17 @@ wake:
       predicate:
         kind: state-changed
         parts:
-          - { file: '{stateRoot}/land-graph/ledger.jsonl' }
           - { file: '{stateRoot}/release/features.sqlite' }
+          - { file: '{stateRoot}/land-graph/ledger.jsonl' }
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
-shadow_agreement:
-  target_seat: TC
-  in_scope_categories: [tech, landing, repair]
-  out_of_scope_owners: { assign: DSP }
-  sources:
-    - { kind: seat-mail, category: tech }
-    - { kind: land-ledger, category: landing }
-    - { kind: repair-lane, category: repair }
-  min_samples: $policies.shadow_min_samples
-  agreement_min_pct: $policies.shadow_agreement_min_pct
-  window_h: $policies.shadow_window_h
-  max_per_tick: $policies.shadow_max_per_tick
-  min_model_interval_min: $policies.shadow_min_model_interval_min
 body:
-  entry_node: shadow
+  entry_node: organ
   terminal_nodes: [done]
   nodes:
-    - { node_id: shadow, kind: shadow-agreement.observe, max_visits: 1 }
+    - { node_id: organ, kind: elan-organ.observe, max_visits: 1 }
     - { node_id: dispatch, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: act, kind: loop-agent.act, max_visits: 1 }
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
@@ -128,7 +108,7 @@ body:
     - { node_id: retro, kind: retro, optional: true }
     - { node_id: done, kind: gate }
   edges:
-    - { from: shadow, on: outcome, map: { ok: dispatch, breach: dispatch, unknown: dispatch, off: finish, error: finish } }
+    - { from: organ, on: outcome, map: { ok: dispatch, breach: dispatch, unknown: dispatch, off: finish, error: finish } }
     - { from: dispatch, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
@@ -136,7 +116,7 @@ body:
     - { from: finish, on: outcome, map: { ok: risk-respond } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:
-  - { id: record-shadow, channel: self, target: self, serves: [shadow_agreement_pct], cost: $policies.cost_act, default: true }
+  - { id: prescribe-front-red, channel: self, target: self, serves: [organ_contract_breaches], cost: $policies.cost_act, default: true }
   - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }
 voice:
   channel: loop:tc-super-agent
@@ -148,5 +128,8 @@ memory:
 budget:
   llm_turns_per_hour: 8
 levels:
-  start: shadow
-  values: [shadow, L1, live, off]
+  start: live
+  values: [L1, live, off]
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
+capabilities:
+  - { verbs: [prescribe, dispatch, decompose], domains: [cells, organs, capsules], doors: [prescribe-front-red, scale-dispatch], kpis: [organ_contract_breaches, capsule_reassignments] }

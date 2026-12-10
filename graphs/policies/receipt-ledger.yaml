@@ -1,3 +1,9 @@
 version: 1
 retention_days: 7
 rollup_cron: '30 0 * * *'
+# RECEIPT-LEDGER-ONE — one receipt ledger (<state>/land-graph/receipts.jsonl) · one write door: kit/receipt putReceiptRow ⊕ `eln receipt put`.
+# Every life-chain row carries {goal (id or null), pr, odi} and gets id `<kind>:<odi8>:<seq>` under the ledger lock.
+ledger: land-graph/receipts.jsonl
+kinds: [contract, proof, pregate, review, train, land, hold, waiver]
+# row fields (long names — the train/review rows already use them): id · kind · goal · pr · odi · head · status · ref · at (· dupOf)
+row_fields: [id, kind, goal, pr, odi, head, status, ref, at]

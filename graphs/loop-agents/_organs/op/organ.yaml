@@ -1,0 +1,69 @@
+# Elan organ — OP (OP super Elan · 내부 문서 `ELAN-COORDINATOR` §4c · cell OP-ELAN-ORGAN-DECL).
+# Direction 12-07 · 12-09: OP is not a terminal seat — its signals are a coordinator Elan organ.
+# The signal layer of OP is a resident organ: the captain is COS (steward-mail · address COS) — the one door, budget, filter, follow-up —
+# and the sensing members are «the eyes COS calls». A sensing result reaches the think layer (OP) only through COS.
+# This file is the whole organ — the body is the shared kit src/kit/elan-organ (no per-organ TS) · members are agent.yaml instances of
+# shared kinds (no per-agent TS) · every number is a $policies ref. Members join this list as their cells land (one line each):
+#   bottleneck-doctor (OP-ELAN-BOTTLENECK-DOCTOR · #43719) · landing-auditor (OP-ELAN-LANDING-AUDITOR) · org sensor = fed-auditor today
+#   (OP-ELAN-ORG-SENSOR widens it) · inspector (OP-ELAN-INSPECTOR) becomes supervisor.ref when it lands.
+# Resident: never dissolves on «all done» or budget — an empty window is a quiet organ, not a finished one. One generation lasts
+# wall_min (a day · the think layer's daily org diagnosis cadence ≤ 24h · §5) and the next tick re-forms it with its memory.
+apiVersion: elanous/elan-organ@1
+id: op
+title: "OP 기관 — 캡틴 COS 가 신호를 흡수하고 감지 멤버가 측정하며, OP 사고 층에는 처방 초안이 붙은 요약만 간다"
+goal: "OP 에 닿는 모든 신호(우편 · 사건 · 버스 · 감지 · 표면 대표 말 · 깨움)가 COS 한 문을 지나 예산 안에서 처방 초안과 주인을 달고 움직인다"
+level: live  # no shadow mode — live from the first tick
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: steward-mail, label: COS, duty: "캡틴 · 정문 · 용량 · 필터 · 처방 이행 추적 · 표면 통합 — 사고 층 깨움(op.think)은 COS 만 낸다" }
+  - { role: bottleneck, kind: resident, agent: bottleneck-doctor, label: Doctor, duty: "단계판(공급 → 구현 → 게이트 → 리뷰 → 판정 → 착지)에서 가장 앞 빨강 단계 ⊕ 처방 초안" }
+  - { role: org-sensor, kind: resident, agent: fed-auditor, label: Org, duty: "조율자 활력 징후 · 주인 없는 신호 · 목표 사본 표류 → op.pattern 후보" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기" }
+  - { role: delegate, kind: task, template: mission, isolation: none, max: $policies.delegates_max, label: Delegation, duty: "OP 사고 층의 발사 결정 하나 — 미션 접수 · 결과 회수 · 칸 근거" }
+form:
+  source: op-intake  # src/kit/elan-organ/sources.ts — rows of <state>/cos/intake.jsonl that COS admitted to OP inside the window
+  units_at_least: $policies.form_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: false
+  on_budget_exhausted: false
+  idle_min: $policies.idle_min
+budget:
+  elan_runs_max: $policies.delegate_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, bottleneck, org-sensor, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: research }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor  # → op-inspector when OP-ELAN-INSPECTOR lands (runaway ⊕ omission)
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair]
+signals:
+  topics: [op.kpi-drop, op.bottleneck, op.landing.top-refusal, op.pattern, op.prescription.open, op.prescription.overdue, op.prescription.verified, op.prescription.failed, cos.intake.fold, cos.intake.defer, cos.intake.direct, op.think]
+  subscribers: [convener, bottleneck, org-sensor, doctor]
+contract:
+  kpis:
+    - { name: op_items_per_hour, at_most: $policies.op_items_per_hour_max }
+    - { name: op_wakes_per_hour, at_most: $policies.op_wakes_per_hour_max }
+  organs:
+    op_items_per_hour: [fold, defer, direct-to-owner]
+    op_wakes_per_hour: [batch]
+policies:
+  priority: 1
+  delegates_max: 2
+  form_min: 1
+  window_min: 60
+  idle_min: 1440
+  delegate_runs_max: 4
+  wall_min: 1440
+  members_fresh_min: 30
+  arg_max_edits: 1
+  op_items_per_hour_max: 8  # same number as graphs/policies/cos-capacity.yaml budget.op_items_per_hour_max (COS owns the budget)
+  op_wakes_per_hour_max: 6

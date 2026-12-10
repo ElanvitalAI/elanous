@@ -24,3 +24,8 @@ test('parseGoalsText keeps the fleet-wide past failures the conductor counted (F
   const input = JSON.stringify([{ id: 'A', goal: 'a', cell: 'A', pastFailures: 3 }, { id: 'B', goal: 'b', pastFailures: 'x' }, { id: 'C', goal: 'c', pastFailures: 0 }]);
   expect(parseGoalsText(input)).toEqual([{ id: 'A', goal: 'a', cellId: 'A', pastFailures: 3 }, { id: 'B', goal: 'b' }, { id: 'C', goal: 'c' }]);
 });
+
+test('parseGoalsText keeps «indivisible: true» so the batch skips goal-decompose (FLEET-INDIVISIBLE-SKIP-DECOMPOSE) · any other value is dropped', () => {
+  const input = JSON.stringify([{ id: 'A', goal: 'a', cell: 'A', indivisible: true }, { id: 'B', goal: 'b', indivisible: 'yes' }, { id: 'C', goal: 'c', indivisible: false }]);
+  expect(parseGoalsText(input)).toEqual([{ id: 'A', goal: 'a', cellId: 'A', indivisible: true }, { id: 'B', goal: 'b' }, { id: 'C', goal: 'c' }]);
+});

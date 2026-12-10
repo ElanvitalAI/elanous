@@ -1,0 +1,175 @@
+{
+  "schema": 1,
+  "entries": {
+    "chaos/chaos_cos-down": {
+      "expect": "green",
+      "reason": "COS(OP 기관 캡틴) 가 틱 도중 죽는다 → 기관이 다음 감지 멤버로 캡틴을 넘긴다 — detected OP-ORGAN · healed OP-ORGAN · MTTR 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/chaos_trigger-tick-holder-hung": {
+      "expect": "green",
+      "reason": "전체 트리거 틱 실행이 락을 쥔 채 멈춘다(12-08 5시간 정지 꼴) → 다음 틱이 면역 1차 처치로 정확한 PID 를 멈추고 락을 받는다 — detected IMMUNE · healed IMMUNE · MTTR 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/chaos_loop-agent-killed": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/trigger_stale-marker": {
+      "expect": "green",
+      "reason": "트리거 틱 holder 카드가 남은 채 주인이 죽는다(고아 marker) → 다음 틱이 락을 받고 이름을 남긴다 — detected IMMUNE · healed IMMUNE · MTTR 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/trigger_cap-starvation": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/trigger_retry-wait-storm": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/trigger_unregistered-yaml": {
+      "expect": "red",
+      "reason": "선언 yaml ↔ 등록 원장 수렴기 없음 — census 1b «yaml 은 main 에 있고 등록 안 됨 7»",
+      "redReason": "no-healer-door"
+    },
+    "chaos/org_dead-seat-mail": {
+      "expect": "green",
+      "reason": "우편이 죽은 자리(NO-PANE · answerable false)로 간다 → 연락 지도가 역할 위로 우회한다 — detected LIAISON · healed LIAISON · MTTR 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/org_owner-deleted": {
+      "expect": "red",
+      "reason": "지도 오류는 잡히지만(읽기 실패 → null) 대행 주인을 세우는 조직 문이 없다 — OP-ELAN-ORG-SENSOR",
+      "redReason": "detected-not-healed"
+    },
+    "chaos/org_ownerless-cards": {
+      "expect": "red",
+      "reason": "to [] 카드 감지·주인 부착 문 없음 — OP-ELAN-ORG-SENSOR(함대 골 진행 중)",
+      "redReason": "no-healer-door"
+    },
+    "chaos/org_kpi-ownerless": {
+      "expect": "red",
+      "reason": "KPI 주인 공백 → 조직 결정 문 없음 — OP-ELAN-ORG-SENSOR ⊕ THINK-LAYER",
+      "redReason": "detected-not-healed"
+    },
+    "chaos/latency_stale-world-guide": {
+      "expect": "red",
+      "reason": "world-guide.json 이 «없음» 만 결함으로 읽고 나이(28분)는 보지 않는다 — 관측 신선도 상한(perception freshness) 필요",
+      "redReason": "no-detect"
+    },
+    "chaos/latency_slow-ssh-git-gh": {
+      "expect": "red",
+      "reason": "외부 도구 지연 관측 문 없음(gh-governor 는 예산만) — 시뮬 장치(느린 ssh/gh) 필요",
+      "redReason": "no-healer-door"
+    },
+    "chaos/latency_clock-skew": {
+      "expect": "red",
+      "reason": "호스트 시계 차이 관측 문 없음 — host-baseline 항목 추가 필요",
+      "redReason": "no-healer-door"
+    },
+    "chaos/doctor_host-overloaded": {
+      "expect": "green",
+      "reason": "손 호스트 하나가 load 3.0/cpu 로 가득 찬다 → 수호자가 우회 → 입력 차단 → VM 증설로 회복시킨다 — detected GUARDIAN · healed GUARDIAN · MTTR 32 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/doctor_disk-full": {
+      "expect": "red",
+      "reason": "수호자 맥박이 probe.diskFreeMb 를 화재 사건으로 읽지 않는다(디스크 200MB 에도 사건 0) — host-baseline 디스크 항목 → fire comp 필요",
+      "redReason": "no-detect"
+    },
+    "chaos/doctor_mirror-zero-bytes": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/doctor_account-exhausted": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 4 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/doctor_batch-brain-unleased": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/janitor_orphan-test-universe": {
+      "expect": "green",
+      "reason": "부모가 죽은 시험 우주 프로세스가 3시간 남는다 → 수호자 대식세포가 정확한 PID 로 거둔다(제품 루트는 건드리지 않는다) — detected MACROPHAGE · healed MACROPHAGE · MTTR 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/janitor_ghost-host": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/conformity_elan-without-brain": {
+      "expect": "red",
+      "reason": "엘란 계약 v2 린트 문 없음(census: ZOMBIE 9 중 빈 KPI 초록 3) — OP-ELAN-INSPECTOR",
+      "redReason": "no-healer-door"
+    },
+    "chaos/security_secret-in-file": {
+      "expect": "green",
+      "reason": "비밀 모양 문자열이 원장 행에 노출된다 → 수호자가 잡고 OP 에 일급 카드(비가역 조치는 대표 만) — detected GUARDIAN · healed CROWN · MTTR 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/security_sold-device-in-candidates": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/gorilla_host-down-mid-batch": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/kong_hq-overload": {
+      "expect": "red",
+      "reason": "본부 과부하는 OP 일급 카드(fire:guardian:host:hq-host)로 끝난다 — 웜 스탠바이 인수 문이 맥박에 없다(HQ 스탠바이는 baseline 점검만)",
+      "redReason": "detected-not-healed"
+    },
+    "chaos/meta_op-organ-all-down": {
+      "expect": "green",
+      "reason": "OP 기관 전멸·복귀 불가 → 넥서스 재기동 2회 → Director(Claude OP) 승계 — detected NEXUS · healed CLAUDE-OP · MTTR 46 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/meta_guardian-tick-stopped": {
+      "expect": "red",
+      "reason": "감시는 STALE 판정까지 — guardian deputy(RUN-DOCTOR) 응급 키트 기동 문 없음(D1~D7 장면은 수호자 담당 가지)",
+      "redReason": "detected-not-healed"
+    },
+    "chaos/chaos_extinction_all": {
+      "expect": "green",
+      "reason": "넥서스만 생존 → 넥서스가 OP 재기동 → OP 점호 → 수호자 → COS → 런 닥터 → 나머지 순서 부활 → 착지/h 회복 — detected NEXUS · healed OP-ORGAN · MTTR 30 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/chaos_extinction_guardian-only": {
+      "expect": "green",
+      "reason": "수호자만 정지 → OP 점호가 수호자 부활 — detected OP-ORGAN · healed OP-ORGAN · MTTR 16 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/chaos_extinction_cos-only": {
+      "expect": "green",
+      "reason": "COS 만 정지 → OP 점호가 COS 부활 — detected OP-ORGAN · healed OP-ORGAN · MTTR 16 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/chaos_extinction_guardian-cos": {
+      "expect": "green",
+      "reason": "수호자 ⊕ COS 정지 → OP 가 수호자 → COS 순 부활 — detected OP-ORGAN · healed OP-ORGAN · MTTR 16 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/chaos_extinction_op-guardian": {
+      "expect": "green",
+      "reason": "OP ⊕ 수호자 정지 → 넥서스가 OP 재기동 → OP 가 수호자 부활 — detected NEXUS · healed OP-ORGAN · MTTR 30 min",
+      "greenSince": "2026-12-09"
+    },
+    "chaos/memory_wrong-lesson-discarded": {
+      "expect": "green",
+      "reason": "틀린 교훈(오탐 처치)이 두 번 측정되면 자동 처치에서 신호 전용으로 강등된다 — detected IMMUNE · healed IMMUNE · MTTR 4 min",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

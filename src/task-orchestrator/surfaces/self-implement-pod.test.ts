@@ -947,7 +947,7 @@ describe('pod codex rotation credentials', () => {
     expect(secret.stringData['codex-auth.json']).toBeUndefined();
     expect(job.spec.template.spec.volumes[0].secret.defaultMode).toBe(0o400);
     const script: string = job.spec.template.spec.containers[0].args[0];
-    expect(script).toContain("export ELANOUS_CODEX_ACCOUNT='third'");
+    expect(script).not.toContain('export ELANOUS_CODEX_ACCOUNT='); // LLM-SUPPLY-NO-PIN: launch 핀 부재 — 자식은 스토어 별칭(openai-codex=accounts[0]) 해석
     const home = mkdtempSync(join(tmpdir(), 'pod-rotation-home-'));
     try {
       const mount = join(home, 'creds'); mkdirSync(mount);
@@ -1038,7 +1038,7 @@ describe('pod terminal usage-limit retry', () => {
   const quota = JSON.stringify({ stage: 'abandoned', ok: false, error: '429 usage_limit_reached' });
   const success = JSON.stringify({ stage: 'pr-opened', ok: true, worktreePath: '/pod/only' });
   const credentials = (name: string) => ({
-    elanousAuth: JSON.stringify({ version: 1, providers: { 'openai-codex': { tokens: { accessToken: name, refreshToken: '' } } } }),
+    elanousAuth: JSON.stringify({ version: 1, providers: { 'openai-codex': { tokens: { accessToken: name, refreshToken: '', expiresAt: Date.now() + 3_600_000 } } } }),
     codexAuth: JSON.stringify({ tokens: { access_token: name, refresh_token: '' } }), ghToken: 'gh',
   });
   function simulation(results: string[]) {
@@ -1078,7 +1078,7 @@ describe('pod terminal usage-limit retry', () => {
       expect(JSON.parse(secrets[1].stringData['codex-0.json']).codexAuth).toContain('default');
       expect(Object.keys(secrets[1].stringData).filter((key) => key.startsWith('codex-')).map((key) => JSON.parse(secrets[1].stringData[key]).codexAuth)).not.toContainEqual(expect.stringContaining('"access_token":"team"'));
       expect(Object.keys(secrets[1].stringData).filter((key) => key.startsWith('codex-'))).toHaveLength(2);
-      expect(jobs[1].spec.template.spec.containers[0].args[0]).toContain("export ELANOUS_CODEX_ACCOUNT='default'");
+      expect(jobs[1].spec.template.spec.containers[0].args[0]).not.toContain('export ELANOUS_CODEX_ACCOUNT='); // LLM-SUPPLY-NO-PIN: 핀 없이 Secret 재배열로 회전
       expect(jobs[0].spec.template.spec.containers[0].env.find((e: { name: string }) => e.name === 'ELANOUS_RUN_ID').value)
         .not.toBe(jobs[1].spec.template.spec.containers[0].env.find((e: { name: string }) => e.name === 'ELANOUS_RUN_ID').value);
       expect(calls.some((c) => c.includes('delete job') && c.includes('--wait=true'))).toBe(true);
@@ -1091,7 +1091,9 @@ describe('pod terminal usage-limit retry', () => {
     mkdirSync(bin);
     writeFileSync(join(bin, 'elanous'), `#!/bin/sh
 [ "$1" = self ] && [ "$2" = implement ] && [ "$3" = 'same chunk' ] || exit 8
-case "$ELANOUS_CODEX_ACCOUNT" in
+acct=$(sed -n 's/.*"access_token":"\\([a-z]*\\)\".*/\\1/p' "$HOME/.codex/auth.json" 2>/dev/null | head -1)
+echo "account:$acct"
+case "$acct" in
   team) printf '%s\\n' '${quota}'; exit 0 ;;
   default) printf '%s\\n' '${success}'; exit 0 ;;
   *) exit 9 ;;
@@ -1116,17 +1118,23 @@ esac
           const outputFile = join(home, 'si.out');
           writeFileSync(featureFile, secret.stringData.feature);
           const script: string = manifest.spec.template.spec.containers[0].args[0];
-          const accountLine = script.split('\n').find((line) => line.startsWith('export ELANOUS_CODEX_ACCOUNT='))!;
+          const mount = join(home, 'creds-mnt');
+          mkdirSync(mount, { recursive: true });
+          for (const [key, value] of Object.entries(secret.stringData) as Array<[string, string]>) writeFileSync(join(mount, key), value);
+          // LLM-SUPPLY-NO-PIN: 이 시험의 잡 스크립트는 export GH_TOKEN 변형(appCredential 아님) — 자격 재구현 구간은 GH_TOKEN 줄 직전까지(두 변형 모두 커버).
+          const ghBoundary = ['export GH_TOKEN=', 'unset GH_TOKEN '].map((m) => script.indexOf(m)).reduce((a, b) => (a === -1 ? b : b === -1 ? a : Math.min(a, b)));
+          const bootstrap = script.slice(script.indexOf('mkdir -p "$HOME/.elanous"'), ghBoundary === -1 ? undefined : ghBoundary).replaceAll('/creds/', `${mount}/`);
           const command = script.split('\n').find((line) => line.includes('elanous self implement "$(cat /creds/feature)"'))!;
           const runnable = command.replace(/^export ELANOUS_HARNESS_ENTRANCE=self-implement; /, '');
-          const child = Bun.spawnSync(['bash', '-c', `${accountLine}\n${runnable.replace('/creds/feature', featureFile).replaceAll('/tmp/si.out', outputFile)}\ncat ${outputFile}\ntail -n 1 ${outputFile}\nexit $rc`], {
+          const child = Bun.spawnSync(['bash', '-c', `${bootstrap}\n${runnable.replace('/creds/feature', featureFile).replaceAll('/tmp/si.out', outputFile)}\ncat ${outputFile}\ntail -n 1 ${outputFile}\nexit $rc`], {
             cwd: home, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
           });
           const log = child.stdout.toString();
           const terminal = JSON.parse(log.trimEnd().split('\n').at(-1)!) as Record<string, unknown>;
           const state = child.exitCode === 0 ? 'Complete' : 'Failed';
           active = { state, log };
-          executions.push({ account: /'([^']+)'/.exec(accountLine)![1]!, feature: secret.stringData.feature, exitCode: child.exitCode, state, terminal });
+          const accountLine = child.stdout.toString().split('\n').find((line) => line.startsWith('account:')) ?? 'account:unknown';
+          executions.push({ account: accountLine.replace(/^account:/, '') || 'unknown', feature: secret.stringData.feature, exitCode: child.exitCode, state, terminal });
         }
       }
       if (cmd.includes('get job') && cmd.includes('status.conditions[*].type')) return { status: 0, stdout: active?.state ?? '', stderr: '' };

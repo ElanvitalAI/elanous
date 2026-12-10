@@ -172,3 +172,163 @@ export async function waitForRepairPrLanded(prNumber: number, options: {
     }
   });
 }
+
+// ── WIP1-RELEASE-MERGED-LAND-REPAIR: close LAND-REPAIR-N in one reconcile / land-graph tick ──
+
+export interface RepairPrStatus {
+  readonly state: string;
+  readonly mergedAt?: string | null;
+}
+
+export interface OpenRepairCell {
+  readonly id: string;
+  readonly status: string;
+  readonly evidence?: string;
+}
+
+export interface ReconcileRepairCellOutcome {
+  readonly id: string;
+  readonly pr: number;
+  readonly state: 'done' | 'open' | 'closed' | 'unknown' | 'close-failed';
+  readonly action: 'closed' | 'would-close' | 'unchanged' | 'close-failed';
+  readonly why: string;
+}
+
+export interface ReconcileMergedRepairCellsDeps {
+  /** Read the active board's version and cells · null = no active board. */
+  board(): { readonly version: string; readonly items: readonly OpenRepairCell[] } | null;
+  /** Read PR status (e.g. from `d.prNow(pr)` or `gh pr view`) · null = unknown. */
+  prStatus(pr: number): Promise<RepairPrStatus | null> | RepairPrStatus | null;
+  /** Transition `LAND-REPAIR-N` to `done` on the board ledger. */
+  markDone(version: string, id: string, evidence: string, why: string): void;
+}
+
+export interface ReconcileMergedRepairCellsResult {
+  readonly version?: string;
+  readonly closed: readonly ReconcileRepairCellOutcome[];
+  readonly outcomes: readonly ReconcileRepairCellOutcome[];
+  readonly error?: string;
+}
+
+const REPAIR_CELL_RE = /^LAND-REPAIR-(\d+)(?:-\d+)?$/iu;
+const EVIDENCE_PR_RE = /^pr:(\d+)\s*$/gmu;
+
+/** Extract PR number `N` from a repair cell identifier (`LAND-REPAIR-N` or `LAND-REPAIR-N-k`). */
+export function parseRepairPrNumber(cellId: string): number | null {
+  const m = REPAIR_CELL_RE.exec(cellId.trim());
+  if (!m) return null;
+  const n = Number.parseInt(m[1]!, 10);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** Extract structured `pr:<N>` evidence references from a cell's evidence text. */
+export function evidencePrNumbers(evidence: string | undefined): number[] {
+  const out: number[] = [];
+  for (const m of (evidence ?? '').matchAll(EVIDENCE_PR_RE)) {
+    const n = Number.parseInt(m[1]!, 10);
+    if (Number.isSafeInteger(n) && n > 0 && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/**
+ * Return the merged PR number for a cell that should release WIP-1 / be skipped by `work next`,
+ * or null if the cell still represents unmerged work.
+ */
+export function cellMergedPrNumber(
+  cell: { readonly id: string; readonly evidence?: string },
+  prMerged: (pr: number) => boolean,
+  openPrNumbers?: ReadonlySet<number>,
+): number | null {
+  const repairPr = parseRepairPrNumber(cell.id);
+  if (repairPr !== null) {
+    try { if (prMerged(repairPr)) return repairPr; } catch { /* fail open */ }
+  }
+  const cited = evidencePrNumbers(cell.evidence);
+  if (cited.length === 0) return null;
+  if (openPrNumbers && cited.some((pr) => openPrNumbers.has(pr) && !prMerged(pr))) return null;
+  for (const pr of cited) {
+    try { if (prMerged(pr)) return pr; } catch { /* fail open */ }
+  }
+  return null;
+}
+
+function appendMergedEvidence(existing: string | undefined, pr: number): string {
+  const lines = (existing ?? '').split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const prLine = `pr:${pr}`;
+  const mergedLine = `merged:#${pr}`;
+  if (!lines.some((l) => l.trim() === prLine)) lines.push(prLine);
+  if (!lines.some((l) => l.trim() === mergedLine)) lines.push(mergedLine);
+  return lines.join('\n');
+}
+
+/**
+ * Reconcile open (`yellow` / `red`) `LAND-REPAIR-N` cells against PR statuses in a single tick.
+ * Any `LAND-REPAIR-N` whose PR `#N` reports `MERGED` transitions to `done` (in `live` mode) and
+ * is returned with `state: 'done'`.
+ */
+export async function reconcileMergedLandRepairCells(
+  deps: ReconcileMergedRepairCellsDeps,
+  opts: { readonly live?: boolean } = {},
+): Promise<ReconcileMergedRepairCellsResult> {
+  const live = opts.live !== false;
+  let board: { readonly version: string; readonly items: readonly OpenRepairCell[] } | null;
+  try {
+    board = deps.board();
+  } catch (err) {
+    return { closed: [], outcomes: [], error: `board unreadable: ${String(err)}` };
+  }
+  if (!board) return { closed: [], outcomes: [], error: 'no current board' };
+
+  const statusCache = new Map<number, RepairPrStatus | null>();
+  const readPr = async (pr: number): Promise<RepairPrStatus | null> => {
+    if (statusCache.has(pr)) return statusCache.get(pr) ?? null;
+    let status: RepairPrStatus | null = null;
+    try {
+      status = await deps.prStatus(pr);
+    } catch {
+      status = null;
+    }
+    statusCache.set(pr, status);
+    return status;
+  };
+
+  const outcomes: ReconcileRepairCellOutcome[] = [];
+  const closed: ReconcileRepairCellOutcome[] = [];
+
+  for (const item of board.items) {
+    if (item.status !== 'yellow' && item.status !== 'red') continue;
+    const pr = parseRepairPrNumber(item.id);
+    if (pr === null) continue;
+    const status = await readPr(pr);
+    const prState = status?.state?.trim().toUpperCase() ?? '';
+    if (prState === 'MERGED') {
+      const nextEvidence = appendMergedEvidence(item.evidence, pr);
+      const why = `PR #${pr} is MERGED`;
+      if (!live) {
+        const outcome: ReconcileRepairCellOutcome = { id: item.id, pr, state: 'done', action: 'would-close', why };
+        outcomes.push(outcome);
+        closed.push(outcome);
+        continue;
+      }
+      try {
+        deps.markDone(board.version, item.id, nextEvidence, `PR #${pr} merged — closed by land-graph reconcile`);
+        const outcome: ReconcileRepairCellOutcome = { id: item.id, pr, state: 'done', action: 'closed', why };
+        outcomes.push(outcome);
+        closed.push(outcome);
+      } catch (err) {
+        outcomes.push({ id: item.id, pr, state: 'close-failed', action: 'close-failed', why: String(err) });
+      }
+      continue;
+    }
+    if (prState === 'CLOSED') {
+      outcomes.push({ id: item.id, pr, state: 'closed', action: 'unchanged', why: `PR #${pr} is CLOSED` });
+    } else if (prState === 'OPEN') {
+      outcomes.push({ id: item.id, pr, state: 'open', action: 'unchanged', why: `PR #${pr} is OPEN` });
+    } else {
+      outcomes.push({ id: item.id, pr, state: 'unknown', action: 'unchanged', why: `PR #${pr} status unknown` });
+    }
+  }
+
+  return { version: board.version, closed, outcomes };
+}

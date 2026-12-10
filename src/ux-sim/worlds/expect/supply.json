@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supply/auto-pull-next-versions": {
+      "expect": "green",
+      "greenSince": "2026-12-09 SUPPLY-AUTO-PULL-NEXT-VERSIONS",
+      "reason": "queue depth below the bar and one empty lane dispatches the next board P0 cell with no person; at the bar or with no empty lane nothing is dispatched"
+    }
+  }
+}

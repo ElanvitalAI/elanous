@@ -11,7 +11,11 @@ import type { SimWorldScenario } from '../types.js';
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
 
 const REPORT = '/v1/artifacts/0123456789abcdef/file';
-const WEB_PAGE = 'https://reports.example.com/brils/weekly.html';
+const WEB_PAGE = 'https://reports.example.com/sample/weekly.html';
+// DESKTOP-HTML-WIDGET-INLINE-RENDER — the card reads the report's HTML and draws it as srcdoc (the reader is the scene's).
+const read = async () => ({ ok: true, status: 200, contentType: 'text/html', text: async () => '<!doctype html><html><head></head><body><h1>Weekly</h1></body></html>' });
+const drawsReport = (frame: Element | null | undefined): boolean =>
+  (frame?.getAttribute('srcdoc') ?? '').includes(`<base href="http://127.0.0.1:7777${REPORT}">`);
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-HTML-ARTIFACT-WIDGET',
@@ -48,7 +52,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       win.document.body.append(host);
       const root = createRoot(host);
       roots.push(root);
-      await act(async () => { root.render(createElement(HtmlArtifactCard, props)); });
+      await act(async () => { root.render(createElement(HtmlArtifactCard, { read, ...props })); });
+      await act(async () => { await new Promise<void>((r) => setTimeout(r, 20)); });
       return host;
     };
     const click = async (el: Element | null | undefined) => {
@@ -60,12 +65,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     try {
       // The agent team's report (the organ's own file on the daemon).
-      const card = await mount({ href: REPORT, title: 'Brils weekly R&D report.html' });
+      const card = await mount({ href: REPORT, title: 'Sample weekly report.html' });
       const frame = card.querySelector('iframe[data-elanous-html-preview]');
       const sandbox = frame?.getAttribute('sandbox') ?? null;
-      check('inline sandboxed preview', 'one iframe on the report file · sandbox allows scripts · never allow-same-origin · name shown',
-        frame !== null && frame.getAttribute('src') === REPORT && sandbox !== null && sandbox.includes('allow-scripts')
-          && !sandbox.includes('allow-same-origin') && text(card.querySelector('[data-elanous-html-name]')) === 'Brils weekly R&D report.html',
+      check('inline sandboxed preview', 'one iframe drawing the report (srcdoc · base = the report file) · sandbox allows scripts · never allow-same-origin · name shown',
+        frame !== null && drawsReport(frame) && sandbox !== null && sandbox.includes('allow-scripts')
+          && !sandbox.includes('allow-same-origin') && text(card.querySelector('[data-elanous-html-name]')) === 'Sample weekly report.html',
         { src: frame?.getAttribute('src'), sandbox, name: text(card.querySelector('[data-elanous-html-name]')) });
 
       // «Open beside chat»: the report's own file → the side panel beside the chat; the chat keeps a stub.
@@ -73,17 +78,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await settle();
       const panel = win.document.querySelector('[data-elanous-html-panel]');
       const panelFrame = panel?.querySelector('iframe[data-elanous-html-preview]');
-      check('open beside chat (own file)', 'non-modal side panel (no backdrop · not a dialog) holds the report frame (same sandbox) · chat shows the stub · inline frame gone · no window opened',
-        panel?.tagName === 'ASIDE' && panel.getAttribute('role') === null && win.document.querySelector('[data-slot="sheet-overlay"]') === null
-          && panelFrame?.getAttribute('src') === REPORT && !(panelFrame?.getAttribute('sandbox') ?? 'allow-same-origin').includes('allow-same-origin')
-          && card.querySelector('[data-elanous-html-in-panel]') !== null && card.querySelector('iframe') === null && opened.length === 0,
+      check('open beside chat (own file)', 'non-modal side panel (no backdrop · not a dialog) holds the report frame (same sandbox · the one frame moved, not copied) · chat shows the stub · no window opened',
+        panel?.getAttribute('role') === 'complementary' && panel.getAttribute('aria-modal') === null && win.document.querySelector('[data-slot="sheet-overlay"]') === null
+          && drawsReport(panelFrame) && !(panelFrame?.getAttribute('sandbox') ?? 'allow-same-origin').includes('allow-same-origin')
+          && card.querySelector('[data-elanous-html-in-panel]') !== null && win.document.querySelectorAll('iframe').length === 1 && opened.length === 0,
         { panel: panel !== null, src: panelFrame?.getAttribute('src'), stub: text(card.querySelector('[data-elanous-html-in-panel]')), opened });
       // The way back sits inside the panel (the panel is modal: the chat behind it is not reachable while it is up).
       await click(win.document.querySelector('[data-elanous-html-panel] [data-elanous-html-panel-back]'));
       await settle();
       check('back to the chat (from inside the panel)', 'panel button closes the panel · stub gone · inline preview back',
         card.querySelector('[data-elanous-html-in-panel]') === null && card.querySelector('iframe[data-elanous-html-preview]') !== null
-          && win.document.querySelector('[data-elanous-html-panel] iframe') === null,
+          && win.document.querySelector('[data-elanous-html-panel] iframe') === null && win.document.querySelectorAll('iframe').length === 1,
         { stub: card.querySelector('[data-elanous-html-in-panel]') !== null });
 
       // «Full screen»: the report fills the window; focus starts on «Exit full screen» (a key pressed inside the sandboxed
@@ -91,8 +96,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await click(card.querySelector('[data-elanous-html-fullscreen]'));
       const full = win.document.querySelector('[data-elanous-html-full]');
       const exit = full?.querySelector('[data-elanous-html-exit]');
-      check('full screen', 'a full-window layer holds the report frame · the inline frame steps aside · focus on Exit full screen',
-        full !== null && full.querySelector('iframe[data-elanous-html-preview]')?.getAttribute('src') === REPORT && card.querySelector('iframe') === null
+      check('full screen', 'a full-window layer holds the report frame (the one frame · no second copy) · focus on Exit full screen',
+        full !== null && drawsReport(full.querySelector('iframe[data-elanous-html-preview]')) && win.document.querySelectorAll('iframe').length === 1
           && exit !== null && win.document.activeElement === exit,
         { full: full !== null, focus: win.document.activeElement?.getAttribute('data-elanous-html-exit') });
       await click(exit);
@@ -108,9 +113,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // A web page (not the app's own file) → the desktop's built-in side browser.
       const web = await mount({ href: WEB_PAGE });
       await click(web.querySelector('[data-elanous-html-beside]'));
-      check('open beside chat (web page)', 'the desktop opens elanous://open-in-browser?url=<page> · no side panel · the card steps down to its stub (no second running copy)',
+      check('open beside chat (web page)', 'the desktop opens elanous://open-in-browser?url=<page> · no side panel · the card steps down to its stub (its own frame kept hidden · DESKTOP-HTML-WIDGET-INLINE-RENDER r3)',
         opened.length === 1 && opened[0] === `elanous://open-in-browser?url=${encodeURIComponent(WEB_PAGE)}`
-          && win.document.querySelectorAll('[data-elanous-html-panel]').length === 0 && web.querySelector('iframe') === null
+          && win.document.querySelectorAll('[data-elanous-html-panel]').length === 0
+          && web.querySelector('[data-elanous-html-layer]')?.hasAttribute('hidden') === true
           && text(web.querySelector('[data-elanous-html-in-panel]')).startsWith('Open in the side browser.'),
         { opened, stub: text(web.querySelector('[data-elanous-html-in-panel]')) });
 

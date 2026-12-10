@@ -18,7 +18,10 @@
           "agent": "../../graphs/loop-agents/train-manager/agent.yaml",
           "trigger": "../../graphs/triggers/train-manager-agent.yaml",
           "kpis": [
-            "hot_file_churn_refusals"
+            "hot_file_churn_refusals",
+            "land_refusal_top1_cleared_1h",
+            "land_regate_same_identity",
+            "land_ready_but_zero_ticks"
           ]
         }
       ]

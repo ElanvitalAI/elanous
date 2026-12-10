@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "github/GOVERNED-PR-REMOTE-CALL": {
+      "expect": "green",
+      "greenSince": "2026-12-08 LAND-REPAIR-43058-2",
+      "reason": "Governed PR queries coalesce concurrent reads into cached batches, refresh on TTL/mutation, and accurately account for each caller."
+    }
+  }
+}

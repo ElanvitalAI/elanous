@@ -10,6 +10,7 @@
 //   POST /v1/artifacts                                register one artifact directly { artifact, path?, project?, organ?, owner? }
 //   GET  /v1/artifacts/<id>                           one artifact (with its version chain)
 //   GET  /v1/artifacts/<id>/file                      its bytes (Range supported · only the registered file)
+//   GET  /v1/artifacts/<id>/snapshot                  an HTML file drawn as PNG (artifact-snapshot.ts · the chat card's fallback)
 
 import { readFileSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join } from 'node:path';
@@ -34,6 +35,8 @@ export interface WorkCanvasApiDeps {
   readonly now?: () => Date;
   /** DESKTOP-HITL-CARD — close asks answered on another surface before a board is read (src/work-canvas/hitl.ts). */
   readonly syncAsks?: () => void;
+  /** DESKTOP-HTML-WIDGET-INLINE-RENDER — the PNG of an HTML artifact file (null = cannot be drawn on this host). */
+  readonly snapshot?: (file: string) => Promise<string | null>;
 }
 
 const json = (body: unknown, status = 200): Response =>
@@ -44,6 +47,7 @@ const ORGAN_BOARD = /^\/v1\/organs\/([^/]+)\/board$/;
 const GRAPH_BOARD = /^\/v1\/work\/graph-runs\/([a-z0-9-]+)\/([A-Za-z0-9._-]+)\/board$/;
 const ARTIFACT = /^\/v1\/artifacts\/([a-f0-9]{16})$/;
 const ARTIFACT_FILE = /^\/v1\/artifacts\/([a-f0-9]{16})\/file$/;
+const ARTIFACT_SNAPSHOT = /^\/v1\/artifacts\/([a-f0-9]{16})\/snapshot$/;
 
 export function isWorkCanvasPath(pathname: string): boolean {
   return pathname === '/v1/organs' || pathname.startsWith('/v1/organs/') || pathname.startsWith('/v1/work/') || pathname === '/v1/artifacts' || pathname.startsWith('/v1/artifacts/');
@@ -84,6 +88,12 @@ export function fileResponse(file: string, req: Request, policy: WorkCanvasPolic
     return new Response(data.subarray(start, end + 1), { status: 206, headers: { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) } });
   }
   return new Response(data, { status: 200, headers: { ...headers, 'content-length': String(size) } });
+}
+
+function pngResponse(png: string): Response {
+  try {
+    return new Response(readFileSync(png), { status: 200, headers: { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+  } catch { return json({ error: 'snapshot-unavailable' }, 404); }
 }
 
 export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): Promise<Response | null> {
@@ -194,6 +204,16 @@ export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): P
     if (!found) return json({ error: 'not-found' }, 404);
     if (!found.file) return found.view.url ? Response.redirect(found.view.url, 302) : json({ error: 'no-local-file' }, 404);
     return fileResponse(found.file, req, policy);
+  }
+
+  const snapMatch = ARTIFACT_SNAPSHOT.exec(pathname);
+  if (snapMatch) {
+    if (method !== 'GET') return json({ error: 'method-not-allowed' }, 405);
+    const found = ledger.find(snapMatch[1]!);
+    if (!found) return json({ error: 'not-found' }, 404);
+    if (!found.file || !/\.html?$/i.test(found.file)) return json({ error: 'not-an-html-file' }, 404);
+    const png = deps.snapshot ? await deps.snapshot(found.file) : null;
+    return png ? pngResponse(png) : json({ error: 'snapshot-unavailable' }, 404);
   }
 
   const one = ARTIFACT.exec(pathname);

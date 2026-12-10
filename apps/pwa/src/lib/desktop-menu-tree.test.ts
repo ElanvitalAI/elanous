@@ -36,8 +36,8 @@ test('desktop policy menu, rail, chrome and chat labels are English', () => {
     DESKTOP_MENU_TREE.chats.operational.label,
   ];
   expect(labels).toEqual([
-    'Overview', 'Home', 'Search', 'Chat', 'Rooms', 'Work', 'Copilot', 'Runs', 'Board',
-    'Terminal', 'Graph', 'Apps', 'Design direction', 'Notes', 'Voice notes', 'Credentials', 'Settings',
+    'Home', 'Overview', 'Work', 'Copilot', 'Search', 'Chat', 'Project', 'Runs', 'Board', 'Terminal', 'Browser', 'Design',
+    'Rooms', 'Graph', 'Apps', 'Agents', 'Utilities', 'Automations', 'Notes', 'Voice notes', 'Credentials', 'Settings', 'Space',
     'Overview', 'Chat', 'Space', 'Terminal', 'Agents', 'Project', 'Copilot',
     'Live sessions', 'Share capture', 'Voice', 'Pending approvals',
     'No project', 'Apps', 'Operational sessions',

@@ -5,8 +5,10 @@ import { contractFromCard, contractFromDocument, legacyProof, contractFromGoal, 
 
 const contract: GoalContract = {
   contract: 'goal-contract@1',
-  core: [{ id: 'C1', claim: 'The write succeeds', security4: 'none', proof: { kind: 'test', ref: 'src/kit/goal-contract/index.test.ts', status: 'new' } }],
-  edges: [], edges_none_reason: 'One input shape',
+  core: [{ id: 'C1', claim: 'The write succeeds', security4: 'none', proof: { kind: 'test', ref: 'src/kit/goal-contract/index.test.ts', command: 'bun test src/kit/goal-contract/index.test.ts another.test.ts --timeout 10000', status: 'new' } }],
+  sim: { device: 'supervisors', status: 'exists' },
+  edges: [{ id: 'E1', case: 'Duplicate write', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Submit a test write', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
 };
 
 test('the card, goal document and fleet row extract the same contract', () => {
@@ -16,16 +18,18 @@ test('the card, goal document and fleet row extract the same contract', () => {
   }
 });
 
-test('malformed blocks, wrong versions and unexplained empty edges are rejected', () => {
+test('malformed blocks, wrong versions and missing proof blocks are reported', () => {
   expect(contractFromDocument('## CONTRACT\n```yaml\n[\n```')).toEqual({ error: 'Invalid contract YAML' });
   expect(parseGoalContract({ ...contract, contract: 'goal-contract@2' })).toHaveProperty('error');
-  expect(parseGoalContract({ ...contract, edges_none_reason: undefined })).toHaveProperty('error');
+  expect(parseGoalContract({ ...contract, edges: [] })).toHaveProperty('incomplete', ['edges']);
   expect(parseGoalContract(contract)).toHaveProperty('value');
 });
 
 test('legacy promotion requires both completion fields', () => {
   expect(contractFromCard({ doneCriterion: 'Done' })).toHaveProperty('error');
-  expect(contractFromCard({ doneCriterion: 'Done', doneProof: { universe: 'test', command: 'bun test' } })).toHaveProperty('legacy', true);
+  const promoted = contractFromCard({ doneCriterion: 'Done', doneProof: { universe: 'test', command: 'bun test' } });
+  expect(promoted).toHaveProperty('legacy', true);
+  expect(promoted).toHaveProperty('incomplete', ['sim', 'edges', 'universe']);
 });
 
 test('legacy promotion keeps the proof universe instead of flattening it to synthetic', () => {
@@ -51,7 +55,8 @@ test('card promotion keeps two proof commands that differ only in their argument
   if (!('value' in a) || !('value' in b)) throw new Error('legacy promotion failed');
   expect(a.value.core[0]!.proof.ref).toBe(b.value.core[0]!.proof.ref);
   expect(a.value.core[0]!.proof.command).not.toBe(b.value.core[0]!.proof.command);
-  expect(parseGoalContract(a.value)).toEqual({ value: a.value });
+  // a promoted legacy card round-trips its value (CONTRACT-SIM-EDGE-UNIVERSE marks it incomplete: no sim · edges · universe)
+  expect(parseGoalContract(a.value)).toMatchObject({ value: a.value });
 });
 
 test('the schema and the parser agree on proof.command: a blank command is refused by both (#43789 review r7)', () => {
@@ -62,4 +67,27 @@ test('the schema and the parser agree on proof.command: a blank command is refus
   const withCommand = (command: string) => parseGoalContract({ ...contract, core: [{ ...contract.core[0]!, proof: { ...contract.core[0]!.proof, command } }] });
   expect(withCommand('')).toHaveProperty('error');
   expect(withCommand('bun test src/kit/goal-contract/index.test.ts')).toHaveProperty('value');
+});
+
+test('a new device adds the reserved build row once', () => {
+  const result = parseGoalContract({ ...contract, sim: { device: 'supervisors', status: 'new' } });
+  if ('error' in result) throw new Error(result.error);
+  expect(result.value.core.map(row => row.id)).toEqual(['C0', 'C1']);
+  expect(result.value.core[0]?.claim).toBe('build sim device supervisors');
+  expect(parseGoalContract(result.value)).toEqual(result);
+  expect(parseGoalContract({ ...contract, sim: { device: 'unregistered', status: 'exists' } })).toHaveProperty('error');
+});
+
+test('a CRLF goal document whose contract ends in a flow map parses like the LF one', () => {
+  const block = ['## CONTRACT', '```yaml', 'contract: goal-contract@1', 'core:', '  - id: C1', '    claim: crlf', '    security4: none',
+    '    proof: { kind: test, ref: src/kit/goal-contract/index.test.ts, status: exists }', 'sim: { device: supervisors, status: exists }', '```', ''];
+  const lf = contractFromDocument(block.join('\n'));
+  expect('value' in lf).toBe(true);
+  expect(contractFromDocument(block.join('\r\n'))).toEqual(lf);
+});
+
+test('legacy test proofs keep their file when options come before it, so the cell door finds the file (#43818 review --full)', () => {
+  for (const command of ['bun test --timeout 120000 src/kit/goal-contract/index.test.ts', "bun test -t 'two words' src/kit/goal-contract/index.test.ts"]) {
+    expect(legacyProof({ universe: 'test', command })).toEqual({ kind: 'test', ref: 'src/kit/goal-contract/index.test.ts', command, status: 'exists' });
+  }
 });

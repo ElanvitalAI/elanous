@@ -77,6 +77,10 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'dsp.supply-watermark', status: 'ready',
     describe: 'DSP supply watermark: observe the train and fleet, place one disjoint batch, or signal BRD',
   },
+  'bottleneck-doctor.diagnose': {
+    kind: 'bottleneck-doctor.diagnose', status: 'ready', step: 'observe',
+    describe: 'Choose the first red stage, prescribe to its owner, and verify due episodes for COS',
+  },
   'risk-report.respond': {
     kind: 'risk-report.respond', status: 'ready',
     describe: 'risk-phase report auto-answer (kit/risk-phase respond.ts) — an unanswered «위험 국면 상황 보고 요청» addressed to this seat in the active phase → one 3-line answer (KPI · 막힌 것 · 필요한 결정 · fallback 정상 운영/없음/없음) through the same door `eln risk report` uses (recordReport) · never answers another seat · fail-open (never blocks the tick)',
@@ -124,6 +128,6 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     describe: 'review loop (kit/review-loop) — land graph review-required rows → reviews inside the slot cap · reviewer = review-mix (Terra:Claude ACP sticky by PR) minus overload_streak_max overloads → the other half → grok under cap → delta-waiver card to the L0 · triage: security-4 must → author · rest rejected (reason) ⊕ edge FU class · no result in no_result_min → stop ⊕ retry once → incident · GLM never',
     needsKpis: ['review_waiting'],
     needsPolicies: ['subject_lost_ticks', ...REVIEW_LOOP_POLICY_NAMES],
-    acts: ['review', 'settle', 'waiver-card'],
+    acts: ['review', 'settle', 'slot-reclaim', 'waiver-card'],
   },
 };

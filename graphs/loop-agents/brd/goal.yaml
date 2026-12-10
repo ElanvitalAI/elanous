@@ -16,9 +16,9 @@ soul:
 subject: 지금 판 체크리스트(노랑 칸 · 선행 · 주인 · 우선순위 · 완료조건) ⊕ 다음 판 로스터 ⊕ 상황판 준비 칸 수(readyCells) ⊕ BRD 앞 우편·✋
 goal: 지금 판의 준비 칸 ≥ 시간당 착지 목표 · BRD 앞 요청은 15분 안에 행동권 표의 행동이나 OP 카드로 닫힌다
 kpi:
-  name: ready_cells
-  at_least: 20
-  unit: 칸
+  name: ready_to_claim_per_hour
+  at_least: 50
+  unit: 칸/h
 done_when:
   - 상황판 준비 칸(readyCells) ≥ ready_cells_min 한 틱
   - BRD 앞 요청 우편마다 행동권 표의 행동 ⊕ 답, 또는 거부 목록이면 OP 카드 한 장

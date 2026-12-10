@@ -186,20 +186,25 @@ function markCellCreated(path: string, testId: string): void {
 function ensureChecklistCell(input: { version: string; id: string; title: string; owner: string; testId?: string }): boolean {
   if (checklistHistory(input.id).length) return false;
   if (listChecklist(input.version).items.some((item) => item.id === input.id)) return false;
-  const testTarget = input.testId?.split(' > ')[0]?.trim();
-  const doneProof = { universe: 'test', command: testTarget ? `bun test ${testTarget}` : `eln work who ${input.id}` };
+  // «path > name» → the path; an id without « > » is a bare test name (no file part) → the by-name proof below
+  const testTarget = input.testId?.includes(' > ') ? input.testId.split(' > ')[0]!.trim() : undefined;
+  // no file part (an id with no «path > »): the gate still re-runs the test by name — every owner cell gets a runnable `bun test` proof
+  const byName = `'${(input.testId ?? input.id).replace(/'/g, `'\\''`)}'`;
+  const doneProof = { universe: 'test', command: testTarget ? `bun test ${testTarget}` : `bun test -t ${byName}` };
   try {
     addItem(input.version, {
       id: input.id, title: input.title, owner: input.owner, priority: 'P1', dispatchKind: 'code', doneProof,
-      // a new code cell carries goal-contract@1 (cell door core-edge-proof): one core = the gate measures the test again. The proof is
-      // the synthetic `bun test <path>` run (policy prefix), not a file lookup — the generator runs from the installed tree, not the repo.
-      ...(testTarget ? { contract: {
+      // a new code cell carries a complete goal-contract@1 (cell door core-edge-proof · sim ⊕ edges ⊕ universe): the core proof is the
+      // synthetic `bun test` run (policy prefix — the generator runs from the installed tree, so no file lookup); the edge and the
+      // synthetic event name the owner's planned scene (status new — the owner writes it with the repair). Always present.
+      contract: ((scene) => ({
         contract: 'goal-contract@1' as const,
-        core: [{ id: 'C1', claim: `${input.testId} is measured within the gate timeout again`, security4: 'none' as const,
+        core: [{ id: 'C1', claim: `${input.testId ?? input.id} is measured within the gate timeout again`, security4: 'none' as const,
           proof: { kind: 'synthetic' as const, ref: doneProof.command, command: doneProof.command, status: 'exists' as const } }],
-        edges: [],
-        edges_none_reason: 'The owner sets the repair and re-measure boundary; the generator records only the measured test',
-      } } : {}),
+        sim: { device: 'supervisors' as const, status: 'exists' as const },
+        edges: [{ id: 'E1', case: 'The test stays unmeasurable after the repair', expect: 'pinned' as const, proof: scene }],
+        universe: [{ id: 'U1', universe: 'test' as const, event: 'A gate cut measures the test inside its timeout', proof: scene }],
+      }))({ kind: 'sim' as const, ref: `supervisors/GOAL-${input.id}-PROOF`, status: 'new' as const }),
       origin: { by: 'generator', generator: 'gate-timeout', purpose: 'work' },
     });
     return true;

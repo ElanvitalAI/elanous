@@ -20,7 +20,7 @@ import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
-import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
+import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   memoCaps, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
@@ -126,6 +126,8 @@ export interface TriggerCliDeps {
   cutoverAfterOverride?: () => number | undefined;
   /** Seam: the loop-tabs reconcile after register/promote/rollback. Default = reconcileLoopTabs, skipped under `bun test` (NODE_ENV=test). */
   reconcileTabs?: (root: string, stateRoot: string) => Promise<void>;
+  /** OP-ORGAN-TAB-HQ-ONLY seam: is this host the active HQ (default = organHqHere · the world ledger). */
+  hqHere?: boolean;
   /** Seam: the `els` child of `loop trigger tabs` (ls · tab close · new). Default = spawnElanousSync(['side', …]). */
   els?: LoopTabsEls;
   /** OUTCOME-DONE-ALARMS seam. Default = the live probes (land ledger · release schedules · BULLETIN-NOW.md), skipped under `bun test`. */
@@ -327,13 +329,22 @@ export interface LoopTabsResult {
 }
 export type LoopTabsEls = (args: string[]) => { status: number | null; stdout: string; stderr: string };
 
+/** OP-ORGAN-TAB-HQ-ONLY: this host is the active HQ — the HQ the lease ⊕ federation.yaml name (src/hq/declaration.ts · the source
+ *  rail and the guardian pulse read) equals this machine's HQ name. Nothing declared or unreadable → false (no organ tab opened). */
+export function organHqHere(): boolean {
+  try {
+    const hq = (require('../hq/declaration.js') as typeof import('../hq/declaration.js')).declaredHqHost();
+    return !!hq && hq === (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName();
+  } catch { return false; }
+}
+
 /**
  * SIDETAB-LOOP-AGENTS-UNDER-SPACE · FU: the loop-tabs reconciler. Reads the registry and the org map, lists els tabs, and keeps
  * ONE «↻ loops (N)» tab per space (it runs `loop trigger loops <space>` — a read-only list, Enter opens one loop's watch in
  * the same tab · 대표 11-26 11:1x). Per-loop «↻ <id>» tabs it opened before and stale list tabs are closed. Children carry this universe's
  * stamp (spawnElanousSync), so a test universe never reaches the production els server. Idempotent.
  */
-export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string } = {}): Promise<LoopTabsResult> {
+export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string; /** OP-ELAN-VIEW-FU: the organ-view pack (null = no organ views · sims) */ organViewPolicyPath?: string | null; /** OP-ORGAN-TAB-HQ-ONLY: is this host the active HQ (default = the world ledger · organHqHere) */ hqHere?: boolean } = {}): Promise<LoopTabsResult> {
   const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
   const { loadOrgMap } = await import('../org/org-map.js');
   const { loadLoopTabsPolicy, loopTabsPolicyPath, loopTabsTarget, loopsBySeat, loopsListTitle, planLoopTabs, triggersListTitle } = await import('../els/loop-agents.js');
@@ -347,9 +358,9 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const listed = els(['ls']);
   let panes: { tab: string; title: string; workspace: string; address?: string; state?: string }[] = [];
   let workspaces: { id?: string; name?: string }[] = [];
-  let rawPanes: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string }[] = [];
+  let rawPanes: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string; reach?: string }[] = [];
   try {
-    const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string }[]; workspaces?: { id?: string; name?: string }[] };
+    const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string; reach?: string }[]; workspaces?: { id?: string; name?: string }[] };
     rawPanes = view.panes ?? [];
     panes = rawPanes.filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}), ...(one.state ? { state: one.state } : {}) }));
     workspaces = view.workspaces ?? [];
@@ -360,13 +371,47 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   // (a missing SUP space below must not keep COS's view tab closed). Agents whose agent.yaml is gone are skipped, never opened.
   const lv = await import('../loop-agent/v3/loop-view.js');
   const { readAgents } = await import('../kit/supervisor-index/owners.js');
-  const views = lv.planLoopViewTabs(lv.readLoopViewTabs(stateRoot), { panes: rawPanes, workspaces }, new Map(readAgents(root).map((a) => [a.id, a.address])), { currentBin: bin });
+  // OP-ELAN-VIEW-FU (crown 12-09 14:3x «els 재시작 때 OP 탭 자동 복원 · 탭을 열기 전에도 OP 그룹 맨 위에 OP 줄»): the organ views
+  // (graphs/policies/organ-view.yaml) are known too, and an `auto_open` organ is declared even before anyone opened it.
+  const ov = await import('../loop-agent/v3/organ-view.js');
+  let organs: import('../loop-agent/v3/organ-view.js').OrganViewDecl[] = [];
+  try { if (opts.organViewPolicyPath !== null) organs = ov.loadOrganViewPolicy(opts.organViewPolicyPath ?? ov.organViewPolicyPath(root)); } catch (error) { process.stderr.write(`loop tabs: organ-view policy refused — ${error instanceof Error ? error.message : String(error)}\n`); }
+  const known = new Map(readAgents(root).map((a) => [a.id, a.address]));
+  for (const d of organs) known.set(ov.organViewTarget(d), ov.organTabTitle(d));
+  const decls = lv.readLoopViewTabs(stateRoot);
+  // OP-ORGAN-TAB-HQ-ONLY (12-09 #44657 defect: every els host opened its own «OP» organ tab showing its empty local state): an
+  // auto_open organ tab lives on the active HQ host only — decided from the HQ lease ⊕ federation.yaml (organHqHere · no host name
+  // literal). Organ tabs are planned against THIS host's panes (a federated listing also carries the other hosts' panes — a remote
+  // one must neither stand in for the HQ's tab nor be closed from here). On a host that is not the HQ, an organ tab nobody recorded
+  // with `els loop open` (= the janitor opened it) is closed; a recorded one is kept.
+  const hqHere = opts.hqHere ?? organHqHere();
+  const localPanes = rawPanes.filter((p) => p.reach === undefined || p.reach === 'local');
+  const organTargets = new Set(organs.map((d) => ov.organViewTarget(d)));
+  const organDecls = decls.filter((t) => organTargets.has(t.agent));
+  if (hqHere) for (const d of organs) if (d.autoOpen && !organDecls.some((t) => t.agent === ov.organViewTarget(d))) organDecls.push({ agent: ov.organViewTarget(d), ws: d.space });
+  const loopViews = lv.planLoopViewTabs(decls.filter((t) => !organTargets.has(t.agent)), { panes: rawPanes, workspaces }, known, { currentBin: bin });
+  const organViews = lv.planLoopViewTabs(organDecls, { panes: localPanes, workspaces }, known, { currentBin: bin });
+  if (!hqHere) {
+    for (const d of organs) {
+      const target = ov.organViewTarget(d);
+      if (!d.autoOpen || organDecls.some((t) => t.agent === target)) continue;
+      for (const p of localPanes) if (p.tab && p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === target && !organViews.close.some((c) => c.tab === p.tab)) organViews.close.push({ tab: p.tab, agent: target });
+    }
+  }
+  const views = { open: [...loopViews.open, ...organViews.open], close: [...loopViews.close, ...organViews.close] };
+  const organCwd = new Map(organs.map((d) => [ov.organViewTarget(d), d.gitCwd && existsSync(d.gitCwd) ? d.gitCwd : root]));
   const viewDone: string[] = [];
   if (!opts.dryRun) {
     for (const one of views.close) { const r = els(['tab', 'close', '--yes', one.tab]); viewDone.push(`close view ${one.agent} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
     for (const one of views.open) {
-      const r = els(['new', '--ws', one.ws, '--cwd', root, '--title', one.title, '--', process.execPath, bin, 'loop', 'view', one.agent, '--state-root', stateRoot]);
+      const r = els(['new', '--ws', one.ws, '--cwd', organCwd.get(one.agent) ?? root, '--title', one.title, '--', process.execPath, bin, 'loop', 'view', one.agent, '--state-root', stateRoot]);
       viewDone.push(`open view ${one.title} in ${one.ws} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
+    }
+    // a kept organ tab still titled the old way («★ OP 엘란(기관)») takes the organ's plain name in place (tab id unchanged)
+    for (const d of organs) {
+      const target = ov.organViewTarget(d); const title = ov.organTabTitle(d);
+      const kept = localPanes.find((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === target && p.tab && p.title && p.title.trim() !== title && !views.close.some((c) => c.tab === p.tab));
+      if (kept) { const r = els(['rename', 'tab', kept.tab!, title]); viewDone.push(`rename view ${target} → ${title} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
     }
   }
   // The declared space must exist before anything closes — a missing space throws (named) and no tab changes.
@@ -726,7 +771,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--dry-run').option('--state-root <dir>').option('--json')
     .action((opts: { dryRun?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
-      const result = await reconcileLoopTabs(root, stateRoot, { dryRun: !!opts.dryRun, ...(deps.els ? { els: deps.els } : {}) });
+      const result = await reconcileLoopTabs(root, stateRoot, { dryRun: !!opts.dryRun, ...(deps.els ? { els: deps.els } : {}), ...(deps.hqHere !== undefined ? { hqHere: deps.hqHere } : {}) });
       if (opts.json) { await output(result, true); return; }
       for (const one of result.open) console.log(`open\t${one.space}\t${one.kind === 'loops' ? '↻ loops' : '⏱ triggers'} (${one.count})`);
       for (const one of result.rename ?? []) console.log(`rename\t${one.tab}\t${one.title}`);
@@ -902,6 +947,15 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       if (!opts.yes) { await output({ dryRun: true, id, note: 'Sets the trigger to retired (no more ticks). Apply with --yes.' }, !!opts.json); return; }
       const db = openTriggerRegistry(stateRoot, root);
       try { await output(retireTrigger(db, id, deps.now?.() ?? new Date()), !!opts.json); } finally { db.close(); }
+      await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);
+    }));
+  trigger.command('revive <id>').description('Revive one retired trigger (retired → live · the undo of retire · TRIGGER-REVIVE-DOOR)')
+    .option('--yes').option('--state-root <dir>').option('--json')
+    .action((id: string, opts: { yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
+      const { root, stateRoot } = roots(opts);
+      if (!opts.yes) { await output({ dryRun: true, id, note: 'Sets a retired trigger back to live (ticked again · its fires kept). Apply with --yes.' }, !!opts.json); return; }
+      const db = openTriggerRegistry(stateRoot, root);
+      try { await output(reviveTrigger(db, id, deps.now?.() ?? new Date()), !!opts.json); } finally { db.close(); }
       await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);
     }));
   trigger.command('retry <id>').requiredOption('--window <iso>').option('--state-root <dir>').option('--json')

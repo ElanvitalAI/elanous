@@ -58,6 +58,15 @@ export interface CanaryPolicy {
   readonly unmeasuredRetries: number;
   /** RAIL-CANARY-ATTRIBUTION ②: after the restart doors ran for a regressed build, wait this long before a rollback is judged. */
   readonly restartSettleMin: number;
+  /** LOOP-V4-WAVE2-RAIL-CANARY: main-tick decision budget & worker thread bounds (COS v4 pattern). */
+  readonly tickBudgetSec: number;
+  readonly heavyFloorSec: number;
+  readonly threadObserveBudgetSec: number;
+  readonly threadLadderBudgetSec: number;
+  readonly threadObserveLagTargetMin: number;
+  readonly threadLadderLagTargetMin: number;
+  readonly threadBacklogTicks: number;
+  readonly canaryStallAfterMin: number;
 }
 /** `pn` = the runtime's policy reader (throws on a missing name — no default here). */
 export function canaryPolicy(pn: (name: string) => number): CanaryPolicy {
@@ -66,6 +75,10 @@ export function canaryPolicy(pn: (name: string) => number): CanaryPolicy {
     rollbacksPerShaMax: pn('rollbacks_per_sha_max'), verifyMin: pn('verify_min'), stepTimeoutSec: pn('step_timeout_sec'),
     suspectsMax: pn('suspects_max'), falseRollbackWindowH: pn('false_rollback_window_h'), unmeasuredRetries: Math.max(0, Math.round(pn('unmeasured_retries'))),
     restartSettleMin: pn('restart_settle_min'),
+    tickBudgetSec: pn('tick_budget_sec'), heavyFloorSec: pn('heavy_floor_sec'),
+    threadObserveBudgetSec: pn('thread_observe_budget_sec'), threadLadderBudgetSec: pn('thread_ladder_budget_sec'),
+    threadObserveLagTargetMin: pn('thread_observe_lag_target_min'), threadLadderLagTargetMin: pn('thread_ladder_lag_target_min'),
+    threadBacklogTicks: Math.max(1, Math.round(pn('thread_backlog_ticks'))), canaryStallAfterMin: pn('canary_stall_after_min'),
   };
 }
 
@@ -271,9 +284,36 @@ export function parseProbeOverrides(text: string | null, now: Date): { active: R
 }
 
 // ── state (one file in the agent home) ──────────────────────────────────────────────────────────────────────────────
+export type CanaryWorkerAction = 'confirm-unmeasured' | 'confirm-regression' | 'restart' | 'rollback' | 'restore-build';
+export type CanaryWorkerStatus = 'queued' | 'running' | 'held' | 'done' | 'cancelled' | 'failed';
+export interface CanaryWorkerJob {
+  readonly id: string;
+  readonly action: CanaryWorkerAction;
+  readonly sha: string;
+  readonly targetSha: string | null;
+  readonly probes: readonly string[];
+  readonly status: CanaryWorkerStatus;
+  readonly queuedAt: string;
+  readonly updatedAt: string;
+  readonly attempts: number;
+  readonly why: string;
+  readonly heldReason?: string;
+  readonly resultLine?: string;
+}
+export interface CanaryWorkerState {
+  readonly jobs: readonly CanaryWorkerJob[];
+  readonly lastRunAt: string | null;
+  readonly lastOutcome: string | null;
+}
+export interface CanaryV4Telemetry {
+  readonly budget: { readonly limitSec: number; readonly usedSec: number; readonly deferred: number };
+  readonly threads: ReadonlyArray<{ readonly id: string; readonly usedSec: number | null; readonly budgetSec: number; readonly lagMin: number | null; readonly done: number; readonly deferred: number; readonly over: number }>;
+  readonly threadKpi: { readonly observeLagMin: number | null; readonly ladderLagMin: number | null; readonly workerJobsOpen: number; readonly workerJobsDone: number };
+}
 export interface RollbackRow {
   readonly from: string; readonly to: string; readonly at: string; readonly failSince: string; readonly probes: readonly string[];
-  readonly minutes: number; readonly verdict: 'pending' | 'fixed' | 'false' | 'unmeasured'; readonly verdictAt?: string;
+  readonly minutes: number; readonly verdict: 'pending' | 'fixed' | 'false' | 'unmeasured' | 'reversed'; readonly verdictAt?: string;
+  readonly reversedAt?: string; readonly reversedReason?: string;
 }
 export interface CanaryState {
   readonly v: 1;
@@ -293,7 +333,12 @@ export interface CanaryState {
   restarted: Record<string, string>;
   /** RAIL-CANARY-ATTRIBUTION ③: builds this canary rolled back FROM — never a rollback target again. */
   bad: string[];
+  /** LOOP-V4-WAVE2-RAIL-CANARY: consecutive ticks each thread exceeded lag target (kit/loop-threads). */
+  threadOver?: Record<string, number>;
+  /** LOOP-V4-WAVE2-RAIL-CANARY: regression confirmation & rollback ladder worker jobs. */
+  worker?: CanaryWorkerState;
 }
+export const emptyWorkerState = (): CanaryWorkerState => ({ jobs: [], lastRunAt: null, lastOutcome: null });
 export const emptyCanaryState = (): CanaryState => ({ v: 1, sha: null, prevSha: null, swapAt: null, origin: 'first', readings: {}, failSince: null, regressed: [], unmeasured: {}, rollbacks: [], carded: [], lastFailToRollbackMin: null, restarted: {}, bad: [] });
 export const CANARY_FILE = 'canary.json';
 const KEEP_BUILDS = 6; // 출처: three rails of history each side of a rollback (2-hourly rail ⇒ half a day)
@@ -303,21 +348,35 @@ export function readCanaryState(home: string): CanaryState {
   try {
     const j = JSON.parse(readFileSync(join(home, CANARY_FILE), 'utf8')) as Partial<CanaryState>;
     const e = emptyCanaryState();
+    const w = isObj(j.worker) ? j.worker : null;
+    const worker: CanaryWorkerState | undefined = w ? {
+      jobs: Array.isArray(w.jobs) ? w.jobs as CanaryWorkerJob[] : [],
+      lastRunAt: typeof w.lastRunAt === 'string' ? w.lastRunAt : null,
+      lastOutcome: typeof w.lastOutcome === 'string' ? w.lastOutcome : null,
+    } : undefined;
     return { ...e, ...j, v: 1, readings: isObj(j.readings) ? j.readings as CanaryState['readings'] : {}, regressed: Array.isArray(j.regressed) ? j.regressed : [],
       unmeasured: isObj(j.unmeasured) ? j.unmeasured as Record<string, string> : {},
       rollbacks: Array.isArray(j.rollbacks) ? j.rollbacks : [], carded: Array.isArray(j.carded) ? j.carded : [],
       restarted: isObj(j.restarted) ? j.restarted as Record<string, string> : {},
+      ...(isObj(j.threadOver) ? { threadOver: j.threadOver as Record<string, number> } : {}),
+      ...(worker ? { worker } : {}),
       // a build rolled back from is bad — the rows of a state written before this field still say so
       bad: Array.isArray(j.bad) ? j.bad : [...new Set((Array.isArray(j.rollbacks) ? j.rollbacks : []).map(r => (r as RollbackRow).from).filter((x): x is string => typeof x === 'string'))] };
   } catch { return emptyCanaryState(); }
 }
-export function writeCanaryState(home: string, s: CanaryState, kpi?: Readonly<Record<string, number | null>>): void {
+export function writeCanaryState(home: string, s: CanaryState, kpi?: Readonly<Record<string, number | null>>, v4?: CanaryV4Telemetry): void {
   mkdirSync(home, { recursive: true });
   const keep = new Set([s.sha, s.prevSha, ...Object.keys(s.readings).slice(-KEEP_BUILDS)].filter((x): x is string => !!x));
   const readings = Object.fromEntries(Object.entries(s.readings).filter(([k]) => keep.has(k)));
   const p = join(home, CANARY_FILE); const tmp = `${p}.${process.pid}.tmp`;
   const restarted = Object.fromEntries(Object.entries(s.restarted ?? {}).filter(([k]) => keep.has(k)));
-  writeFileSync(tmp, JSON.stringify({ ...s, readings, restarted, bad: (s.bad ?? []).slice(-KEEP_ROWS), rollbacks: s.rollbacks.slice(-KEEP_ROWS), carded: s.carded.slice(-KEEP_ROWS), ...(kpi ? { kpi } : {}) }, null, 2));
+  const worker = s.worker ? { ...s.worker, jobs: s.worker.jobs.slice(-KEEP_ROWS) } : undefined;
+  writeFileSync(tmp, JSON.stringify({
+    ...s, readings, restarted, bad: (s.bad ?? []).slice(-KEEP_ROWS), rollbacks: s.rollbacks.slice(-KEEP_ROWS), carded: s.carded.slice(-KEEP_ROWS),
+    ...(worker ? { worker } : {}),
+    ...(kpi ? { kpi } : {}),
+    ...(v4 ? { budget: v4.budget, threads: v4.threads, threadKpi: v4.threadKpi } : {}),
+  }, null, 2));
   renameSync(tmp, p); // atomic: a crash mid-write never reads back as «no baseline»
 }
 export const canaryStatePresent = (home: string): boolean => existsSync(join(home, CANARY_FILE));
@@ -436,6 +495,77 @@ export async function decide(s: CanaryState, b: BuildInfo, regressed: readonly s
   throw new Error(`Canary recovery decision refused: ${rung.rationale}`);
 }
 
+const ACTIVE_WORKER_STATUSES: ReadonlySet<CanaryWorkerStatus> = new Set(['queued', 'running', 'held']);
+
+/** Idempotently enqueue or reuse a canary regression/ladder worker job keyed by `<sha>:<action>`. Mutates `s`. */
+export function enqueueCanaryWorkerJob(
+  s: CanaryState,
+  spec: { readonly action: CanaryWorkerAction; readonly sha: string; readonly targetSha: string | null; readonly probes: readonly string[]; readonly why: string },
+  now: Date,
+): CanaryWorkerJob {
+  const nowIso = now.toISOString();
+  const id = `${spec.sha}:${spec.action}`;
+  const w = s.worker ?? emptyWorkerState();
+  const idx = w.jobs.findIndex(j => j.id === id);
+  const existing = idx >= 0 ? w.jobs[idx] : undefined;
+  if (existing && ACTIVE_WORKER_STATUSES.has(existing.status)) {
+    const updated: CanaryWorkerJob = { ...existing, probes: [...spec.probes], why: spec.why, targetSha: spec.targetSha, updatedAt: nowIso };
+    s.worker = { ...w, jobs: w.jobs.map((j, i) => (i === idx ? updated : j)) };
+    return updated;
+  }
+  const job: CanaryWorkerJob = {
+    id, action: spec.action, sha: spec.sha, targetSha: spec.targetSha, probes: [...spec.probes],
+    status: 'queued', queuedAt: nowIso, updatedAt: nowIso, attempts: existing?.attempts ?? 0, why: spec.why,
+  };
+  const rest = w.jobs.filter(j => j.id !== id);
+  s.worker = { ...w, jobs: [...rest, job].slice(-KEEP_ROWS) };
+  return job;
+}
+
+/** Update a canary worker job status and summary outcome. Mutates `s`. */
+export function settleCanaryWorkerJob(
+  s: CanaryState,
+  id: string,
+  update: { readonly status: CanaryWorkerStatus; readonly heldReason?: string; readonly resultLine?: string; readonly incrementAttempt?: boolean },
+  now: Date,
+): CanaryWorkerJob | null {
+  const w = s.worker;
+  if (!w) return null;
+  const idx = w.jobs.findIndex(j => j.id === id);
+  if (idx < 0) return null;
+  const cur = w.jobs[idx]!;
+  const nowIso = now.toISOString();
+  const next: CanaryWorkerJob = {
+    ...cur,
+    status: update.status,
+    updatedAt: nowIso,
+    attempts: cur.attempts + (update.incrementAttempt ? 1 : 0),
+    ...(update.heldReason !== undefined ? { heldReason: update.heldReason } : {}),
+    ...(update.resultLine !== undefined ? { resultLine: update.resultLine } : {}),
+  };
+  s.worker = {
+    jobs: w.jobs.map((j, i) => (i === idx ? next : j)),
+    lastRunAt: nowIso,
+    lastOutcome: update.resultLine ?? `${id}:${update.status}`,
+  };
+  return next;
+}
+
+/** Cancel open worker jobs that no longer target the current build. Mutates `s`. */
+export function cancelSupersededWorkerJobs(s: CanaryState, activeSha: string | null, now: Date, reason: string): number {
+  const w = s.worker;
+  if (!w) return 0;
+  let cancelled = 0;
+  const nowIso = now.toISOString();
+  const jobs = w.jobs.map(j => {
+    if (!ACTIVE_WORKER_STATUSES.has(j.status) || (activeSha !== null && j.sha === activeSha)) return j;
+    cancelled += 1;
+    return { ...j, status: 'cancelled' as const, updatedAt: nowIso, resultLine: reason };
+  });
+  if (cancelled > 0) s.worker = { ...w, jobs, lastRunAt: nowIso, lastOutcome: reason };
+  return cancelled;
+}
+
 /** The rollback landed (install.json names `to`): record it and switch the state to the rolled-back build. Mutates `s`. */
 export function noteRollback(s: CanaryState, d: Extract<Decision, { kind: 'rollback' }>, now: Date): RollbackRow {
   const failSince = s.failSince ?? now.toISOString();
@@ -445,6 +575,24 @@ export function noteRollback(s: CanaryState, d: Extract<Decision, { kind: 'rollb
   s.bad = [...new Set([...(s.bad ?? []), d.from])];
   s.sha = d.to; s.prevSha = d.from; s.origin = 'rollback'; s.swapAt = row.at; s.failSince = null; s.regressed = []; s.unmeasured = {}; s.lastFailToRollbackMin = minutes;
   return row;
+}
+
+/** Reverse a rollback verdict cleanly when `restore-build` restores the swapped build (`from`). Keeps `bad` (1 rollback per sha). Mutates `s`. */
+export function noteRollbackReversed(s: CanaryState, now: Date, reason: string): RollbackRow | null {
+  const last = s.rollbacks[s.rollbacks.length - 1];
+  if (!last) return null;
+  const nowIso = now.toISOString();
+  const reversed: RollbackRow = { ...last, verdict: 'reversed', verdictAt: last.verdictAt ?? nowIso, reversedAt: nowIso, reversedReason: reason };
+  s.rollbacks[s.rollbacks.length - 1] = reversed;
+  s.sha = last.from;
+  s.prevSha = last.to;
+  s.origin = 'swap';
+  s.swapAt = nowIso;
+  s.failSince = null;
+  s.regressed = [];
+  s.unmeasured = {};
+  cancelSupersededWorkerJobs(s, last.from, now, reason);
+  return reversed;
 }
 
 /** KPIs: canary_fail_to_rollback_minutes = an open confirmed regression's age (0 when none) · false_rollbacks in the window. */

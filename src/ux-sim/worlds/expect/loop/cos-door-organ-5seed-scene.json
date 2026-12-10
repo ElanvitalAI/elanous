@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/COS-DOOR-ORGAN-5SEED-SCENE": {
+      "expect": "green",
+      "reason": "OP-SENDERS-REROUTE (U1): 5 seeds x 60 mails to OP through real MsgStore with shipped organ table (steward fresh then stale) keeps OP box to Director rows only with lost 0.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

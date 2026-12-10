@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: PIPELINE-OUTPUT-DROP-ESCALATION
+    module: src/ux-sim/sim-world/guardian/pipeline-output-drop-escalation.ts

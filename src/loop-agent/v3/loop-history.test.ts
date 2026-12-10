@@ -108,25 +108,31 @@ describe('tab screen at height 24: fixed header · history window · position ·
     timeline: Array.from({ length: 30 }, (_, k) => ({ at: new Date(Date.parse('2026-12-01T08:00:00.000Z') + k * 60_000).toISOString(), source: 'journal' as const, status: 'acted', what: `step ${k}`, why: '', refs: [], rc: null, error: null })).reverse() });
   test('following: header + scale stay, the newest rows show, «따라가는 중»', () => {
     const f = historyFrame(snap(), 100, 24, { entries: historyEntries(many, 'DSP', null, UTC), scroll: initialHistoryScroll, scale: '스케일: capsules 3', letters: true });
+    // ELAN-VIEW-UX-1209: header card · KPI chips · the one blocker line · 30-minute windows (a heading each) · one icon row per fact
     expect(f.lines.length).toBe(24);
-    expect(f.lines[0]).toBe('● DSP · dispatcher · 공간 SUP · L0 OP · level live');
-    expect(f.lines[2]).toBe('  KPI ✕ land rate 2/h (from: land ledger)');
-    expect(f.lines[3]).toBe('  스케일: capsules 3');
-    expect(f.lines[4]!.startsWith('── 히스토리 · 14–31 / 31 · 따라가는 중 ─')).toBe(true);
-    expect(f.lines[22]).toBe('  12-01 08:58 틱 · 행동 1 · KPI ✕ land rate 2/h');
-    expect(f.lines[23]).toBe('↑↓/jk PgUp/PgDn g/G 휠 스크롤 · G 끝으로(따라가기) · q 나가기 · r 새로 읽기');
-    expect(f.rows).toBe(18);
+    expect(f.lines[0]).toBe('● DSP · dispatcher [● 살아 있음]');
+    expect(f.lines[1]).toBe('  두뇌 기본 · 다음 틱 8분 뒤 · 우편 미답 1 · 공간 SUP · L0 OP · level live');
+    expect(f.lines[2]).toBe('  KPI [✕ land rate 2/h]');
+    expect(f.lines[3]).toBe('  ⚠ KPI 위반 · land rate 2/h');
+    expect(f.lines[4]).toBe('  스케일: capsules 3');
+    expect(f.lines[5]!.startsWith('── 최근 활동 · 17–33 / 33 · 따라가는 중 · 자세히 접힘 · ctrl+o ─')).toBe(true);
+    expect(f.lines[21]).toBe('  ▾ 12-01 08:30–09:00');
+    expect(f.lines[22]).toBe('  ⚠ 08:58 틱 · 행동 1 · KPI ✕ land rate 2/h');
+    expect(f.lines[23]).toBe('주기 10분 · 마지막 틱 2분 전 · 틱 12 · 교훈 3 │ ↑↓/jk g/G · ctrl+o 펼치기 · q 나가기 · r 새로 읽기');
+    expect(f.rows).toBe(17);
   });
   test('scrolled to the top: «1–19 / 31» and the oldest row; a new entry adds «새 항목 1 ↓» without moving the window', () => {
     const entries = historyEntries(many, 'DSP', null, UTC);
-    const top = historyKey(initialHistoryScroll, 'g', 31, 19, entries.map((e) => e.key), true)!;
+    const first = historyFrame(snap(), 100, 24, { entries, scroll: initialHistoryScroll, scale: null, letters: true });
+    const top = historyKey(initialHistoryScroll, 'g', first.total, first.rows, first.keys, true)!;
     const f = historyFrame(snap(), 100, 24, { entries, scroll: top, scale: null, letters: true });
-    expect(f.lines[3]!.startsWith('── 히스토리 · 1–19 / 31 ─')).toBe(true);
-    expect(f.lines[4]).toBe('  12-01 08:00 행동 acted · step 0');
+    expect(f.lines[4]!.startsWith('── 최근 활동 · 1–18 / 33 · 자세히 접힘 · ctrl+o ─')).toBe(true);
+    expect(f.lines[5]).toBe('  ▾ 12-01 08:00–08:30 · ▶ 30');
+    expect(f.lines[6]).toBe('  ▶ 08:00 행동 acted · step 0');
     const more = historyEntries({ ...many, timeline: [{ at: '2026-12-01T08:59:00.000Z', source: 'journal', status: 'acted', what: 'step 30', why: '', refs: [], rc: null, error: null }, ...many.timeline] }, 'DSP', null, UTC);
     const g = historyFrame(snap(), 100, 24, { entries: more, scroll: top, scale: null, letters: true });
-    expect(g.lines[3]!.startsWith('── 히스토리 · 1–19 / 32 · 새 항목 1 ↓ ─')).toBe(true);
-    expect(g.lines[4]).toBe('  12-01 08:00 행동 acted · step 0');
+    expect(g.lines[4]!.startsWith('── 최근 활동 · 1–18 / 34 · 새 항목 1 ↓ ·')).toBe(true);
+    expect(g.lines[6]).toBe('  ▶ 08:00 행동 acted · step 0');
   });
 });
 
@@ -140,20 +146,20 @@ describe('session: the history comes from the injected dump loader (the `eln loo
       history: { load: async () => loads[Math.min(n++, loads.length - 1)]!, timeZone: UTC } });
     session.refresh();
     await session.historyReady();
-    const first = session.frame(100, 20);
-    expect(first.some((l) => l.includes('12-01 08:50 실행 rc=1 · run «eln land hold 41000»'))).toBe(true);
-    expect(first.find((l) => l.startsWith('── 히스토리'))).toContain('따라가는 중');
+    const first = session.frame(100, 14);
+    expect(first.some((l) => l.includes('✕ 08:50 실행 rc=1 · run «eln land hold 41000»'))).toBe(true);
+    expect(first.find((l) => l.startsWith('── 최근 활동'))).toContain('따라가는 중');
     expect(session.key('\u001b[5~')).toBe(false);
     session.refresh();
     await session.historyReady();
-    const after = session.frame(100, 20).find((l) => l.startsWith('── 히스토리'))!;
+    const after = session.frame(100, 14).find((l) => l.startsWith('── 최근 활동'))!;
     expect(after).toContain('새 항목 1 ↓');
     expect(after).not.toContain('따라가는 중');
     expect(session.key('q')).toBe(true);
   });
-  // Height 20 above: the DSP card's six KPI lines leave a 12-row screen only two history rows, too few to hold the 08:50 exec
-  // row (pre-existing on main · review #43832 should-fix). The 12-row screen keeps its own scene: newest rows · follow · scroll ·
-  // «새 항목 1 ↓» on a reload while scrolled up.
+  // ELAN-VIEW-UX-1209: the KPI chips fold the DSP card's KPI lines into one or two rows, so at height 20 the whole history fits and
+  // PgUp has nowhere to go — the scene above uses height 14. The 12-row screen keeps its own scene: newest rows · follow · scroll ·
+  // «새 항목 1 ↓» on a reload while scrolled up (a new window heading is not counted — only its facts).
   test('a 12-row screen: the newest rows follow; scrolled up, a reload counts the new entry without moving the window', async () => {
     let n = 0;
     const loads = [dump({ blocker: { code: 'ok', line: '' } }), dump({ blocker: { code: 'stalled', line: 'no tick for 40m' } })];
@@ -163,16 +169,16 @@ describe('session: the history comes from the injected dump loader (the `eln loo
     await session.historyReady();
     const first = session.frame(100, 12);
     expect(first).toHaveLength(12);
-    expect(first.some((l) => l.includes('12-01 08:58 틱'))).toBe(true);
-    expect(first.find((l) => l.startsWith('── 히스토리'))).toContain('따라가는 중');
+    expect(first.some((l) => l.includes('08:58 틱'))).toBe(true);
+    expect(first.find((l) => l.startsWith('── 최근 활동'))).toContain('따라가는 중');
     expect(session.key('\u001b[5~')).toBe(false);
     const scrolled = session.frame(100, 12);
-    expect(scrolled.find((l) => l.startsWith('── 히스토리'))).not.toContain('따라가는 중');
+    expect(scrolled.find((l) => l.startsWith('── 최근 활동'))).not.toContain('따라가는 중');
     session.refresh();
     await session.historyReady();
     const after = session.frame(100, 12);
-    expect(after.find((l) => l.startsWith('── 히스토리'))).toContain('새 항목 1 ↓');
-    expect(after.filter((l) => /^  12-01 /.test(l))).toEqual(scrolled.filter((l) => /^  12-01 /.test(l)));
+    expect(after.find((l) => l.startsWith('── 최근 활동'))).toContain('새 항목 1 ↓');
+    expect(after.filter((l) => /^  \S+ \d\d:\d\d /u.test(l))).toEqual(scrolled.filter((l) => /^  \S+ \d\d:\d\d /u.test(l)));
     expect(session.key('q')).toBe(true);
   });
 });
