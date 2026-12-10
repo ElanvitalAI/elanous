@@ -6571,6 +6571,22 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 
 ---
 
+# 0.4.11
+
+Source: https://docs.elanous.ai/releases/0-4-11/
+
+## What you get
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
 # 0.4.10
 
 Source: https://docs.elanous.ai/releases/0-4-10/
