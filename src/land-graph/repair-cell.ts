@@ -184,7 +184,9 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     // LAND-REFUSAL-SELF-HEAL ④: a pregate RED goes to the fleet repair capsule with the red line itself, not only the step name.
     const r = x.cls === 'pregate-red' ? red?.get(x.pr) : undefined;
     const lines = r && rc.redLine ? r.steps.flatMap(s => { try { const l = rc.redLine!(r.dir, s); return l ? [`${s}: ${l}`] : []; } catch { return []; } }) : [];
-    const rework = x.action === 'skip' && x.cls === 'merge-conflict' && x.next?.owner === 'author';
+    // CONFLICT-REWORK-CLS-GAPS: tsc-preflight and content-vanished are the same shape — a repair-lane skip the author owns,
+    // with no finisher job. Without this flag the plan says «no finisher kind» and hides which skip it was.
+    const rework = x.action === 'skip' && (x.cls === 'merge-conflict' || x.cls === 'tsc-preflight' || x.cls === 'content-vanished') && x.next?.owner === 'author';
     refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(rework ? { rework } : {}) });
   }
   const outcomes: RepairCellTick['outcomes'] = [];

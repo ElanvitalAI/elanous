@@ -30,7 +30,7 @@ export const ELAN_LEDGER_POLICY_PATH = resolve(import.meta.dir, '../../../graphs
 export interface ElanLedgerPolicy {
   readonly paths: { readonly rx: Readonly<Record<string, string>>; readonly knob: string };
   readonly rx: { readonly handoffDueMin: number; readonly successionTail: readonly string[] };
-  readonly knob: { readonly freezeAfterNoEffect: number; readonly freezeDoor: string; readonly freezeDueMin: number };
+  readonly knob: { readonly freezeAfterNoEffect: number; readonly freezeDoor: string; readonly freezeDueMin: number; readonly freezeTtlMin?: number };
   readonly unmeasured: { readonly door: string; readonly dueMin: number; readonly ownerless: string };
 }
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -46,7 +46,7 @@ export function parseElanLedgerPolicy(raw: unknown): ElanLedgerPolicy {
   return {
     paths: { rx, knob: need(typeof raw.paths.knob === 'string' ? raw.paths.knob : null, 'paths.knob') },
     rx: { handoffDueMin: num(raw.rx.handoff_due_min, 'rx.handoff_due_min'), successionTail: tail },
-    knob: { freezeAfterNoEffect: Math.max(1, num(raw.knob.freeze_after_no_effect, 'knob.freeze_after_no_effect')), freezeDoor: need(String(raw.knob.freeze_door ?? ''), 'knob.freeze_door'), freezeDueMin: num(raw.knob.freeze_due_min, 'knob.freeze_due_min') },
+    knob: { freezeAfterNoEffect: Math.max(1, num(raw.knob.freeze_after_no_effect, 'knob.freeze_after_no_effect')), freezeDoor: need(String(raw.knob.freeze_door ?? ''), 'knob.freeze_door'), freezeDueMin: num(raw.knob.freeze_due_min, 'knob.freeze_due_min'), ...(raw.knob.freeze_ttl_min === undefined || raw.knob.freeze_ttl_min === null ? {} : { freezeTtlMin: num(raw.knob.freeze_ttl_min, 'knob.freeze_ttl_min') }) },
     unmeasured: { door: need(String(raw.unmeasured.door ?? ''), 'unmeasured.door'), dueMin: num(raw.unmeasured.due_min, 'unmeasured.due_min'), ownerless: need(String(raw.unmeasured.ownerless ?? ''), 'unmeasured.ownerless') },
   };
 }
@@ -92,6 +92,7 @@ export interface RxRow {
   /** how many succession steps were taken */
   readonly step: number;
   readonly status: RxStatus; readonly at: string;
+  readonly treg?: TregClass;
   readonly why?: string;
 }
 export type RxInput = Omit<RxRow, 'kind' | 'status' | 'step' | 'at' | 'succession'> & { readonly succession?: readonly string[] };
@@ -198,10 +199,20 @@ export interface KnobRow {
 }
 export type KnobInput = Omit<KnobRow, 'kind' | 'status' | 'at' | 'clamped' | 'id'> & { readonly id?: string };
 /** Build one applied knob row · the new value is clamped (the one write door clamps) · refused while the knob is frozen. */
-export function knobChange(i: KnobInput, ledger: readonly KnobRow[], now: Date): KnobRow {
+/** KNOB-FREEZE-TTL (OP 12-10 21:0x · impl cap frozen at 8 for 17 h with 604 waiting and no unfreeze door): the latest row of a
+ *  knob is a freeze younger than `freezeTtlMin` → the knob is frozen. Past the TTL the next change is one re-test (a second
+ *  no-effect re-freezes it at once · the last two closed rows are both reverted). No TTL (policy key absent) = frozen until a
+ *  later row. Pure. */
+export function activeFreeze(ledger: readonly KnobRow[], elan: string, knob: string, now: Date, freezeTtlMin?: number): KnobRow | null {
+  let last: KnobRow | undefined; for (const r of ledger) if (r.elan === elan && r.knob === knob && (!last || r.at >= last.at)) last = r;
+  if (last?.status !== 'frozen') return null;
+  if (typeof freezeTtlMin === 'number' && now.getTime() - Date.parse(last.at) >= freezeTtlMin * MIN_MS) return null;
+  return last;
+}
+export function knobChange(i: KnobInput, ledger: readonly KnobRow[], now: Date, freezeTtlMin?: number): KnobRow {
   if (!i.elan || !i.knob || !i.reason || !parsePredicate(i.revert_if) || !Number.isFinite(Date.parse(i.verify_at))) throw new Error(`knob ${i.knob || '?'}: elan · knob · reason · revert_if predicate · verify_at required`);
   const [lo, hi] = i.clamp; if (!(lo <= hi)) throw new Error(`knob ${i.knob}: clamp [${lo}, ${hi}] empty`);
-  const frozen = latestKnobs(ledger).find(r => r.elan === i.elan && r.knob === i.knob && r.status === 'frozen');
+  const frozen = typeof freezeTtlMin === 'number' ? activeFreeze(ledger, i.elan, i.knob, now, freezeTtlMin) : latestKnobs(ledger).find(r => r.elan === i.elan && r.knob === i.knob && r.status === 'frozen');
   if (frozen) throw new Error(`knob ${i.knob} of ${i.elan} is frozen since ${frozen.at} (${frozen.why ?? 'no effect'}) — the parent decides`);
   const to = Math.min(hi, Math.max(lo, i.to));
   return { kind: 'knob', id: i.id ?? `${i.elan}:${i.knob}:${now.toISOString()}`, elan: i.elan, knob: i.knob, from: i.from, to, clamp: [lo, hi], reason: i.reason,
@@ -250,7 +261,53 @@ export function sweepKnobs(ledger: readonly KnobRow[], now: Date, read: KpiRead,
   return { rows: out, reverts, escalations };
 }
 
+export type TregClass = 'none' | 'destructive' | 'paid' | 'security';
+const TREG: ReadonlySet<string> = new Set(['none', 'destructive', 'paid', 'security']);
+export interface TriageInput {
+  readonly id: string; readonly elan: string; readonly kpi: string; readonly symptom: string;
+  readonly actor: string; readonly door: string; readonly due: string; readonly verify: string;
+  readonly succession?: readonly string[]; readonly treg?: TregClass;
+}
+export interface OutcomeInput { readonly rx: string; readonly by: string; readonly outcome: 'done' | 'no-effect' | 'blocked' | 'refused'; readonly why?: string }
+export interface LedgerRunResult { readonly prescriptions: RxRow[]; readonly outcomes: RxRow[]; readonly steps: RxStep[] }
+/** One triage → one open prescription on the real ledger file. A seat/tab address or a missing field is refused. */
+export function triage(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, row: TriageInput, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy()): RxRow {
+  if (/\b(seat|tab|pane)-/iu.test(row.actor)) throw new Error(`Rx ${row.id}: actor must be a role address`);
+  const treg: TregClass = row.treg ?? 'none';
+  if (!TREG.has(treg)) throw new Error(`Rx ${row.id}: treg class required`);
+  const built = { ...rxRow(row, now, p), treg };
+  appendRx(rxPath(stateRoot, family, vars, p), [built]);
+  return built;
+}
+/** The actor's outcome row closes the open prescription (`done` → verified on the next sweep when verify holds). */
+export function closeRx(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, outcome: OutcomeInput, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy()): RxRow {
+  const path = rxPath(stateRoot, family, vars, p);
+  const open = readRx(path).find(r => r.id === outcome.rx);
+  if (!open) throw new Error(`Rx ${outcome.rx}: no open prescription`);
+  const closed: RxRow = { ...open, status: outcome.outcome === 'done' ? 'done' : 'failed', at: now.toISOString(), why: `${outcome.by}: ${outcome.outcome}${outcome.why ? ` · ${outcome.why}` : ''}` };
+  appendRx(path, [closed]);
+  return closed;
+}
+export interface ConformityReport { readonly reported: readonly string[]; readonly stopped: readonly string[] }
+/** Report elans whose contract has no `v2:` block. Reporting never stops the named elan. */
+export function reportNonCompliant(contracts: Readonly<Record<string, { readonly running: boolean; readonly v2?: unknown }>>): ConformityReport {
+  return { reported: Object.entries(contracts).filter(([, c]) => c.v2 === undefined).map(([id]) => id), stopped: [] };
+}
+/** Direct entry: triage every row, record outcomes, then sweep the same fake-universe ledger. */
+export async function run(input: { readonly universeRoot: string; readonly family?: string; readonly vars?: Readonly<Record<string, string>>; readonly now: Date; readonly triage: readonly TriageInput[]; readonly outcomes?: readonly OutcomeInput[]; readonly read?: KpiRead }): Promise<LedgerRunResult> {
+  const family = input.family ?? 'default'; const vars = input.vars ?? { elan: 'op' }; const p = loadElanLedgerPolicy();
+  const prescriptions = input.triage.map(row => triage(input.universeRoot, family, vars, row, input.now, p));
+  const outcomes = (input.outcomes ?? []).map(row => closeRx(input.universeRoot, family, vars, row, input.now, p));
+  const steps = sweepRxFile(rxPath(input.universeRoot, family, vars, p), input.now, input.read ?? (() => null), p);
+  return { prescriptions, outcomes, steps };
+}
+
 // ── KPI-TREE-NO-NULL-MEASURE ─────────────────────────────────────────────────────────────────────────────────────────────
+/** Flow KPI receipts count only when their declared kind has an actual proof and the event is not a bulk reclassification. */
+export interface KpiReceipt { readonly kind: string; readonly proof?: string | null; readonly bulk?: boolean }
+export function countKpiReceipts(receipts: readonly KpiReceipt[], counts: readonly string[]): number {
+  return receipts.filter(r => counts.includes(r.kind) && typeof r.proof === 'string' && r.proof.trim().length > 0 && r.bulk !== true).length;
+}
 export interface KpiTreeNode { readonly stage: string; readonly owner: string; readonly kpi: string; readonly measure: string | null }
 /** Pure: every node whose measure is null — or whose measure read null — is unknown (red) → one «unmeasured» Rx per owner·kpi·day. */
 export function unmeasuredRx(nodes: readonly KpiTreeNode[], valueOf: (measure: string) => unknown, now: Date, p: ElanLedgerPolicy): RxRow[] {

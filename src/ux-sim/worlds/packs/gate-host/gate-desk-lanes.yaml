@@ -1,0 +1,5 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: GATE-DESK-LANES
+    module: src/ux-sim/sim-world/gate-host/gate-desk-lanes.ts

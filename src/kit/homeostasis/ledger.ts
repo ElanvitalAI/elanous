@@ -158,6 +158,7 @@ export type HomeoStatus = 'ok' | 'healing' | 'late' | 'unmeasured' | 'slow';
 export interface Heartbeat {
   readonly schema: 'homeostasis.heartbeat/1';
   readonly agent: string; readonly at: string; readonly pid: number; readonly seq: number; readonly startedAt: string;
+  readonly build?: string;
   readonly status: HomeoStatus;
   readonly duties: readonly DutyRow[];
   readonly vitals: readonly VitalRow[];

@@ -25,7 +25,7 @@ export const EXECUTOR_TAG = `${EXECUTOR.name}@${EXECUTOR.major}.${EXECUTOR.minor
 /** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③; receipt/host-pick/reap/mail-route/trigger-lock/secret-lease = KIT-AS-NODE-KIND. */
 export const INSTALLED_KITS: readonly string[] = [
   'kpi', 'bus-post', 'fleet-audit', 'loop-scale-out',
-  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'cos-capacity',
+  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'cos-capacity', 'elan-memory',
 ];
 
 export type NodeKindStatus = 'ready' | 'hook';
@@ -52,7 +52,7 @@ export const SUPERVISOR_BODY_POLICIES: Readonly<Record<string, readonly string[]
   'watchers-check': ['recent_min'],
   'silence-watch': ['sla_min', 'sla_min_op', 'lookback_h', 'page_rows', 'pages_max', 'notice_close_max'],
   'train-manager': ['churn_window_min'],
-  'release-rocket': ['grace_min', 'waiver_window_min'],
+  'release-rocket': ['grace_min', 'waiver_window_min', 'tick_stale_min'],
   dsp: ['claim_start_min', 'idle_floor_hands', 'idle_floor_min'],
   'fed-analyst': ['window_min', 'publish_slack_min', 'prose_llm_per_tick', 'op_inbound_per_h_max', 'machine_ratio_max_pct', 'edge_min_requests', 'edge_answer_min_pct',
     'dormant_edges_max', 'hand_to_tc_per_h_max', 'coord_eigen_max_pct', 'hand_stale_min', 'lands_per_h_min', 'greens_per_h_min', 'recheck_min'],
@@ -93,6 +93,7 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     describe: `observe the ${id} subject (src/loop-agent/bodies/<id>.ts · dsp → hand-steward.ts) · KPI vs target → ok | breach | unknown | off | error`,
     needsPolicies: ['subject_lost_ticks', ...pol],
   }])),
+  'loop-agent.observe': { kind: 'loop-agent.observe', status: 'ready', step: 'observe', describe: 'observe the agent subject (generic v2-shell step) → ok | breach | unknown | off | error' },
   'loop-agent.act': { kind: 'loop-agent.act', status: 'ready', step: 'act', describe: 'plan → run reversible actions inside the card rights (max per tick · cooldown)', needsPolicies: ['max_per_tick', 'cooldown_min'] },
   'loop-agent.learn': { kind: 'loop-agent.learn', status: 'ready', step: 'learn', describe: 'repeated outcome pattern → candidate lesson (L0 silence promotes) · lesson decay/cap' },
   'loop-agent.judge': { kind: 'loop-agent.judge', status: 'ready', step: 'judge', describe: 'KPI breach new / ongoing / recovered → one channel line · L0 card after escalate_after_min', needsPolicies: ['escalate_after_min'] },

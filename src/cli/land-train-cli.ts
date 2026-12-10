@@ -2,13 +2,26 @@
 //   eln land train plan <pr…>   the trains the queue would form (cars · p · deferred) — reads only
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
-import { existsSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
 import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
 import { resolve } from 'node:path';
+import { HOUR_MS } from '../kit/kpi/index.js';
 import type { Command } from 'commander';
 import { prsOf, registerLandTrainPlanCommand } from './land-train-cli-commands.js';
+
+/** The last `bytes` of the train ledger (a serve restart only needs the holds of the last hours) · absent = ''. */
+export function readLedgerTail(file: string, bytes = 4 * 1024 * 1024): string { // not-policy: read size
+  if (!existsSync(file)) return '';
+  const fd = openSync(file, 'r');
+  try {
+    const size = fstatSync(fd).size; const len = Math.min(size, bytes);
+    const buf = Buffer.alloc(len); readSync(fd, buf, 0, len, size - len);
+    const text = buf.toString('utf8');
+    return len < size ? text.slice(text.indexOf('\n') + 1) : text;
+  } finally { closeSync(fd); }
+}
 
 export function trainIdentityPorts(live: Pick<typeof import('../land-graph/train/live.js'), 'liveReviewSettled' | 'liveSameReceiptIdentity'>, paths: { stateRoot: string; repo: string }) {
   return {
@@ -25,7 +38,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
 ) {
   const { createGreenIntake, watchGreenReceipts } = await import('../land-graph/train/green-intake.js');
   const { liveGreenSource } = await import('../land-graph/train/live.js');
-  const { serveQueue } = await import('../land-graph/train/queue.js');
+  const { serveQueue, lastIntakeHolds } = await import('../land-graph/train/queue.js');
   const now = deps.now ?? Date.now;
   const source = liveGreenSource(paths, github, env);
   const cap = policy.intake.greenReadmitCap;
@@ -33,6 +46,8 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   const tickMs = policy.intake.idleSec * 1000;
   const intake = createGreenIntake({ ...deps, ...source, ledgerFile: paths.ledgerFile }, {
     cap, tickMs, windowMs: policy.train.receiptMaxAgeMin * 60_000,
+    ...(policy.intake.greenOrphanLookbackH === undefined ? {} : { orphanLookbackMs: policy.intake.greenOrphanLookbackH * HOUR_MS }),
+    ...(policy.intake.greenOrphanPerSweep === undefined ? {} : { orphanPerSweep: policy.intake.greenOrphanPerSweep }),
   });
   let watcher: ReturnType<typeof watchGreenReceipts> | undefined;
   let dirty = true;
@@ -40,6 +55,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   let wake: (() => void) | undefined;
   return serveQueue({
     ...deps,
+    recentHolds: deps.recentHolds ?? (() => lastIntakeHolds(readLedgerTail(paths.ledgerFile))),
     greenDeparture: intake.departure,
     async greenIntake(busy, parked) {
       if (!watcher && existsSync(source.dir)) {
@@ -87,7 +103,9 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const source = live.liveGreenSource(paths, statusIo.github, statusIo.env);
         const queue = fileQueueStore(landTrainQueuePath(paths.stateRoot, statusIo.env));
         const since = (statusIo.now ?? Date.now)() - policy.train.receiptMaxAgeMin * 60_000;
-        const count = await greenOutsideQueue({ ...source, queue }, since);
+        const lookbackH = policy.intake.greenOrphanLookbackH;
+        const count = await greenOutsideQueue({ ...source, queue }, since,
+          lookbackH === undefined ? -Infinity : (statusIo.now ?? Date.now)() - lookbackH * HOUR_MS);
         (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count }) : `GREEN PRs outside the queue: ${count}`);
       } catch (e) { console.error(`land train status: ${String(e)}`); process.exitCode = 1; }
     });

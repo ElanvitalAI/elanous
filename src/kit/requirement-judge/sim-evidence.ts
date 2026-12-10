@@ -303,6 +303,26 @@ export function passingSimSeed(text: string | undefined, expected: { runId: stri
   } catch { return false; }
 }
 
+/** JUDGE-SCENE-FAIL-REASON (12-10 · 15 cells «no-receipt» for 10 h): a pinned (version-scoped) seed that did not pass, with WHY.
+ *  The desk used to say only «sim receipt missing or invalid for the pinned checkout» and kept no summary, so the butler read
+ *  «no receipt» and re-ran the same head every retry window — while the runs were measured: the scene at that head still
+ *  expected RED (a C1 baseline · the implementation not in that head). `bound` = the summary is this run's (schema · run id ·
+ *  source head · seed) — a bound failing summary is a real verdict the judge may read (unmet → the writer), never a pass. */
+export type ScopedSeedVerdict = { readonly pass: true } | { readonly pass: false; readonly bound: boolean; readonly expectsRed: boolean; readonly why: string };
+export function scopedSeedVerdict(text: string | undefined, expected: { runId: string; head: string; scene: string; world: string; seed: number }, policy: SimEvidencePolicy): ScopedSeedVerdict {
+  if (!text) return { pass: false, bound: false, expectsRed: false, why: 'no summary.json from the run' };
+  let s: SimWorldSummary;
+  try { s = JSON.parse(text) as SimWorldSummary; } catch { return { pass: false, bound: false, expectsRed: false, why: 'summary.json unreadable' }; }
+  if (passingSimSeed(text, expected, policy)) return { pass: true };
+  const bound = s.schema === 'sim-world.summary/1' && s.runId === expected.runId && s.sourceHead === expected.head && s.seed === expected.seed;
+  if (!bound) return { pass: false, bound: false, expectsRed: false, why: `summary not bound to this run (run id ${String(s.runId)} · source head ${String(s.sourceHead ?? '-').slice(0, 12)} · seed ${String(s.seed)})` };
+  const recs = (Array.isArray(s.scenarios) ? s.scenarios : []).filter(r => r.scenario === expected.scene && r.world === expected.world);
+  const list = recs.map(r => `${r.verdict}@${r.engine}${r.observedReason ? `(${String(r.observedReason).slice(0, 60)})` : ''}`).join(' ');
+  const expectsRed = recs.length > 0 && recs.every(r => r.expected === 'red');
+  return { pass: false, bound: true, expectsRed,
+    why: `${list || 'no record of the scene'}${expectsRed ? ' — the scene at this head still expects RED (baseline only · the implementation is not in this head)' : ''}` };
+}
+
 /** JUDGE-MAIN-RED-NOT-BLOCKING: the main commit (12 hex) a main baseline run id names (`main_red.baseline_run_id`) · null = not one. */
 export function mainBaselineHead(runId: string, policy: Pick<SimEvidencePolicy, 'mainRed'> = loadSimEvidencePolicy()): string | null {
   const [pre, post] = policy.mainRed.baselineRunId.split('{head12}') as [string, string | undefined];

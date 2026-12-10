@@ -180,11 +180,13 @@ test('a lost session never continues as a fresh one — incomplete budget with t
 
 test('a stop between turns ends the loop as blocked, no further turn', async () => {
   let calls = 0;
+  let stopChecks = 0;
   const result = await continueChildHarness({
     goal: 'stopped cell',
     policy: POLICY,
     run: async () => { calls += 1; return { out: '{"sessionId":"s5","reply":"중간 보고"}\n', exitCode: null }; },
-    stopped: () => 'cell moved',
+    // The post-turn check sees no stop; the supervisor stops before the next turn starts.
+    stopped: () => ++stopChecks >= 3 ? 'cell moved' : null,
   });
   expect(calls).toBe(1);
   expect(result.state).toBe('blocked');

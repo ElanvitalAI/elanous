@@ -8,7 +8,8 @@
 #   smoke       → RES/tools/pregate.py <PR> --light --host <host> (PR = $ELANOUS_RES_SMOKE_PR or newest open non-draft PR)
 #   inflight    → count of running pregate workers on the host (prints an integer)
 #   map         → cloud-vm.sh map (the host table · CLOUD-VM-ROSTER)
-#   roster      → raw running-VM rows from the cloud CLIs: «provider\tname\tstatus\ttype» · a failed provider prints «#probe-failed\t<p>»
+#   roster      → raw running-VM rows from the cloud CLIs: «provider\tname\tstatus\ttype[\tkeep-off]» · a failed provider prints «#probe-failed\t<p>»
+#                 (aws column 5 = the elanous-keep-off tag or None — VM-MANUAL-START-LEASED reports a running VM that still carries it)
 #                 (no judgement here — src/res-graphs/vm-roster.ts judges by graphs/policies/vm-roster.yaml)
 #   signal      → ssh: /proc/loadavg · nproc · process-name counts (the work signal)
 #   roster-stop → cloud-vm.sh stop --apply (meter ledger · refuses PROTECT) · $3 = the roster reason tag
@@ -67,8 +68,8 @@ case $step in
     gcloud compute instances list --project "$GPROJ" --impersonate-service-account="$GSA" --format='value(name,status,machineType.basename())' 2>/dev/null \
       | awk -F'\t' 'NF>=2{printf "gcp\t%s\t%s\t%s\n",$1,tolower($2),$3}' || { print "#probe-failed\tgcp"; bad=$((bad+1)); }
     aws ec2 describe-instances --region "$AWSR" --filters Name=instance-state-name,Values=pending,running,stopping \
-      --query 'Reservations[].Instances[].[Tags[?Key==`Name`].Value|[0],State.Name,InstanceType,InstanceId]' --output text 2>/dev/null \
-      | awk -F'\t' 'NF>=3{n=($1=="None"||$1=="")?$4:$1; printf "aws\t%s\t%s\t%s\n",n,$2,$3}' || { print "#probe-failed\taws"; bad=$((bad+1)); }
+      --query 'Reservations[].Instances[].[Tags[?Key==`Name`].Value|[0],State.Name,InstanceType,InstanceId,Tags[?Key==`elanous-keep-off`].Value|[0]]' --output text 2>/dev/null \
+      | awk -F'\t' 'NF>=3{n=($1=="None"||$1=="")?$4:$1; printf "aws\t%s\t%s\t%s\t%s\n",n,$2,$3,($5==""?"None":$5)}' || { print "#probe-failed\taws"; bad=$((bad+1)); }
     az vm list -d -g "$AZRG" --query '[].[name,powerState,hardwareProfile.vmSize]' -o tsv 2>/dev/null \
       | awk -F'\t' 'NF>=2{s=($2 ~ /running$/)?"running":(($2 ~ /stopped$/)?"stopped(billing)":"deallocated"); printf "azure\t%s\t%s\t%s\n",$1,s,$3}' || { print "#probe-failed\tazure"; bad=$((bad+1)); }
     [ $bad -lt 3 ] ;;

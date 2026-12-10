@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RELEASE-SIGN-NOTARIZE-RECEIPT
+    module: src/ux-sim/sim-world/desktop/release-sign-notarize-receipt.ts

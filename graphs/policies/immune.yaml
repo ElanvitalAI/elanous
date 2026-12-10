@@ -6,6 +6,7 @@ tolerance:
   - release-window-stage
   - hq-resident-service
   - human-session
+  - fed-daemon
 non_kill_actions:
   - reload-skill
   - skills-sync

@@ -17,8 +17,8 @@ export interface PairingFacetInput<W extends { readonly seat: string }, I extend
   readonly stale: ReadonlyArray<{ readonly item: I; readonly worker: W }>;
   fits?(seat: string, item: I): boolean;
   target(item: string, seat: string): string;
-  /** the body's action ids: claim (for the worker) · release (a hint) · hint (assign) */
-  readonly actions: { readonly claim: string; readonly release: string; readonly hint: string };
+  /** the body's action ids: claim (for the worker) · release (a hint) · hint (assign) · optional spawn (when idle = 0 & ready > 0) */
+  readonly actions: { readonly claim: string; readonly release: string; readonly hint: string; readonly spawn?: string };
   /** table size: items considered · workers per item (the agent's $policies) */
   readonly itemsMax: number; readonly workersPerItemMax: number;
 }
@@ -38,6 +38,13 @@ export function pairingFacet<W extends { readonly seat: string }, I extends { re
   for (const item of p.ready.filter(x => !p.hints[x.id]).slice(0, p.itemsMax))
     for (const w of free.filter(x => fits(x.seat, item)).slice(0, p.workersPerItemMax))
       choices.push({ action: p.actions.hint, target: p.target(item.id, w.seat), why: `${w.seat} 쉼 · ${item.id} ${item.priority ?? '-'} 준비` });
+  if (p.idle.length === 0 && p.ready.length > 0 && p.actions.spawn) {
+    choices.push({
+      action: p.actions.spawn,
+      target: `pool:${p.ready.length}`,
+      why: `준비 칸 ${p.ready.length}개 대비 쉬는 손 0개 — 새 일꾼을 띄워 투입한다`,
+    });
+  }
   // DSP-KPI-NOT-GREEN-WHEN-EMPTY: an empty side must not bury the other side's backlog — min(0, N) = 0 painted a starving
   // pool green. Supply starvation (idle 0 · ready N) reports the full backlog as demand; a worker surplus (idle N · ready 0)
   // is still 0 — nothing waits.

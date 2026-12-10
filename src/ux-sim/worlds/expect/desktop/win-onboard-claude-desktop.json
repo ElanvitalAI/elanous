@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ONBOARD-CLAUDE-DESKTOP": {
+      "expect": "green",
+      "greenSince": "2026-12-10 WIN-ONBOARD-CLAUDE-DESKTOP",
+      "reason": "Doctor readiness probes synthetic Claude Desktop trees (absent, never-launched, signed-in with MCP names only, and unparsable config fixable with backup) without leaking secrets."
+    },
+    "desktop/WIN-ONBOARD-CLAUDE-DESKTOP-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 WIN-ONBOARD-CLAUDE-DESKTOP",
+      "reason": "MSIX instructor grant via 3P gateway and relay MCP reports host and server names only without leaking plaintext keys or credentials."
+    }
+  }
+}

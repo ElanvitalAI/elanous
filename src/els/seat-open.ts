@@ -366,9 +366,12 @@ export async function openSeat(seatArg: string, stateRoot: string, request: (r: 
         if (options?.readback && command === 'codex' && !existingPane) {
           const checked = await runCodexReadbackOrClose(seat, stateRoot, pane, argv, cwd, request, options.readback);
           if (!checked.ok) return { exitCode: 1, message: checked.message };
-          return { exitCode: 0, message: JSON.stringify({ ...result, existing: false, readback: { rc: checked.rc, permissionDenied: false } }) };
+          return { exitCode: 0, message: JSON.stringify({ ...result, existing: false, provider: command, readback: { rc: checked.rc, permissionDenied: false } }) };
         }
-        return { exitCode: 0, message: JSON.stringify({ ...result, existing: existingPane }) };
+        // HAND-BUDGET-PER-PROVIDER-COST: the provider this launch runs on (eln = its --provider · another runtime = its own name)
+        // — the hand pool prices the day budget by it. A reused pane says nothing (its launch is not this one).
+        const launchProvider = existingPane ? undefined : command === 'eln' ? launchDeclared?.provider : command;
+        return { exitCode: 0, message: JSON.stringify({ ...result, existing: existingPane, ...(launchProvider ? { provider: launchProvider } : {}) }) };
       };
 
       if (lazyEntry) {

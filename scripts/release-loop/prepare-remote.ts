@@ -1,0 +1,126 @@
+#!/usr/bin/env bun
+// prepare-remote — RELEASE-HEAVY-STEPS-REMOTE (0.4.11 · OP 12-10 · diag seat-state/OP/RELEASE-ARG-DIAG-1210.md «추가 10:5x»).
+//
+// S: the release `prepare` (public export · PWA next build · bundle · e2e install) ran on the HQ. Its PWA build went through the
+//    HQ offload shim, which snapshots the public-export checkout (a --depth 1 clone of the PUBLIC repo) and pushes it to the
+//    agent mirror of a remote host — no host can ever take that commit (0.4.10: three ledger hosts in a row, all «shallow update
+//    not allowed»), so prepare failed and OP re-ran it by hand on the HQ at load ~100.
+// C: off the HQ the shims pass through; the cut commit is already on origin (cut-push · release/<v>); the gate hosts are in the
+//    world ledger (hostsFor('full-gate') — heavy purpose, never the HQ).
+// Q: how does prepare run off the HQ by default, never silently back on it?
+// A: this script — the WHOLE prepare runs on the first ledger host whose agent mirror holds the cut (freshness check: the
+//    commit, fetching release/<v> once if missing), the prepared dir comes back (rsync · e2e scratch left behind) with its
+//    manifest re-pointed to the local paths, and the critpath that follows sees «already prepared». Every host failing → rc 1
+//    with each host's reason: the step's hard stop is the OP card. No HQ fallback.
+//
+// 세 얼굴: 관측 = 호스트별 시도 줄(PREPARE_REMOTE host=… outcome=…) / 판단 근거 = 원장 호스트 순서 ⊕ 미러에 컷이 있나 /
+//          수복과 인계 = 다음 호스트 → 전부 실패면 rc 1(OP 카드 · HQ 로 안 돌림).
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+export type Exec = (cmd: string, args: string[], input?: string) => { status: number | null; stdout: string; stderr: string };
+const sh: Exec = (cmd, args, input) => {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', input, timeout: 60 * 60_000, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=10', GIT_TERMINAL_PROMPT: '0' } });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? String(r.error) : '') };
+};
+const SSH = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
+const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** The remote half: mirror freshness → a detached checkout of the cut → `release prepare` into a scratch dir. Pure text. */
+export function remotePrepareScript(o: { mirror: string; sha: string; version: string; redactionsB64?: string }): string {
+  if (!/^[0-9a-f]{40}$/u.test(o.sha)) throw new Error(`prepare-remote: cut must be a 40-hex commit: ${o.sha}`);
+  if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(o.version)) throw new Error(`prepare-remote: not a version: ${o.version}`);
+  const m = o.mirror.startsWith('~/') ? `"$HOME/${o.mirror.slice(2)}"` : q(o.mirror);
+  return [
+    'set -e',
+    'export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+    `M=${m}; S=${o.sha}; V=${q(o.version)}`,
+    // freshness: the cut must be in this host's mirror (one fetch of release/<v> when it is not) — a stale mirror is the next host
+    'git -C "$M" cat-file -e "$S^{commit}" 2>/dev/null || git -C "$M" fetch -q origin "+refs/heads/release/$V:refs/heads/release/$V" 2>/dev/null || true',
+    // a rehearsal cut is pushed to rehearsal/<v>-<sha12>, not release/<v>: fetch the commit itself (GitHub serves reachable SHAs)
+    'git -C "$M" cat-file -e "$S^{commit}" 2>/dev/null || git -C "$M" fetch -q origin "$S" 2>/dev/null || true',
+    'git -C "$M" cat-file -e "$S^{commit}" 2>/dev/null || { echo "PREPARE_REMOTE_MIRROR_STALE $S"; exit 3; }',
+    'D=$(mktemp -d "${TMPDIR:-/tmp}/elanous-prepare-XXXXXX")',
+    'echo "PREPARE_REMOTE_DIR=$D"',
+    // the HQ's private redaction table travels with the run (0.4.10 live test: two gate hosts still had a 10-26 table → the export
+    // refused «private redaction would change code identifiers») — written 0600 into the scratch dir, removed with it
+    ...(o.redactionsB64 ? [`(umask 077; printf '%s' ${q(o.redactionsB64)} | base64 --decode > "$D/export-redactions.tsv")`, 'export ELANOUS_EXPORT_REDACTIONS="$D/export-redactions.tsv"'] : []),
+    'git -C "$M" worktree add -q --detach "$D/src" "$S"',
+    'cd "$D/src" && bun install --frozen-lockfile >/dev/null',
+    'bun bin/elanous.mjs release prepare --version "$V" --source "$S" --out "$D/prep"',
+    'test -s "$D/prep/release.json"',
+    'echo "PREPARE_REMOTE_OK=$D/prep"',
+  ].join('\n') + '\n';
+}
+
+/** Re-point a pulled manifest at its local home (publish pushes from publicDir and uploads from distDir). */
+export function relocateManifest(dir: string, out: string): void {
+  const p = join(dir, 'release.json');
+  const m = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>;
+  writeFileSync(p, `${JSON.stringify({ ...m, publicDir: join(out, 'public'), distDir: join(out, 'dist'), preparedOn: m.preparedOn ?? 'remote' }, null, 2)}\n`);
+}
+
+export interface Attempt { host: string; outcome: 'ok' | 'mirror-stale' | 'prepare-failed' | 'pull-failed'; detail: string }
+export interface PrepareRemoteResult { ok: boolean; host?: string; attempts: Attempt[]; skipped?: string }
+
+/** The host mirror as a push target (`host:path` · a ~/ path is relative to the remote home). */
+export const mirrorTarget = (host: string, mirror: string): string => `${host}:${mirror.startsWith('~/') ? mirror.slice(2) : mirror}`;
+
+export function prepareRemote(o: { version: string; sha: string; out: string; hosts: readonly string[]; mirror: string; repo?: string; redactions?: string | null; exec?: Exec; log?: (l: string) => void }): PrepareRemoteResult {
+  const exec = o.exec ?? sh; const log = o.log ?? ((l: string) => process.stderr.write(`${l}\n`));
+  if (existsSync(join(o.out, 'release.json'))) {
+    const m = JSON.parse(readFileSync(join(o.out, 'release.json'), 'utf8')) as { sourceCommit?: string };
+    if (m.sourceCommit === o.sha) return { ok: true, attempts: [], skipped: `already prepared at ${o.out}` };
+    throw new Error(`${o.out} holds another prepare (${String(m.sourceCommit).slice(0, 12)}) — move it aside`);
+  }
+  const attempts: Attempt[] = [];
+  const script = remotePrepareScript({ mirror: o.mirror, sha: o.sha, version: o.version, ...(o.redactions ? { redactionsB64: Buffer.from(o.redactions).toString('base64') } : {}) });
+  for (const host of o.hosts) {
+    // freshness: the host mirror has no forge access (0.4.10: «correct access rights» on two gate hosts) — the HQ pushes the cut as a
+    // content-addressed gate ref (the same ref the gate desk uses · idempotent); the remote half then checks it is really there.
+    if (o.repo) exec('git', ['-C', o.repo, 'push', '-q', mirrorTarget(host, o.mirror), `${o.sha}:refs/elanous/gate/${o.sha}`]);
+    const r = exec('ssh', [...SSH, host, 'bash', '-s'], script);
+    const text = `${r.stdout}\n${r.stderr}`;
+    const dir = /PREPARE_REMOTE_DIR=(\S+)/u.exec(text)?.[1];
+    const cleanup = () => { if (dir) exec('ssh', [...SSH, host, 'bash', '-s'], `M=${o.mirror.startsWith('~/') ? `"$HOME/${o.mirror.slice(2)}"` : q(o.mirror)}; git -C "$M" worktree remove --force ${q(`${dir}/src`)} 2>/dev/null; rm -rf ${q(dir)}\n`); };
+    const tail = text.trim().split('\n').slice(-4).join(' | ').slice(0, 400);
+    if (/PREPARE_REMOTE_MIRROR_STALE/u.test(text)) { attempts.push({ host, outcome: 'mirror-stale', detail: 'cut not in the host mirror (release/<v> fetch failed)' }); log(`PREPARE_REMOTE host=${host} outcome=mirror-stale`); continue; }
+    const prepDir = /PREPARE_REMOTE_OK=(\S+)/u.exec(text)?.[1];
+    if (r.status !== 0 || !prepDir) { attempts.push({ host, outcome: 'prepare-failed', detail: `rc ${r.status} · ${tail}` }); log(`PREPARE_REMOTE host=${host} outcome=prepare-failed rc=${r.status}`); cleanup(); continue; }
+    const incoming = `${o.out}.incoming`;
+    rmSync(incoming, { recursive: true, force: true }); mkdirSync(dirname(o.out), { recursive: true });
+    const pull = exec('rsync', ['-a', '--delete', '--exclude', 'e2e-home', '--exclude', 'e2e-prefix', '--exclude', 'e2e-release', '--exclude', 'node_modules',
+      '-e', `ssh ${SSH.join(' ')}`, `${host}:${prepDir}/`, `${incoming}/`]);
+    if (pull.status !== 0 || !existsSync(join(incoming, 'release.json'))) {
+      attempts.push({ host, outcome: 'pull-failed', detail: `rsync rc ${pull.status} · ${pull.stderr.trim().slice(-200)}` }); log(`PREPARE_REMOTE host=${host} outcome=pull-failed`);
+      rmSync(incoming, { recursive: true, force: true }); cleanup(); continue;
+    }
+    relocateManifest(incoming, o.out);
+    renameSync(incoming, o.out);
+    cleanup();
+    attempts.push({ host, outcome: 'ok', detail: prepDir }); log(`PREPARE_REMOTE host=${host} outcome=ok`);
+    return { ok: true, host, attempts };
+  }
+  return { ok: false, attempts };
+}
+
+if (import.meta.main) {
+  const arg = (k: string) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : undefined; };
+  const version = arg('version') ?? ''; const sha = (arg('cut') ?? '').trim().toLowerCase(); const out = arg('out') ?? '';
+  try {
+    const { hostsFor } = await import('../../src/kit/resource-facts/route.js');
+    const { GATE_REMOTE_DEFAULTS } = await import('../../src/self-implement/gate-remote.js');
+    const hosts = arg('hosts')?.split(',').filter(Boolean) ?? hostsFor('full-gate');
+    if (!hosts.length) throw new Error('no full-gate host in the world ledger');
+    // the export's private redaction table is this (HQ) host's — the one public-export reads here (ELANOUS_EXPORT_REDACTIONS or ~/.elanous)
+    const table = process.env.ELANOUS_EXPORT_REDACTIONS?.trim() || join(homedir(), '.elanous', 'export-redactions.tsv');
+    const r = prepareRemote({ version, sha, out, hosts, mirror: arg('mirror') ?? GATE_REMOTE_DEFAULTS.mirror, repo: arg('repo') ?? process.cwd(),
+      redactions: existsSync(table) ? readFileSync(table, 'utf8') : null });
+    process.stdout.write(`${JSON.stringify(r)}\n`);
+    if (!r.ok) process.stderr.write(`prepare-remote: every ledger host failed (${r.attempts.map(a => `${a.host}:${a.outcome}`).join(' · ')}) — not run on the HQ (RELEASE-HEAVY-STEPS-REMOTE)\n`);
+    process.exit(r.ok ? 0 : 1);
+  } catch (e) { process.stderr.write(`prepare-remote: ${e instanceof Error ? e.message : String(e)}\n`); process.exit(1); }
+}

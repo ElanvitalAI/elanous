@@ -23,6 +23,23 @@ protect: [dream, members, relay, elanous-dream, elanous-members, relay-edge-seou
 #   (eln res lease adopt <host> --ends-at <ISO> --reason "keep: <why>").
 keep_reason_prefix: 'keep:'
 
+# VM-MANUAL-START-LEASED (대표 12-10 «왜 켜졌고 왜 안 꺼지나» · «유휴 30분 축소 · 잔재 0»)
+# S: aws2 (r7i.4xlarge · $1.28/h) was started by hand 12-10 03:25 KST (cloud-vm.sh start — the lease door refused «not a burst
+#    host»). No lease → this graph saw «ownerless-busy» every 10 min because its resident daemons (els holder · side serve ·
+#    loop view = «bun») counted as work → warn only, never stopped; vm-autoscale skipped it as «not ours: cloud-vm».
+# A: a running in-table VM with no lease and a work signal is adopted under a TTL lease (any manual start path: cloud-vm.sh
+#    start · world host record). Under that lease «work» = job_processes or cpu (resident daemons are not work) → idle_min
+#    without work = stop · the TTL ends it anyway · only real work in the last renew_before_min renews it.
+manual_start:
+  lease_ttl_min: 240                 # the adopted lease's TTL (renewed only by real work)
+  renew_before_min: 20               # a busy manual lease ending within this is extended by lease_ttl_min
+  requester: GUARDIAN
+  reason_prefix: 'manual-start:'     # leases this graph wrote — the only ones it renews and judges by job_processes
+  job_processes: [codex, claude, pregate, tsc, buildkitd, cargo, rustc]   # alone = work at any cpu · «bun»·«node»·«git» (daemons, mirror fetch) count only via cpu_busy_ratio
+
+# A running VM still carrying the cloud tag elanous-keep-off (res-actuator roster column 5) = a stale tag or a violated hold:
+# reported as one warn (kind stale-keep-off) every window it runs — never silently honored, never silently ignored.
+
 incident:
   owner: GUARDIAN
   coordinator: OP

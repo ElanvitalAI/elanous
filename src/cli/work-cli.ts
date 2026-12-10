@@ -74,6 +74,19 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
     .action(async (opts: { pr?: string; head?: string; host?: string; status?: string; receipt?: string; fail?: string; seat?: string; json?: boolean }) => {
       process.exitCode = await (await import('../kit/work-pull/pregate-report-live.js')).runPregateDoneCli(opts);
     });
+  // HAND-PREGATE-RECEIPT-HQ-SYNC (0.4.11 P0) — a PASS lane kept on a hand host reaches HQ's PREGATE-GREEN (verified bytes).
+  workCmd.command('pregate-receipt').description('(called by the pregate tool after it keeps a lane · forwarded to HQ for a remote hand) HAND-PREGATE-RECEIPT-HQ-SYNC: verify a PASS receipt ⊕ SUMMARY (sha256 · head · pr · host) and write it into HQ\'s PREGATE-GREEN lane · --collect = HQ pulls undelivered lanes from the world\'s worker hosts and prints the «손 PASS HQ 도착률» KPI · exit 0 delivered/already · 3 refused · 2 arguments')
+    .option('--pr <n>', 'PR number').option('--head <sha>', 'full gate head SHA').option('--host <host>', 'gate host (lane suffix)')
+    .option('--receipt-b64 <gz64>', 'gzip+base64 of receipt.json (bytes unchanged)').option('--summary-b64 <gz64>', 'gzip+base64 of SUMMARY.json')
+    .option('--collect', 'HQ: pull PASS lanes the worker hosts kept but HQ lacks')
+    .option('--from-host <host>', 'collect from this host (repeatable · default: world ledger worker hosts)', (v: string, acc: string[] = []) => [...acc, v])
+    .option('--since-min <m>', 'collect window in minutes (default 180)')
+    .option('--from-dir <dir>', 'collect from a PREGATE-GREEN dir on this disk (a mounted host root · repeatable · instead of ssh hosts)', (v: string, acc: string[] = []) => [...acc, v])
+    .option('--not-delivered', 'record receipt-not-delivered (the pusher gave up)').option('--reason <text>', 'why it was not delivered')
+    .option('--json', 'JSON line')
+    .action(async (opts: import('../kit/work-pull/pregate-receipt-deliver-live.js').PregateReceiptCliOpts) => {
+      process.exitCode = await (await import('../kit/work-pull/pregate-receipt-deliver-live.js')).runPregateReceiptCli(opts);
+    });
   workCmd.command('who <cell>').description('Who runs this cell now: the writer and its lease age · open PRs · landed PRs · PREGATE-GREEN receipts (head · host · path) · runs (--ref run:<id>) → live / stale / none and the successor rule — the same lookup the run doctor answers `--about runner` blocks with')
     .option('--version <v>', 'checklist version (default: current working board)')
     .option('--ref <ref>', 'also read pr:<n> · run:<id> (repeatable)', (v: string, acc: string[] = []) => [...acc, v])

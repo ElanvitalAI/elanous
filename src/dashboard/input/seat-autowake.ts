@@ -30,7 +30,7 @@ import { readUnreadSummary } from '../../msg/msg-store.js';
 import { lastHumanKeyAt as tuiLastHumanKeyAt } from '../../tui.js';
 import { detectSeatTui, type SeatDetection } from '../seat-boot-preamble.js';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from './internal-turn.js';
-import { readSeatBudgetUsage, type SeatUsageBucket } from './seat-autowake-budget.js';
+import { readSeatBudgetUsage, type SeatUsageBucket } from '../../tui-client/seat-autowake-budget.js';
 
 export const SEAT_AUTOWAKE_FILE = 'autowake';
 export const DEFAULT_AUTOWAKE_CONSECUTIVE_CAP = 5;

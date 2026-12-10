@@ -1,0 +1,3 @@
+fed-health-recover:
+  command: 'ELANOUS_ACTOR=GUARDIAN bun "$ELANOUS_GRAPH_DIR/../../../graphs/loop-agents/guardian/nodes/fed-health-sweep.ts" recover'
+  timeout_ms: 60000

@@ -30,6 +30,26 @@ export async function liveHandCostPerHour(path = rhythmPath()): Promise<number> 
   return loadRhythmAndBurst(path).burst.lanes.hands.costPerUnitHourUsd;
 }
 
+/**
+ * HAND-BUDGET-PER-PROVIDER-COST — the provider an observed pane model (els ls) names, from the LLM catalog: a route name → its
+ * provider · a model id / alias → its routes' provider when they all agree. Two providers (a model on a subscription AND on
+ * credits) or an unknown name = undefined (the lane rate — never guess the cheap one).
+ */
+export function catalogProviderOfModel(catalog?: import('../resource-facts/llm-catalog.js').LlmCatalog): (model: string) => string | undefined {
+  const { loadLlmCatalog, resolveCatalog } = require('../resource-facts/llm-catalog.js') as typeof import('../resource-facts/llm-catalog.js');
+  let cat = catalog;
+  return (model) => {
+    try {
+      cat ??= loadLlmCatalog();
+      const r = resolveCatalog(model, cat);
+      if (!r) return undefined;
+      if (r.route) return r.route.provider;
+      const providers = new Set(r.model.routes.map((x) => x.provider));
+      return providers.size === 1 ? [...providers][0] : undefined;
+    } catch { return undefined; }
+  };
+}
+
 /** Measure (read only): usage ⊕ KPIs ⊕ anomalies ⊕ the scale plan. */
 export async function measureHandPool(opts: ImplOpenLimit & { now?: number; windowMin?: number; pool?: readonly PoolHand[]; ledger?: string; stateRoot?: string } = {}): Promise<PoolTick> {
   const now = opts.now ?? Date.now();
@@ -43,7 +63,8 @@ export async function measureHandPool(opts: ImplOpenLimit & { now?: number; wind
   const facts = [...carryOpenHands(all, since), ...all.filter((f) => Date.parse(f.ts) >= since)];
   const pool = opts.pool ?? await (await import('../../seat/hand-pool-live.js')).liveHandPool({ now });
   const implCap = opts.implCap !== undefined ? opts.implCap : (liveImplSlots({ now, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}) })?.cap ?? null);
-  return tickFrom({ now, ...(opts.windowMin !== undefined ? { windowMin: opts.windowMin } : {}), policy, costPerHandHourUsd: await liveHandCostPerHour(), facts, events: handUsageEvents(facts), pool, implCap });
+  return tickFrom({ now, ...(opts.windowMin !== undefined ? { windowMin: opts.windowMin } : {}), policy, costPerHandHourUsd: await liveHandCostPerHour(), facts, events: handUsageEvents(facts), pool, implCap,
+    providerOfModel: catalogProviderOfModel() });
 }
 
 /** The live doors: the burst seat door (registry row runtime · HND home · next HAND-<nn>) · its closer · its first-turn

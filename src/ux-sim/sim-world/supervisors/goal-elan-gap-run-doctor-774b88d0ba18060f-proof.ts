@@ -199,6 +199,59 @@ async function runSeed(root: string, seed: number, engine: string): Promise<Reco
     return fail('edge E1 recurrence dropped diagnose from choice table', JSON.stringify(obsRecur.elan));
   }
 
+  // 5) Failure path · config/read error injected -> failure recorded, KPI never marked true
+  const readErrRoot = join(root, 'read-err');
+  mkdirSync(readErrRoot, { recursive: true });
+  const readErrMem = fileAgentMemory(readErrRoot, card.id, card.supervisor);
+  const readErrBody = createBody({ stateRoot: readErrRoot, card: def.card }, {
+    ...deps,
+    redGates: () => { throw new Error('simulated config/evidence read error'); },
+  });
+  const obsReadErr = await withPolicies(def.policies ?? {}, async () =>
+    await readErrBody.observe({ now: new Date(at(recurMin + 1)), card: def.card, state: readErrMem.readState(), recall: null, level: 'L1' } as BodyCtx));
+  if (obsReadErr.kpi !== null || !obsReadErr.unreadable || !obsReadErr.facts.some((f) => f.includes('읽기 실패'))) {
+    return fail('read failure injection did not record unreadable failure', JSON.stringify(obsReadErr));
+  }
+
+  // 6) Failure path · diagnosis card write failure injected -> failed action recorded, zero partial diagnosis row
+  const writeErrRoot = join(root, 'write-err');
+  mkdirSync(writeErrRoot, { recursive: true });
+  const writeErrMem = fileAgentMemory(writeErrRoot, card.id, card.supervisor);
+  const writeErrDiags: DiagnosisRow[] = [];
+  const writeErrBody = createBody({ stateRoot: writeErrRoot, card: def.card }, {
+    ...deps,
+    redGates: () => makeReds(56200, 1, at(recurMin - 90)),
+    greens: () => new Map(),
+    failedRuns: () => [],
+    diagnoses: () => writeErrDiags,
+    writeDiagnosis: () => { throw new Error('simulated diagnosis card write failure'); },
+  });
+  const writeErrReport = await withPolicies(def.policies ?? {}, () =>
+    tickAgent(def.card, writeErrBody, { ...ports, memory: writeErrMem }, new Date(at(recurMin + 2)), {
+      ...(def.policies ? { policies: def.policies } : {}),
+    }));
+  if (writeErrDiags.length !== 0 || writeErrReport.acted.some((a) => a.startsWith('diagnose:')) || !writeErrReport.failed.some((f) => f.startsWith('diagnose:'))) {
+    return fail('diagnosis write failure did not record failed action without phantom diagnosis', JSON.stringify({ writeErrReport, writeErrDiags }));
+  }
+
+  // 7) Edge path · empty KPI input (0 reds/runs & null evidence) -> clean execution result recorded
+  const emptyRoot = join(root, 'empty-kpi');
+  mkdirSync(emptyRoot, { recursive: true });
+  const emptyMem = fileAgentMemory(emptyRoot, card.id, card.supervisor);
+  const emptyBody = createBody({ stateRoot: emptyRoot, card: def.card }, {
+    ...deps,
+    redGates: () => [],
+    greens: () => new Map(),
+    failedRuns: () => [],
+  });
+  const emptyReport = await withPolicies(def.policies ?? {}, () =>
+    tickAgent(def.card, emptyBody, { ...ports, memory: emptyMem }, new Date(at(recurMin + 3)), {
+      ...(def.policies ? { policies: def.policies } : {}),
+    }));
+  if (emptyReport.kpi !== 1 || emptyReport.kpiOk !== true) {
+    return fail('empty KPI input did not record clean execution result', JSON.stringify(emptyReport));
+  }
+
   return {
     seed,
     engine,
@@ -208,6 +261,9 @@ async function runSeed(root: string, seed: number, engine: string): Promise<Reco
     runVisits: runVisits.length,
     missingOrgans: missingLogged.filter((m) => m.organ === 'diagnose').length,
     brainSawDiagnose,
+    readErrRecorded: true,
+    writeErrRecorded: true,
+    emptyKpiRecorded: true,
   };
 }
 

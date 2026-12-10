@@ -1,0 +1,116 @@
+import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { runSimWorldPackInProcess } from '../src/ux-sim/sim-world/kernel.js';
+
+const REPO = resolve(import.meta.dir, '..');
+const SCRIPT = join(REPO, 'scripts', 'hq-survival-backup.sh');
+const PACK_ROOT = join(REPO, 'src', 'ux-sim', 'worlds');
+const EXPECT_FILE = join(PACK_ROOT, 'expect', 'survival-backup', 'fingerprint-runtime.json');
+const cleanupDirs: string[] = [];
+
+function scratch(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanupDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (cleanupDirs.length > 0) {
+    const dir = cleanupDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-3 fingerprint runtime and excluded targets', () => {
+  test('single fingerprint completes under 30s and recorded targets omit explicit and nested critpath-prepared paths', () => {
+    const root = scratch('fp-runtime-');
+    const src = join(root, 'src');
+    const hq = join(root, 'hq');
+    const work = join(root, 'work');
+    mkdirSync(join(src, 'release', '0.4.x', 'critpath-prepared'), { recursive: true });
+    mkdirSync(join(src, 'decisions', 'critpath-prepared'), { recursive: true });
+    mkdirSync(join(src, 'decisions', 'critpath-prepared-copy'), { recursive: true });
+    mkdirSync(hq, { recursive: true });
+
+    const db = new Database(join(src, 'release', 'features.sqlite'));
+    db.exec('CREATE TABLE features (id TEXT PRIMARY KEY); INSERT INTO features VALUES ("PRUNE-3");');
+    db.close();
+    writeFileSync(join(src, 'decisions', 'policy.json'), '{"ok":true}\n');
+    writeFileSync(join(src, 'decisions', 'critpath-prepared-copy', 'keep.json'), '{"keep":true}\n');
+    writeFileSync(join(src, 'decisions', 'critpath-prepared', 'nested-heavy.bin'), 'excluded\n');
+    writeFileSync(join(src, 'release', '0.4.x', 'critpath-prepared', 'blob.bin'), 'excluded\n');
+
+    const graphFile = join(root, 'guardian-backup-graph.json');
+    writeFileSync(
+      graphFile,
+      JSON.stringify([
+        { host: 'graph-host-7', path: 'release/features.sqlite', tags: ['backup', 't1', 'sqlite'] },
+        { host: 'graph-host-7', path: 'decisions', tags: ['backup', 't1', 'path'] },
+        { host: 'graph-host-7', path: 'release/0.4.x/critpath-prepared', tags: ['backup', 't1', 'path'] },
+      ]),
+    );
+
+    const targetsFile = join(work, 'fingerprint-targets.txt');
+    const ledgerFile = join(work, 'LEDGER.tsv');
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: 'test',
+      PATH: process.env.PATH,
+      HOME: root,
+      HQ_BACKUP_SRC: src,
+      HQ_BACKUP_HQ: hq,
+      HQ_BACKUP_GRAPH_FILE: graphFile,
+      HQ_BACKUP_LOCAL_MODE: '1',
+      HQ_BACKUP_WORK: work,
+      HQ_BACKUP_LEDGER: ledgerFile,
+      HQ_BACKUP_FINGERPRINT_TARGETS: targetsFile,
+      HQ_BACKUP_STANDBY_ROOT: join(root, 'standby'),
+      HQ_BACKUP_MIRROR: join(root, 'mirror'),
+    };
+
+    const startedMs = performance.now();
+    const fpRun = spawnSync('bash', [SCRIPT, 'fingerprint'], { cwd: root, env, encoding: 'utf8' });
+    const elapsedMs = performance.now() - startedMs;
+
+    expect(fpRun.status, fpRun.stderr).toBe(0);
+    // 출처: #44273 SURVIVAL-BACKUP-CRITPATH-PRUNE-3 doneCriterion (30s fingerprint bound)
+    expect(elapsedMs).toBeLessThan(30_000);
+    expect(fpRun.stdout).toContain('peer=graph-host-7');
+    expect(fpRun.stdout).toContain('files=3');
+
+    const recordedTargets = readFileSync(targetsFile, 'utf8').split('\n').filter(Boolean);
+    expect(recordedTargets).toEqual([
+      'decisions/critpath-prepared-copy/keep.json',
+      'decisions/policy.json',
+      'release/features.sqlite',
+    ]);
+    expect(recordedTargets.some((line) => /(?:^|\/)critpath-prepared(?:\/|$)/u.test(line))).toBe(false);
+
+    const ledgerLines = readFileSync(ledgerFile, 'utf8').split('\n').filter(Boolean);
+    expect(ledgerLines.some((line) => line.includes('\tfingerprint\tOK\t'))).toBe(true);
+  });
+
+  for (const seed of [1, 2, 3, 4, 5]) { // 출처: SimWorld 5-seed both-engine conformance
+    test(`sim scene survival-backup/FINGERPRINT-RUNTIME seed ${seed} passes on both engines`, async () => {
+      const runDir = scratch(`sim-fp-runtime-s${seed}-`);
+      const out = await runSimWorldPackInProcess({
+        world: 'survival-backup',
+        packRoot: PACK_ROOT,
+        only: 'FINGERPRINT-RUNTIME',
+        seed,
+        engine: 'both',
+        expectFile: EXPECT_FILE,
+        expectBaseFile: null,
+        runDir,
+      });
+      for (const row of out.rows) if (row.actual !== 'pass') throw new Error(JSON.stringify(row));
+      expect(out.rows.map((r) => `${r.engine}:${r.actual}:${r.verdict}`)).toEqual([
+        'legacy:pass:pass',
+        'graph:pass:pass',
+      ]);
+    });
+  }
+});

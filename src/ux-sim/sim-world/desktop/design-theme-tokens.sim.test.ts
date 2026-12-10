@@ -18,8 +18,10 @@ test('replays design.theme.applied and compares the observed design state with t
   }
 });
 
-test('a different theme or scope cannot satisfy the independent expectation', () => {
+test('a different, empty, or oversized theme or scope cannot satisfy the independent expectation', () => {
   expect(matchesExpectedTheme(replayThemeApplied({ theme: 'rose', scope: { kind: 'organization', id: 'team/a' } }))).toBe(false);
   expect(matchesExpectedTheme(replayThemeApplied({ theme: 'nord-light', scope: { kind: 'organization', id: 'team/b' } }))).toBe(false);
+  expect(matchesExpectedTheme(replayThemeApplied({ theme: '', scope: { kind: '', id: '' } }))).toBe(false);
+  expect(matchesExpectedTheme(replayThemeApplied({ theme: `${'nord-light-'.repeat(256)}`, scope: { kind: 'organization', id: 'team/a' } }))).toBe(false);
   expect(matchesExpectedTheme(replayThemeApplied({ theme: 'nord-light', scope: { kind: 'organization', id: 'team/a' } }))).toBe(true);
 });

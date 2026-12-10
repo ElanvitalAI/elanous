@@ -45,6 +45,11 @@ doctor:
   brain_attempts: 2
   brain_grades: [brain-high, brain-base]
   brain_timeout_ms: 25000
+  # BD-BRAIN-BUDGET (OP 12-10 12:3x): 11:20–12:4x KST every tick ended «timed out after 105000 ms» at brain — claude-acp refused under
+  # load, then the agy ACP turn hung past its 25 s ladder budget, three asks overran the recipe timeout (105 s), the run failed and
+  # retried 3× per window holding a supervisor-reserve slot. The whole brain step now ends inside this budget (< recipe timeout_ms)
+  # and falls back to the ranked first candidate with last-tick «degraded: brain-failed».
+  brain_budget_ms: 60000
   checks:
     # red that is not the car (train classify «hold») ⊕ a red main probe, per window — main's own red outranks every stage
     main_red_not_car: { stage: main, max: 1, liaison: 착지, action: Rule the culprit or repair the main baseline before any downstream stage }
@@ -57,6 +62,10 @@ doctor:
     # JUDGE-GREEN-ZERO-1209: the judge queue's median wait (judge butler kpi) — 764 min with greens 0/h read as «clear» before
     judge_queue_median_wait: { stage: judge, max: 15, liaison: 판정, action: Read the judge refusal classes and supply the missing receipts or scenes }
     lands_per_hour: { stage: land, target: landsPerHour, liaison: 착지, action: Restore landing throughput }
+    # BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT (12-10 20:18~23:02 KST: train landed 0 for 2 h+ · queue 42~54 · the doctor said «supply» 5 ticks):
+    # minutes since the last train.landed row while cars wait — red preempts every upstream stage (main still first) · P0 mail.
+    # Source of 40: liaison-map «착지 40분 정지가 관계자 누구에게도 안 감» (the stop line the R&R map was written against).
+    train_stall_min: { stage: land, max: 40, liaison: 착지, cause: train-stall, preempt: true, mail_priority: 1, action: 'Train stall (P0) — cars wait but nothing landed: read train.jsonl tail (serve-stall · parked · upgrade handoff), drain-restart the serve via the #43688 door (no kickstart) and land the queue' }
     host_load_per_cpu: { stage: resources, max: 1, liaison: 자원-부하, action: Reduce overloaded host pressure and defer delegation }
   review: { waiting_max: 0, tick_gap_min: 10, backoff_sec: 600 }
   # A prescription receiver whose tick file is older than fresh_min is not alive (12-09 09:2x: REVIEW-LOOP tick 80 min old, brain acts 0
@@ -73,3 +82,14 @@ doctor:
   train_tail_bytes: 4000000   # the train ledger tail read for main_red_not_car (a 60-min window ≈ 1 MB on the HQ · 12-09)
   # a check metric the doctor cannot observe is an observation defect of its own: one notice per metric per day to its source owner
   unobserved_owner: COS
+  # BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT: the land stage beside the upstream. GREEN intake per hour (distinct PRs with a train.green-intake
+  # row in window_min) at ≥ upstream_supplied_ratio × the lands target means every stage before the land door delivered — then a red land
+  # stage is the binding one and the listed upstream stages are skipped in `order` (their reds stay in the metrics). main is never skipped.
+  land_stage:
+    stage: land
+    window_min: 60                  # Source: the throughput window (lands_per_hour · greens_per_hour are per 60 min)
+    upstream_metric: green_receipts_per_hour
+    upstream_target: landsPerHour
+    upstream_supplied_ratio: 0.4    # Source: 12-10 night GREEN intake ~25/h against 50/h — half the target arriving is not a supply shortage; 0.4 keeps a margin under it
+    skip_when_supplied: [supply, impl, test, review, judge]
+    preempt_after: [main]           # a red main still outranks a train stall (it reddens the train itself)

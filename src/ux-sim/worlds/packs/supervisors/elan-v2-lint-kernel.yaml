@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: ELAN-V2-LINT-KERNEL
-    module: src/ux-sim/sim-world/supervisors/elan-v2-lint-kernel.ts

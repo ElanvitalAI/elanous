@@ -4,8 +4,8 @@
 // edited (remove one · add one line), and — only when the conversation has no project — one project pick (default = the most
 // recent project · «New project» · «Open a folder…» through the same NewProjectButton doors). Rules = src/copilot/entry.ts.
 // «Just chat» sends the line to the chat instead. Product text is English.
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { NewProjectButton } from '@/components/chat/NewProjectButton';
+import { useEffect, useRef, useState } from 'react';
+import { ProjectPick } from './ProjectPick';
 import { acceptedChecks, checkLabel, defaultEntryProject, entryAsks, type EntryProject } from '../../../../../src/copilot/entry';
 import type { CopilotCheck } from '../../../../../src/copilot/events';
 
@@ -26,13 +26,10 @@ export function GoalDraftCard({ goal, draft, deliverable, projectId, projects, d
 }) {
   const asks = entryAsks(projectId);
   const [picked, setPicked] = useState<string>(() => projectId ?? defaultEntryProject(projects)?.id ?? '');
-  const [extra, setExtra] = useState<EntryProject[]>([]);
   const [removed, setRemoved] = useState<string[]>([]);
   const [added, setAdded] = useState('');
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => { ref.current?.focus?.(); }, []);
-  useEffect(() => { if (!picked && !projectId) setPicked(defaultEntryProject(projects)?.id ?? ''); }, [projects, picked, projectId]);
-  const choices = useMemo(() => [...extra, ...projects.filter((p) => !extra.some((x) => x.id === p.id))], [extra, projects]);
   const checks = acceptedChecks(draft, removed, added ? [added] : []);
   const target = projectId ?? picked;
   const ready = !!target && !!checks && !busy;
@@ -60,16 +57,7 @@ export function GoalDraftCard({ goal, draft, deliverable, projectId, projects, d
       }}
       className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-sm outline-none">
       <p className="text-xs text-muted-foreground">Elanous will work on «{goal.length > 120 ? `${goal.slice(0, 119)}…` : goal}» until every check below passes{deliverable ? ` — you get: ${deliverable}` : ''}.</p>
-      {asks.project && (
-        <div className="flex flex-wrap items-center gap-2" data-elanous-goal-project>
-          <label className="text-xs font-medium" htmlFor="elanous-goal-project">Project</label>
-          <select id="elanous-goal-project" value={picked} onChange={(e) => setPicked(e.target.value)} className="rounded border border-border bg-background px-2 py-1 text-xs">
-            {!picked && <option value="">Choose a project…</option>}
-            {choices.filter((p) => p.primaryFolder).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          <NewProjectButton desktop={desktop} variant="inline" onProject={(p) => { setExtra((x) => [{ id: p.id, name: p.name, primaryFolder: p.primaryFolder ?? null }, ...x]); setPicked(p.id); }} />
-        </div>
-      )}
+      {asks.project && <ProjectPick projects={projects} desktop={desktop} value={picked} onChange={setPicked} />}
       <ul className="space-y-1" data-elanous-goal-checks={draft.length - removed.length}>
         {draft.filter((c) => !removed.includes(c.id)).map((c) => (
           <li key={c.id} className="flex items-center gap-2" data-elanous-goal-check={c.id}>

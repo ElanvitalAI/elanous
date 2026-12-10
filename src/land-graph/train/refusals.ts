@@ -319,15 +319,21 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
     }
     const cat = t.categories[category];
     const act = cat?.act ?? 'repair';
+    // LANDING-REFUSAL-TABLE-GAPS: a code with no table row is not a silent `unknown`. It is one incident to the supervisor,
+    // carrying the raw code, so the missing row is visible instead of dropped. The structured next (LAND-REPAIR-42858-2) stays.
+    const unclassified = !cat;
+    const shown = unclassified ? 'unclassified-refusal' : category;
     const to = cat?.r ?? o.accountable;
-    const reason = `top-${rank + 1} of ${now.total} refusals in ${t.windowMin} min${why}`;
+    const reason = unclassified
+      ? `unclassified-refusal ${top.code} · top-${rank + 1} of ${now.total} refusals in ${t.windowMin} min`
+      : `top-${rank + 1} of ${now.total} refusals in ${t.windowMin} min${why}`;
     const prIds = top.prIds.slice(0, t.actPrsMax);
     const organ = cat?.organ ?? null;
     const next = identifyRefusalNext({
-      act, code: top.code, category, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
+      act, code: top.code, category: shown, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
       prIds, organ, reason, ...(top.sampleWhy ? { sampleWhy: top.sampleWhy } : {}), ...(cat?.r ? { categoryOwner: cat.r } : {}),
     });
-    acts.push({ act, code: top.code, category, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
+    acts.push({ act, code: top.code, category: shown, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
       reason, prIds, organ, ...(next ? { next } : {}) });
     if (act === 'reroute') avoidHosts.push(...top.hosts);
     slots--;

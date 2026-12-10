@@ -85,19 +85,23 @@ export interface ParsedUnitRoleDeclarations {
   readonly readOnlyNodes: Record<string, boolean>;
 }
 
-/** Extracts parsed graph spec, declared `node.role` values, and read-only contract markers from unit YAML. */
+/** Extracts parsed graph spec, declared `node.role` values, and read-only/no-impl markers from unit YAML. */
 export function readUnitRoleDeclarations(yamlText: string): ParsedUnitRoleDeclarations {
   const parsed = parseGraphTemplateYaml(yamlText);
   if (!parsed.template) {
     throw new Error(`Invalid graph YAML: ${parsed.errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   }
-  const raw = parseYaml(yamlText) as { nodes?: Array<{ node_id?: unknown; role?: unknown; contract?: { tools?: unknown } }> } | null;
+  const raw = parseYaml(yamlText) as {
+    nodes?: Array<{ node_id?: unknown; role?: unknown; recipe?: unknown; contract?: { tools?: unknown } }>;
+  } | null;
   const roles: Record<string, string | undefined> = {};
   const readOnlyNodes: Record<string, boolean> = {};
   for (const node of raw?.nodes ?? []) {
     if (typeof node?.node_id !== 'string') continue;
     roles[node.node_id] = typeof node.role === 'string' ? node.role : undefined;
-    if (node.contract?.tools === 'read-only') readOnlyNodes[node.node_id] = true;
+    const readOnlyTools = node.contract?.tools === 'read-only' || node.contract?.tools === 'none';
+    const noImplRecipe = node.recipe === undefined || node.recipe === null || node.recipe === 'none';
+    if (readOnlyTools || noImplRecipe) readOnlyNodes[node.node_id] = true;
   }
   return { graph: parsed.template, roles, readOnlyNodes };
 }

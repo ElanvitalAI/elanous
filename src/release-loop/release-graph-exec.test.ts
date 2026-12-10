@@ -2,13 +2,15 @@
 // log lines), mail is captured, detection is injected. Expectations are independent literals (QUICKPASS-GOLDEN ids,
 // commands, counts). The golden-ledger scenario suite (48 assertions) runs through seat-state/REL/evidence/quickpass-sim.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readVerifyDocsResult } from '../cli/release-cli.js';
+import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../../scripts/release-loop/notes-land.js';
+import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/release-loop/prepare-remote.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import {
-  compareTable, configuredMode, createRehearsal, createRun, criticalPath, loadRun, markDone, noGoWith, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, skipStep, stepsFor, tickRelease,
+  compareTable, configuredMode, createRehearsal, createRun, criticalPath, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
 
@@ -107,7 +109,7 @@ test('empty What you get emits one advisory and does not stop cut', async () => 
 
 test('failed active HQ rail blocks restart and update-all', async () => {
   exits.rail = 1;
-  resumeFrom(root, V, 'rail', 'REL', now, OPTS);
+  resumeFrom(root, V, 'rail', 'REL', now, OPTS, { markRest: true }); // the danger flag: jump straight to rail
   await tickFor('live', 10);
   expect(loadRun(root, V)!.hardStop?.step).toBe('rail');
   expect(started).toContain('rail');
@@ -190,9 +192,9 @@ describe('plan', () => {
     expect(gate.cmd).toContain('--light --focused test/rules-contract.test.ts');
     expect(gate.cmd).toContain('refs/heads/release/0.3.36');
   });
-  test('quick path = the 21 golden steps + the board flip; the full path adds the hard rehearsal and telemetry', () => {
+  test('quick path = the 21 golden steps + the board flip + notes-land; the full path adds the hard rehearsal and telemetry', () => {
     expect(stepsFor(loadRun(root, V)!, OPTS).map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild',
-      'prepare', 'rehearsal', 'go', 'notes-public', 'publish', 'board-flip', 'npm', 'verify', 'docs', 'rail', 'els-restart', 'update-all', 'dev-bump', 'traffic-restore']);
+      'prepare', 'rehearsal', 'go', 'notes-public', 'publish', 'board-flip', 'npm', 'verify', 'notes-land', 'docs', 'rail', 'els-restart', 'update-all', 'dev-bump', 'traffic-restore']);
     const full = releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS);
     expect(full.filter(s => !s.quick).map(s => s.id)).toEqual(['rehearsal-hard', 'telemetry']);
   });
@@ -240,7 +242,11 @@ describe('plan', () => {
     const unavailable = 'sim-unavailable-gate';
     const fallback = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHost: unavailable }).find(s => s.id === 'pregate')!;
     expect(fallback).toMatchObject({ host: gate.host, cmd: gate.cmd, pregateFallbackFrom: unavailable });
-    expect(() => releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHosts: [] })).toThrow('hosts.pregate has no available hosts');
+    // RELEASE-PLAN-NO-THROW: no pregate host = the advisory step fails loudly (soft-fail card), never a throw of the whole plan
+    const none = releaseSteps(V, CLOCK, files, { ...hostOptions, pregateHosts: [] }).find(s => s.id === 'pregate')!;
+    expect(none).toMatchObject({ host: 'none', hard: false });
+    expect(none.cmd).toContain('hosts.pregate has no available hosts');
+    expect(none.cmd).toContain('exit 1');
   });
 
   test('tail hosts follow release.graph config (cloud HQ: gcp3 pregate · local docs · cloud rail)', () => {
@@ -276,7 +282,7 @@ describe('plan', () => {
 
   test('commands are the golden ledger lines', () => {
     const byId = new Map(stepsFor(loadRun(root, V)!, OPTS).map(s => [s.id, s.cmd]));
-    expect(byId.get('prepare')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
+    expect(byId.get('prepare')).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
     expect(byId.get('publish')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release publish --dir /h/prep --notes-file /h/notes.public.md --yes');
     const npmCmd = byId.get('npm') ?? '';
     expect(npmCmd.startsWith('npm view elanous@0.3.36 version | grep -qx 0.3.36 || ')).toBe(true);
@@ -288,7 +294,9 @@ describe('plan', () => {
     expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS=local zsh /hq/seat-state/OP/tools/rail-now.sh");
     expect(byId.get('traffic-restore')).toBe('if [ -d /r/.claude/wt/release-0.3.36 ]; then cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/traffic-node.ts traffic-prep --version 0.3.36 --restore; else elanous release traffic-prep --version 0.3.36 --restore; fi');
     expect(byId.get('update-all')).toBe('(cd /hq/seats/OP 2>/dev/null || cd "$HOME") && ELANOUS_TRACK=OP els update-all');
-    expect(byId.get('docs')).toBe('cd /r && git fetch -q origin main && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; exit $rc');
+    expect(byId.get('docs')).toBe('cd /r && git fetch -q origin main && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo \'docs: release/public/docs/releases/0.3.36.md or its website/pages.json entry is not on origin/main — the deploy published no 0.3.36 notes page (RELEASE-DOCS-ZERO-CHANGE)\' >&2; rc=3; fi; exit $rc');
+    // RELEASE-DOCS-ZERO-CHANGE: the shipped public notes go to main through one release-docs/<v> PR before the deploy
+    expect(byId.get('notes-land')).toBe("cd /r && bun /r/.claude/wt/release-0.3.36/scripts/release-loop/notes-land.ts --version 0.3.36 --notes /h/notes.public.md --repo /r --wait-min 60");
     expect(byId.get('verify')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release verify --version 0.3.36 --public-repo ElanvitalAI/elanous --docs-result /h/docs-result.json');
     expect(stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'verify')!.needs).toEqual(['publish', 'docs']);
     expect(byId.get('pregate')).toContain('pregate.py --host minim5 --light ');
@@ -322,9 +330,10 @@ describe('plan', () => {
 
   test('critical path with the measured warm durations', () => {
     const cp = criticalPath(stepsFor(loadRun(root, V)!, OPTS));
-    expect(cp.path).toEqual(['cut', 'prepare', 'publish', 'rail', 'els-restart', 'update-all']);
-    expect(cp.minutes).toBe(23.5);
-    expect(cp.serialMinutes).toBe(90);
+    // RELEASE-DOCS-ZERO-CHANGE: the notes PR's wait for main (20 min expected) is now the long pole after publish
+    expect(cp.path).toEqual(['cut', 'cut-push', 'prepare', 'publish', 'notes-land', 'docs', 'verify']); // prepare-remote needs release/<v> pushed
+    expect(cp.minutes).toBe(42);
+    expect(cp.serialMinutes).toBe(110);
   });
 
   test('mode is live only for the configured version', () => {
@@ -340,8 +349,8 @@ describe('shadow', () => {
     await tickFor('shadow', 12 * 60, 2);
     const rows = readLedger(root, V);
     const would = rows.filter(r => r.kind === 'would-run').map(r => r.step);
-    expect(would.length).toBe(21); // 22 − the go gate (board-flip would-runs: a shadow publish never flips)
-    expect(new Set(would).size).toBe(21);
+    expect(would.length).toBe(22); // 23 − the go gate (board-flip would-runs: a shadow publish never flips)
+    expect(new Set(would).size).toBe(22);
     expect(started).toEqual([]);
     expect(mail).toEqual([]);
     const wr = (id: string) => Date.parse(String(rows.find(r => r.kind === 'would-run' && r.step === id)!.at));
@@ -369,7 +378,7 @@ describe('shadow', () => {
 describe('live', () => {
   test('golden path: every step once, publish once, no cards, no wakes', async () => {
     await tickFor('live', 10 * 60);
-    expect(started.length).toBe(20);
+    expect(started.length).toBe(21);
     expect(started.filter(s => s === 'publish')).toEqual(['publish']);
     const s = loadRun(root, V)!;
     expect(s.done).toBe(true);
@@ -493,8 +502,8 @@ describe('live', () => {
     expect(readLedger(root, V).filter(r => r.kind === 'marked').map(r => r.step)).toEqual(['prepare', 'rehearsal', 'notes-public']);
   });
 
-  test('resume from rail: only rail and its descendants run (⊕ the never-run dev-bump · RELEASE-DEV-BUMP-AFTER-TAG)', async () => {
-    resumeFrom(root, V, 'rail', 'REL', now, OPTS);
+  test('resume --resume-mark-rest from rail: only rail and its descendants run (⊕ the never-run dev-bump · RELEASE-DEV-BUMP-AFTER-TAG)', async () => {
+    resumeFrom(root, V, 'rail', 'REL', now, OPTS, { markRest: true });
     await tickFor('live', 10 * 60);
     expect([...started].sort()).toEqual(['dev-bump', 'els-restart', 'rail', 'update-all']);
   });
@@ -582,4 +591,266 @@ test('release: a missing/failed rehearsal receipt is an advisory card on cut, ne
   expect(s.steps.cut!.warnings!.length).toBe(1);
   expect(s.steps.cut!.warnings![0]).toContain('rehearsal-receipt');
   expect(started).toContain('publish');
+});
+
+// RELEASE-RESUME-PRESERVE ⊕ RELEASE-STEP-HEAL (0.4.10 · 12-10 · diag seat-state/OP/RELEASE-ARG-DIAG-1210.md): the run's own record
+// is the resume point; dead pids and transport failures re-run that step only (graphs/release/step-heal.yaml).
+describe('resume preserves the instance run · step-heal decision ladder', () => {
+  const HEAL = parseStepHealPolicy(readFileSync(stepHealPolicyPath(), 'utf8'));
+  let net = true;
+  const dead = new Set<number>();
+  // one deps object per scene: deps() restarts its pid counter, so a fresh one per tick would hand a live step's pid to the next start
+  let shared: ExecDeps | null = null;
+  const healDeps = (): ExecDeps => { if (shared) return shared; const d = deps('live'); return (shared = { ...d, healPolicy: HEAL, networkUp: () => net, alive: (p) => !dead.has(p) && d.alive(p) }); };
+  async function tickHeal(minutes: number) { for (let m = 0; m < minutes; m++) { await tickRelease(V, healDeps()); advance(1); } }
+  beforeEach(() => { net = true; dead.clear(); shared = null; });
+
+  test('a mid-run failure then --resume: earlier steps never re-run · later steps never marked done', async () => {
+    exits.prepare = 1;
+    await tickHeal(10 * 60);
+    const before = loadRun(root, V)!;
+    expect(before.hardStop?.step).toBe('prepare');
+    const doneBefore = Object.entries(before.steps).filter(([, x]) => x.status === 'done').map(([id, x]) => [id, x.endedAt]);
+    const startedBefore = started.length;
+    delete exits.prepare;
+    const resumed = resumeFrom(root, V, 'prepare', 'REL', now, OPTS);
+    // nothing is «done by resume»: every done step is the one recorded before, with its own end time
+    expect(Object.values(resumed.steps).filter(x => x.by?.endsWith('(resume)'))).toEqual([]);
+    for (const [id, endedAt] of doneBefore) if (!['traffic-restore'].includes(id as string)) expect(resumed.steps[id as string]!.endedAt).toBe(endedAt as string);
+    expect(readLedger(root, V).find(r => r.kind === 'resumed')!.markedDone).toEqual([]);
+    await tickHeal(4 * 60);
+    const after = loadRun(root, V)!;
+    expect(after.done).toBe(true);
+    // earlier steps: re-run 0
+    for (const id of ['cut', 'notes', 'roster', 'schedule', 'cut-push', 'prebuild']) expect(started.filter(x => x === id).length).toBe(1);
+    expect(started.filter(x => x === 'prepare').length).toBe(2);
+    expect(started.slice(startedBefore)).toContain('publish'); // the later steps really ran (no fake completion)
+    expect(started.filter(x => x === 'publish').length).toBe(1);
+  });
+
+  test('resume keeps a step still running on a live pid · re-queues a failed one · never invents a completion', async () => {
+    hang.add('prebuild');
+    exits.prepare = 1;
+    await tickHeal(10 * 60);
+    expect(loadRun(root, V)!.steps.prebuild!.status).toBe('running');
+    delete exits.prepare;
+    const r = resumeFrom(root, V, 'publish', 'OP', now, OPTS, { alive: () => true });
+    expect(r.steps.prebuild!.status).toBe('running'); // preserved — the old resume marked it done(resume)
+    expect(r.steps.prepare!.status).toBe('pending'); // failed → re-queued, not done
+    expect(r.steps.go!.status).not.toBe('done');
+  });
+
+  test('dead pid without rc (0.4.10 «exited -1» hard stop) → that step alone re-runs once; the run finishes with no card', async () => {
+    hang.add('prepare');
+    at('2026-11-25T19:00:00.000Z');
+    await tickHeal(30);
+    expect(loadRun(root, V)!.steps.prepare!.status).toBe('running');
+    hang.delete('prepare'); // the process dies without writing its rc
+    await tickHeal(8 * 60);
+    const s = loadRun(root, V)!;
+    expect(s.hardStop).toBe(null);
+    expect(s.done).toBe(true);
+    expect(started.filter(x => x === 'prepare').length).toBe(2);
+    expect(started.filter(x => x === 'cut').length).toBe(1);
+    const rows = readLedger(root, V).filter(r => r.kind === 'heal-retry');
+    expect(rows.map(r => [r.step, r.class, r.attempt])).toEqual([['prepare', 'dead-pid', 1]]);
+    expect(mail.filter(m => m.body.includes('NO-GO'))).toEqual([]);
+  });
+
+  test('dead pid twice → the ladder is spent: hard stop + OP card (the human node last) · publish is never auto-retried', async () => {
+    hang.add('prepare');
+    at('2026-11-25T19:00:00.000Z');
+    await tickHeal(30);
+    expect(loadRun(root, V)!.steps.prepare!.status).toBe('running');
+    // the process dies without rc twice (host reboot · OOM): the first death re-runs it (that retry hangs too), the second is the card
+    dead.add(loadRun(root, V)!.steps.prepare!.pid!);
+    await tickRelease(V, healDeps()); advance(1);
+    const retryPid = loadRun(root, V)!.steps.prepare!.pid!;
+    expect(loadRun(root, V)!.steps.prepare!.status).toBe('running');
+    dead.add(retryPid);
+    await tickHeal(10);
+    const s = loadRun(root, V)!;
+    expect(s.hardStop?.step).toBe('prepare');
+    expect(readLedger(root, V).some(r => r.kind === 'heal-exhausted' && r.step === 'prepare' && r.class === 'dead-pid')).toBe(true);
+    expect(HEAL.neverRetry).toContain('publish');
+  });
+
+  test('cut-push «RPC failed; curl 28» → waits for the network probe, re-runs cut-push once, no waiver card', async () => {
+    exits['cut-push'] = 1;
+    exitLogs['cut-push'] = 'error: RPC failed; curl 28 Recv failure: Operation timed out\nfatal: the remote end hung up unexpectedly\n';
+    at('2026-11-25T19:00:00.000Z');
+    net = false;
+    await tickHeal(30);
+    expect(started.filter(x => x === 'cut-push').length).toBe(1);
+    expect(loadRun(root, V)!.steps['cut-push']!.retryClass).toBe('network');
+    delete exits['cut-push']; delete exitLogs['cut-push'];
+    expect(started.filter(x => x === 'cut-push').length).toBe(1); // network still down: waits, no blind retry
+    expect(readLedger(root, V).some(r => r.kind === 'heal-net-wait' && r.step === 'cut-push')).toBe(true);
+    net = true;
+    await tickHeal(3);
+    const s = loadRun(root, V)!;
+    expect(started.filter(x => x === 'cut-push').length).toBe(2);
+    expect(s.steps['cut-push']!.status).toBe('done');
+    expect(s.steps['cut-push']!.by).toBe('graph');
+    expect(mail.filter(m => m.body.includes('cut-push exited'))).toEqual([]);
+  });
+
+  test('a non-network failure is not retried (the verdict is the step\'s own) · shipped policy reads · malformed refused', async () => {
+    exits['cut-push'] = 1;
+    exitLogs['cut-push'] = 'error: failed to push some refs (non-fast-forward)\n';
+    at('2026-11-25T19:00:00.000Z');
+    await tickHeal(30);
+    expect(started.filter(x => x === 'cut-push').length).toBe(1);
+    expect(loadRun(root, V)!.steps['cut-push']!.by).toBe('graph(soft-fail)');
+    expect(isNetworkFailure('fatal: unable to access: Could not resolve host: github.com', HEAL)).toBe(true);
+    expect(HEAL.deadPid.maxRetries).toBeGreaterThanOrEqual(1);
+    expect(() => parseStepHealPolicy('version: 1\ndead_pid: { max_retries: 1 }\n')).toThrow('network missing');
+    expect(() => parseStepHealPolicy('version: 2\n')).toThrow('version must be 1');
+  });
+});
+
+// RELEASE-DOCS-ZERO-CHANGE (0.4.10): the notes page reaches main through one PR (scripts/release-loop/notes-land.ts); already on main = nothing to do.
+describe('notes-land', () => {
+  const PAGES = { sections: [], pages: [{ id: 'guide/start', slug: '/start', source: 'x.md', title: 'Start', summary: '', read_when: [], position: 1, since: '0.1.0' },
+  { id: 'releases/0.4.6', slug: '/releases/0-4-6', source: 'release/public/docs/releases/0.4.6.md', title: '0.4.6', summary: 'Changes in 0.4.6.', read_when: ['You want to know what changed in 0.4.6'], position: 0, since: '0.4.6' }] };
+
+  beforeEach(() => {
+    mkdirSync(join(root, 'website'), { recursive: true });
+    writeFileSync(join(root, 'website', 'pages.json'), JSON.stringify(PAGES, null, 2) + '\n');
+  });
+
+  test('writes the page and registers it newest-first above the older releases · a second write changes nothing', () => {
+    const changed = writeNotesPage(root, '0.4.10', '# Elanous 0.4.10\n\n## What you get\n\nA steadier desktop.');
+    expect(changed).toEqual([notesSource('0.4.10'), 'website/pages.json']);
+    expect(readFileSync(join(root, notesSource('0.4.10')), 'utf8')).toBe('# Elanous 0.4.10\n\n## What you get\n\nA steadier desktop.\n');
+    const pages = JSON.parse(readFileSync(join(root, 'website', 'pages.json'), 'utf8')).pages as Array<{ id: string; slug: string }>;
+    expect(pages.map(p => p.id)).toEqual(['guide/start', 'releases/0.4.10', 'releases/0.4.6']);
+    expect(pages[1]!.slug).toBe('/releases/0-4-10');
+    expect(writeNotesPage(root, '0.4.10', '# Elanous 0.4.10\n\n## What you get\n\nA steadier desktop.\n')).toEqual([]);
+    expect(() => writeNotesPage(root, '0.4.10-dev.0', 'x')).toThrow('not a release version');
+    expect(() => writeNotesPage(root, '0.4.11', '  \n')).toThrow('empty');
+  });
+
+  type Call = { cmd: string; args: string[] };
+  function fakeRun(state: { onMain: boolean; openPr?: string; landAfterFetches?: number }) {
+    const calls: Call[] = [];
+    let fetches = 0;
+    const run = (cmd: string, args: string[]) => {
+      calls.push({ cmd, args });
+      if (cmd === 'git' && args[0] === 'fetch') { fetches++; if (state.landAfterFetches !== undefined && fetches > state.landAfterFetches) state.onMain = true; return { status: 0, stdout: '', stderr: '' }; }
+      if (cmd === 'git' && args[0] === 'cat-file') return { status: state.onMain ? 0 : 1, stdout: '', stderr: '' };
+      if (cmd === 'git' && args[0] === 'worktree' && args[1] === 'add') {
+        const wt = args[4]!; mkdirSync(join(wt, 'website'), { recursive: true });
+        writeFileSync(join(wt, 'website', 'pages.json'), JSON.stringify(PAGES, null, 2) + '\n');
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (cmd === 'gh' && args[1] === 'list') return { status: 0, stdout: state.openPr ? `${state.openPr}\n` : '', stderr: '' };
+      if (cmd === 'gh' && args[1] === 'create') return { status: 0, stdout: 'https://github.com/o/r/pull/45001\n', stderr: '' };
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    return { run, calls };
+  }
+
+  test('already on origin/main → on-main, no branch, no PR (idempotent re-run)', async () => {
+    const f = fakeRun({ onMain: true });
+    const notes = join(root, 'n.md'); writeFileSync(notes, '# n\n');
+    const r = await landNotes({ repo: root, version: '0.4.10', notesFile: notes, waitMin: 5, run: f.run, sleep: async () => {} });
+    expect(r.state).toBe('on-main');
+    expect(f.calls.some(c => c.cmd === 'gh')).toBe(false);
+    expect(f.calls.some(c => c.args[0] === 'push')).toBe(false);
+  });
+
+  test('missing on main → one PR from origin/main (plain push, never force) → waits → landed', async () => {
+    const f = fakeRun({ onMain: false, landAfterFetches: 2 });
+    const notes = join(root, 'n.md'); writeFileSync(notes, '# Elanous 0.4.10\n');
+    const r = await landNotes({ repo: root, version: '0.4.10', notesFile: notes, waitMin: 5, run: f.run, sleep: async () => {} });
+    expect(r).toMatchObject({ state: 'landed', pr: '45001' });
+    const push = f.calls.find(c => c.args[0] === 'push')!;
+    expect(push.args).toEqual(['push', '-q', 'origin', 'HEAD:refs/heads/release-docs/0.4.10']);
+    expect(f.calls.filter(c => c.cmd === 'gh' && c.args[1] === 'create').length).toBe(1);
+    expect(f.calls.find(c => c.args[0] === 'add' && c.args[1] === '--')!.args.slice(2)).toEqual([notesSource('0.4.10'), 'website/pages.json']);
+    // the notes PR commit carries the seat trailers (OP 12-10)
+    const msg = f.calls.find(c => c.args[0] === 'commit')!.args[3]!;
+    expect(msg).toBe(notesCommitMessage('0.4.10'));
+    expect(notesCommitMessage('0.4.10', { ELANOUS_TRACK: 'REL' })).toMatch(/\n\nSeat: REL\nRuntime: release-graph\(notes-land\)\nCo-Authored-By: .+ <.+>\n$/u);
+  });
+
+  test('an open release-docs PR is reused · not on main in time → pr-open (the CLI exits 4 → the executor cards it)', async () => {
+    const f = fakeRun({ onMain: false, openPr: '44999' });
+    const notes = join(root, 'n.md'); writeFileSync(notes, '# n\n');
+    const r = await landNotes({ repo: root, version: '0.4.10', notesFile: notes, waitMin: 0, run: f.run, sleep: async () => {} });
+    expect(r).toMatchObject({ state: 'pr-open', pr: '44999' });
+    expect(f.calls.some(c => c.cmd === 'gh' && c.args[1] === 'create')).toBe(false);
+    expect(f.calls.some(c => c.args[0] === 'push')).toBe(false);
+  });
+});
+
+// RELEASE-HEAVY-STEPS-REMOTE (0.4.10): prepare runs whole on a world-ledger gate host; every host failing is the OP card, never the HQ.
+describe('prepare-remote', () => {
+  const CUT = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
+  function fakeHosts(behaviour: Record<string, 'stale' | 'fail' | 'ok' | 'pull-fail'>) {
+    const calls: Array<{ cmd: string; host?: string; input?: string }> = [];
+    const exec: Exec = (cmd, args, input) => {
+      if (cmd === 'ssh') {
+        const host = args[4]!; calls.push({ cmd, host, input });
+        if (input?.includes('worktree remove')) return { status: 0, stdout: '', stderr: '' };
+        const b = behaviour[host];
+        if (b === 'stale') return { status: 3, stdout: `PREPARE_REMOTE_MIRROR_STALE ${CUT}\n`, stderr: '' };
+        if (b === 'fail') return { status: 1, stdout: `PREPARE_REMOTE_DIR=/tmp/p-${host}\n✗ prepare · fail · PWA 빌드 실패\n`, stderr: '' };
+        return { status: 0, stdout: `PREPARE_REMOTE_DIR=/tmp/p-${host}\nPREPARE_REMOTE_OK=/tmp/p-${host}/prep\n`, stderr: '' };
+      }
+      if (cmd === 'rsync') {
+        const dest = args[args.length - 1]!; const host = args[args.length - 2]!.split(':')[0]!; calls.push({ cmd, host });
+        if (behaviour[host] === 'pull-fail') return { status: 23, stdout: '', stderr: 'rsync: connection unexpectedly closed' };
+        mkdirSync(join(dest, 'dist'), { recursive: true });
+        writeFileSync(join(dest, 'release.json'), JSON.stringify({ version: '0.4.11', sourceCommit: CUT, publicDir: `/home/remote/p-${host}/prep/public`, distDir: `/home/remote/p-${host}/prep/dist` }));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (cmd === 'git' && args[2] === 'push') { calls.push({ cmd, host: args[4]!.split(':')[0] }); return { status: 0, stdout: '', stderr: '' }; }
+      calls.push({ cmd }); return { status: 99, stdout: '', stderr: 'unexpected local command' };
+    };
+    return { exec, calls };
+  }
+
+  test('a stale mirror and a failed pull move on to the next ledger host · the prepared dir comes back re-pointed locally', () => {
+    const f = fakeHosts({ h1: 'stale', h2: 'pull-fail', h3: 'ok' });
+    const out = join(root, 'rel', 'critpath-prepared');
+    const r = prepareRemote({ version: '0.4.11', sha: CUT, out, hosts: ['h1', 'h2', 'h3'], mirror: '~/mirror/elanous-agent.git', repo: '/r', exec: f.exec, log: () => {} });
+    expect(r.ok).toBe(true); expect(r.host).toBe('h3');
+    expect(r.attempts.map(a => [a.host, a.outcome])).toEqual([['h1', 'mirror-stale'], ['h2', 'pull-failed'], ['h3', 'ok']]);
+    const m = JSON.parse(readFileSync(join(out, 'release.json'), 'utf8'));
+    expect(m).toMatchObject({ publicDir: join(out, 'public'), distDir: join(out, 'dist'), sourceCommit: CUT });
+    expect(f.calls.every(c => c.cmd === 'ssh' || c.cmd === 'rsync' || c.cmd === 'git')).toBe(true); // nothing built on this (HQ) host
+    // the HQ pushes the cut to each host mirror as a gate ref first (hosts have no forge access) · the remote half then checks it
+    expect(f.calls.filter(c => c.cmd === 'git').map(c => c.host)).toEqual(['h1', 'h2', 'h3']);
+    expect(f.calls.find(c => c.cmd === 'ssh')!.input).toContain('PREPARE_REMOTE_MIRROR_STALE');
+    expect(f.calls.find(c => c.cmd === 'ssh')!.input).toContain('release prepare --version "$V" --source "$S"');
+  });
+
+  test('every host failing → not ok with each reason · no HQ fallback · a re-run on a finished prepare is a no-op', () => {
+    const f = fakeHosts({ h1: 'fail', h2: 'stale' });
+    const out = join(root, 'rel2', 'critpath-prepared');
+    const r = prepareRemote({ version: '0.4.11', sha: CUT, out, hosts: ['h1', 'h2'], mirror: '~/mirror/elanous-agent.git', exec: f.exec, log: () => {} });
+    expect(r.ok).toBe(false);
+    expect(r.attempts.map(a => a.outcome)).toEqual(['prepare-failed', 'mirror-stale']);
+    expect(r.attempts[0]!.detail).toContain('PWA 빌드 실패');
+    expect(existsSync(join(out, 'release.json'))).toBe(false);
+    expect(f.calls.some(c => c.cmd !== 'ssh' && c.cmd !== 'rsync')).toBe(false);
+    expect(f.calls.some(c => c.host === 'h1' && c.input?.includes('worktree remove'))).toBe(true); // the failed host's scratch is cleaned
+    mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'release.json'), JSON.stringify({ sourceCommit: CUT }));
+    expect(prepareRemote({ version: '0.4.11', sha: CUT, out, hosts: ['h1'], mirror: '~/m', exec: f.exec, log: () => {} }).skipped).toContain('already prepared');
+    expect(() => remotePrepareScript({ mirror: '~/m', sha: 'HEAD', version: '0.4.11' })).toThrow('40-hex');
+    // the HQ's private redaction table travels with the run (0600 · scratch-scoped) — a remote host's stale table refused 0.4.10's export
+    const withTable = remotePrepareScript({ mirror: '~/m', sha: CUT, version: '0.4.11', redactionsB64: Buffer.from('a\tb\n').toString('base64') });
+    expect(withTable).toContain('export ELANOUS_EXPORT_REDACTIONS="$D/export-redactions.tsv"');
+    expect(withTable).toContain('umask 077');
+    expect(withTable.indexOf('ELANOUS_EXPORT_REDACTIONS')).toBeLessThan(withTable.indexOf('release prepare'));
+  });
+
+  test('the prepare step runs prepare-remote before the critpath dry-run and waits for the pushed cut', () => {
+    const prep = stepsFor(loadRun(root, V)!, OPTS).find(s => s.id === 'prepare')!;
+    expect(prep.cmd).toBe('cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/prepare-remote.ts --version 0.3.36 --cut $(cat /h/cut.sha) --out /h/prep && cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release critpath --version 0.3.36 --cut-commit $(cat /h/cut.sha) --notes-file /h/notes.md --dry-run');
+    expect(prep.needs).toEqual(['cut', 'notes', 'cut-push']);
+    expect(prep.hard).toBe(true);
+  });
 });

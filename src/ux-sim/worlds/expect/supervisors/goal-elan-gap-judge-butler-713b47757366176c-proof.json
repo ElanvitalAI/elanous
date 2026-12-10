@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-JUDGE-BUTLER-713B47757366176C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "ELAN-GAP-JUDGE-BUTLER-713B47757366176C: judge-butler declares yellow-green-sign in agent.yaml and runListedElan exposes non-graph contract organ choices and walk observations so the brain picks yellow-green-sign and moves greens_per_hour."
+    }
+  }
+}

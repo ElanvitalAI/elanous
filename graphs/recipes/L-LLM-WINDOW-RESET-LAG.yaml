@@ -1,0 +1,24 @@
+# L-LLM-WINDOW-RESET-LAG — 구독 창이 리셋됐는데 라우팅이 수십 분 뒤에야 복귀
+schema: recipe/1
+id: L-LLM-WINDOW-RESET-LAG
+title: "구독 창 리셋이 늦게 반영 — 리셋 뒤에도 크레딧·폴백 두뇌로 샘"
+signals:
+  - { source: log, match: "llm.window.reset" }
+  - { source: log, match: "used-drop" }
+words: ["리셋", "window reset", "구독 창", "resetsAt", "dwell", "주간 리셋"]
+check:
+  - "eln usage"
+  - "eln logs --grep llm.window.reset --since 2h"
+device:
+  state: pending
+  name: "수호자 supply 기관 — resetsAt 경과 시 world event 깨움 ⊕ llm.window.reset 1회 ⊕ 리셋 계정은 dwell 없이 재레벨링 (LLM-WINDOW-RESET-EVENT)"
+  pr: 45104
+manual:
+  - "resetsAt 이 지났는데 계정 레벨이 그대로면 eln usage 로 스냅숏을 새로 찍게 하고 레벨을 다시 읽는다"
+  - "원격 손 호스트 config 의 손 패치(계정 회전 임계)가 리셋 뒤에도 남았는지 본다"
+owner: "GUARDIAN"
+lesson: "리셋은 시각이 정해진 사실이다 — 우연한 폴링을 기다리지 말고 그 시각에 깨운다"
+source:
+  date: "2026-12-10"
+  refs: ["#45104"]
+related: [L-REMOTE-FUEL-OUT]

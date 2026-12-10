@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRANT-CLAUDE-SETTINGS-BACKUP-R2": {
+      "expect": "green",
+      "reason": "Re-applying Claude Code class setup after a human edit never overwrites the original backup with a class-key file; undo restores the human original bytes.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

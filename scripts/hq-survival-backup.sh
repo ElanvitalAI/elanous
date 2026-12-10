@@ -31,6 +31,7 @@ MIRROR="${HQ_BACKUP_MIRROR:-$HOME/.elanous-hqstate-mirror}"
 WORK="${HQ_BACKUP_WORK:-$HOME/.elanous-hq-survival-stage}"
 STATE="$WORK/state"
 LEDGER="${HQ_BACKUP_LEDGER:-$WORK/LEDGER.tsv}"
+TARGETS_FILE="${HQ_BACKUP_FINGERPRINT_TARGETS:-$WORK/fingerprint-targets.txt}"
 FORCE_APPLY_MIRROR="${HQ_FORCE_APPLY_MIRROR:-0}"
 
 GRAPH_PEER=""
@@ -276,14 +277,18 @@ print_targets() {
 }
 
 run_fingerprint() {
-  local st="$WORK/fp-$TS" f fail=0 h count=0
-  mkdir -p "$st/elanous"
+  local st="$WORK/fp-$TS" f fail=0 h="" count=0 elapsed=0 res="OK"
+  mkdir -p "$st/elanous" "$(dirname "$TARGETS_FILE")"
   for f in $T1_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
   stage_files "$T1_PATHS" "$st" || fail=$((fail + 1))
+  (cd "$st" && find elanous -type f | sed 's|^elanous/||' | sort) > "$TARGETS_FILE"
   h=$(cd "$st" && find elanous -type f | sort | xargs shasum 2>/dev/null | shasum | cut -c1-16)
-  count=$(cd "$st" && find elanous -type f | wc -l | tr -d ' ')
+  count=$(wc -l < "$TARGETS_FILE" | tr -d ' ')
+  elapsed=$(( $(date +%s) - T0 ))
+  [ "$fail" -eq 0 ] || res="FAIL"
+  ledger fingerprint "$res" "-" "event=${EVENT:--} hash=$h files=$count seconds=$elapsed"
   rm -rf "$st"
-  echo "fingerprint peer=$PEER hash=$h files=$count"
+  echo "fingerprint peer=$PEER hash=$h files=$count seconds=$elapsed"
   [ "$fail" -eq 0 ]
 }
 

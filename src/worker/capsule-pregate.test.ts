@@ -125,7 +125,7 @@ test('driver: a done capsule with a commit past its base runs afterDone with its
     const d = createChildHarnessFleetDriver(HOST, {
       afterDone: async (worktree, head) => { seen.push({ worktree, head }); return { state: 'ready', host: 'gcp4', status: 'LIGHT_PASS_NOT_FULL_GATE', line: 'capsule pregate on gcp4: LIGHT_PASS_NOT_FULL_GATE · #1 ready' }; },
     });
-    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done one commit https://github.com/o/r/pull/42001', owner: 'test', params: { repo } }, policy, () => {});
+    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done one commit https://github.com/o/r/pull/42001 sha 0123456789abcdef receipt artifacts/receipt.json', owner: 'test', params: { repo } }, policy, () => {});
     const c = await d.cleanup!(s.ref, policy);   // awaits the end — afterDone ran before the worktree was removed
     expect(d.end(s.ref)?.state).toBe('done');
     expect(c.removed).toEqual([join(repo, '.worktrees', 'capsule', s.ref)]);
@@ -149,7 +149,7 @@ test('driver: a done capsule with NO commit past its base is never gated', async
     };
     const seen: string[] = [];
     const d = createChildHarnessFleetDriver(HOST, { afterDone: async (_w, head) => { seen.push(head); return { state: 'skipped', line: 'x' }; } });
-    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done nothing https://github.com/o/r/pull/42002', owner: 'test', params: { repo } }, policy, () => {});
+    const s = await d.spawn({ goal: 'CHILD_HARNESS_END done nothing https://github.com/o/r/pull/42002 sha 0123456789abcdef receipt artifacts/receipt.json', owner: 'test', params: { repo } }, policy, () => {});
     await d.cleanup!(s.ref, policy);
     expect(d.end(s.ref)?.state).toBe('done');
     expect(seen).toEqual([]);

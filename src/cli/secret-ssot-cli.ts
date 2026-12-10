@@ -18,9 +18,13 @@ import { parse as parseYaml } from 'yaml';
 
 /** `aliases` = other vault ids that must hold the same value (e.g. a plugin's `cred:gemini.api_key` secretRef). */
 export interface SsotKey { readonly name: string; readonly file: string; readonly aliases: readonly string[] }
+/** SSOT-VAULT-KEYS (OP 12-10 16:0x): a key that lives in the SSOT and the HQ mirror only — never written to operator shells
+ *  (a service host reads it through its own narrow identity · e.g. an event-only provider key). */
+export interface SsotVaultKey { readonly name: string; readonly aliases: readonly string[] }
 export interface SsotPolicy {
   readonly ssot: { readonly backend: 'gcp'; readonly project: string; readonly labels: Readonly<Record<string, string>> };
   readonly shell: { readonly topic: string; readonly cacheDir: string; readonly keys: readonly SsotKey[] };
+  readonly vault?: { readonly keys: readonly SsotVaultKey[] };
 }
 
 /** The SSOT store (GCP Secret Manager in production · a map in tests). `set` adds a new version and stamps labels. */
@@ -84,7 +88,17 @@ export function parseSsotPolicy(text: string): SsotPolicy {
     if (!Array.isArray(aliases) || !aliases.every((a: unknown) => typeof a === 'string' && ALIAS.test(a))) throw new Error(`secret-ssot policy: shell.keys[${i}].aliases invalid`);
     return { name: k.name, file: k.file, aliases };
   });
-  return { ssot: { backend: 'gcp', project: s.project, labels }, shell: { topic: sh.topic, cacheDir: sh.cache_dir, keys } };
+  const vk = d.vault?.keys ?? [];
+  if (!Array.isArray(vk)) throw new Error('secret-ssot policy: vault.keys must be a list');
+  const vaultKeys = vk.map((k: any, i: number) => {
+    if (typeof k?.name !== 'string' || !NAME.test(k.name)) throw new Error(`secret-ssot policy: vault.keys[${i}] invalid`);
+    if (seen.has(k.name)) throw new Error(`secret-ssot policy: duplicate ${k.name}`);
+    seen.add(k.name);
+    const aliases = k.aliases === undefined ? [] : k.aliases;
+    if (!Array.isArray(aliases) || !aliases.every((a: unknown) => typeof a === 'string' && ALIAS.test(a))) throw new Error(`secret-ssot policy: vault.keys[${i}].aliases invalid`);
+    return { name: k.name, aliases };
+  });
+  return { ssot: { backend: 'gcp', project: s.project, labels }, shell: { topic: sh.topic, cacheDir: sh.cache_dir, keys }, vault: { keys: vaultKeys } };
 }
 
 export const ssotPolicyPath = (repo = resolve(import.meta.dir, '../..')): string => join(repo, 'graphs', 'policies', 'secret-ssot.yaml');
@@ -186,12 +200,19 @@ async function defaultReadHostDigests(t: ShellTarget, cacheDir: string, files: r
   return out;
 }
 
-function pick(policy: SsotPolicy, names: string | undefined): SsotKey[] | string {
-  if (names === undefined) return [...policy.shell.keys];
+/** SSOT ⇄ mirror keys: the shell keys ⊕ the vault-only keys (a vault key has no shell file — `file: ''` · never shell-synced). */
+const ssotKeys = (policy: SsotPolicy): SsotKey[] => [...policy.shell.keys, ...(policy.vault?.keys ?? []).map((k) => ({ name: k.name, file: '', aliases: k.aliases }))];
+const isShellKey = (policy: SsotPolicy, k: SsotKey) => policy.shell.keys.some((s) => s.name === k.name);
+function pick(policy: SsotPolicy, names: string | undefined, opts: { shellOnly?: boolean } = {}): SsotKey[] | string {
+  const all = opts.shellOnly ? [...policy.shell.keys] : ssotKeys(policy);
+  if (names === undefined) return all;
   const wanted = [...new Set(names.split(',').map((n) => n.trim()).filter(Boolean))];
-  const unknown = wanted.filter((n) => !policy.shell.keys.some((k) => k.name === n));
-  if (!wanted.length || unknown.length) return `not in secret-ssot.yaml: ${unknown.join(', ') || '(none named)'}`;
-  return policy.shell.keys.filter((k) => wanted.includes(k.name));
+  const unknown = wanted.filter((n) => !all.some((k) => k.name === n));
+  if (!wanted.length || unknown.length) {
+    const vaultOnly = opts.shellOnly ? unknown.filter((n) => (policy.vault?.keys ?? []).some((k) => k.name === n)) : [];
+    return vaultOnly.length ? `vault-only key(s) are never written to shells: ${vaultOnly.join(', ')}` : `not in secret-ssot.yaml: ${unknown.join(', ') || '(none named)'}`;
+  }
+  return all.filter((k) => wanted.includes(k.name));
 }
 
 /** Where a command was when it failed — named in the error line (ids and stages only, never a value). */
@@ -224,6 +245,7 @@ export interface ShellSyncRow { host: string; written: number; failed: string[];
 export async function shellSync(deps: Required<Pick<SsotCliDeps, 'writeHostFile'>> & Pick<SsotCliDeps, 'getLocal'>, policy: SsotPolicy, keys: readonly SsotKey[], targets: readonly ShellTarget[], dryRun: boolean): Promise<{ rows: ShellSyncRow[]; missing: string[] }> {
   const values = new Map<string, string>();
   const missing: string[] = [];
+  keys = keys.filter((k) => k.file !== ''); // a vault-only key is never written to a shell host (SSOT-VAULT-KEYS)
   for (const k of keys) { const v = normalizeValue(await deps.getLocal(k.name)); if (v === undefined) missing.push(k.name); else values.set(k.name, v); }
   const rows: ShellSyncRow[] = [];
   for (const t of targets) {
@@ -339,7 +361,7 @@ export function registerSecretSsotCommands(secret: Command, deps: SsotCliDeps): 
         let rows: ShellSyncRow[] = []; let hostsError: string | undefined;
         try {
           at.id = name; at.stage = 'shell-sync';
-          rows = (await shellSync({ getLocal: deps.getLocal, writeHostFile }, p, keys, await targetsOf(p.shell.topic), false)).rows;
+          rows = isShellKey(p, keys[0]!) ? (await shellSync({ getLocal: deps.getLocal, writeHostFile }, p, keys, await targetsOf(p.shell.topic), false)).rows : [];
         } catch (err) { hostsError = safeReason(err); }
         out.log(JSON.stringify({ rotated: name, digest: digest8(value), ssot: 'ok', mirror: 'ok', hosts: rows, ...(hostsError ? { hostsError } : {}) }));
         for (const r of rows) if (r.failed.length) out.error(`secret ssot rotate: ${r.host} not updated (${r.unreachable ? 'unreachable' : r.failed.join(', ')}) — run \`shell-sync --host ${r.host}\` when it is back`);
@@ -352,7 +374,7 @@ export function registerSecretSsotCommands(secret: Command, deps: SsotCliDeps): 
     .action(async (o: { names?: string; host?: string; dryRun?: boolean }) => {
       try {
         deps.initializeBackend();
-        const p = policyOf(); const keys = pick(p, o.names);
+        const p = policyOf(); const keys = pick(p, o.names, { shellOnly: true });
         if (typeof keys === 'string') return fail(`secret ssot shell-sync: ${keys}`, 2);
         let targets = await targetsOf(p.shell.topic);
         if (o.host) targets = targets.filter((t) => t.host === o.host);
@@ -373,13 +395,14 @@ export function registerSecretSsotCommands(secret: Command, deps: SsotCliDeps): 
         const hostDigests: Record<string, Record<string, string> | null> = {};
         for (const t of targets) { try { hostDigests[t.host] = await readHostDigests(t, p.shell.cacheDir, p.shell.keys.map((k) => k.file)); } catch { hostDigests[t.host] = null; } }
         const rows = [];
-        for (const k of p.shell.keys) {
+        for (const k of ssotKeys(p)) {
+          const shellKey = isShellKey(p, k);
           const s = digest8(normalizeValue(await store.get(k.name)));
           const m = digest8(normalizeValue(await deps.getLocal(k.name)));
           const hosts: Record<string, string> = {};
-          for (const t of targets) { const h = hostDigests[t.host]; hosts[t.host] = h === null ? 'unreachable' : (h![k.file] ?? '-') === s ? 'same' : h![k.file] ? 'drift' : 'missing'; }
+          if (shellKey) for (const t of targets) { const h = hostDigests[t.host]; hosts[t.host] = h === null ? 'unreachable' : (h![k.file] ?? '-') === s ? 'same' : h![k.file] ? 'drift' : 'missing'; }
           const l = store.labels ? await store.labels(k.name) : undefined;
-          rows.push({ name: k.name, ssot: s, ...(l?.validity ? { validity: l.validity } : {}), ...(l?.rotated_at ? { rotatedAt: l.rotated_at } : {}), mirror: m === s ? 'same' : m === '-' ? 'missing' : 'drift', hosts });
+          rows.push({ name: k.name, ...(shellKey ? {} : { scope: 'vault-only' }), ssot: s, ...(l?.validity ? { validity: l.validity } : {}), ...(l?.rotated_at ? { rotatedAt: l.rotated_at } : {}), mirror: m === s ? 'same' : m === '-' ? 'missing' : 'drift', hosts });
         }
         if (o.json) out.log(JSON.stringify(rows));
         else for (const r of rows) out.log(`${r.name}\tssot=${r.ssot}${r.validity ? `(${r.validity})` : ''}\tmirror=${r.mirror}\t${Object.entries(r.hosts).map(([h, v]) => `${h}=${v}`).join(' ')}`);

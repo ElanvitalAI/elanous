@@ -171,6 +171,8 @@ describe('body login — pure parts', () => {
     expect(s).toContain('export PATH="$D:$PATH" BROWSER="$D/open"');
     expect(s).toContain('unset SSH_CONNECTION SSH_CLIENT SSH_TTY');
     expect(s).toContain('exec agy acp');
+    expect(s).toContain('ln -sf "$D/open" "$D/xdg-open"');
+    expect(s).toContain(`|| export DISPLAY=':99'`);
   });
   test('aside script carries the policy and its verdict parses', () => {
     const js = asideApproveScript({ url: AUTH, account: 'a@example.com', policy });

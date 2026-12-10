@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-WIN-BUNDLED-CLI
+    module: src/ux-sim/sim-world/desktop/win-bundled-cli.ts
+  - id: DESKTOP-WIN-BUNDLED-CLI-FALLBACK
+    module: src/ux-sim/sim-world/desktop/win-bundled-cli.ts
+  - id: DESKTOP-WIN-BUNDLED-CLI-RAISE
+    module: src/ux-sim/sim-world/desktop/win-bundled-cli.ts

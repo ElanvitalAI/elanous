@@ -8,6 +8,8 @@ import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js'
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { activeBoardVersion } from '../../ops-dashboard/current-version.js';
 import { listChecklist } from '../../release-loop/checklist.js';
+import { releaseBoards, releaseLine } from '../../release-loop/release-line.js';
+import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 import { liveBrainDoor } from '../brain-door/index.js';
 import { childResultOf, graphOpenedPrOf, parseBatchOut } from '../fleet-conductor/index.js';
 import { liveDeps } from '../fleet-conductor/graph-nodes.js';
@@ -15,7 +17,14 @@ import { loadPipelineCheckPolicy, type PipelineFacts } from '../pipeline-check/i
 import { liveWorkerCensus, handsUnknown } from '../../worker/census.js';
 import { pickHost } from '../resource-facts/index.js';
 import { difficultyRulesOf, loadLlmPack } from '../resource-facts/llm-pack.js';
-import { loadWatermarkPolicy, selectGoals, supplyPaths, supplyTick } from './index.js';
+import {
+  extractOpenPrCellIds,
+  loadWatermarkPolicy,
+  selectGoalsAcrossBoards,
+  supplyPaths,
+  supplyTick,
+  type OpenPrRef,
+} from './index.js';
 
 import { formatSupplyWatermark, supplyHome } from './kpi.js';
 type Reservation = { cells: string[]; files?: string[]; version: string; host: string; at: string; key: string; reason?: string; released?: boolean; shipped?: { cell: string; pr: number }[] };
@@ -25,6 +34,8 @@ interface WatermarkWorld {
   now(): Date;
   census(): ReturnType<typeof liveWorkerCensus>;
   version(): string;
+  boards?(working: string, lookahead: number): string[];
+  openPrs?(): readonly OpenPrRef[];
   checklist: typeof listChecklist;
   conductor: typeof liveDeps;
   pick: typeof pickHost;
@@ -35,7 +46,10 @@ export async function liveSupplyWatermark(stateRoot: string): Promise<string> {
   const hq = declaredHqHost();
   if (!hq || hostKey(hq) !== hostKey(hqLocalHostName())) return 'supply watermark: HQ only';
   return runSupplyWatermark(stateRoot, {
-    now: () => new Date(), census: liveWorkerCensus, version: activeBoardVersion, checklist: listChecklist,
+    now: () => new Date(), census: liveWorkerCensus, version: activeBoardVersion,
+    boards: (_working, lookahead) => releaseBoards(lookahead, releaseLine(lookahead, { ledgerRoot: stateRoot })),
+    openPrs: () => { try { return readOpenPrSnapshotFile(stateRoot, { slug: null, cwd: process.cwd() })?.prs ?? []; } catch { return []; } },
+    checklist: listChecklist,
     conductor: liveDeps, pick: pickHost, brain: host => liveBrainDoor().ask({ role: 'implement', host }),
   });
 }
@@ -58,6 +72,7 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
     const active = hosts.reduce((count, host) => count + Math.max(host.placed ? 1 : 0, host.batches ?? 0), 0);
     const batches = active > 0 ? active : placed === 0 && hosts.length && hosts.every(h => h.batches === 0) ? 0 : null;
     const version = world.version();
+    const boardVersions = [...new Set(world.boards ? world.boards(version, policy.lookahead_boards) : [version])];
     const conductor = world.conductor({ input: { vars: { stateRoot } } });
     const reservations = join(dir, 'reservations.jsonl');
     const appendReservation = (row: Reservation) => appendFileSync(reservations, JSON.stringify(row) + '\n');
@@ -74,7 +89,9 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
     const busyHosts = new Set<string>();
     const busyFiles = new Set<string>();
     const nominated = new Set<string>();
-    const checklist = world.checklist(version, stateRoot).items;
+    const boards = boardVersions.map(v => ({ version: v, items: world.checklist(v, stateRoot).items }));
+    const checklist = boards.flatMap(b => b.items);
+    const openPrIds = extractOpenPrCellIds(world.openPrs?.() ?? []);
     const openCells = new Set(checklist.filter(cell => cell.status === 'yellow' && !cell.evidence?.trim()).map(cell => cell.id));
     const protectShipped = (row: Reservation, shipped: NonNullable<Reservation['shipped']>) => {
       for (const { cell, pr } of shipped) {
@@ -114,7 +131,7 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
         busyHosts.add(hostKey(row.host));
         continue;
       }
-      if (row.version === version) for (const id of row.cells) nominated.add(id);
+      if (boardVersions.includes(row.version)) for (const id of row.cells) nominated.add(id);
       for (const file of row.files ?? []) busyFiles.add(file);
       busyHosts.add(hostKey(row.host));
     }
@@ -125,17 +142,25 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
     const exhaustionKey = previous?.version === version && previous.status === 'exhausted' && previous.exhaustionKey
       ? previous.exhaustionKey : `supply-watermark:${version}:${now.toISOString()}`;
     const handCount = census && !handsUnknown(census) ? census.kpi.working : null;
+    const emptyLanes = fresh ? hosts.filter(h => h.capsules === 0 && (h.batches ?? 0) === 0).length : null;
+    const green30m = fresh?.measures.pregate_greens_30m ?? null;
     let exhaustionSent = previous?.exhaustionKey === exhaustionKey && previous.exhaustionSent === true;
     let batchKey: string | undefined;
-    const result = supplyTick({ queue, batches, pregate: fresh?.measures.pregate_waiting ?? null, hands: handCount }, policy, {
+    const result = supplyTick({
+      queue, batches, pregate: fresh?.measures.pregate_waiting ?? null, hands: handCount, green30m, emptyLanes,
+    }, policy, {
       goals: () => {
         const { raw } = loadLlmPack();
         if (!raw) throw new Error('hot-file policy unreadable');
         const holds = readHolds(stateRoot, now);
         const heldPaths = checklist.filter(cell => holdOverTarget(holds, cell.id, now)).flatMap(supplyPaths);
         const explicitPaths = activeHolds(holds, now).flatMap(hold => hold.cells).filter(target => target.includes('/'));
-        return selectGoals(checklist, version, [...difficultyRulesOf(raw).hotFiles, ...busyFiles, ...heldPaths, ...explicitPaths],
-          id => nominated.has(id) || !!holdOverTarget(holds, id, now), policy.batch_cells);
+        return selectGoalsAcrossBoards(
+          boards,
+          [...difficultyRulesOf(raw).hotFiles, ...busyFiles, ...heldPaths, ...explicitPaths],
+          id => nominated.has(id) || openPrIds.has(id) || !!holdOverTarget(holds, id, now),
+          policy.batch_cells,
+        );
       },
       place: (goals, reason) => {
         if (!fresh || handCount === null) return { host: null, detail: 'fleet or hand observations stale or missing' };

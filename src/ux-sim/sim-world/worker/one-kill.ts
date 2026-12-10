@@ -6,6 +6,7 @@
 // taskkill) because this host is not Windows. Every scene cleans up its own exact pids (never a pattern).
 import { execFileSync, spawn } from 'node:child_process';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { registerSceneChild } from '../scene-children.js';
 import {
   parseProcessTerminatePolicy, readProcessTerminatePolicy, terminateGraceMs, terminateTree,
 } from '../../../shell-primitive/terminate-tree.js';
@@ -34,6 +35,7 @@ const GRACE = terminateGraceMs('plugin-hook');
 /** A child that traps SIGTERM is SIGKILLed after the grace — not before, and the result says it escalated. */
 async function ignoresTerm(ctx: SimWorldScenarioContext): Promise<Outcome> {
   const child = spawn('/bin/sh', ['-c', `trap '' TERM; echo ready-${ctx.seed}; while :; do sleep 1; done`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  registerSceneChild(child.pid, 'one-kill ignoresTerm');
   const pid = child.pid!;
   try {
     await new Promise<void>((r) => child.stdout!.once('data', () => r()));

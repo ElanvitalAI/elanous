@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/PREGATE-PROMISE-LOAD-INSIDE-TRY": {
+      "expect": "green",
+      "reason": "A missing checker becomes UNMEASURED; the existing read-only plan remains unchanged.",
+      "greenSince": "PREGATE-PROMISE-LOAD-INSIDE-TRY"
+    }
+  }
+}

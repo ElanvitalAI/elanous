@@ -1,0 +1,474 @@
+{
+ "schema": 1,
+ "window": "2026-12-10 18:00–24:00 KST (09:00–15:00Z)",
+ "sources": [
+  "~/.elanous/land-graph/train.jsonl train.landed",
+  "~/.elanous/land-graph/ledger.jsonl refused/decision STOP",
+  "seat-state/OP/evidence/20261210/land-graph-<pr>.log"
+ ],
+ "rows": [
+  {
+   "source": "train",
+   "at": "2026-12-10T09:01:04.320Z",
+   "pr": 45077,
+   "head": "5c70f6734c7aee6b085fd77fcabbd84a6f07cbc7",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/1fad63efaf37.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:12:44.634Z",
+   "pr": 44454,
+   "head": "2b261a623c6c1fc5dfa92b05c0dd5585a4bfd05b",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/7c11f2af1803.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:15:59.250Z",
+   "pr": 43723,
+   "head": "8512ee3a7334465c186b67dcc31a6a5f6c66840b",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/28a07ce79408.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:20:08.689Z",
+   "pr": 45073,
+   "head": "2386f992c2ac15e745afeeb8acd2927f8d996aa5",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/33672dbd6133.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:21:25.932Z",
+   "pr": 44903,
+   "head": "a78794fccd55645e207224d2f02fa59fcad2e26b",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/5550e8242a82.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:37:05.515Z",
+   "pr": 45067,
+   "head": "6192e850b9fea752694a62764f48506b55a6f1ab",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/80c5de29b119.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:37:21.485Z",
+   "pr": 45039,
+   "head": "55ab289c68c1ead5b66bde3fcd04585ccade2ed4",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/e35fb6573926.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:37:54.901Z",
+   "pr": 45078,
+   "head": "c28b649f043dacbbce991802de2f9c2639483a2a",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/4e512ea1e4ef.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:49:50.500Z",
+   "pr": 45000,
+   "head": "a3cd9c8aebec1701f8c7a00dc8137e919ba1cbc2",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/0cb35774f4b1.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:50:30.300Z",
+   "pr": 45007,
+   "head": "34530422df31b267c8a21e97e0ff59492894d10e",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/0cb35774f4b1.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:54:40.566Z",
+   "pr": 45080,
+   "head": "36ac3e6f7b1287c00783d93680d2518032a5e9f4",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/84a8a0a6d87d.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:55:49.602Z",
+   "pr": 44470,
+   "head": "0f1b3a836d95da38c2bf30deaec0a7c919bbb082",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/adfab3e7e2b4.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T09:56:31.169Z",
+   "pr": 44950,
+   "head": "8c584d16ad564bb31afaa5bbe43c838ca4272c5d",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/adfab3e7e2b4.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:03:47.529Z",
+   "pr": 45081,
+   "head": "ad5e0aa6d29f62ce7809244b2e3cea0f34bf43aa",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/f651bdeb765f.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:03:55.442Z",
+   "pr": 43758,
+   "head": "8b1c0edf37f05be9881c3baad9b7ff0a6d90f6d9",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/1450d9c8a025.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:15:49.046Z",
+   "pr": 45079,
+   "head": "0c71d3b8c7b6d2178d3158af24d97edd768618cb",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/2c2dca18f1df.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:17:49.128Z",
+   "pr": 43759,
+   "head": "36e0b334c575176f80b3629d46842f470d17c467",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/e504d4ea7eec.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:19:21.614Z",
+   "pr": 45084,
+   "head": "3f64a6d09add25089440d8a7c736a323163e4f32",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/61cc8f1acf8e.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:29:18.168Z",
+   "pr": 45083,
+   "head": "f5effa456c286315f386dc466548d9a7cead2f80",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/15f6703d8fe2.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:39:55.864Z",
+   "pr": 45089,
+   "head": "0edb89dc38f85e4608cd4897011cad95c2edb919",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/3508bda26e8b.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:40:00.590Z",
+   "pr": 45090,
+   "head": "b3d6a5bd7654cadba60a64a3d6c2632f89ac2c97",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/170f8bc964eb.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T10:47:49.029Z",
+   "pr": 44863,
+   "head": "efb820521cb6d5872d5e415c2b3e61727c4baab4",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/2c979dd56e60.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T11:15:15.657Z",
+   "pr": 45102,
+   "head": "5c5fb948f8840ba06c0ab3eec8d874181966461d",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/30deb2fe3f29.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T11:15:54.738Z",
+   "pr": 45099,
+   "head": "87dc275b9dcda888544387fbad0c233e8936702f",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/8181614e041c.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T11:16:42.174Z",
+   "pr": 45097,
+   "head": "b8ef04103b4aba11f4f71326f4181795e4654139",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/30deb2fe3f29.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T11:17:25.695Z",
+   "pr": 45101,
+   "head": "146b09f1b1193e5aaa4b900be97f123b733caf9c",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/8181614e041c.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T11:18:18.007Z",
+   "pr": 43760,
+   "head": "b7fb5b89ac390bead5b932a4f5bba9cc70a7c10b",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/30deb2fe3f29.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:36:03.180Z",
+   "pr": 45120,
+   "head": "b11d6f74add4bb2aedeb47020d1c1f4c53b5b011",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/761dfd72b962.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:40:34.794Z",
+   "pr": 45124,
+   "head": "2f368fd674cad92e98193af5700f43c3bfa8819b",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/ea112cf0bb38.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:45:25.945Z",
+   "pr": 45125,
+   "head": "a4b06b66b858012a640328b581266400def8a177",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/ea112cf0bb38.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:45:57.384Z",
+   "pr": 45121,
+   "head": "ec190fac5e0d5cfe3d03fd50cf64e4f3875f3524",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/761dfd72b962.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:51:11.624Z",
+   "pr": 45127,
+   "head": "4d3f438eb42d5c22be923fe11fc3f20b7a708dff",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/ea112cf0bb38.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:54:29.996Z",
+   "pr": 45126,
+   "head": "b55d7568c4e0572b5486f40c48a447f57e6d2adb",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/761dfd72b962.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "train",
+   "at": "2026-12-10T14:59:28.721Z",
+   "pr": 45133,
+   "head": "85cb7de73c99b69bab329019bfadfede2709ca00",
+   "script": {
+    "rc": 0,
+    "lines": [
+     "OK batch-preflight receipt=train-receipts/ea112cf0bb38.json (ratchet·tsc·isolation = 합본 1회)"
+    ]
+   }
+  },
+  {
+   "source": "land-graph",
+   "at": "2026-12-10T09:25:11.770Z",
+   "pr": 44815,
+   "head": "6de2cc9fd15c575230ab366a8a32c77d4791d24b",
+   "cls": "tsc",
+   "script": {
+    "rc": 10,
+    "lines": [
+     "STOP tsc-preflight rc=1 (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지)"
+    ]
+   },
+   "inject": {
+    "node": "tsc-preflight",
+    "rc": 1,
+    "stdout": ""
+   }
+  },
+  {
+   "source": "land-graph",
+   "at": "2026-12-10T10:53:54.841Z",
+   "pr": 45087,
+   "head": "0f824b229b9d98e32e77877633570c34731544a9",
+   "cls": "head-moved",
+   "script": {
+    "rc": 5,
+    "lines": [
+     "REFUSE 현재 PR head(7a4882dd6996de9b22f96fd28baa0327ac671be2) 와 다르다 3",
+     "STOP waiver rc=3"
+    ]
+   },
+   "inject": {
+    "node": "waiver",
+    "rc": 3,
+    "stdout": "REFUSE 현재 PR head(7a4882dd6996de9b22f96fd28baa0327ac671be2) 와 다르다 3"
+   }
+  },
+  {
+   "source": "land-graph",
+   "at": "2026-12-10T11:44:33.767Z",
+   "pr": 43756,
+   "head": "77c3d3959dc86d2da84eb8ce93a1fa60239b8079",
+   "cls": "ratchet-preflight",
+   "script": {
+    "rc": 6,
+    "lines": [
+     "STOP preflight rc=1"
+    ]
+   },
+   "inject": {
+    "node": "ratchet-preflight",
+    "rc": 1,
+    "stdout": ""
+   }
+  }
+ ]
+}

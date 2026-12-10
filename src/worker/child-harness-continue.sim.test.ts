@@ -23,7 +23,7 @@ const SETTINGS = { maxContinues: 4, perTurnWallMs: 900_000 };
 
 interface FakeTurn { readonly reply: string; readonly sessionId?: string; readonly exitCode?: number; readonly hold?: boolean }
 
-function fakeHost(script: FakeTurn[]) {
+function fakeHost(script: FakeTurn[], prExists?: (ref: string) => boolean | null) {
   const starts: { argv: string[]; env: Record<string, string> | undefined }[] = [];
   const gitCalls: string[] = [];
   let held: EventEmitter | null = null;
@@ -49,12 +49,13 @@ function fakeHost(script: FakeTurn[]) {
       return child as unknown as ChildProcess;
     },
     rssBytes: () => null,
+    ...(prExists ? { prExists: (ref: string) => prExists(ref) } : {}),
   };
   return { host, starts, gitCalls, heldChild: () => held };
 }
 
-async function runScene(script: FakeTurn[], budget?: string) {
-  const fake = fakeHost(script);
+async function runScene(script: FakeTurn[], budget?: string, prExists?: (ref: string) => boolean | null) {
+  const fake = fakeHost(script, prExists);
   const driver = createChildHarnessFleetDriver(fake.host, { continueSettings: SETTINGS });
   const events: WorkerOwnEvent[] = [];
   const spawned = await driver.spawn({ goal: 'close the cell', owner: 'TC', ...(budget ? { budget } : {}), params: { repo: '/sim/repo' } }, POLICY, (e) => events.push(e));
@@ -66,13 +67,13 @@ test('① interim → tool cap → end line done: done after 3 turns in ONE sess
   const { fake, driver, events, ref } = await runScene([
     { reply: '중간 보고 — 다음 턴에 이어서', sessionId: 'S1' },
     { reply: '도구 호출 상한에 닿았습니다', sessionId: 'S1' },
-    { reply: 'tests pass\nCHILD_HARNESS_END done PR #42003 opened', sessionId: 'S1' },
-  ]);
+    { reply: 'tests pass\nCHILD_HARNESS_END done PR #42003 sha 0123456789abcdef0123456789abcdef01234567 receipt /sim/receipt.json', sessionId: 'S1' },
+  ], undefined, () => true);
   const end = driver.end(ref);
   expect(end?.state).toBe('done');
   expect(end?.turns).toBe(3);
   expect(end?.sessionId).toBe('S1');
-  expect(end?.reason).toBe('PR #42003 opened · PR 42003 unverified');
+  expect(end?.reason).toBe('PR #42003 sha 0123456789abcdef0123456789abcdef01234567 receipt /sim/receipt.json · PR 42003');
   // ELAN-WORKDIR-CONTRACT: `eln` is the parent's own entry (bun + this tree's bin/elanous.mjs + --config-dir in a test universe),
   // never a PATH lookup — the subcommand argv after it is unchanged
   const tree = join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
@@ -85,7 +86,7 @@ test('① interim → tool cap → end line done: done after 3 turns in ONE sess
   // every turn's child is told to print the end line (harness policy env), the goal argv stays the goal
   expect(fake.starts.every((s) => (s.env?.ELANOUS_HARNESS_POLICY ?? '').includes('CHILD_HARNESS_END done'))).toBe(true);
   const result = events.find((e) => e.kind === 'result');
-  expect(result).toEqual({ kind: 'result', ok: true, summary: 'tests pass\nCHILD_HARNESS_END done PR #42003 opened' });
+  expect(result).toEqual({ kind: 'result', ok: true, summary: 'tests pass\nCHILD_HARNESS_END done PR #42003 sha 0123456789abcdef0123456789abcdef01234567 receipt /sim/receipt.json' });
   const collected = await driver.collect(ref, POLICY, 'done');
   expect(collected.result?.ok).toBe(true);
   // the worktree was added once and removed only after the last turn (cleanup reads the ended loop)

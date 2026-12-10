@@ -1,15 +1,16 @@
 import { addHold } from '../../hold-ledger/hold-ledger.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { runSupplyWatermark } from './live.js';
 import { supplyHome } from './kpi.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { liveDeps } from '../fleet-conductor/graph-nodes.js';
 import { parseGoalsText } from '../../cli/fleet-cli.js';
 import { parseGoalContract } from '../../self-implement/goal-contract-fields.js';
+import { runSimWorldPackInProcess } from '../../ux-sim/sim-world/kernel.js';
 import { describe, expect, test } from 'bun:test';
-import { loadWatermarkPolicy, selectGoals, supplyTick } from './index.js';
+import { extractOpenPrCellIds, loadWatermarkPolicy, selectGoals, selectGoalsAcrossBoards, supplyTick } from './index.js';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 
 const policy = loadWatermarkPolicy();
@@ -142,5 +143,90 @@ test('DSP/SUPPLY-LOW-WATERMARK persists launch intent and dedupes an ambiguous S
     expect(reservations.at(-1)?.released).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('SUPPLY-AUTO-PULL-NEXT-VERSIONS', () => {
+  const REPO = resolve(import.meta.dir, '../../..');
+  const PACK_ROOT = join(REPO, 'src/ux-sim/worlds');
+  const EXPECT_FILE = join(PACK_ROOT, 'expect/supply.json');
+
+  test('pulls P0->P1 across current, next, and next-next boards while excluding landed, open PR, and human cells', () => {
+    const openPrs = extractOpenPrCellIds([
+      { number: 44501, title: 'feat: work (OPEN-PR-CELL)', state: 'OPEN' },
+      { number: 44502, body: '칸: CLOSED-PR-CELL', state: 'CLOSED' },
+    ]);
+    const selected = selectGoalsAcrossBoards(
+      [
+        { version: '0.4.9', items: [cell('DONE-IN-049', 'P0', 'src/done.ts')] },
+        {
+          version: '0.4.10',
+          items: [
+            { ...cell('DONE-IN-049', 'P0', 'src/done.ts'), status: 'green' },
+            cell('OPEN-PR-CELL', 'P0', 'src/open.ts'),
+            { ...cell('HUMAN-CELL', 'P0', 'src/human.ts'), title: 'RFC 설계 결정' },
+            { ...cell('CLAUDE-CELL', 'P0', 'src/claude.ts'), owner: 'OP/claude' },
+            cell('NEXT-P1', 'P1', 'src/next-p1.ts'),
+            cell('NEXT-P0', 'P0', 'src/next-p0.ts'),
+          ],
+        },
+        {
+          version: '0.4.11',
+          items: [
+            cell('NEXT2-P0', 'P0', 'src/next2-p0.ts'),
+            cell('NEXT2-P1', 'P1', 'src/next2-p1.ts'),
+          ],
+        },
+      ],
+      [],
+      id => openPrs.has(id),
+      policy.batch_cells,
+    );
+    expect(selected.map(g => `${g.version}:${g.cell}`)).toEqual([
+      '0.4.10:NEXT-P0',
+      '0.4.11:NEXT2-P0',
+      '0.4.10:NEXT-P1',
+      '0.4.11:NEXT2-P1',
+    ]);
+  });
+
+  test('green/30m below threshold with empty lane triggers firing even when queue >= queue_below', () => {
+    const fired: string[][] = [];
+    const res = supplyTick(
+      { queue: 40, batches: 1, pregate: 2, hands: 1, green30m: 5, emptyLanes: 1 },
+      policy,
+      {
+        goals: () => selectGoals([cell('NEXT-P0', 'P0', 'src/n.ts')], '0.4.10', [], () => false, policy.batch_cells),
+        place: (goals) => { fired.push(goals.map(g => g.cell)); return { host: 'idle-host', detail: 'ok' }; },
+        exhaust: () => {},
+      },
+    );
+    expect(res.status).toBe('fired');
+    expect(fired).toEqual([['NEXT-P0']]);
+  });
+
+  for (const seed of [1, 2, 3, 4, 5]) { // 출처: SimWorld 5-seed both-engine conformance
+    test(`sim scene supply/auto-pull-next-versions seed ${seed} passes on both engines`, async () => {
+      const runDir = mkdtempSync(join(tmpdir(), `sim-supply-auto-pull-s${seed}-`));
+      try {
+        const out = await runSimWorldPackInProcess({
+          world: 'supply',
+          packRoot: PACK_ROOT,
+          only: 'auto-pull-next-versions',
+          seed,
+          engine: 'both',
+          expectFile: EXPECT_FILE,
+          expectBaseFile: null,
+          runDir,
+        });
+        for (const row of out.rows) if (row.actual !== 'pass') throw new Error(JSON.stringify(row));
+        expect(out.rows.map((r) => `${r.engine}:${r.actual}:${r.verdict}`)).toEqual([
+          'legacy:pass:pass',
+          'graph:pass:pass',
+        ]);
+      } finally {
+        rmSync(runDir, { recursive: true, force: true });
+      }
+    });
   }
 });

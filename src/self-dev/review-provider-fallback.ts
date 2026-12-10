@@ -134,7 +134,8 @@ export function resolveTeamclaudeReviewRoute(
 ): TeamclaudeReviewRoute {
   const spec: SubscriptionReviewerSpec = { provider: 'claude-acp', executor: 'cct' };
   // REVIEW-MIX-CLAUDE-ACP-HALF: the review mix chose a named Claude account home — the review runs on that login, not the proxy pool.
-  if (env.CLAUDE_CONFIG_DIR) return { reason: 'account-home-pinned' };
+  // A placed review's account (default included · its CLAUDE_CONFIG_DIR is unset) is a direct login too.
+  if (env.CLAUDE_CONFIG_DIR || env.ELANOUS_REVIEW_CLAUDE_ACCOUNT) return { reason: 'account-home-pinned' };
   try {
     const proxy = runStatus('teamclaude', ['env', '--no-mitm'], subscriptionReviewerSpawn(spec, env).env);
     // Bun reports a missing binary as `status: undefined` (Node: null) — both mean «no teamclaude here».

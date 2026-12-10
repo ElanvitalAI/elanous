@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ENV_CEO_ALLOW_CHAT, ENV_CEO_ALLOW_SENDER, ENV_CEO_TELEGRAM_TOKEN,
-  provisionCeoIngressDestinations, startCeoChannelWiring, type CeoChannelWiring,
+  provisionCeoIngressDestinations, receiverBotTokens, startCeoChannelWiring, type CeoChannelWiring,
 } from './ceo-ingress-wiring.js';
 import { ENV_CEO_INGRESS_AUTH, ENV_CEO_INGRESS_SOCKET, wireCeoIngressEntry } from '../agent-events/ceo-ingress-entry.js';
 import { type CeoClock } from '../agent-events/ceo-ingress.js';
@@ -57,6 +57,41 @@ describe('CEO channel ingress wiring (JUD hold #121400 mustFix · OP #121505)', 
     });
     expect(wiring).toBeUndefined(); // 비활성
     expect(lines.some(([event]) => event === 'ceo-channel-inactive')).toBe(true); // 관측 줄
+  });
+
+  // TG-409-ONE-POLLER (12-06): mbp's els polled the HQ receiver's report bot with this same token —
+  // 409 every minute on the HQ and the decision-card buttons (callback_query) were eaten silently.
+  test('수신기가 쥔 봇 토큰이면 거절 — 폴링도 잠금도 시작하지 않는다', () => {
+    const lines: Array<[string, Record<string, unknown>]> = [];
+    let lockAsked = false;
+    const wiring = startCeoChannelWiring({
+      env: { [ENV_CEO_TELEGRAM_TOKEN]: '8755824181:receiver-owned' }, stateDir: mkdtempSync(join(tmpdir(), 'ceo-w-')), ws: 'test-ws',
+      receiverTokens: () => receiverBotTokens({ telegram: { enabled: true, reportChannel: { chatId: 1, botToken: '8755824181:receiver-owned' } } as never }),
+      pollLock: () => { lockAsked = true; return { ok: true, release: () => {}, path: '', tookOverStale: false }; },
+      fetchImpl: fakeTelegramFetch([]), sleep: async () => {}, log: (event, data) => { lines.push([event, data]); },
+    });
+    expect(wiring).toBeUndefined();
+    expect(lockAsked).toBe(false);
+    const refused = lines.find(([event]) => event === 'ceo-channel-refused');
+    expect(refused?.[1].botId).toBe('8755824181');
+    expect(JSON.stringify(lines)).not.toContain('receiver-owned');
+  });
+  test('같은 봇을 다른 폴러가 쥐고 있으면 거절하고 보유자를 말한다', () => {
+    const lines: Array<[string, Record<string, unknown>]> = [];
+    const wiring = startCeoChannelWiring({
+      env: { [ENV_CEO_TELEGRAM_TOKEN]: '111:ceo-only' }, stateDir: mkdtempSync(join(tmpdir(), 'ceo-w-')), ws: 'test-ws',
+      receiverTokens: () => [],
+      pollLock: () => ({ ok: false, path: '', holder: { pid: 42, host: 'mshq', label: 'telegram-run', botId: '111', startedAt: '', bootAt: 0 } }),
+      fetchImpl: fakeTelegramFetch([]), sleep: async () => {}, log: (event, data) => { lines.push([event, data]); },
+    });
+    expect(wiring).toBeUndefined();
+    const refused = lines.find(([event]) => event === 'ceo-channel-refused');
+    expect(refused?.[1].holder).toEqual({ host: 'mshq', pid: 42, label: 'telegram-run' });
+  });
+  test('receiverBotTokens — 기본 · 보고 · 채널 토큰을 한 벌로', () => {
+    expect(receiverBotTokens({ telegram: { enabled: true, botToken: 'a', reportChannel: { chatId: 1, botToken: 'b' },
+      channels: [{ name: 'main', botToken: 'a', chatId: 1 }, { name: 'x', botToken: 'c', chatId: 1 }] } as never })).toEqual(['a', 'b', 'c']);
+    expect(receiverBotTokens(undefined)).toEqual([]);
   });
 
   test('실 els 기동 경로 e2e — 가짜 텔레그램 1 → OP 턴 입력 도착 → 👀 1회(소비 시점에만)', async () => {

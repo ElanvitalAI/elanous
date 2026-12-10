@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-LANE-DOUBLE-CLAIM": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "TRAIN-LANE-DOUBLE-CLAIM: tickLand holds PRs boarded on an active train, resolveCars skips PRs with an open graph landing row, and runLandTrain drops mid-check merges without sending the bundle back."
+    }
+  }
+}

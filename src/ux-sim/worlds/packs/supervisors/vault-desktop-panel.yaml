@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: VAULT-DESKTOP-PANEL, module: src/ux-sim/sim-world/supervisors/vault-desktop-panel.ts }

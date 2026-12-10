@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-AI-CONNECT-HUB
+    module: src/ux-sim/sim-world/desktop/desktop-ai-connect-hub.ts
+  - id: DESKTOP-AI-CONNECT-HUB-2
+    module: src/ux-sim/sim-world/desktop/desktop-ai-connect-hub.ts

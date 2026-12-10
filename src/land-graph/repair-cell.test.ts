@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import { cellDoor, type ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
-import type { PrInfo, TickResult } from './land-graph.js';
+import { repairOffClassDecision, type PrInfo, type TickResult } from './land-graph.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.js';
 import { loadRepairCellPolicy, parseRepairCellPolicy, planRepairCells, repairCellPass, type RefusedPr } from './repair-cell.js';
 
@@ -160,7 +160,11 @@ describe('CONFLICT-REWORK-AUTO-DISPATCH — the cell carries goal-contract@1', (
       const events: unknown[] = [];
       const out = await simWorldScenarios[0]!.run({ seed, recorder: { event: (_k: string, v: unknown) => events.push(v) } } as never);
       expect(out).toEqual({ ok: true });
-      expect(events).toEqual([{ pr: 44000 + seed, cell: `LAND-REPAIR-${44000 + seed}`, fleetKind: 'land-repair' }, { added: 3, reused: 1, skipped: ['closed', 'older-head'] }]);
+      expect(events).toEqual([
+        { pr: 44000 + seed, cell: `LAND-REPAIR-${44000 + seed}`, fleetKind: 'land-repair' },
+        { added: 3, reused: 1, skipped: ['closed', 'older-head'] },
+        { pretsc: `LAND-REPAIR-${46000 + seed + 1}`, vanished: `LAND-REPAIR-${46000 + seed + 2}`, skipped: ['later-green', 'already-on-board'] },
+      ]);
     }
   });
 });
@@ -196,5 +200,70 @@ describe('CONFLICT-REWORK-SKIP-VERDICT — repair-lane rework verdicts (skip · 
       [rework(2101, closed.head), rework(2102, 'b'.repeat(40)), rework(2103, has.head)], prs, [], true);
     expect(out.outcomes).toEqual([{ pr: 2101, action: 'skip', why: 'PR merged' }, { pr: 2103, action: 'skip', why: 'LAND-REPAIR-2103 already on the board' }]);
     expect(added).toEqual([]);
+  });
+});
+
+describe('CONFLICT-REWORK-CLS-GAPS — a vanished head and a train-pretsc head each get a class and a cell', () => {
+  const board = (ids: string[] = []) => ({ version: '0.4.10', ids: new Set(ids) });
+  const skip = (n: number, head: string, cls: 'tsc-preflight' | 'content-vanished', action: string): TickResult['decisions'][number] =>
+    ({ pr: n, head, action: 'skip', cls, why: cls === 'tsc-preflight' ? 'repair lane: train-pretsc failed' : 'repair lane: own diff empty after merging main', next: { owner: 'author', action } });
+  test('baseline before the class: a cls-less skip is omitted — no cell', () => {
+    const p = pr(3001);
+    const bare: TickResult['decisions'][number] = { pr: 3001, head: p.head, action: 'skip', why: 'repair lane: train-pretsc failed', next: { owner: 'author', action: 'fix the standalone typecheck (repair lane case)' } };
+    const out = repairCellPass({ policy: () => P, board: () => board(), add: () => { throw new Error('must not add'); } }, [bare], new Map([[3001, p]]), [], true);
+    expect(out.outcomes).toEqual([]);
+  });
+  test('tsc-preflight and content-vanished on the current head → two LAND-REPAIR cells', () => {
+    const policy = parseRepairCellPolicy(`${YAML}  tsc-preflight: "fix the type errors"\n  content-vanished: "close the PR"\n`);
+    const a = pr(3002), b = pr(3003);
+    const added: ChecklistAddInput[] = [];
+    const out = repairCellPass({ policy: () => policy, board: () => board(), add: (_v, i) => { added.push(i); } }, [
+      skip(3002, a.head, 'tsc-preflight', 'fix the standalone typecheck (repair lane case · LAND-REPAIR cell)'),
+      skip(3003, b.head, 'content-vanished', 'close the PR (its own diff is empty after merging main · repair lane does not close it)'),
+    ], new Map([[3002, a], [3003, b]]), [], true);
+    expect(out.outcomes).toEqual([
+      { pr: 3002, id: 'LAND-REPAIR-3002', action: 'added', why: 'repair lane rework verdict (tsc-preflight) · the author is the only repairer' },
+      { pr: 3003, id: 'LAND-REPAIR-3003', action: 'added', why: 'repair lane rework verdict (content-vanished) · the author is the only repairer' },
+    ]);
+    expect(added.map(i => i.body)).toEqual([
+      expect.stringContaining('prescription: fix the type errors'),
+      expect.stringContaining('prescription: close the PR'),
+    ]);
+  });
+  test('edges: closed PR · a head that later went green (verdict on an older head) · cell already on this board → no new cell', () => {
+    const policy = parseRepairCellPolicy(`${YAML}  tsc-preflight: "fix the type errors"\n  content-vanished: "close the PR"\n`);
+    const closed = pr(3004, { state: 'CLOSED' }), green = pr(3005), has = pr(3006);
+    const added: ChecklistAddInput[] = [];
+    const out = repairCellPass({ policy: () => policy, board: () => board(['LAND-REPAIR-3006']), add: (_v, i) => { added.push(i); } }, [
+      skip(3004, closed.head, 'content-vanished', 'close the PR'),
+      skip(3005, 'd'.repeat(40), 'tsc-preflight', 'fix the standalone typecheck'),
+      skip(3006, has.head, 'tsc-preflight', 'fix the standalone typecheck'),
+    ], new Map([[3004, closed], [3005, green], [3006, has]]), [], true);
+    expect(out.outcomes).toEqual([
+      { pr: 3004, action: 'skip', why: 'PR closed' },
+      { pr: 3006, action: 'skip', why: 'LAND-REPAIR-3006 already on the board' },
+    ]);
+    expect(added).toEqual([]);
+  });
+  test('the shipped policy lists both classes', () => {
+    const s = loadRepairCellPolicy();
+    expect(s.classes['tsc-preflight']).toContain('train-pretsc');
+    expect(s.classes['content-vanished']).toContain('close');
+  });
+  test('the land tick classifies the two repair-lane rows, and those decisions become cells', () => {
+    const pre = repairOffClassDecision({ cause: 'train-pretsc', state: 'rework' });
+    const gone = repairOffClassDecision({ state: 'vanished' });
+    const semantic = repairOffClassDecision({ state: 'rework' });
+    expect(pre).toEqual({ cls: 'tsc-preflight', next: { owner: 'author', action: 'fix the standalone typecheck (repair lane case · LAND-REPAIR cell)' } });
+    expect(gone).toEqual({ cls: 'content-vanished', next: { owner: 'author', action: 'close the PR (its own diff is empty after merging main · repair lane does not close it)' } });
+    expect(semantic).toBeNull();
+    const policy = parseRepairCellPolicy(`${YAML}  tsc-preflight: "fix the type errors"\n  content-vanished: "close the PR"\n`);
+    const a = pr(3010), b = pr(3011);
+    const decisions: TickResult['decisions'] = [pre, gone].map((c, i) => {
+      const p = i === 0 ? a : b;
+      return { pr: p.number, head: p.head, action: 'skip' as const, cls: c!.cls, why: 'lane', next: c!.next };
+    });
+    const out = repairCellPass({ policy: () => policy, board: () => board(), add: () => {} }, decisions, new Map([[3010, a], [3011, b]]), [], true);
+    expect(out.outcomes.map(o => `${o.pr}:${o.action}`)).toEqual(['3010:added', '3011:added']);
   });
 });

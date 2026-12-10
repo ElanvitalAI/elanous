@@ -15,7 +15,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildFedSnapshot, type FedSources, type PaneIn } from '../../../fed-observe/snapshot.js';
-import { readLatestSnapshot, runFedSnapshotCli, saveSnapshot, savedTopBlockerLines, liveTopBlocker, snapshotDir } from '../../../fed-observe/fed-observe-cli.js';
+import { readLatestSnapshot, runFedSnapshotCli, saveSnapshot, savedTopBlockerLines, latestAnomalyBlock, liveTopBlocker, snapshotDir, topBlockerLedgerPath } from '../../../fed-observe/fed-observe-cli.js';
+import { readFedAnomalyDigest } from '../../../op-control/pulse-digest.js';
 import { renderWorldBlock, type WorldFacts } from '../../../op-world/op-world.js';
 import { lensPolicyPath } from '../../../op-world/world-lens.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -136,7 +137,7 @@ async function oneSeed(base: string, seed: number, policyText: string): Promise<
   return { row: { seed, mail: w.mail, idle: w.idle, judge: w.judge, blocks: w.blocks, climbedAt, closed: kpi.closed, closedAuto: kpi.closedAuto } };
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+const turnStateFirstScenario: SimWorldScenario = {
   id: 'OP-TURN-STATE-FIRST',
   title: 'OP-TURN-STATE-FIRST: one ranked blocker leads every OP turn and all five overview tools from one latest.json · a prescribed kind with a handler result is AUTO (result only) · no prescription / no result / grace passed → OP first action · KPI blockers closed without OP',
   async run(ctx) {
@@ -150,4 +151,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('op-turn-state-first', { rows });
     return { ok: true };
   },
-}];
+};
+
+const staleTopBlockerScenario: SimWorldScenario = {
+  id: 'OBS-STALE-TOPBLOCKER-READY-COUNT-FED',
+  title: 'A stale blocker loses its action prompt and a light refresh resumes its ledger',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'stale-blocker');
+    const fedRoot = join(root, 'state');
+    const dir = snapshotDir(fedRoot);
+    const policyText = readFileSync(lensPolicyPath(), 'utf8');
+    const now = new Date(T0.getTime() + 27 * 3_600_000);
+    const quiet = { mail: 0, idle: 0, judge: 0, blocks: 0 };
+    const old = await run(root, T0, quiet, {
+      blocks: false, clock: false, tp: { verdict: 'ready-drought', actor: 'op', sent: 0, inflight: 0 }, policyText,
+    });
+    const stale = savedTopBlockerLines({ now, dir, policyText });
+    if (old.top?.kind !== 'ready-drought' || !stale[0]?.includes('stale snapshot') || stale.join(' ').includes('FIRST action')) {
+      return fail('stale-blocker', stale.join(' '));
+    }
+    const modes: boolean[] = [];
+    const refreshed: Promise<Run>[] = [];
+    readFedAnomalyDigest({
+      latest: () => latestAnomalyBlock({ now: now.getTime(), dir }),
+      launchSnapshot: (advanced, done) => {
+        modes.push(advanced);
+        if (advanced) done(false);
+        else refreshed.push(run(root, now, quiet, { blocks: false, clock: false, tp: null, policyText }));
+      },
+    });
+    await Promise.all(refreshed);
+    const current = savedTopBlockerLines({ now, dir, policyText });
+    const ledger = readFileSync(topBlockerLedgerPath(fedRoot), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    ctx.recorder.event('blocker-refresh', { modes, stale, current, ledger });
+    if (modes.join(',') !== 'true,false' || ledger.length !== 2 || ledger[1].at !== now.toISOString() ||
+        !current[0]?.includes('Top blocker: none')) {
+      return fail('blocker-recovery', JSON.stringify({ modes, current, ledger }));
+    }
+    return { ok: true };
+  },
+};
+
+export const simWorldScenarios = [turnStateFirstScenario, staleTopBlockerScenario];

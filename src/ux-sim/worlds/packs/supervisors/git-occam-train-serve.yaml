@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GIT-OCCAM-TRAIN-SERVE
+    module: src/ux-sim/sim-world/supervisors/git-occam-train-serve.ts

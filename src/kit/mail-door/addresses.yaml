@@ -36,8 +36,10 @@ addresses:
   FED-ANALYST: { forward: GUARDIAN }
   RUN-SUPERVISOR: { forward: RUN-DOCTOR }
   AUTOPSY: { forward: RUN-DOCTOR }
-  # AUD receives requests on the existing fleet audit tick. The old address is a mail alias.
-  SUPERVISOR-AUDITOR: { forward: AUD, guide: "Send supervisor audit requests to AUD." }
+  # ALIAS-OWNER-WAKE (OP 조직 결정 12-10 15:0x): supervisor-auditor is a demoted graph body (graphs/triggers/supervisor-auditor-agent.yaml ·
+  # owner loop:judge-butler supervises: it) — no voice reads AUD. Its mail (the body's own incident posts too) goes to the owner.
+  AUD: { forward: JUDGE-BUTLER, guide: "AUD 는 강등된 감사 몸이다 — 감사 요청·사건은 주인 JUDGE-BUTLER(--to JUDGE-BUTLER)" }
+  SUPERVISOR-AUDITOR: { forward: AUD, guide: "Send supervisor audit requests to AUD (→ JUDGE-BUTLER)." }
   # COS-RENAME (CEO 11-30 07:3x «OP 비서실장도 2~3 글자로»): the OP chief of staff answers at COS (graphs/loop-agents/steward-mail
   # identity.address · `loop:steward-mail` → COS). STEWARD-MAIL is its old address — old mail, scripts and code that still post
   # there reach COS. The agent id and trigger id stay `steward-mail` (registry · KPI files · memory home).

@@ -345,10 +345,16 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
         try {
           const timeoutMs = deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000;
-          const text = await inScope(c, () => deps.stream(
+          const streamed = inScope(c, () => deps.stream(
             [{ role: 'system', content: system }, { role: 'user', content: user }],
             { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site },
           ));
+          // BD-BRAIN-BUDGET (OP 12-10 12:3x): an ACP turn (agy) that ignores its abort signal held the bottleneck doctor's brain past
+          // the whole ladder budget. With a budget, the candidate loses the race at its timeout and the ladder moves on / fails soft.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const text = deadline ? await Promise.race([streamed, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`${c.provider}/${c.model}: no answer within ${timeoutMs} ms (budget)`)), timeoutMs);
+          })]).finally(() => clearTimeout(timer)) : await streamed;
           if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
           return { text, model: `${c.provider}/${c.model}`, ...(trail.length ? { trail } : {}) };
         } catch (e) {

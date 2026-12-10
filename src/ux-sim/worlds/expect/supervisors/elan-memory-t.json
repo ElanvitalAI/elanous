@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "supervisors/ELAN-MEMORY-T": {
-      "expect": "red",
-      "reason": "ELAN-MEMORY-T-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
-      "redReason": "scaffold: scene not implemented"
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "The real exported measureMemoryT handles the repeated signature with a shorter second-pass p50, records the reaction-ratio KPI, and preserves the baseline non-target recall result."
     }
   }
 }

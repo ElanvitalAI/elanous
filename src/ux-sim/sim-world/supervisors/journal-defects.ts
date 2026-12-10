@@ -57,7 +57,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           actions: { 'end-zombie-pregate': { describe: 'd', run: target => { tries.push(target); return target === 'pregate:stuck' ? { ok: false, line: 'pid 50394 명령줄이 pregate 런처가 아니다' } : { ok: true, line: 'ended' }; } } },
         };
         const at = (i: number) => new Date(T0 + seed * MIN + i * 21 * MIN);
-        for (let i = 0; i < 6; i++) await tickAgent(card, body, r.ports, at(i));
+        for (let i = 0; i < 6; i++) await tickAgent(card, body, r.ports, at(i), { policies: card.policies });
         const stuck1 = tries.filter(t => t === 'pregate:stuck').length; const ok1 = tries.filter(t => t === 'pregate:ok').length;
         const parks1 = r.posts.filter(p => p.key.startsWith('act-parked:')).map(p => p.to);
         ctx.recorder.event('sup:jd-park', { seed, stuck: stuck1, ok: ok1, parks: parks1 });
@@ -65,8 +65,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (ok1 !== 6) return fail('starved', `seed ${seed}: healthy target acted ${ok1}× in 6 ticks (want 6)`);
         // DECISION-TIERS-COORDINATOR-OWN (#42011): act-parked is a run failure, so the card goes to RUN-DOCTOR, not the L0.
         if (JSON.stringify(parks1) !== '["RUN-DOCTOR"]') return fail('park-card', `seed ${seed}: park cards ${JSON.stringify(parks1)} (want ["RUN-DOCTOR"])`);
-        await tickAgent(card, body, r.ports, new Date(at(2).getTime() + 25 * HOUR));
-        await tickAgent(card, body, r.ports, new Date(at(2).getTime() + 25 * HOUR + 21 * MIN));
+        await tickAgent(card, body, r.ports, new Date(at(2).getTime() + 25 * HOUR), { policies: card.policies });
+        await tickAgent(card, body, r.ports, new Date(at(2).getTime() + 25 * HOUR + 21 * MIN), { policies: card.policies });
         const stuck2 = tries.filter(t => t === 'pregate:stuck').length;
         const parks2 = r.posts.filter(p => p.key.startsWith('act-parked:')).length;
         if (stuck2 !== 4) return fail('retry', `seed ${seed}: after 24 h the stuck target was tried ${stuck2 - 3}× (want exactly 1)`);
@@ -102,8 +102,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         };
         const body = createRunSupervisor({ stateRoot: root, card }, deps);
         // RUN-SUP-STALE-RECORD-CLOSE: the 3 dead records are closed first (least invasive · max_per_tick 3), the real launcher next tick
-        const rep = await tickAgent(card, body, r.ports, new Date(T0));
-        const rep2 = await tickAgent(card, body, r.ports, new Date(T0 + 21 * MIN));
+        const rep = await tickAgent(card, body, r.ports, new Date(T0), { policies: card.policies });
+        const rep2 = await tickAgent(card, body, r.ports, new Date(T0 + 21 * MIN), { policies: card.policies });
         ctx.recorder.event('sup:jd-defunct', { seed, kpi: [rep.kpi, rep2.kpi], acted: [rep.acted, rep2.acted], failed: [rep.failed, rep2.failed], kills, closed });
         if (rep.kpi !== 1) return fail('kpi', `seed ${seed}: zombie_runs ${rep.kpi} (want 1 — the 3 <defunct> records are dead records, not zombie runs)`);
         if (JSON.stringify(closed) !== '["73e4a14301e3-light","91d47e5e3274-full","1a85907c62e6-full"]') return fail('closed', `seed ${seed}: closed ${JSON.stringify(closed)}`);
@@ -139,11 +139,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         };
         const body = createAutopsy({ stateRoot: root, card }, deps);
         const failed: string[] = [];
-        for (let i = 0; i < 6; i++) failed.push(...(await tickAgent(card, body, r.ports, new Date(T0 + i * 12 * MIN))).failed);
+        for (let i = 0; i < 6; i++) failed.push(...(await tickAgent(card, body, r.ports, new Date(T0 + i * 12 * MIN), { policies: card.policies })).failed);
         ctx.recorder.event('sup:jd-cell-cap', { seed, failed, opened: [...opened] });
         if (failed.length) return fail('cap-as-failure', `seed ${seed}: failed ${JSON.stringify(failed)} (want none — the cap is a plan input)`);
         if (opened.length) return fail('over-cap', `seed ${seed}: opened ${JSON.stringify(opened)} with the day's 2 cells used`);
-        await tickAgent(card, body, r.ports, new Date(T0 + 25 * HOUR));
+        await tickAgent(card, body, r.ports, new Date(T0 + 25 * HOUR), { policies: card.policies });
         if (JSON.stringify(opened) !== '["AUTOPSY-LAND-STALE-BASE-REVERT"]') return fail('next-day', `seed ${seed}: opened ${JSON.stringify(opened)} (want ["AUTOPSY-LAND-STALE-BASE-REVERT"])`);
       }
       return { ok: true };
@@ -151,35 +151,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-JD-SILENCE',
-    title: 'silence-watch: 18 re-asks to a reader-less ORCHESTRATOR → no bell · one notice to OP a day · RES mail → GUARDIAN by the dormant reroute · a live TC with 5 requests → one bell',
+    title: 'silence-watch: 18 re-asks to a reader-less NO-TAB → no bell · one notice to OP a day · RES mail → GUARDIAN by the dormant reroute · a live HAND-13 with 5 requests → one bell',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const card = graphCard('silence-watch-agent');
         const root = join(ctx.universeRoot, `silence-s${seed}`);
         const r = rig(root, 'silence-watch', 'OP');
         const pending = new Map<number, { id: number; from: string; to: string; at: number }>();
-        for (let i = 0; i < 18; i++) pending.set(190891 + i, { id: 190891 + i, from: 'OP', to: 'ORCHESTRATOR', at: T0 - (216 - i) * MIN });
-        for (let i = 0; i < 5; i++) pending.set(191000 + i, { id: 191000 + i, from: 'OP', to: 'TC', at: T0 - (40 + i + seed) * MIN });
+        for (let i = 0; i < 18; i++) pending.set(190891 + i, { id: 190891 + i, from: 'OP', to: 'NO-TAB', at: T0 - (216 - i) * MIN });
+        for (let i = 0; i < 5; i++) pending.set(191000 + i, { id: 191000 + i, from: 'OP', to: 'HAND-13', at: T0 - (40 + i + seed) * MIN });
         pending.set(191066, { id: 191066, from: 'LAND-GRAPH', to: 'RES', at: T0 - 210 * MIN });
         const rung: Array<[string, number]> = []; const notices: Array<{ key: string; to: string; body: string }> = [];
         const deps: SilenceDeps = {
           overdue: (now, sla) => [...pending.values()].filter(m => now.getTime() - m.at >= sla * MIN).map(m => ({ id: m.id, from: m.from, to: m.to, ageMin: (now.getTime() - m.at) / MIN, summary: '[OP · re-ask] No reply yet' })),
-          readers: (_now, addrs) => new Map(addrs.map(a => [a, a === 'TC'] as const)),
-          reroute: m => (m.to === 'RES' ? 'GUARDIAN' : m.to === 'ORCHESTRATOR' ? 'OP' : null),
+          readers: (_now, addrs) => new Map(addrs.map(a => [a, a === 'HAND-13'] as const)),
+          reroute: m => (m.to === 'RES' ? 'GUARDIAN' : m.to === 'NO-TAB' ? 'OP' : null),
           stalled: () => [],
-          ring: (to, id) => { rung.push([to, id]); return true; }, // TC hears the bell but has not answered yet
+          ring: (to, id) => { rung.push([to, id]); return true; }, // HAND-13 hears the bell but has not answered yet
           post: (key, to, body) => { if (notices.some(n => n.key === key)) return null; notices.push({ key, to, body }); return 500 + notices.length; },
         };
         const body = createSilence({ stateRoot: root, card }, deps);
         let t = T0;
-        for (let i = 0; i < 12; i++) { await tickAgent(card, body, r.ports, new Date(t)); t += 5 * MIN; }
+        for (let i = 0; i < 12; i++) { await tickAgent(card, body, r.ports, new Date(t), { policies: card.policies }); t += 5 * MIN; }
         const rows = readJournal(r.memory.root, T0 - HOUR, t);
         ctx.recorder.event('sup:jd-silence', { seed, rung, notices: notices.map(n => `${n.to}|${n.key}`), rows: rows.length });
-        if (JSON.stringify(rung.map(([to]) => to)) !== '["TC"]') return fail('bells', `seed ${seed}: rung ${JSON.stringify(rung)} (want one bell to TC)`);
-        const want = ['OP|silence-bounce:ORCHESTRATOR:OP:2026-11-27', 'GUARDIAN|silence-bounce:RES:GUARDIAN:2026-11-27'];
+        if (JSON.stringify(rung.map(([to]) => to)) !== '["HAND-13"]') return fail('bells', `seed ${seed}: rung ${JSON.stringify(rung)} (want one bell to HAND-13)`);
+        const want = ['OP|silence-bounce:NO-TAB:OP:2026-11-27', 'GUARDIAN|silence-bounce:RES:GUARDIAN:2026-11-27'];
         if (JSON.stringify(notices.map(n => `${n.to}|${n.key}`).sort()) !== JSON.stringify([...want].sort())) return fail('notices', `seed ${seed}: ${JSON.stringify(notices.map(n => `${n.to}|${n.key}`))}`);
         if (!notices.find(n => n.to === 'OP')!.body.includes('18통')) return fail('notice-body', `seed ${seed}: OP notice «${notices.find(n => n.to === 'OP')!.body}» lacks 18통`);
-        if (rows.length !== 3) return fail('journal-flood', `seed ${seed}: ${rows.length} journal rows in 12 ticks (want 3: bounce ORCHESTRATOR · bounce RES · redeliver TC)`);
+        if (rows.length !== 3) return fail('journal-flood', `seed ${seed}: ${rows.length} journal rows in 12 ticks (want 3: bounce NO-TAB · bounce RES · redeliver HAND-13)`);
       }
       return { ok: true };
     },
@@ -207,7 +207,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           ring: to => { rung.push(to); return true; },
           post: () => null,
         };
-        const out = await tickAgent(card, createSilence({ stateRoot: root, card }, deps), r.ports, new Date(T0));
+        const out = await tickAgent(card, createSilence({ stateRoot: root, card }, deps), r.ports, new Date(T0), { policies: card.policies });
         ctx.recorder.event('sup:ops-sla-op', { seed, age, kpi: out.kpi, rung });
         if (out.kpi !== 2) return fail('kpi', `seed ${seed}: KPI ${out.kpi} (want 2: #7001 OP→TC ${age} min · #7003 LAND-GRAPH→JUD 41 min)`);
         if (JSON.stringify([...rung].sort()) !== '["JUD","TC"]') return fail('bells', `seed ${seed}: rung ${JSON.stringify(rung)} (want JUD · TC)`);

@@ -48,8 +48,13 @@ notice_clock_min: 240
 
 # Work bounds per computation (git calls stay small on a loaded host).
 max_nodes: 200
-merge_tree_pairs_max: 40
-symbol_heads_max: 30
+# TM-TICK-UNDER-20 (OP 12-10 13:5x KST · emergency): train-manager ticks ran past the 30-min sub-thread cap 03:43→now — the map
+# build was ~16 min of cold head-symbol diffs (30 × ~32 s · blob:none lazy fetch on a loaded HQ) then merge-tree pairs (~28 s each,
+# up to 40), so last-tick stayed at 03:37Z and every killed tick lost its unsaved rows. Both caches carry across ticks (a cached
+# head / pair is free), so a smaller per-build budget still converges — it just spends ≤ ~10 min of git per tick.
+# Structure follow-up: build the map off-tick (its own trigger · a remote host) and let the tick read the last map only.
+merge_tree_pairs_max: 12
+symbol_heads_max: 10
 fetch_heads_max: 10
 git_timeout_ms: 30000
 # FED-SNAPSHOT-SINGLE-FLIGHT (대표 12-02 load ~100): one live map per process ⊕ state root is shared this long — `fed kpi` /

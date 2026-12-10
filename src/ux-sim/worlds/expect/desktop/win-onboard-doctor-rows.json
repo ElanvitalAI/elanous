@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ONBOARD-DOCTOR-ROWS": {
+      "expect": "green",
+      "greenSince": "2026-12-10 WIN-ONBOARD-DOCTOR-NATIVE-WSL",
+      "reason": "eln doctor --onboarding on a clean synthetic Windows gives env rows and one row per tool, each with a fix or a person step; WSL without a distribution is a distribution install, not «WSL missing»."
+    },
+    "desktop/WIN-ONBOARD-DOCTOR-ROWS-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 WIN-ONBOARD-DOCTOR-NATIVE-WSL",
+      "reason": "--fix --yes runs each fix line once and never a person step; the WSL side reports agy off PATH as installed with a PATH fix and keeps the personal-Google-account note."
+    }
+  }
+}

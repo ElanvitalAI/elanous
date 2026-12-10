@@ -260,6 +260,9 @@ export interface SweepSources {
   beats: () => BeatLike[];
   panes: () => PaneLike[];
   hostRecords: () => HostLike[];
+  /** HOST-HEALTH-ONE-WRITER-GUARDIAN: each remote host probe's outcome as one observation for the guardian's one writer of
+   *  registry health (the sweep never writes health) · absent = not reported (sims). */
+  observeHost?: (host: string, ok: boolean, error: string | null) => void;
 }
 
 export interface SweepReport { at: string; scopes: Array<{ scope: string; ok: boolean; error: string | null; seen: number; appeared: number; gone: number; declared: number }>; lines: number }
@@ -346,6 +349,7 @@ export function runSweep(src: SweepSources, now: Date, opts: { by?: string; path
     let outcome: ProbeOutcome;
     try { outcome = src.probe(host, host === src.localHost); } catch (e) { outcome = { ok: false, stdout: '', error: e instanceof Error ? e.message : String(e) }; }
     const probe = outcome.ok ? parseProbe(outcome.stdout) : null;
+    if (host !== src.localHost) { try { src.observeHost?.(host, !!probe?.complete, probe?.complete ? null : outcome.error ?? 'probe output missing end marker'); } catch { /* reporting never breaks the sweep */ } }
     byId = view();
     commit(host, probe?.complete
       ? scopeEvents(byId, host, observeProbe(host, probe, now), null, HOST_SWEPT_KINDS, host, at, by)

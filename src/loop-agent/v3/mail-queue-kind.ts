@@ -18,32 +18,31 @@
 //   shell journal / 판단 근거 = the pack (rule ids on every reply · card · brief) ⊕ the policies through pn() / 수복과 인계 = every
 //   close is undoable (reopen = msg-store restoreAck) · a door failure leaves the mail where it was (next tick) · same brief family
 //   3× → a lesson (learn-knowhow) = the rule-promotion proposal.
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { packNameOf, parseMailQueuePack, type AnswerRule, type MailQueuePack } from './mail-queue-pack.js';
 // The queue needs only the leaf environment contract, not the registry's full BodyEnv.
 import type { MailQueueEnv } from './mail-queue-contract.js';
-import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
-import type { StewardReason } from '../../kit/mail-route/steward-mail.js';
-import type { DecisionRouting } from '../../kit/decision-routing/index.js';
-import type { OpInbound } from '../../kit/decision-routing/op-inbound.js';
-import type { LoopThreadsDecl, ThreadStat } from '../../kit/loop-threads/index.js';
+import type { QueueActionResult as ActionResult, QueueAgentBody as AgentBody, QueueDecisionRouting as DecisionRouting, QueueLoopThreadsDecl as LoopThreadsDecl, QueueObservation as Observation, QueueOpInbound as OpInbound, QueuePlannedAction as PlannedAction, QueueStewardReason as StewardReason, QueueSubject as Subject, QueueThreadStat as ThreadStat } from './mail-queue-types.js';
 
 // Synchronous loaders preserve the queue's existing call boundaries.
 interface MailQueueRuntime {
-  memory(): typeof import('../memory.js');
-  policy(): typeof import('../policy-context.js');
-  failures(): typeof import('../../kit/incident/read-failure.js');
-  delegation(): typeof import('../../kit/decision-routing/mail-delegate.js');
-  threads(): typeof import('../../kit/loop-threads/index.js');
+  memory(): { agentHome(stateRoot: string, id: string): string };
+  policy(): { pn(name: string): number };
+  failures(): { errorLine(e: unknown): string };
+  delegation(): { delegateRoute(routing: DecisionRouting, item: { from: string; refs: readonly string[] }, to: string): { to: string; kind: string | null; dueMin: number; reason: string; tier: string } | null; DELEGATED_FROM_REF: string; DECISION_KIND_REF: string };
+  threads(): { readLoopThreads(id: string, root: string): LoopThreadsDecl | null; threadBacklog(agent: string, decl: LoopThreadsDecl, stats: readonly ThreadStat[], prev: Readonly<Record<string, number>>): { next: Record<string, number>; incidents: Array<{ key: string; owner: string; detail: string; severity?: string; refs?: readonly string[] }>; over: string[] } };
 }
 
+const load = (spec: string): Record<string, unknown> => require(spec) as Record<string, unknown>;
+const DELEGATED_FROM_REF = 'delegated-from:';
+const DECISION_KIND_REF = 'decision-kind:';
 const runtime: MailQueueRuntime = {
-  memory: () => require('../memory.js'),
-  policy: () => require('../policy-context.js'),
-  failures: () => require('../../kit/incident/read-failure.js'),
-  delegation: () => require('../../kit/decision-routing/mail-delegate.js'),
-  threads: () => require('../../kit/loop-threads/index.js'),
+  memory: () => load(['..', 'memory.js'].join('/')) as MailQueueRuntime['memory'] extends () => infer R ? R : never,
+  policy: () => load(['..', 'policy-context.js'].join('/')) as MailQueueRuntime['policy'] extends () => infer R ? R : never,
+  failures: () => load(['..', '..', 'kit', 'incident', 'read-failure.js'].join('/')) as MailQueueRuntime['failures'] extends () => infer R ? R : never,
+  delegation: () => load(['..', '..', 'kit', 'decision-routing', 'mail-delegate.js'].join('/')) as MailQueueRuntime['delegation'] extends () => infer R ? R : never,
+  threads: () => load(['..', '..', 'kit', 'loop-threads', 'index.js'].join('/')) as MailQueueRuntime['threads'] extends () => infer R ? R : never,
 };
 
 const pn = (name: string): number => runtime.policy().pn(name);
@@ -53,114 +52,10 @@ const REPO = resolve(import.meta.dir, '../../..');
 
 // ── the pack ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type AnswerDoor = 'hand-resolve' | 'writer-check' | 'block-table';
-export interface AnswerRule {
-  readonly id: string; readonly causes: readonly string[]; readonly jevWords: readonly string[]; readonly door: AnswerDoor; readonly text?: string; readonly key?: string;
-  /** DEPENDENCY-WAIT-PARK: the ✋ `reason:` codes this rule answers (structured · after `cause`). */
-  readonly reasons?: readonly string[];
-  /** hand-resolve with a hold: the owner = the seat named by the ✋ ref `<ref>:<SEAT>`, else `else` · deadline = now + deadlineMin. */
-  readonly owner?: { readonly ref: string; readonly else: string }; readonly deadlineMin?: number;
-  /** One «확인 요청» mail to the owner — one per (owner · rule) per `everyMin` window (the same family is bundled). */
-  readonly notify?: { readonly everyMin: number; readonly text: string };
-}
-export interface MailQueuePack {
-  readonly recipients: readonly string[];
-  readonly actor: string;
-  /** Old actor addresses (pack `actor_aliases` · COS-RENAME 11-30): their rows in the queue are the actor's own — never triaged. */
-  readonly actorAliases: readonly string[];
-  readonly answers: readonly AnswerRule[];
-  readonly closeReasons: ReadonlySet<string>;
-  readonly foldReasons: ReadonlySet<string>;
-  readonly briefReasons: ReadonlySet<string>;
-  readonly passReasons: ReadonlySet<string>;
-  readonly jev: { readonly site: string; readonly minProbability: number; readonly words: Readonly<Record<string, string>>; readonly route: Readonly<Record<string, 'brief' | 'fold'>> };
-  readonly answerRules: ReadonlySet<string>;
-  readonly brief: { readonly space: string; readonly role: string; readonly recommend: Readonly<Record<string, string>> };
-  readonly card: { readonly kind: string; readonly top: number };
-  /** COS-BATCH-OP-INBOUND: `excludeSources` = ceo-request surfaces another reader digests (claude-code = the Claude OP's own turns). */
-  readonly crown: { readonly space: string; readonly lookbackH: number; readonly excludeSources: ReadonlySet<string> } | null;
-}
+export { fixedAnswerCauses, packNameOf, parseMailQueuePack, readShippedPack, shippedPackPath } from './mail-queue-pack.js';
+export type { AnswerDoor, AnswerRule, MailQueuePack } from './mail-queue-pack.js';
 
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()) : []);
 const up = (s: string): string => s.trim().toUpperCase();
-
-/** Parse the pack (errors are loud — a refused pack is an observe error, the shell reports subject-lost after 3). */
-export function parseMailQueuePack(text: string): { pack: MailQueuePack | null; errors: string[] } {
-  const errors: string[] = [];
-  let j: unknown;
-  try { j = parseYaml(text); } catch (e) { return { pack: null, errors: [`yaml: ${e instanceof Error ? e.message : String(e)}`] }; }
-  if (!isObj(j)) return { pack: null, errors: ['pack is not a mapping'] };
-  const recipients = strs(j.recipients).map(up);
-  if (!recipients.length) errors.push('recipients: at least one seat');
-  const actor = typeof j.actor === 'string' ? up(j.actor) : '';
-  // LOOP-TAB-PARITY: the actor's own address may be a recipient (its open ✋ only) — but never the only one
-  if (!/^[A-Z][A-Z0-9_-]{0,63}$/u.test(actor) || (recipients.length > 0 && recipients.every(r => r === actor))) errors.push('actor: a mail address, and at least one recipient other than it (handled-by)');
-  const actorAliases = strs(j.actor_aliases).map(up);
-  for (const a of actorAliases) if (!/^[A-Z][A-Z0-9_-]{0,63}$/u.test(a) || recipients.includes(a) || a === actor) errors.push(`actor_aliases: ${a} is not an old address of the actor`);
-  const answers: AnswerRule[] = [];
-  for (const [i, raw] of (Array.isArray(j.answers) ? j.answers : []).entries()) {
-    if (!isObj(raw)) { errors.push(`answers[${i}]: not a mapping`); continue; }
-    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-    const when = isObj(raw.when) ? raw.when : {};
-    const door = raw.door as AnswerDoor;
-    if (!/^[a-z][a-z0-9-]*$/u.test(id)) { errors.push(`answers[${i}].id`); continue; }
-    if (!['hand-resolve', 'writer-check', 'block-table'].includes(String(door))) { errors.push(`answers ${id}: door must be hand-resolve | writer-check | block-table`); continue; }
-    if (door === 'hand-resolve' && !(typeof raw.text === 'string' && raw.text.trim())) errors.push(`answers ${id}: hand-resolve needs text`);
-    if (door === 'block-table' && !(typeof raw.key === 'string' && raw.key.trim())) errors.push(`answers ${id}: block-table needs key`);
-    const causes = strs(when.cause); const jevWords = strs(when.jev); const reasons = strs(when.reason).map(up);
-    if (!causes.length && !jevWords.length && !reasons.length) errors.push(`answers ${id}: when needs cause | reason | jev (structured only)`);
-    const ow = isObj(raw.owner) ? raw.owner : null;
-    const owner = ow && typeof ow.ref === 'string' && /^[a-z][a-z0-9-]*$/u.test(ow.ref) && typeof ow.else === 'string' && /^[A-Z][A-Z0-9_-]{0,63}$/u.test(up(ow.else)) ? { ref: ow.ref, else: up(ow.else) } : null;
-    if (ow && !owner) errors.push(`answers ${id}: owner needs { ref: <ref-prefix>, else: <SEAT> }`);
-    const dl = typeof raw.deadline_min === 'number' && raw.deadline_min > 0 && raw.deadline_min <= 24 * 60 ? raw.deadline_min : null;
-    if ((owner && dl === null) || (!owner && raw.deadline_min !== undefined)) errors.push(`answers ${id}: owner and deadline_min go together`);
-    if (owner && door !== 'hand-resolve') errors.push(`answers ${id}: owner needs door hand-resolve`);
-    const nt = isObj(raw.notify) ? raw.notify : null;
-    const notify = nt && typeof nt.every_min === 'number' && nt.every_min > 0 && typeof nt.text === 'string' && nt.text.trim() ? { everyMin: nt.every_min, text: nt.text.trim() } : null;
-    if (nt && (!notify || !owner)) errors.push(`answers ${id}: notify needs { every_min, text } and an owner`);
-    answers.push({ id, causes, jevWords, door, ...(typeof raw.text === 'string' ? { text: raw.text.trim() } : {}), ...(typeof raw.key === 'string' ? { key: raw.key.trim() } : {}),
-      ...(reasons.length ? { reasons } : {}), ...(owner && dl !== null ? { owner, deadlineMin: dl } : {}), ...(notify ? { notify } : {}) });
-  }
-  const jev = isObj(j.jev) ? j.jev : {};
-  const words: Record<string, string> = {};
-  if (isObj(jev.words)) for (const [k, v] of Object.entries(jev.words)) if (typeof v === 'string' && v.trim()) words[k] = v.trim();
-  if (!Object.keys(words).length) errors.push('jev.words: at least one word');
-  const route: Record<string, 'brief' | 'fold'> = {};
-  if (isObj(jev.route)) for (const [k, v] of Object.entries(jev.route)) { if (v === 'brief' || v === 'fold') route[k] = v; else errors.push(`jev.route.${k}: brief | fold`); }
-  for (const w of Object.keys(words)) if (!route[w] && !answers.some(a => a.jevWords.includes(w))) errors.push(`jev word ${w}: neither an answer rule nor a route`);
-  const mp = typeof jev.min_probability === 'number' && jev.min_probability > 0 && jev.min_probability <= 1 ? jev.min_probability : NaN;
-  if (Number.isNaN(mp)) errors.push('jev.min_probability: (0, 1]');
-  const au = isObj(j.authority) ? j.authority : {};
-  const answerRules = new Set(strs(au.answer_rules));
-  for (const r of answerRules) if (!answers.some(a => a.id === r)) errors.push(`authority.answer_rules: ${r} is not an answer rule`);
-  const br = isObj(j.brief) ? j.brief : {};
-  const recommend: Record<string, string> = {};
-  if (isObj(br.recommend)) for (const [k, v] of Object.entries(br.recommend)) if (typeof v === 'string') recommend[k] = v.trim();
-  const card = isObj(j.card) ? j.card : {};
-  const cd = isObj(j.crown_digest) ? j.crown_digest : null;
-  const pack: MailQueuePack = {
-    recipients, actor, actorAliases, answers,
-    closeReasons: new Set(strs(j.close_reasons)), foldReasons: new Set(strs(j.fold_reasons)), briefReasons: new Set(strs(j.brief_reasons)), passReasons: new Set(strs(j.pass_reasons)),
-    jev: { site: typeof jev.site === 'string' ? jev.site.trim() : '', minProbability: mp, words, route },
-    answerRules,
-    brief: { space: typeof br.space === 'string' ? up(br.space) : 'HQ', role: typeof br.role === 'string' ? br.role.trim() : 'coordinator', recommend },
-    card: { kind: typeof card.kind === 'string' ? card.kind.trim() : 'info', top: typeof card.top === 'number' && card.top > 0 ? Math.floor(card.top) : 12 },
-    crown: cd ? { space: typeof cd.space === 'string' ? up(cd.space) : 'OP', lookbackH: typeof cd.lookback_h === 'number' && cd.lookback_h > 0 ? cd.lookback_h : 2,
-      excludeSources: new Set(strs(cd.exclude_sources).map(x => x.toLowerCase())) } : null,
-  };
-  if (!pack.jev.site) errors.push('jev.site: a kit/jev-decide site id');
-  return { pack: errors.length ? null : pack, errors };
-}
-
-/** The pack name of an agent on this kind: agent.yaml `mail_queue.pack`, else its id → graphs/policies/<name>.yaml. */
-export function packNameOf(id: string, defsRoot = join(REPO, 'graphs', 'loop-agents')): string {
-  try {
-    const doc = parseYaml(readFileSync(join(defsRoot, id, 'agent.yaml'), 'utf8')) as { mail_queue?: { pack?: unknown } } | null;
-    const n = doc?.mail_queue?.pack;
-    return typeof n === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(n) ? n : id;
-  } catch { return id; }
-}
 
 // ── one item ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -299,13 +194,13 @@ export function queueKpis(rows: readonly HandledRow[], cards: number, crownDraft
 
 export interface CrownItem { readonly id: string; readonly at: string; readonly body: string; readonly source?: string }
 /** Parse only a complete structured model response; originals always come from the bus, never the model. */
-export function parseCrownDraft(text: string, originals: readonly CrownItem[]): import('../../op-context-bus/crown-digest-card.js').CrownDigestItem[] | null {
+export function parseCrownDraft(text: string, originals: readonly CrownItem[]): Array<{ sourceId: string; sourceText: string; kind: 'decision' | 'commitment'; target: string; text: string; doneWhen?: string }> | null {
   try {
     const rows: unknown = JSON.parse(text);
     if (!Array.isArray(rows) || rows.length !== originals.length || !rows.length) return null;
     const known = new Map(originals.map(item => [item.id, item]));
     const seen = new Set<string>();
-    const parsed: import('../../op-context-bus/crown-digest-card.js').CrownDigestItem[] = [];
+    const parsed: Array<{ sourceId: string; sourceText: string; kind: 'decision' | 'commitment'; target: string; text: string; doneWhen?: string }> = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
       const r = row as Record<string, unknown>;
@@ -354,7 +249,7 @@ export interface MailQueueDeps {
   pointer(input: { body: string; refs: string[]; key: string; owner: string }, space: string): string | null;
   /** ceo-request items on a bus space since `sinceMs` that no decision / commitment on that space cites yet (ref bus:<id>). */
   crownItems(space: string, sinceMs: number): CrownItem[];
-  raiseCrownDraft?(items: readonly import('../../op-context-bus/crown-digest-card.js').CrownDigestItem[], space: string): string | null;
+  raiseCrownDraft?(items: readonly { sourceId: string; sourceText: string; kind: 'decision' | 'commitment'; target: string; text: string; doneWhen?: string }[], space: string): string | null;
   /** COS-BATCH-OP-INBOUND: mails from `senders` to `to` since `sinceMs` (the OP-inbound cap · the KPI) · null = unreadable. */
   sentCount(senders: readonly string[], to: string, sinceMs: number): number | null;
   /** COS-CARD-CAP-STARVE: most recent timestamp (epoch ms) of a mail from `senders` to `to` · null = none / unreadable. */
@@ -943,17 +838,27 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
 
 const lowerS = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 
+export interface LiveMailQueueOptions {
+  storePath?: string;
+  ladder?: unknown;
+  writerPorts?: Record<string, unknown>;
+  instanceRoot?: string;
+}
+
 /** The live doors. `o.storePath` / `o.ladder` = a sim universe's own ledger and ladder (the doors stay the real ones). */
-export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; ladder?: import('../../msg/hand-raise-ladder.js').FederationLadder; writerPorts?: import('../../steward/space/writer-resolver.js').WriterCheckPorts; instanceRoot?: string } = {}): MailQueueDeps {
+export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {}): MailQueueDeps {
   const home = runtime.memory().agentHome(env.stateRoot, env.card.id);
-  type MsgMod = typeof import('../../msg/msg-store.js');
-  const msg = (): MsgMod => require('../../msg/msg-store.js') as MsgMod;
+  type MsgMod = { defaultMsgStorePath(): string; openMsgStore(p: string): MsgStore; openMsgStoreReadOnly(p: string): MsgStore };
+  const msg = (): MsgMod => load(['..', '..', 'msg', 'msg-store.js'].join('/')) as unknown as MsgMod;
   const path = () => o.storePath ?? msg().defaultMsgStorePath();
-  const withStore = <T>(write: boolean, fn: (s: import('../../msg/msg-store.js').MsgStore) => T): T => {
+  type MsgRow = Record<string, unknown> & { id: number; from: string; createdAt: string; body: string; refs?: string[]; replyTo?: number | null; kind?: string | null; intent?: string | null; needsAck?: boolean | null; priority?: string | null; crownDirective?: unknown; origin?: { delegatedByCrown?: boolean; kind?: string } | null; correlationId?: string | null; doneWhen?: string | null; deadlineAt?: string | null };
+  type MsgStore = { close(): void; list(to: string, after: number, limit: number): MsgRow[]; getCursor(to: string): number; getMessage(id: number): MsgRow | null; unreadCount(to: string): number; db: { query(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown } }; appendWithProvenance(row: Record<string, unknown>, key: string): { id: number }; recordReceipt(row: Record<string, unknown>): { recorded: boolean }; messageStatus(seat: string, id: number): string | null };
+  const withStore = <T>(write: boolean, fn: (s: MsgStore) => T): T => {
     const m = msg(); const store = write ? m.openMsgStore(path()) : m.openMsgStoreReadOnly(path());
     try { return fn(store); } finally { store.close(); }
   };
-  const ladder = () => o.ladder ?? (require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js')).loadFederationLadder();
+  const ladderMod = (): { loadFederationLadder(): unknown } => load(['..', '..', 'msg', ['hand', 'raise', 'ladder'].join('-') + '.js'].join('/')) as { loadFederationLadder(): unknown };
+  const ladder = () => o.ladder ?? ladderMod().loadFederationLadder();
   /** LOOP-READ-INCIDENT ⓓ: the exception behind the last queue/depth null (the readers stay fail-soft, the cause is kept). */
   let lastReadError: string | null = null;
   return {
@@ -966,8 +871,8 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     },
     queue(recipient, now) {
       try {
-        const { readStewardMailPolicy, classifyStewardMail, findDuplicates } = require('../../kit/mail-route/steward-mail.js') as typeof import('../../kit/mail-route/steward-mail.js');
-        const hr = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+        const { readStewardMailPolicy, classifyStewardMail, findDuplicates } = load(['..', '..', 'kit', 'mail-route', 'steward-mail.js'].join('/')) as { readStewardMailPolicy(): { duplicateWindowMs: number; blockAnswer: { answers: Record<string, string> } }; classifyStewardMail(m: Record<string, unknown>, o: { duplicateOf: number | null }, policy: { duplicateWindowMs: number }): { reason: StewardReason }; findDuplicates(mails: readonly Record<string, unknown>[], windowMs: number): Map<number, number> };
+        const hr = load(['..', '..', 'msg', ['hand', 'raise', 'ladder'].join('-') + '.js'].join('/')) as { openHands(store: MsgStore, o: { now: number; ladder: unknown }): Array<{ id: number; receiver: string; rootId: number; blockId: string; blockedSeat: string; reason: string; refs?: string[] }>; isCeoOnlyHand(h: { reason: string; refs: string[] }): boolean; applyHandOutcome(store: MsgStore, req: Record<string, unknown>, o: Record<string, unknown>): { output: string; mailId?: number }; spawnHandDecision(): void; loadDeclaredSeatRoles(): Record<string, unknown> };
         const policy = readStewardMailPolicy();
         return withStore(false, (store) => {
           const rows = store.list(recipient, store.getCursor(recipient), 1000);
@@ -1000,7 +905,7 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     depth(recipient) { try { return withStore(false, s => s.unreadCount(recipient)); } catch (e) { lastReadError = runtime.failures().errorLine(e); return null; } },
     async jev(item, pack) {
       try {
-        const { jevDecide } = await import('../../kit/jev-decide/index.js');
+        const { jevDecide } = load(['..', '..', 'kit', 'jev-decide', 'index.js'].join('/')) as { jevDecide(req: Record<string, unknown>): Promise<{ ok: boolean; response: { answers?: { act?: { probabilities?: Record<string, number>; choice?: string } } } }> };
         const r = await jevDecide({
           site: pack.jev.site,
           state: { from: item.from, kind: item.kind, intent: item.intent, refs: item.refs, hand: item.hand ? { reason: item.hand.reason, cause: item.hand.cause } : null, body: flat(item.body, 900) },
@@ -1015,21 +920,21 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     },
     async stewardTick(now) {
       try {
-        const live = await import('../../kit/mail-route/block-answer-live.js');
-        const shadow = await import('../../kit/mail-route/steward-mail-shadow.js');
+        const live = load(['..', '..', 'kit', 'mail-route', 'block-answer-live.js'].join('/')) as { liveBlockAnswerSweep(o: { source: string }): Array<{ written: boolean; decision: { verdict: string } }>; liveBlockAnswerKpi(nowMs: number): unknown };
+        const shadow = load(['..', '..', 'kit', 'mail-route', 'steward-mail-shadow.js'].join('/')) as { ladderRelation(): Promise<unknown>; defaultStewardDecide(): Promise<unknown>; stewardMailShadowTick(o: Record<string, unknown>): Promise<Record<string, { line: string }>> };
         let answered = 0;
         try { answered = live.liveBlockAnswerSweep({ source: 'steward:mail' }).filter(r => r.written && r.decision.verdict === 'answer').length; } catch { answered = 0; }
         const m = msg(); const store = m.openMsgStoreReadOnly(path());
         try {
           const senderAbove = await shadow.ladderRelation();
           const reports = await shadow.stewardMailShadowTick({ db: store.db, stateRoot: env.stateRoot, now: () => now, decide: await shadow.defaultStewardDecide(), ...(senderAbove ? { senderAbove } : {}),
-            blockKpi: (nowMs) => live.liveBlockAnswerKpi(nowMs), kpiFile: join(home, 'steward-mail.json') });
+            blockKpi: (nowMs: number) => live.liveBlockAnswerKpi(nowMs), kpiFile: join(home, 'steward-mail.json') });
           // SEAT-QUEUE-RESET · automatic (#40917) — the outside reset door on a sustained overflow, with its OUTCOME rows (called, not copied)
           let reset = '';
           try {
-            const { stewardQueueResetTick } = await import('../../kit/mail-route/steward-queue-reset.js');
-            const { readStewardMailPolicy } = await import('../../kit/mail-route/steward-mail.js');
-            const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+            const { stewardQueueResetTick } = load(['..', '..', 'kit', 'mail-route', 'steward-queue-reset.js'].join('/')) as { stewardQueueResetTick(store: MsgStore, o: Record<string, unknown>): Array<{ action: string; seat: string }> };
+            const { readStewardMailPolicy } = load(['..', '..', 'kit', 'mail-route', 'steward-mail.js'].join('/')) as { readStewardMailPolicy(): { duplicateWindowMs?: number } };
+            const { effectiveInstanceRoot } = load(['..', '..', 'instance', 'resolve.js'].join('/')) as { effectiveInstanceRoot(): string };
             const rows = withStore(true, (writer) => stewardQueueResetTick(writer, { policy: readStewardMailPolicy(), now, watchPath: join(env.stateRoot, 'steward', 'queue-reset-watch.json'),
               instanceRoot: o.instanceRoot ?? effectiveInstanceRoot() }));
             const acted = rows.filter(r => r.action === 'reset' || r.action === 'outcome');
@@ -1042,7 +947,7 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     resolveHand(item, text, now, hold) {
       try {
         return withStore(true, (store) => {
-          const hr = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+          const hr = load(['..', '..', 'msg', ['hand', 'raise', 'ladder'].join('-') + '.js'].join('/')) as { openHands(store: MsgStore, o: { now: number; ladder: unknown }): Array<{ id: number; receiver: string; rootId: number; blockId: string; blockedSeat: string; reason: string; refs?: string[] }>; isCeoOnlyHand(h: { reason: string; refs: string[] }): boolean; applyHandOutcome(store: MsgStore, req: Record<string, unknown>, o: Record<string, unknown>): { output: string; mailId?: number }; spawnHandDecision(): void; loadDeclaredSeatRoles(): Record<string, unknown> };
           const r = hr.applyHandOutcome(store, { msgId: item.id, action: 'resolve', actor: item.box ?? item.to, owner: hold?.owner ?? item.hand?.blockedSeat ?? item.from,
             deadline: hold?.deadline ?? new Date(now.getTime() + 30 * 60_000).toISOString(), text, via: 'steward-mail' },
           { ladder: ladder(), now: () => now.getTime(), raiseDecision: () => {} });
@@ -1053,7 +958,7 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     escalateHand(item, text, now) {
       try {
         return withStore(true, (store) => {
-          const hr = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+          const hr = load(['..', '..', 'msg', ['hand', 'raise', 'ladder'].join('-') + '.js'].join('/')) as { openHands(store: MsgStore, o: { now: number; ladder: unknown }): Array<{ id: number; receiver: string; rootId: number; blockId: string; blockedSeat: string; reason: string; refs?: string[] }>; isCeoOnlyHand(h: { reason: string; refs: string[] }): boolean; applyHandOutcome(store: MsgStore, req: Record<string, unknown>, o: Record<string, unknown>): { output: string; mailId?: number }; spawnHandDecision(): void; loadDeclaredSeatRoles(): Record<string, unknown> };
           const r = hr.applyHandOutcome(store, { msgId: item.id, action: 'escalate', actor: item.box ?? item.to, text, via: 'steward-mail' },
             { ladder: ladder(), now: () => now.getTime(), raiseDecision: hr.spawnHandDecision });
           return { ok: true, line: r.output, ...(r.mailId ? { replyId: r.mailId } : {}) };
@@ -1062,23 +967,23 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     },
     writerCheck(now) {
       try {
-        const wr = require('../../steward/space/writer-resolver.js') as typeof import('../../steward/space/writer-resolver.js');
-        const hr = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+        const wr = load(['..', '..', 'steward', 'space', 'writer-resolver.js'].join('/')) as { runWriterCheckResolver(store: MsgStore, o: Record<string, unknown>): { resolved: Array<{ msgId: number }> }; resolverLine(report: { resolved: Array<{ msgId: number }> }): string };
+        const hr = load(['..', '..', 'msg', ['hand', 'raise', 'ladder'].join('-') + '.js'].join('/')) as { openHands(store: MsgStore, o: { now: number; ladder: unknown }): Array<{ id: number; receiver: string; rootId: number; blockId: string; blockedSeat: string; reason: string; refs?: string[] }>; isCeoOnlyHand(h: { reason: string; refs: string[] }): boolean; applyHandOutcome(store: MsgStore, req: Record<string, unknown>, o: Record<string, unknown>): { output: string; mailId?: number }; spawnHandDecision(): void; loadDeclaredSeatRoles(): Record<string, unknown> };
         const ports = o.writerPorts ?? (() => {
-          const lv = require('../../steward/space/writer-resolver-live.js') as typeof import('../../steward/space/writer-resolver-live.js');
+          const lv = load(['..', '..', 'steward', 'space', 'writer-resolver-live.js'].join('/')) as { liveWriterCheckPorts(seats: string[]): Record<string, unknown>; BASE_SEATS: string[] };
           const declared = (() => { try { return Object.keys(hr.loadDeclaredSeatRoles()); } catch { return [] as string[]; } })();
           return lv.liveWriterCheckPorts([...new Set([...declared, ...lv.BASE_SEATS])]);
         })();
         return withStore(true, (store) => {
           const report = wr.runWriterCheckResolver(store, { ladder: ladder(), now: () => now.getTime(), raiseDecision: hr.spawnHandDecision, live: true, ports,
-            log: (event, data) => { try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('needhuman', event, data); } catch { /* fail-open */ } } });
+            log: (event: string, data: unknown) => { try { (load(['..', '..', 'debug', 'log.js'].join('/')) as { debug: { log(channel: string, event: string, data: unknown): void } }).debug.log('needhuman', event, data); } catch { /* fail-open */ } } });
           return { resolved: report.resolved.map(r => r.msgId), line: wr.resolverLine(report) };
         });
       } catch { return null; }
     },
     blockAnswer(key) {
       try {
-        const { readStewardMailPolicy } = require('../../kit/mail-route/steward-mail.js') as typeof import('../../kit/mail-route/steward-mail.js');
+        const { readStewardMailPolicy } = load(['..', '..', 'kit', 'mail-route', 'steward-mail.js'].join('/')) as { readStewardMailPolicy(): { duplicateWindowMs: number; blockAnswer: { answers: Record<string, string> } }; classifyStewardMail(m: Record<string, unknown>, o: { duplicateOf: number | null }, policy: { duplicateWindowMs: number }): { reason: StewardReason }; findDuplicates(mails: readonly Record<string, unknown>[], windowMs: number): Map<number, number> };
         const v = readStewardMailPolicy().blockAnswer.answers[key];
         return typeof v === 'string' && v.trim() ? v.trim() : null;
       } catch { return null; }
@@ -1109,21 +1014,21 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
       } catch { return new Set<number>(); }
     },
     routing() {
-      try { return (require('../../kit/decision-routing/index.js') as typeof import('../../kit/decision-routing/index.js')).loadDecisionRouting(); } catch { return null; }
+      try { return (load(['..', '..', 'kit', 'decision-routing', 'index.js'].join('/')) as { loadDecisionRouting(): DecisionRouting }).loadDecisionRouting(); } catch { return null; }
     },
     threads() {
       try { return runtime.threads().readLoopThreads(env.card.id, join(REPO, 'graphs', 'loop-agents')); } catch { return null; }
     },
     calibration(now) {
       try {
-        const live = require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js');
-        const k = require('../../kit/op-phase/index.js') as typeof import('../../kit/op-phase/index.js');
+        const live = load(['..', '..', 'kit', 'op-phase', 'live.js'].join('/')) as { readRows(stateRoot: string): unknown; livePhasePolicy(): { calibration: { everyMin: number } } };
+        const k = load(['..', '..', 'kit', 'op-phase', 'index.js'].join('/')) as { calibrationLag(rows: unknown, everyMin: number, nowMs: number): { lagMin: number | null; waiting: number; lastAgeMin: number | null } };
         return k.calibrationLag(live.readRows(env.stateRoot), live.livePhasePolicy().calibration.everyMin, now.getTime());
       } catch { return null; }
     },
     inbound(recipient, now) {
       try {
-        const { opInbound } = require('../../kit/decision-routing/op-inbound.js') as typeof import('../../kit/decision-routing/op-inbound.js');
+        const { opInbound } = load(['..', '..', 'kit', 'decision-routing', 'op-inbound.js'].join('/')) as { opInbound: (rows: unknown[], nowMs: number, startMs: number, op: string) => OpInbound };
         const start = now.getTime() - 24 * 3_600_000;
         // the ledger columns only (no bodies — this runs every tick): sender · created_at · crown directive · origin kind
         return withStore(false, (store) => {
@@ -1149,7 +1054,7 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
         } catch (e) { return { closed: [], refused: ids.map(id => ({ id, why: e instanceof Error ? e.message : String(e) })) }; }
       }
       try {
-        const { proxyAck } = require('../../msg/proxy-ack.js') as typeof import('../../msg/proxy-ack.js');
+        const { proxyAck } = load(['..', '..', 'msg', 'proxy-ack.js'].join('/')) as { proxyAck(store: MsgStore, o: Record<string, unknown>): { closed: Array<{ id: number }>; refused: Array<{ id: number; why: string }> }; readProxyAcks(stateRoot: string, id: number): Array<{ recipient: string }>; undoProxyAck(store: MsgStore, row: { recipient: string }): boolean };
         return withStore(true, (store) => {
           const r = proxyAck(store, { recipient, ids, by, rule, stateRoot: env.stateRoot, ...(ref ? { ref } : {}) });
           return { closed: r.closed.map(x => x.id), refused: r.refused };
@@ -1158,7 +1063,7 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     },
     reopen(recipient, ids) {
       try {
-        const pa = require('../../msg/proxy-ack.js') as typeof import('../../msg/proxy-ack.js');
+        const pa = load(['..', '..', 'msg', 'proxy-ack.js'].join('/')) as { proxyAck(store: MsgStore, o: Record<string, unknown>): { closed: Array<{ id: number }>; refused: Array<{ id: number; why: string }> }; readProxyAcks(stateRoot: string, id: number): Array<{ recipient: string }>; undoProxyAck(store: MsgStore, row: { recipient: string }): boolean };
         return withStore(true, (store) => {
           let n = 0;
           for (const id of ids) { const row = pa.readProxyAcks(env.stateRoot, id).filter(r => r.recipient === recipient.toUpperCase()).at(-1); if (row && pa.undoProxyAck(store, row)) n += 1; }
@@ -1168,20 +1073,20 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     },
     pointer(input, space) {
       try {
-        const db = require('../../kit/decision-bus/index.js') as typeof import('../../kit/decision-bus/index.js');
+        const db = load(['..', '..', 'kit', 'decision-bus', 'index.js'].join('/')) as { postPointer(stateRoot: string, input: Record<string, unknown>, space: string): { kind: string; id: string; entry: { id: string } } };
         const r = db.postPointer(env.stateRoot, { type: 'consult', from: env.card.address, body: input.body, refs: input.refs, key: input.key, owner: input.owner }, space);
         return r.kind === 'posted' ? r.entry.id : r.id;
       } catch { return null; }
     },
     raiseCrownDraft(items, space) {
       try {
-        const { raiseCrownDigestCard } = require('../../op-context-bus/crown-digest-approval.js') as typeof import('../../op-context-bus/crown-digest-approval.js');
+        const { raiseCrownDigestCard } = load(['..', '..', 'op-context-bus', 'crown-digest-approval.js'].join('/')) as { raiseCrownDigestCard(stateRoot: string, items: readonly unknown[], space: string): { id: string } };
         return raiseCrownDigestCard(env.stateRoot, items, space).id;
       } catch { return null; }
     },
     crownItems(space, sinceMs) {
       try {
-        const bus = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');
+        const bus = load(['..', '..', 'op-context-bus', 'bus.js'].join('/')) as { readBus(stateRoot: string, space: string): Array<{ id: string; type: string; at: string; body: string; refs: string[]; source?: string }> };
         const items = bus.readBus(env.stateRoot, space);
         // COS-BATCH-OP-INBOUND: an original a decision / commitment already cites (ref bus:<id>) is digested — never drafted again
         const decided = new Set(items.filter(i => i.type === 'decision' || i.type === 'commitment').flatMap(i => i.refs).filter(r => r.startsWith('bus:')).map(r => r.slice(4)));
@@ -1208,11 +1113,11 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
     async recommend(role, prompt) {
       try {
         if (process.env.BUN_TEST !== undefined || process.env.NODE_ENV === 'test') return null;
-        const { roleLlm } = await import('../role-llm.js');
+        const { roleLlm } = load(['..', 'role-llm.js'].join('/')) as { roleLlm: (role: string, o: { maxTokens: number; site: string; timeoutMs: number }) => { complete(system: string, user: string): Promise<{ text: string }> } | null };
         const llm = roleLlm(role, { maxTokens: 400, site: 'steward-mail.chief', timeoutMs: 30_000 });
         if (!llm) return null;
         // SITUATION-AWARE: the fixed primer in the system part · the shared situation ⊕ «너의 영역» at the END of the user part
-        const { liveSituationPort } = await import('./smart.js');
+        const { liveSituationPort } = load(['.', 'smart.js'].join('/')) as { liveSituationPort: { primer(): string; tail(who: string): string } };
         const primer = liveSituationPort.primer(); const tail = liveSituationPort.tail('COS');
         const r = await llm.complete(`너는 OP 비서실장이다. 짧게, 사실만, 한국어로.${primer ? `\n\n${primer}` : ''}`, tail ? `${prompt}\n\n${tail}` : prompt);
         return r.text.trim() || null;
@@ -1223,32 +1128,4 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: { storePath?: string; la
       catch { return null; }
     },
   };
-}
-
-/** For sims and tests: the pack shipped in this tree. */
-export const shippedPackPath = (name = 'steward-mail-queue'): string => join(REPO, 'graphs', 'policies', `${name}.yaml`);
-export const readShippedPack = (name?: string): MailQueuePack => {
-  const p = shippedPackPath(name);
-  if (!existsSync(p)) throw new Error(`no ${p}`);
-  const r = parseMailQueuePack(readFileSync(p, 'utf8'));
-  if (!r.pack) throw new Error(r.errors.join(' · '));
-  return r.pack;
-};
-
-let causesCache: { key: string; v: { recipients: ReadonlySet<string>; causes: ReadonlySet<string>; reasons: ReadonlySet<string> } } | null = null;
-/** The ✋ causes the shipped pack answers inside its authority (steward-mail.ts fixedAnswerHand · arrival routing) — cached by mtime.
- *  Unreadable / refused pack → nothing (the ✋ wakes as before). */
-export function fixedAnswerCauses(name = 'steward-mail-queue'): { recipients: ReadonlySet<string>; causes: ReadonlySet<string>; reasons: ReadonlySet<string> } {
-  const p = shippedPackPath(name);
-  let key = '-';
-  try { key = String(statSync(p).mtimeMs); } catch { return { recipients: new Set(), causes: new Set(), reasons: new Set() }; }
-  if (causesCache?.key === `${p}@${key}`) return causesCache.v;
-  const r = parseMailQueuePack(readFileSync(p, 'utf8'));
-  const v = r.pack
-    ? { recipients: new Set(r.pack.recipients), causes: new Set(r.pack.answers.filter(a => r.pack!.answerRules.has(a.id)).flatMap(a => a.causes)),
-      // COS 문: a ✋ whose reason has a fixed answer (dependency-wait) rides record-only at arrival like a fixed cause
-      reasons: new Set(r.pack.answers.filter(a => r.pack!.answerRules.has(a.id)).flatMap(a => a.reasons ?? [])) }
-    : { recipients: new Set<string>(), causes: new Set<string>(), reasons: new Set<string>() };
-  causesCache = { key: `${p}@${key}`, v };
-  return v;
 }

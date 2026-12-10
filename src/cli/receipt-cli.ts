@@ -27,6 +27,22 @@ export async function runReceiptPut(opts: ReceiptPutOptions, deps: { stateRoot?:
   return 0;
 }
 
+/** RECEIPT-WRITE-IDENTITY — `eln receipt put-pregate --lane <dir>`: the pregate lane's one ledger row (pregate.py calls this after it
+ *  keeps a lane · the gate desk and the HQ receipt sync call the same kit function in-process). Switch: receipt-ledger.yaml
+ *  pregate_identity.ledger_row (off = prints «off», exit 0). Never fails the caller: a refusal prints «skipped: <why>», exit 0. */
+export async function runReceiptPutPregate(opts: { lane: string; json?: boolean }, deps: { stateRoot?: () => string; print?: (line: string) => void } = {}): Promise<number> {
+  const { resolve } = await import('node:path');
+  const { pregateIdentityWriter } = await import('../kit/gate-desk/live.js');
+  const { gitAt } = await import('../git-fs/smart-run.js');
+  const { HQ_REPO_DIR } = await import('../release-loop/green-triage.js');
+  const stateRoot = deps.stateRoot ?? (() => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot());
+  const w = pregateIdentityWriter(stateRoot(), gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 }));
+  const note = w.ledgerRow ? w.ledgerRow(resolve(opts.lane)) ?? 'ledger skipped' : 'off (receipt-ledger.yaml pregate_identity.ledger_row)';
+  if (opts.json) await writeStdoutJson(`${JSON.stringify({ lane: opts.lane, note })}\n`);
+  else (deps.print ?? console.log)(note);
+  return 0;
+}
+
 export function registerReceiptCommands(program: Command): void {
   const receipt = program.command('receipt').description('Receipt ledger (land-graph/receipts.jsonl) — one write door per receipt row');
   receipt.command('put')
@@ -41,4 +57,9 @@ export function registerReceiptCommands(program: Command): void {
     .option('--ledger <path>', 'ledger file (default: <state>/land-graph/receipts.jsonl)')
     .option('--json', 'JSON outcome {ledger, id, written, twin, duplicateOf}')
     .action(async (opts: ReceiptPutOptions) => { process.exitCode = await runReceiptPut(opts); });
+  receipt.command('put-pregate')
+    .description('RECEIPT-WRITE-IDENTITY: one `pregate` row for a kept pregate lane (identity = recorded patch-id, else measured by the identity door)')
+    .requiredOption('--lane <dir>', 'the lane directory holding receipt.json (PREGATE-GREEN|RED/<pr>-<head12>-<host>)')
+    .option('--json', 'JSON {lane, note}')
+    .action(async (opts: { lane: string; json?: boolean }) => { process.exitCode = await runReceiptPutPregate(opts); });
 }

@@ -1,0 +1,19 @@
+# LEDGER-HYGIENE-KIT-1 — ledger declaration only (ROOT-FIX-TRIGGER-TICK-1208).
+# The shared compact job is not this file. Cell 2 owns src/kit/resource-facts/ledger-hygiene.ts.
+# Reader of this declaration: the focused replay in
+# src/ux-sim/sim-world/supervisors/ledger-hygiene-kit.test.ts.
+schema: 1
+cell: LEDGER-HYGIENE-KIT-1
+# rows older than this stay (hours). Closed rows past it are compact candidates.
+retain_hours: 26
+# the live file is a compact candidate only above this size (bytes)
+min_bytes: 33554432
+# write-ahead log is required before a compact may move a row
+wal: required
+# the only door allowed to append. A second writer is outside the policy.
+writer_door: ledger-append
+# size facts the declaration must name. The compact job that acts on them is absent.
+size_facts:
+  - bytes
+  - rows
+compact_job: unimplemented

@@ -169,6 +169,21 @@ async function opIntake(stateRoot: string, now: Date): Promise<SourceResult> {
   return out;
 }
 
+/** Federation health sweep organ (FEDERATION-HEALTH-SWEEP-AUTONOMOUS): anomalies from latest 11-step observation. */
+async function fedHealthSweepSource(stateRoot: string, now: Date): Promise<SourceResult> {
+  const p = join(stateRoot, 'elan', 'organs', 'fed-health-sweep', 'observation.json');
+  if (!existsSync(p)) return [];
+  try {
+    const obs = JSON.parse(readFileSync(p, 'utf8')) as { at?: unknown; findings?: Array<{ checkId?: unknown; subject?: unknown }> };
+    const at = typeof obs.at === 'string' && Date.parse(obs.at) <= now.getTime() ? obs.at : now.toISOString();
+    return (obs.findings ?? [])
+      .filter((f): f is { checkId: string; subject: string } => typeof f.checkId === 'string' && typeof f.subject === 'string')
+      .map(f => ({ id: `${f.checkId}:${f.subject}`, since: at }));
+  } catch {
+    return [];
+  }
+}
+
 /** Coordinator organs (UX-SUPER-ELAN-LIVE · MK-SUPER-ELAN-LIVE · TC-SUPER-ELAN-LIVE · No shadow mode): `seat-cells:<SEAT>` = the seat's
  *  open work — yellow cells whose owner (the assignment's owner, else the feature's) is SEAT on the board window
  *  (graphs/policies/coordinator-organs.yaml board_window: the first N boards not yet cut, in cut order = current..current+N-1) ·
@@ -204,7 +219,13 @@ export function seatCellRows(stateRoot: string, seat: string, now: Date, policy:
   } catch (e) { return `seat-cells:${seat}: ${(e as Error).message}`; }
 }
 
-const SOURCES: Readonly<Record<string, (stateRoot: string, now: Date) => Promise<SourceResult>>> = { 'land-ledger-refused': landLedgerRefused, 'elan-escalation': elanEscalations, 'land-stage': landStage, 'op-intake': opIntake };
+const SOURCES: Readonly<Record<string, (stateRoot: string, now: Date) => Promise<SourceResult>>> = {
+  'land-ledger-refused': landLedgerRefused,
+  'elan-escalation': elanEscalations,
+  'land-stage': landStage,
+  'op-intake': opIntake,
+  'fed-health-sweep': fedHealthSweepSource,
+};
 /** Parameterised families (`<family>:<arg>`) — the argument is the organ's own scope (a seat address). */
 const SOURCE_FAMILIES: Readonly<Record<string, (arg: string) => (stateRoot: string, now: Date) => Promise<SourceResult>>> = {
   'seat-cells': (seat) => async (stateRoot, now) => seatCellRows(stateRoot, seat, now),

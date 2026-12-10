@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MEMBER-ENTITLEMENT-SYNC": {
+      "expect": "green",
+      "greenSince": "MEMBER-ENTITLEMENT-SYNC (this PR)",
+      "reason": "Signed entitlement documents sync atomically (0600) to member-tier.json, preserve paid tier within injected offline grace, fall back to free on forgery/expiry, and never leak secret keys."
+    }
+  }
+}

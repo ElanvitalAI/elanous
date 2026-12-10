@@ -1,0 +1,25 @@
+# L-SHARD-HOST-COLD — 검사를 시작할 수 없는 호스트(메모리 상한 0)가 차마다 다시 뽑혀 shard 가 unmeasured
+schema: recipe/1
+id: L-SHARD-HOST-COLD
+title: "열차 shard 가 못 시작하는 호스트에 계속 배치 — unmeasured 반복"
+signals:
+  - { source: log, match: "slots full: 0 tsc" }
+  - { source: log, match: "train.shard-cold-bench" }
+  - { source: log, match: "unmeasured" }
+words: ["shard", "unmeasured", "콜드 호스트", "cold host", "bench", "스팟 메모리", "열차"]
+check:
+  - "eln land graph status"
+  - "eln world facts"
+device:
+  state: present
+  name: "land-train check.host_unmeasured_bench ⊕ benchedColdHosts — 한 종류에서 연속 rc 2 인 호스트를 창 동안 그 종류에서 뺌 (SHARD-HOST-COLD-BENCH)"
+  evidence: "src/land-graph/train/live.ts"
+manual:
+  - "train 원장에서 같은 호스트의 shard-attempt rc 2 를 센다 — 둘 이상이면 그 종류에서 그 호스트를 쉬게 하고 크기는 GUARDIAN 에 넘긴다"
+  - "게이트 역할 스팟은 mem_reserve_gb + 검사 메모리보다 커야 한다 — 작은 스팟은 역할을 바꾼다(GUARDIAN)"
+owner: "TRAIN-MANAGER"
+lesson: "원장 ready ≠ 검사 가능 — 시작 못 한 호스트는 차가 아니라 종류 단위로 쉬게 한다"
+source:
+  date: "2026-12-10"
+  refs: ["#45079"]
+related: [L-SLOTS, L-INFRA-REFUSAL]

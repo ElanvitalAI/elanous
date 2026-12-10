@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-MOVE-CARRIES-ELS-HOSTS
+    module: src/ux-sim/sim-world/ops/hq-move-carries-els-hosts.ts

@@ -11,10 +11,9 @@
 //          판단 근거 = organ.yaml contract.kpis (seat_cells_waiting · oldest_cell_wait_min) — every number is the organ's policy /
 //          수복과 인계 = the same unit is prescribed once per head (since) · an unreadable source = outcome unknown with its reason
 //          (never an empty «ok») · the hands get the work through the supply member's own door, never this body.
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRxOnce, loadElanLedgerPolicy, readRx, rxPath, rxRow, sweepRxFile, type RxRow } from '../elan-ledger/index.js';
-import { readFileSync } from 'node:fs';
 import { liveOrganFacts } from './sources.js';
 import { loadOrgans, type OrganSpec } from './spec.js';
 import { runOrganTick } from './store.js';
@@ -38,6 +37,8 @@ export interface CoordinatorObservation {
   readonly membersDown: readonly string[];
   readonly frontRed: { readonly unit: string; readonly since: string; readonly waitMin: number } | null;
   readonly prescription: Prescription | null;
+  /** SUPER-ELAN-MAIL-INTAKE: mails to the organ's address read this tick → intake Rx ids. */
+  readonly mail?: { readonly read: number; readonly rows: readonly string[]; readonly stale?: number };
 }
 
 /** The organ this coordinator captains: its convener member is this resident agent. */
@@ -101,8 +102,58 @@ export function assignCap(organ: string, path = join(import.meta.dir, '../../../
 export const prescriptionsPath = (stateRoot: string, organ: string): string => rxPath(stateRoot, 'organ', { organ }, loadElanLedgerPolicy());
 export const observationPath = (stateRoot: string, agentId: string): string => join(stateRoot, 'loop-agents', agentId, 'organ-observe.json');
 
+/** The organ's own mail (its address · TC · UX · MK): unacked mails · a receipt reply · ack. Tests inject; live = the msg store. */
+export interface OrganMailPort {
+  unread(address: string, max: number): { id: number; from: string; body: string; at?: string }[];
+  reply(to: string, from: string, body: string, replyTo: number): void;
+  ack(address: string, id: number): void;
+}
+export function liveOrganMail(): OrganMailPort {
+  const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+  const withStore = <T>(f: (s: import('../../msg/msg-store.js').MsgStore) => T): T => { const s = m.openMsgStore(m.defaultMsgStorePath()); try { return f(s); } finally { s.close(); } };
+  return {
+    unread: (address, max) => withStore(s => s.listByRecipient(address, 0, Math.max(1, Math.min(1000, max))).map(x => ({ id: x.id, from: x.from, body: x.body, at: x.createdAt }))),
+    reply: (to, from, body, replyTo) => { withStore(s => s.post({ from, to, kind: 'reply', body, replyTo } as Parameters<typeof s.post>[0])); },
+    ack: (address, id) => { withStore(s => s.ackMessage(address, id, 'acked')); },
+  };
+}
+function mailPolicy(): { perTick: number; dueMin: number; maxAgeMin: number; staleAckPerTick: number } {
+  const { parse } = require('yaml') as typeof import('yaml');
+  const doc = (parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml'), 'utf8')) ?? {}) as { mail_per_tick?: unknown; mail_due_min?: unknown; mail_max_age_min?: unknown; mail_stale_ack_per_tick?: unknown };
+  const n = (v: unknown, k: string): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`coordinator-organs.yaml ${k}`); return v; };
+  return { perTick: n(doc.mail_per_tick, 'mail_per_tick'), dueMin: n(doc.mail_due_min, 'mail_due_min'),
+    maxAgeMin: n(doc.mail_max_age_min, 'mail_max_age_min'), staleAckPerTick: n(doc.mail_stale_ack_per_tick, 'mail_stale_ack_per_tick') };
+}
+/** Read the organ's own mail into intake Rx rows (once per mail id) · receipt reply · ack. Errors leave the mail unread (next tick). */
+export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: string, now: Date, port: OrganMailPort): { read: number; rows: string[]; stale?: number } {
+  const address = spec.id.toUpperCase();
+  const pol = mailPolicy();
+  // ORGAN-MAIL-STALE (12-10 09:0x live: TC 467 unread, oldest from retired hand tabs — 5 receipts a tick went to dead seats and the
+  // intake rows filled the hourly cap): a mail older than mail_max_age_min is acked without a row or a reply (counted in `stale`) —
+  // its sender is gone or already answered elsewhere · the backlog drains at mail_stale_ack_per_tick without crowding fresh mail.
+  const batch = port.unread(address, pol.perTick + pol.staleAckPerTick);
+  const isStale = (m: { at?: string }): boolean => !!m.at && Number.isFinite(Date.parse(m.at)) && now.getTime() - Date.parse(m.at) > pol.maxAgeMin * MIN_MS;
+  let stale = 0;
+  for (const m of batch) if (isStale(m) && stale < pol.staleAckPerTick) { port.ack(address, m.id); stale++; }
+  const mails = batch.filter(m => !isStale(m)).slice(0, pol.perTick);
+  const p = prescriptionsPath(stateRoot, spec.id);
+  const rows: string[] = [];
+  for (const mail of mails) {
+    const row = rxRow({ id: `${spec.id}:mail#${mail.id}`, elan: address, kpi: 'organ_mail_unanswered',
+      symptom: `mail #${mail.id} from ${mail.from}: ${mail.body.replace(/\s+/g, ' ').slice(0, 160)}`,
+      actor: address, door: `${agentId} organ judgement (next tick · front red ⊕ prescription)`,
+      due: new Date(now.getTime() + pol.dueMin * MIN_MS).toISOString(), verify: 'answered in the organ ledger or by a prescription row',
+      succession: ['OP'] }, now, loadElanLedgerPolicy());
+    appendRxOnce(p, [row], () => ({ organ: spec.id, unit: `mail#${mail.id}`, since: now.toISOString(), owner: address, mail: mail.id, from: mail.from }));
+    port.reply(mail.from, address, `[${address} 기관 접수] #${mail.id} → 처방 원장 행 ${row.id} · 기한 ${row.due} · 다음 틱에 판단(가장 앞 빨강과 함께) — 원장 ${p.replace(stateRoot, '<state>')}`, mail.id);
+    port.ack(address, mail.id);
+    rows.push(row.id);
+  }
+  return { read: mails.length, rows, ...(stale ? { stale } : {}) };
+}
+
 /** Live: one observation of this coordinator's organ with its writes (organ tick · prescription row · KPI file). */
-export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: string; now?: Date; organs?: readonly OrganSpec[] }): Promise<CoordinatorObservation> {
+export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: string; now?: Date; organs?: readonly OrganSpec[]; mail?: OrganMailPort }): Promise<CoordinatorObservation> {
   const now = o.now ?? new Date();
   const organs = o.organs ?? loadOrgans().flatMap(x => (x.spec ? [x.spec] : []));
   const spec = organOfCoordinator(organs, o.agentId);
@@ -124,9 +175,14 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     // the same unit on the same since (head) is prescribed once
     // the organ's own rows inside the last hour are capped (coordinator-authority.yaml assign.per_hour_max) — over the cap = no new row
     const cap = assignCap(spec.id);
-    const lastHour = readRx(p).filter(r => now.getTime() - Date.parse(r.at) < 60 * MIN_MS && r.id.startsWith(`${spec.id}:`)).length; // not-policy: «per hour» = 60 min
+    const lastHour = readRx(p).filter(r => now.getTime() - Date.parse(r.at) < 60 * MIN_MS && r.id.startsWith(`${spec.id}:`) && !r.id.startsWith(`${spec.id}:mail#`)).length; // not-policy: «per hour» = 60 min
     if (j.prescription && cap !== null && lastHour >= cap) obs = { ...obs, prescription: null, why: `${obs.why} · prescription cap ${cap}/h reached` };
     else if (j.prescription) { const { organ, unit, since, owner } = j.prescription; appendRxOnce(p, [j.prescription], () => ({ organ, unit, since, owner })); }
+    // SUPER-ELAN-MAIL-INTAKE: the organ reads its own mail (its address) — the kind runner passes the live msg store · absent = none
+    if (o.mail && j.outcome !== 'off') {
+      try { obs = { ...obs, mail: intakeOrganMail(spec, o.agentId, o.stateRoot, now, o.mail) }; }
+      catch (e) { obs = { ...obs, why: `${obs.why} · mail intake failed: ${e instanceof Error ? e.message : String(e)}` }; }
+    }
   }
   const out = observationPath(o.stateRoot, o.agentId);
   mkdirSync(dirname(out), { recursive: true });

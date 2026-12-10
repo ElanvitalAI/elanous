@@ -31,13 +31,15 @@ nodes:
           checks:
             - { check: all-parts-done, onFail: needs-human }
     contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: member_retry, kind: agent, recipe: 'handler:browser-swarm-member-retry', max_visits: 1 }
   - { node_id: verify, kind: gate, recipe: 'handler:browser-swarm-verify', max_visits: 1 }
   - { node_id: decision, kind: decision, recipe: 'handler:browser-swarm-decision', max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: hitl, recipe: none, max_visits: 1 }
 edges:
   - { from: captain, on: outcome, map: { done: members, failed: failed, fail: failed } }
-  - { from: members, on: outcome, map: { done: aggregate, failed: failed, fail: failed } }
+  - { from: members, on: outcome, map: { done: aggregate, failed: member_retry, fail: member_retry } }
+  - { from: member_retry, on: outcome, map: { done: aggregate, failed: failed, fail: failed } }
   - { from: aggregate, on: outcome, map: { done: verify, conflict: failed, needs-human: failed } }
   - { from: verify, on: outcome, map: { done: decision, failed: failed, fail: failed } }
   - { from: decision, on: outcome, map: { done: done, failed: failed, fail: failed } }

@@ -1,0 +1,7 @@
+schema: 1
+world: dsp
+scenarios:
+  - id: DSP-ASSIGN-PAIRING-FAIL
+    module: src/ux-sim/sim-world/loop-agent/dsp-assign-pairing-fail-budget.ts
+  - id: DSP-ASSIGN-PAIRING-FAIL-2
+    module: src/ux-sim/sim-world/dsp/dsp-assign-pairing-fail.ts

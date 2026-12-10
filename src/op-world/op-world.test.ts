@@ -45,6 +45,13 @@ describe('WORLD block render', () => {
     ]);
   });
 
+  test('OP ownership guidance directs eligible hands to work next', () => {
+    const board = boardOf([{ status: 'yellow', owner: 'OP' }], NOW).board;
+    const text = renderWorldBlock({ ...EMPTY, board }, NOW, KST);
+    expect(text).toContain('OP owns 1 open cell(s). Eligible hands can claim work with eln work next, subject to work-next rules.');
+    expect(text).not.toContain('hands cannot pull');
+  });
+
   test('stale plan by publish time passed (not yet published)', () => {
     const f: WorldFacts = { ...EMPTY, release: { version: '0.3.35', source: 'schedule', cutAt: '2026-11-24T19:00:00.000Z', publishAt: '2026-11-24T21:00:00.000Z', published: false } };
     expect(renderWorldBlock(f, NOW, KST).split('\n')[1]).toBe('- Release: 0.3.35 (from schedule) · cut 11-25 04:00 · publish 11-25 06:00 · ⚠ STALE: publish time passed — check the next plan');

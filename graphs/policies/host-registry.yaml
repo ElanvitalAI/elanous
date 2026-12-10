@@ -89,10 +89,12 @@ topics:
     select: 'os:linux role:hq'
     consumer: eln rail run (src/cli/rail-ledger-cli.ts)
     effect: allows a partial rail targeting an eligible Linux headquarters to advance the global desired SHA.
+  # CODEX-MIRROR-HAND-HOSTS (대표 12-10 · OP): `role:codex-mirror` alone had 0 tagged hosts in the world registry (12-10 run.json
+  # targets [] · minim5 kept one device login). Every hand host runs codex hands → every role:hand host is a target too.
   codex-mirror:
-    select: 'role:codex-mirror'
+    select: 'role:codex-mirror | role:hand'
     consumer: graphs/triggers/codex-mirror.yaml (graphs/loop-agents/guardian/nodes/codex-mirror.ts)
-    effect: receives `eln codex mirror push` (access tokens only · refresh never) from the token owner every 30 min.
+    effect: receives `eln codex mirror push` (access tokens only · refresh never · the token owner = HQ alone refreshes) every 30 min.
   test-shard:
     select: 'role:test-shard'
     consumer: land train check shards (src/land-graph/land-check-hosts.ts liveCapacityRanking → hostsFor('tsc'))

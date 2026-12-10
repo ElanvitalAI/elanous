@@ -44,7 +44,17 @@ export function registerHomeostasisCommands(loop: Command): void {
       if (o.once) { const hb = innerSample(spec, ports); print(hb, o.json ?? true, ''); return; }
       mkdirSync(join(homeoRoot(stateRoot), 'inner'), { recursive: true });
       writeFileSync(join(homeoRoot(stateRoot), 'inner', `${id}.pid`), String(process.pid));
-      await runInner(spec, ports);
+      let draining = false;
+      const ac = new AbortController();
+      const onStop = () => { draining = true; ac.abort(); };
+      process.once('SIGTERM', onStop);
+      process.once('SIGINT', onStop);
+      try {
+        await runInner(spec, ports, { stop: () => draining, signal: ac.signal });
+      } finally {
+        process.removeListener('SIGTERM', onStop);
+        process.removeListener('SIGINT', onStop);
+      }
     });
   h.command('outer').description('One outer pass as a watcher of the ring (duty SLA · ladder · deputy · inner respawn · peers)').requiredOption('--as <watcher>').option('--json')
     .action(async (o: { as: string; json?: boolean }) => { await runOuter(o.as, !!o.json); });

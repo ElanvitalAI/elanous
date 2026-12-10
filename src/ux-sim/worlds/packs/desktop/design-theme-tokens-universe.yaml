@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: DESIGN-THEME-TOKENS-UNIVERSE
     module: src/ux-sim/sim-world/desktop/design-theme-tokens-universe.ts
+  - id: DESIGN-THEME-TOKENS-3
+    module: src/ux-sim/sim-world/desktop/design-theme-tokens.ts

@@ -90,7 +90,10 @@ accounts:
     grok: 12
     openrouter: 48
     zai: 16
-    agy: 8
+    # AGY-CONCURRENCY-MEASURED (대표 12-10 08:4x «agy 는 필요시 울트라 구독을 더 구매할 예정 · 잘 써주세요»): 12-10 08:33 KST XS5 실측 =
+    # agy acp 세션 52 동시(minim5 27 · aws2 18 · msb1 7 · spot 1 · 캡슐 ~17) · 429/RESOURCE_EXHAUSTED 0 → 8 은 실측보다 낮은 추정값이었다.
+    # 48 = 실측 52 아래 · 거절이 나면 mix pace factor(at_cap 0 · hot 0.5)가 곱해져 절반으로 내려간다.
+    agy: 48
 
 # The parent's context — every task reaches its parent as ONE aggregate ref notification (taskId · ok · body · ranOn · ref ·
 # summary). The raw output is written to the result store first (never only body-local) and the notification carries its ref.

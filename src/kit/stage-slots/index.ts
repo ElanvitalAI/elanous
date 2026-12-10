@@ -44,6 +44,16 @@ export interface RemoteLanePolicy {
   /** LAND-LANE-ROOM-BY-CAPACITY: a host whose load is not measured now but whose core count is known gives ⌊ncpu × this⌋
    *  (at least 1) instead of a flat 1 · null = not declared (1). YAML remote_lane.unmeasured_cpu_share. */
   readonly unmeasuredCpuShare?: number | null;
+  /** LAND-SLOTS-CAPACITY-ROOM (대표 12-07 10:0x «슬롯 가득 → 스케일아웃 · 왜 자동 조정이 안 되나»): what a measured host gives.
+   *  `free` = ⌊ncpu × headroom − load1⌋ (its free cores now · the old rule) · `capacity` = ⌊ncpu × headroom⌋ while the host is under
+   *  the guardian's overload line (load1 ÷ ncpu ≤ overloadLine), 0 over it. The free rule was self-referential for the land lane:
+   *  the train's own remote tsc checks raise load1 → the room falls → the cap falls (28 → 4 → 6 in 40 min, 12-06 22:53–00:28Z)
+   *  while the remote host's own RAM slot probe (graphs/policies/land-checks-remote.yaml slots) already admits each check.
+   *  YAML remote_lane.room_basis · absent = free. */
+  readonly roomBasis?: 'free' | 'capacity';
+  /** The guardian's overload line (load ÷ ncpu · graphs/loop-agents/guardian/agent.yaml host_load_per_cpu_max) — the live side
+   *  fills it · null = unknown (the capacity basis then falls back to the free rule). */
+  readonly overloadLine?: number | null;
   readonly minOpenHosts: number;
   readonly incidentSeverity: string;
 }
@@ -132,6 +142,8 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
         routePurpose: str(lane, 'route_purpose', `${p}.remote_lane.route_purpose`),
         slotsPerHost: lane.slots_per_host === undefined ? null : num(lane, 'slots_per_host', `${p}.remote_lane.slots_per_host`, 1), headroom: null,
         unmeasuredCpuShare: lane.unmeasured_cpu_share === undefined ? null : num(lane, 'unmeasured_cpu_share', `${p}.remote_lane.unmeasured_cpu_share`, 0, 1),
+        roomBasis: (() => { const b = lane.room_basis; if (b === undefined) return 'free' as const; if (b !== 'free' && b !== 'capacity') throw new Error(`stage-slots policy: invalid ${p}.remote_lane.room_basis`); return b; })(),
+        overloadLine: null,
         minOpenHosts: num(lane, 'min_open_hosts', `${p}.remote_lane.min_open_hosts`, 0), incidentSeverity: str(lane, 'incident_severity', `${p}.remote_lane.incident_severity`),
       },
       silence: { incidentAfterMin: num(sil, 'incident_after_min', `${p}.silence.incident_after_min`, 1), owner: str(sil, 'owner', `${p}.silence.owner`), severity: str(sil, 'severity', `${p}.silence.severity`) },
@@ -194,6 +206,9 @@ export interface StageSignal {
   readonly refused: Readonly<Record<string, number>>;
   /** Present when this row was carried forward while a long consumer tick held the lock (not silence). */
   readonly carried?: string;
+  /** LAND-SIGNAL-REFLEX: present when the reflex allocator measured this row itself from the consumer's input queue while the
+   *  consumer tick was idle (not dispatched) — fresh pressure for the cap, never proof the consumer tick is alive (silence). */
+  readonly sensed?: string;
   /** Queue ages sampled by the consumer, in minutes. Omitted on legacy rows. */
   readonly waitMinutes?: readonly number[];
 }
@@ -224,10 +239,11 @@ export function stageSignals(rows: readonly unknown[], stage: Stage): StageSigna
     const refused: Record<string, number> = {};
     if (o.refused && typeof o.refused === 'object') for (const [k, n] of Object.entries(o.refused as Record<string, unknown>)) if (typeof n === 'number' && n > 0) refused[k] = n;
     const carried = typeof o.carried === 'string' && o.carried.trim() ? o.carried : undefined;
+    const sensed = typeof o.sensed === 'string' && o.sensed.trim() ? o.sensed : undefined;
     const waitMinutes: number[] = Array.isArray(o.waitMinutes)
       ? o.waitMinutes.filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0)
       : stage === 'land' && typeof o.readyAgeP50Min === 'number' && Number.isFinite(o.readyAgeP50Min) && o.readyAgeP50Min >= 0 ? [o.readyAgeP50Min] : [];
-    out.push({ at, stage, ...(waitMinutes.length ? { waitMinutes } : {}), waiting: o.waiting, cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}) });
+    out.push({ at, stage, ...(waitMinutes.length ? { waitMinutes } : {}), waiting: o.waiting, cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}), ...(sensed ? { sensed } : {}) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -324,8 +340,16 @@ function median(xs: number[]): number | null {
 
 /** Queue-age observations are independent of the legacy queue-depth KPI. */
 function waitP50Min(signals: readonly StageSignal[], now: number, windowMin: number): number | null {
-  return median(signals.filter(s => !s.carried && s.at > now - windowMin * MIN && s.at <= now)
+  return median(signals.filter(s => !s.carried && !s.sensed && s.at > now - windowMin * MIN && s.at <= now)
     .flatMap(s => s.waitMinutes ?? []));
+}
+
+/** REVIEW-WAIT-COUNT-MISMATCH ②: the review row's `waitMinutes` are the CURRENT queue's ages (one snapshot per allocator tick) —
+ *  the p50 is the newest fresh row's median, never a median over an hour of snapshots (12-10 08:1x: the queue went 14 → 0 and the
+ *  KPI still said p50 2269 min from the older rows). An empty queue = null (no wait). */
+export function reviewWaitP50Min(signals: readonly StageSignal[], now: number, windowMin: number): number | null {
+  const last = signals.filter(s => !s.carried && s.at > now - windowMin * MIN && s.at <= now).at(-1);
+  return last ? median([...(last.waitMinutes ?? [])]) : null;
 }
 
 export function queueAgeMinutes(now: number, queuedAt: string): number[] {
@@ -365,21 +389,26 @@ export interface LanePlan {
  *  shrinks it) · load unmeasured → LAND-LANE-ROOM-BY-CAPACITY: a known core count gives ⌊ncpu × unmeasured share⌋ (a
  *  conservative share of its capacity · at least 1) · nothing known → 1 (not-policy: one check at a time proves an unmeasured
  *  host — never 0, which would close a live host on a missing probe). */
-export const measuredRoom = (h: LaneHost, headroom: number | null, unmeasuredShare: number | null = null): number => {
+export const measuredRoom = (h: LaneHost, headroom: number | null, unmeasuredShare: number | null = null, capacity: { overloadLine: number } | null = null): number => {
   const cores = typeof h.ncpu === 'number' && h.ncpu > 0 ? h.ncpu : null;
+  // LAND-SLOTS-CAPACITY-ROOM: the capacity basis — the host's share of its cores while it is not overloaded (its own checks'
+  // load is the slots in use, not lost room) · over the guardian's overload line → 0 (route away · the inspector).
+  if (capacity && headroom !== null && typeof h.load1 === 'number' && cores !== null) return h.load1 / cores > capacity.overloadLine ? 0 : Math.max(0, Math.floor(cores * headroom));
   if (headroom !== null && typeof h.load1 === 'number' && cores !== null) return Math.max(0, Math.floor(cores * headroom - h.load1));
   return cores !== null && unmeasuredShare !== null ? Math.max(1, Math.floor(cores * unmeasuredShare)) : 1;
 };
 
 /** The land slots one host gives: min(slots_per_host — or the measured room when the policy has none —, free host-slot leases). */
-export const hostRoom = (h: LaneHost, p: Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare'>>): number => {
+type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare' | 'roomBasis' | 'overloadLine'>>;
+export const hostRoom = (h: LaneHost, p: LaneRoomPolicy): number => {
   if (!h.ok) return 0;
-  const per = p.slotsPerHost ?? measuredRoom(h, p.headroom ?? null, p.unmeasuredCpuShare ?? null);
+  const capacity = p.roomBasis === 'capacity' && typeof p.overloadLine === 'number' ? { overloadLine: p.overloadLine } : null;
+  const per = p.slotsPerHost ?? measuredRoom(h, p.headroom ?? null, p.unmeasuredCpuShare ?? null, capacity);
   return Math.max(0, Math.min(per, h.capacity === null ? per : h.capacity - h.active));
 };
 
 /** Open the least busy hosts until their room covers `need` (at least min_open_hosts) · close the rest. Input order = registry priority (ties). */
-export function planRemoteLane(input: { hosts: readonly LaneHost[]; need: number; prevOpen: readonly string[]; policy: Pick<RemoteLanePolicy, 'slotsPerHost' | 'minOpenHosts'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare'>> }): LanePlan {
+export function planRemoteLane(input: { hosts: readonly LaneHost[]; need: number; prevOpen: readonly string[]; policy: LaneRoomPolicy & Pick<RemoteLanePolicy, 'minOpenHosts'> }): LanePlan {
   const rooms = input.hosts.map((h, i) => ({ h, i, room: hostRoom(h, input.policy) }));
   const usable = rooms.filter((r) => r.room > 0).sort((a, b) => b.room - a.room || a.i - b.i);
   const open: Array<{ host: string; room: number }> = [];
@@ -429,6 +458,8 @@ export interface StageCapPlan {
   readonly requestedCap?: number;
   readonly queueDepth?: number;
   readonly signalAgeMin?: number;
+  /** KNOB-FREEZE-TTL: units through the stage in the conflict window (the knob ledger's throughput read). */
+  readonly doneInWindow?: number;
   readonly prev: number;
   readonly delta: number;
   /** Why the pressure rule wanted a change it could not make (or why no rule could judge). */
@@ -485,7 +516,7 @@ export function planStageCap(input: {
   // writes its own fallback room as `cap` (10–26) — the slots that actually bound the queue are at most the cap in force.
   const slotsOf = (s: StageSignal): number => Math.max(1, Math.min(s.cap, prev));
   const waitPerSlot = fresh ? round2(fresh.waiting / slotsOf(fresh)) : null;
-  const base = { stage: input.stage, prev, waitPerSlot, conflictRate, attempts, ...(latest ? { queueDepth: latest.waiting, signalAgeMin: Math.max(0, (now - latest.at) / MIN) } : {}) };
+  const base = { stage: input.stage, prev, waitPerSlot, conflictRate, attempts, doneInWindow: attempts - conflicts, ...(latest ? { queueDepth: latest.waiting, signalAgeMin: Math.max(0, (now - latest.at) / MIN) } : {}) };
   // The lane bound applies whatever the rule says: never more slots than the remote hosts can check (msb1 full → fewer).
   const roomLabel: Record<Stage, string> = {
     land: '원격 착지 레인',
@@ -564,7 +595,8 @@ export function planStageCap(input: {
 /** Signal silence of one stage: minutes since its last row · incident = at or over silence.incident_after_min. */
 export interface StageSilence { readonly min: number | null; readonly incident: boolean; readonly owner: string; readonly severity: string }
 const silenceOf = (signals: readonly StageSignal[], now: number, p: StageCapPolicy, activeTick?: ActiveTick | null): StageSilence => {
-  const last = signals.at(-1);
+  // LAND-SIGNAL-REFLEX: a row the allocator sensed itself keeps the cap fresh but never says the consumer tick spoke.
+  const last = signals.filter(s => !s.sensed).at(-1);
   if (activeTickBridges(activeTick, last, now, p.signalMaxAgeMin)) {
     return { min: 0, incident: false, owner: p.silence.owner, severity: p.silence.severity };
   }
@@ -581,6 +613,8 @@ export interface StageSlotsSnapshotLand extends StageWaitDuration {
   readonly requestedCap?: number;
   readonly queueDepth?: number;
   readonly signalAgeMin?: number;
+  /** KNOB-FREEZE-TTL: units through the stage in the conflict window (the knob ledger's throughput read). */
+  readonly doneInWindow?: number;
   readonly wired?: true;
   readonly cap: number; readonly prev: number; readonly delta: number; readonly blocked: StageCapBlock | null; readonly why: string;
   readonly changedAt: string | null;
@@ -604,6 +638,8 @@ export interface StageSlotsSnapshotStage extends StageWaitDuration {
   readonly requestedCap?: number;
   readonly queueDepth?: number;
   readonly signalAgeMin?: number;
+  /** KNOB-FREEZE-TTL: units through the stage in the conflict window (the knob ledger's throughput read). */
+  readonly doneInWindow?: number;
   readonly wired?: true;
   readonly cap: number; readonly prev: number; readonly delta: number; readonly blocked: StageCapBlock | null; readonly why: string;
   readonly changedAt: string | null; readonly lastGoodCap: number | null; readonly silence: StageSilence;
@@ -692,7 +728,7 @@ export function stageSlotsTick(input: {
     const changedAt = plan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: plan.waitPerSlot, conflictRate: plan.conflictRate };
     const silence = silenceOf(signals, input.now, p, input.landActiveTick);
-    stages.land = { ...(plan.queueDepth !== undefined ? { queueDepth: plan.queueDepth, signalAgeMin: plan.signalAgeMin } : {}), ...(plan.requestedCap !== undefined ? { requestedCap: plan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why, changedAt, lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap, silence, kpi,
+    stages.land = { ...(plan.queueDepth !== undefined ? { queueDepth: plan.queueDepth, signalAgeMin: plan.signalAgeMin } : {}), ...(typeof plan.doneInWindow === 'number' ? { doneInWindow: plan.doneInWindow } : {}), ...(plan.requestedCap !== undefined ? { requestedCap: plan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why, changedAt, lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap, silence, kpi,
       lane: { open: lane.open, room: lane.room, roomAll: lane.roomAll, closed: lane.closed, dropped: lane.dropped }, ratchetHosts: ratchetOrder(lane.open, plan.cap) };
     lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);
   } else lines.push('착지 슬롯 미배선');
@@ -710,7 +746,7 @@ export function stageSlotsTick(input: {
     const changedAt = testPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: testPlan.waitPerSlot, conflictRate: testPlan.conflictRate };
     const silence = silenceOf(signals, input.now, tp);
-    stages.test = { ...(testPlan.queueDepth !== undefined ? { queueDepth: testPlan.queueDepth, signalAgeMin: testPlan.signalAgeMin } : {}), ...(testPlan.requestedCap !== undefined ? { requestedCap: testPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
+    stages.test = { ...(testPlan.queueDepth !== undefined ? { queueDepth: testPlan.queueDepth, signalAgeMin: testPlan.signalAgeMin } : {}), ...(typeof testPlan.doneInWindow === 'number' ? { doneInWindow: testPlan.doneInWindow } : {}), ...(testPlan.requestedCap !== undefined ? { requestedCap: testPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
       cap: testPlan.cap, prev: testPlan.prev, delta: testPlan.delta, blocked: testPlan.blocked ?? null, why: testPlan.why, changedAt,
       lastGoodCap: testPlan.blocked === 'no-signal' ? prev.lastGood : testPlan.cap, silence, kpi, room,
       ...(testLane ? { lane: { open: testLane.open, room: testLane.room, roomAll: testLane.roomAll, closed: testLane.closed, dropped: testLane.dropped }, hostOrder: ratchetOrder(testLane.open, testPlan.cap) } : {}),
@@ -732,7 +768,7 @@ export function stageSlotsTick(input: {
     const changedAt = implPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: implPlan.waitPerSlot, conflictRate: implPlan.conflictRate };
     const silence = silenceOf(signals, input.now, ip);
-    stages.impl = { ...(implPlan.queueDepth !== undefined ? { queueDepth: implPlan.queueDepth, signalAgeMin: implPlan.signalAgeMin } : {}), ...(implPlan.requestedCap !== undefined ? { requestedCap: implPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
+    stages.impl = { ...(implPlan.queueDepth !== undefined ? { queueDepth: implPlan.queueDepth, signalAgeMin: implPlan.signalAgeMin } : {}), ...(typeof implPlan.doneInWindow === 'number' ? { doneInWindow: implPlan.doneInWindow } : {}), ...(implPlan.requestedCap !== undefined ? { requestedCap: implPlan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
       cap: implPlan.cap, prev: implPlan.prev, delta: implPlan.delta, blocked: implPlan.blocked ?? null, why: implPlan.why, changedAt,
       lastGoodCap: implPlan.blocked === 'no-signal' ? prev.lastGood : implPlan.cap, silence, kpi, room,
       ...(implLane ? { lane: { open: implLane.open, room: implLane.room, roomAll: implLane.roomAll, closed: implLane.closed, dropped: implLane.dropped }, hostOrder: ratchetOrder(implLane.open, implPlan.cap) } : {}),
@@ -758,7 +794,7 @@ export function stageSlotsTick(input: {
     const changedAt = reviewPlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const silence = silenceOf(signals, input.now, r);
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: reviewPlan.waitPerSlot, overloadRate: reviewPlan.conflictRate };
-    stages.review = { waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: reviewPlan.cap, prev: reviewPlan.prev, delta: reviewPlan.delta, blocked: reviewPlan.blocked ?? null, why: reviewPlan.why, changedAt,
+    stages.review = { waitP50Min: reviewWaitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: reviewPlan.cap, prev: reviewPlan.prev, delta: reviewPlan.delta, blocked: reviewPlan.blocked ?? null, why: reviewPlan.why, changedAt,
       lastGoodCap: reviewPlan.blocked === 'no-signal' ? prev.lastGood : reviewPlan.cap, silence, kpi, room, reviewers: unblocked ?? [] };
     lines.push(`리뷰 동시 ${reviewPlan.prev}→${reviewPlan.cap}${reviewPlan.blocked ? ` [${reviewPlan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 계정 여유 ${room}(${(unblocked ?? ['?']).join('+') || '없음'})`);
   }

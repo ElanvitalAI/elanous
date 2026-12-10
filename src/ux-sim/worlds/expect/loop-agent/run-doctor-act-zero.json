@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/RUN-DOCTOR-ACT-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-10 RUN-DOCTOR-ACT-ZERO-1",
+      "reason": "Overlapping ticks through the real src/loop-agent/cli.ts tick door skip as tick-running, leave state.json and the HAND-T8 lease untouched, and the existing hung-PID ladder is SIGTERM then grace then SIGKILL"
+    }
+  }
+}

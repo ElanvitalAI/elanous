@@ -45,7 +45,10 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: 
 
 /** The shipped guardian scale_headroom (graphs/loop-agents/guardian/agent.yaml) — the live side fills the lane with it the same way. */
 export const HEADROOM = (parse(readFileSync(join(repo, 'graphs/loop-agents/guardian/agent.yaml'), 'utf8')) as { policies: { scale_headroom: number } }).policies.scale_headroom;
-export const policy = withGuardianHeadroom(parseStageSlotsPolicy(parse(readFileSync(join(repo, 'graphs/policies/stage-slots.yaml'), 'utf8'))), () => HEADROOM);
+// LAND-SLOTS-CAPACITY-ROOM (12-07): the shipped land lane counts capacity under the guardian overload line; these scenes pin the
+// fold's free-cores arithmetic (no overload line → the free rule) — the capacity basis has its own scenes
+// (src/ux-sim/sim-world/supervisors/land-slots-capacity.sim.test.ts).
+export const policy = withGuardianHeadroom(parseStageSlotsPolicy(parse(readFileSync(join(repo, 'graphs/policies/stage-slots.yaml'), 'utf8'))), () => HEADROOM, () => { throw new Error('free-rule scenes'); });
 export const T0 = new Date(2026, 10, 29, 21, 0).getTime();
 /** The shipped hourly land target (graphs/policies/throughput-targets.yaml). */
 export const TARGET_LANDS = parseThroughputTargets(parse(readFileSync(join(repo, 'graphs/policies/throughput-targets.yaml'), 'utf8'))).landsPerHour;

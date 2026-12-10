@@ -38,6 +38,15 @@ describe('voice turn budget (VOICE-TURN-BUDGET)', () => {
     expect(elapsed).toBeLessThan(3000);   // ≈ the 2s budget, NOT candidates × budget
   });
 
+  test('BD-BRAIN-BUDGET: a stream that IGNORES its abort signal (agy ACP 12-10) still loses at the budget', async () => {
+    const deps = depsWith(4, () => new Promise<string>(() => { /* never settles, never listens to the signal */ }));
+    const { llm } = agentVoiceLlm(CARD, { site: 'loop-agent:memory-steward', timeoutMs: 1500 }, deps, pol(4), routes(4));
+    const t0 = Date.now();
+    const error = await llm!.complete('s', 'u').then(() => null, (e: unknown) => String(e));
+    expect(error).toContain('budget');
+    expect(Date.now() - t0).toBeLessThan(2500); // 출처: #45024 ≈ 1.5 s budget, not forever
+  });
+
   test('fast failures still try every candidate — the budget only stops a STALLED chain', async () => {
     const asked: string[] = [];
     const deps = depsWith(2, async (_m, o) => { asked.push(String(o.model)); throw new Error('boom'); });

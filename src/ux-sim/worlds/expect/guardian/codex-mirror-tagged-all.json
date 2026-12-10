@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/CODEX-MIRROR-TAGGED-ALL": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "The live mirrorTargets and codex-mirror runNode entry points include both active tagged non-HQ hosts in targets and push/verify both cleanly."
+    }
+  }
+}

@@ -103,6 +103,35 @@ describe('live remote spawn transport contracts', () => {
       expect(io.err.join('')).toContain('fallback to local');
     });
   });
+
+  test('mid-run signal termination (SIGKILL before marker) falls back without flushing partial output', async () => {
+    await withFakeBins({ ssh: {} }, async (bins) => {
+      writeFileSync(bins.bin('ssh'), "#!/bin/sh\nprintf 'partial'\nprintf 'connection lost\\n' >&2\nkill -KILL $$\n");
+      chmodSync(bins.bin('ssh'), 0o755);
+      const localRunner = fakeRunner();
+      const io = sink();
+      let local = 0;
+      let capturedBytes = 0;
+      const runner: GateRemoteRunner = {
+        local: localRunner.local,
+        ssh(host, script, timeoutMs) {
+          const result = realGateRemoteRunner.ssh(host, script, timeoutMs);
+          capturedBytes = Buffer.byteLength(result.stdout);
+          return result;
+        },
+      };
+      const rc = await dispatchHeavyCheck({ tool: 'ci-typecheck-changed', repo: '/r', flags: { local: false, remote: 'placed-host' },
+        remoteArgv: ['check'], runLocal: () => { local++; return 7; } },
+      { runner, settings, env: {}, load1: 1, write: io.write });
+      expect(rc).toBe(7);
+      expect(local).toBe(1);
+      expect(capturedBytes).toBe(Buffer.byteLength('partial'));
+      expect(io.out.join('')).toBe('');
+      expect(io.err.join('')).toContain('ssh rc=null');
+      expect(io.err.join('')).toContain('fallback to local');
+      expect(localRunner.calls.filter(call => call[1] === 'push')).toHaveLength(1);
+    });
+  });
 });
 
 describe('dispatch decision', () => {

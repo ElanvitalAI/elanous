@@ -43,12 +43,21 @@ export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string): 
     const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
     const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
     const headroom = g.gp('scale_headroom');
+    const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+    const byHost = new Map(rf.resourceFacts({ now: new Date(nowMs) }).hosts.map((f) => [f.host.toLowerCase(), f] as const));
+    const metaOf = (host: string) => {
+      const f = byHost.get(host.toLowerCase());
+      return f ? { hq: f.hq, fleet: f.roles.includes('hand'), roles: f.roles } : {};
+    };
     // a host's room is also bounded by its gate-remote slot cap (flock slots ON the host · shared with the land / pregate runs)
+    const laneHosts = sl.liveLaneHosts(lane, nowMs);
     // GATE-DESK-UNDERFILL-1209: measured room and slot pool travel apart — dispatchLaneRoom takes the desk's runs off the pool only
-    const base = sl.liveLaneHosts(lane, nowMs).map((h) => { const slotCap = gr.gateRemoteHostCap(settings, h.host); return { host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom }), slotCap), slotCap }; }).filter((h) => h.free > 0);
+    const base = laneHosts.map((h) => { const slotCap = gr.gateRemoteHostCap(settings, h.host); return { host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom }), slotCap), slotCap, ...metaOf(h.host) }; }).filter((h) => h.free > 0);
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
-    const known = new Set(sl.liveLaneHosts(lane, nowMs).map((h) => h.host));
-    return [...base, ...leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known)];
+    const known = new Set(laneHosts.map((h) => h.host));
+    const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known)
+      .map((h) => ({ ...h, ...metaOf(h.host) }));
+    return [...base, ...leased];
   } catch { return []; }
 }
 const effectiveStateRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
@@ -268,6 +277,7 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
   const installPwa = remoteInstallPwa(loadJobKinds(), job.kind); // DESK-SCENE-INSTALL-PWA
   let busy: string | null = null;
   const passing = new Map<string, string>();
+  const failing = new Map<string, string>(); // JUDGE-SCENE-FAIL-REASON: bound summaries of seeds that ran and did not pass
   const res = sr.runNamedScene({
     policy, git, runRoot, buildSha, exists: scoped ? () => false : existsSync,
     fetchHead: (n) => { git(['fetch', '-q', 'origin', `pull/${n}/head`]); },
@@ -293,8 +303,13 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
       const summary = m?.[1]?.trim();
       if (scoped) {
         const seed = Number(argv[argv.indexOf('--seed') + 1]);
-        if (o.rc !== 0 || !se.passingSimSeed(summary, { runId, head, scene, world, seed }, policy)) {
-          return { rc: o.rc || 1, out: 'sim receipt missing or invalid for the pinned checkout' };
+        // JUDGE-SCENE-FAIL-REASON: say WHY the pinned seed did not pass, and keep a bound failing summary for the judge (a real
+        // verdict → unmet → the writer) instead of «no receipt» → the same head re-run every retry window.
+        const v = se.scopedSeedVerdict(summary, { runId, head, scene, world, seed }, policy);
+        if (o.rc !== 0 || !v.pass) {
+          if (!v.pass && v.bound && summary) failing.set(runId, summary);
+          const why = v.pass ? `run rc ${o.rc} · ${tail(o.stderr.toString('utf8'), 120)}` : `${o.rc !== 0 ? `run rc ${o.rc} · ` : ''}${v.why}`;
+          return { rc: o.rc || 1, out: `sim receipt not passing for the pinned checkout — ${why}` };
         }
         passing.set(runId, summary!);
         return { rc: 0, out: '' };
@@ -312,6 +327,11 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
       writeFileSync(join(dir, 'summary.json'), summary);
     }
     return { rc: 0, simHead: head, outTail: tail(res.out, 400) };
+  }
+  if (scoped) for (const [runId, summary] of failing) {
+    const dir = join(runRoot, 'sim-world', runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'summary.json'), summary);
   }
   return { rc: res.rc, outTail: tail(res.out, 400) };
 }
@@ -403,6 +423,11 @@ export interface PregateLightDeps {
   readonly now?: () => number;
   /** TRAIN-RATCHET-BEFORE-BOARD: the ratchet step · undefined = graphs/policies/pregate-light.yaml · null = none */
   readonly ratchet?: PregateRatchet | null;
+  /** RECEIPT-WRITE-IDENTITY: the identity fields the receipt records for this head (kit/receipt/write-identity pregateIdentityFields ·
+   *  measured at HQ by the one identity door) · undefined = none (the switch is off, or a test without git). */
+  identity?(pr: number, head: string): Record<string, unknown>;
+  /** RECEIPT-WRITE-IDENTITY: put one `pregate` row for the written lane into the receipt ledger (fail-open · a note for the job receipt). */
+  ledgerRow?(laneDir: string): string | undefined;
 }
 
 interface RemotePregatePayload {
@@ -419,7 +444,7 @@ const hexHeadRe = /^[0-9a-f]{7,40}$/iu;
 const headPrefixLen = 12; // 출처: 내부 문서 `YAML-SYSTEM` §3 (12-hex pregate receipt dir prefix)
 
 /** TRAIN-RATCHET-BEFORE-BOARD: the ratchet step of the light pregate (graphs/policies/pregate-light.yaml · absent = no ratchet step). */
-export interface PregateRatchet { readonly tests: readonly string[]; readonly timeoutSec: number; /** a listed test absent from the checkout: fail (default) · record */ readonly onMissing?: 'fail' | 'record' }
+export interface PregateRatchet { readonly tests: readonly string[]; readonly timeoutSec: number; /** optional bun test per-test ceiling in seconds (--timeout); absent = bun default */ readonly perTestTimeoutSec?: number; /** a listed test absent from the checkout: fail (default) · record */ readonly onMissing?: 'fail' | 'record' }
 export function parsePregateLightPolicy(src: string): { ratchet: PregateRatchet | null } {
   const d = parseYaml(src) as Record<string, any> | null;
   if (!d || d.schema !== 1) throw new Error('pregate-light policy: schema 1 required');
@@ -427,8 +452,9 @@ export function parsePregateLightPolicy(src: string): { ratchet: PregateRatchet 
   if (r === undefined || r === null) return { ratchet: null };
   if (!Array.isArray(r.tests) || !r.tests.length || r.tests.some((t: unknown) => typeof t !== 'string' || !/^[A-Za-z0-9_./*@%+-]+$/u.test(t) || t.includes('..'))) throw new Error('pregate-light policy: ratchet.tests must be a list of plain paths / globs');
   if (typeof r.timeout_sec !== 'number' || !Number.isInteger(r.timeout_sec) || r.timeout_sec < 1) throw new Error('pregate-light policy: ratchet.timeout_sec must be a positive integer');
+  if (r.per_test_timeout_sec !== undefined && (typeof r.per_test_timeout_sec !== 'number' || !Number.isInteger(r.per_test_timeout_sec) || r.per_test_timeout_sec < 1)) throw new Error('pregate-light policy: ratchet.per_test_timeout_sec must be a positive integer');
   if (r.on_missing !== undefined && r.on_missing !== 'fail' && r.on_missing !== 'record') throw new Error('pregate-light policy: ratchet.on_missing must be fail or record');
-  return { ratchet: { tests: r.tests as string[], timeoutSec: r.timeout_sec, onMissing: r.on_missing === 'record' ? 'record' : 'fail' } };
+  return { ratchet: { tests: r.tests as string[], timeoutSec: r.timeout_sec, ...(r.per_test_timeout_sec !== undefined ? { perTestTimeoutSec: r.per_test_timeout_sec } : {}), onMissing: r.on_missing === 'record' ? 'record' : 'fail' } };
 }
 const pregateLightPolicyPath = () => resolve(import.meta.dir, '../../../graphs/policies/pregate-light.yaml');
 export const loadPregateRatchet = (path = pregateLightPolicyPath(), root = repoRoot()): PregateRatchet | null => {
@@ -510,7 +536,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null): 
       "  let workItem = '';",
       "  if (fragments.length === 1) { try { workItem = decodeURIComponent(fragments[0][1]); } catch { workItem = ''; } }",
       "  const t0 = Date.now();",
-      `  const rRun = spawnSync('bun', ['run', 'test:deterministic', ...ratchetTests], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: { ...process.env, ...(base ? { ELANOUS_GATE_BASE_SHA: base } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } });`,
+      `  const rRun = spawnSync('bun', ${JSON.stringify(['run', 'test:deterministic', ...(typeof ratchet.perTestTimeoutSec === 'number' && Number.isInteger(ratchet.perTestTimeoutSec) && ratchet.perTestTimeoutSec >= 1 ? [`--timeout=${ratchet.perTestTimeoutSec * 1000}`] : [])])}.concat(ratchetTests), { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: { ...process.env, ...(base ? { ELANOUS_GATE_BASE_SHA: base } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } });`,
       "  steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
       "  if ((rRun.status ?? 1) !== 0) { focusedRaw += '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); if (!failure) failure = 'ratchet'; }",
       "}",
@@ -579,6 +605,8 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     // This runner does not scan security candidates. Always require review of its receipt.
     security: { status: 'REVIEW_REQUIRED', candidates: [], scanned: false },
     ...(failure ? { failure } : {}),
+    // RECEIPT-WRITE-IDENTITY: base ⊕ the PR-own patch-id — without `base` no reader may carry this GREEN to a main-merge head.
+    ...(() => { try { return deps.identity?.(prNum, resolvedHead) ?? {}; } catch (e) { return { identityError: String(e).slice(0, 120) }; } })(),
     by: job.by,
     jobKey: job.key,
     generatedAt: new Date(finishedAtMs).toISOString(),
@@ -595,6 +623,7 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     ...(failure ? { failure } : {}),
   };
   const receiptPath = writePregateReceipt(pregateDir, payload, summary);
+  const ledgerNote = (() => { try { return deps.ledgerRow?.(pregateDir); } catch (e) { return `ledger-row error: ${String(e).slice(0, 120)}`; } })();
   writeReceipt(receiptPathOf(deps.stateRoot, job.key), {
     kind: job.kind,
     key: job.key,
@@ -607,11 +636,34 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     pregateDir,
     receiptPath,
     steps,
+    ...(ledgerNote ? { ledgerRow: ledgerNote } : {}),
   });
   return {
     rc: passed ? 0 : 1,
-    outTail: `${lane}/${dirName} · ${status} · ${grade} · ${steps.map((s) => `${s.name}=${s.exit}`).join(' ')}`,
+    outTail: `${lane}/${dirName} · ${status} · ${grade} · ${steps.map((s) => `${s.name}=${s.exit}`).join(' ')}${ledgerNote ? ` · ${ledgerNote}` : ''}`,
     receiptPath,
+  };
+}
+
+/** RECEIPT-WRITE-IDENTITY live: the identity door over the HQ repo (shared disk identity store) ⊕ the receipt ledger's one write door,
+ *  both behind graphs/policies/receipt-ledger.yaml `pregate_identity` (an unreadable switch = off · the receipt keeps its old shape). */
+export function pregateIdentityWriter(stateRoot: string, git: import('../../git-fs/smart-run.js').GitRun): Pick<PregateLightDeps, 'identity' | 'ledgerRow'> {
+  const wi = require('../receipt/write-identity.js') as typeof import('../receipt/write-identity.js');
+  const ri = require('../receipt-identity/index.js') as typeof import('../receipt-identity/index.js');
+  const lp = require('../receipt/ledger-policy.js') as typeof import('../receipt/ledger-policy.js');
+  let sw: import('../receipt/write-identity.js').PregateIdentitySwitch;
+  try { sw = wi.loadPregateIdentitySwitch(); } catch { return {}; }
+  let door: ReturnType<typeof ri.createReceiptIdentity> | undefined;
+  const of = (head: string) => (door ??= ri.createReceiptIdentity({ git, policy: ri.loadReceiptIdentityPolicy, store: ri.sharedIdentityStore(stateRoot),
+    ensure: (h) => { if (git(['cat-file', '-e', `${h}^{commit}`]).status !== 0) git(['fetch', '-q', 'origin', h]); } })).of(head);
+  const ws = (): boolean => { try { return ri.loadReceiptIdentityPolicy().whitespaceCounts; } catch { return true; } };
+  return {
+    ...(sw.record ? { identity: (pr: number, head: string) => wi.pregateIdentityFields(of, ws(), head, pr) } : {}),
+    ...(sw.ledgerRow ? { ledgerRow: (laneDir: string) => {
+      const shape = lp.loadReceiptLedgerShape();
+      const r = wi.putPregateLedgerRow(laneDir, { ledgerPath: lp.receiptLedgerPath(stateRoot, shape), shape, whitespaceCounts: ws(), of });
+      return r.put ? `ledger ${r.id}${r.twin ? ' (twin)' : ''}` : `ledger skipped: ${r.why}`;
+    } } : {}),
   };
 }
 
@@ -624,10 +676,12 @@ function execPregateLight(job: Job, stateRoot: string, timeoutMs: number): ExecO
   const { seatStateRoot } = require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js');
   const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
   const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+  const writer = pregateIdentityWriter(stateRoot, git);
   return runPregateLightJob(job, {
     stateRoot,
     seatState: seatStateRoot(),
     timeoutMs,
+    ...writer,
     ensureCommit: (prNum, head) => {
       if (git(['cat-file', '-e', `${head}^{commit}`]).status === 0) return { ok: true };
       git(['fetch', '-q', 'origin', `pull/${prNum}/head`]);
@@ -743,6 +797,47 @@ function execPrFacts(job: Job, timeoutMs: number, now: () => number): ReturnType
   }), now);
 }
 
+export function runLandFactsJob(
+  job: Job,
+  stateRoot: string,
+  runRemote: (commit: string | undefined, argv: string[]) => RemoteRunOutcome,
+): ExecOutcome {
+  const { pr, head, fp } = job.params;
+  if (!pr || !head || !fp || !job.host) return { rc: null, why: 'Invalid land-facts job inputs or missing host', failed: true };
+  const df = require('../../land-graph/decide-fanout.js') as typeof import('../../land-graph/decide-fanout.js');
+  // LAND-FACTS-MAIN-COMMIT (12-10 10:2x: every land-facts run since #44382 failed «infra invalid-commit» — the literal ref 'HEAD'
+  // was handed to runOnRemote, which takes an exact sha only): the worker runs on the main commit the facts were asked against
+  // (params.main · the submit's main sha) · no sha recorded → undefined = the remote run's own HQ checkout resolution.
+  const main = job.params.main;
+  const remote = runRemote(main && /^[0-9a-f]{40}$/iu.test(main) ? main : undefined, ['bun', 'src/land-graph/decide-facts-worker.ts', JSON.stringify(job.params)]);
+  if (remote.kind === 'busy') return { busy: `Host ${job.host} busy` };
+  if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}`, failed: true };
+  if (remote.rc !== 0) return { rc: remote.rc, why: `land-facts worker rc=${remote.rc}: ${tail(remote.stderr.toString(), 400)}`, failed: true };
+  const lines = remote.stdout.toString().split(/\r?\n/u);
+  const beginIdx = lines.lastIndexOf(df.LAND_FACTS_BEGIN);
+  const endIdx = lines.lastIndexOf(df.LAND_FACTS_END);
+  if (beginIdx < 0 || endIdx !== beginIdx + 2) return { rc: null, why: 'land-facts output markers missing', failed: true };
+  try {
+    const parsed = JSON.parse(lines[beginIdx + 1]!) as unknown;
+    if (!df.validCollectedPrFacts(parsed, Number(pr), head, fp)) return { rc: null, why: 'land-facts output schema invalid', failed: true };
+    const receiptPath = df.writeLandFactsEnvelope(stateRoot, { ...parsed, host: job.host, jobKey: job.key });
+    return { rc: 0, receiptPath };
+  } catch {
+    return { rc: null, why: 'land-facts output unreadable', failed: true };
+  }
+}
+
+function execLandFacts(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
+  const gr = require('../../self-implement/gate-remote.js') as typeof import('../../self-implement/gate-remote.js');
+  const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+  const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
+  const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
+  return runLandFactsJob(job, stateRoot, (commit, argv) => gr.runOnRemote({
+    repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit, argv, timeoutMs,
+    hostCap: gr.gateRemoteHostCap(settings, job.host!),
+  }));
+}
+
 export interface RunJobOnceOpts {
   /** Override pregate-light execution in offline tests / sims. */
   readonly execPregateLight?: (job: Job, stateRoot: string, timeoutMs: number) => ExecOutcome;
@@ -763,13 +858,14 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
   try {
     out = job.kind === 'pregate-light' ? (opts.execPregateLight ?? execPregateLight)(job, stateRoot, timeoutMs)
       : job.kind === 'pr-facts' ? execPrFacts(job, timeoutMs, nowMs)
+      : job.kind === 'land-facts' ? execLandFacts(job, stateRoot, timeoutMs)
       : job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs)
       : job.kind === 'sim-scene' ? execScene(job, timeoutMs)
       : job.kind === 'land-run' ? execLand(job, stateRoot, timeoutMs, kind.staggerSec)
       : job.kind === 'land-finisher' ? execLandFinisher(job, stateRoot, timeoutMs)
       : job.kind === 'risk-dryrun' ? execRiskDryrun(job, stateRoot, timeoutMs)
       : job.kind === 'offload-run' ? execOffload(job, stateRoot, timeoutMs)
-      : { rc: null, why: `no executor for kind ${job.kind} (wired: pregate-light · pr-facts · e4-evidence · sim-scene · land-run · land-finisher · risk-dryrun · offload-run)`, failed: true };
+      : { rc: null, why: `no executor for kind ${job.kind} (wired: pregate-light · pr-facts · land-facts · e4-evidence · sim-scene · land-run · land-finisher · risk-dryrun · offload-run)`, failed: true };
   } catch (e) { out = { rc: null, why: `executor threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, failed: true }; }
   finally { scratch?.close(); }
   if ('envelope' in out) {

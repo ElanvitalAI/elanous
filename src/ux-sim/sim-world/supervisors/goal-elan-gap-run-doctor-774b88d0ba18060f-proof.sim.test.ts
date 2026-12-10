@@ -23,7 +23,7 @@ for (const engine of ['legacy', 'graph'] as const) {
       const out = await simWorldScenarios[0]!.run(ctx);
       expect(out).toEqual({ ok: true });
       const rows = (events.find((e) => e.kind === 'goal-elan-gap-run-doctor-774b88d0ba18060f-proof')?.data as {
-        rows: Array<{ seed: number; missingOrgans: number; brainSawDiagnose: boolean; initialKpi: number; recoveredKpi: number }>;
+        rows: Array<{ seed: number; missingOrgans: number; brainSawDiagnose: boolean; initialKpi: number; recoveredKpi: number; readErrRecorded?: boolean; writeErrRecorded?: boolean; emptyKpiRecorded?: boolean }>;
       }).rows;
       expect(rows.map((r) => [r.seed, r.missingOrgans, r.brainSawDiagnose])).toEqual([
         [1, 0, true],
@@ -35,6 +35,9 @@ for (const engine of ['legacy', 'graph'] as const) {
       for (const r of rows) {
         expect(r.initialKpi).toBeLessThan(0.5);
         expect(r.recoveredKpi).toBeGreaterThanOrEqual(0.5);
+        expect(r.readErrRecorded).toBe(true);
+        expect(r.writeErrRecorded).toBe(true);
+        expect(r.emptyKpiRecorded).toBe(true);
       }
     } finally {
       rmSync(root, { recursive: true, force: true });

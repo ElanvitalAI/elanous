@@ -57,6 +57,9 @@ test('장면 ③ — 예보 오차 보정: 최근 오차 평균이 편향이 된
   expect(r.bias).toBeCloseTo(36.666, 2);
   // 편향은 예보 자체에도 더해진다: 250 + 110/3 → 반올림 287.
   expect(r.forecastReady).toBe(287);
+  // 이미 예보에 반영된 편향을 필요 손 계산에 다시 더하지 않는다.
+  expect(r.needHands).toBe(96);
+  expect(r.prewarmNow).toBe(88);
 });
 
 test('정책 검증 — 빠진·잘못된 값은 throw(발명 금지)', () => {

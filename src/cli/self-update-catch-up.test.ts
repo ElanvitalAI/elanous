@@ -128,6 +128,32 @@ describe('self-update --catch-up (real installer, real git; only restart + healt
     expect(r.calls).not.toContain('run bash');
     expect(r.gate()).toBe('closed');
   }, 120_000);
+  test('RAIL-RELIABILITY-1210: desired behind the installed build is refused as stale — never a downgrade install', async () => {
+    const r = realRig();
+    // the host already runs `two`; DESIRED.json still names the older `one` (12-08 stale pin while rails kept installing main)
+    const path = join(r.root, 'install.json');
+    writeFileSync(path, JSON.stringify({ ...(JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>), commit: r.two }));
+    sh(r.co, 'fetch', '-q', 'origin');
+    const res = await runCatchUp({ seat: 'TC', restart: false }, { ...r.deps, desired: () => r.one });
+    expect(res.exitCode).toBe(1);
+    expect(res.reason).toContain(`desired ${r.one.slice(0, 12)} is behind installed ${r.two.slice(0, 12)}`);
+    expect(res.reason).toContain('no downgrade');
+    expect(r.calls).not.toContain('run bash');
+    expect(r.installedCommit()).toBe(r.two);
+    expect(r.gate()).toBe('closed');
+  }, 120_000);
+  test('RAIL-RELIABILITY-1210: a dirty rail checkout names its changed files instead of a bare «git diff failed»', async () => {
+    const r = realRig();
+    // an installer killed mid-pack leaves package.json with the prepack hook rewritten to an absolute path
+    const pkg = join(r.co, 'package.json');
+    writeFileSync(pkg, readFileSync(pkg, 'utf8').replace('0.0.1-fx', '0.0.1-fx-leftover'));
+    const res = await runCatchUp({ seat: 'TC', restart: false }, r.deps);
+    expect(res.exitCode).toBe(1);
+    expect(res.reason).toContain('git diff failed — checkout');
+    expect(res.reason).toContain('package.json');
+    expect(r.calls).not.toContain('run bash');
+    expect(r.installedCommit()).toBe(r.one);
+  }, 120_000);
   test('installer exit zero cannot claim an installed SHA other than the approved SHA', async () => {
     const r = realRig();
     const originalRun = r.deps.run!;

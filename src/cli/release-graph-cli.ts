@@ -12,6 +12,7 @@
  * Mode is never a flag: live only when config `release.graph.mode` = live AND `release.graph.version` = <v>; else shadow.
  */
 import type { Command } from 'commander';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -168,6 +169,8 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
     detect: defaultDetect({ seatState: seatState(), repo }),
     start: defaultStart(repo),
     alive: pidAlive,
+    // RELEASE-STEP-HEAL: the network probe a network-class retry waits on — the same remote the cut/publish steps talk to.
+    networkUp: () => spawnSync('git', ['-C', repo, 'ls-remote', '--exit-code', '-q', 'origin', 'HEAD'], { timeout: 20_000, stdio: 'ignore' }).status === 0,
     post: (to, kind, body) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
@@ -313,12 +316,13 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
     .option('--prep-dir <dir>', 'prepare 산출 폴더(기본 <instance>/release/<v>/critpath-prepared)')
     .option('--quick', '퀵패스(기본)').option('--quick-surgery', '공식 퀵 서저리 발행(기본 프로필) — 비크리티컬 거부는 경고 · 병렬 · mark/skip 사유')
     .option('--normal', '가드 런 — 비크리티컬 거부도 멈춤 · 발행 60분 전 멈춰 있으면 스스로 quick-surgery 로 전환').option('--full', 'L-0…L-9 전체')
-    .option('--resume <step>', '이 단계(또는 L-n)부터 다시 — 조상 단계는 완료 처리 · 정지 해제')
+    .option('--resume <step>', '이 단계(또는 L-n)와 후손만 다시 — 기록된 상태 보존 · 실패·죽은 pid 단계만 재실행 · 완료 표시는 실제 완료만 · 정지 해제')
+    .option('--resume-mark-rest', '⚠ 위험(옛 의미): --resume 과 함께 — 나머지 미완료 단계를 «완료(resume)» 로 표시 (11-28 함정 · 손 완료 영수가 있을 때만)')
     .option('--by <seat>', '--resume 기록자', 'OP')
     .option('--watch', '끝·정지까지 30초마다 틱')
     .option('--at <iso>', '가상 시각(그림자 전용 · 시험 우주 예행) — live 에서는 거부')
     .option('--json')
-    .action(async (version: string, o: { rehearsalAt?: string; cutAt?: string; publishAt?: string; demoAt?: string; fromCadence?: boolean; cadence?: string; notesFile?: string; prepDir?: string; full?: boolean; resume?: string; by: string; watch?: boolean; at?: string; json?: boolean; quickSurgery?: boolean; normal?: boolean }) => {
+    .action(async (version: string, o: { rehearsalAt?: string; cutAt?: string; publishAt?: string; demoAt?: string; fromCadence?: boolean; cadence?: string; notesFile?: string; prepDir?: string; full?: boolean; resume?: string; by: string; watch?: boolean; at?: string; json?: boolean; quickSurgery?: boolean; normal?: boolean; resumeMarkRest?: boolean }) => {
       try {
         const stateRoot = root();
         if (o.quickSurgery && o.normal) throw new Error('--quick-surgery and --normal are exclusive');
@@ -348,7 +352,8 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
           if (o.rehearsalAt || cadence) createRehearsal(stateRoot, { version, clock: loadRun(stateRoot, version)!.clock }, d.now());
         }
         else if (o.quickSurgery) enterQuickSurgery(stateRoot, version, o.by, d.now(), d.planOptions);
-        if (o.resume) resumeFrom(stateRoot, version, o.resume, o.by, d.now(), d.planOptions);
+        if (o.resumeMarkRest && !o.resume) throw new Error('--resume-mark-rest needs --resume <step>');
+        if (o.resume) resumeFrom(stateRoot, version, o.resume, o.by, d.now(), d.planOptions, { markRest: !!o.resumeMarkRest });
         let summary = await tickRelease(version, d);
         while (o.watch && !summary.done && !summary.hardStop) {
           await new Promise(r => setTimeout(r, 30_000)); // Source: tick grain for a foreground watch; steps run detached.

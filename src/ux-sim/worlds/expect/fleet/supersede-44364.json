@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUPERSEDE-44364": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Fleet batch plan and spawn retain the starting version after an atomic current switch."
+    }
+  }
+}

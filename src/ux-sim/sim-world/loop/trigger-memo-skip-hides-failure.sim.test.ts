@@ -22,8 +22,9 @@ test('TRIGGER-MEMO-SKIP-HIDES-FAILURE · seeds 1..5 green · never memo-skip fai
     const out = await simWorldScenarios[0]!.run(ctx);
     expect(out).toEqual({ ok: true });
     const rows = (events.find((e) => e.kind === 'trigger-memo-skip-hides-failure')?.data as {
-      rows: Array<{ seed: number; failSkipped: number; ownerCards: number; immuneAntigens: number; okSkipped: number }>;
+      rows: Array<{ seed: number; failSkipped: number; failLaunched: number; ownerCards: number; immuneAntigens: number; okSkipped: number }>;
     }).rows;
+    expect(rows.every((r) => r.failLaunched >= 3)).toBe(true);
     expect(rows.map((r) => [r.seed, r.failSkipped, r.ownerCards, r.immuneAntigens, r.okSkipped])).toEqual([
       [1, 0, 1, 1, 1],
       [2, 0, 1, 1, 1],

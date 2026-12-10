@@ -8,7 +8,7 @@
  * and records a waiting incident so direct-land never emits false `REFUSE base=` or `현재 PR head() 다르다` errors.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -131,6 +131,8 @@ export interface PrGitMetaOk {
   readonly base: string;
   readonly baseSource: 'snapshot' | 'git-merge-base';
   readonly isDraft: boolean;
+  /** the open-PR snapshot title (empty when the PR is not in it) — the squash-message node reads it. */
+  readonly title: string;
   readonly body: string;
   readonly diffFiles: readonly string[];
   readonly ghCalls: 0;
@@ -263,6 +265,7 @@ export function readPrMetaViaGit(opts: ReadPrMetaViaGitOpts): PrGitMetaResult {
     base: snapRow?.baseRefName ?? baseBranch,
     baseSource: snapRow?.baseRefName ? 'snapshot' : 'git-merge-base',
     isDraft: Boolean(snapRow?.isDraft),
+    title: typeof snapRow?.title === 'string' ? snapRow.title : '',
     body,
     diffFiles,
     ghCalls: 0,
@@ -271,6 +274,14 @@ export function readPrMetaViaGit(opts: ReadPrMetaViaGitOpts): PrGitMetaResult {
 
 export interface DirectLandGitFirstOpts extends ReadPrMetaViaGitOpts {
   readonly expectedHead: string;
+  /** CUSTOMER-NAME-SCRUB: the train-written squash message (subject ⊕ body) — absent = GitHub's default (callers that have one pass it). */
+  readonly subject?: string;
+  readonly body?: string;
+  /** DIRECT-LAND-GRAPH-UNIFY in-lock recheck: the main the guards measured (graph fetch-main) — main moved since on any of this PR's files
+   *  → `reguard` (guards again) while visit ≤ reguardMax, else `requeue` (HOLD). Absent = no recheck (the old merge-only call). */
+  readonly guardMain?: string;
+  readonly visit?: number;
+  readonly reguardMax?: number;
   readonly readyIfDraft?: boolean;
   readonly comment?: string;
   readonly gh?: GhRunner;
@@ -295,7 +306,9 @@ export interface DirectLandGitFirstOk {
 
 export interface DirectLandGitFirstFail {
   readonly ok: false;
-  readonly outcome: 'gh-quota-wait' | 'refused' | 'failed' | 'requeue';
+  readonly outcome: 'gh-quota-wait' | 'refused' | 'failed' | 'requeue' | 'reguard';
+  /** reguard / reguard-spent: main moved on these files of the PR since the guard main. */
+  readonly movedFiles?: readonly string[];
   readonly pr: number;
   readonly head?: string;
   readonly reason: string;
@@ -331,6 +344,38 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
       ghCalls: 0,
       ghCommands,
     };
+  }
+
+  // DIRECT-LAND-GRAPH-UNIFY: inside the merge lock — the head is pinned (meta: ls-remote == expected head, else refused above) and main
+  // may have moved since the guards measured it. Moved on none of this PR's files = the guards still hold → merge. Moved on its files →
+  // guards again (≤ reguardMax), then HOLD — never a merge on a main the guards did not see touch these files.
+  if (opts.guardMain) {
+    const git = opts.git ?? defaultDirectLandGit;
+    const guardMain = opts.guardMain.toLowerCase();
+    let moved: string[] | null = [];
+    if (guardMain !== meta.mainSha) {
+      const names = (args: string[]) => { const r = git(opts.repo, args, opts.timeoutMs ?? 60_000); return r.ok ? r.stdout.split('\n').map(l => l.trim()).filter(Boolean) : null; };
+      // --no-renames: a rename is its old ⊕ new path (main touching the old path of a file the PR renamed is a move on its files)
+      const d = names(['diff', '--name-only', '--no-renames', `${guardMain}..${meta.mainSha}`]);
+      // the PR's files as the guards saw them (guard main) ⊕ now — main writing a PR file to the PR's own content drops it from the
+      // current diff, yet the guards measured the other main (review #45166 MF1).
+      const atGuard = names(['diff', '--name-only', '--no-renames', `${guardMain}...${meta.head}`]);
+      const own = new Set([...meta.diffFiles, ...(atGuard ?? [])]);
+      moved = d && atGuard ? d.filter(f => own.has(f)) : null;
+    }
+    if (moved === null || moved.length) {
+      const files = moved ?? [];
+      const visit = opts.visit ?? 1; const max = opts.reguardMax ?? 0;
+      const spent = visit > max;
+      return {
+        ok: false, outcome: spent ? 'requeue' : 'reguard', pr: opts.pr, head: meta.head, movedFiles: files,
+        reason: moved === null
+          ? `HOLD main ${guardMain.slice(0, 12)}..${meta.mainSha.slice(0, 12)} unreadable — requeue`
+          : spent ? `HOLD reguard limit ${max} — main kept moving on this PR's files (${files.slice(0, 5).join(' ')})`
+            : `REGUARD main ${guardMain.slice(0, 12)}→${meta.mainSha.slice(0, 12)} moved on ${files.length} file(s) of this PR (${files.slice(0, 5).join(' ')}) — guards again (${visit}/${max})`,
+        ghCalls: 0, ghCommands,
+      };
+    }
   }
 
   const runGhWrite = (step: string, args: readonly string[]): { ok: true } | { ok: false; fail: DirectLandGitFirstFail } => {
@@ -408,7 +453,8 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     if (!ready.ok) return ready.fail;
   }
 
-  const merge = runGhWrite('pr-merge', ['pr', 'merge', String(opts.pr), '--squash', '--match-head-commit', meta.head]);
+  const merge = runGhWrite('pr-merge', ['pr', 'merge', String(opts.pr), '--squash', '--match-head-commit', meta.head,
+    ...(opts.subject ? ['--subject', opts.subject] : []), ...(opts.subject || opts.body ? ['--body', opts.body ?? ''] : [])]);
   if (!merge.ok) return merge.fail;
 
   if (opts.comment && ghCommands.length < maxDirectLandGhCalls) {
@@ -449,6 +495,7 @@ function runCli(argv: readonly string[]): number {
   let bodyOut = '';
   let readyIfDraft = false;
   let jsonOut = false;
+  let subject = ''; let bodyFile = ''; let guardMain = ''; let visit = 1; let titleOut = '';
 
   for (let i = 3; i < argv.length; i++) {
     const a = argv[i];
@@ -458,26 +505,61 @@ function runCli(argv: readonly string[]): number {
     if (a === '--body-out' && argv[i + 1]) { bodyOut = argv[++i]!; continue; }
     if (a === '--ready-if-draft') { readyIfDraft = true; continue; }
     if (a === '--json') { jsonOut = true; continue; }
+    if (a === '--subject-file' && argv[i + 1]) { subject = readFileSync(argv[++i]!, 'utf8').trim(); continue; }
+    if (a === '--title-out' && argv[i + 1]) { titleOut = argv[++i]!; continue; }
+    if (a === '--body-file' && argv[i + 1]) { bodyFile = argv[++i]!; continue; }
+    if (a === '--guard-main' && argv[i + 1]) { guardMain = argv[++i]!; continue; }
+    if (a === '--visit' && argv[i + 1]) { visit = Number(argv[++i]); continue; }
   }
+  if (guardMain && !sha40Pattern.test(guardMain)) { process.stderr.write(`invalid --guard-main ${guardMain}\n`); return 2; }
 
   if (sub === 'meta') {
     const res = readPrMetaViaGit({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug });
     if (res.ok && bodyOut) writeFileSync(bodyOut, `${res.body}\n`, 'utf8');
+    // squash-message node: the snapshot title (empty = not in the snapshot → the caller asks gh once)
+    if (res.ok && titleOut) writeFileSync(titleOut, res.title ? `${res.title}\n` : '', 'utf8');
     if (jsonOut) process.stdout.write(`${JSON.stringify(res)}\n`);
     else if (res.ok) process.stdout.write(`OK #${res.pr} base=${res.base}(${res.baseSource}) head=${res.head.slice(0, 12)} mergeBase=${res.mergeBase.slice(0, 12)} files=${res.diffFiles.length} ghCalls=0\n`);
     else process.stderr.write(`${res.hold ? `HOLD cannot lock ref — requeue: ${res.why}` : res.why}\n`);
     if (res.ok) return 0;
     if (res.hold) return GOVERNOR_EXIT; // PREFLIGHT-FETCH-LOCK: persistent lock → rc 75, never refuse (rc 3).
-    return res.code === 'base-not-main' ? 4 : 3;
+    // DIRECT-LAND-GRAPH-UNIFY: head moved = 9 (the graph's base-main node maps it to the old chain's «STOP merge» · requeue)
+    return res.code === 'base-not-main' ? 4 : res.code === 'head-mismatch' ? 9 : 3;
   }
 
-  const res = executeDirectLandGitFirst({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug, readyIfDraft });
+  const res = executeDirectLandGitFirst({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug, readyIfDraft,
+    ...(subject ? { subject } : {}), ...(bodyFile ? { body: readFileSync(bodyFile, 'utf8').trim() } : {}),
+    ...(guardMain ? { guardMain, visit: Number.isInteger(visit) && visit > 0 ? visit : 1, reguardMax: landReguardMax() } : {}) });
   if (jsonOut) process.stdout.write(`${JSON.stringify(res)}\n`);
   else if (res.ok) process.stdout.write(`LANDED #${res.pr} head=${res.head.slice(0, 12)} ghCalls=${res.ghCalls}\n`);
   else process.stderr.write(`${res.outcome}: ${res.reason}\n`);
+  return directLandMergeExit(res);
+}
+
+/** The merge sub-command's exit code (the graph merge node's edge): 0 landed · 76 guard again · 75 HOLD (requeue · gh quota) · 7 STOP. */
+export function directLandMergeExit(res: DirectLandGitFirstResult): number {
   if (res.ok) return 0;
   if (res.outcome === 'requeue' || res.outcome === 'gh-quota-wait') return GOVERNOR_EXIT;
+  if (res.outcome === 'reguard') return REGUARD_EXIT;
   return 7;
+}
+
+/** DIRECT-LAND-GRAPH-UNIFY: merge rc «main moved on this PR's files since the guard main — guard again» (graph partial_rc → fetch-main). */
+export const REGUARD_EXIT = 76;
+
+/** land.reguard_max of graphs/policies/land-train.yaml, bounded by the graph itself: the merge node (ops.rights.nodes) can be visited
+ *  max_visits times, so at most max_visits − 1 reguards fit — a larger policy value never runs the loop into the runner's budget
+ *  (review #45166 r3 · the bound is read from the YAML, not a TS constant). Unreadable = 0 (no reguard: HOLD at once). */
+export function landReguardMax(repoRoot = join(import.meta.dir, '..', '..')): number {
+  try {
+    const { parseLandTrainPolicy } = require('../land-graph/train/plan.js') as typeof import('../land-graph/train/plan.js');
+    const { parse } = require('yaml') as typeof import('yaml');
+    const policy = parseLandTrainPolicy(readFileSync(join(repoRoot, 'graphs', 'policies', 'land-train.yaml'), 'utf8')).land?.reguardMax ?? 0;
+    const g = parse(readFileSync(join(repoRoot, 'graphs', 'ops', 'direct-land.yaml'), 'utf8')) as { ops?: { rights?: { nodes?: Record<string, unknown> } }; nodes?: Array<{ node_id: string; max_visits?: number }> };
+    const mergeNode = Object.keys(g.ops?.rights?.nodes ?? {})[0];
+    const visits = g.nodes?.find(n => n.node_id === mergeNode)?.max_visits ?? 1;
+    return Math.max(0, Math.min(policy, visits - 1));
+  } catch { return 0; }
 }
 
 if (import.meta.main) {

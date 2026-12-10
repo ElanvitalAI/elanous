@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-MOVE-CARRIES-ELS-HOSTS": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The real federation lint reports missing, empty and stale ELS registries after a synthetic HQ move and clears the peer drift after correction."
+    }
+  }
+}

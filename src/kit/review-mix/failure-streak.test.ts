@@ -81,12 +81,19 @@ test('three refusal ledger rows followed by gpt-6.1-terra success leave zero ter
 
 test('subscription phase: both mix halves out → agy (gemini-acp) before grok (roles.yaml review fallback)', () => {
   const roles = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/llm/roles.yaml'), 'utf8')) as { tiers: { review: { subscription: { mix: Record<string, number>; fallback: string[] } } } };
-  expect(roles.tiers.review.subscription.fallback).toEqual(['gemini-acp', 'grok']);
-  const sub = { ...policy, mix: { terra: 50, 'claude-acp': 50, 'gemini-acp': 0 }, whenBlocked: ['gemini-acp', 'grok'] as const };
+  // REVIEW-ROOM-ALL-REVIEWERS: agy (gemini-acp) is a weighted half now — still ahead of grok (grok = the only fallback)
+  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 40, 'claude-acp': 30, 'gemini-acp': 30 });
+  expect(roles.tiers.review.subscription.fallback).toEqual(['grok']);
+  // the shipped subscription row itself (mix ⊕ fallback) — not a hand-built older policy
+  const shipped = roles.tiers.review.subscription;
+  const sub: typeof policy = { ...policy, mix: shipped.mix as typeof policy.mix, whenBlocked: shipped.fallback as unknown as typeof policy.whenBlocked };
   const failing = { terra: 'x', 'claude-acp': 'y' };
   expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing } }).reviewer).toBe('gemini-acp');
   expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing, geminiBlocked: 'z' } }).reviewer).toBe('grok');
   expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing, geminiBlocked: 'z', grokUsable: false } }).reviewer).toBeNull();
-  // sticky: a PR whose own reviewer can run never moves to the fallback
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: ok }).reviewer).not.toBe('gemini-acp');
+  // sticky: a PR whose own half can run keeps it while the other halves are out, and never goes to the fallback (grok)
+  const own = decideReviewer({ pr: 46007, policy: sub, signals: ok }).reviewer!;
+  expect(Object.keys(shipped.mix)).toContain(own);
+  const others = Object.fromEntries(Object.keys(shipped.mix).filter(r => r !== own && r !== 'gemini-acp').map(r => [r, 'x']));
+  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing: others } }).reviewer).toBe(own);
 });

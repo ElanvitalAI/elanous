@@ -131,7 +131,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         wave.write({ ...earlier, lock: { runId: 'active-run', at: now().toISOString() } });
         const other = await runWave({ ...ports, runId: 'overlap' });
         const overlap = renderUpdateAllWave(wave.read(), other, cwd);
-        if (other.outcome !== 'busy' || overlap.rc !== 1 || wave.read()?.lock?.runId !== 'active-run'
+        if (other.outcome !== 'busy' || overlap.rc !== 75 || wave.read()?.lock?.runId !== 'active-run'
           || !overlap.stderr.includes('another update-all run holds the wave')) return { ok: false, diff: 'Concurrent run lost its busy refusal or lock' };
         wave.write(earlier);
       }

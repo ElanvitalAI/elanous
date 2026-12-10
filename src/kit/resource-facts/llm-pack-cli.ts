@@ -61,11 +61,15 @@ function mixLint(raw: LlmPackRaw, dir: string): string[] {
   try { return (require('./llm-mix.js') as typeof import('./llm-mix.js')).lintMixFile(raw, dir); } catch (e) { return [`mix.yaml: ${String(e).slice(0, 160)}`]; }
 }
 /** LLM-SUBSCRIPTION-PACING: base → effective mix now ⊕ the pace table ⊕ burn order (live snapshot · eln phase). */
-function mixLines(nowMs: number): string[] {
+export function mixLines(nowMs: number): string[] {
   try {
     const m = require('./llm-mix.js') as typeof import('./llm-mix.js');
     const lp = m.livePacing(nowMs);
     if (!lp) return [];
-    return ['', ...m.mixShowLines(lp.policy, lp.phase, lp.factors, lp.opPhase), ...m.paceUsageLines(lp.rows, lp.order)];
+    const { readLlmUsageSnapshot } = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
+    const snapshot = readLlmUsageSnapshot();
+    const warning = !snapshot ? ['⚠ 사용량 스냅샷 읽기 실패 또는 없음 — 페이스 계산 불가']
+      : lp.rows.length === 0 ? ['⚠ 사용량 페이스 계산 불가 — 계산할 사용량 없음'] : [];
+    return ['', ...m.mixShowLines(lp.policy, lp.phase, lp.factors, lp.opPhase), ...warning, ...m.paceUsageLines(lp.rows, lp.order)];
   } catch { return []; }
 }

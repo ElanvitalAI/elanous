@@ -25,9 +25,14 @@
 # Environment knobs: ELANOUS_KIT_MODE (setup|check) - ELANOUS_KIT_URL (where the resume task re-downloads this script)
 # ELANOUS_WSL_DISTRO (default Ubuntu) - ELANOUS_KIT_NO_RESTART=1 (do not restart; print the instruction instead)
 # ELANOUS_KIT_SKIP_ELANOUS=1 (common base only) - ELANOUS_KIT_INSTALL_APPS=1
+# The desktop app stages its own release in <state folder>\cli-source.txt (version=, installer=, tarball= as WSL paths;
+# DESKTOP-WIN-BUNDLED-CLI): step 6 installs that package (install.sh --source), raises an older installed CLI to it and
+# leaves a newer one alone. Without that file step 6 installs the latest public release, as before.
 
 function Invoke-ElanousWindowsSetup([string] $Mode) {
   $ErrorActionPreference = 'Continue'
+  # Run from a file (the desktop app writes it to the state folder): the resume after the restart runs this same file.
+  $kitFile = $PSCommandPath
   $ProgressPreference = 'SilentlyContinue'
   $kitUrl = if ($env:ELANOUS_KIT_URL) { $env:ELANOUS_KIT_URL } else { 'https://raw.githubusercontent.com/ElanvitalAI/elanous/main/scripts/windows-setup.ps1' }
   $installShUrl = 'https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh'
@@ -106,6 +111,21 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Script -replace "`r", '')))
     return Run 'wsl.exe' @('-d', $distro, '-u', $User, '--exec', 'bash', '-c', "echo $encoded | base64 -d | bash") $TimeoutSec
   }
+
+  # The desktop app's own CLI release (cli-source.txt beside the log), or $null.
+  function Read-CliSource {
+    $path = Join-Path $stateDir 'cli-source.txt'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $map = @{}
+    foreach ($line in (Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+      $i = $line.IndexOf('=')
+      if ($i -gt 0) { $map[$line.Substring(0, $i).Trim()] = $line.Substring($i + 1).Trim() }
+    }
+    if (-not $map['version'] -or -not $map['installer'] -or -not $map['tarball']) { return $null }
+    return $map
+  }
+  # One single-quoted bash word.
+  function ShWord([string] $Text) { return "'" + ($Text -replace "'", "'\''") + "'" }
 
   function Short([object] $Result) {
     $text = ('{0} {1}' -f $Result.Err, $Result.Out).Trim() -replace '\s+', ' '
@@ -339,7 +359,19 @@ echo "version=$ver"
   function Register-ResumeTask {
     # The resume carries the same choices as the first run (the `apps` argument was lost across the restart - 12-02 run 3).
     $apps = if ($env:ELANOUS_KIT_INSTALL_APPS -eq '1') { "`$env:ELANOUS_KIT_INSTALL_APPS='1'; " } else { '' }
-    $command = "`$env:ELANOUS_KIT_FROM_TASK='1'; $apps`$env:ELANOUS_KIT_URL='$kitUrl'; `$env:ELANOUS_WSL_DISTRO='$distro'; irm '$kitUrl' | iex"
+    # The kit the desktop app wrote (a file run, not `irm | iex`) resumes as itself, pinned by its SHA256: the public kit on
+    # the main branch is another release (no cli-source.txt step - 12-11 the resume installed the public 0.4.10) and a
+    # script fetched from a branch is not what the person approved. A changed local kit stops (its own run header first, so the
+    # app following the log after the restart reads this stop, not the restart line before it); the URL only without one.
+    $run = "irm '$kitUrl' | iex"
+    if ($kitFile -and (Test-Path -LiteralPath $kitFile)) {
+      $hash = (Get-FileHash -LiteralPath $kitFile -Algorithm SHA256).Hash
+      $pathWord = "'" + ($kitFile -replace "'", "''") + "'"
+      $logWord = "'" + ($logPath -replace "'", "''") + "'"
+      $run = "`$k = $pathWord; if ((Test-Path -LiteralPath `$k) -and (Get-FileHash -LiteralPath `$k -Algorithm SHA256).Hash -eq '$hash') { & `$k } else { `$t = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'; Add-Content -LiteralPath $logWord -Value @((`$t + ' Elanous lab setup - resume'), (`$t + ' The local setup kit changed after the restart was scheduled - stopping here. Open Elanous to run setup again.')) }"
+      Log ('resume runs the local kit ' + $kitFile + ' sha256 ' + $hash)
+    }
+    $command = "`$env:ELANOUS_KIT_FROM_TASK='1'; $apps`$env:ELANOUS_KIT_URL='$kitUrl'; `$env:ELANOUS_WSL_DISTRO='$distro'; $run"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
     if ($isSystem) {
@@ -608,20 +640,57 @@ echo "agy $("$HOME/.local/bin/agy" --version </dev/null 2>/dev/null | head -n 1)
 set -e
 cd ~
 export PATH="$HOME/.local/share/elanous/bin:$PATH"
-if ! command -v elanous >/dev/null 2>&1; then
+app_version=__CLI_VERSION__
+cli_installer=__CLI_INSTALLER__
+cli_tarball=__CLI_TARBALL__
+raised=0
+if [ -n "$app_version" ] && [ -f "$cli_installer" ] && [ -f "$cli_tarball" ]; then
+  # The desktop app's own release: install it, raise an older CLI to it, never lower a newer one.
+  installed=$(python3 -c 'import json,os; p=os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),"elanous","install.json"); print(json.load(open(p)).get("version") or "")' 2>/dev/null || true)
+  order=$(python3 - "$installed" "$app_version" <<'PY'
+import re, sys
+def key(v):
+    m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$', v.strip())
+    if not m: return None
+    core = tuple(int(m.group(i)) for i in (1, 2, 3))
+    if m.group(4) is None: return (core, 1, ())
+    return (core, 0, tuple((0, int(x), '') if x.isdigit() else (1, 0, x) for x in m.group(4).split('.')))
+a, b = key(sys.argv[1]), key(sys.argv[2])
+print('' if a is None or b is None else (-1 if a < b else (1 if a > b else 0)))
+PY
+)
+  if [ -z "$installed" ] || [ "$order" = "-1" ]; then
+    echo "elanous-cli-source $app_version (this app's release; installed ${installed:-none})"
+    bash "$cli_installer" --source "$cli_tarball" --yes --no-setup </dev/null
+    [ -z "$installed" ] || raised=1
+  elif [ "$order" = "0" ]; then
+    echo "elanous-cli-same $installed (this app's release)"
+  else
+    echo "elanous-cli-kept $installed (this app's release is $app_version)"
+  fi
+elif ! command -v elanous >/dev/null 2>&1; then
   curl -fsSL __INSTALL_SH__ | bash -s -- --yes --no-setup
 fi
 elanous setup --yes </dev/null || echo "setup-incomplete"
 # This user has passwordless sudo (step 3), so doctor may run its own sudo install lines too.
 elanous doctor --fix --yes --sudo </dev/null >/dev/null 2>&1 || echo "doctor-left-items"
 eln nexus install --systemd-user </dev/null
+# A raised CLI: the running daemon is still the old release until it restarts.
+if [ "$raised" = 1 ]; then systemctl --user restart elanous-nexus.service 2>/dev/null || true; fi
 # `wsl -d Ubuntu -- eln ...` runs a non-login shell that never reads ~/.profile: put the two commands on the system PATH.
 for b in eln elanous; do
   if [ -x "$HOME/.local/share/elanous/bin/$b" ]; then sudo -n ln -sf "$HOME/.local/share/elanous/bin/$b" "/usr/local/bin/$b" || true; fi
 done
 echo "elanous-ready $(elanous --version 2>/dev/null | head -n 1)"
 '@
-    $elanousResult = Bash $linuxUser ($elanousScript -replace '__INSTALL_SH__', $installShUrl) 3600
+    $cliSource = Read-CliSource
+    if ($cliSource) { Say ('This app''s release: Elanous {0} (the package from the app)' -f $cliSource['version']) }
+    $elanousScript = $elanousScript.Replace('__INSTALL_SH__', $installShUrl)
+    $elanousScript = $elanousScript.Replace('__CLI_VERSION__', $(if ($cliSource) { ShWord $cliSource['version'] } else { "''" }))
+    $elanousScript = $elanousScript.Replace('__CLI_INSTALLER__', $(if ($cliSource) { ShWord $cliSource['installer'] } else { "''" }))
+    $elanousScript = $elanousScript.Replace('__CLI_TARBALL__', $(if ($cliSource) { ShWord $cliSource['tarball'] } else { "''" }))
+    $elanousResult = Bash $linuxUser $elanousScript 3600
+    foreach ($l in ($elanousResult.Out -split "`r?`n")) { if ($l -match '^elanous-cli-(source|same|kept) ') { Say $l.Trim() } }
     if ($elanousResult.Code -eq 0) { Say ($elanousResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1) } else { Say "Elanous step failed (the common base above is still complete): $(Short $elanousResult)" }
   }
 

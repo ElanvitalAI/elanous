@@ -61,7 +61,7 @@ import { registryHolder } from '../nexus/worker-registry/agent-worker.js';
 import { holderPty, consumeScreenSnapshot, holderStillLive, reattachHolder, restoreScreenFromSnapshot, sweepOrphanHolderResidue } from './holder.js';
 import { doPolicy, startElsHttp, type ElsHttpBind } from './http.js';
 import { startStallAlert, type StallAlert, type StallAlertDeps } from './stall-alert.js';
-import { noteLocalViewer, dropLocalViewer, noteResize, setResizeLog, claimSizeOwner, localResizeAllowed, isSizeOwner } from './local-viewer-size.js';
+import { noteLocalViewer, dropLocalViewer, noteResize, setResizeLog, offerSizeOwner, localResizeAllowed, isSizeOwner, MACHINE_ACTIVITY } from './local-viewer-size.js';
 import { startMailWakeWatcher, type MailWakeDeps, type MailWakeWatcher } from './mail-wake-watcher.js';
 import { startElsHttpV1 } from './http-v1.js';
 import { appendSendAudit, type ControlExecute } from './control.js';
@@ -1246,11 +1246,17 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
   if (!paneId) { socket.end(`${JSON.stringify({ type: 'end', exitCode: 1, message: `els attach: unknown pane ${String(request.pane)}` })}\n`); return; }
   setResizeLog(core, (line) => { try { appendFileSync(join(auditDir, 'pane-resize.jsonl'), line, { mode: 0o600 }); } catch { /* best effort */ } });
   if (request.cols !== undefined && request.rows !== undefined) {
-    // ELS-OP-INPUT-FLICKER: attaching (the person selected this pane in this view) is activity — this view owns the size.
-    claimSizeOwner(core, paneId, socket);
-    const sized = core.resize(paneId, request.cols, request.rows);
-    if (sized.exitCode === 0) { noteResize(core, paneId, { cols: request.cols, rows: request.rows }, 'viewer:local'); noteLocalViewer(core, paneId, socket, { cols: request.cols, rows: request.rows }); childTabsOf.get(core)?.redraw(paneId); }
-    if (sized.exitCode !== 0 && sized.exitCode !== 1) { socket.end(`${JSON.stringify({ type: 'end', exitCode: sized.exitCode, message: sized.message })}\n`); return; }
+    // ELS-OP-INPUT-FLICKER: attaching is activity — this view may own the size.
+    // ELS-PER-CLIENT-FOCUS: ...but only as fresh as its PERSON is. A re-attach (server restart, reconnect) says how long
+    // its person has been idle (`idleMs`) and does not take the size from a view whose person was active more recently;
+    // a machine attach (no owner credential) never takes it from an attached view. The loser only letterboxes.
+    const idleMs = typeof request.idleMs === 'number' && Number.isFinite(request.idleMs) && request.idleMs > 0 ? request.idleMs : 0;
+    const offer = offerSizeOwner(core, paneId, socket, humanApprovalKeys ? Date.now() - idleMs : MACHINE_ACTIVITY);
+    if (offer.owner) {
+      const sized = core.resize(paneId, request.cols, request.rows);
+      if (sized.exitCode === 0) { noteResize(core, paneId, { cols: request.cols, rows: request.rows }, 'viewer:local'); noteLocalViewer(core, paneId, socket, { cols: request.cols, rows: request.rows }); childTabsOf.get(core)?.redraw(paneId); }
+      if (sized.exitCode !== 0 && sized.exitCode !== 1) { socket.end(`${JSON.stringify({ type: 'end', exitCode: sized.exitCode, message: sized.message })}\n`); return; }
+    } else noteLocalViewer(core, paneId, socket, { cols: request.cols, rows: request.rows });   // remembered for when it is active
   }
   if (humanApprovalKeys) childTabsOf.get(core)?.viewed(paneId);
   attachState.sockets.add(socket);
@@ -1608,7 +1614,8 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
       if (back > 0 || anchor !== undefined || pendingScroll !== 0) { back = 0; anchor = undefined; pendingScroll = 0; returns += 1; poke(); }   // typing returns to the live bottom
       // ELS-OP-INPUT-FLICKER (herdr semantics): typing in a view that is not the size owner makes it the owner and moves
       // the PTY to its rect once; typing again in the owner changes nothing.
-      const claimed = claimSizeOwner(core, paneId, socket);
+      // ELS-PER-CLIENT-FOCUS: a machine attach's keys never move a person's view off its size.
+      const claimed = offerSizeOwner(core, paneId, socket, humanApprovalKeys ? Date.now() : MACHINE_ACTIVITY).size;
       if (claimed && core.resize(paneId, claimed.cols, claimed.rows).exitCode === 0) { noteResize(core, paneId, claimed, 'viewer:local(active)'); childTabsOf.get(core)?.redraw(paneId); poke(); }
       // ELS-INPUT-FAST-PATH (OP #128948 1순위): a typed key is latency itself — the door already authenticated this
       // attach line, so an ordinary key goes straight to the PTY: no screen render, no pane lock (never queues behind
@@ -2288,8 +2295,12 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         const audit = (result: string): true => { auditOperator(sendAuditDir, { op: request.op, ...(pane ? { pane } : {}), uid, pid, ...(chars !== undefined ? { chars } : {}), result }); return true; };
         if (request.op !== 'send') { audit('allowed'); serveTail(request, guard); return; }
         if (!pane || typeof request.text !== 'string') { audit('denied'); answer({ exitCode: 2, message: 'els: send needs a pane and text' }); return; }
-        // A pane mid-turn gets the line queued for its next turn — the in-progress answer is preserved.
-        const result = await core.do(pane, request.text, `local-operator:${uid}:${pid}`, audit);
+        // ELS-NO-ENTER-SENDS-ENTER (대표 12-10): `send` is text only (`els send --no-enter` · `pane send-text`) — this door
+        // turned it into a `do` (Enter + «⇢ from» mark). Only an explicit whole line (`line: true` — the `do` fallback, a
+        // fleet steer) is queued with Enter; a pane mid-turn gets that line on its next turn.
+        const result = request.line === true
+          ? await core.do(pane, request.text, `local-operator:${uid}:${pid}`, audit)
+          : await core.send(pane, request.text);
         audit(result.exitCode === 0 ? 'accepted' : 'failed');
         answer(result);
       }).catch(() => answer({ exitCode: 1, message: 'els: local operator request failed' }));

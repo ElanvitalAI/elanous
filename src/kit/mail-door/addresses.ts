@@ -124,8 +124,12 @@ export function addressVerdict(book: MailAddressBook, p: AddressPost): AddressVe
   const to = addr(p.to);
   const from = addr(p.from);
   const row = book.rows.get(to);
-  if (!row || from === to) return { action: 'pass' };
+  if (!row) return { action: 'pass' };
   if (row.passKinds.includes((p.kind ?? '').trim().toLowerCase())) return { action: 'pass' };
+  // ALIAS-OWNER-WAKE (12-10): a demoted body posting to its OWN old address (SILENCE-WATCH → SILENCE-WATCH incidents · AUD → AUD)
+  // is still an alias post — it goes to the owner; before, `from === to` passed it and the box only grew (nobody reads it).
+  if (row.answer === 'forward' && row.forward && from === to) return { action: 'forward', to: row.forward, note: `${to} → ${row.forward} (${row.guide})` };
+  if (from === to) return { action: 'pass' };
   const notSender = (t: string | undefined): string | null => (t && t !== from ? t : book.fallback !== from ? book.fallback : null);
   // An alias always goes to its declared reader — even when that reader is the sender (GUARDIAN → WATCHERS-CHECK = GUARDIAN's own box).
   if (row.answer === 'forward' && row.forward) return { action: 'forward', to: row.forward, note: `${to} → ${row.forward} (${row.guide})` };

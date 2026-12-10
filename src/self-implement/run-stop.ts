@@ -11,6 +11,7 @@
  */
 import { RUN_NO_PROGRESS_CLASS } from '../kit/failure-class/run.js';
 import { debug } from '../debug/log.js';
+import { detectScopeStopContradiction } from './goal-author.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,7 +22,7 @@ import { defaultOverlaysDir, loadGraphOverlays } from './graph-overlay-yaml.js';
 /** 닫힌 목록 — 못 고르면 `unclassified`. */
 export const RUN_STOP_CLASSES = [
   'env-unrelated', 'main-sync', 'pod-died', 'pod-vanished', 'review-repeat',
-  'review-out-of-scope', 'review-budget-exhausted', 'scope-escape', 'evidence-uncovered', 'fabric', 'launch-failed', 'gate-failed',
+  'review-out-of-scope', 'review-budget-exhausted', 'scope-escape', 'scope-blocked', 'evidence-uncovered', 'fabric', 'launch-failed', 'gate-failed',
   'implement-aborted', 'out-of-scope-held', 'provider-auth-missing', 'provider-unavailable',
   'merge-held-release-path', 'pr-guard-failed', 'gate-unmeasured', 'no-review-provider', RUN_NO_PROGRESS_CLASS, 'unclassified',
 ] as const;
@@ -254,19 +255,98 @@ export function classifyPodExitStop(reason: string | undefined, stage?: string):
   }
 }
 
+const SCOPE_BLOCKED_TEXT = /\bscope[-_ ]?blocked\b|\bscope[-_ ]?stop[-_ ]?contradiction\b|\bstop[-_ ]?if[-_ ]?out[-_ ]?of[-_ ]?list\b|(?:outside|out\s+of)[^.\n]*(?:target\s*(?:paths?|files?)|file\s*list|listed\s*(?:paths?|files?))|(?:목록|대상\s*(?:경로|파일)|허용\s*(?:목록|파일))\s*(?:밖|외)/iu;
+
+/** Suggested next move when a zero-change run is blocked by a scope / file-list clause. */
+export function scopeBlockedNextMove(missingTargets: readonly string[] = []): string {
+  return missingTargets.length > 0
+    ? `Add missing wiring target(s) (${missingTargets.join(', ')}) to 대상 경로 or relax the stop-if-out-of-list clause before relaunching`
+    : 'Expand 대상 경로 to include blocked wiring targets or relax the stop-if-out-of-list clause before relaunching';
+}
+
+/** True when a zero-change blocked run matches a scope-stop contradiction or explicit out-of-list block. */
+export function isZeroChangeScopeBlocked(input: {
+  readonly completionDisposition?: string;
+  readonly worktreeClean?: boolean;
+  readonly changedFileCount?: number;
+  readonly outOfScopeCount?: number;
+  readonly errorCode?: string;
+  readonly detail?: string;
+  readonly terminationReason?: string;
+  readonly cause?: string;
+  readonly goalText?: string;
+}): boolean {
+  const zeroChanges = input.completionDisposition === 'completed-without-changes'
+    || input.worktreeClean === true
+    || input.changedFileCount === 0
+    || input.errorCode === 'SCOPE_BLOCKED'
+    || input.errorCode === 'SCOPE_STOP_CONTRADICTION';
+  if (!zeroChanges) return false;
+  if (input.goalText && detectScopeStopContradiction(input.goalText).contradicted) return true;
+  if (typeof input.outOfScopeCount === 'number' && input.outOfScopeCount > 0) return true;
+  return [input.errorCode, input.detail, input.terminationReason, input.cause]
+    .some((text) => typeof text === 'string' && SCOPE_BLOCKED_TEXT.test(text));
+}
+
+/** Classify a failed zero-change orchestrator job blocked on scope as `scope-blocked` with a suggested next move. */
+export function classifyZeroChangeBlockedJob(result: {
+  readonly taskId: string;
+  readonly status: string;
+  readonly stage?: string | null;
+  readonly completionDisposition?: string;
+  readonly error?: { readonly code?: string; readonly message?: string };
+  readonly feature?: string;
+  readonly prNumber?: number | null;
+  readonly prUrl?: string | null;
+}): {
+  readonly taskId: string;
+  readonly stage: string | null;
+  readonly kind: 'scope-blocked';
+  readonly action: 'needs-human';
+  readonly nextMove: string;
+  readonly errorCode: string;
+} | null {
+  if (result.status !== 'failed' || result.prNumber || result.prUrl) return null;
+  if (!isZeroChangeScopeBlocked({
+    completionDisposition: result.completionDisposition,
+    errorCode: result.error?.code,
+    detail: result.error?.message,
+    goalText: result.feature,
+  })) return null;
+  const missingTargets = result.feature ? detectScopeStopContradiction(result.feature).missingWiringTargets : [];
+  return {
+    taskId: result.taskId,
+    stage: result.stage ?? null,
+    kind: 'scope-blocked',
+    action: 'needs-human',
+    nextMove: scopeBlockedNextMove(missingTargets),
+    errorCode: result.error?.code ?? 'SCOPE_BLOCKED',
+  };
+}
+
 /** Terminal implementation failures are classified only after the inner repair/round budget has ended. */
 export function classifyTerminalHarnessFailure(input: {
   stage: string;
   cause?: string;
   mergeReason?: string;
   abandonedClassification?: string;
+  /** The child's own end (seams resolveCompletionDisposition) — `completed-without-changes` = it declared done and changed nothing. */
+  completionDisposition?: string;
   providerErrorCategory?: string;
   supervisorVerdict?: string;
+  worktreeClean?: boolean;
+  goalText?: string;
 }): RunStopClass {
   const graphClass = classifyStopReasonFromGraph(input.cause ?? input.mergeReason ?? '');
   if (graphClass) return graphClass;
   if (input.abandonedClassification === 'implement-aborted') return 'implement-aborted';
   if (input.abandonedClassification === 'out-of-scope-held') return 'out-of-scope-held';
+  if (isZeroChangeScopeBlocked({
+    completionDisposition: input.completionDisposition,
+    worktreeClean: input.worktreeClean,
+    cause: input.cause,
+    goalText: input.goalText,
+  })) return 'scope-blocked';
   if (input.providerErrorCategory === 'credential' || input.providerErrorCategory === 'provider-auth-missing') return 'provider-auth-missing';
   if (input.providerErrorCategory === 'provider-unavailable') return 'provider-unavailable';
   if (input.mergeReason === 'release-path-hold') return 'merge-held-release-path';
@@ -274,7 +354,10 @@ export function classifyTerminalHarnessFailure(input: {
   if (input.mergeReason === 'gate-unmeasured') return 'gate-unmeasured';
   if (input.mergeReason) return classifyMergeHoldStop(input.mergeReason);
   if (input.providerErrorCategory === 'credential' || input.abandonedClassification === 'credential-failure') return 'launch-failed';
-  if (input.abandonedClassification === 'report-deficit') return 'pod-died';
+  // FLEET-NO-CHANGE-IS-FAILURE / FLEET-IMPL-POD-DIED-EARLY: a child that declared completion with no change did not die —
+  // it stopped working (12-09: 40/40 supply capsules «변경 없이 완료 검증» were filed as pod-died). Only a report deficit
+  // without that disposition stays the substrate's.
+  if (input.abandonedClassification === 'report-deficit') return input.completionDisposition === 'completed-without-changes' ? RUN_NO_PROGRESS_CLASS : 'pod-died';
   if (input.stage === 'gate-failed') return 'gate-failed';
   if (input.stage === 'review-blocked' || input.stage === 'no-changes' || input.supervisorVerdict === 'UNCONVERGEABLE') return 'review-repeat';
   if (input.stage === 'merge-conflict') return 'main-sync';
@@ -286,6 +369,7 @@ export function classifyTerminalHarnessFailure(input: {
 export function classifyStopReasonFromGraph(reason: string): RunStopClass | undefined {
   const normalized = reason.trim().toLowerCase();
   if (!normalized) return undefined;
+  if (/\bscope[-_ ]?blocked\b/.test(normalized)) return 'scope-blocked';
   try {
     for (const overlay of loadGraphOverlays(defaultOverlaysDir()).overlays) {
       for (const [phrase, cls] of Object.entries(overlay.reasonMap ?? {})) {

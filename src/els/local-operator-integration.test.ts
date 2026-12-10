@@ -10,14 +10,14 @@ test.skipIf(process.env.ELS_READ_OWNER_TTY === '1' || !!process.stdin.isTTY)('sa
   const writes: string[] = [];
   let busy = true;
   const server = await startElsServer({ stateRoot: root, stall: false, spawn: () => ({
-    id: 'fixture', isAlive: () => true, write: v => { writes.push(v); }, renderScreen: async () => busy ? 'answer in progress\nTurn running' : 'idle screen', onExit: () => {}, kill: () => {},
+    id: 'fixture', isAlive: () => true, write: v => { writes.push(v); }, renderScreen: async () => busy ? 'answer in progress\nTurn running' : 'idle screen', onExit: () => {}, kill: () => {}, bracketedPasteEnabled: () => true,
   }) });
   if ('exitCode' in server) throw new Error(server.message);
   try {
     const pane = JSON.parse(server.core.newPane({ ws: 'test', cwd: root, command: ['eln'], ownerSeat: 'OP' }).message).pane;
     const child = join(root, 'op.ts');
     writeFileSync(child, `import { requestEls } from ${JSON.stringify(join(import.meta.dir, 'client.ts'))};\n`
-      + `for (const r of [{op:'read',pane:${JSON.stringify(pane)}},{op:'status',pane:${JSON.stringify(pane)}},{op:'send',pane:${JSON.stringify(pane)},text:'next message'},{op:'grep',pane:${JSON.stringify(pane)},pattern:'x'}]) console.log(JSON.stringify(await requestEls(${JSON.stringify(elsSocketPath(root))}, r)));\n`);
+      + `for (const r of [{op:'read',pane:${JSON.stringify(pane)}},{op:'status',pane:${JSON.stringify(pane)}},{op:'send',pane:${JSON.stringify(pane)},text:'next message',line:true},{op:'grep',pane:${JSON.stringify(pane)},pattern:'x'}]) console.log(JSON.stringify(await requestEls(${JSON.stringify(elsSocketPath(root))}, r)));\n`);
     // No key file, no pane token, no owner token: a plain same-UID process.
     const p = Bun.spawn([process.execPath, child], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root } });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
@@ -42,5 +42,18 @@ test.skipIf(process.env.ELS_READ_OWNER_TTY === '1' || !!process.stdin.isTTY)('sa
     expect(rows.every(row => row.uid === process.getuid!())).toBe(true);
     expect(rows.find(row => row.op === 'send').chars).toBe(12);
     expect(JSON.stringify(rows)).not.toContain('next message');
+    // ELS-NO-ENTER-SENDS-ENTER (대표 12-10): a plain `send` (`els send --no-enter` · `pane send-text`) from the same local
+    // operator types the text only — no Enter, no «⇢ from» mark, not queued as a line.
+    writes.length = 0;
+    const draft = join(root, 'draft.ts');
+    writeFileSync(draft, `import { requestEls } from ${JSON.stringify(join(import.meta.dir, 'client.ts'))};\n`
+      + `console.log(JSON.stringify(await requestEls(${JSON.stringify(elsSocketPath(root))}, {op:'send',pane:${JSON.stringify(pane)},text:'draft only'})));\n`);
+    const q = Bun.spawn([process.execPath, draft], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root } });
+    const [draftOut, , draftCode] = await Promise.all([new Response(q.stdout).text(), new Response(q.stderr).text(), q.exited]);
+    expect(draftCode).toBe(0);
+    expect(JSON.parse(draftOut.trim())).toMatchObject({ exitCode: 0 });
+    expect(writes.join('')).toContain('draft only');
+    expect(writes.join('')).not.toContain('\r');
+    expect(writes.join('')).not.toContain('⇢');
   } finally { await server.close(); rmSync(root, { recursive: true, force: true }); }
 }, 60000);

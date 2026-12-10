@@ -1,0 +1,50 @@
+# GUARDIAN-SERVICE-HOST — the guardian door's second shape: a small, always-on PUBLIC service host (OP 12-10 16:0x · 대표 12-10 15:3x
+# «강의 공통 자격 릴레이 = 클라우드 공개 HTTPS» · 12:0x «VM 은 수호자 문으로만»).
+# 🔗 seat-state/OP/GRANT-RELAY-CLOUD-1210.md · code src/res-graphs/service-host.ts · CLI `eln res lease request --kind service`
+#
+# S: `eln res lease` only knew burst capacity (TTL ≤ 24h · idle stop 30 min · the catalog's big hosts). A class relay needs one small
+#    host that stays up for weeks with a fixed address, 443 open to the world, a DNS name and a narrow identity.
+# C: making it by hand (gcloud) is forbidden — an unregistered machine is an anomaly and leaves remnants.
+# Q: what does the door create, where, at what cost, and how does stop leave nothing behind?
+# A: this file (one source) · every resource is named from the service name and labelled owner=guardian-service, so `stop` deletes
+#    exactly what `request` made and a final list by label proves «잔재 0».
+# 세 얼굴: 관측 = `eln res lease list` (service rows: provider · project · zone · resource ids · IP · DNS) ⊕ `eln res spend` /
+#          판단 근거 = this file (shape · caps) ⊕ the service ledger / 수복과 인계 = every step is «ensure» (describe first) so a failed
+#          run resumes from the ledger cursor; stop runs the steps in reverse and verifies an empty label list.
+version: 1
+
+providers:
+  gcp:
+    # 대표 12-05 project layout: user-facing operations live in elanous-user-ops; operating secrets in elanous-ops.
+    project: elanous-user-ops
+    region: asia-northeast3        # the classroom is in Korea — the student→relay hop is the one people feel
+    zone: asia-northeast3-a
+    network: default
+    machine_type: e2-small         # 2 shared vCPU · 2 GB — one bun relay ⊕ Caddy
+    disk_gb: 20
+    disk_type: pd-balanced
+    image_family: ubuntu-2404-lts-amd64
+    image_project: ubuntu-os-cloud
+    # estimate only (lease ledger → `eln res spend`); the bill is the provider's. e2-small ⊕ 20 GB disk ⊕ a static IPv4 in Seoul.
+    est_usd_per_hour: 0.03
+    public_tcp_ports: [80, 443]    # 80 = ACME HTTP-01 + redirect · 443 = the service
+    # management never on a public port: ssh only through Google's IAP range (a published Google constant), then the tailnet.
+    iap_source_range: 35.235.240.0/20
+    dns:
+      project: elanous-user-ops    # the Cloud DNS zones live here (measured 12-10)
+      ttl_sec: 300
+    secrets:
+      project: elanous-ops         # SSOT (graphs/policies/secret-ssot.yaml) — the host's identity may read ONLY the names it asked for
+    tailnet:
+      authkey_secret: TAILSCALE_AUTHKEY   # eln secret id · sent over the IAP ssh stdin once · never argv/metadata/log
+      # remnant rule: stop logs the node out (and fails the step if it cannot). A node left OFFLINE because its VM was deleted
+      # outside the door is not counted as a leftover — use an ephemeral join key so the tailnet removes such nodes itself.
+
+caps:
+  max_live_services: 3
+  # per service, estimated month (est_usd_per_hour × 730) must stay under this without a CEO card
+  monthly_usd_per_service: 40
+  name_pattern: '^[a-z][a-z0-9-]{2,20}$'
+  max_attempts: 3                 # a failed step is retried this many ticks, then the row waits for a stop (named step)
+  reconcile_lock_stale_min: 60    # a reconcile that died longer ago than this does not hold the door
+  est_hours_per_month: 730        # month estimate = est_usd_per_hour × this

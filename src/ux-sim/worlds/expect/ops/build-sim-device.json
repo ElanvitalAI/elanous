@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "BRD-SUPPLY-PULL-HONEST-KPI ops sim device exercises createRightsTurnBody honest flow KPI and bounded next-board P0/P1 pull"
+    }
+  }
+}

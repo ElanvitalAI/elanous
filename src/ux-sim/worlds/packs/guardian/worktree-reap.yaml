@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: WORKTREE-REAP
+    module: src/ux-sim/sim-world/guardian/worktree-reap.ts

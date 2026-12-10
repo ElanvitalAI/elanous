@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-DOOR-BEFORE-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-09 JUDGE-DOOR-BEFORE-FRESH-1",
+      "reason": "JUDGE-DOOR-BEFORE-FRESH-1: held door cells skip freshFacts (0 calls) while non-door signable and changed cells preserve existing judge-butler behavior."
+    }
+  }
+}

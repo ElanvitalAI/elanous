@@ -356,8 +356,27 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 TMP=""
-cleanup() { [ -z "$TMP" ] || rm -rf "$TMP"; }
+# RAIL-RELIABILITY-1210: a rail `timeout` (load ~80) TERMs this script mid-install. Untrapped, bash died without its EXIT trap:
+# package.json stayed with the prepack hook rewritten to an absolute path (every later rail: «git diff failed») and a
+# versions/<name>/ holding only package.json stayed behind. Signals now exit through cleanup, which puts the checkout back
+# and removes a version dir this run created but never activated — `current` only ever points at a complete install.
+PACK_RESTORE_PENDING=0
+VERSION_DIR_CREATED=0
+VERSION_ACTIVATED=0
+cleanup() {
+  if [ "$PACK_RESTORE_PENDING" = 1 ]; then
+    cp "$PACK_SAVED" "$PACK_JSON" 2>/dev/null || true
+    rm -f "$PACKED_REVISION" 2>/dev/null || true
+  fi
+  if [ "$VERSION_DIR_CREATED" = 1 ] && [ "$VERSION_ACTIVATED" = 0 ] && [ -n "${VERSION_DIR:-}" ]; then
+    rm -rf "$VERSION_DIR" 2>/dev/null || true
+  fi
+  [ -z "$TMP" ] || rm -rf "$TMP"
+}
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
 mkdir -p "$PREFIX"
 PREFIX="$(cd "$PREFIX" && pwd -P)"
@@ -620,6 +639,7 @@ else
   # 전에 죽여 package.json 을 치환된 채 남긴다. ⇒ 치환부터 원복까지 한 set +e 구간으로 묶고,
   # pack 성패와 무관하게 원복(package.json 복구 + 잔여물 제거)이 먼저 일어난다.
   set +e
+  PACK_RESTORE_PENDING=1
   bun -e 'const {readFileSync,writeFileSync}=require("node:fs"); const [file,root]=process.argv.slice(1); const pkg=JSON.parse(readFileSync(file,"utf8")); const prefix=root.endsWith("/") ? root : root + "/"; for (const name of ["prepack","postpack"]) { const hook=pkg.scripts?.[name]; if (typeof hook==="string") pkg.scripts[name]=hook.split("./").join(prefix); } writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");' "$PACK_JSON" "$REPO_ROOT"
   SUBST_RC=$?
   if [ "$SUBST_RC" -eq 0 ]; then
@@ -633,6 +653,7 @@ else
   # postpack 대신 여기서 지운다. 성공 경로는 postpack 이 이미 지웠으므로 no-op 다.
   cp "$PACK_SAVED" "$PACK_JSON"
   rm -f "$PACKED_REVISION"
+  PACK_RESTORE_PENDING=0
   set -e
   [ "$PACK_RC" -eq 0 ] || { echo "⛔ package tarball was not created" >&2; exit "$PACK_RC"; }
   TARBALL="$(find "$TMP" -maxdepth 1 -type f -name '*.tgz' -print -quit)"
@@ -679,6 +700,7 @@ if [ -n "$INSTALLED_VERSION" ]; then
 fi
 VERSION_NAME="$PACKAGE_VERSION${VERSION_SUFFIX:-}"
 VERSION_DIR="$PREFIX/versions/$VERSION_NAME"
+[ -d "$VERSION_DIR" ] || VERSION_DIR_CREATED=1
 mkdir -p "$VERSION_DIR"
 if [ ! -f "$VERSION_DIR/package.json" ]; then
   printf '{"private":true}\n' > "$VERSION_DIR/package.json"
@@ -710,7 +732,13 @@ PWA_ADOPT="$VERSION_DIR/node_modules/elanous/apps/pwa/scripts/static-generation.
 if [ -f "$PWA_ADOPT" ] && [ -e "$VERSION_DIR/node_modules/elanous/apps/pwa/out" ]; then
   "${BUN_EXEC:-bun}" "$PWA_ADOPT" adopt-packaged 2>&1 | tail -n 1 >&2 || true
 fi
+# Never activate an incomplete version dir: the package and its entry must be in place before `current` moves.
+if [ ! -f "$VERSION_DIR/node_modules/elanous/package.json" ] || [ ! -f "$VERSION_DIR/node_modules/elanous/bin/elanous.mjs" ]; then
+  echo "⛔ incomplete install in $VERSION_DIR (package or bin/elanous.mjs missing) — current was not changed" >&2
+  exit 1
+fi
 ln -sfn "versions/$VERSION_NAME" "$PREFIX/current"
+VERSION_ACTIVATED=1
 mkdir -p "$PREFIX/bin"
 # 절대 bun 경로를 설치 때 박고 엔트리는 current 를 거친다 — cron/systemd 의 짧은 PATH 와 판 전환 모두 지원.
 WRAPPER="$PREFIX/bin/.elanous-$$"

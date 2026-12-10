@@ -48,7 +48,13 @@ run_concurrency:
     graphs: [train-manager-agent, review-loop-agent, judge-butler, guardian, run-doctor-agent, gate-desk-agent, land-graph,
       bottleneck-doctor, op-landing-auditor, op-ceo-tick,
       # the outer homeostasis passes watch the supervisors (inner respawn · duty ladder) — 20:1x all three sat «reserve reached for ordinary runs»
-      homeostasis-outer-guardian, homeostasis-outer-run-doctor, homeostasis-outer-op]
+      homeostasis-outer-guardian, homeostasis-outer-run-doctor, homeostasis-outer-op,
+      # SPOT-ACTUATORS-RESERVE (OP 12-10 13:3x KST): the guardian's two capacity actuators were ordinary — guardian-spot-workers ran 5 of
+      # 60 windows (last 02:57Z · 03:07→04:17Z all «hq_max − supervisor reserve 8 reached for ordinary runs») and res-burst-lease (the
+      # lease starter) sat deferred too, while the gate desk's scale-ups were refused «빈 후보 호스트 없음» 01:38→02:30Z every 10 min
+      # and two preempted spot workers were never replaced. The on-demand pool is empty by policy (잔재 0) — the spot fleet IS the
+      # scale-up path, so its window and the lease graph are supervisor bodies.
+      guardian-spot-workers, res-burst-lease]
     lag_min: 20
     shed_max: 2
     card_to: GUARDIAN
@@ -61,7 +67,9 @@ run_concurrency:
   # list for this lane (17:5x starvation).
   reflex_lane:
     # GATE-DESK-UNDERFILL-1209: the desk pass (gate-desk · 1-min floor) joined the three 5-min sensors — one spare slot above the four
-    max: 5
+    # RELEASE-ROCKET-TICK-REFLEX (12-10): the release countdown tick (2-min · ≤ 180 s) joined; the lane already deferred gate-desk 33 ·
+    # stage-slots 14 · hand-pool 15 windows 00:00–01:10Z on 5 → 7 (one for the tick · one back for the 1-min desk pass).
+    max: 7
     # 4 min < the 5-min cadence of the sensors (stage-slots · org-change-notify · silence-watch-agent) · a desk pass is ≤ 1 min (gate-desk).
     run_timeout_sec: 240
 # TRIGGER-TICK-NONBLOCKING (대표 12-01): the tick launches each run as a detached process and never waits for it. A run still

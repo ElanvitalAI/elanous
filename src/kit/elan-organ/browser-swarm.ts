@@ -67,6 +67,7 @@ export async function runBrowserSwarm(options: BrowserSwarmOptions): Promise<Bro
   const rows: PriceRow[] = [];
   let card: BrowserDecisionCard | undefined;
   let reason: string | undefined;
+  let memberRetry = false;
   const stop = (message: string) => { reason = message; return failed(message); };
 
   async function runMember(path: string, vendors: string[], member: number) {
@@ -133,11 +134,34 @@ export async function runBrowserSwarm(options: BrowserSwarmOptions): Promise<Bro
       if (rejected) {
         const detail = rejected.status === 'rejected' ? String(rejected.reason) : rejected.value.lastFailure;
         reason = detail ? `Browser member failed: ${detail}` : 'A browser member could not finish';
+        // A failed member result is not a decision. Ask for one retry before the card.
+        memberRetry = true;
+        return failed(reason);
       }
       return done({ parts });
     },
     'organ-aggregate': organAggregateHandler,
+    'browser-swarm-member-retry': async () => {
+      if (!memberRetry) return stop('Member retry was requested without a failed member result');
+      memberRetry = false;
+      options.onStep?.('retry');
+      const failedIndex = parts.findIndex(part => part.outcome !== 'done');
+      if (failedIndex < 0) return stop('No failed member result to retry');
+      const rerun = await runMember(join(graphDir, 'swarm-member.yaml'), plan[failedIndex]!, failedIndex);
+      observations[failedIndex] = rerun.quotes;
+      parts[failedIndex] = {
+        part: String(failedIndex), units: plan[failedIndex]!, base: null, files: [],
+        outcome: rerun.outcome, evidence: rerun.quotes.map(quote => quote.source),
+      };
+      if (rerun.outcome !== 'done') {
+        return stop(rerun.lastFailure ? `Browser member failed: ${rerun.lastFailure}` : 'A browser member could not finish');
+      }
+      return done({ parts });
+    },
     'browser-swarm-verify': async () => {
+      if (memberRetry || parts.some(part => part.outcome !== 'done')) {
+        return stop('A failed member result must be retried before a decision');
+      }
       options.onStep?.('verify');
       for (const vendor of new Set(plan.flat())) {
         const quotes = observations.flatMap(group => group.filter(quote => quote.vendor === vendor));

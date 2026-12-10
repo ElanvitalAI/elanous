@@ -19,7 +19,7 @@ test('OP-TURN-STATE-FIRST · seeds 1–3 green · grace climbs at +120 · KPI 1 
     recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } },
     random: () => 0.5, device: () => { throw new Error('no device'); },
   } as unknown as SimWorldScenarioContext;
-  expect(simWorldScenarios.map((s) => s.id)).toEqual(['OP-TURN-STATE-FIRST']);
+  expect(simWorldScenarios.map((s) => s.id)).toEqual(['OP-TURN-STATE-FIRST', 'OBS-STALE-TOPBLOCKER-READY-COUNT-FED']);
   expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
   const rows = (events.find((e) => e.kind === 'op-turn-state-first')?.data as { rows: Array<Record<string, number>> }).rows;
   expect(rows.map((r) => r.seed)).toEqual([1, 2, 3]);
@@ -28,4 +28,10 @@ test('OP-TURN-STATE-FIRST · seeds 1–3 green · grace climbs at +120 · KPI 1 
     expect(r.closed).toBe(2);
     expect(r.closedAuto).toBe(1);
   }
+});
+
+test('OBS-STALE-TOPBLOCKER-READY-COUNT · stale action expires and light fallback resumes the ledger', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'sim-stale-blocker-')); dirs.push(universeRoot);
+  const ctx = { universeRoot, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;
+  expect(await simWorldScenarios[1]!.run(ctx)).toEqual({ ok: true });
 });

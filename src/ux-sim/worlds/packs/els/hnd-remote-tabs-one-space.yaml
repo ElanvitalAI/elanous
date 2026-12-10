@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: HND-REMOTE-TABS-ONE-SPACE
+    module: src/ux-sim/sim-world/els/hnd-remote-tabs-one-space.ts

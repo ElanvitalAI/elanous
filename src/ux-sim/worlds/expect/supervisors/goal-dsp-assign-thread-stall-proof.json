@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DSP-ASSIGN-THREAD-STALL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "DSP-ASSIGN-THREAD-STALL (C1 · C2 · E1 · U1): slow observe spending the tick budget still executes the first assign item (progress floor) and defers subsequent pairs; assign lag equals pairing lag min(oldest ready wait, oldest idle eligible hand wait) and stays 0 across 6 ticks with 0 idle hands without thread-over:assign or loop-thread-backlog:dsp:assign."
+    }
+  }
+}

@@ -6,7 +6,7 @@
 
 import { Database } from 'bun:sqlite';
 
-export const WORKER_REGISTRY_SCHEMA_VERSION = 5;
+export const WORKER_REGISTRY_SCHEMA_VERSION = 6;
 
 export function workerRegistryDbPath(stateRoot: string): string {
   return `${stateRoot}/nexus/worker-registry.db`;
@@ -91,6 +91,17 @@ export function migrateWorkerRegistry(db: Database): void {
       at        TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS worker_watch_worker_idx ON worker_watch(worker_id);
+  `);
+  // STALL-DOOR-CROSS-PROCESS-2 — a remote stop is a ledger row the owning process acks.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS worker_stop_requests (
+      worker_id TEXT PRIMARY KEY,
+      who       TEXT NOT NULL,
+      reason    TEXT NOT NULL,
+      state     TEXT NOT NULL CHECK (state IN ('pending','stopped')),
+      created_at TEXT NOT NULL,
+      acked_at  TEXT
+    );
   `);
   // v1 → v2: 이미 만들어진 workers 표에 위계·특성 열을 보충(새 표는 위 CREATE 에 포함).
   // v2 → v3: worker_hosts 표에 r2 결속 열(principal/generation/revoked_at)을 보충.

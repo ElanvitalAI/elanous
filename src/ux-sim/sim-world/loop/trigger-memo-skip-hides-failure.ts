@@ -8,6 +8,7 @@
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readMemory } from '../../../kit/immune/memory-ledger.js';
+import { openMsgStore } from '../../../msg/msg-store.js';
 import { finishLaunch } from '../../../loops/trigger-launch.js';
 import { RETRY_STORM_ANTIGEN } from '../../../loops/trigger-tick-immune.js';
 import { resultFingerprint } from '../../../loops/trigger-memo.js';
@@ -67,7 +68,8 @@ async function runSeed(root: string, seed: number): Promise<Record<string, unkno
     staleAfterMin: 10,
   });
 
-  const postedCards: Array<{ to: string; body: string }> = [];
+  // Keep notifications in this seed's isolated ledger, not the live seat inbox.
+  const msg = openMsgStore(join(root, 'messages.db'));
   let clock = start;
   const now = () => new Date(clock);
   const noopProbes = {
@@ -91,10 +93,7 @@ async function runSeed(root: string, seed: number): Promise<Record<string, unkno
     vars: { stateRoot, seatState: root },
     memoPolicy,
     runGraph: async () => { throw new Error('expected detached launch'); },
-    postCard: async (to, body) => {
-      postedCards.push({ to, body });
-      return `card-${postedCards.length}`;
-    },
+    postCard: async (to, body) => String(msg.post({ from: 'RUN-DOCTOR', to, body, kind: 'alert' }).id),
     scheduleAction: async () => {},
     probes: noopProbes,
     launcher: {
@@ -123,14 +122,15 @@ async function runSeed(root: string, seed: number): Promise<Record<string, unkno
     const failSkipped = events.filter((e) => failIds.has(e.graphId) && e.event === 'memo-skipped');
     const okSkipped = events.filter((e) => okIds.has(e.graphId) && e.event === 'memo-skipped');
     const failAlarms = events.filter((e) => failIds.has(e.graphId) && e.event === 'outcome-alarm');
-    const ownerCards = postedCards.filter((c) => c.to === 'RUN-DOCTOR' && c.body.includes(failId));
+    const ownerCards = msg.list('RUN-DOCTOR').filter((c) => c.to === 'RUN-DOCTOR' && c.body.includes(failId));
+    const failLaunched = events.filter((e) => failIds.has(e.graphId) && e.event === 'launched').length;
     const immuneRows = readMemory(stateRoot).filter((r) => {
       const sig = r.body.signature as { antigen?: string; target?: string } | undefined;
       return r.kind === 't-memory' && sig?.antigen === RETRY_STORM_ANTIGEN && sig?.target === failId;
     });
 
-    if (failSkipped.length > 0 || failFires.some((f) => f.status === 'memo-skipped')) {
-      return fail('repeated identical failure was hidden behind memo-skipped', JSON.stringify({ failSkipped, failFires }));
+    if (failLaunched < 3 || failSkipped.length > 0 || failFires.some((f) => f.status === 'memo-skipped')) {
+      return fail('three identical failures must launch without memo-skipping', JSON.stringify({ failLaunched, failSkipped, failFires }));
     }
     if (failAlarms.length !== 1 || ownerCards.length !== 1) {
       return fail('expected exactly one owner alarm notification row for 3 identical failures', JSON.stringify({ failAlarms, ownerCards }));
@@ -145,12 +145,13 @@ async function runSeed(root: string, seed: number): Promise<Record<string, unkno
     return {
       seed,
       failSkipped: failSkipped.length,
-      failFired: events.filter((e) => failIds.has(e.graphId) && e.event === 'fired').length,
+      failLaunched,
       ownerCards: ownerCards.length,
       immuneAntigens: immuneRows.length,
       okSkipped: okSkipped.length,
     };
   } finally {
+    msg.close();
     db.close();
   }
 }

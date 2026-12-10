@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MAC-ONBOARD-DOCTOR-TOOLS
+    module: src/ux-sim/sim-world/desktop/mac-onboard-doctor-tools.ts

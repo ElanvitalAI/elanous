@@ -51,6 +51,7 @@ import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js
 import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } from '../kit/smart-merge/delta.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, type ReceiptIdentity } from '../kit/receipt-identity/index.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
+import { loadInterRoundPolicy } from '../kit/review-loop/inter-round.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 import { judSeatForSavePrefix, signJudVerdict } from '../kit/verdict-sign/index.js';
 import { appendDecompositionContext, loadReviewerContext, renderReviewerContextStatus, reviewerContextOutput, type DecompositionLookupResult, type LoadedReviewerContext, type ReviewerContextOptions } from './self-review-context.js';
@@ -1033,7 +1034,12 @@ function comparisonHasCompleteLinearHistory(
   return parent === currentHead.toLowerCase();
 }
 
-export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNewFindings = false): string {
+/** REVIEW-DELTA-FROM-R2: review-inter-round.yaml `delta_from_r2` (unreadable policy = off · the old full-review doors). */
+export function reviewDeltaFromR2(load: () => { deltaFromR2: boolean } = () => loadInterRoundPolicy(process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY || undefined)): boolean {
+  try { return load().deltaFromR2; } catch { return false; }
+}
+
+export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNewFindings = false, fullDiff = false): string {
   const findings = base.mustFix.length
     ? base.mustFix.map((finding, index) => `앞 지적(직전 head must #${index + 1}): ${finding}`).join('\n')
     : '(직전 mustFix 없음 — 새 정확성·안전·데이터 손실 문제만 확인)';
@@ -1042,6 +1048,7 @@ export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNew
     : '새 MUST-FIX는 현재 delta가 만든 정확성·안전·데이터 손실 문제만 허용하며, 각 항목은 `[NEW-CORRECTNESS]`, `[NEW-SAFETY]`, `[NEW-DATA-LOSS]` 중 하나로 시작한다.';
   return [
     'DELTA REVIEW — 직전 저장 리뷰와 현재 head 사이의 변경만 판정한다.',
+    ...(fullDiff ? ['아래 diff 는 PR 전체 변경이다(델타를 고정할 수 없었다). 직전 지적의 해소 여부와, 직전 리뷰 뒤 바뀐 부분이 만든 새 정확성·안전·데이터 손실 문제만 판정한다. 직전 리뷰가 지적하지 않은 기존 코드의 새 의견은 만들지 않는다(보안 4종 실결함은 예외 — [NEW-SAFETY]).'] : []),
     '직전 mustFix 각각을 REQUIREMENTS 항목에 `DELTA-FINDING <번호>: FIXED|OPEN` 형식으로 정확히 한 번 기록한다. <번호>는 아래 목록의 앞 지적 번호와 같다.',
     '각 항목은 앞 지적(직전 head must #<번호>)이므로 새 diff에서 해소 여부를 재판정한다. 해소되었으면 `DELTA-FINDING <번호>: FIXED` 한 줄로만 기록한다. 여전히 성립하면 `DELTA-FINDING <번호>: OPEN | <근거>` 형식으로, 새 diff에서 그 지적이 여전히 성립하는 구체적 근거(파일:줄 또는 코드 조각)를 같은 줄의 `| <근거>`에 반드시 적는다. 근거 없는 OPEN은 invalid로 분류되어 이월되지 않는다.',
     newFindingRule,
@@ -3395,9 +3402,15 @@ async function runSelfReviewCliCommandPinned(
     let fullDiffForContextualDelta = false;
     let deltaHeal = opts.deltaHeal;
     let mergeBaseReview: { reviewedDiff: 'merge-base'; mergeBase: string; mergeBaseReason: string } | undefined;
-    if (!opts.full) {
+    // REVIEW-DELTA-FROM-R2: a door that would drop the saved review (--full · a delta refusal · the merge-base fallback) keeps it —
+    // the reviewer sees the PR's whole change, the verdict is the delta verdict (review-inter-round.yaml delta_from_r2).
+    const deltaFromR2 = opts.sinceReview === undefined && reviewDeltaFromR2();
+    let assessFullDiff: string | undefined;
+    if (!opts.full || deltaFromR2) {
       const selected = selectSavedReviewForDelta(pr, opts.sinceReview);
-      if ('error' in selected) {
+      if ('error' in selected && opts.full) {
+        // --full with no saved review: a first full review (nothing to assess).
+      } else if ('error' in selected) {
         const missingBaseline = selected.error === 'saved-review-directory-missing'
           || selected.error === 'saved-review-not-found-or-missing-efficiency-receipt';
         if (missingBaseline) {
@@ -3419,16 +3432,22 @@ async function runSelfReviewCliCommandPinned(
         } else if (opts.sinceReview === undefined) {
           const current = prHeadCommit(pr, deps);
           if (current.state === 'known' && current.value.toLowerCase() === deltaBase.headCommit) deltaBase = undefined;
+          else if (opts.full) assessFullDiff = 'full-requested';
         }
       }
     }
+    if (opts.full && !assessFullDiff) deltaBase = undefined;
     let diffResult = deltaBase
-      ? fullDiffForContextualDelta ? { read: readDiffAtHead(pr, deps) } : readDeltaDiffAtHead(pr, deltaBase.headCommit, deps)
+      ? fullDiffForContextualDelta || assessFullDiff ? { read: readDiffAtHead(pr, deps) } : readDeltaDiffAtHead(pr, deltaBase.headCommit, deps)
       : { read: readDiffAtHead(pr, deps) };
     // ⭐ REVIEW-INTERDIFF-ONLY (0.3.34 P1-12 · OP #133536) — 기본 모드 재판정은 «정확 델타만»:
     //    종전의 무음 전체 diff 폴백 3개를 없앤다. 저장 head 조상 불일치·20,562자 초과는
     //    fail-closed 거부(전체 검사가 필요하면 운영자가 --full 을 명시하고), main 병합만
     //    앞선 head 는 PR 저작 변경이 없으므로 저장 판정을 재사용한다.
+    if (deltaBase && deltaFromR2 && 'error' in diffResult && diffResult.error === 'saved-review-head-not-ancestor') {
+      assessFullDiff = 'saved-review-head-not-ancestor';
+      diffResult = { read: readDiffAtHead(pr, deps) };
+    }
     if (deltaBase && opts.sinceReview === undefined && 'error' in diffResult && diffResult.error === 'saved-review-head-not-ancestor') {
       const message = `PR ${pr}: 저장 리뷰 head 가 현재 head 의 조상이 아닙니다 — 기본 모드는 전체 diff 로 되돌아가지 않고 거부합니다 (saved-review-head-not-ancestor).`;
       deps.error(message);
@@ -3441,7 +3460,7 @@ async function runSelfReviewCliCommandPinned(
     // a git seam is available, not only after exceeding 20,562 chars — so main-merge bytes never mix into
     // delta size or trigger false budget refusals.
     let ownDiffReuseMeta: { oldPatchId?: string | null; newPatchId?: string | null; reusedFromHead: string; reusedReviewFile: string } | undefined;
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult
+    if (deltaBase && !assessFullDiff && opts.sinceReview === undefined && 'read' in diffResult
       && (deps.reviewGitRun || deps.reviewRepositoryPath)) {
       const rd = reviewRangeDelta(deltaBase.headCommit, diffResult.read.headCommit, deps);
       if (rd) {
@@ -3462,7 +3481,11 @@ async function runSelfReviewCliCommandPinned(
         }
       }
     }
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap) {
+    if (deltaBase && !assessFullDiff && deltaFromR2 && 'read' in diffResult && diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap) {
+      assessFullDiff = 'delta-diff-over-20562-chars';
+      diffResult = { read: readDiffAtHead(pr, deps) };
+    }
+    if (deltaBase && !assessFullDiff && opts.sinceReview === undefined && 'read' in diffResult && diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap) {
       const message = `PR ${pr}: 델타 diff 가 20,562자 예산을 초과합니다 — 기본 모드는 전체 diff 로 되돌아가지 않고 거부합니다 (delta-diff-over-20562-chars). 전체 검사가 필요하면 --full 을 명시하십시오.`;
       deps.error(message);
       if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, verdict: null,
@@ -3472,7 +3495,7 @@ async function runSelfReviewCliCommandPinned(
     }
     // A head containing only clean main merges has no PR-authored delta.
     // REVIEW-INTERDIFF-ONLY + REVIEW-DELTA-OWN-DIFF: reuse ONLY when the saved verdict is valid under current policy.
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && !diffResult.read.diff.stdout.trim()
+    if (deltaBase && !assessFullDiff && opts.sinceReview === undefined && 'read' in diffResult && !diffResult.read.diff.stdout.trim()
       && isSavedReviewReusable(deltaBase.result).reusable) {
       const reused = { ...deltaBase.result, headCommit: diffResult.read.headCommit,
         deltaOutcome: 'reused',
@@ -3487,7 +3510,7 @@ async function runSelfReviewCliCommandPinned(
       else deps.print(`\n━━ PR ${pr} (${String(deltaBase.result.model ?? 'saved review')}) ━━\n${deps.renderReview(reused as unknown as ReviewResult)}\n판정 재사용: ${deltaBase.headCommit}`);
       continue;
     }
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult) {
+    if (deltaBase && !assessFullDiff && opts.sinceReview === undefined && 'read' in diffResult) {
       const prior = readReviewProof(deltaBase.result);
       const next = diffResult.read;
       const delta = next.diff.stdout;
@@ -3567,7 +3590,8 @@ async function runSelfReviewCliCommandPinned(
         deps.info(`PR ${pr}: 델타를 안전하게 고정할 수 없어 (${refusedDelta}) 전체 PR 변경으로 리뷰합니다.`);
         mergeBaseReview = { reviewedDiff: 'merge-base', mergeBase: anchor.mergeBase, mergeBaseReason: refusedDelta };
         deltaHeal = { cause: refusedDelta, prescription: 'merge-base-review' };
-        deltaBase = undefined;
+        if (deltaBase && deltaFromR2) assessFullDiff = refusedDelta;
+        else deltaBase = undefined;
         diffResult = { read };
       }
     }
@@ -3917,7 +3941,7 @@ async function runSelfReviewCliCommandPinned(
     let intentSource: 'flag' | 'flag+pr-body' | 'pr-body' | 'pr-title' | 'fallback';
     let intentTruncation: ReturnType<typeof reviewIntentTruncationObservation>;
     if (deltaBase) {
-      intent = deltaReviewIntent(deltaBase, opts.sinceReview === undefined);
+      intent = deltaReviewIntent(deltaBase, opts.sinceReview === undefined, assessFullDiff !== undefined);
       intentTruncation = {};
       intentSource = 'fallback';
     } else if (opts.intent !== undefined) {
@@ -4264,6 +4288,12 @@ async function runSelfReviewCliCommandPinned(
         deltaReceipt = { basedOn: deltaBase.headCommit, basedOnReview: deltaBase.file,
           deltaFindings: assessed.deltaFindings, excludedNewFindings: assessed.excludedNewFindings,
           deltaInputChars: reviewInputChars, deltaDurationMs: reviewDurationMs, deltaEfficiency, deltaOutcome: 'reviewed' };
+      }
+      // REVIEW-DELTA-FROM-R2 observation: the whole PR change was shown but the verdict is the delta verdict.
+      if (assessFullDiff) {
+        deltaReceipt = { ...deltaReceipt, deltaAssessment: 'full-diff', deltaAssessmentWhy: assessFullDiff };
+        deps.log('review.delta-from-r2', { pr, head: diffRead.headCommit, basedOn: deltaBase.headCommit, why: assessFullDiff,
+          outcome: deltaReceipt.deltaOutcome, excludedNewFindings: assessed.valid ? assessed.excludedNewFindings : null }, { level: 'info' });
       }
     }
     if (review.reviewed === true) {

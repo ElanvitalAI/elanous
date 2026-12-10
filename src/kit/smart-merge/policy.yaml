@@ -70,10 +70,17 @@ repair_lane:
   # REPAIR-THROUGHPUT (대표 12-01 10:2x «틱당 상한은 당연히 올려야 · 틱을 올리고 처리 속도를 올릴 방안을 같이»): 10:02 the first tick
   # measured 147 waiting at 3 per */30 tick = 6/h (a day+). Now: */10 tick · 12 per tick · 6 at once · focused tests remote.
   per_tick_max: 12       # repairs per tick (vanished / semantic heads never take one — the pre-sort settles them without a repair)
-  parallel: 6            # repairs at once = 3 test-run hosts × gate-remote host_cap 2 (each its own worktree ⊕ child · the HQ host only merges and pushes)
+  # SMART-MERGE-REMOTE ② (대표 «무거운 일은 모두 수출» · OP 12-10 08:2x KST): HQ load 47–52 with 5–7 `land repair one` children each
+  # doing `git worktree add` ⊕ `reset --hard` ⊕ merge in /tmp/git-smart-<pr>-*/w on mshq at once (repair lane resumed 07:58 · 27
+  # conflicts). The merge half runs on the HQ until it moves to a room host (cell SMART-MERGE-REMOTE) — two at a time there (1 is too slow for the 27 queue lines parked on conflicts · 2 fits the HQ headroom).
+  parallel: 2            # repairs at once on the HQ (was 6 = 3 test-run hosts × gate-remote host_cap 2 — the focused tests stay remote)
   focused_route: test-run   # kit/resource-facts route purpose of the focused-test hosts (HQ never · under guardian scale_headroom)
   land_wait_alarm_per_cap: 3   # «repaired → waiting for a land slot» over land slot cap × 3 → one case to GUARDIAN (land_slot_wait_p50)
   max_failures: 3        # failed repairs (focused RED · guard · generator) on one PR·head → unrepairable (off the land line)
+  # REPAIR-LANE-STOP-AFTER-N (OP 12-10 15:3x · landing audit #1 «repair-lane-conflict» 22–33/h for hours): attempts ending rework /
+  # red / failed on one PR·head, counted across engine hashes (a policy edit re-opened every stale rework row) → needs-rebuild: the
+  # lane and the land graph stop on that head · one PR comment (rebuild on a new branch or close · fleet XS8) · a new head resets.
+  needs_rebuild_after: 3
   rework_owner_fallback: DSP   # a semantic conflict with no writer seat → DSP re-assigns it
   # generated files: main's copy wins on conflict (the generators below re-derive them from the merged sources)
   take_main:

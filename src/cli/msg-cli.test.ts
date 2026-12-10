@@ -297,7 +297,7 @@ test('post wakes the recipient after the durable save; a reply is passed through
 
 test('post with the real wake warns once for an unresolved seat and stays quiet when no reply body was announced', async () => {
   const f = fixture('', () => ({ wake: undefined, wakeDeps: { listPtys: () => [], listHerdrPanes: () => [], readPane: () => null, live: false } }));
-  await f.run('post', 'hello', '--from', 'OP', '--to', 'UX');
+  await f.run('post', 'hello', '--from', 'OP', '--to', 'OPC'); // GATE-DESK-MAIL-WAKE: UX is a loop agent's address now (ux-super-agent)
   expect(f.exits).toEqual([]);
   expect(f.stderr).toEqual(['이 주소는 깨울 길이 없다 — 받는 몸이 스스로 읽을 때까지 쌓인다 (wake=none · 받는 몸 모름: 등록부·pane 에서 못 찾음 — seat-registry-missing:candidates=0)']);
 });
@@ -310,7 +310,8 @@ test('route shows reply body and resolved wake for loop and seat addresses', asy
   expect(f.stdout.map(line => JSON.parse(line))).toEqual([
     { msgAddress: 'COORDINATOR', replyBody: 'rules', wake: 'cron', source: 'loop-table', liveness: 'down' },
     { msgAddress: 'OPT', replyBody: null, wake: 'none', source: 'unresolved', reason: 'seat-registry-missing:candidates=0', liveness: 'down' },
-    { msgAddress: 'UX', replyBody: null, wake: 'none', source: 'unresolved', reason: 'seat-registry-missing:candidates=0', liveness: 'down' },
+    // GATE-DESK-MAIL-WAKE: UX is declared by graphs/loop-agents/ux-super-agent (identity.address) — its next tick reads the mail
+    { msgAddress: 'UX', replyBody: null, wake: 'cron', target: 'ux-super-agent', source: 'loop-agent', liveness: 'down' },
   ]);
   await f.run('route', 'opt');
   expect(f.stdout.at(-1)).toBe('OPT\treplyBody=모름\twake=none\tliveness=down\t(unresolved: seat-registry-missing:candidates=0)');

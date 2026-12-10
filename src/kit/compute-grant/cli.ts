@@ -7,14 +7,19 @@ import { join, resolve } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { installId } from '../../error-report/report.js';
 import { appendAuditSafe } from '../audit-ledger/index.js';
-import { previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, type SeatEntry } from './client.js';
-import { endOfDay, loadGrantPolicy, localTime, parseMoney, parseUsd, usd, usdKrw, type GrantPolicy } from './policy.js';
-import { applyClassLlm, undoClassLlm, type CodexSetupDeps } from './codex-setup.js';
+import { GrantFiles } from './files.js';
+import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, type SeatEntry } from './client.js';
+import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
+import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy } from './policy.js';
+import { applyClassLlm, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
 import { mintSheet, writeSecretFile, openRouterKeysClient, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import type { GrantRow } from './store.js';
-import { runpodAdapter } from './providers.js';
+import { meshyAdapter, runpodAdapter } from './providers.js';
+import { makeLlmRelay } from './llm-relay.js';
+import { applyClaudeCode, toolPlan, undoClaudeCode } from './tool-connect.js';
 import { qrPng, qrText } from './qr.js';
 import { makeGrantRelay } from './relay.js';
+import { withPeer } from './relay-peer.js';
 import { registerRunpodGpuCommands } from '../runpod-gpu/cli.js';
 import { GrantStore } from './store.js';
 
@@ -41,16 +46,56 @@ export async function llmKeysClientFor(policy: GrantPolicy, grant: GrantRow): Pr
 /** Where the class setup writes on this device (~/.codex). */
 export const localCodexDeps = (): CodexSetupDeps => ({ home: homedir(), platform: process.platform, env: process.env });
 
+/** The Elanous brain on this device (DESKTOP-WIN-CODE-BRAIN-WSL): the vault ⊕ ai-connect.yaml key rows (`key_provider` → `key_env`). */
+export function liveBrainDeps(seatsPath: string): BrainSetupDeps {
+  const secrets = () => import('../../nexus/config/secrets/index.js');
+  return {
+    statePath: brainStatePath(seatsPath),
+    vault: {
+      get: async (id) => (await secrets()).getSecretAsync(id),
+      set: async (id, v) => (await secrets()).setSecretAsync(id, v),
+      delete: async (id) => (await secrets()).deleteSecretAsync(id),
+    },
+    keyIdFor: (provider) => {
+      // lazy: the onboarding policy is read only when a code gives a key
+      const { loadAiConnectPolicy } = require('../../onboarding/ai-connect.js') as typeof import('../../onboarding/ai-connect.js');
+      return loadAiConnectPolicy().providers.find((p) => p.keyProvider === provider && p.keyEnv)?.keyEnv ?? null;
+    },
+    pointBrain: async (provider, opts) => {
+      const { pointBrainAt, liveBrainRouteDeps } = await import('../../onboarding/brain-route.js');
+      return pointBrainAt(provider, await liveBrainRouteDeps(), { newKey: opts?.newKey === true }).detail;
+    },
+  };
+}
+
+/** The brain line for the person (never a key): connected · kept their own key · or why not (then the daemon needs another AI). */
+export const brainLine = (b: BrainResult) => (b.ok ? b.detail : `Elanous brain not connected by this code: ${b.detail}`);
+
+/** DESKTOP-WIN-CODE-BRAIN-WSL — the eln inside WSL takes the seat the Windows desktop redeemed (stdin JSON — never argv): the seat
+ *  joins this side's seat file (`eln ai` shows the code ✓ · release gives back the one seat) and the brain here gets the key. */
+export async function adoptOnDevice(input: string, deps: { seatsPath: string; brain?: BrainSetupDeps }): Promise<{ ok: boolean; brain?: BrainResult; message: string }> {
+  let doc: { seat?: SeatEntry; llm?: ClassLlmSetup & { via?: string } };
+  try { doc = JSON.parse(input) as typeof doc; } catch { return { ok: false, message: 'adopt: stdin is not JSON' }; }
+  const seat = doc.seat;
+  if (!seat || typeof seat.grant !== 'string' || typeof seat.seat !== 'string' || typeof seat.token !== 'string' || typeof seat.relay !== 'string') return { ok: false, message: 'adopt: no seat' };
+  await adoptSeat(seat, deps.seatsPath);
+  if (!doc.llm || typeof doc.llm.key !== 'string') return { ok: true, message: 'seat kept here · this code gives no AI key' };
+  const brain = await applyClassBrain(doc.llm, seat.grant, deps.brain ?? liveBrainDeps(deps.seatsPath)).catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(doc.llm!.key, '[key]') }));
+  return { ok: brain.ok, brain, message: brainLine(brain) };
+}
+
 export interface ReleaseClassSeatDeps {
   seatsPath: string;
   codexDeps: CodexSetupDeps;
+  /** the Elanous brain (undo what the code put in the vault) — default: this device's vault */
+  brain?: Pick<BrainSetupDeps, 'vault' | 'statePath'>;
   grant?: string;
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
   out?: (s: string) => void;
 }
 
 /** CLI `eln grant release [grant]` core: restore Codex when owned by this grant, hand the seat back, and leave foreign-owned Codex setups untouched. */
-export async function releaseClassSeat(deps: ReleaseClassSeatDeps): Promise<{ ok: true; seat: SeatEntry; notOwner?: boolean } | { ok: false; message: string }> {
+export async function releaseClassSeat(deps: ReleaseClassSeatDeps): Promise<{ ok: true; seat: SeatEntry; notOwner?: boolean; claudeCodeError?: string } | { ok: false; message: string }> {
   const seats = readSeats(deps.seatsPath);
   const seat = deps.grant
     ? seats.find((x) => x.grant === deps.grant || x.seat === deps.grant)
@@ -61,17 +106,147 @@ export async function releaseClassSeat(deps: ReleaseClassSeatDeps): Promise<{ ok
     ? await undoClassLlm(seat.llm.envKey, deps.codexDeps, seat.grant)
     : { configChanged: false, envCleared: true };
   if (!u.envCleared) return { ok: false, message: `Codex could not be restored — the seat is kept; try again (${seat.llm!.envKey})` };
+  // a relay seat may also have set up Claude Code (`eln grant tools --apply claude-code`) — only this code's setup is undone
+  // the seat still goes back (its token then works nowhere) — a Claude Code setup that could not be undone is said, not hidden
+  let claudeCodeError: string | undefined;
+  try { claudeCodeError = undoClaudeCode(deps.codexDeps, seat.grant).error; } catch (e) { claudeCodeError = String((e as Error)?.message ?? e); }
   const r = await releaseSeat(seat, deps.seatsPath, deps.fetch);
   if (!r.ok) return { ok: false, message: r.message };
+  // the brain key this code put in the vault goes too (a key the person saved stays)
+  const b = await undoClassBrain(seat.grant, deps.brain ?? liveBrainDeps(deps.seatsPath)).catch(() => ({ removed: false }));
+  if (b.removed) deps.out?.('Elanous brain: the code\'s key removed');
+  if (claudeCodeError) deps.out?.(`Claude Code settings could not be restored (${claudeCodeError}) — then run: eln grant tools --undo claude-code`);
+  const cc = claudeCodeError ? { claudeCodeError } : {};
   if (u.notOwner) {
     deps.out?.('seat given back · Codex is set up by another code now — left as it is');
-    return { ok: true, seat, notOwner: true };
+    return { ok: true, seat, notOwner: true, ...cc };
   }
   const msg = seat.llm
     ? `seat given back · Codex config ${u.configChanged ? 'restored' : 'unchanged'} · ${seat.llm.envKey} ${u.envCleared ? 'removed' : 'could not be removed'}`
     : `seat given back · ${seat.from}`;
   deps.out?.(msg);
-  return { ok: true, seat };
+  return { ok: true, seat, ...cc };
+}
+
+/** A seat whose LLM goes through the relay (the seat token reaches every tool) — not a key handed to Codex only. */
+export const isRelaySeat = (s: SeatEntry) => (s.llm as { via?: string } | undefined)?.via === 'relay' || !!s.llm?.provider.endsWith('-relay');
+/** `eln grant tools` seat: an LLM provider-credential seat — the relay-delivery one first when this device holds several. */
+export function classToolsSeat(seats: readonly SeatEntry[]): { seat: SeatEntry; relay: boolean } | null {
+  const llm = seats.filter((s) => s.llm && s.llm.provider && s.benefit?.kind === 'provider-credential');
+  const seat = llm.find(isRelaySeat) ?? llm[0];
+  return seat ? { seat, relay: isRelaySeat(seat) } : null;
+}
+
+/** `eln grant tools --undo claude-code` core — works with no seat left on the device (e.g. after `eln grant release`), like
+ *  `eln grant codex --undo`: with a seat only that code's setup is undone. Returns the line to print and whether it failed. */
+export function undoClaudeCodeOnDevice(deps: { seatsPath: string; codexDeps: CodexSetupDeps }): { ok: boolean; message: string } {
+  const owner = classToolsSeat(readSeats(deps.seatsPath))?.seat.grant;
+  const u = undoClaudeCode(deps.codexDeps, owner);
+  if (u.error) return { ok: false, message: `Claude Code settings could not be restored: ${u.error}` };
+  return { ok: true, message: u.notOwner ? 'Claude Code is set up by another code — left as it is.' : u.changed ? 'Claude Code settings restored.' : 'Claude Code had no class setup.' };
+}
+
+/** The class Claude model for a relay seat: the relay's own model list (Claude ids only) — a light one first. null = unreadable. */
+async function relayClaudeModel(seat: SeatEntry): Promise<string | null> {
+  try {
+    const res = await fetch(`${seat.relay}/llm/anthropic/v1/models`, { headers: { authorization: `Bearer ${seat.token}` } });
+    const ids = ((await res.json()) as { data?: Array<{ id: string }> }).data?.map((x) => x.id).filter((x) => !x.includes(':')) ?? [];
+    return ids.find((x) => /haiku/i.test(x)) ?? ids[0] ?? null;
+  } catch { return null; }
+}
+
+/** `eln grant tools --apply claude-code` core: Claude Code → the relay seat's Messages surface (the seat token, never a key). */
+export async function applyClaudeCodeFromSeat(seat: SeatEntry, codexDeps: CodexSetupDeps = localCodexDeps()): Promise<{ ok: boolean; model: string | null; detail?: string }> {
+  const model = await relayClaudeModel(seat);
+  const r = applyClaudeCode({ relay: seat.relay, token: seat.token, claudeModel: model, owner: seat.grant }, codexDeps);
+  return { ok: r.ok, model, ...(r.detail ? { detail: r.detail } : {}) };
+}
+
+/** Redeem a code on this device in one go (AI-CONNECT special code · `eln grant redeem --yes` core): accept → Codex set up by the
+ *  code (class LLM) → a relay seat also sets up Claude Code. Lines for the person go to `out`; nothing asks. */
+/** DESKTOP-CODE-DEFAULT-RELAY — `--relay` when given · else compute-grant.yaml redeem.default_relay (a pasted link still wins in
+ *  parseShareInput). Shared by `eln ai code` (redeemOnDevice) and `eln grant redeem`. */
+export const bareCodeRelay = (given: string | undefined, policy: Pick<GrantPolicy, 'redeem'> = loadGrantPolicy()): string | null =>
+  given ?? policy.redeem.defaultRelay;
+
+export async function redeemOnDevice(input: string, opts: { relay?: string; name?: string; claudeCode?: boolean; out: (s: string) => void;
+  /** seams for scenes: seat file · relay fetch · Codex writer · brain vault (default: this device) · the policy (default: packaged compute-grant.yaml) */
+  seatsPath?: string; fetch?: (url: string, init?: RequestInit) => Promise<Response>; codex?: (llm: ClassLlmSetup, grant: string) => Promise<{ ok: boolean; detail?: string }>; brain?: BrainSetupDeps;
+  policy?: Pick<GrantPolicy, 'redeem'> }):
+  Promise<{ ok: true; seat: SeatEntry | undefined; codex: boolean; claudeCode: boolean; brain?: BrainResult } | { ok: false; message: string }> {
+  // a seat this device already holds for the code (redeemed here, or handed over by the desktop — `eln grant adopt`): no second
+  // redeem under this CLI's device id (GRANT-REDEEM-IDEMPOTENT-DEVICE · review #45155)
+  const pathEarly = opts.seatsPath ?? seatsFile(effectiveInstanceRoot());
+  const parsedEarly = (() => { try { return parseShareInput(input); } catch { return null; } })();
+  const held = parsedEarly ? readSeats(pathEarly).find((s) => s.code === parsedEarly.code) : undefined;
+  if (held) {
+    opts.out(`This device already has a seat on this code — Credit by ${held.from} · until ${held.until.slice(0, 10)}`);
+    // its key is already in this side's vault (adopt / an earlier redeem): the brain route still follows it (DESKTOP-CODE-BRAIN-PROVIDER)
+    const pointBrain = (opts.brain ?? liveBrainDeps(pathEarly)).pointBrain;
+    if (held.llm && !isRelaySeat(held) && pointBrain) opts.out(await pointBrain(held.llm.provider).catch((e) => `brain provider not changed: ${String((e as Error)?.message ?? e)}`));
+    return { ok: true, seat: held, codex: !!held.llm, claudeCode: false };
+  }
+  const relay = bareCodeRelay(opts.relay, opts.policy); // bare code → policy relay (DESKTOP-CODE-DEFAULT-RELAY)
+  const p = await previewCode(input, { relay, ...(opts.fetch ? { fetch: opts.fetch } : {}) });
+  if (!p.ok) return { ok: false, message: p.message };
+  const ok = p as Extract<typeof p, { ok: true }>;
+  const path = opts.seatsPath ?? seatsFile(effectiveInstanceRoot());
+  let given: (ClassLlmSetup & { via?: string }) | null = null;
+  const r = await redeemCode(input, { relay: ok.relay, install: installId(effectiveInstanceRoot()), name: opts.name ?? hostname().split('.')[0]!, seatsPath: path,
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    onLlm: async (llm, ctx) => { given = llm; return (opts.codex ?? ((l, g) => applyClassLlm(l, localCodexDeps(), g)))(llm, ctx.grant); } });
+  if (!r.ok) return { ok: false, message: r.message };
+  const done = r as Extract<typeof r, { ok: true }>;
+  opts.out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${done.badge.until.slice(0, 10)}`);
+  const codex = !!done.llm?.applied;
+  if (done.llm) opts.out(codex ? 'Codex is set up for this credit — restart Codex.' : `Codex setup: ${done.llm.detail}`);
+  // DESKTOP-WIN-CODE-BRAIN-WSL — the Elanous brain on this device takes the code's key too (Mac · Linux · inside WSL alike)
+  let brain: BrainResult | undefined;
+  const llmGiven = given as (ClassLlmSetup & { via?: string }) | null;
+  if (llmGiven && codex) {
+    brain = await applyClassBrain(llmGiven, done.seat ? (readSeats(path).find((x) => x.seat === done.seat)?.grant ?? '') : '', opts.brain ?? liveBrainDeps(path))
+      .catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(llmGiven.key, '[key]') }));
+    opts.out(brainLine(brain));
+  }
+  let claudeCode = false;
+  const picked = classToolsSeat(readSeats(path));
+  if (opts.claudeCode !== false && picked?.relay) {
+    const c = await applyClaudeCodeFromSeat(picked.seat);
+    claudeCode = c.ok;
+    opts.out(c.ok ? `Claude Code uses the class credit${c.model ? ` (${c.model})` : ''} — start a new session` : `Claude Code setup: ${c.detail ?? 'not set up'}`);
+  }
+  return { ok: true, seat: picked?.seat, codex, claudeCode, ...(brain ? { brain } : {}) };
+}
+
+export interface EndClassSessionDeps {
+  store: GrantStore;
+  grantId: string;
+  keysClient: (grant: GrantRow) => Promise<LlmKeysClient | null>;
+  auditPath: string;
+  out?: (s: string) => void;
+}
+
+/** CLI `eln grant end <grant>` core: grant withdrawn · every code closed · every live key switched off · one session-end audit row.
+ *  Run again = safe (already-closed codes and switched-off keys are skipped) — it retries only the keys still on. Exit 1 while any key is on. */
+export async function endClassSession(deps: EndClassSessionDeps): Promise<{ exitCode: 0 | 1; message: string; codes: number; keys: { disabled: number; failed: number } }> {
+  const { store, grantId } = deps;
+  const grant = store.grant(grantId);
+  if (!grant) return { exitCode: 1, message: `no grant ${grantId}`, codes: 0, keys: { disabled: 0, failed: 0 } };
+  store.revokeGrant(grantId);
+  let codes = 0;
+  for (const c of store.codes(grantId)) if (store.revokeCode(grantId, c.code)) codes++;
+  let keys = { disabled: 0, failed: 0 };
+  const live = store.keys(grantId, { live: true }).length;
+  if (live) {
+    let client: LlmKeysClient | null = null;
+    try { client = await deps.keysClient(grant); } catch { client = null; }
+    keys = client ? await withdrawKeys(store, client, grantId) : { disabled: 0, failed: live };
+  }
+  const seats = store.seats(grantId).length;
+  appendAuditSafe(deps.auditPath, 'compute-grant.audit.v1', { event: 'session-end', grant: grantId, outcome: keys.failed ? 'error' : 'ok', seats, codes, keysDisabled: keys.disabled, keysFailed: keys.failed }, { mode: 0o600 });
+  const message = `session ended · grant ${grantId} withdrawn · seats ${seats} stopped · codes closed ${codes} · keys switched off ${keys.disabled}${keys.failed ? ` · ${keys.failed} NOT switched off — run again (eln secret ${grant.secret_ref})` : ''}`;
+  deps.out?.(message);
+  return { exitCode: keys.failed ? 1 : 0, message, codes, keys };
 }
 
 async function secretPresent(id: string): Promise<boolean> {
@@ -101,7 +276,7 @@ export function registerGrantCommands(program: Command): void {
         // class code v1 — one official key per seat (budget/per-member may be in won: «100000krw» · «₩3000»)
         const secret = o.secret === '-' ? spec.managementSecret : o.secret;
         if (!/^[A-Za-z0-9_.:/-]{1,128}$/.test(secret)) fail('bad secret id');
-        if (!(await secretPresent(secret))) fail(`secret ${secret} is not stored — run: eln secret set ${secret} (the provider's management key)`);
+        if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, o.provider));
         const budget = parseMoney(o.budget, policy.display.krwPerUsd);
         const per = Math.min(parseMoney(o.perMember, policy.display.krwPerUsd), spec.maxPerSeatMicros);
         const store = openStore();
@@ -243,7 +418,7 @@ export function registerGrantCommands(program: Command): void {
       if (!Number.isInteger(sheetCount) || sheetCount < 0 || sheetCount > 500) fail('--sheet-count must be 0..500');
       if (sheetCount > 0 && !o.sheet && !o.sheetHtml) fail('--sheet-count needs --sheet <file.csv> and/or --sheet-html <file.html>');
       const secret = o.secret ?? spec.managementSecret;
-      if (!(await secretPresent(secret))) fail(`secret ${secret} is not stored — run: eln secret set ${secret} (the workspace management key)`);
+      if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, o.provider));
       const per = Math.min(parseMoney(o.perSeatLimit, policy.display.krwPerUsd), spec.maxPerSeatMicros);
       const budget = o.budget ? parseMoney(o.budget, policy.display.krwPerUsd) : per * (seats + sheetCount);
       const until = localTime(o.validUntil, policy.display.expiryUtcOffsetMinutes);
@@ -289,6 +464,18 @@ export function registerGrantCommands(program: Command): void {
       store.close();
     });
 
+  // SESSION-RESET (grant side · 대표 12-10): the class is over — every seat stops at once, every key is switched off, every code is
+  // closed, and the session-end row is the clear signal (devices see `status: revoked` on /v1/grant/me and their tools get
+  // «The class session has ended.» from the relay; the device-side clear is `eln grant release` / the desktop's Remove).
+  g.command('end <grant>').description('End a class session: withdraw every seat ⊕ key ⊕ code now and record the clear signal')
+    .action(async (grantId: string) => {
+      const store = openStore();
+      if (!store.grant(grantId)) { store.close(); fail(`no grant ${grantId}`); }
+      const r = await endClassSession({ store, grantId, keysClient: (grant) => llmKeysClientFor(loadGrantPolicy(), grant), auditPath: grantAuditPath(), out });
+      store.close();
+      if (r.exitCode) process.exit(1);
+    });
+
   g.command('resume <grant>').description('Resume a paused grant (paused when a run could not confirm its GPU stopped — check RunPod first)')
     .action((grantId: string) => {
       const store = openStore();
@@ -303,14 +490,20 @@ export function registerGrantCommands(program: Command): void {
       const policy = loadGrantPolicy();
       const store = openStore();
       const swept = store.sweepStaleHolds(Math.max(...Object.values(policy.jobs).map((j) => j.maxSeconds), 60) * 1000 + 120_000);
+      const files = new GrantFiles(store.db, join(effectiveInstanceRoot(), 'compute-grant', 'files'), () => policy.files); // GRANT-MESHY-GLB-KEEP
+      const expired = files.sweep();
       const { getSecretAsync } = await import('../../nexus/config/secrets/index.js');
+      const record = (row: object) => appendAuditSafe(grantAuditPath(), 'compute-grant.audit.v1', row as unknown as Record<string, unknown>, { mode: 0o600 });
+      // GRANT-CLASS-LLM-ALL-TOOLS — `/llm/<surface>/…` for `delivery: relay` grants (seat token in · seat key only in this memory)
+      const llm = makeLlmRelay({ store, policy: () => policy, llmKeysFor: (grant) => llmKeysClientFor(policy, grant), record });
       const relay = makeGrantRelay({
-        store, policy: () => policy, adapters: { runpod: runpodAdapter() },
+        store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter() }, llm,
         keyFor: async (grant) => (await getSecretAsync(grant.secret_ref)) ?? null,
         // set below from the socket (any client-sent value is overwritten) · behind a proxy all callers share one address
         peer: (req) => req.headers.get('x-eln-peer') || null,
-        record: (row) => appendAuditSafe(grantAuditPath(), 'compute-grant.audit.v1', row as unknown as Record<string, unknown>, { mode: 0o600 }),
+        record,
         llmKeysFor: (grant) => llmKeysClientFor(policy, grant),
+        files,
       });
       // key grants: every 5 minutes pull usage and disable keys past their day (the provider's expiry is the first fence)
       const sweepKeys = async () => {
@@ -319,12 +512,13 @@ export function registerGrantCommands(program: Command): void {
           try { const c = await llmKeysClientFor(policy, gr); if (c) await syncGrantKeys(store, c, gr.id); } catch { /* next round */ }
         }
       };
-      setInterval(() => { void sweepKeys(); }, 300_000); // 출처: 내부 문서 `COMPUTE-GRANT` §9b — expiry sweep cadence
+      // the same 5-minute tick also runs the file retention sweep once a day (files.sweepIfDue · §9e)
+      setInterval(() => { void sweepKeys(); files.sweepIfDue(); }, 300_000); // 출처: 내부 문서 `COMPUTE-GRANT` §9b — expiry sweep cadence
       const server = Bun.serve({
         hostname: o.bind ?? policy.relay.bind, port: Number(o.port ?? policy.relay.port), idleTimeout: 255,
-        fetch: (req, srv) => relay.handle(new Request(req, { headers: (() => { const h = new Headers(req.headers); h.set('x-eln-peer', srv.requestIP(req)?.address ?? ''); return h; })() })),
+        fetch: (req, srv) => relay.handle(withPeer(req, srv.requestIP(req)?.address, policy.relay.trustedProxies)), // behind a TLS proxy: relay-peer.ts
       });
-      out(`compute-grant relay on http://${server.hostname}:${server.port}${swept ? ` · closed ${swept} stale hold(s)` : ''}`);
+      out(`compute-grant relay on http://${server.hostname}:${server.port}${swept ? ` · closed ${swept} stale hold(s)` : ''}${expired ? ` · removed ${expired} expired file(s)` : ''}${files.stuck().length ? ` · ${files.stuck().length} expired file(s) could not be removed` : ''}`);
     });
 
   // — seat holder —
@@ -332,7 +526,7 @@ export function registerGrantCommands(program: Command): void {
   g.command('redeem <codeOrLink>').description('Accept a shared credit on this device (shows what you get first)')
     .option('--relay <url>', 'relay address when you only have the code').option('--name <name>', 'how the sharer sees you').option('--yes', 'accept without asking')
     .action(async (input: string, o) => {
-      const p = await previewCode(input, { relay: o.relay });
+      const p = await previewCode(input, { relay: bareCodeRelay(o.relay) }); // bare code → policy relay
       if (!p.ok) fail(p.message);
       const ok = p as Extract<typeof p, { ok: true }>;
       out(`Use ${ok.offer.from} for ${ok.offer.jobs.join(', ')} · up to ${ok.offer.perSeat} · until ${ok.offer.until.slice(0, 10)}`);
@@ -341,13 +535,31 @@ export function registerGrantCommands(program: Command): void {
         const line = await new Promise<string>((r) => process.stdin.once('data', (d) => r(String(d))));
         if (!/^y/i.test(line.trim())) { out('not accepted'); process.exit(0); }
       }
-      const r = await redeemCode(input, { relay: o.relay ?? ok.relay, install: installId(effectiveInstanceRoot()), name: o.name ?? hostname().split('.')[0]!, seatsPath: seatsPath(),
-        onLlm: (llm, ctx) => applyClassLlm(llm, localCodexDeps(), ctx.grant) });
+      let given: (ClassLlmSetup & { via?: string }) | null = null;
+      const r = await redeemCode(input, { relay: ok.relay, install: installId(effectiveInstanceRoot()), name: o.name ?? hostname().split('.')[0]!, seatsPath: seatsPath(),
+        onLlm: (llm, ctx) => { given = llm; return applyClassLlm(llm, localCodexDeps(), ctx.grant); } });
       if (!r.ok) fail(r.message);
       const done = r as Extract<typeof r, { ok: true }>;
       out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${done.badge.until.slice(0, 10)}`);
       if (done.llm) out(done.llm.applied ? 'Codex desktop is set up for this credit — restart Codex (sign in with your ChatGPT account as usual).' : `Codex setup: ${done.llm.detail}`);
+      const llmGiven = given as (ClassLlmSetup & { via?: string }) | null;
+      if (llmGiven && done.llm?.applied) {
+        const grant = readSeats(seatsPath()).find((x) => x.seat === done.seat)?.grant ?? '';
+        out(brainLine(await applyClassBrain(llmGiven, grant, liveBrainDeps(seatsPath())).catch((e) => ({ ok: false as const, detail: String((e as Error)?.message ?? e).replaceAll(llmGiven.key, '[key]') }))));
+      }
       process.exit(0);
+    });
+
+  // DESKTOP-WIN-CODE-BRAIN-WSL: the Windows desktop redeems once and hands the seat ⊕ its key to the eln inside WSL (where the
+  // daemon — the Elanous brain — runs). JSON on stdin only (never argv · never printed). One seat per PC.
+  g.command('adopt').description('Take a seat this PC already redeemed on its other side (the Windows desktop → WSL) — JSON on stdin')
+    .requiredOption('--stdin', 'read {seat, llm} from stdin')
+    .option('--json')
+    .action(async (o: { json?: boolean }) => {
+      const input = await new Promise<string>((res) => { let t = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (d) => { t += d; }); process.stdin.on('end', () => res(t)); });
+      const r = await adoptOnDevice(input, { seatsPath: seatsPath() });
+      out(o.json ? JSON.stringify({ ok: r.ok, message: r.message, ...(r.brain ? { brain: { ok: r.brain.ok, detail: r.brain.detail } } : {}) }) : r.message);
+      if (!r.ok) process.exitCode = 1;
     });
 
   g.command('codex').description('Class credit in Codex desktop: --undo removes what redeem set up (config section ⊕ environment variable)')
@@ -367,6 +579,36 @@ export function registerGrantCommands(program: Command): void {
       if (!r.ok) fail(r.message);
     });
 
+  // GRANT-CLASS-LLM-ALL-TOOLS: one code, every tool — what the relay seat gives each tool on this device (never a provider key)
+  g.command('tools').description('Class credit in your AI tools: Codex · Claude Code · Claude Desktop · Antigravity (--apply claude-code · --undo claude-code)')
+    .option('--apply <tool>').option('--undo <tool>')
+    .action(async (o: { apply?: string; undo?: string }) => {
+      if (o.undo) { // no seat needed — the setup may outlive a released seat
+        if (o.undo !== 'claude-code') fail('only claude-code is undone here (Codex: eln grant codex --undo)');
+        const u = undoClaudeCodeOnDevice({ seatsPath: seatsPath(), codexDeps: localCodexDeps() });
+        if (!u.ok) fail(u.message);
+        out(u.message);
+        return;
+      }
+      const picked = classToolsSeat(readSeats(seatsPath()));
+      if (!picked) fail('No class credit on this device — redeem a code first.');
+      const seat = picked!.seat;
+      const relaySeat = picked!.relay;
+      if (!relaySeat) fail('This class credit gives a key to Codex only — other tools need a relay class code.');
+      if (o.apply) {
+        if (o.apply !== 'claude-code') fail('only claude-code is written here (Claude Desktop: enter the values shown by `eln grant tools`)');
+        const r = await applyClaudeCodeFromSeat(seat!);
+        if (!r.ok) fail(r.detail ?? 'could not set up Claude Code');
+        const model = r.model;
+        out(`Claude Code uses the class credit${model ? ` (${model})` : ''} — start a new session${r.detail ? ` · ${r.detail}` : ''}`);
+        return;
+      }
+      for (const row of toolPlan({ relay: seat!.relay, token: seat!.token })) {
+        out(`${row.tool.padEnd(15)} ${row.how.padEnd(13)} ${row.detail}`);
+        if (row.values) for (const [k, v] of Object.entries(row.values)) out(`${''.padEnd(29)}${k} = ${v}`);
+      }
+    });
+
   g.command('me').description('Your seats on shared credits (badge)').action(async () => {
     for (const s of readSeats(seatsPath())) {
       const b = await seatBadge(s).catch((e) => ({ ok: false as const, code: 'unreachable', message: String((e as Error).message) }));
@@ -374,10 +616,12 @@ export function registerGrantCommands(program: Command): void {
     }
   });
 
-  g.command('run <job>').description('Run one job on a shared credit (e.g. gpu-probe)').action(async (job: string) => {
+  g.command('run <job>').description('Run one job on a shared credit (e.g. gpu-probe · text-to-3d --prompt "a wooden chair")')
+    .option('--prompt <text>', 'the prompt for a generation job (text-to-3d)')
+    .action(async (job: string, o: { prompt?: string }) => {
     const seat = readSeats(seatsPath()).find((s) => s.jobs.includes(job));
     if (!seat) fail(`no seat allows ${job} — redeem a code first`);
-    const r = await runOnSeat(seat!, job, undefined);
+    const r = await runOnSeat(seat!, job, o.prompt ? { prompt: o.prompt } : undefined);
     if (!r.ok) fail(`${r.message || r.code}${r.left ? ` · ${r.left} left` : ''}`);
     out(`ok · ${JSON.stringify((r as { output?: unknown }).output)} · cost ${(r as { cost?: string }).cost} · ${(r as { left?: string }).left} left`);
   });

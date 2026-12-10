@@ -30,6 +30,7 @@ import { debug } from '../../debug/log.js';
 import { PROVIDER_ENV_SPEC, summarizeAuxiliaryAiEnv, type AuxiliaryAiEnvVar } from '../../setup/llm-env-detect.js';
 import { elanousBinDir, elanousHomeDir, elanousStateDir } from '../../instance/cli-bin.js';
 import { stateDirSourceForChild } from '../../agent/identity-env.js';
+import { installedDesktopBundleIds } from './desktop-app.js';
 
 export const LAUNCHD_LABEL = 'com.elanous.nexus';
 export const LAUNCHD_DEFAULT_THROTTLE_SECONDS = 10;
@@ -43,6 +44,11 @@ export interface RenderLaunchdPlistOpts {
   stderrPath: string;
   throttleSeconds?: number;
   env?: Record<string, string>;
+  /**
+   * MAC-BACKGROUND-ITEM-ELANOUS-NAME — bundle ids of the Elanous desktop app. macOS 13+ shows the app's name in
+   * Login Items and the «can run in the background» notice instead of the executable's signer. Empty/absent → no key.
+   */
+  associatedBundleIds?: readonly string[];
 }
 
 export function renderLaunchdPlist(opts: RenderLaunchdPlistOpts): string {
@@ -57,13 +63,19 @@ export function renderLaunchdPlist(opts: RenderLaunchdPlistOpts): string {
         .map(([k, v]) => `    <key>${escapeXml(k)}</key>\n    <string>${escapeXml(v)}</string>`)
         .join('\n') +
       '\n  </dict>\n';
+  const associated = opts.associatedBundleIds ?? [];
+  const associatedBlock = associated.length === 0
+    ? ''
+    : '  <key>AssociatedBundleIdentifiers</key>\n  <array>\n' +
+      associated.map((id) => `    <string>${escapeXml(id)}</string>`).join('\n') +
+      '\n  </array>\n';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
   <string>${escapeXml(label)}</string>
-  <key>ProgramArguments</key>
+${associatedBlock}  <key>ProgramArguments</key>
   <array>
 ${args}
   </array>
@@ -106,6 +118,8 @@ export interface LaunchdEnvironment {
   stdoutPath: string;
   stderrPath: string;
   command: string[];
+  /** Installed desktop app bundle ids (darwin only) — empty on a CLI-only install. */
+  associatedBundleIds: string[];
   bootstrapTarget: string;
   serviceTarget: string;
 }
@@ -122,6 +136,8 @@ export interface LaunchdOpts {
   stderrPath?: string;
   throttleSeconds?: number;
   env?: Record<string, string>;
+  /** Override the installed-desktop-app probe (tests · special installs). Default: read the app's Info.plist. */
+  associatedBundleIds?: string[];
   /** Skip the launchctl bootstrap call (writes plist only). */
   noStart?: boolean;
   runCli?: RunCli;
@@ -138,6 +154,7 @@ export function resolveLaunchdEnvironment(opts: LaunchdOpts = {}): LaunchdEnviro
   const workingDirectory = opts.workingDirectory ?? defaultServiceWorkingDirectory();
   const stdoutPath = opts.stdoutPath ?? joinPath(nexusLogsDir(), 'nexus-stdout.log');
   const stderrPath = opts.stderrPath ?? joinPath(nexusLogsDir(), 'nexus-stderr.log');
+  const associatedBundleIds = opts.associatedBundleIds ?? (platform === 'darwin' ? installedDesktopBundleIds() : []);
   return {
     platform,
     uid,
@@ -148,6 +165,7 @@ export function resolveLaunchdEnvironment(opts: LaunchdOpts = {}): LaunchdEnviro
     stdoutPath,
     stderrPath,
     command,
+    associatedBundleIds,
     bootstrapTarget: `gui/${uid}`,
     serviceTarget: `gui/${uid}/${label}`,
   };
@@ -309,6 +327,7 @@ export async function installLaunchd(opts: LaunchdOpts = {}): Promise<InstallOut
     stderrPath: env.stderrPath,
     ...(opts.throttleSeconds !== undefined ? { throttleSeconds: opts.throttleSeconds } : {}),
     env: opts.env ?? defaultEnv(),
+    associatedBundleIds: env.associatedBundleIds,
   });
 
   const writePlist = opts.writePlist ?? defaultWritePlist;

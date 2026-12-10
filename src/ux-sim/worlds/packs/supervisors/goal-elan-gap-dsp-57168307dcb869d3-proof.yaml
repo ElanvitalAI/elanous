@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ELAN-GAP-DSP-57168307DCB869D3-PROOF, module: src/ux-sim/sim-world/supervisors/goal-elan-gap-dsp-57168307dcb869d3-proof.ts }

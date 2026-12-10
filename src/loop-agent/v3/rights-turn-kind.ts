@@ -29,7 +29,7 @@
 //   ready cells of `pull.priorities` (≤ deficit · ≤ pull.max) move to the working board through the table row `pull.action`
 //   (cell-move) → one `pull.then` row (ask-dsp: claims are DSP's) → one record row «supply-pull». Stock ≥ target → nothing moves,
 //   DSP is asked (the miss is on the claim side, honestly said).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, VoiceLlm } from '../runtime.js';
@@ -138,14 +138,74 @@ export interface RightsTurnDeps {
   readyOn?(version: string): Array<{ id: string; priority: string | null }>;
 }
 
-interface TurnState { lastTurnAt: string | null; turns: Array<{ at: string; done: number; refused: number; denied: number; lines: string[] }> }
+interface TurnState { lastTurnAt: string | null; turns: Array<{ at: string; done: number; refused: number; denied: number; lines: string[]; pull?: { beforeSum: number; afterSum: number; moved: number } }> }
 const readTurnState = (home: string): TurnState => {
   try { const j = JSON.parse(readFileSync(join(home, 'rights-turn.json'), 'utf8')) as TurnState; return { lastTurnAt: j.lastTurnAt ?? null, turns: Array.isArray(j.turns) ? j.turns : [] }; }
   catch { return { lastTurnAt: null, turns: [] }; }
 };
-const writeTurnState = (home: string, s: TurnState): void => {
-  try { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'rights-turn.json'), JSON.stringify({ ...s, turns: s.turns.slice(-20) })); } catch { /* the cases are the record */ }
+const writeTurnState = (home: string, s: TurnState): boolean => {
+  try { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'rights-turn.json'), JSON.stringify({ ...s, turns: s.turns.slice(-20) })); return true; }
+  catch { return false; }
 };
+
+interface PullJournal { from: string; to: string; moved: string[] }
+const journalPath = (home: string): string => join(home, 'pull-journal.json');
+const readPullJournal = (home: string): PullJournal | null => {
+  try { const j = JSON.parse(readFileSync(journalPath(home), 'utf8')) as PullJournal; return Array.isArray(j.moved) ? j : null; }
+  catch { return null; }
+};
+const writePullJournal = (home: string, j: PullJournal | null): boolean => {
+  try {
+    mkdirSync(home, { recursive: true });
+    if (!j) { if (existsSync(journalPath(home))) unlinkSync(journalPath(home)); return true; }
+    writeFileSync(journalPath(home), JSON.stringify(j));
+    return true;
+  } catch { return false; }
+};
+
+const pullLocks = new Map<string, Promise<void>>();
+async function withPullLock<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const prev = pullLocks.get(home) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(async () => {
+    const lockPath = join(home, 'pull.lock');
+    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    let acquired = false;
+    try {
+      mkdirSync(home, { recursive: true });
+      for (let i = 0; i < 200 && !acquired; i += 1) {
+        try {
+          writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), token }), { flag: 'wx' });
+          acquired = true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== 'EEXIST') break;
+          try {
+            const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown; at?: unknown };
+            const deadPid = typeof raw.pid === 'number' && raw.pid > 0 && (() => { try { process.kill(raw.pid, 0); return false; } catch { return true; } })();
+            const stale = typeof raw.at === 'number' && Date.now() - raw.at > 30_000;
+            if (deadPid || stale) { try { unlinkSync(lockPath); } catch {} continue; }
+          } catch {
+            try { unlinkSync(lockPath); } catch {}
+            continue;
+          }
+          await new Promise(r => setTimeout(r, 10));
+        }
+      }
+    } catch { /* disk failure surfaces cleanly inside fn or caller */ }
+    try { return await fn(); } finally {
+      if (acquired) {
+        try {
+          const cur = JSON.parse(readFileSync(lockPath, 'utf8')) as { token?: string };
+          if (cur.token === token) unlinkSync(lockPath);
+        } catch {}
+      }
+    }
+  });
+  const tail = run.then(() => {}, () => {});
+  pullLocks.set(home, tail);
+  void tail.finally(() => { if (pullLocks.get(home) === tail) pullLocks.delete(home); });
+  return run;
+}
 
 /** Pure: the turn's JSON answer → commands (each `{cmd, …args}`) ⊕ a one-line summary. */
 export function parseTurn(text: string): { summary: string; commands: Record<string, unknown>[] } {
@@ -198,50 +258,141 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     return [{ action: RIGHTS_TURN_ACTION, target: obs.subjects[0]!.id, why: `${obs.subjects[0]!.summary} — 행동권 표에서 고르는 한 턴` }];
   };
 
-  /** BRD-SUPPLY-PULL-HONEST-KPI — the policy pull (no LLM): deficit = target − stock → next board's ready P0/P1 → working board,
-   *  then one `then` row (ask DSP) and one record row. Each move is the table row (kit argument check · same deny list). */
-  const pullSupply = async (): Promise<{ ran: boolean; done: number; refused: number; lines: string[]; refs: string[] }> => {
-    const out = { ran: false, done: 0, refused: 0, lines: [] as string[], refs: [] as string[] };
-    const p = spec?.pull; if (!p || !table) return out;
-    out.ran = true;
-    const target = card.kpi.target;
-    const stock = deps.measure(p.stock);
-    const deficit = stock === null ? 0 : Math.max(0, Math.ceil(target - stock));
-    const b = deps.boards?.() ?? null;
-    const moved: string[] = [];
-    const from = `${card.address}:pull`;
-    if (deficit > 0 && b?.next && b.next !== b.current) {
-      const cands = (deps.readyOn?.(b.next) ?? []).filter(c => p.priorities.includes((c.priority ?? '').toUpperCase())).slice(0, Math.min(deficit, p.max));
-      for (const c of cands) {
-        const r = await run1({ cmd: p.action, cell: c.id, from: b.next, to: b.current, reason: `공급 당김 — ${p.stock} ${stock} < ${target} · ${card.kpi.name} ${value ?? '?'}` }, from);
-        if (r?.status === 'done') { moved.push(c.id); out.done += 1; out.refs.push(...r.refs); continue; }
-        out.refused += 1; out.lines.push(r ? r.line : `${p.action}: 표에 없는 행 — 당김 멈춤`);
-        if (!r || r.status === 'denied') break;
+  /** BRD-SUPPLY-PULL-HONEST-KPI — the policy pull (no LLM): serialized by home lock + live stock re-read, crash-safe journal,
+   *  deficit = target − stock → next board's ready P0/P1 → working board, then stock-conservation ledger row and one `then` row (ask DSP). */
+  const pullSupply = async (now: Date): Promise<{ ran: boolean; ok: boolean; deferred?: boolean; done: number; refused: number; lines: string[]; refs: string[]; stockSummary?: { beforeSum: number; afterSum: number; moved: number } }> => {
+    const p = spec?.pull;
+    if (!p || !table) return { ran: false, ok: true, done: 0, refused: 0, lines: [], refs: [] };
+    return withPullLock(home, async () => {
+      const priorLast = readTurnState(home).lastTurnAt;
+      if (priorLast && now.getTime() - Date.parse(priorLast) < pv('turn_every_min', 30) * 60_000) {
+        return { ran: true, ok: true, deferred: true, done: 0, refused: 0, lines: ['턴 쿨다운 안 — 동시 당김 중복 생략'], refs: [] };
       }
-    }
-    const why = `${card.kpi.name} ${value ?? '?'} < ${target} · ${p.stock} ${stock ?? '?'} · 모자람 ${deficit} · 당김 ${moved.length}${b ? ` ${b.next ?? '(다음 판 없음)'}→${b.current}` : ' (판 못 읽음)'}${moved.length ? ` · ${moved.slice(0, 12).join(', ')}${moved.length > 12 ? ' …' : ''}` : ''}`;
-    try { out.refs.push(deps.ports.record('rights', `supply-pull ${b?.current ?? '?'}`, why, out.refs)); } catch { /* the tick report carries it */ }
-    out.lines.unshift(`공급 당김 ${moved.length}/${deficit} (${p.stock} ${stock ?? '?'} · 목표 ${target})`);
-    if (p.then) {
-      const first = moved[0] ?? (b ? deps.readyOn?.(b.current)?.[0]?.id : undefined);
-      if (first) {
-        const r = await run1({ cmd: p.then, cell: first, why: `준비 칸 ${(stock ?? 0) + moved.length}(당김 ${moved.length}) · ${card.kpi.name} ${value ?? '?'} < ${target} — 배정(claim)을 늘려 주세요` }, from);
-        if (r?.status === 'done') { out.done += 1; out.refs.push(...r.refs); } else out.refused += 1;
+      const out = { ran: true, ok: true, done: 0, refused: 0, lines: [] as string[], refs: [] as string[] };
+      const target = card.kpi.target;
+      let stock: number | null = null;
+      let readErr: string | null = null;
+      try { stock = deps.measure(p.stock); } catch (e) { readErr = `재고 읽기 실패(${p.stock}): ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+      if (!readErr && (stock === null || !Number.isFinite(stock))) readErr = `재고 읽기 실패(${p.stock} null)`;
+      let b: { current: string; next: string | null } | null = null;
+      if (!readErr && deps.boards) {
+        try { b = deps.boards(); if (!b) readErr = '판 목록(boards) 읽기 실패(null)'; }
+        catch (e) { readErr = `판 목록(boards) 읽기 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+      }
+      let readyCurrent: Array<{ id: string; priority: string | null }> = [];
+      let readyNext: Array<{ id: string; priority: string | null }> = [];
+      if (!readErr && b && deps.readyOn) {
+        try {
+          readyCurrent = deps.readyOn(b.current);
+          readyNext = b.next && b.next !== b.current ? deps.readyOn(b.next) : [];
+        } catch (e) {
+          readErr = `준비 칸 목록(readyOn) 읽기 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`;
+        }
+      }
+      if (readErr || stock === null) {
+        return { ran: true, ok: false, done: 0, refused: 0, lines: [readErr ?? '재고 읽기 실패 — 당김·완료 기록 안 함'], refs: [] };
+      }
+      const stockBefore = stock;
+      const nextBefore = readyNext.length;
+      const beforeSum = stockBefore + nextBefore;
+      const deficit = Math.max(0, Math.ceil(target - stockBefore));
+      const moved: string[] = [];
+      let writeFailed = false;
+      const from = `${card.address}:pull`;
+      const currentIds = new Set(readyCurrent.map(c => c.id));
+      const priorJournal = readPullJournal(home);
+      const alreadyMovedInRun = new Set(
+        priorJournal && b?.next && priorJournal.from === b.next && priorJournal.to === b.current ? priorJournal.moved : [],
+      );
+      if (deficit > 0 && b?.next && b.next !== b.current) {
+        const cands = readyNext
+          .filter(c => p.priorities.includes((c.priority ?? '').toUpperCase()) && !currentIds.has(c.id) && !alreadyMovedInRun.has(c.id))
+          .slice(0, Math.min(deficit, p.max));
+        for (const c of cands) {
+          let r: RightOutcome | null = null;
+          try {
+            r = await run1({ cmd: p.action, cell: c.id, from: b.next, to: b.current, reason: `공급 당김 — ${p.stock} ${stockBefore} < ${target} · ${card.kpi.name} ${value ?? '?'}` }, from);
+          } catch (e) {
+            writeFailed = true; out.refused += 1;
+            out.lines.push(`${p.action} ${c.id}: 쓰기 오류 — ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`);
+            break;
+          }
+          if (r?.status === 'done') {
+            moved.push(c.id); currentIds.add(c.id); out.done += 1; out.refs.push(...r.refs);
+            if (!writePullJournal(home, { from: b.next, to: b.current, moved: [...alreadyMovedInRun, ...moved] })) {
+              writeFailed = true; out.lines.push('pull-journal 쓰기 실패 — 완료 기록 안 함');
+            }
+            continue;
+          }
+          writeFailed = true; out.refused += 1;
+          out.lines.push(r ? r.line : `${p.action}: 표에 없는 행 — 당김 멈춤`);
+          break;
+        }
+      }
+      if (!writeFailed) writePullJournal(home, null);
+
+      let stockAfter = stockBefore + moved.length;
+      try {
+        const fresh = deps.measure(p.stock);
+        if (fresh !== null && Number.isFinite(fresh)) stockAfter = fresh;
+      } catch { /* fallback to stockBefore + moved.length */ }
+      let nextAfter = Math.max(0, nextBefore - moved.length);
+      if (b?.next && b.next !== b.current && deps.readyOn) {
+        try { nextAfter = deps.readyOn(b.next).length; } catch { /* keep computed */ }
+      }
+      const afterSum = stockAfter + nextAfter;
+
+      if (writeFailed) {
+        out.ok = false;
+        out.lines.unshift(`공급 당김 부분/실패 ${moved.length}/${deficit} (전후 재고 합 ${beforeSum}→${afterSum} · 완료 기록 안 함)`);
+        return out;
+      }
+
+      const why = `${card.kpi.name} ${value ?? '?'} < ${target} · ${p.stock} ${stockBefore} · 모자람 ${deficit} · 당김 ${moved.length}${b ? ` ${b.next ?? '(다음 판 없음)'}→${b.current}` : ' (판 못 읽음)'}${moved.length ? ` · ${moved.slice(0, 12).join(', ')}${moved.length > 12 ? ' …' : ''}` : ''}`;
+      try {
+        out.refs.push(deps.ports.record('rights', `supply-pull ${b?.current ?? '?'}`, why, out.refs));
+        out.refs.push(deps.ports.record('rights', `supply-pull-stock ${b?.current ?? '?'}`, `당김 전후 재고 합 ${beforeSum}→${afterSum} (현재 ${stockBefore}→${stockAfter} · 다음 ${nextBefore}→${nextAfter}) · 모자람 ${deficit} · 이동 ${moved.length}`, out.refs));
+      } catch (e) {
+        out.ok = false;
+        out.lines.unshift(`원장 기록 쓰기 실패 — ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`);
+        return out;
+      }
+      out.lines.unshift(`공급 당김 ${moved.length}/${deficit} (${p.stock} ${stockBefore}→${stockAfter} · 합 ${beforeSum}→${afterSum} · 목표 ${target})`);
+      if (p.then) {
+        const first = moved[0] ?? (b ? (readyCurrent[0]?.id ?? b.current) : undefined) ?? 'SUPPLY';
+        const r = await run1({ cmd: p.then, cell: first, why: `준비 칸 ${stockAfter}(당김 ${moved.length}) · ${card.kpi.name} ${value ?? '?'} < ${target} — 배정(claim)을 늘려 주세요` }, from);
+        if (r?.status === 'done') { out.done += 1; out.refs.push(...r.refs); }
+        else { out.refused += 1; out.ok = false; }
         if (r) out.lines.push(r.line);
       }
-    }
-    return out;
+      if (out.ok) {
+        const stLock = readTurnState(home);
+        stLock.lastTurnAt = now.toISOString();
+        if (!writeTurnState(home, stLock)) {
+          out.ok = false;
+          out.lines.unshift('rights-turn 상태 저장 실패 — 완료 기록 안 함');
+        }
+      }
+      return { ...out, stockSummary: { beforeSum, afterSum, moved: moved.length } };
+    });
   };
 
   const turn = async (target: string, now: Date): Promise<ActionResult> => {
     if (!table || !spec) return { ok: false, line: `${target}: 행동권 표 없음` };
-    const pulled = await pullSupply();
+    const pulled = await pullSupply(now);
+    if (pulled.deferred) {
+      return { ok: true, deferred: true, line: `${target}: ${pulled.lines.join(' · ')}` };
+    }
+    if (!pulled.ok) {
+      return { ok: false, line: `${target}: ${pulled.lines.join(' · ').slice(0, 600)}`, ...(pulled.refs[0] ? { ref: pulled.refs[0] } : {}) };
+    }
     const llm = deps.llm();
     if (!llm) {
       if (!pulled.ran) return { ok: false, line: `${target}: LLM 없음 — 턴 못 함(KPI 어김은 L0 사다리로)` };
       const st0 = readTurnState(home);
-      st0.lastTurnAt = now.toISOString(); st0.turns.push({ at: now.toISOString(), done: pulled.done, refused: pulled.refused, denied: 0, lines: pulled.lines.map(l => l.slice(0, 240)) });
-      writeTurnState(home, st0);
+      st0.lastTurnAt = now.toISOString();
+      st0.turns.push({ at: now.toISOString(), done: pulled.done, refused: pulled.refused, denied: 0, lines: pulled.lines.map(l => l.slice(0, 240)), ...(pulled.stockSummary ? { pull: pulled.stockSummary } : {}) });
+      if (!writeTurnState(home, st0)) return { ok: false, line: `${target}: rights-turn 상태 저장 실패 — 완료 기록 안 함`, ...(pulled.refs[0] ? { ref: pulled.refs[0] } : {}) };
       return { ok: true, line: `${target}: ${pulled.lines.join(' · ').slice(0, 600)} (LLM 없음 — 정책 당김만)`, ...(pulled.refs[0] ? { ref: pulled.refs[0] } : {}), undo: '반대 방향 cell-move' };
     }
     const cap = pv('context_chars_max', 4000);
@@ -262,7 +413,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       lines.push(r.line); refs.push(...r.refs);
     }
     const st = readTurnState(home);
-    st.lastTurnAt = now.toISOString(); st.turns.push({ at: now.toISOString(), done, refused, denied, lines: lines.map(l => l.slice(0, 240)) });
+    st.lastTurnAt = now.toISOString(); st.turns.push({ at: now.toISOString(), done, refused, denied, lines: lines.map(l => l.slice(0, 240)), ...(pulled.stockSummary ? { pull: pulled.stockSummary } : {}) });
     writeTurnState(home, st);
     return { ok: true, line: `${target}: ${t.summary || '(요약 없음)'} — 행동 ${done} · 거절 ${refused} · 거부 ${denied}${lines.length ? ` · ${lines.join(' · ').slice(0, 600)}` : ''}`,
       ...(refs[0] ? { ref: refs[0] } : {}), undo: '같은 표의 반대 행동(이월↔당김 · 우선순위·완료조건 재설정 · 닫힌 칸 status yellow)' };

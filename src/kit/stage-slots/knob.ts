@@ -9,43 +9,47 @@
 //    and the freeze opens one Rx to the parent. Down-steps stay the allocator's own loss rule (not a knob guess).
 // 세 얼굴: 관측 = <stateRoot>/elan/guardian/knobs.jsonl ⊕ the snapshot why / 판단 근거 = queueDepth before vs at verify_at /
 //   수복과 인계 = a frozen stage stops stepping up · one Rx to OP (the structure, not the slot count, is the cause).
-import { knobChange, sweepKnobs, type ElanLedgerPolicy, type KnobRow, type RxRow } from '../elan-ledger/index.js';
+import { activeFreeze, knobChange, sweepKnobs, type ElanLedgerPolicy, type KnobRow, type RxRow } from '../elan-ledger/index.js';
 import { STAGES, type Stage, type StageSlotsPolicy, type StageSlotsSnapshot } from './index.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 export const stageKnob = (stage: Stage): string => `stage-slots.${stage}.cap`;
 const queueKpi = (stage: Stage): string => `${stage}.queue`;
+const doneKpi = (stage: Stage): string => `${stage}.done`;
 
-type Row = { cap?: number; prev?: number; delta?: number; why?: string; queueDepth?: number; wired?: boolean; lastGoodCap?: number | null };
+type Row = { cap?: number; prev?: number; delta?: number; why?: string; queueDepth?: number; doneInWindow?: number; wired?: boolean; lastGoodCap?: number | null };
 
 export interface StageKnobGate { readonly snapshot: StageSlotsSnapshot; readonly rows: KnobRow[]; readonly escalations: RxRow[]; readonly held: Stage[] }
 
 export function gateStageSlots(o: { snapshot: StageSlotsSnapshot; policy: StageSlotsPolicy; ledger: readonly KnobRow[]; elan: string; parent: string; now: Date; elanPolicy: ElanLedgerPolicy }): StageKnobGate {
   const rowOf = (s: Stage): Row | undefined => o.snapshot.stages[s] as Row | undefined;
   const read = (kpi: string): number | null => {
-    const st = STAGES.find(s => queueKpi(s) === kpi);
-    const q = st ? rowOf(st)?.queueDepth : undefined;
-    return typeof q === 'number' && Number.isFinite(q) ? q : null;
+    const qs = STAGES.find(s => queueKpi(s) === kpi); const ds = STAGES.find(s => doneKpi(s) === kpi);
+    const v = qs ? rowOf(qs)?.queueDepth : ds ? rowOf(ds)?.doneInWindow : undefined;
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
   };
   const swept = sweepKnobs(o.ledger, o.now, read, o.elanPolicy, () => o.parent);
-  const latest = new Map<string, KnobRow>();
-  for (const r of [...o.ledger, ...swept.rows]) if (r.elan === o.elan) latest.set(r.knob, r);
   const rows: KnobRow[] = [...swept.rows]; const held: Stage[] = [];
   const stages: Record<string, unknown> = { ...o.snapshot.stages };
   for (const s of STAGES) {
     const st = rowOf(s); const p = o.policy.stages[s];
     if (!st || st.wired === false || !p || typeof st.cap !== 'number' || typeof st.prev !== 'number' || st.cap <= st.prev) continue;
-    const last = latest.get(stageKnob(s));
-    if (last?.status === 'frozen') {
+    const last = activeFreeze([...o.ledger, ...rows], o.elan, stageKnob(s), o.now, o.elanPolicy.knob.freezeTtlMin);
+    if (last) {
       held.push(s);
       stages[s] = { ...st, cap: st.prev, delta: 0, ...(typeof st.lastGoodCap === 'number' ? { lastGoodCap: st.prev } : {}), why: `${st.why ?? ''} · 손잡이 동결(효과 없는 증설 ${o.elanPolicy.knob.freezeAfterNoEffect}회 · ${last.at}) — 그대로 · 구조 처방 대기`.trim() };
       continue;
     }
     const q = typeof st.queueDepth === 'number' ? st.queueDepth : null;
     if (q === null) continue;   // no queue read → nothing to verify against (never a guessed baseline)
+    // KNOB-FREEZE-TTL (12-09 18:30Z impl 16→18→20 «no effect» ×2 while inflow grew the queue): an up-step's effect is the stage's
+    // throughput — units through it in the window (`doneInWindow` · signal done = hands opened ⊕ sessions ended). Rising inflow keeps
+    // the queue long even when the step worked. No throughput read → the queue rule (unchanged).
+    const d = typeof st.doneInWindow === 'number' && Number.isFinite(st.doneInWindow) ? st.doneInWindow : null;
+    const revertIf = d !== null ? `${doneKpi(s)} <= ${d}` : `${queueKpi(s)} >= ${q}`;
     const row = knobChange({ elan: o.elan, knob: stageKnob(s), from: st.prev, to: st.cap, clamp: [p.floor, Number.isFinite(p.ceiling) ? Math.max(p.ceiling, st.cap) : st.cap]   /* land: no ceiling (measured room) → the step itself */, reason: st.why ?? 'stage-slots up-step',
-      verify_at: new Date(o.now.getTime() + p.cooldownMin * MIN_MS).toISOString(), revert_if: `${queueKpi(s)} >= ${q}` }, [...o.ledger, ...rows], o.now);
-    rows.push(row); latest.set(row.knob, row);
+      verify_at: new Date(o.now.getTime() + p.cooldownMin * MIN_MS).toISOString(), revert_if: revertIf }, [...o.ledger, ...rows], o.now, o.elanPolicy.knob.freezeTtlMin);
+    rows.push(row);
   }
   const line = held.length ? `${o.snapshot.line} · 동결 ${held.join(',')}` : o.snapshot.line;
   return { snapshot: { ...o.snapshot, stages: stages as StageSlotsSnapshot['stages'], line }, rows, escalations: swept.escalations, held };

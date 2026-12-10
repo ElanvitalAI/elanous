@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/ELAN-MEMORY-RECALL-FIRST": {"expect":"green", "greenSince":"ELAN-MEMORY-RECALL-FIRST-1", "reason":"real recallForSignature over a recordMemory ledger with shipped immune.yaml: empty → miss · verified success then same signature on a new target → hit auto with success rate and last success · same antigen other cause → partial · other zone → miss · b-memory/treg-rule/hitl-answer rows, failure-only memory, memory idle past idle_dormant_d (control inside the window hits) and same cause in another zone → miss"},
+    "supervisors/ELAN-MEMORY-WRITE-HOOK": {"expect":"green", "greenSince":"ELAN-MEMORY-WRITE-HOOK-1", "reason":"matching synthetic event writes a lesson and lowers reinjection MTTR; non-v2 and non-closed inputs retain main behavior"},
     "supervisors/AGY-HQ-HOME": {"expect":"green", "greenSince":"AGY-HQ-HOME", "reason":"Vendor install reaches human OAuth, then verified ACP supply reopens review"},
     "supervisors/SUPERVISE-VIA-WORKER-REGISTRY-1": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY-1", "reason":"Shipped policies act on stalled, orphaned, and four-day approval workers from one synthetic registry, excluding an early approval and a child with an unknown parent"},
     "supervisors/SUP-WORKER-STALL-RESTART": {"expect":"green", "greenSince":"SUPERVISE-VIA-WORKER-REGISTRY", "reason":"stalled worker enters run-doctor restart door"},
@@ -309,7 +311,7 @@
     "supervisors/SUP-JD-SILENCE": {
       "expect": "green",
       "greenSince": "2026-11-27 SUPERVISOR-JOURNAL-DEFECTS (this PR)",
-      "reason": "silence-watch: 18 re-asks to a reader-less ORCHESTRATOR → no bell · one notice to OP a day · RES mail → GUARDIAN by the dormant reroute · a live TC with 5 requests → one bell"
+      "reason": "silence-watch: 18 re-asks to a reader-less NO-TAB → no bell · one notice to OP a day · RES mail → GUARDIAN by the dormant reroute · a live HAND-13 with 5 requests → one bell"
     },
     "supervisors/SUP-SILENCE-NOTICE": {
       "expect": "green",
@@ -335,6 +337,11 @@
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
       "reason": "the four v2-shell shims are pure from_agent shims · decls come from agent.yaml · goal.yaml generated and parity-clean · the demoted seven are graphs (own trigger · literal primary owner loop:<owner>@1 · no agent package)"
+    },
+    "supervisors/SUP-CHAT-LINE": {
+      "expect": "green",
+      "greenSince": "2026-11-27 ELS-LOOP-AGENT-CHAT (this PR)",
+      "reason": "@run-supervisor → one threaded answer (ws:agent-run-supervisor too) · 왜 실패 = journal reason ⊕ «원인 미기록 1건» · 정책 stale_record_min 90 → 60 card → hand refused → OP ack → live overlay agent.overlay.yaml = 60 · shipped agent.yaml untouched · lint (shipped ⊕ overlay) ok · register once · 기억해 → 1 knowhow · 팩 grok weekly_cap 70 → 60 overlay · re-approve = 이미 applied · journal chat-policy/remember/pack with diff hash"
     },
     "supervisors/SUP-V3-SMART-LEARN": {
       "expect": "green",
@@ -1339,6 +1346,8 @@
     },
     "supervisors/SUP-HAND-USAGE-WINDOW": {"expect": "green", "greenSince": "2026-12-01 HAND-USAGE-WINDOW (this PR)", "reason": "graphs/policies/hand-usage-window.yaml + src/kit/hand-usage-window: synthetic usage_limit(resetAt=+2h) -> allocation 0 before reset, earliest-reset ordering & overage=0, resume candidate 1 at resetAt (0 duplicates), claimed by another instance -> resume 0, >24h horizon -> reassign (5 seeds · legacy+graph)"},
     "supervisors/CONFLICT-REWORK-AUTO-DISPATCH": {"expect": "green", "greenSince": "2026-12-09 CONFLICT-REWORK-AUTO-DISPATCH (this PR)", "reason": "a merge-conflict rework refusal whose refresh finisher ended in conflict → repairCellPass adds LAND-REPAIR-<PR> through the real cell door (goal-contract@1 attached) → fleet-conductor policy reads it as land-repair on that PR · the contract-less cell stays refused (5 seeds · legacy+graph)"},
+    "supervisors/GOAL-CONFLICT-REWORK-CLS-GAPS-PROOF": {"expect": "green", "greenSince": "2026-12-09 CONFLICT-REWORK-CLS-GAPS (this PR)", "reason": "a train-pretsc skip (tsc-preflight) and a vanished skip (content-vanished) each become one LAND-REPAIR cell · a later-green older head and a cell already on the board add nothing (5 seeds · legacy+graph)"},
+    "supervisors/MACHINE-LEDGER-LIVENESS-ONE-SOURCE": {"expect": "green", "greenSince": "2026-12-09 MACHINE-LEDGER-LIVENESS-ONE-SOURCE (this PR)", "reason": "a lease-stopped host recorded only outside the machine ledger stays isReady and is not in staleHosts, so assignment stays unblocked (5 seeds · legacy+graph)"},
     "supervisors/LAND-STACK-BASE-WAIT": {
       "expect": "green",
       "greenSince": "LAND-STACK-BASE-WAIT (this PR)",

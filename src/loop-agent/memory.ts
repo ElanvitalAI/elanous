@@ -218,6 +218,8 @@ export interface AgentState {
   voiceDigest?: VoiceDigestEntry[];
   /** MAIL-CAPS-BOUNDED-RECOVERY: durable ledger reference when voiceDigest exceeded 100 items or 256 KiB UTF-8. */
   voiceDigestOverflow?: VoiceDigestOverflow;
+  /** ELAN-V2: last acted action/target during an open breach so `kit:elan-memory.after-outcome` records it on recovery. */
+  lastBreachAct?: { readonly action: string; readonly target: string; readonly at: string; readonly incidentKey?: string };
 }
 export const emptyAgentState = (): AgentState => ({ lastTickAt: null, ticks: 0, lastKpi: null, kpiOk: null, breachSince: null, kpiHistory: [], acted: {}, sent: {}, voiceTurns: [], patterns: {} });
 

@@ -1,0 +1,36 @@
+# 손 PASS 영수 → 본부 정본 (pregate-receipt-collect) — HAND-PREGATE-RECEIPT-HQ-SYNC (0.4.11 P0 · 주인 GATE-DESK · 손 OP · 12-10).
+# S: a remote hand's pregate keeps its PASS lane under the HAND host's ~/elanous-hq/seat-state/RES/evidence/PREGATE-GREEN — the land
+#    train's green-intake reads HQ's only. 12-10 08–14h: 33 hand PASS · 0 at HQ · 0 hand lands · 27 aged past receipt_max_age_min.
+# A: every 3 min HQ pulls the lanes the world's worker hosts kept but HQ lacks (eln work pregate-receipt --collect · LLM 0) — the
+#    same verified door the pregate push uses (sha256 ⊕ head ⊕ pr ⊕ host before a byte is written · forged = refused + fed fact).
+# 세 얼굴: 관측 = PREGATE_RECEIPT_KPI line «손 PASS HQ 도착률» ⊕ fed facts green/receipt-* · 판단 근거 = src/kit/work-pull/
+#   pregate-receipt-deliver.ts · 수복과 인계 = a refused lane stays on its host with a receipt-refused fact (GATE-DESK reads it).
+graph_id: pregate-receipt-collect
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+loop:
+  title: 손 PASS 영수 본부 수거 — 원격 손 호스트 PREGATE-GREEN → 본부 정본(검증 후)
+  managed_by: trigger-registry
+  description: "3분마다 LLM 0: 세계 원장 worker 호스트의 PREGATE-GREEN(180분 창) 중 본부에 없는 PASS 칸 → 검증(sha256·head·pr·host) → 본부 정본에 기록 · 위조·불일치 = 거절 사실 · KPI 손 PASS HQ 도착률"
+  owner: GATE-DESK
+  trigger:
+    cron: '*/3 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/evidence/PREGATE-GREEN'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:pregate-receipt-collect-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

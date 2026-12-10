@@ -223,6 +223,10 @@ export function checkCardAgainstFixedLayer(card: ElaborationCard, fixed: GoalFix
   for (const path of paths) {
     const hit = fixed.protectedPaths.find((protectedPath) => touchesProtected(path, protectedPath));
     if (hit) violations.push(protectedPathViolation(path, hit));
+    // GOAL-ELABORATE-FIRSTTEST-NEW (12-10 10:3x XS7: hydrogen-medium cards named the goal's new scene test as firstTest without
+    // repeating it in newFiles → every LAND-REPAIR capsule parked «ungrounded path»): the first (RED) test is the file a TDD
+    // round writes first — a missing firstTest path is a new file by definition, not an invented existing one.
+    else if (path === card.firstTest.path && !card.files.includes(path)) continue;
     else if (!card.newFiles.includes(path) && !fileExists(path)) violations.push(`ungrounded path: ${path} does not exist and is not listed in newFiles`);
   }
   return violations;

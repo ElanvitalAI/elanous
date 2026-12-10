@@ -111,7 +111,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   stage_balance_breaches_max: 0        # KPI (PIPELINE-RNR-ONE-STREAM): pipeline stages whose wait ÷ slot stayed over the contract balance for its sustain window
   cooldown_min: 2                     # one card / one close batch per recipient per this window (answers · briefs are per mail)
   escalate_after_min: 30              # its own KPI breach (queue over the max) lasting this → one L0 card
-  heartbeat_every_min: 5
+  heartbeat_every_min: 12             # 12-10: the trigger tick pass fires COS every 11–13 min (beats 00:06→02:38Z) · 5 = dead after 10 min = a false «dead» on every gap (guardian world ok↔dead)
   subject_lost_ticks: 3               # queue / pack unreadable this many ticks → reattach proposal to the L0
   # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
   act_grace_min: 0
@@ -176,6 +176,9 @@ supervises:
   # the sim-world dry-run is a job (submit → next tick collect) · OP decides (graphs/triggers/op-phase-calibrate.yaml)
   # RISK-PHASE-PROTOCOL (0.4.4 P0 · CEO 12-02 21:5x «위험 국면엔 드라이런 · 일괄 보고 · 정밀 스냅샷 · 한 번에 진단» · R&R A = COS): opens on the
   # KPI-drop incident · one snapshot · one report fan-out · one dry-run job (GUARDIAN's room) · one OP decision card (graphs/triggers/risk-phase.yaml)
+  # COS-PIPELINE-COUNCIL (0.4.12 P0 · 대표 12-10 21:1x): COS chairs the hourly pipeline council — front-most red stage → rnr owner Rx →
+  # next meeting verifies → owner → COS → OP (graphs/triggers/pipeline-council.yaml · policy graphs/policies/pipeline-council.yaml)
+  - { graph: pipeline-council, file: triggers/pipeline-council.yaml, kpis: [stage_balance_breaches] }
   - { graph: risk-phase, kpis: [] }
   - { graph: op-phase-calibrate, kpis: [] }   # 질문/착지 (kind qa-retro.observe · graphs/triggers/qa-retro.yaml · graphs/policies/qa-retro.yaml)
 # COS-LOOP-V4 — the threads (kit/loop-threads · plugin: any agent.yaml with `threads:` gets the same watch). The main tick decides

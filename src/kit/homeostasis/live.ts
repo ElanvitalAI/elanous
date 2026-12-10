@@ -4,9 +4,10 @@
 // rows and lessons. Nothing here decides — judge.ts / inner.ts / outer.ts / playbook.ts do.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { liveInstallProbe } from '../serve-upgrade-watch/index.js';
 import { appendJsonl, cardDue, emitDutyFacts, heartbeatPath, homeoRoot, readFact, readJson, readQueue, writeJsonAtomic, type Heartbeat } from './ledger.js';
 import { foldPlan, judgeDuty, type DutyRow, type LadderState } from './judge.js';
 import type { InnerPorts, InnerState } from './inner.js';
@@ -19,8 +20,20 @@ import { loadAgentHomeostasis, observePath, type HomeostasisSpec, type KitPolicy
 const REPO = resolve(import.meta.dir, '../../..');
 export const liveStateRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
 const agentHomeOf = (stateRoot: string, id: string): string => join(stateRoot, 'loop-agents', id);
-/** The eln CLI of this very package (same version as the kit) — never a PATH lookup. */
-export const elnArgv = (argv: readonly string[]): string[] => [process.execPath, join(REPO, 'bin', 'elanous.mjs'), ...argv];
+/** Resolved CLI entry on `<prefix>/current` when running from an installed build; falls back to the local checkout bin. */
+export function currentElnBin(packageRoot: string = REPO): string {
+  try {
+    const root = realpathSync(packageRoot);
+    if (basename(root) === 'elanous' && basename(resolve(root, '..')) === 'node_modules' && basename(resolve(root, '..', '..', '..')) === 'versions') {
+      const prefix = resolve(root, '..', '..', '..', '..');
+      const curBin = join(prefix, 'current', 'node_modules', 'elanous', 'bin', 'elanous.mjs');
+      if (existsSync(curBin)) return curBin;
+    }
+  } catch { /* fallback to package root bin */ }
+  return join(packageRoot, 'bin', 'elanous.mjs');
+}
+/** The eln CLI of this very package (or `<prefix>/current` when installed) — never a PATH lookup. */
+export const elnArgv = (argv: readonly string[]): string[] => [process.execPath, currentElnBin(REPO), ...argv];
 const fill = (s: string, id: string) => s.replaceAll('{id}', id);
 
 /** Spawn a product door detached (the watchdog never waits on a tick). */
@@ -59,8 +72,13 @@ export function registryTickCapSec(agent: string, trigger: string | null): numbe
   } catch { return undefined; }
 }
 
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-const cmdline = (pid: number): string => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/gu, ' '); } catch { const r = spawnSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }); return r.stdout ?? ''; } };
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EPERM') return false; }
+  const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 });
+  const stat = (r.stdout ?? '').trim();
+  return !(r.status === 0 && stat.startsWith('Z'));
+};
+const cmdline = (pid: number): string => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/gu, ' '); } catch { const r = spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }); return r.stdout ?? ''; } };
 
 // ── cards (Telegram through the existing report door ⊕ one COS digest row) ────────────────────────────────────────────────
 const pending: Promise<unknown>[] = [];
@@ -99,8 +117,16 @@ export function innerPorts(spec: HomeostasisSpec, stateRoot = liveStateRoot()): 
   const home = agentHomeOf(stateRoot, spec.agent);
   const statePath = join(homeoRoot(stateRoot), 'inner', `${spec.agent}.state.json`);
   const lockPath = observePath(fill(spec.turnLock, spec.agent).replaceAll('{trigger}', spec.trigger ?? `${spec.agent}-agent`), stateRoot, home);
+  const installProbe = liveInstallProbe(REPO);
   return {
     now: () => new Date(), pid: process.pid,
+    ...(installProbe ? {
+      build: installProbe.running.id,
+      upgradePending: () => {
+        const cur = installProbe.installed();
+        return cur && cur.id !== installProbe.running.id ? { from: installProbe.running.id, to: cur.id } : null;
+      },
+    } : {}),
     fact: o => readFact(o, stateRoot, home, Date.now(), spec.skewToleranceMin),
     inbox() {
       const { openMsgStoreReadOnly } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
@@ -350,15 +376,40 @@ export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy): Oute
   const specs = new Map<string, HomeostasisSpec | null>();
   const specOf = (id: string) => { if (!specs.has(id)) specs.set(id, loadAgentHomeostasis(id).spec); return specs.get(id)!; };
   const pidPath = (id: string) => join(homeoRoot(stateRoot), 'inner', `${id}.pid`);
+  const isInnerPid = (id: string, pid: number) => alive(pid) && cmdline(pid).includes('homeostasis') && cmdline(pid).includes(id);
+  const syncPause = (ms: number): void => {
+    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* noop */ }
+  };
+  const drainPid = (id: string, pid: number): boolean => {
+    if (!isInnerPid(id, pid)) return false;
+    try { process.kill(pid, 'SIGTERM'); } catch { return !alive(pid); }
+    const deadline = Date.now() + 2500;
+    while (alive(pid) && Date.now() < deadline) syncPause(25);
+    if (!alive(pid)) return true;
+    try { process.kill(pid, 'SIGKILL'); } catch { return !alive(pid); }
+    return true;
+  };
   return {
     now: () => new Date(),
     spec: specOf,
     fact: (id, o) => readFact(o, stateRoot, agentHomeOf(stateRoot, id), Date.now(), specOf(id)?.skewToleranceMin ?? 5),
     heartbeat: id => readJson<Heartbeat>(heartbeatPath(stateRoot, id)),
+    currentBuild: () => liveInstallProbe(REPO)?.installed()?.id ?? null,
     innerPid: id => { const n = Number((existsSync(pidPath(id)) ? readFileSync(pidPath(id), 'utf8') : '').trim()); return Number.isInteger(n) && n > 0 ? n : null; },
-    isInner: (id, pid) => alive(pid) && cmdline(pid).includes('homeostasis') && cmdline(pid).includes(id),
+    isInner: isInnerPid,
+    drainInner: drainPid,
     kill: pid => { try { process.kill(pid, 'SIGKILL'); return true; } catch { return false; } },
     spawnInner: id => spawnDoor(['loop', 'homeostasis', 'inner', id], stateRoot, `${id}-inner-spawn`),
+    reportIncident(row) {
+      try {
+        const inc = require('../incident/index.js') as typeof import('../incident/index.js');
+        const live = require('../incident/live.js') as typeof import('../incident/live.js');
+        const io = live.liveIncidentIo(stateRoot, live.msgStoreMail('HOMEOSTASIS'));
+        if (!io) return;
+        if (row.resolved) inc.resolve(io, row.key, { by: 'HOMEOSTASIS', why: row.detail }, new Date());
+        else inc.raise(io, { key: row.key, owner: row.owner, severity: 'P1', detail: row.detail, by: 'HOMEOSTASIS', ...(row.antigen ? { extra: { antigen: row.antigen } } : {}) }, new Date());
+      } catch { /* incident ledger write is best-effort */ }
+    },
     door: argv => spawnDoor(argv, stateRoot, 'outer'),
     readLadder: () => readJson<Record<string, LadderState>>(ladderPath) ?? {},
     writeLadder: s => writeJsonAtomic(ladderPath, s),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-FACTS-HOST-INDEPENDENT": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "A git-only worker and HQ receipt and hold yield the same decision as inline."
+    }
+  }
+}

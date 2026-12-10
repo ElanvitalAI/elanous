@@ -1,0 +1,59 @@
+# BRD PR 트리아지 미션 — 규칙·숫자의 정본 하나 (BRD-PR-TRIAGE-MISSION · 0.4.12 P0 · A = BRD · 대표 12-10 21:1x).
+# S: 12-10 the open-PR pile was triaged by hand (a Claude OP subagent · seat-state/OP/PR-TRIAGE-1210.md). C: nobody owned the whole
+#    pile — the standing triage (graphs/triggers/pr-triage.yaml · train-manager) reads drafts, the fleet step (pr-aging.yaml
+#    triage.fleet) closes provable in-main heads, the land graph reads GREEN non-drafts; the rest waited for a person.
+# Q: who sorts every open PR into one next move, four times a day, without a person? A: BRD's mission graph
+#    graphs/triggers/brd-pr-triage.yaml — this file's rules, first match, one class per PR (kit src/kit/pr-triage · no number there).
+# It reads the facts the other organs already keep (no second fact source): the gh-governor open-PR snapshot · PREGATE-GREEN/RED
+# receipts (green statuses = pr-aging.yaml triage.green_statuses) · the land ledger refusals · the review ledger verdict · the
+# fleet step's git facts (land-graph/pr-triage-fleet.json · in-main = same patch-id as a main commit or a merge that changes
+# nothing) · the board cell and its writer lease.
+version: 1
+owner: BRD
+schedule:
+  runs_per_day: 4            # the cron itself = graphs/triggers/brd-pr-triage.yaml loop.trigger.cron (the sim test checks the count)
+# E protection: a head pushed this recently, a land hold or a live hand lease on the PR's cell → never closed.
+protect_recent_min: 120
+# C → after this many repair jobs on one PR (any head) that still end in C, the PR goes to D and one autopsy@1 runs.
+repair_fail_max: 2
+# E blocked by protection on this many consecutive runs (same head) → one HITL card (the next run usually clears it by itself).
+hitl_after_runs: 2
+hitl_to: OP
+# the LLM decision node reads this many characters of the ambiguous list (a longer list is cut · the rest stays on D).
+ambiguous_brief_chars: 1500
+mail:
+  from: BRD
+  kind: coord
+  prs_per_mail_max: 30       # one mail per owner per mission · the PR lines past this are counted, not listed
+signals:                     # fact vocabulary → the flags the rules read (kit/pr-triage deriveFlags)
+  conflict_red_steps: [merge-main]                   # = pr-aging.yaml triage.incident_signals.pregate_red_stages
+  conflict_refusals: [merge-conflict]
+  stale_refusals: [stale-head, stale-base-revert, head-moved, main-moved-overlap]
+  repair_red_steps: [ratchet, rules-and-ratchets]    # NUMGUARD · model-id literal · rule ratchets (formulaic)
+  repair_refusals: [ratchet-preflight]
+  repair_labels: [missing-test]
+  owner_refusals: [review-fail, review-must-fix, security-finding, review-disposition]
+  review_pass_verdicts: [pass, warn, clear]          # stage-ledger review verdicts
+  review_fail_verdicts: [fail]
+  skeleton_markers: ['[skeleton]', '[뼈대]', 'TODO:', 'WIP']
+  skeleton_body_chars_max: 200
+# First match wins. `when` = flags that must all hold (`!flag` = must not). `ask` = the LLM decision may move the PR to this class
+# (graph node `brain` · mode llm) — a failed / low-confidence / absent decision keeps the rule's class.
+# Order: E sits before B · C — a change already in main is not revived or repaired.
+rules:
+  - { class: A, when: [green, review_pass, base_main], why: 'same-head GREEN receipt and review passed — rides the land train' }
+  - { class: E, when: [in_main, '!protected'], why: 'already in main (fleet git facts) — closed with the evidence, branch kept' }
+  - { class: B, when: [stale, '!conflict', base_main], why: 'stale head without a conflict — main merge and re-gate' }
+  - { class: C, when: [repair_signal], why: 'formulaic repair (ratchet · NUMGUARD · model-id literal · missing test)' }
+  - { class: D, when: [conflict], why: 'merge conflict — the owner decides' }
+  - { class: D, when: [owner_signal], why: 'review / security finding — the owner decides' }
+  - { class: D, when: [red_other, '!draft'], ask: B, why: 'red at head without a formulaic class — owner, or a re-gate when the LLM reads it as flaky' }
+  - { class: F, when: [draft], why: 'draft or skeleton — kept' }
+fallback: { class: D, why: 'no rule matched — the owner decides' }
+# Where A · B · C go. null = the row is written to the mission outbox (outbox.jsonl · one key per PR per head) and the follow-up
+# cell BRD-PR-TRIAGE-DOORS wires the door (A: the land train green-intake already admits a non-draft GREEN · B: land smart-merge →
+# job pregate-light · C: the repair lane). argv = an eln command (`{pr}` · `{head}` · `{branch}` filled) run once per key.
+doors:
+  A: null
+  B: null
+  C: null

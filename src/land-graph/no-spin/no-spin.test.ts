@@ -102,6 +102,17 @@ describe('shard verdict carry', () => {
     expect(pregateCarryTouched(git(['docs/y.md']), { base: M1, focused: ['src/x/a.test.ts'] }, NEW, 'origin/main', 400)).toBeNull();
     expect(pregateCarryTouched(git([]), { focused: [] }, NEW, 'origin/main', 400)).toMatch(/no measured base/u);
   });
+  test('TRAIN-SINGLE-CAR-1210: a repaired head 300+ behind (1500-file main diff, own / focused untouched) keeps its pregate carry under the shipped cap', () => {
+    const max = parseNoSpinPolicy(readFileSync(NO_SPIN_POLICY_FILE, 'utf8')).carry.maxBaseDiffFiles;
+    const big = Array.from({ length: 1500 }, (_, i) => `src/other/f${i}.ts`);
+    const git = (changed: string[]) => (args: readonly string[]) => args[0] === 'merge-base' || args[0] === 'rev-parse' ? { status: 0, stdout: `${M2}\n` }
+      : args.includes(M2) && args.at(-1) === NEW ? { status: 0, stdout: 'src/x/a.ts\n' } : { status: 0, stdout: changed.join('\n') };
+    expect(pregateCarryTouched(git(big), { base: M1, focused: ['src/x/a.test.ts'] }, NEW, 'origin/main', max)).toBeNull();
+    // the real rule still drops it when main touched an own or focused file
+    expect(pregateCarryTouched(git([...big, 'src/x/a.ts']), { base: M1, focused: ['src/x/a.test.ts'] }, NEW, 'origin/main', max)).toMatch(/own file src\/x\/a\.ts/u);
+    // a tsc verdict still re-runs on a big TS main diff (glob rule, not the cap)
+    expect(baseTouches(big, [], { own: true, globs: ['**/*.ts'] }, max).touched).toBe(true);
+  });
 });
 
 describe('train check · shards carried and rehosted', () => {

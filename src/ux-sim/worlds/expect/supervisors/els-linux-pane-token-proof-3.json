@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-LINUX-PANE-TOKEN-PROOF-3": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "The pane scene drives live startElsServer with synthetic Linux SO_PEERCRED credentials and /proc process-start timestamps, proving valid descendant writes while refusing reused and outsider PIDs."
+    }
+  }
+}

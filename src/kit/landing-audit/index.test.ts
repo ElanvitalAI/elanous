@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { auditLanding, loadAuditPolicy, refusalRows } from './index.js';
-import { runAudit } from './live.js';
+import { observeLedgerReceivers, runAudit } from './live.js';
 
 const NOW = Date.parse('2026-12-09T00:30:00Z');
 const at = (min: number) => new Date(NOW - min * 60_000).toISOString();
@@ -25,11 +25,29 @@ test('a shard red on every host is the build red, not host-only; green elsewhere
 });
 
 test('a first class with no rule is a missing organ: one escalation to the think layer, no act', () => {
-  const ledger = Array.from({ length: 4 }, (_, k) => ({ at: at(k + 1), event: 'decision', action: 'refuse', cls: 'brand-new-reason', pr: 1, head: 'h', why: 'x' }));
+  const ledger = Array.from({ length: 4 }, (_, k) => ({ at: at(k + 1), event: 'decision', action: 'refuse', cls: 'brand-new-reason', pr: k + 1, head: 'h', why: 'x' }));
   const a = auditLanding({ ...base, rows: refusalRows([], ledger, NOW - 3_600_000, NOW + 1) });
   expect(a.first).toEqual({ class: 'other:brand-new-reason', count: 4, owner: 'OP', step: 0 });
   expect(a.escalate?.to).toBe('OP');
   expect(a.acts).toEqual([]);
+});
+
+// REVIEW-HOLD-PARK-DEDUPE (12-10 02:24Z live row): #44321 · #44630 re-parked every hold backoff on the same review-fail head →
+// «review-hold 4 · prs [44321,44630]» ranked #1. One PR on one head is one refusal; a new head is a new one.
+test('the same PR re-parked on the same head counts once per class · a new head counts again · rows keeps the raw total', () => {
+  const why = 'review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver)';
+  const A = 'c07734a7281896d486464e062bee846cb2fc164e'; const B = 'be5647b9f4937cd9eaf2585fcaad476bc4a79bd0';
+  const train = [50, 40, 30, 20].flatMap(min => [
+    { at: at(min), event: 'train.parked', pr: 44321, head: A, why },
+    { at: at(min), event: 'train.parked', pr: 44630, head: B, why },
+  ]);
+  train.push({ at: at(5), event: 'train.parked', pr: 44321, head: '03a7584ef1af4'.padEnd(40, '0'), why });
+  // two other PRs refused 4× each on one head: 8 rows, 2 refusals — they no longer outrank three held PR@heads
+  const ledger = [1, 2, 3, 4].flatMap(k => [43001, 43002].map(pr => ({ at: at(k), event: 'decision', action: 'refuse', cls: 'brand-new-reason', pr, head: 'h', why: 'x' })));
+  const a = auditLanding({ ...base, rows: refusalRows(train, ledger, NOW - 3_600_000, NOW + 1) });
+  expect(a.top.find(t => t.id === 'review-hold')).toMatchObject({ count: 3, rows: 9, prs: [44321, 44630] });
+  expect(a.top.find(t => t.id === 'other:brand-new-reason')).toMatchObject({ count: 2, rows: 8 });
+  expect(a.first).toMatchObject({ class: 'review-hold', count: 3 });
 });
 
 // OP-ELAN-LANDING-AUDITOR-2 — the 12-09 03:08Z first live row: build-red 24 with `prs: []` · COS/OP «unobserved» · verify null.
@@ -71,8 +89,8 @@ test('verify compares this row\'s #1 with the previous #1 (reduced) · the first
 test('the previous owner did not consume (no row on a prescribed PR since) → its share goes to RUN-DOCTOR · notice to COS', () => {
   const ledger = (pr: number, min: number) => ({ at: at(min), event: 'decision', action: 'refuse', cls: 'ratchet-preflight', pr, head: 'h'.repeat(40), why: 'ratchet=1' });
   const rows = refusalRows([], [ledger(10, 5), ledger(11, 4)], NOW - 3_600_000, NOW + 1);
-  const prevRow = auditLanding({ ...base, nowMs: NOW - 3_600_000, rows: refusalRows([], [65, 64, 63, 62].map(m => ledger(10, m)), NOW - 7_200_000, NOW - 3_600_000 + 1) });
-  expect(prevRow.acts.map(x => [x.owner, x.pr])).toEqual([['TRAIN-MANAGER', 10]]);
+  const prevRow = auditLanding({ ...base, nowMs: NOW - 3_600_000, rows: refusalRows([], [[10, 65], [20, 64], [21, 63], [22, 62]].map(([pr, m]) => ledger(pr!, m!)), NOW - 7_200_000, NOW - 3_600_000 + 1) });
+  expect(prevRow.acts.map(x => [x.owner, x.pr])).toEqual([['TRAIN-MANAGER', 10], ['TRAIN-MANAGER', 20], ['TRAIN-MANAGER', 21]]);
   prevRow.acts[0]!.rc = 0;
   const stale = auditLanding({ ...base, rows, prev: [prevRow], actedPrs: new Set([99]) });
   expect(stale.consumed).toMatchObject({ owner: 'TRAIN-MANAGER', consumed: false });
@@ -101,5 +119,22 @@ test('live: COS through its intake ledger · OP not-landed without ceo ticks (ne
     expect(a.observed?.COS).toMatchObject({ state: 'up', ageMin: 5, prescription: true });
     expect(a.top[0]).toMatchObject({ id: 'build-red', count: 2, prs: [44531, 44532], trains: [{ culprit: 'unattributed', cars: [44531, 44532] }] });
     expect(Object.values(a.receivers)).not.toContain('unobserved');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Scene (12-10 12:20 KST): intake.jsonl silent 141 min (no incident routed to OP) while COS mailed digests and cos-capacity beat every
+// minute — the audit read «COS is down (tick file stale)» and handed review-hold away from COS. A quiet intake with a live heartbeat is up;
+// both stale is still down; the prescription still comes from routed intake rows only.
+test('live: a quiet COS intake with a fresh capacity heartbeat is up · both stale is down', () => {
+  const root = mkdtempSync(join(tmpdir(), 'landing-audit-cos-beat-'));
+  try {
+    mkdirSync(join(root, 'cos'), { recursive: true });
+    writeFileSync(join(root, 'cos', 'intake.jsonl'), JSON.stringify({ id: 'i1', at: NOW - 141 * 60_000, decidedAt: NOW - 141 * 60_000, decision: 'direct', owner: 'TRAIN-MANAGER' }) + '\n');
+    const beat = join(root, 'cos', 'inspection.json');
+    writeFileSync(beat, '{"missing":0}');
+    utimesSync(beat, new Date(NOW - 4 * 60_000), new Date(NOW - 4 * 60_000));
+    expect(observeLedgerReceivers(root, NOW, 60, 1 << 20).COS).toEqual({ state: 'up', ledger: 'cos/intake.jsonl', ageMin: 4, prescription: false });
+    utimesSync(beat, new Date(NOW - 90 * 60_000), new Date(NOW - 90 * 60_000));
+    expect(observeLedgerReceivers(root, NOW, 60, 1 << 20).COS).toMatchObject({ state: 'down', ageMin: 90, prescription: false });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

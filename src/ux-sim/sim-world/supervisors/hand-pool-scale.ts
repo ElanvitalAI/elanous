@@ -118,9 +118,9 @@ async function handPoolScale(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   if (closing.close.join(',') !== 'HAND-01,HAND-02') return fail('D-after-ritual', closing);
   await d.apply(closing);
   if (d.liveCount() !== 2 || d.facts.filter(f => f.type === 'hand' && f.state === 'closed').map(f => `${f.seat} ${f.result}`).join(',') !== 'HAND-01 low-use,HAND-02 low-use') return fail('D-floor', { live: d.liveCount(), log: d.log });
-  // B — the day budget stops the growth: 20 hands open since 00:00 at 20:15 = 20 × 20.25 h × $1.5 = $607.50 > $600.
-  const b = new HandPoolWorld(20);
-  b.now = new Date(2026, 10, 29, 20, 0).getTime();
+  // B — the day budget stops the growth: 26 hands open since 00:00 at 23:15 = 26 × 23.25 h × $1.5 = $906.75 > $900.
+  const b = new HandPoolWorld(26);
+  b.now = new Date(2026, 10, 29, 23, 0).getTime();
   for (const seat of b.hands.keys()) b.facts.push({ ts: iso(new Date(2026, 10, 29, 0, 0).getTime()), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
   for (let m = 0; m <= 15; m += 5) { b.demand(100 + extra); if (m < 15) b.tick(5); }
   const bp = b.plan();
@@ -175,9 +175,10 @@ async function handPoolScale(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   const swTick = tickFrom({ now: sw.now, policy, costPerHandHourUsd: COST, facts: sw.facts, events: handUsageEvents(sw.facts), pool: [...sw.hands.values()] });
   if (swTick.usage.anomalies.filter((x) => x.rule === 'cell-multi-writer').length !== 0) return fail('S-stale-switched', swTick.usage.anomalies);
   if (swTick.usage.hands.find((r) => r.hand === 'HAND-01')?.lastResult !== 'switched') return fail('S-last-result', swTick.usage.hands);
-  // E4 — the day budget near its end: 26 hands open since 09:00 reserve the rest of the day ($585 at 09:15) → no 27th hand.
-  const n = new HandPoolWorld(26);
-  for (const seat of n.hands.keys()) n.facts.push({ ts: iso(n.now), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
+  // E4 — the day budget near its end: 26 WORKING hands since 00:00 burn to midnight ($936 projected at 09:15 > $900) → no 27th hand.
+  const n = new HandPoolWorld(0);
+  for (let i = 0; i < 26; i++) n.addHand('working', `C-${i}`);
+  for (const seat of n.hands.keys()) n.facts.push({ ts: iso(new Date(2026, 10, 29, 0, 0).getTime()), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
   for (let m = 0; m <= 15; m += 5) { n.demand(100 + extra); if (m < 15) n.tick(5); }
   const np = n.plan();
   if (np.up !== 0 || np.blocked !== 'budget') return fail('E4-budget-near', np);

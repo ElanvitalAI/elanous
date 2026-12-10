@@ -1,0 +1,167 @@
+// COS-PIPELINE-COUNCIL scenes — the six defects a Claude OP subagent found by hand on 12-10, replayed as synthetic source readings.
+// Each scene: one meeting (the real graph graphs/triggers/pipeline-council.yaml through the graph runner · readings file = the sim
+// seam) → minutes names the expected stage and its liaison-map owner · plus the ladder (owner → COS → OP) and the fold rules.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { runGraph } from '../../graph-runner/runner.js';
+import { MINUTE as MIN, evalSignal, foldTable, frontRed, prescribe, reviewRx, type CouncilState, type Readings } from './index.js';
+import { councilHome, loadCouncil, runCouncilNode, type Io } from './node.js';
+
+const loaded = loadCouncil();
+const { policy, owners } = loaded;
+const iso = (now: number, agoMin: number) => new Date(now - agoMin * MIN).toISOString();
+
+function base(now: number): Readings {
+  return {
+    doctor: { ok: true, value: { metrics: { ready_to_claim_per_hour: 60, 'target:lands_per_hour': 50, review_tick_health: 0, pregate_waiting: 0,
+      greens_per_hour: 12, 'target:greens_per_hour': 10, lands_per_hour: 55 } } },
+    doctor_state: { ok: true, value: { episodes: [] } },
+    fed_kpi: { ok: true, value: { aux: { workNext: 50, claims: 30 }, idleWithWorkHands: 0, stalledHolders: [] } },
+    job_capacity: { ok: true, value: { last: { lanes: [{ lane: 'pregate', oldestAgeMin: 2 }, { lane: 'test-run', oldestAgeMin: 90 }] } } },
+    judge: { ok: true, value: { door: {} } },
+    train: { ok: true, rows: [{ at: iso(now, 10), event: 'train.done', landed: [1] }] },
+    hq_receipts: { ok: true, ageMin: 5 },
+  };
+}
+
+type Scene = { name: string; stage: string; owner: string; signal: string; edit: (r: Readings, now: number) => void };
+const scenes: Scene[] = [
+  { name: '배정 굶주림', stage: 'claim', owner: 'DSP', signal: 'assign_starvation',
+    edit: r => { (r.fed_kpi!.value as { aux: unknown }).aux = { workNext: 500, claims: 4 }; } },
+  { name: '판정 재의뢰 누락', stage: 'judge', owner: 'JUDGE-BUTLER', signal: 'judge_rerequest_missing',
+    edit: (r, now) => { (r.judge!.value as { door: unknown }).door = Object.fromEntries([1, 2, 3, 4].map(i => [`CELL-${i}`, { reason: 'no-receipt', at: iso(now, 120) }])); } },
+  { name: 'impl 동결', stage: 'impl', owner: 'RUN-DOCTOR', signal: 'impl_freeze',
+    edit: r => { (r.fed_kpi!.value as { stalledHolders: unknown }).stalledHolders = [{ seat: 'HAND-X' }, { seat: 'HAND-Y' }]; } },
+  { name: '손 영수 미도착', stage: 'pregate', owner: 'GATE-DESK', signal: 'hand_receipt_missing',
+    edit: r => { r.hq_receipts = { ok: true, ageMin: 240 }; } },
+  { name: '빈 열차', stage: 'land', owner: 'TRAIN-MANAGER', signal: 'empty_train',
+    edit: (r, now) => { r.train = { ok: true, rows: [5, 15, 25, 35].map(m => ({ at: iso(now, m), event: 'train.done', landed: [], culprits: [], sentBack: [] })) }; } },
+  { name: '열차 업그레이드 정지', stage: 'land', owner: 'TRAIN-MANAGER', signal: 'train_upgrade_stall',
+    edit: (r, now) => { r.train = { ok: true, rows: [{ at: iso(now, 50), event: 'train.done', landed: [1] }, { at: iso(now, 40), event: 'train.upgrade-drain' }, { at: iso(now, 39), event: 'train.upgrade-handoff' }] }; } },
+];
+
+const verdictsOf = (r: Readings, now: number) => policy.signals.map(s => evalSignal(s, r, now));
+
+describe('pipeline council — policy', () => {
+  test('every signal domain is a liaison-map rnr domain (owner = its A · no literal owner in the policy)', () => {
+    for (const s of policy.signals) expect(owners[s.domain]).toBeTruthy();
+  });
+  test('the table lists every declared stage in order; all-green readings → no red stage', () => {
+    const now = Date.now();
+    const table = foldTable(policy, verdictsOf(base(now), now), owners);
+    expect(table.map(r => r.id)).toEqual(['ready', 'claim', 'impl', 'pr', 'review', 'pregate', 'judge', 'land']);
+    expect(table.filter(r => r.state === 'red')).toEqual([]);
+  });
+});
+
+describe('pipeline council — the six 12-10 scenes (pure fold)', () => {
+  for (const sc of scenes) {
+    test(`${sc.name} → ${sc.stage} red → ${sc.owner}`, () => {
+      const now = Date.now();
+      const r = base(now); sc.edit(r, now);
+      const table = foldTable(policy, verdictsOf(r, now), owners);
+      const front = frontRed(table)!;
+      expect(front.id).toBe(sc.stage);
+      expect(front.owner).toBe(sc.owner);
+      expect(front.red[0]).toBe(sc.signal);
+    });
+  }
+  test('two scenes at once → the front-most stage is prescribed (claim before land)', () => {
+    const now = Date.now();
+    const r = base(now); scenes[4]!.edit(r, now); scenes[0]!.edit(r, now);
+    expect(frontRed(foldTable(policy, verdictsOf(r, now), owners))!.id).toBe('claim');
+  });
+  test('E7 an unreadable source → its stages read unmeasured (never green, never red)', () => {
+    const now = Date.now();
+    const r = base(now); r.fed_kpi = { ok: false, error: 'timeout' };
+    const table = foldTable(policy, verdictsOf(r, now), owners);
+    expect(table.find(x => x.id === 'claim')!.state).toBe('unmeasured');
+    expect(table.find(x => x.id === 'impl')!.state).toBe('unmeasured');
+  });
+});
+
+describe('pipeline council — ladder and fold', () => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const red = base(now); scenes[0]!.edit(red, now);
+  const v0 = verdictsOf(red, now);
+  const front = frontRed(foldTable(policy, v0, owners))!;
+  test('C3 not down → owner → COS → OP · autopsy once at the end · green → verified', () => {
+    let { state } = prescribe({ rx: [], notices: {} }, policy, front, front.red[0]!, v0, [], now);
+    expect(state.rx[0]!.holder).toBe('DSP');
+    const steps: string[] = [];
+    let autopsies = 0;
+    for (let h = 1; h <= 3; h++) {
+      const t = now + h * policy.meeting.due_min * MIN;
+      const out = reviewRx(state, policy, verdictsOf(red, t), t);
+      state = out.state; autopsies += out.autopsy.length;
+      steps.push(...out.actions.map(a => `${a.kind}:${a.to}`));
+    }
+    expect(steps).toEqual(['mail:COS', 'op-card:OP']);
+    expect(autopsies).toBe(1);
+    const t = now + 4 * policy.meeting.due_min * MIN;
+    const ok = base(t);
+    state = reviewRx(state, policy, verdictsOf(ok, t), t).state;
+    expect(state.rx[0]!.status).toBe('verified');
+  });
+  test('improving but red → held one meeting on the same step', () => {
+    let { state } = prescribe({ rx: [], notices: {} }, policy, front, front.red[0]!, v0, [], now);
+    const t = now + policy.meeting.due_min * MIN;
+    const better = base(t); (better.fed_kpi!.value as { aux: unknown }).aux = { workNext: 200, claims: 4 };
+    const out = reviewRx(state, policy, verdictsOf(better, t), t);
+    expect(out.actions).toEqual([]);
+    expect(out.state.rx[0]!.history.at(-1)!.event).toBe('hold');
+    state = out.state;
+  });
+  test('E8 an open doctor episode on the mapped stage → fold (no second prescription) · an open council Rx → fold', () => {
+    const land = base(now); scenes[4]!.edit(land, now);
+    const vl = verdictsOf(land, now);
+    const fl = frontRed(foldTable(policy, vl, owners))!;
+    expect(prescribe({ rx: [], notices: {} }, policy, fl, fl.red[0]!, vl, ['land'], now).folded).toBe('doctor:land');
+    const first = prescribe({ rx: [], notices: {} } as CouncilState, policy, front, front.red[0]!, v0, [], now);
+    expect(prescribe(first.state, policy, front, front.red[0]!, v0, [], now).opened).toBeNull();
+  });
+});
+
+describe('pipeline council — one meeting through the real graph (U1)', () => {
+  const roots: string[] = [];
+  afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
+  for (const sc of scenes) {
+    test(`graph run · ${sc.name} → minutes names ${sc.stage} → ${sc.owner}`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'council-'));
+      roots.push(root);
+      const now = Date.now();
+      const r = base(now); sc.edit(r, now);
+      const file = join(root, 'readings.json');
+      writeFileSync(file, JSON.stringify(r));
+      const result = await runGraph(resolve(import.meta.dir, '../../../graphs/triggers/pipeline-council.yaml'), {
+        input: { vars: { stateRoot: root, readingsFile: file } }, deps: { root }, pinChildUniverse: true, quiet: true,
+      } as never);
+      expect((result as { status: string }).status).toBe('done');
+      const rows = readFileSync(join(councilHome(root), 'minutes.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].signal).toBe(sc.signal);
+      expect(rows[0].owner).toBe(sc.owner);
+      const rx = readFileSync(join(councilHome(root), 'rx.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(rx[0]).toMatchObject({ kind: 'rx', actor: sc.owner, stage: sc.stage, status: 'open' });
+    }, 60_000);
+  }
+});
+
+describe('pipeline council — node ops (in-process io)', () => {
+  test('E7 an unreadable source → one notice to COS per day', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'council-io-'));
+    try {
+      const posts: string[] = [];
+      const now = Date.now();
+      const io: Io = { readSources: async () => ({ ...base(now), fed_kpi: { ok: false, error: 'timeout' } }), post: (_r, key, to) => { posts.push(`${to}:${key}`); },
+        capacity: () => [], now: () => now };
+      mkdirSync(join(root, 'cos'), { recursive: true });
+      const ctx = { nodeInput: { operation: 'gather' }, input: { vars: { stateRoot: root } }, outputs: {} };
+      await runCouncilNode(ctx, io, loaded);
+      await runCouncilNode(ctx, io, loaded);
+      expect(posts.filter(p => p.startsWith('COS:council:unreadable:fed_kpi'))).toHaveLength(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

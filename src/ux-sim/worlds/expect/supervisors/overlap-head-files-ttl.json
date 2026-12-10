@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-OVERLAP-HEAD-FILES-TTL": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Actual PR head diff and disk cache reuse unchanged heads, expire at TTL, retry failed diffs and bypass at TTL zero"
+    }
+  }
+}

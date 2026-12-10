@@ -12,11 +12,32 @@ relay:
   max_body_bytes: 65536
   # Wrong-code guessing guard: redeem/preview tries per caller address per minute.
   redeem_per_peer_per_min: 10
+  # Socket addresses of a local TLS proxy allowed to name the caller via X-Forwarded-For (a public relay behind Caddy: the
+  # proxy's loopback). Empty = the socket address is the caller. Per-host values (public_base · this list · a classroom NAT's
+  # higher limit) go in the host overlay named by ELANOUS_GRANT_RELAY_LOCAL (`relay:` keys only), not here.
+  trusted_proxies: []
+
+# DESKTOP-CODE-DEFAULT-RELAY (P0 · 12-10 Windows zero-base run) — where a bare special code (ELN-XXXX-XXXX, typed without its link)
+# is previewed and redeemed: the desktop «Connect your AI» step, `eln ai code`, `eln grant redeem`. A pasted link
+# (https://<relay>/g/<code>) always wins. null = no default (people are asked for the link). Kept apart from relay.public_base,
+# which is the address THIS host's relay hands out — a sharer's own loopback relay must not start pointing people elsewhere.
+redeem:
+  default_relay: https://grant.elanous.ai # the hosted class relay (live 12-10 · /v1/grant/preview answers unknown-code with 404)
 
 # Defaults a grant takes unless `eln grant create` says otherwise.
 defaults:
   runs_per_seat_per_hour: 20
   concurrent_per_seat: 1
+
+# GRANT-MESHY-GLB-KEEP (대표 12-10 · COMPUTE-GRANT §9e) — a provider's result link is signed and expires; the relay copies the file once
+# after the run settles (<instance>/compute-grant/files/<grant>/<seat>/<run>.<format>) and gives the seat GET /v1/grant/files/<run>.
+# keep = job → the output field whose link is copied. A failed copy never fails or re-charges the run (the file is «unavailable»).
+files:
+  keep:
+    text-to-3d: modelUrl
+  max_mb: 64 # streamed cap (a Meshy preview GLB is about 20 MB) · clamp 1–1024
+  timeout_sec: 120 # one download · clamp 5–900
+  retain_days: 30 # `eln grant serve` removes older files at start and daily · clamp 1–365
 
 # Jobs a grant may allow. A hold = max_seconds × max_usd_per_hour (the most one run can cost) is taken before the run starts;
 # the real cost settles after it ends and the rest is released. A job whose image is null is declared but not runnable yet.
@@ -38,6 +59,17 @@ jobs:
     max_seconds: 600
     max_usd_per_hour: 0.6 # hold = 600 s × $0.6/h = $0.10 — the per-conversion ceiling (BOOTH-STUDIO-GPU-SOURCE)
     output_fields: [modelUrl, format]
+  # GRANT-PROVIDER-MESHY (COMPUTE-GRANT §9e) — the first media provider: the instructor's Meshy key stays on the relay; a seat sends
+  # only a prompt. `image` = Meshy's ai_model. Meshy prices per task → usd_per_run is the hold and the settle (one preview task =
+  # 20 credits · live 12-10 through a loopback relay: meshy-7.5, 33 s, 20 credits, a 19.7 MB GLB) — at about $0.02 a credit. Grant: `eln grant create --provider meshy
+  # --secret <meshy key id> --allow text-to-3d --per-member <$ = runs × 0.40>`.
+  text-to-3d:
+    provider: meshy
+    description: One text prompt to one 3D model (GLB preview).
+    image: meshy-7.5 # = latest · meshy-7 retires 12-31 · v2 API (v1 ends 2027-03-15)
+    max_seconds: 600
+    usd_per_run: 0.4
+    output_fields: [taskId, modelUrl, thumbnailUrl, format]
 
 # Class code v1 (대표 12-08 17:3x «그날만 쓸 수 있는 한도로 OpenRouter 키 공급 — 오피셜로 키 공급에 문제 없게») — a grant whose provider
 # is listed here mints one official key per seat through the provider's provisioning API: hard credit limit = the seat's share,
@@ -45,7 +77,7 @@ jobs:
 # per-key limit ⊕ the provider workspace's own budget cap (set by the sharer in the provider console). 🔗 COMPUTE-GRANT.md §9
 llm_keys:
   openrouter:
-    management_secret: openrouter-mgmt # `eln secret set openrouter-mgmt` — the management (provisioning) key · per class: `eln grant class --secret <id>`
+    management_secret: OPENROUTER_PROVISIONING_KEY # the SSOT name the HQ and relay VMs store it under (`eln secret set OPENROUTER_PROVISIONING_KEY`) · per class: `eln grant class --secret <id>`
     workspace: null # default workspace for keys · per class: `eln grant class --workspace <slug>` (live 12-08: workspace_id on create)
     api_base: https://openrouter.ai/api/v1
     key_name_prefix: eln-class
@@ -58,6 +90,34 @@ llm_keys:
       profile: elanous-class
       env_key: ELANOUS_OPENROUTER_KEY # our own name — never fights a key the person keeps for other tools (Terra #44400 ⓖ)
       model_route: class-light-openrouter # a route of llm/catalog.yaml — light model for class · confirmed by the rehearsal's per-seat cost
+      wire_api: responses
+  # GRANT-CLASS-LLM-ALL-TOOLS (대표 12-10) — the same official seat keys, but delivered through the relay: the student PC holds only its
+  # seat token; the relay keeps the seat key in memory and speaks each tool's protocol. Preferred when the relay is reachable for the
+  # whole class (tailnet/funnel) — `openrouter` (key delivery) stays the fallback that survives the relay going away.
+  # `eln grant class --provider openrouter-relay --secret <management key id> …`  🔗 COMPUTE-GRANT.md §9i
+  openrouter-relay:
+    management_secret: OPENROUTER_PROVISIONING_KEY
+    workspace: null
+    api_base: https://openrouter.ai/api/v1
+    key_name_prefix: eln-class
+    max_per_seat_usd: 5
+    max_keys_per_grant: 300
+    pending_mint_grace_sec: 60
+    delivery: relay
+    relay_surfaces:
+      openai: # Codex — Responses API only (wire_api = responses)
+        upstream: https://openrouter.ai/api
+        paths: ['v1/responses', 'v1/models']
+      anthropic: # Claude Code (ANTHROPIC_BASE_URL) · Claude Desktop third-party gateway (picker = ids naming claude/anthropic)
+        upstream: https://openrouter.ai/api
+        paths: ['v1/messages', 'v1/messages/count_tokens', 'v1/models']
+        models_shape: anthropic
+        models_match: claude|anthropic
+    codex:
+      provider_id: elanous-class-relay
+      profile: elanous-class
+      env_key: ELANOUS_CLASS_TOKEN # the seat token (egs_…) — not a provider key
+      model_route: class-light-openrouter
       wire_api: responses
 
 display:

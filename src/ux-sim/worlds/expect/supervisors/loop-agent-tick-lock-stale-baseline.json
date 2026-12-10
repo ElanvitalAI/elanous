@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-AGENT-TICK-LOCK-STALE-BASELINE": {
+      "expect": "red",
+      "redReason": "baseline-red",
+      "reason": "origin/main baseline on LOOP-AGENT-TICK-LOCK-STALE-1: a tick stalled past run timeout holds runLockedTick indefinitely without writing a degraded last-tick.json, and subsequent ticks skip as tick-running (stale=true) instead of cutting the stalled brain/holder and recovering, while healthy/young ticks behave as before."
+    }
+  }
+}

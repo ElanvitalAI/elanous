@@ -7,6 +7,10 @@ loop:
   title: Release countdown executor (rocket launch L-0…L-9 · quick-pass replay)
   root: 발행국
   managed_by: trigger-registry
+  # RELEASE-ROCKET-TICK-REFLEX (0.4.10 · 12-10): the tick sat in «hq_max=12 − supervisor reserve 8 reached for ordinary» behind LLM
+  # turns — 131 windows 19:00Z→01:08Z, done 5 · stale-skipped 121 (gaps 74 min · 2 h 15 min) → OP drove `run --watch` by hand twice.
+  # The tick is deterministic (LLM 0) and bounded (recipe timeout 180 s < reflex run_timeout_sec 240): the sense clock's lane.
+  lane: reflex
   description: >-
     Every 2 minutes, tick the release graph executor over every started run (`elanous release graph run <v> …`).
     Each step replays the manual quick-pass command REL runs; checks are advisory; hard stops are a non-zero

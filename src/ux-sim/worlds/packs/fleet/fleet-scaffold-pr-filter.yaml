@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-SCAFFOLD-PR-FILTER
+    module: src/ux-sim/sim-world/fleet/fleet-scaffold-pr-filter.ts

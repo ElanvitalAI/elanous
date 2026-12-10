@@ -20,7 +20,7 @@
 //   capsule failure class · self-check incident → the L0 (one card a day per cause) · the capsule fail-streak incident stays the run doctor's.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AgentBody, BodyCtx, Observation } from '../../loop-agent/runtime.js';
+import type { AgentBody, BodyCtx, Observation, PlannedAction } from '../../loop-agent/runtime.js';
 import type { AgentKpi } from '../../loop-agent/v3/agent-yaml.js';
 import { readGraphOrgans, unobservable, type ContractKpi, type ElanContractSpec, type GraphOrganFile } from './contract.js';
 import type { ElanFacet, ElanObservation, ElanOrganDeps, ElanResidentSpec } from './index.js';
@@ -135,11 +135,27 @@ export function withDeclaredOrgans(inner: AgentBody, spec: ElanResidentSpec, o: 
       } catch (e) { return { ...obs, facts: [...obs.facts, `엘란 선언 읽기 실패 — ${String(e).slice(0, 120)}`] }; }
       pending = d.seen;
       if (ctx.state) for (const k of Object.keys(d.acted)) ctx.state.acted[k] = ctx.now.toISOString();
-      const f: ElanFacet = obs.elan ?? { demand: obs.kpi ?? 0, demandLine: `${ctx.card.kpi.name} ${obs.kpi ?? '?'}`, choices: [] };
+      const f: ElanFacet = obs.elan ?? { demand: obs.kpi ?? 0, demandLine: `${ctx.card.kpi.name} ${obs.kpi ?? '?'}`, choices: inner.plan(obs, ctx) };
       const facet: ElanFacet = { ...f, kpis: [...(f.kpis ?? []), ...d.kpis], declined: { ...d.declined, ...(f.declined ?? {}) } };
       return { ...obs, facts: [...obs.facts, ...d.facts], elan: facet } as ElanObservation;
     },
   };
+}
+
+/** Consume a graph-refresh pick through the real graph walk, never through a graph organ's stub action.
+ * A fresh receipt is required before calling the requested recovery effective. The normal tick still walks once. */
+export async function runListedGraphRefresh<T>(o: {
+  readonly picks: readonly { action: string; target: string }[]; readonly agentId: string;
+  readonly graphOrgans: ElanContractSpec['graphOrgans']; readonly home: string; readonly nowMs: number; readonly maxAgeMin: number;
+  readonly walk: () => Promise<T>;
+}): Promise<{ walked: T; refreshed: boolean }> {
+  const requested = o.picks.some(p => p.action === 'judge-butler-graph-refresh' && p.target === o.agentId);
+  const before = requested ? readGraphOrgans(o.graphOrgans, o.home, o.nowMs, o.maxAgeMin) : null;
+  const walked = await o.walk();
+  const after = before && Object.keys(before.declined).some(k => before.declined[k]?.includes('last ran'))
+    ? readGraphOrgans(o.graphOrgans, o.home, o.nowMs, o.maxAgeMin) : null;
+  return { walked, refreshed: !!after && Object.keys(before!.declined).some(k =>
+    before!.declined[k]?.includes('last ran') && !after.declined[k] && after.seen[k] !== before!.seen[k]) };
 }
 
 /** A listed v3 body (judge-butler: walked by kind runners, no supervisorTick) — one organ pass after the walk through the same
@@ -148,7 +164,10 @@ export function withDeclaredOrgans(inner: AgentBody, spec: ElanResidentSpec, o: 
 export async function runListedElan(o: {
   readonly agentId: string; readonly address: string; readonly supervisor: string; readonly stateRoot: string; readonly home: string; readonly now: Date;
   readonly spec: ElanResidentSpec; readonly kpis: readonly AgentKpi[]; readonly actions: readonly string[];
-  readonly ran: readonly { readonly node: string; readonly outcome: string; readonly error?: string }[];
+  readonly ran: readonly { readonly node: string; readonly outcome: string; readonly text?: string; readonly summary?: unknown; readonly error?: string }[];
+  readonly facts?: readonly string[];
+  readonly choices?: readonly PlannedAction[];
+  readonly acted?: Readonly<Record<string, string>>;
   readonly maxAgeMin: number; readonly deps: ElanOrganDeps;
   readonly post?: (key: string, to: string, body: string) => void;
 }): Promise<{ kpi: number | null; facts: readonly string[]; incidents: readonly string[]; picks: readonly string[] } | null> {
@@ -160,16 +179,42 @@ export async function runListedElan(o: {
   const p = contractKpiReadings([primary], o.home, nowMs, o.maxAgeMin)[0]!;
   const value = p.reading?.kind === 'value' ? p.reading.value : null;
   const d = declaredFacet({ contract: c, kpis: o.kpis, home: o.home, nowMs, maxAgeMin: o.maxAgeMin, skip: new Set([primary.name]) });
-  const acted: Record<string, string> = { ...Object.fromEntries(Object.keys(d.acted).map(k => [k, at])) };
+  // A stale graph receipt cannot be repaired by selecting a graph organ: those run only inside the graph.
+  // Offer the graph's tick itself, and only while its receipt is older than the contract window.
+  const refresh = Object.values(d.declined).some(why => /graph judge-butler last ran .* > .*m/.test(why))
+    ? { action: 'judge-butler-graph-refresh', target: o.agentId, why: '오래된 judge-butler 그래프를 다시 실행하여 기관 영수를 갱신한다' }
+    : null;
+  const acted: Record<string, string> = { ...Object.fromEntries(Object.keys(d.acted).map(k => [k, at])), ...(o.acted ?? {}) };
   const declined: Record<string, string> = { ...d.declined };
   for (const r of o.ran) if (r.outcome === 'error') declined[r.node] = `노드 ${r.node} 오류 — ${(r.error ?? '').slice(0, 160)}`;
+  const walkFacts = o.ran
+    .filter(r => r.outcome !== 'skip')
+    .map(r => (r.text ?? '').split('\n')[0]?.trim() ?? '')
+    .filter(Boolean);
+  const facts = [...new Set([...d.facts, ...(o.facts ?? []), ...walkFacts])].slice(0, 12);
+  const organChoices: PlannedAction[] = [];
+  const seenChoice = new Set<string>();
+  const addChoice = (choice: PlannedAction): void => {
+    const key = `${choice.action}:${choice.target}`;
+    if (seenChoice.has(key)) return;
+    seenChoice.add(key);
+    organChoices.push(choice);
+  };
+  for (const choice of o.choices ?? []) addChoice(choice);
+  const graphOrganIds = new Set(Object.keys(c.graphOrgans ?? {}));
+  for (const [kpiName, organs] of Object.entries(c.organs)) {
+    for (const organ of organs) {
+      if (graphOrganIds.has(organ) || !o.actions.includes(organ)) continue;
+      addChoice({ action: organ, target: 'self', why: `${kpiName} 기관 (${organ}) 실행` });
+    }
+  }
   const { runPulseElan } = await import('./pulse.js');
   const res = await runPulseElan(o.spec, o.deps, {
     agentId: o.agentId, address: o.address, supervisor: o.supervisor, now: o.now,
     kpi: { name: primary.name, target: primary.target, dir: primary.dir, unit: primary.unit },
     value, ...(p.reading?.kind === 'unobservable' ? { unobservable: p.reading.reason } : {}),
-    facts: d.facts, facet: { demand: value ?? 0, demandLine: `${primary.name} ${value ?? '?'}`, choices: [], kpis: d.kpis, declined }, acted,
-    actions: [...new Set([...o.actions, ...Object.keys(c.graphOrgans ?? {})])],
+    facts, facet: { demand: value ?? 0, demandLine: `${primary.name} ${value ?? '?'}`, choices: refresh ? [refresh, ...organChoices] : organChoices, organChoices, kpis: d.kpis, declined }, acted,
+    actions: [...new Set([...o.actions, ...Object.keys(c.graphOrgans ?? {}), ...(refresh ? [refresh.action] : [])])],
   }, o.stateRoot);
   try { commitSeen(o.home, d.seen); } catch { /* the same run is reported again next pass */ }
   const day = at.slice(0, 10);

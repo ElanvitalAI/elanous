@@ -193,12 +193,68 @@ export const windowHoursOf = (rules: PacingRules, id: string): number | null => 
 /** Pure: snapshot rows → pace rows for every subscription window (a prepaid balance — leftUsd, or cap null — is not paced).
  *  `caps` = `<provider>:<account>` → accounts.yaml subscription_cap_percent (null = prepaid · absent = 100). */
 export function paceRows(rows: readonly UsageRowLike[], caps: Readonly<Record<string, number | null>>, policy: MixPolicy, nowMs: number, snapshotTs = nowMs): PaceRow[] {
+  return paceRowsWithBudgets(rows, caps, policy, nowMs, snapshotTs);
+}
+
+/** Snapshot row extended with optional daily USD spend (`openrouter /api/v1/key` usage_daily). */
+export interface UsageRowWithDaily extends UsageRowLike { readonly spentTodayUsd?: number | null }
+/** Daily budget and credit floor for a prepaid account (`<provider>:<account>`). */
+export interface PrepaidBudgetSpec { readonly dailyCreditBudget: number | null; readonly creditFloor?: number | null }
+
+function prepaidDailyRow(u: UsageRowWithDaily, id: string, spec: PrepaidBudgetSpec | undefined, policy: MixPolicy, nowMs: number): PaceRow | null {
+  const dailyBudget = spec?.dailyCreditBudget ?? null;
+  if (dailyBudget === null || dailyBudget <= 0) return null;
+  const payer = SNAPSHOT_PAYER[u.provider] ?? u.provider;
+  const dailyId = `${payer}:daily`;
+  const wh = windowHoursOf(policy.pacing, dailyId) ?? windowHoursOf(policy.pacing, id);
+  const spent = u.status === 'ok' && typeof u.spentTodayUsd === 'number' && Number.isFinite(u.spentTodayUsd) && u.spentTodayUsd >= 0
+    ? u.spentTodayUsd
+    : null;
+  const usedPct = spent === null ? null : r1((spent / dailyBudget) * 100);
+  const floor = spec?.creditFloor ?? null;
+  if (u.status === 'ok' && floor !== null && typeof u.leftUsd === 'number' && u.leftUsd <= floor) {
+    return {
+      id: dailyId,
+      provider: payer,
+      usedPercent: usedPct,
+      capPercent: 100,
+      pace: null,
+      state: 'at_cap',
+      factor: policy.adjust.at_cap,
+      elapsedPercent: null,
+      hoursLeft: null,
+      endMs: null,
+      dailyTargetPercent: null,
+      dailyActualPercent: null,
+      projectedFullMs: null,
+      why: `balance $${u.leftUsd} ≤ floor $${floor}`,
+    };
+  }
+  if (wh === null) return null;
+  const windowMs = wh * 3_600_000;
+  const endMs = typeof u.resetsAt === 'number' ? u.resetsAt : (Math.floor(nowMs / windowMs) + 1) * windowMs;
+  return paceOf({ id: dailyId, usedPercent: usedPct, capPercent: 100, windowMs, endMs, nowMs }, policy.pacing, policy.adjust);
+}
+
+/** Pure: snapshot rows → pace rows for every subscription window (and `<provider>:daily` when `prepaidBudgets` gives a daily budget). */
+export function paceRowsWithBudgets(
+  rows: readonly UsageRowWithDaily[],
+  caps: Readonly<Record<string, number | null>>,
+  policy: MixPolicy,
+  nowMs: number,
+  snapshotTs = nowMs,
+  prepaidBudgets: Readonly<Record<string, PrepaidBudgetSpec>> = {},
+): PaceRow[] {
   const out: PaceRow[] = [];
+  const seenDaily = new Set<string>();
   for (const u of rows) {
     const id = `${SNAPSHOT_PAYER[u.provider] ?? u.provider}:${u.account}`;
-    if (typeof u.leftUsd === 'number') continue;
     const cap = id in caps ? caps[id] : 100;
-    if (cap === null || cap === undefined) continue;
+    if (typeof u.leftUsd === 'number' || cap === null || cap === undefined) {
+      const daily = prepaidDailyRow(u, id, prepaidBudgets[id], policy, nowMs);
+      if (daily && !seenDaily.has(daily.id)) { seenDaily.add(daily.id); out.push(daily); }
+      continue;
+    }
     const wh = windowHoursOf(policy.pacing, id);
     if (wh === null && u.usedPercent === null) continue; // not a window we know (e.g. zai extra-usage)
     const left = typeof u.resetsAt === 'number' ? u.resetsAt - nowMs : (() => { const ms = parseResetsIn(u.resetsIn); return ms === null ? null : ms - (nowMs - snapshotTs); })();
@@ -238,26 +294,41 @@ export function effectiveMix(base: Readonly<Record<string, number>>, policy: Mix
   const isSpill = (m: string) => spill.has(policy.payers[m] ?? m);
   const keys = Object.keys(base);
   const w: Record<string, number> = {};
-  let removed = 0;
-  for (const [m, b] of Object.entries(base)) { const f = fOf(m); w[m] = b * f; if (f < 1) removed += b * (1 - f); }
+  let subRemoved = 0;
+  let spillRemoved = 0;
+  for (const [m, b] of Object.entries(base)) {
+    const f = fOf(m);
+    w[m] = b * f;
+    if (f < 1) {
+      if (isSpill(m)) spillRemoved += b * (1 - f);
+      else subRemoved += b * (1 - f);
+    }
+  }
   // LLM-HYDROGEN-SUB-FIRST (대표 12-07 13:0x~13:2x «구독 먼저 → 구독이 pace 상 막힌 몫만 OpenRouter»): with pacing.prepaid_last a spill
   // member's OWN base share moves to the subscription members still above 0 — OpenRouter then carries only the share the pace took
-  // away (below) or the whole row once every subscription member is at 0 (the «OpenRouter stage», split by the spill base weights).
+  // away (below, scaled by OpenRouter's own daily pace factor) or the whole row once every subscription member is at 0.
   const prepaidLast = policy.pacing.prepaidLast === true && keys.some(m => !isSpill(m) && w[m]! > 0);
   if (prepaidLast) {
     const subs = keys.filter(m => !isSpill(m) && w[m]! > 0);
     const subSum = subs.reduce((a, m) => a + w[m]!, 0);
-    const moved = keys.filter(isSpill).reduce((a, m) => a + w[m]!, 0);
+    const moved = keys.filter(isSpill).reduce((a, m) => a + base[m]!, 0);
     for (const m of keys) if (isSpill(m)) w[m] = 0;
     if (moved > 0 && subSum > 0) for (const m of subs) w[m]! += moved * (w[m]! / subSum);
   }
   const free = keys.filter(m => fOf(m) >= 1 && !isSpill(m) && w[m]! > 0);
-  // the spill receivers: by current weight, or (prepaid_last emptied them) by their base weight while their payer is not at 0
-  const spillTo = keys.filter(m => isSpill(m) && (prepaidLast ? fOf(m) > 0 && base[m]! > 0 : w[m]! > 0));
-  const to = free.length ? free : spillTo;
-  const share = (m: string) => (free.length || !prepaidLast ? w[m]! : base[m]! * fOf(m));
-  const toSum = to.reduce((a, m) => a + share(m), 0);
-  if (removed > 0 && toSum > 0) { const sh = Object.fromEntries(to.map(m => [m, share(m)])); for (const m of to) w[m]! += removed * (sh[m]! / toSum); }
+  const spillTo = keys.filter(m => isSpill(m) && fOf(m) > 0 && base[m]! > 0);
+  if (free.length) {
+    const removed = prepaidLast ? subRemoved : subRemoved + spillRemoved;
+    const toSum = free.reduce((a, m) => a + w[m]!, 0);
+    if (removed > 0 && toSum > 0) {
+      const sh = Object.fromEntries(free.map(m => [m, w[m]!]));
+      for (const m of free) w[m]! += removed * (sh[m]! / toSum);
+    }
+  } else if (spillTo.length && subRemoved > 0) {
+    // Only non-spill removed share spills to spill_to, scaled by each spill member's payer pace factor (cold raises · hot cuts · at_cap = 0).
+    const baseSum = spillTo.reduce((a, m) => a + base[m]!, 0);
+    if (baseSum > 0) for (const m of spillTo) w[m]! += subRemoved * (base[m]! / baseSum) * fOf(m);
+  }
   const sum = Object.values(w).reduce((a, x) => a + x, 0);
   return Object.fromEntries(keys.map(m => [m, sum > 0 ? r1((w[m]! / sum) * 100) : 0]));
 }
@@ -291,9 +362,11 @@ export function mixedOrder<T>(chain: readonly T[], key: (t: T) => string, weight
 
 /** Pure: 먼저 끝나는 창 먼저 — windows with room, cold first, then by window end; at_cap / unknown-end after; prepaid last (named). */
 export function burnOrder(rows: readonly PaceRow[], prepaid: readonly string[] = []): string[] {
-  const open = rows.filter(r => r.state !== 'at_cap' && r.endMs !== null && (r.usedPercent ?? 0) < r.capPercent);
+  const prepaidProviders = new Set(prepaid.map(id => id.split(':')[0]!));
+  const subRows = rows.filter(r => !prepaidProviders.has(r.provider) && !r.id.endsWith(':daily'));
+  const open = subRows.filter(r => r.state !== 'at_cap' && r.endMs !== null && (r.usedPercent ?? 0) < r.capPercent);
   open.sort((a, b) => (a.state === 'cold' ? 0 : 1) - (b.state === 'cold' ? 0 : 1) || a.endMs! - b.endMs! || a.id.localeCompare(b.id));
-  const rest = rows.filter(r => !open.includes(r)).map(r => r.id);
+  const rest = subRows.filter(r => !open.includes(r)).map(r => r.id);
   return [...open.map(r => r.id), ...rest, ...prepaid];
 }
 
@@ -416,6 +489,27 @@ const LIVE_MEMO_MS = 30_000; // not-policy: one claim / one voice turn burst rea
 let liveMemo: { at: number; out: LivePacing | null } | null = null;
 export function resetLivePacing(): void { liveMemo = null; fileCache = null; }
 
+/** Read account caps, daily credit budgets/floors, and prepaid account IDs from `accounts.yaml`. */
+export function packPacingCaps(): { readonly caps: Record<string, number | null>; readonly prepaidBudgets: Record<string, PrepaidBudgetSpec>; readonly prepaid: string[] } {
+  const caps: Record<string, number | null> = {};
+  const prepaidBudgets: Record<string, PrepaidBudgetSpec> = {};
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { loadLlmAccountPack } = require('./llm-accounts.js') as typeof import('./llm-accounts.js');
+    for (const [p, pp] of Object.entries(loadLlmAccountPack().pack?.providers ?? {})) {
+      for (const [a, ap] of Object.entries(pp.accounts)) {
+        const id = `${p}:${a}`;
+        caps[id] = ap.capPercent;
+        if (ap.capPercent === null || ap.dailyCreditBudget !== null || ap.creditFloor !== null) {
+          prepaidBudgets[id] = { dailyCreditBudget: ap.dailyCreditBudget, creditFloor: ap.creditFloor };
+        }
+      }
+    }
+  } catch { /* caps default 100 */ }
+  const prepaid = Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id);
+  return { caps, prepaidBudgets, prepaid };
+}
+
 /** The pacing now: mix.yaml ⊕ usage snapshot ⊕ caps (llm-accounts) ⊕ eln phase ⊕ codex subscription phase. null = no mix.yaml. */
 export function livePacing(nowMs = Date.now()): LivePacing | null {
   if (liveMemo && nowMs - liveMemo.at < LIVE_MEMO_MS && nowMs >= liveMemo.at) return liveMemo.out;
@@ -427,11 +521,7 @@ export function livePacing(nowMs = Date.now()): LivePacing | null {
       const us = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
       let snap: { ts: number; accounts: readonly UsageRowLike[] } | null = null;
       try { snap = us.parseLlmUsageSnapshot(readFileSync(us.llmUsageCachePath(), 'utf8')); } catch { snap = null; }
-      const caps: Record<string, number | null> = {};
-      try {
-        const { loadLlmAccountPack } = require('./llm-accounts.js') as typeof import('./llm-accounts.js');
-        for (const [p, pp] of Object.entries(loadLlmAccountPack().pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[`${p}:${a}`] = ap.capPercent;
-      } catch { /* caps default 100 */ }
+      const { caps, prepaidBudgets, prepaid } = packPacingCaps();
       let opPhase: string | null = null;
       try { opPhase = (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).liveActive(undefined, nowMs).active.phase; } catch { opPhase = null; }
       let phase: MixPhase = 'no-subscription';
@@ -441,8 +531,7 @@ export function livePacing(nowMs = Date.now()): LivePacing | null {
         if (raw?.roles) phase = (require('./llm-roles.js') as typeof import('./llm-roles.js')).currentSubscriptionPhase(raw).phase;
       } catch { /* default */ }
       /* eslint-enable @typescript-eslint/no-require-imports */
-      const rows = snap ? paceRows(snap.accounts, caps, policy, nowMs, snap.ts) : [];
-      const prepaid = Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id);
+      const rows = snap ? paceRowsWithBudgets(snap.accounts, caps, policy, nowMs, snap.ts, prepaidBudgets) : [];
       out = { policy, rows, factors: payerFactors(rows, policy, opPhase, nowMs), opPhase, phase, order: burnOrder(rows, prepaid) };
     }
   } catch { out = null; }

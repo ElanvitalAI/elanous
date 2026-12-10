@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-RUN-DOCTOR-AE40073360CAFC28-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "ELAN-GAP-RUN-DOCTOR-AE40073360CAFC28: run-doctor exposes retry-other-host in Elan closed choice table (organChoices) during infra gate breach, moves re_success_ratio, and stops naming missing rerun-infra-other-host."
+    }
+  }
+}

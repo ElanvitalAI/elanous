@@ -129,6 +129,7 @@ export function registerFleetCommands(program: Command): void {
       const repo = resolve(opts.repo ?? process.cwd());
       const { contractFromGoal } = await import('../kit/goal-contract/index.js');
       const { principlesDoor } = await import('../kit/principles-lint/live.js');
+      const { testFileGap } = await import('../kit/goal-contract/test-file-gap.js');
       const refused: import('../worker/fleet-batch.js').BatchEnvelope[] = [];
       const goals = rawGoals.flatMap((goal, i) => {
         const id = goal.id?.trim() || `g${i + 1}`;
@@ -136,6 +137,9 @@ export function registerFleetCommands(program: Command): void {
         try {
           principlesDoor('launch', { subject: 'goal', id, evidenceTags: [], contract, goalText: goal.goal, targetPaths: goal.files, repoRoot: repo });
           if ('error' in contract) throw new Error(contract.error);
+          // GOAL-LINT-TEST-FILE: whichever generator wrote it, a code goal with no declared *.test.* file never launches
+          const gap = goal.deliverable ? null : testFileGap(goal.goal, goal.files ?? []);
+          if (gap) throw new Error(`goal lint (test-file): ${gap}`);
         } catch (e) {
           refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: e instanceof Error ? e.message : String(e), left: [] });
           return [];

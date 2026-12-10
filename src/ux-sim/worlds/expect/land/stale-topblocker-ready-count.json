@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/OBS-STALE-TOPBLOCKER-READY-COUNT": {
+      "expect": "green",
+      "reason": "Ratchet and typecheck refusals clear ready counts and order basis in the same tick and suppress next-tick retries.",
+      "greenSince": "2026-12-06 OBS-STALE-TOPBLOCKER-READY-COUNT"
+    }
+  }
+}

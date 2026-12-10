@@ -6,7 +6,7 @@
 //   · a freed think slot goes to the L1 supervisor, not to the waiting ordinary run (carved reserve, derived or listed)
 //   · shipped pack: reflex_lane block reads · the three sensors declare `lane: reflex` · stage-slots left the reserve list
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { admitLaneLaunch, listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, runTimeoutSec, type RunTimeoutPolicy } from './trigger-launch.js';
@@ -145,6 +145,14 @@ test('shipped pack: reflex_lane reads · the three sensors declare lane reflex �
   expect(readTriggerDecl('graphs/triggers/land-graph.yaml', root).lane).toBeUndefined(); // think lane = no key (sha unchanged)
   expect(p.reserve!.graphs).not.toContain('stage-slots');
   expect(p.reserve!.graphs).not.toContain('gate-desk'); // GATE-DESK-UNDERFILL-1209: the desk pass is reflex now
+  // RELEASE-ROCKET-TICK-REFLEX (0.4.10 · 12-10): the release countdown tick starved 121 of 131 windows as an ordinary think run —
+  // it is a reflex now, and its recipe timeout stays inside the lane's run cap (a slower tick would be cut mid-pass).
+  const rocket = readTriggerDecl('graphs/release-rocket/release-rocket.yaml', root);
+  expect(rocket.lane).toBe('reflex');
+  const recipe = readFileSync(resolve(root, 'graphs/release-rocket/recipes.yaml'), 'utf8');
+  const tickTimeoutMs = Number(/timeout_ms:\s*(\d+)/u.exec(recipe)?.[1]);
+  expect(tickTimeoutMs).toBeGreaterThan(0);
+  expect(tickTimeoutMs / 1000).toBeLessThan(p.reflex!.runTimeoutSec);
   const base = 'version: 1\nrun_timeout: { default_sec: 300, lag_warn_sec: 120, defer_sec: 30 }\n';
   expect(parseRunTimeoutPolicy(base + 'run_concurrency: { hq_max: 4 }\n').reflex).toBeUndefined();
   expect(() => parseRunTimeoutPolicy(base + 'run_concurrency: { hq_max: 4, reflex_lane: { max: 0, run_timeout_sec: 60 } }\n'))

@@ -15,6 +15,7 @@ import { assessLocalGitLatest, type SnapshotTarget } from '../../kit/gh-governor
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
 import { appendLedger, graphLandingClaims, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type PrInfo } from '../land-graph.js';
 import { appendRepairRow, noteRepairWake, readRepairRows, readRepairWake, repairLedgerPath, repairWakePath } from '../../kit/smart-merge/repair-lane.js';
+import { readRepairCellClaims, type FleetBatchLiveness } from '../../worker/assign.js';
 import { liveSecurityReviewState } from '../security-review-policy.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
 import { cachedSlotProbe, loadLandChecksPolicy, orderByTscMemory, SLOT_PROBE, type LandChecksPolicy } from '../land-checks-remote.js';
@@ -361,11 +362,38 @@ export function liveStackEdges(paths: LivePaths = livePaths()): { baseLanded(pr:
 }
 
 /** The needs-merge repair edge: one `eln land smart-merge-graph <pr> --json` child (graphs/land/smart-merge.yaml · its verify runs
- *  changed-file tsc via land-checks-remote and focused tests on the test-run hosts — remote, capacity ranked, never HQ). */
-export function liveRepair(timeoutMs: number): (car: { pr: number; head: string }) => Promise<{ outcome: string; head?: string; detail?: string }> {
+ *  changed-file tsc via land-checks-remote and focused tests on the test-run hosts — remote, capacity ranked, never HQ).
+ *  Reads the nexus cell-writer lease ledger first: an active `LAND-REPAIR-<PR>` fleet claim skips smart-merge with
+ *  `outcome: 'skipped'` and `detail: 'fleet-claimed <seat>'`. Unreadable/missing ledger fails open. */
+export function liveRepair(
+  timeoutMs: number,
+  opts?: {
+    readonly stateRoot?: string;
+    readonly leasePath?: string;
+    readonly leaseSilenceMin?: number;
+    readonly nowMs?: () => number;
+    readonly batch?: FleetBatchLiveness;
+    readonly warn?: (line: string) => void;
+    readonly spawnRepair?: (pr: number) => Promise<{ rc: number | null; out: string }>;
+  },
+): (car: { pr: number; head: string }) => Promise<{ outcome: string; head?: string; detail?: string }> {
   const bin = resolve(import.meta.dir, '../../../bin/elanous.mjs');
   return async ({ pr }) => {
-    const r = await sh(process.execPath, [bin, 'land', 'smart-merge-graph', String(pr), '--json'], { timeoutMs });
+    const claimRead = readRepairCellClaims({
+      ...(opts?.stateRoot !== undefined ? { stateRoot: opts.stateRoot } : {}),
+      ...(opts?.leasePath !== undefined ? { leasePath: opts.leasePath } : {}),
+      ...(opts?.leaseSilenceMin !== undefined ? { silenceMin: opts.leaseSilenceMin } : {}),
+      nowMs: opts?.nowMs ? opts.nowMs() : Date.now(),
+      ...(opts?.batch ? { batch: opts.batch } : {}),
+      ...(opts?.warn ? { warn: opts.warn } : {}),
+    });
+    const held = claimRead.claims.get(pr);
+    if (held) {
+      return { outcome: 'skipped', detail: `fleet-claimed ${held.seat}` };
+    }
+    const r = opts?.spawnRepair
+      ? await opts.spawnRepair(pr)
+      : await sh(process.execPath, [bin, 'land', 'smart-merge-graph', String(pr), '--json'], { timeoutMs });
     const line = r.out.split('\n').reverse().find((l) => l.trim().startsWith('{')) ?? '';
     try {
       const j = JSON.parse(line) as { outcome?: string; headAfter?: string; cls?: string; detail?: string };
@@ -553,13 +581,42 @@ export function repeatedUnmeasuredHosts(lines: string, kind: ShardKind, cars: re
   return new Set([...counts].filter(([, n]) => n >= 2).map(([host]) => host));
 }
 
+/** SHARD-HOST-COLD-BENCH (12-10 18:2x KST: 9 of 22 shard verdicts in 30 min «unmeasured» — every one on the 17:38 spot batch
+ *  spot-aws-12101738-* (c8g-2xl · 16 GB · slot cap «0 GB of -1 GB» under the 16 GB reserve) · each new car tried them again, since
+ *  repeatedUnmeasuredHosts is scoped to the same cars · a one-car train sat 10–16 min and one ended empty). Host-scoped: the last
+ *  `after` attempts of this shard kind on a host — any cars — inside `windowMin` all unmeasured → the host takes no shard of that
+ *  kind until the window passes (then one attempt re-probes it · a green clears it). Pure over the train ledger text. */
+export function benchedColdHosts(lines: string, kind: ShardKind, bench: { after: number; windowMin: number } | undefined, nowMs: number): Set<string> {
+  if (!bench) return new Set();
+  const since = nowMs - bench.windowMin * 60_000;
+  const trail = new Map<string, string[]>();
+  for (const line of lines.split('\n')) {
+    if (!line.includes('"train.shard-attempt"')) continue;
+    try {
+      const row = JSON.parse(line) as { at?: string; event?: string; shard?: string; host?: string; verdict?: string; rc?: number };
+      if (row.event !== 'train.shard-attempt' || row.shard !== kind || !row.host) continue;
+      const t = Date.parse(row.at ?? '');
+      if (!Number.isFinite(t) || t < since) continue;
+      // cold = the runner could not start the check there (rc 2 · no slot / not measured) — a timeout (rc 124) is load, which the
+      // pre-tsc host fit benches on its own (freshness.pretsc_host_fit)
+      const v = trail.get(row.host) ?? []; v.push(row.verdict === 'unmeasured' && row.rc === 2 ? 'cold' : 'warm'); trail.set(row.host, v);
+    } catch { /* ignore incomplete ledger lines */ }
+  }
+  return new Set([...trail].filter(([, v]) => v.length >= bench.after && v.slice(-bench.after).every(x => x === 'cold')).map(([h]) => h));
+}
+
 /** One check shard (the v1 preflight scripts, one per shard) on one pool host · a spot host that dies under it = preempted. */
 async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { signal?: AbortSignal; timeoutMs?: number }): Promise<ShardResult> {
   if (runtime?.signal?.aborted) return { verdict: 'unmeasured', detail: `${pretscHosts ? 'pre-' : ''}${kind}@- rc=124 · aborted`, signature: `${kind}:124` };
   let lines = '';
   try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* first attempt */ }
   const excluded = repeatedUnmeasuredHosts(lines, kind, cars);
-  const eligible = (h: string) => h && !excluded.has(h) && !ledgerRulesOut(h);
+  // SHARD-HOST-COLD-BENCH: a cold host is skipped while any other host is eligible — never the reason a shard has no host at all
+  const cold = benchedColdHosts(lines, kind, policy.check.hostUnmeasuredBench, Date.now());
+  const base = (h: string) => Boolean(h) && !excluded.has(h) && !ledgerRulesOut(h);
+  const warmLeft = [host.host, ...(pretscHosts ?? []), ...capacityHosts()].some(h => base(h) && !cold.has(h));
+  if (cold.size) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-cold-bench', shard: kind, hosts: [...cold], applied: warmLeft }) + '\n'); } catch { /* observation only */ }
+  const eligible = (h: string) => base(h) && !(warmLeft && cold.has(h));
   let pretscOrder = pretscHosts?.filter(eligible);
   if (pretscHosts && pretscPrePool) {
     const e = eligiblePretscOrder(pretscHosts, pretscPrePool, (h) => Boolean(eligible(h)));
@@ -572,7 +629,7 @@ async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKi
   const env = { ...process.env, LAND_TSC_NO_CACHE: '1', LAND_RATCHET_FALLBACK: '' };
   const defaultTimeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
   const timeoutMs = Math.max(1, Math.min(defaultTimeoutMs, runtime?.timeoutMs ?? defaultTimeoutMs));
-  const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, () => pretscOrder ?? [], excluded);
+  const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, () => pretscOrder ?? [], warmLeft ? new Set([...excluded, ...cold]) : excluded);
   const startedAt = Date.now();
   const r = await sh(cmd, args, { env: { ...env, ...extra }, timeoutMs, ...(runtime?.signal ? { signal: runtime.signal } : {}) });
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.

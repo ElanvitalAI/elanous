@@ -1,6 +1,11 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { expect, test } from 'bun:test';
 import { parseReviewResult } from '../../agent-substrate/pr-reviewer.js';
 import { loadSimEvidencePolicy, type SimSummaryIn } from '../requirement-judge/sim-evidence.js';
+import { runStarvedReviewBaseline } from '../../ux-sim/sim-world/supervisors/review-delegate-lease.js';
+import { runSimKit } from '../../ux-sim/simkit/run.js';
 import { reviewSettledOn } from '../../land-graph/train/review-dispatch.js';
 import { loadReviewStagePolicy, memoryReviewLedgerStore, projectReviewLedger, recordReviewResult } from '../stage-ledger/review.js';
 import { triageReview } from './index.js';
@@ -86,3 +91,45 @@ test('an edge recipe carries the review round only for a matching scene delta', 
   expect(addsRecipeScene(proof, [path, 'src/land-graph/train/live.ts'], delta)).toBe(false);
   expect(addsRecipeScene(proof, [path], '+  - id: unrelated')).toBe(false);
 });
+
+test('REVIEW-DELEGATE-LEASE-1: 50 reviews under HQ tick starvation record RED baseline mismatch on origin/main', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-delegate-lease-red-'));
+  try {
+    const observed = runStarvedReviewBaseline(root, 1);
+    expect(observed).toEqual({
+      totalReviews: 50,
+      hqTicks: 0,
+      triagedLocallyByDelegate: 0,
+      delegatedEnvelopesRecorded: 0,
+      settledInLedgerUnderStarvation: 0,
+      missingReasonRefusals: 0,
+      security4Delegated: 0,
+    });
+
+    const worlds = resolve(import.meta.dir, '../../ux-sim/worlds');
+    const expectDoc = JSON.parse(readFileSync(join(worlds, 'expect/supervisors/review-delegate-lease.json'), 'utf8')) as {
+      entries: Record<string, { expect: string; redReason: string }>;
+    };
+    expect(expectDoc.entries['supervisors/REVIEW-DELEGATE-LEASE']).toMatchObject({
+      expect: 'red',
+      redReason: 'review-delegate-lease-missing',
+    });
+
+    const { graphStatus, receipt } = await runSimKit({
+      ref: 'supervisors/REVIEW-DELEGATE-LEASE',
+      seeds: [1, 2],
+      engine: 'both',
+      cell: 'REVIEW-DELEGATE-LEASE-1',
+      isolate: 'inline',
+      parent: root,
+      isolationDeps: { lockParent: root, portFree: async () => true },
+      publish: () => null,
+      sourceHead: null,
+    });
+    expect(graphStatus, JSON.stringify(receipt)).toBe('done');
+    expect(receipt.verdict, JSON.stringify(receipt)).toBe('expected-red');
+    expect(receipt.totals).toMatchObject({ runs: 2, pass: 0, xfail: 2, failures: 0 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);

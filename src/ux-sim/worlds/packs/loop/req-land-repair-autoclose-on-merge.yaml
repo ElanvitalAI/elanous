@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: REQ-LAND-REPAIR-AUTOCLOSE-ON-MERGE
+    module: src/ux-sim/sim-world/loop/req-land-repair-autoclose-on-merge.ts

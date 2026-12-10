@@ -71,11 +71,35 @@ export function liveCopilotStart(stateRoot: string): CopilotRouteDeps['start'] {
     const [{ loadCopilotPolicy }, { liveCopilotPorts }, { runCopilotGoal }] = await Promise.all([
       import('../../copilot/goal.js'), import('../../copilot/live.js'), import('../../copilot/graph.js')]);
     const policy = loadCopilotPolicy();
+    // COPILOT-ABSORB ④ — the machine's profile (elan-captain.yaml): a Codex-only machine thinks with the captain's codex routes and
+    // hands parts to the Codex body only; any other machine runs as before
+    const { profiled, profile } = await liveCopilotProfiled({ goal: input.goal, workdir: input.workdir, mode: input.mode, ...(input.preset ? { preset: input.preset } : {}) },
+      liveCopilotPorts({ policy, stateRoot, signal }), policy.clarify, signal);
+    debug.log('copilot.api', 'profile', { run: input.runId, profile: profile.profile, captain: profile.captainRoutes, bodies: profile.bodies });
     // COPILOT-ABSORB ② — the run is one Elan organ: its lines go to the daemon's organ store (the chat's Elan stage · Work view).
     const onEvent = await copilotOrganSink(stateRoot, input);
-    return runCopilotGoal({ goal: input.goal, workdir: input.workdir, mode: input.mode, ...(input.preset ? { preset: input.preset } : {}) }, liveCopilotPorts({ policy, stateRoot, signal }),
-      { stateRoot, runId: input.runId, signal, onEvent });
+    return runCopilotGoal(profiled.input, profiled.ports, { stateRoot, runId: input.runId, signal, onEvent });
   };
+}
+
+/** The live profile: configured providers (user config) ⊕ installed body CLIs (ports.present) → elan-captain.yaml profile. */
+async function liveCopilotProfiled(input: import('../../copilot/graph.js').CopilotGoalInput, ports: import('../../copilot/graph.js').CopilotPorts, clarify: { readonly maxTokens: number; readonly timeoutMs: number }, signal: AbortSignal) {
+  const [prof, cd, { catalogRoute }, { liveRoleLlmDeps }, uc] = await Promise.all([
+    import('../../copilot/profile.js'), import('../../kit/elan-organ/captain-decompose.js'), import('../../kit/resource-facts/llm-catalog.js'),
+    import('../../loop-agent/role-llm.js'), import('../../user-config.js')]);
+  const cfg = uc.getUserConfig() as { llm?: { provider?: string }; providers?: Record<string, unknown> };
+  const configuredProviders = [...new Set([cfg.llm?.provider ?? '', ...Object.keys(cfg.providers ?? {})].filter(Boolean))];
+  let installedBodies: import('../../copilot/event-schema.js').CopilotBodyId[] = [];
+  try { installedBodies = ports.present ? [...await ports.present()] : []; } catch { installedBodies = []; }
+  const profile = prof.copilotProfile({ configuredProviders, installedBodies }, cd.loadCaptainPolicy(), cd.pickProfile);
+  const deps = liveRoleLlmDeps();
+  const profiled = prof.applyCopilotProfile(input, ports, profile, {
+    route: (name) => catalogRoute(name),
+    provider: (name, model) => deps.provider(name, model),
+    complete: (provider, model, system, user) => deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
+      { provider, model, maxTokens: clarify.maxTokens, timeoutMs: clarify.timeoutMs, signal, usageRole: 'coordinator', usageSite: 'copilot-goal' }),
+  });
+  return { profiled, profile };
 }
 
 /** COPILOT-ABSORB ② — copilot events → organ-event@1 lines in the daemon's organ store (organ id = run id · project = the chat's).

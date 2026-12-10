@@ -18,13 +18,15 @@ shapes:
   code:
     brain:
       needs: [tools]
-      ladder: [supply.agy-apex, gemini-acp, terra]
+      # FLEET-BRAIN-HYDROGEN-MEDIUM (대표 12-10 08:5x «구현은 hydrogen medium»): agy Gemini Hydrogen medium first — the agy Claude/GPT
+      # bucket is at 0% until 12-13 (apex after it) · terra last.
+      ladder: [gemini-acp-medium, gemini-acp, supply.agy-apex, terra]
     receipt_ttl_min: 20
   # a document / data / media body (work-graph runtime) — same needs, lighter brain first
   document:
     brain:
       needs: [tools]
-      ladder: [gemini-acp, supply.agy-apex, terra]
+      ladder: [gemini-acp-medium, gemini-acp, supply.agy-apex, terra]
     receipt_ttl_min: 20
 
 # One ping's bound (s) — a brain that cannot reach a tool in this long cannot start a body either.

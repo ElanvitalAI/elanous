@@ -1,6 +1,12 @@
+import {
+  signAndNotarizeDesktopDmgWithReceipt,
+  type CommandRunner,
+  type DesktopDmgReceipt,
+  type SigningOptions,
+} from './desktop-sign-notarize.js';
 import type { GraphTemplate } from './graph-templates.js';
 import type { GraphTemplateSpec } from './graph-yaml.js';
-import type { RunLedgerEntry } from './run-ledger.js';
+import { appendRunLedgerEntry, type RunLedgerEntry } from './run-ledger.js';
 
 type RuntimeOverlayGraph = Pick<GraphTemplate, 'nodes' | 'edges'> | Pick<GraphTemplateSpec, 'nodes' | 'edges'>;
 
@@ -90,6 +96,58 @@ export function runtimeOverlayRunSteps(input: RuntimeOverlayRunStepsInput): RunL
     });
   }
   return entries;
+}
+
+export interface DesktopSignNotarizeStepInput {
+  readonly runId: string;
+  readonly timestamp: string;
+  readonly receipt: DesktopDmgReceipt;
+  readonly step?: string;
+}
+
+/** Build the durable ledger event capturing verified macOS DMG Gatekeeper & stapler proof. */
+export function desktopSignNotarizeRunStep(input: DesktopSignNotarizeStepInput): RunLedgerEntry {
+  const { receipt } = input;
+  return {
+    timestamp: input.timestamp,
+    runId: input.runId,
+    event: 'release-sign-notarize-receipt',
+    data: {
+      step: input.step ?? 'desktop-sign-notarize',
+      dmgPath: receipt.dmgPath,
+      identity: receipt.identity,
+      notaryProfile: receipt.notaryProfile,
+      notarizationStatus: receipt.notarizationStatus,
+      codesignVerified: receipt.codesignVerified,
+      stapled: receipt.stapled,
+      spctl: receipt.spctl,
+      staplerValidate: receipt.staplerValidate,
+    },
+  };
+}
+
+export interface RecordReleaseDesktopSignNotarizeInput {
+  readonly runId: string;
+  readonly timestamp: string;
+  readonly signing: SigningOptions;
+  readonly step?: string;
+  readonly run?: CommandRunner;
+  readonly ledgerRoot?: string;
+}
+
+/** Run SSH-safe DMG signing/notarization fail-closed and record the verified receipt in the run ledger. */
+export function recordReleaseDesktopSignNotarize(
+  input: RecordReleaseDesktopSignNotarizeInput,
+): { receipt: DesktopDmgReceipt; entry: RunLedgerEntry } {
+  const receipt = signAndNotarizeDesktopDmgWithReceipt(input.signing, input.run);
+  const entry = desktopSignNotarizeRunStep({
+    runId: input.runId,
+    timestamp: input.timestamp,
+    receipt,
+    step: input.step,
+  });
+  appendRunLedgerEntry(entry, input.ledgerRoot);
+  return { receipt, entry };
 }
 
 export { ABSENT_ROUTE, DEFAULT_OUTCOME };

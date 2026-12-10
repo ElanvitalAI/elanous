@@ -1,0 +1,144 @@
+# PIPELINE COUNCIL · 파이프라인 회의 (COS-PIPELINE-COUNCIL · 0.4.12 P0 · 대표 12-10 21:1x 승인 «오늘 Claude OP 서브에이전트가 대신 한
+# 파이프라인 전체 점검·트리아지를 연방 기관이 스스로»). A = COS (liaison-map rnr «파이프라인 용량») · 그래프 graphs/triggers/pipeline-council.yaml.
+#
+# S: 12-10 a Claude OP subagent read the whole pipeline by hand and found six defects no organ had raised — assignment starvation ·
+#    judge re-request missing · impl freeze · hand receipt not arriving · empty train · train upgrade stall. The bottleneck doctor
+#    (every 5 min) reads nine fixed metrics; none of the six was one of them, and nobody checked an hour later whether a
+#    prescription had moved its number.
+# C: the stage table lived in a person's head; the verification «did it go down?» and the ladder owner → COS → OP were not a step.
+# Q: how does COS hold one meeting an hour over the whole pipeline, prescribe the front-most red stage to its owner, and check it
+#    at the next meeting — with every number and every signal in one file?
+# A: this file is the only source: the stage order · where each number is read (sources) · which reading is red (signals) · the
+#    ladder. Owners are never written here — a signal names a liaison-map rnr domain and its A is the owner (lint: the domain
+#    exists). The doctor's own metrics ride in through its observation row (no second reader of the same file).
+#    Reader = src/kit/pipeline-council (pure fold · node.ts = the graph's cmd node).
+schema: pipeline-council@1
+
+# Meeting cadence lives in the trigger graph (loop.trigger.cron) — this is the judgement window.
+meeting:
+  every_min: 60                # one meeting per this — the verification window of the previous meeting's prescription
+  due_min: 60                  # an Rx is due at the next meeting
+  improve_ratio: 0.2           # «went down» = the red gap closed by at least this share (or the stage is green)
+  hold_when_improving: 1       # meetings an improving-but-red Rx may stay on its step before it steps up
+  autopsy_after_steps: 2       # an Rx that stepped up this many times (owner → COS → OP) gets one autopsy@1 pass
+  unmeasured_notice_to: COS    # a source that cannot be read → one notice per source per day (never green, never red)
+  source_timeout_ms: 45000     # one cli source (fed kpi · job capacity) — the whole gather stays under the recipe timeout
+  tail_bytes: 4000000          # jsonl sources read their tail only (the train ledger: 60 min ≈ 1 MB at HQ · 12-10)
+
+# The ladder: who holds an Rx on each step. owner = the stage's rnr A (filled at run time) · the next two are fixed seats by the
+# 대표 order «주인 → COS → OP». A step change = one mail to the new holder; the OP step is one first-class card (human node).
+ladder: [owner, COS, OP]
+
+# Pipeline order (대표 12-10 «준비칸→claim→구현→PR→리뷰→pregate→판정→착지») — the front-most red stage is the one prescribed.
+stages:
+  - { id: ready,   label: 준비칸 }
+  - { id: claim,   label: claim }
+  - { id: impl,    label: 구현 }
+  - { id: pr,      label: PR }
+  - { id: review,  label: 리뷰 }
+  - { id: pregate, label: pregate }
+  - { id: judge,   label: 판정 }
+  - { id: land,    label: 착지 }
+
+# Where a number comes from. Kinds: cli (the package's own CLI · JSON stdout) · file (JSON) · last (last JSON row of a jsonl) ·
+# jsonl (tail rows · counted by a measure) · mtime (age of a path in minutes). Paths: {stateRoot} · {seatState}.
+sources:
+  fed_kpi:      { kind: cli, argv: [fed, kpi, --json] }
+  job_capacity: { kind: cli, argv: [job, capacity, --json] }
+  doctor:       { kind: last, path: '{stateRoot}/loop-agents/bottleneck-doctor/observations.jsonl' }
+  doctor_state: { kind: file, path: '{stateRoot}/loop-agents/bottleneck-doctor/state.json' }
+  judge:        { kind: file, path: '{stateRoot}/loop-agents/judge-butler/state.json' }
+  train:        { kind: jsonl, path: '{stateRoot}/land-graph/train.jsonl' }
+  hq_receipts:  { kind: mtime, path: '{seatState}/RES/evidence/PREGATE-GREEN' }
+
+# Signals — one red reading each. measure: { source, path } (dotted · `[k=v]` picks an array row · an array/object reads its size ·
+# null/absent = unmeasured) | { source, count: { at?, where?, empty?, older_than_min?: { field, min }, window_min?: { field, min } } } |
+# { source, pending: { event, cleared_by, field? } } (minutes since `event` with no `cleared_by` after it · 0 when cleared) |
+# { source } for mtime. red: at_least | at_most | below_path (a path in the same source) — `all:` = every listed reading red.
+# The order inside a stage is the tie order (the first red signal of the front-most red stage is prescribed unless the LLM
+# decision picks the second). capacity: true = the stage is cap-bound → the COS stage-capacity door runs after the Rx.
+signals:
+  - id: ready_to_claim_per_hour
+    stage: ready
+    domain: Ready to claim
+    all: [{ measure: { source: doctor, path: 'metrics.ready_to_claim_per_hour' }, red: { below_path: 'metrics.target:lands_per_hour' } }]
+    action: Replenish ready-to-claim cells against the throughput target (cell-unblock · cell-move · cell-done)
+  # 12-10 scene «배정 굶주림»: hands asked for work 500×/h and got 4 claims — ready cells existed, the pull door handed nothing out
+  - id: assign_starvation
+    stage: claim
+    domain: 배정
+    all:
+      - { measure: { source: fed_kpi, path: aux.workNext }, red: { at_least: 100 } }
+      - { measure: { source: fed_kpi, path: aux.claims }, red: { at_most: 5 } }
+    action: Read why eln work next hands out nothing (claim filter · lease · WIP) and assign ready cells to the asking hands
+  - id: idle_with_work
+    stage: claim
+    domain: 배정
+    all: [{ measure: { source: fed_kpi, path: idleWithWorkHands }, red: { at_least: 1 } }]
+    action: Assign idle hands to ready work
+  # 12-10 scene «impl 동결»: holders kept their cells with no push for hours
+  - id: impl_freeze
+    stage: impl
+    domain: 손 정지
+    all: [{ measure: { source: fed_kpi, path: stalledHolders }, red: { at_least: 1 } }]
+    action: Diagnose the stalled holders, recover or release their cells (run doctor ladder)
+  - id: review_tick_health
+    stage: review
+    domain: 리뷰
+    all: [{ measure: { source: doctor, path: metrics.review_tick_health }, red: { at_least: 1 } }]
+    action: Recover the review tick and clear backoff
+  - id: pregate_waiting
+    stage: pregate
+    domain: pregate
+    capacity: true
+    all: [{ measure: { source: doctor, path: metrics.pregate_waiting }, red: { at_least: 4 } }]
+    action: Drain the pregate queue and verify gate progress
+  - id: pregate_oldest_wait
+    stage: pregate
+    domain: pregate
+    capacity: true
+    all: [{ measure: { source: job_capacity, path: 'last.lanes[lane=pregate].oldestAgeMin' }, red: { at_least: 30 } }]
+    action: Dispatch the pregate queue (desk pass · room) — scale request to GUARDIAN only when room is the bound
+  # 12-10 scene «손 영수 미도착»: 33 hand PASS lanes · 0 at HQ — HQ PREGATE-GREEN went stale while hands kept claiming
+  - id: hand_receipt_missing
+    stage: pregate
+    domain: pregate
+    all:
+      - { measure: { source: hq_receipts }, red: { at_least: 45 } }
+      - { measure: { source: fed_kpi, path: aux.claims }, red: { at_least: 1 } }
+    action: Run the hand receipt collect (eln work pregate-receipt --collect) and read refused lanes
+  # 12-10 scene «판정 재의뢰 누락»: cells refused «no-receipt» stayed refused after their receipt arrived — nobody asked again
+  - id: judge_rerequest_missing
+    stage: judge
+    domain: 판정
+    all:
+      - { measure: { source: judge, count: { at: door, where: { reason: no-receipt }, older_than_min: { field: at, min: 60 } } }, red: { at_least: 3 } }
+      - { measure: { source: hq_receipts }, red: { at_most: 60 } }
+    action: Re-ask the judge for no-receipt cells whose receipt now exists (judge door re-request)
+  - id: greens_per_hour
+    stage: judge
+    domain: 판정
+    all: [{ measure: { source: doctor, path: metrics.greens_per_hour }, red: { below_path: 'metrics.target:greens_per_hour' } }]
+    action: Read the judge refusal classes and supply the missing receipts or scenes
+  # 12-10 scene «빈 열차»: train runs that boarded, landed nothing, blamed nobody and sent nothing back
+  - id: empty_train
+    stage: land
+    domain: 착지
+    all: [{ measure: { source: train, count: { where: { event: train.done }, empty: [landed, culprits, sentBack], window_min: { field: at, min: 60 } } }, red: { at_least: 3 } }]
+    action: Read why the train boards cars it cannot land (green intake · freshness · receipt head) and fix the intake
+  # 12-10 scene «열차 업그레이드 정지»: an upgrade drain started and the successor never took over (no restart). A restart with no car
+  # to compose is an idle train, not a stall (12-10 12:1xZ live read: restart 11:18Z · no first-compose for an hour · intake alive).
+  - id: train_upgrade_stall
+    stage: land
+    domain: 착지
+    all: [{ measure: { source: train, pending: { event: train.upgrade-drain, cleared_by: [train.upgrade-restart, train.upgrade-first-compose] } }, red: { at_least: 20 } }]
+    action: Finish or roll back the land-train upgrade handoff through its drain door (never a kickstart)
+  - id: lands_per_hour
+    stage: land
+    domain: 착지
+    all: [{ measure: { source: doctor, path: metrics.lands_per_hour }, red: { below_path: 'metrics.target:lands_per_hour' } }]
+    action: Restore landing throughput
+
+# The bottleneck doctor's stage words → this table's stages. An open doctor episode on the same stage = the council folds into it
+# (verifies it at the meeting · no second prescription to the same owner).
+doctor_stage_map: { supply: ready, impl: impl, test: pregate, review: review, judge: judge, land: land, main: land }

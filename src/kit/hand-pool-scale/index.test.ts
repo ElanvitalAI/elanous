@@ -16,7 +16,8 @@ describe('policy (graphs/policies/burst-actuators.yaml hand_pool ⊕ pressure_ta
     const p = parseHandPoolScalePolicy(yaml('graphs/policies/burst-actuators.yaml'));
     // The YAML values as [key, value] pairs (the expected values, not bounds of this test).
     expect(Object.entries(p)).toEqual([['readyPerHand', 2], ['sustainUpMin', 12], ['sampleMaxAgeMin', 12], ['step', 4], ['lowUtilWindowMin', 60], ['lowUtilMax', 0.1],
-      ['minHands', 2], ['maxHands', 30], ['budgetUsdPerDay', 600], ['quarantineH', 6], ['workingWithoutCellMin', 15], ['incidentEveryMin', 60], ['readbackMin', 20]]);
+      ['minHands', 2], ['maxHands', 30], ['budgetUsdPerDay', 1200], ['quarantineH', 6], ['workingWithoutCellMin', 15], ['incidentEveryMin', 60], ['readbackMin', 20],
+      ['providerUsdPerHandHour', { 'openai-codex': 0, codex: 0, claude: 0, agy: 0, grok: 0, glm: 0 }]]);
   });
   test('a missing number is refused (no invented default)', () => {
     const doc = yaml('graphs/policies/burst-actuators.yaml');

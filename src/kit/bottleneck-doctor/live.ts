@@ -20,7 +20,10 @@ import { observeIdleKpi } from '../../fed-state/idle-kpi-live.js';
 import { readRefusals, readTpRows } from '../kpi-drop/live.js';
 import { extractSource, parseRiskPolicy, type SourceResult } from '../risk-phase/index.js';
 import { readSituationReviewQueueLive } from '../stage-ledger/review-live.js';
+import { reviewWaitSplitOf } from '../review-loop/index.js';
 import { previousStage } from '../stage-slots/index.js';
+import { trainBundleKpi } from '../../land-graph/train/plan.js';
+import { isRepairParkedNote, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { liveThroughputTargets, stageSlotsSnapshotPath } from '../stage-slots/live.js';
 import { agentVoiceLlm, loopVoicePolicy } from '../../loop-agent/role-llm.js';
 import { loadBrainFamilies, liveRouteLookup } from '../elan-organ/brain.js';
@@ -87,6 +90,46 @@ export function mainRedNotCar(root: string, now: number, policy: DoctorPolicy): 
   return holds + (probe?.verdict === 'red' ? 1 : 0);
 }
 
+/** The cars the train can board now: the train's own queue file (`hq-lane.queue`) minus repair-lane parked lines · null = no file.
+ *  Live replay 12-10: the stage-slots land `waiting` flaps to 0 on land-tick rows (13:11Z · 13:46Z…) while 20~35 cars waited, so the
+ *  snapshot alone opened and closed the stall every few ticks — the queue file is the train's own truth (read-only, no lock). */
+export function boardableQueue(root: string, env: NodeJS.ProcessEnv = process.env): number | null {
+  let text: string;
+  // only a missing file falls back (null) — a permission/I/O error throws: the caller reads it as unmeasured, never the flapping snapshot
+  try { text = readFileSync(landTrainQueuePath(root, env), 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  return parseQueue(text).filter(line => !isRepairParkedNote(line.note)).length;
+}
+
+/** The land queue the stall reads: the train queue file · no file → the stage-slots snapshot · unreadable file → null (unmeasured). */
+export function landQueueOf(root: string, snapshotQueue: unknown, env?: NodeJS.ProcessEnv): number | null {
+  try { return boardableQueue(root, env) ?? (typeof snapshotQueue === 'number' && Number.isFinite(snapshotQueue) ? snapshotQueue : null); }
+  catch { return null; }
+}
+
+/** BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT: the land stage from the sources the train already writes — the train ledger tail (last
+ *  `train.landed` age · GREEN intake per window · cars per landing train via trainBundleKpi) and the stage-slots land queue.
+ *  `train_stall_min` = minutes since the last landed row while cars wait (queue > 0) · 0 when nothing waits · null when unmeasured.
+ *  12-10 20:18~23:02 KST: landed 0 for 2 h+ · queue 42~54 · GREEN intake ~25/h — and the doctor, blind to all of it, said «supply». */
+export function landStageFacts(root: string, now: number, policy: DoctorPolicy, queueDepth: number | null, landsPerHour: number | null) {
+  const land = policy.land_stage;
+  const empty = { train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null };
+  const p = join(root, 'land-graph', 'train.jsonl');
+  if (!land || !policy.train_tail_bytes || !existsSync(p)) return empty;
+  const rows = readTailRows(p, policy.train_tail_bytes);
+  const atOf = (r: Record<string, unknown>) => Date.parse(String(r.at ?? ''));
+  const from = now - land.window_min * MINUTE;
+  const lastLanded = rows.filter(r => r.event === 'train.landed' && atOf(r) <= now).map(atOf).filter(Number.isFinite).at(-1);
+  // the tail is the ledger's newest bytes: no landed row in it = at least as old as its first row
+  const firstAt = rows.map(atOf).find(Number.isFinite);
+  const since = lastLanded ?? firstAt;
+  const stall = queueDepth === null ? null : queueDepth === 0 ? 0 : since === undefined ? null : Math.max(0, Math.round((now - since) / MINUTE));
+  const intake = new Set(rows.filter(r => r.event === 'train.green-intake' && atOf(r) >= from && atOf(r) <= now).map(r => String(r.pr)));
+  const greens = Math.round(intake.size * 60 / land.window_min);
+  return { train_stall_min: stall, land_queue_depth: queueDepth, cars_per_landing_train: trainBundleKpi(rows.filter(r => atOf(r) <= now), from).carsPerLanding,
+    green_receipts_per_hour: greens, land_per_green_ratio: landsPerHour === null || greens === 0 ? null : Math.round((landsPerHour / greens) * 100) / 100 };
+}
+
 /** The live receiver of a prescription: the owner when its tick is fresh, else the stand-in (ELAN-DETOUR-BY-ROLE minimum). */
 export function liveReceiver(root: string, owner: string, policy: DoctorPolicy, now: number): { to: string; detour: string | null } {
   const r = policy.receivers?.[owner];
@@ -110,14 +153,25 @@ export function judgeStageKpi(root: string, now: number, maxAgeMin: number): { g
   return { greens: num(tick?.kpi?.greensLastHour), queueWaitMin: num(tick?.kpi?.judgeQueueMedianWaitMin) };
 }
 
-export async function observe(root: string, now: number, config: Config): Promise<Facts> {
+/** REVIEW-WAIT-COUNT-MISMATCH ③: the review waiting the doctor judges = the review loop's own supply (its fresh wait split —
+ *  current heads of live PRs it can review), the same number stage-slots reads · no fresh split → the review ledger's count. A
+ *  `requested` ledger row on a closed/landed/superseded head, or a head the loop holds (capped · over-cap), is not review supply. */
+export function reviewWaitingOf(root: string, now: number, ledgerWaiting: number | null, maxAgeMin: number): number | null {
+  const split = reviewWaitSplitOf(readJson(join(root, 'loop-agents', 'review-loop', 'review-loop.json')), now, maxAgeMin);
+  return split ? split.supply : ledgerWaiting;
+}
+
+/** `io.idle` is the federation idle reader (a network call) — a sim passes a stub; `io.env` names the train queue override
+ *  (LAND_TRAIN_QUEUE · default process.env); every other source is a file under `root`. */
+export async function observe(root: string, now: number, config: Config, io: { idle?: typeof observeIdleKpi; env?: NodeJS.ProcessEnv } = {}): Promise<Facts> {
   const { policy, risk, targets } = config;
   const fresh = (at: string | undefined) => at !== undefined && now >= Date.parse(at) && now - Date.parse(at) <= policy.max_fact_age_min * MINUTE;
   const throughput = readTpRows(root, 1).at(-1);
   const tp = fresh(throughput?.at) ? throughput : undefined;
-  const idle = await observeIdleKpi(new Date(now));
+  const idle = await (io.idle ?? observeIdleKpi)(new Date(now));
   const snapshot = readJson<{ at?: string }>(stageSlotsSnapshotPath(root));
   const slots = fresh(snapshot?.at) ? snapshot : null;
+  const landQueue = (slots as { stages?: { land?: { queueDepth?: unknown } } } | null)?.stages?.land?.queueDepth;
   const cap = previousStage(slots, 'review').cap;
   const queue = readSituationReviewQueueLive(root, cap, now);
   const { gap, backoff } = reviewTiming(root, now);
@@ -156,10 +210,11 @@ export async function observe(root: string, now: number, config: Config): Promis
       idle_with_work: idle?.idleWithWork.length ?? null, stalled_hands: idle?.stalledHolders.length ?? null,
       ready_to_claim_per_hour: fed?.readyToClaimPerH ?? null, pregate_waiting: fed?.awaitingPregate ?? deskPregateWaiting(root),
       main_red_not_car: mainRedNotCar(root, now, policy),
-      review_tick_health: reviewHealth(queue?.waiting ?? null, gap, backoff, policy),
+      review_tick_health: reviewHealth(reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min), gap, backoff, policy),
       greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: tp?.lands ?? null,
       'target:greens_per_hour': targets.greensPerHour, 'target:lands_per_hour': targets.landsPerHour,
       host_load_per_cpu: hosts.length ? Math.max(...hosts.map(host => host.ratio)) : null,
+      ...landStageFacts(root, now, policy, landQueueOf(root, landQueue, io.env), tp?.lands ?? null),
     },
   };
 }
@@ -222,10 +277,10 @@ export function livePorts(root: string, now: number): Ports {
   const homeostasis = loadHomeostasisPolicy();
   const guardian = join(root, homeostasis.ledger);
   const commitments = new CommitmentLedger({ root: join(root, 'commitments'), now: () => new Date(now) });
-  const post = (key: string, to: string, body: string, intent: 'request' | 'info') => {
+  const post = (key: string, to: string, body: string, intent: 'request' | 'info', priority?: number) => {
     mkdirSync(dirname(msgStoreOf(root)), { recursive: true });
     const store = openMsgStore(msgStoreOf(root));
-    try { appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key] })); }
+    try { appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key], ...(priority === undefined ? {} : { priority }) })); }
     finally { store.close(); }
   };
   const writeOnce = (path: string, row: Record<string, unknown>, key: string) => {
@@ -258,14 +313,14 @@ export function livePorts(root: string, now: number): Ports {
       persist(row);
       const { to, detour } = liveReceiver(root, row.owner, policyOf(), now);
       const head = detour ? `[detour · ${detour} · stand-in for ${row.owner}]\n` : '';
-      post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}`, 'request');
+      post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}`, 'request', row.mail_priority);
       if (detour) post(`doctor:detour:${row.id}`, 'COS', `Detour · ${row.cause_key} prescription for ${row.owner} went to ${to} — ${detour}`, 'info');
     },
     settle: persist,
     succeed(row) {
       const p = policyOf();
       const to = p.stand_in ?? 'COS';
-      post(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}`, 'request');
+      post(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}`, 'request', row.mail_priority);
       post(`doctor:succession-note:${row.id}`, 'COS', `Succession · ${row.cause_key}: ${row.owner} missed the due ${row.due_at} → ${to}`, 'info');
     },
     notice(key, to, body) {

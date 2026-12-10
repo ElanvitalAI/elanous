@@ -81,11 +81,28 @@ hand_pool:
   # Never under this many live hands (the pool keeps a floor) · never over max_hands (opened by this scale).
   min_hands: 2
   max_hands: 30
-  # Money: hand-hours opened by this scale today × hands.cost_per_unit_hour_usd (op-pulse.rhythm.yaml burst.lanes), plus the
-  # rest of the day reserved for every hand it keeps open and for each new one — an up that would pass the day budget
-  # stops (blocked budget) and the guardian's line says so.
-  # Source: 600 = 대표 11-29 16:2x «손 모두 늘려» (spend approved) — ≈ 16 extra hands all day at the 1.5 $/h lane cost.
-  budget_usd_per_day: 600
+  # Money (HAND-BUDGET-PACE-PROJECTION): hand-hours opened by this scale today × hands.cost_per_unit_hour_usd
+  # (op-pulse.rhythm.yaml burst.lanes) plus the burn to midnight (WORKING hands × $/h · idle hands only until the low-use
+  # shrink) plus the one hand being opened — an up that would pass the day budget stops (blocked budget · «페이스 경보»).
+  # Source: 1200 = 대표 12-10 21:0x «예산 상향도 하시죠» (착지 30/h 압력 · 구독 손·함대 먼저, 남는 수요만 유료 손) · was 900 = 대표 12-10 08:0x
+  # (12-15 출장 전 가속 · 월 VM 예산 안) · was 600 = 대표 11-29 16:2x «손 모두 늘려».
+  budget_usd_per_day: 1200
+  # HAND-BUDGET-PER-PROVIDER-COST (대표 12-10 23:0x «$1200 = 실제 과금 예산 · 구독 손 = $0»): $/hand-hour per provider. The day budget
+  # counts each hand at its provider's rate — the provider the seat door launched it on (hand/opened row `provider` · eln
+  # `--provider` or the runtime name) or, for a row without one, the provider its live pane's observed model names in the LLM
+  # catalog (graphs/policies/llm/catalog.yaml routes · unambiguous only). A provider not listed here, or unknown, costs the
+  # lane rate (op-pulse.rhythm.yaml burst.lanes.hands.cost_per_unit_hour_usd — the old single rate, conservative): billed
+  # providers (openrouter · anthropic · bedrock = catalog billing credit) stay there until a per-provider hourly figure is measured.
+  # Incident 12-10 22:50 KST: 44 subscription hands (terra 28 · luna 12 · grok 4) priced at the lane rate → «$1283 > $1200» blocked
+  # every up while the measured API spend of the last 60 min was 0.
+  # Source: catalog.yaml billing subscription for every key below (codex = the codex CLI runtime on the openai-codex subscription).
+  provider_usd_per_hand_hour:
+    openai-codex: 0
+    codex: 0
+    claude: 0
+    agy: 0
+    grok: 0
+    glm: 0
   # A hand that never took its first turn (readback_min) is closed and quarantined: not reopened for this many hours.
   quarantine_h: 6
   # Anomalies on the usage table and the KPI line (incident mail → the cell's coordinator, once per incident_every_min):

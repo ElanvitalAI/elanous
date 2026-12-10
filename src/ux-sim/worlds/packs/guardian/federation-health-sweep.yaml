@@ -1,0 +1,7 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: FEDERATION-HEALTH-SWEEP
+    module: src/ux-sim/sim-world/guardian/federation-health-sweep.ts
+  - id: FEDERATION-HEALTH-SWEEP-EDGES
+    module: src/ux-sim/sim-world/guardian/federation-health-sweep.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RELEASE-SIGN-NOTARIZE-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "DESKTOP-SIGN-NOTARIZE-2: live release graph publish wires signAndNotarizeDesktopDmgWithReceipt without opt-in switches and records spctl + stapler validate receipts fail-closed."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "chaos/GOAL-RX-LEDGER-PROOF": {
+      "expect": "green",
+      "reason": "RX-LEDGER-1: direct run() writes a prescription, the outcome closes it, and a missing v2 block is reported without stopping either elan.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

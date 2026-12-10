@@ -390,7 +390,7 @@ async function defaultKeyPresent(vendor: KeyVendor): Promise<boolean> {
 }
 
 /** OpenRouter → its canonical credential slot · GLM → the Z.ai key cache (`~/.cache/zai_api_key`, 0600) the GLM path reads. */
-async function defaultStoreKey(vendor: KeyVendor, key: string): Promise<void> {
+export async function defaultStoreKey(vendor: KeyVendor, key: string): Promise<void> {
   if (vendor === 'openrouter') {
     const { setCredentialSlotAsync } = await import('../nexus/config/secrets/index.js');
     await setCredentialSlotAsync('cred:openrouter.api_key', key);

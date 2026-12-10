@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-LABEL-MISSING-NONBLOCKING": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "PR-LABEL-MISSING-NONBLOCKING-1: the registered draft-PR handler opens a draft when no labels are present and keeps a branch when no opener is supplied."
+    }
+  }
+}

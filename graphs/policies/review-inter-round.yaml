@@ -16,6 +16,17 @@ version: 1
 # The first round the triage runs on (round 1 has no previous round to compare).
 from_round: 2
 
+# REVIEW-DELTA-FROM-R2 (0.4.11 P0 · owner REVIEW-LOOP · OP 12-11 01:4x): from round 2 every model review of a PR is a DELTA verdict.
+# S: the delta door (assessDeltaReview: each prior must → FIXED/OPEN · new must = correctness/safety/data-loss only) exists, yet of
+#    the 46 model rounds of the 8 PRs the train skipped `round-cap` on 12-10 night, 37 (80 %) were FULL reviews — 133 findings,
+#    29 repeated across rounds, 11 restated; #45073 ran 7 full rounds in 1.5 h (38 findings, 13 repeated).
+# C: three doors dropped the saved review: `--full` (the review loop's fullNext after a delta refusal · llm-route over-budget), a
+#    delta refusal (saved head not an ancestor · delta over 20,562 chars), and the merge-base fallback (deltaBase cleared).
+# A: true = with a saved review of an older head, those doors still show the PR's whole change but the verdict is the delta verdict
+#    (the prior must list is assessed · repeats are not new findings) · the review row says `deltaAssessment: 'full-diff'` ⊕ why.
+#    false = the old behaviour (the revert switch). Reader: src/agent-substrate/self-review-cli.ts (the review door) only.
+delta_from_r2: true
+
 facts:
   # Two findings are the same finding when this share of the smaller one's tokens (length >= token_min) appear in the other.
   same_overlap: 0.5

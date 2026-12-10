@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-BUDGET-PER-PROVIDER-COST": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "HAND-BUDGET-PER-PROVIDER-COST: subscription hands $0 against the hand day budget (spent 0 · no budget block · up > 0); billed / unknown / old rows keep the lane rate; an observed subscription-only model prices an old row at $0 — live measure over a temp ledger, 3 seeds."
+    }
+  }
+}

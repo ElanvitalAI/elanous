@@ -418,7 +418,7 @@ templates:
     1. Read why it was refused: `gh pr view <pr> --comments | tail -120` and `gh pr checks <pr>`.
     2. Behind main or conflicting: `bun bin/elanous.mjs land smart-merge-graph <pr> --json` (it merges main, verifies and pushes the PR branch itself). A failing check with no conflict: fix that failure inside the PR's own scope.
     3. Commit with the trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>` — the capsule pushes your commits to the PR branch.
-    If main already has the change: leave `gh pr comment <pr>` with the evidence, make no commit and report pr=none.
+    If main already has the change: merge main into the PR branch and commit a proof scene or test that shows it on the real entrypoint (the same-head GREEN receipt is the evidence) — ending with no commit is a failed repair.
     {{rules}}
     Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> tests=<pass>/<fail> <one-line reason>`.
   rules: |-

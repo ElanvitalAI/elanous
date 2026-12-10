@@ -1,0 +1,24 @@
+# L-ACTUATOR-RESERVE-DEFERRED — 용량 작동기(스팟 창 · 임대 시작)가 ordinary 라 hq_max 에 밀려 창마다 deferred
+schema: recipe/1
+id: L-ACTUATOR-RESERVE-DEFERRED
+title: "용량 작동기가 ordinary 트리거 — 감독 예약에 밀려 스팟 보충이 안 됨"
+signals:
+  - { source: log, match: "reached for ordinary runs" }
+  - { source: log, match: "빈 후보 호스트 없음" }
+words: ["스팟 보충", "spot fleet", "작동기", "actuator", "supervisor reserve", "deferred", "임대"]
+check:
+  - "eln loop trigger fires guardian-spot-workers"
+  - "eln world facts"
+device:
+  state: present
+  name: "trigger-registry run_concurrency.supervisor_reserve.graphs 에 guardian-spot-workers ⊕ res-burst-lease (SPOT-ACTUATORS-RESERVE)"
+  evidence: "graphs/policies/trigger-registry.yaml"
+manual:
+  - "fires 에서 작동기 창이 «reserve reached for ordinary runs» 로 연속 deferred 면 그 graph 를 supervisor_reserve.graphs 에 넣는 정책 PR 하나"
+  - "선점된 스팟이 채워지는지 world facts 로 다시 본다"
+owner: "GUARDIAN"
+lesson: "용량을 늘리는 작동기가 용량 부족에 밀리면 영영 못 늘린다 — 작동기는 감독 예약에 둔다"
+source:
+  date: "2026-12-10"
+  refs: ["#45032"]
+related: [L-SLOTS]

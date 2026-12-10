@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-NODE-ROLE-CONTRACT-3": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Author stays an observation unit (observer roles; a driver claim on the read-only observe node is rejected). Author-dialogue keeps its real driver and rejects both masking that driver as an observer and promoting an observing node to driver."
+    }
+  }
+}

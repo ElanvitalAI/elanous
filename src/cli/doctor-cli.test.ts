@@ -3169,4 +3169,69 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
       else process.env.ELANOUS_STATE_DIR = previous;
     }
   });
+
+  test('runDoctor and doctor CLI emit claude-desktop readiness row without injected readiness snapshot', async () => {
+    const exePath = 'C:\\Users\\student\\AppData\\Local\\AnthropicClaude\\claude.exe';
+    const userDir = 'C:\\Users\\student\\AppData\\Roaming\\Claude';
+    const cfgPath = `${userDir}\\claude_desktop_config.json`;
+    const files = new Map<string, string>([
+      [exePath, ''],
+      [`${userDir}\\account.json`, JSON.stringify({ signedIn: true })],
+      [cfgPath, JSON.stringify({ mcpServers: { docs: { command: 'node' } } })],
+    ]);
+    const dirs = new Set<string>([userDir]);
+
+    const defaultReport = runDoctor(options({
+      readiness: undefined,
+      fetchHealth: () => null,
+      readInstallPrefix: () => null,
+      codeRevision: () => undefined,
+      probeHostEnvironment: () => null,
+    }));
+    const defaultRow = defaultReport.readiness?.items.find((entry) => entry.id === 'claude-desktop');
+    expect(defaultRow).toBeDefined();
+
+    const outputs: string[] = [];
+    const program = new Command();
+    registerDoctorCommand(program, {
+      ...options({
+        readiness: undefined,
+        fetchHealth: () => null,
+        readInstallPrefix: () => null,
+        codeRevision: () => undefined,
+        probeHostEnvironment: () => null,
+        claudeDesktop: {
+          platform: 'win32',
+          home: 'C:\\Users\\student',
+          env: {
+            USERPROFILE: 'C:\\Users\\student',
+            LOCALAPPDATA: 'C:\\Users\\student\\AppData\\Local',
+            APPDATA: 'C:\\Users\\student\\AppData\\Roaming',
+          },
+          fs: {
+            existsSync: (p) => files.has(p) || dirs.has(p),
+            readFileSync: (p) => {
+              const val = files.get(p);
+              if (val === undefined) throw new Error(`ENOENT: ${p}`);
+              return val;
+            },
+            isDirectory: (p) => dirs.has(p),
+            readdirSync: (p) => (p === userDir ? ['account.json', 'claude_desktop_config.json'] : []),
+          },
+          exec: () => ({ status: 0, stdout: '0.9.5\r\n' }),
+        },
+      }),
+      out: { log: (line: string) => outputs.push(line) },
+      err: { error: () => {} },
+      setExitCode: () => {},
+    });
+
+    await program.parseAsync(['doctor', '--json'], { from: 'user' });
+    const parsed = JSON.parse(outputs.at(-1)!) as { readiness?: { items: Array<{ id: string; status: string; evidence: string }> } };
+    const cliRow = parsed.readiness?.items.find((entry) => entry.id === 'claude-desktop');
+    expect(cliRow).toBeDefined();
+    expect(cliRow!.status).toBe('ok');
+    expect(cliRow!.evidence).toContain('exe v0.9.5');
+    expect(cliRow!.evidence).toContain('mcp: docs');
+  });
 });

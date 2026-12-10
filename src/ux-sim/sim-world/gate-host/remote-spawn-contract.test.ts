@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parse } from 'yaml';
+import { runSimWorlds } from '../kernel.js';
 import { simWorldScenarios } from './remote-spawn-contract.js';
 import type { SimWorldScenarioContext } from '../types.js';
 
@@ -24,4 +27,19 @@ test('gate-host pack executes the green remote spawn contract', async () => {
     { name: 'gate.remote.contract', data: { actual: 'lost:placed-host:7:1:' } },
     { name: 'gate.remote.contract', data: { actual: 'oversized:placed-host:7:1:' } },
   ]);
+
+  const root = mkdtempSync(join(tmpdir(), 'gate-host-sim-'));
+  try {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const result = await runSimWorlds({
+        worldId: 'gate-host', seed, engine: 'legacy', only: 'REMOTE-SPAWN-CONTRACT',
+        expectBaseFile: null, stateRoot: root, runId: `contract-${seed}`, isolate: 'inline',
+      });
+      expect(result.ok).toBe(true);
+      expect(result.scenarios).toHaveLength(1);
+      expect(result.scenarios[0]).toMatchObject({ scenario: 'REMOTE-SPAWN-CONTRACT', expected: 'green', actual: 'pass', verdict: 'pass' });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

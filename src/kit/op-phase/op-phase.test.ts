@@ -79,7 +79,7 @@ describe('shipped policy and phase blocks', () => {
     const caps = liveCaps(livePhasePolicy());
     expect(caps.or_usd_day!.value).toBe(300); // 출처: 내부 문서 `OP-PHASE` §6
     expect(caps.vm_krw_month!.value).toBe(3000000); // 출처: 내부 문서 `OP-PHASE` §6
-    expect(caps.hands_usd_day!.value).toBe(600); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(caps.hands_usd_day!.value).toBe(1200); // 출처: burst-actuators.yaml hand_pool.budget_usd_per_day · 대표 12-10 21:0x 상향
   });
 });
 

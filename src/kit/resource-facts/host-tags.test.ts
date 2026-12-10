@@ -12,7 +12,7 @@ describe('host tag schema', () => {
     expect(schema.writers).toContain('CROWN');
     expect(schema.guardianOnlyFields).toEqual(expect.arrayContaining(['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity']));
     expect(schema.health).toEqual(['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired']);
-    expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror');
+    expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror | role:hand');
     expect(schema.purposeTags.tsc).toBe('role:test-shard');
   });
   test('tags validate against the axes', () => {

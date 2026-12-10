@@ -4,7 +4,8 @@
 //   VM-ROSTER-OWNERLESS       no lease ⊕ no work → wait before ownerless_min → stop at ownerless_min · one incident
 //   VM-ROSTER-LEASE-EXPIRED   lease endsAt in the past → stop on the first tick
 //   VM-ROSTER-IDLE            leased ⊕ no work → wait before idle_min → stop at idle_min · a keep: lease is never stopped
-//   VM-ROSTER-OWNERLESS-BUSY  no lease ⊕ work signal → warn only (0 stops) · cost line written
+//   VM-ROSTER-OWNERLESS-BUSY  VM-MANUAL-START-LEASED (12-10 aws2): hand start ⊕ work → TTL lease (one incident · 0 stops) · then only
+//                             resident daemons (bun · cpu 0) for idle_min → stop row · a stale keep-off tag = one warn · cost line written
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -23,7 +24,9 @@ const at = (min: number) => new Date(BASE_NOW.getTime() + min * 60_000);
 const PROTECTED = { host: 'dream', name: 'elanous-dream', type: 'n2-standard-4' };
 interface FakeCloud { stops: string[]; signals: string[]; incidents: Array<{ key: string; owner: string }> }
 
-function world(ctx: SimWorldScenarioContext, host: string, busy: boolean) {
+const RESIDENT_ONLY = '0.02 0.03 0.01 1/300 99\n16\n   3 bun\n   1 sshd\n'; // els holder · side serve · loop view — not work
+
+function world(ctx: SimWorldScenarioContext, host: string, busy: boolean, opt: { signal?: { now: string }; keepOff?: string } = {}) {
   const seatState = join(ctx.universeRoot, 'seat-state');
   const root = resRoot(seatState); mkdirSync(root, { recursive: true });
   const graphId = rosterGraphId();
@@ -37,11 +40,12 @@ function world(ctx: SimWorldScenarioContext, host: string, busy: boolean) {
   const actuate = (step: string, h: string, _tag: string) => {
     if (step === 'map') return { status: 0, stdout: map, stderr: '' };
     if (step === 'roster') {
-      const rows = [...running].map(x => x === host ? `gcp\t${host}\trunning\tn2-highmem-16` : `gcp\t${PROTECTED.name}\trunning\t${PROTECTED.type}`);
+      const rows = [...running].map(x => x === host ? `gcp\t${host}\trunning\tn2-highmem-16${opt.keepOff ? `\t${opt.keepOff}` : ''}` : `gcp\t${PROTECTED.name}\trunning\t${PROTECTED.type}`);
       return { status: 0, stdout: rows.join('\n'), stderr: '' };
     }
     if (step === 'signal') {
       cloud.signals.push(h);
+      if (opt.signal) return { status: 0, stdout: opt.signal.now, stderr: '' };
       return { status: 0, stdout: busy ? '3.10 2.90 2.50 2/300 99\n16\n   2 bun\n   1 sshd\n' : '0.00 0.01 0.00 1/120 9\n16\n   1 sshd\n', stderr: '' };
     }
     if (step === 'roster-stop') { cloud.stops.push(h); running.delete(h); return { status: 0, stdout: 'stopped', stderr: '' }; }
@@ -191,17 +195,34 @@ export const vmRosterScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'VM-ROSTER-OWNERLESS-BUSY',
-    title: 'running VM with no lease but a work signal → warn only (one incident · 0 stops) · cost line «클라우드 오늘 $N» written',
+    title: 'VM-MANUAL-START-LEASED: a hand-started VM with work → TTL lease (one incident · 0 stops) → only resident daemons for idle_min → stopped · events row · lease closed · stale keep-off warned · cost line',
     async run(ctx) {
       const pol = loadVmRosterPolicy(vmRosterPolicyPath(REPO));
-      const host = `gcp${pickInt(ctx.random, 1, 3)}`;
-      const w = world(ctx, host, true);
-      w.tick(0); w.tick(pol.ownerlessMin + pickInt(ctx.random, 0, 30));
+      const host = `aws${pickInt(ctx.random, 1, 3)}`;
+      const sig = { now: '3.10 2.90 2.50 2/300 99\n16\n   2 bun\n   1 sshd\n' };
+      const w = world(ctx, host, true, { signal: sig, keepOff: 'crown-1206-msb1' });
+      w.tick(0);
+      const leases = () => JSON.parse(readFileSync(join(w.root, 'leases.json'), 'utf8')) as Lease[];
+      const l0 = leases().find(l => l.host === host);
+      w.tick(pol.sampleMin); // still working: lease holds, nothing stopped
+      const stopsWorking = w.cloud.stops.length;
+      const quietFrom = pol.sampleMin * 2 + pickInt(ctx.random, 0, 5);
+      sig.now = RESIDENT_ONLY; // the gate finished — only resident daemons are left (the 12-10 aws2 picture)
+      w.tick(quietFrom); const stopsEarly = w.cloud.stops.length;
+      w.tick(quietFrom + pol.idleMin + pickInt(ctx.random, 0, 5));
+      const events = readFileSync(join(w.root, 'vm-roster', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x) as { host: string; kind: string; result: string });
       const report = JSON.parse(readFileSync(join(w.root, 'vm-roster', 'last-report.json'), 'utf8')) as { line: string };
-      ctx.recorder.event('vm-roster:ownerless-busy', { host, stops: w.cloud.stops, incidents: w.cloud.incidents, line: report.line });
+      const l1 = leases().find(l => l.host === host);
+      ctx.recorder.event('vm-roster:manual-start-leased', { host, lease: l0?.id, stops: w.cloud.stops, incidents: w.cloud.incidents, events, line: report.line });
       if (protectedTouched(w.cloud)) return fail('protected-touched', JSON.stringify(w.cloud));
-      if (w.cloud.stops.length !== 0) return fail('busy-ownerless-stopped', JSON.stringify(w.cloud.stops));
-      if (!w.cloud.incidents.some(i => i.key.startsWith('vm-roster-warn:'))) return fail('no-warn-incident', JSON.stringify(w.cloud.incidents));
+      if (!l0 || l0.state !== 'active' || l0.requester !== pol.manualStart.requester || !l0.reason.startsWith(pol.manualStart.reasonPrefix)
+        || Date.parse(l0.endsAt ?? '') - Date.parse(l0.startedAt ?? '') !== pol.manualStart.leaseTtlMin * 60_000) return fail('no-ttl-lease', JSON.stringify(l0));
+      if (stopsWorking !== 0 || stopsEarly !== 0) return fail('stopped-while-working-or-before-idle-min', JSON.stringify(w.cloud.stops));
+      if (w.cloud.stops.join(',') !== host) return fail('resident-only-not-stopped', JSON.stringify(w.cloud.stops));
+      if (!events.some(e => e.host === host && e.kind === 'idle' && e.result === 'stopped')) return fail('no-stop-row', JSON.stringify(events));
+      if (!l1?.requesterDone) return fail('lease-left-open', JSON.stringify(l1));
+      if (!w.cloud.incidents.some(i => i.key === `vm-roster-warn:${host}:manual-start`)) return fail('no-manual-start-incident', JSON.stringify(w.cloud.incidents));
+      if (!w.cloud.incidents.some(i => i.key === `vm-roster-warn:${host}:stale-keep-off`)) return fail('keep-off-not-reported', JSON.stringify(w.cloud.incidents));
       if (!report.line.startsWith('클라우드 오늘 $') || !report.line.includes(host)) return fail('cost-line-missing', report.line);
       return { ok: true };
     },

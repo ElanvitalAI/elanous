@@ -110,4 +110,35 @@ describe('computeDiffBenchmark — 시드 이벤트가 3군 × 7측정 표를 �
     const s = baseSeed();
     expect(computeDiffBenchmark(s)).toEqual(computeDiffBenchmark(s));
   });
+
+  test('엣지: 빈 시드 입력은 모든 팔을 결측(undefined)으로 유지한다', () => {
+    const b = computeDiffBenchmark([]);
+    expect(b.eventBacked).toBe(true);
+    expect(b.table).toHaveLength(DIFF_MEASURES.length);
+    expect(b.verdict).toEqual({ allElanousWins: 0, allElanousLosses: [], ties: 0, unmeasured: 7 });
+    for (const row of b.table) {
+      for (const arm of DIFF_ARMS) expect(row.byArm[arm]).toBeUndefined();
+    }
+  });
+
+  test('엣지: 대량 시드 입력(다수 목표 ⊕ 단일 목표 대량 이벤트)에서 스택 오버플로 없이 유한표를 계산한다', () => {
+    const manyGoals: SeededEvent[] = [];
+    for (let i = 0; i < 600; i++) {
+      for (const e of baseSeed()) manyGoals.push({ ...e, goal: `${e.goal}#${i}`, t: e.t + i * 5 });
+    }
+    const bMany = computeDiffBenchmark(manyGoals);
+    expect(bMany.eventBacked).toBe(true);
+    expect(bMany.verdict.unmeasured).toBe(0);
+
+    // Single goal with >150k events would overflow Math.min(...spread) if recursive/spread
+    const hugeSingleGoal: SeededEvent[] = [{ t: 0, arm: 'all-elanous', kind: 'turn-start', goal: 'mega-goal' }];
+    for (let i = 1; i <= 150_000; i++) {
+      hugeSingleGoal.push({ t: i * 10, arm: 'all-elanous', kind: 'progress-event', goal: 'mega-goal' });
+    }
+    hugeSingleGoal.push({ t: 1_500_010, arm: 'all-elanous', kind: 'turn-end', goal: 'mega-goal' });
+    const bMega = computeDiffBenchmark(hugeSingleGoal);
+    expect(bMega.eventBacked).toBe(true);
+    expect(byMeasure(bMega.table, 'mid-progress-visibility-latency').byArm['all-elanous']).toBe(10);
+    expect(byMeasure(bMega.table, 'time-to-done').byArm['all-elanous']).toBe(1_500_010);
+  });
 });

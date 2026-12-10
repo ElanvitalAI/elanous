@@ -1,0 +1,100 @@
+graph_id: federation-health-sweep
+version: 1
+# FEDERATION-HEALTH-SWEEP-AUTONOMOUS — GUARDIAN captain 30-min autonomous sweep across 11 checklists (§Q).
+# Uses all graph-runner node kinds: observe (code) · decision (rule) · hitl (tailnet console ONLY) ·
+# decision (LLM judgement) · subgraph (fed-health-recover@1) · judge (verify) · subgraph (autopsy@1) · gate.
+# Every action attributes ELANOUS_ACTOR=GUARDIAN and routes collaboration signals via graphs/policies/liaison-map.yaml.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:run-doctor@1', role: observer, scope: run, authority: [hitl] }
+loop:
+  title: Federation health sweep (30m GUARDIAN captain + collaborative Elans)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 30 min: run all 11 federation checklists (fed kpi/blocks, loop ticks, trigger slots, spot-only host reconcile/retire,
+    res pick/capacity, usage/oauth lease & mirror, grok <4h expiry, host-baseline sanitize, els pane vs federation.yaml,
+    external gh/npm/tailnet, stale stage-clamp), execute safe recoveries as ELANOUS_ACTOR=GUARDIAN, signal liaison-map owners,
+    escalate only tailnet console auth to human HITL, verify, and record ledger rows (48/24h).
+  owner: GUARDIAN
+  trigger:
+    cron: '5,35 * * * *'
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/guardian/fed-health-sweep.jsonl'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, kind: observe, recipe: 'cmd:fed-health-observe', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, checked_count, anomaly_count, tailnet_human_needed] } }
+  - node_id: triage-route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [clean, recover, tailnet-human]
+      rules:
+        - { when: 'tailnet_human_needed >= 1', choice: tailnet-human, rationale: 'tailnet console auth requires human HITL (tailnet console only)' }
+        - { when: 'anomaly_count >= 1', choice: recover, rationale: 'anomalies without tailnet console failure route to LLM judge + autonomous GUARDIAN recovery' }
+      default_choice: clean
+    contract: { inputs: [tailnet_human_needed, anomaly_count], tools: none, outputs: [outcome, choice, rationale] }
+  - node_id: tailnet-console
+    kind: hitl
+    recipe: none
+    max_visits: 1
+    hitl:
+      options:
+        - { key: recovered, exit: recover }
+        - { key: defer, exit: defer, default: true }
+    input:
+      approval: 'tailnet 콘솔 인증·복구 필요 (외부 tailnet 콘솔만 사람 확인 — 콘솔 복구 완료 후 recovered 선택)'
+    contract: { inputs: [], tools: hitl, outputs: [outcome] }
+  - node_id: llm-judge
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: llm
+      choices: [execute-recover, escalate-only]
+      min_confidence: 0.7
+      max_retries: 1
+      prompt: 'Evaluate the 11-step federation health sweep observation. Choose execute-recover so GUARDIAN executes safe homeostatic recoveries (stalled loops, expired oauth leases, spot-only ghost host retire, answerable blocks, grok <4h refresh, stale stage-clamp prune) and emits liaison-map signals; choose escalate-only if manual owner escalation only is safest.'
+    contract: { inputs: [observe], tools: llm, outputs: [outcome, choice, rationale, confidence] }
+  - node_id: recover-unit
+    kind: subgraph
+    recipe: none
+    call: fed-health-recover@1
+    max_visits: 1
+    budget: { inner_steps: 4 }
+    contract: { inputs: [], tools: none, outputs: [] }
+  - { node_id: escalate-only, kind: agent, recipe: 'cmd:fed-health-escalate', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome] } }
+  - { node_id: verify, kind: judge, recipe: 'cmd:fed-health-verify', max_visits: 1, contract: { inputs: [], tools: 'judge', outputs: [outcome, checkedCount, actionCount, signalCount, ledgerRows] } }
+  - node_id: autopsy-unit
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input: { ask: 'Diagnose federation-health-sweep failure', context: { graph: federation-health-sweep } }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: autopsy-record, kind: agent, recipe: 'cmd:fed-health-autopsy', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, cls, repeats7d] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: triage-route, fail: autopsy-unit, error: autopsy-unit } }
+  - { from: triage-route, on: outcome, map: { clean: recover-unit, recover: llm-judge, tailnet-human: tailnet-console, hitl: tailnet-console, failed: autopsy-unit } }
+  - { from: tailnet-console, on: outcome, map: { ok: llm-judge, recover: llm-judge, approved: llm-judge, fail: autopsy-unit, defer: autopsy-unit, rejected: autopsy-unit } }
+  - { from: llm-judge, on: outcome, map: { execute-recover: recover-unit, escalate-only: escalate-only, hitl: tailnet-console, failed: autopsy-unit } }
+  - { from: escalate-only, on: outcome, map: { ok: verify, fail: autopsy-unit, error: autopsy-unit } }
+  - { from: recover-unit, on: outcome, map: { done: verify, failed: autopsy-unit } }
+  - { from: verify, on: outcome, map: { ok: done, fail: autopsy-unit, error: autopsy-unit } }
+  - from: autopsy-unit
+    on: outcome
+    map: { recover: autopsy-record, re-author: autopsy-record, split: autopsy-record, land-repair: autopsy-record, needs-human: autopsy-record, no-action: autopsy-record }
+    fallback: [{ node: autopsy-record, requires: [] }]
+  - { from: autopsy-record, on: outcome, map: { ok: failed, fail: failed, error: failed } }

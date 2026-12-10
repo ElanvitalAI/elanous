@@ -52,10 +52,15 @@ export interface SweepDeps {
   lookbackMin?: number;
   /** Explicit window start (backfill) — overrides the cursor. */
   since?: string;
+  /** CELL-LINK-SWEEP-BUDGET (12-10): wall-clock budget for the per-PR loop (live = cell-auto.yaml sweep.budget_sec · absent = none). Past it the sweep
+   *  stops, keeps the cursor at the last PR it finished and leaves the rest to the next wake (`deferred`). */
+  budgetMs?: number;
+  /** Release whatever the ports opened for this sweep (the live doneWhen's one judge-butler context). Always called. */
+  close?(): void;
 }
 
 export interface SweepRow { pr: number; mergedAt: string; action: MergedLink['action'] | 'attach-failed' | 'auto-cell'; cells: string[]; basis?: string; unknown?: string[]; why?: string; notified?: string[] }
-export interface SweepReport { version: string | null; since: string; scanned: number; rows: SweepRow[]; counts: Record<string, number>; posted: string[]; error?: string }
+export interface SweepReport { version: string | null; since: string; scanned: number; rows: SweepRow[]; counts: Record<string, number>; posted: string[]; error?: string; deferred?: number }
 
 interface SweepState { cursor?: string; done: Record<string, string> }
 const statePath = (s: string) => join(landHome(s), 'cell-link-state.json');
@@ -63,6 +68,10 @@ const rowsPath = (s: string) => join(landHome(s), 'cell-link.jsonl');
 /** Re-list a little before the cursor: GitHub's search index lags a merge by up to a few minutes. */
 const OVERLAP_MS = 15 * 60_000;
 const KEEP_DONE_MS = 3 * 86_400_000;
+// CELL-LINK-SWEEP-BUDGET (12-10 16:2x): the sweep runs inside the land tick AFTER the body (graphs/triggers/land-graph.yaml ·
+// 45-min goal deadline). 12-10 02:3x→07:1x: each live doneWhen built a full judge-butler context (144 s · 2.3 GB), the sweep
+// wrote its cursor only at the very end, so every killed tick re-listed the same 100+ merges — six 45-min failed runs in a row
+// and the land body woke once per 45 min. Budget (policy YAML) + per-PR state = the window can never snowball again.
 
 function readState(s: string): SweepState {
   try { const v = JSON.parse(readFileSync(statePath(s), 'utf8')) as SweepState; return { ...v, done: v.done ?? {} }; } catch { return { done: {} }; }
@@ -75,7 +84,13 @@ function writeState(s: string, st: SweepState): void {
 }
 
 export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
+  try { return await sweepOnce(d); } finally { try { d.close?.(); } catch { /* fail-open */ } }
+}
+
+async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
   const now = d.now();
+  const startedMs = Date.now();
+  const budgetMs = d.budgetMs ?? Number.POSITIVE_INFINITY;
   const st = readState(d.stateRoot);
   const since = d.since ?? (st.cursor ? new Date(Date.parse(st.cursor) - OVERLAP_MS).toISOString() : new Date(now.getTime() - (d.lookbackMin ?? 60) * 60_000).toISOString());
   const empty = (error?: string): SweepReport => ({ version: null, since, scanned: 0, rows: [], counts: {}, posted: [], ...(error ? { error } : {}) });
@@ -94,7 +109,9 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
   const caps = d.generatorCaps ? d.generatorCaps() : loadGeneratorCaps().caps.celllessAutoCell;
   const dayAgo = now.getTime() - 24 * 3_600_000;
   let autoNew = policy ? readSweepRows(d.stateRoot).filter(r => r.action === 'auto-cell' && !!r.basis && !r.basis.startsWith('same-shape') && Date.parse(r.at) >= dayAgo).length : 0;
-  for (const pr of merged) {
+  let lastDone: string | undefined; let deferred = 0;
+  for (const [idx, pr] of merged.entries()) {
+    if (Date.now() - startedMs > budgetMs) { deferred = merged.length - idx; break; }
     const seen = !!st.done[String(pr.number)];
     if (!d.since && seen) continue; // the cursor overlap re-lists: one row per PR, ever
     const m = matchMerged(pr, items);
@@ -150,6 +167,9 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
     if ((row.action === 'unmatched' || row.action === 'unregistered') && !seen) unmatched.push(row); // a backfill never re-posts
     rows.push(row);
     if (!d.dry && row.action !== 'attach-failed') st.done[String(pr.number)] = pr.mergedAt;
+    lastDone = pr.mergedAt;
+    // per-PR persistence: a tick killed mid-sweep keeps every PR it already linked (no re-attach · no re-post next wake)
+    if (!d.dry) { try { writeState(d.stateRoot, st); } catch { /* the end-of-sweep write retries */ } }
   }
   // One line per unmatched merge into the OP digest (land-graph is a machine sender → folded into the 30-min digest).
   for (const r of unmatched) {
@@ -163,7 +183,8 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
   if (!d.dry) {
     const cut = now.getTime() - KEEP_DONE_MS;
     for (const [k, at] of Object.entries(st.done)) if (Date.parse(at) < cut) delete st.done[k];
-    const last = merged.at(-1)?.mergedAt;
+    // a budget stop keeps the cursor at the last finished PR — the deferred tail is re-listed next wake
+    const last = deferred ? lastDone : merged.at(-1)?.mergedAt;
     if (!d.since && last && (!st.cursor || last > st.cursor)) st.cursor = last;
     else if (!d.since && !st.cursor) st.cursor = since;
     writeState(d.stateRoot, st);
@@ -174,7 +195,7 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
   }
   const counts: Record<string, number> = {};
   for (const r of rows) counts[r.action] = (counts[r.action] ?? 0) + 1;
-  return { version: cl.version, since, scanned: merged.length, rows, counts, posted };
+  return { version: cl.version, since, scanned: merged.length, rows, counts, posted, ...(deferred ? { deferred } : {}) };
 }
 
 export function readSweepRows(stateRoot: string): Array<SweepRow & { at: string; version: string }> {
@@ -185,7 +206,7 @@ export function readSweepRows(stateRoot: string): Array<SweepRow & { at: string;
 export function formatSweep(r: SweepReport): string {
   if (r.error) return `cell-link: ${r.error}`;
   const c = Object.entries(r.counts).map(([k, v]) => `${k} ${v}`).join(' · ') || 'nothing new';
-  return [`cell-link ${r.version} since ${r.since.slice(0, 16)}Z · merged ${r.scanned} · ${c}`,
+  return [`cell-link ${r.version} since ${r.since.slice(0, 16)}Z · merged ${r.scanned} · ${c}${r.deferred ? ` · deferred ${r.deferred} (budget · next wake)` : ''}`,
     ...r.rows.map(x => `  #${x.pr} ${x.action}${x.cells.length ? ` ${x.cells.join(',')}` : ''}${x.basis ? ` (${x.basis})` : ''}${x.unknown?.length ? ` unknown ${x.unknown.join(',')}` : ''}${x.why ? ` · ${x.why}` : ''}`)].join('\n');
 }
 

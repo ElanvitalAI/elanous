@@ -155,6 +155,21 @@ test('(b) a seat past the slice stays carried in the wave ledger; the next tick 
       ...earlierWave, rows: [...earlierWave.rows, { tab: 'simhost:w1/t1/TC', seat: 'TC', result: 'failed', detail: 'migration refused' }],
     }, { outcome: 'ok' }, '/seats/OP');
     expect(failed.rc).toBe(1);
+    // RAIL-RELIABILITY-1210 (12-10 11:29 · 11:40 rails): «not finished» is in-progress (75), never the rail's failure rc 1.
+    const busy = renderUpdateAllWave(wave, { outcome: 'busy', detail: 'wave held by run other' }, '/seats/OP');
+    expect(busy.rc).toBe(75);
+    expect(busy.stderr).toContain('in-progress');
+    const running = renderUpdateAllWave({ ...wave, rc: null, phase: 'waiting', lock: { runId: 'run-live', at: new Date(w.clock).toISOString() },
+      rows: [...wave.rows, { tab: 'simhost:w1/t1/OP', seat: 'OP', result: 'waiting', detail: 'OP not restarted this wave: acting-unhealthy' }] } as UpdateWave, { outcome: 'ok' }, '/seats/OP');
+    expect(running.rc).toBe(75);
+    expect(running.stdout).toContain('In progress: wave run-live continues in graph els-update-all (updated 1 · carried 2');
+    const runningFailed = renderUpdateAllWave({ ...wave, rc: null, lock: { runId: 'run-live', at: new Date(w.clock).toISOString() },
+      rows: [...wave.rows, { tab: 'simhost:w1/t1/TC', seat: 'TC', result: 'failed', detail: 'migration refused' }] } as UpdateWave, { outcome: 'ok' }, '/seats/OP');
+    expect(runningFailed.rc).toBe(1);
+    // A finished wave whose only open row is the deferred OP baton (retired/unhealthy OP tab) is rc 0, not a rail failure.
+    const opDeferred = renderUpdateAllWave({ ...wave, waits: {}, phase: 'done', rc: 0,
+      rows: [...wave.rows, { tab: 'simhost:w1/t1/OP', seat: 'OP', result: 'waiting', detail: 'OP not restarted this wave: acting-unhealthy' }] } as UpdateWave, { outcome: 'ok' }, '/seats/OP');
+    expect(opDeferred.rc).toBe(0);
     // The rail's 7 min cap kills nothing here: the waiting seat is on disk. A tick (no CLI input) resumes it.
     restarted = true;
     w.clock += 120_000;

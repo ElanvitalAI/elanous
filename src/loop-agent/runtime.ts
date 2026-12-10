@@ -25,6 +25,7 @@ import { errorLine, loadReadIncidentPolicy, readFailureBusLine, readFailureKey, 
 import { importanceBatches, loadMailImportance, noteVoiceSeen, type ImportanceVerdict } from '../kit/mail-importance/index.js';
 import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts, type OutcomePorts } from '../kit/outcome-check/index.js';
 import { escalationOwner, loadDecisionRouting, ownersPrimer, routeDecisionLive } from '../kit/decision-routing/index.js';
+import { afterOutcomeWriteHook, type ElanMemoryWriteHookResult, type ElanOutcomeEvent, type NonCompliantElanReport } from '../kit/elan-memory/index.js';
 import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, readPendingVoiceDigest, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall, type VoiceDigestEntry } from './memory.js';
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
@@ -39,6 +40,8 @@ export interface Observation {
   readonly patterns?: readonly { readonly key: string; readonly lesson: string }[];
   /** Faults the body names this tick → kit/incident raise by the shell (key = the fault · owner = one seat). */
   readonly incidents?: readonly { readonly key: string; readonly owner: string; readonly detail: string; readonly severity?: string; readonly refs?: readonly string[] }[];
+  /** ELAN-V2: closed incidents verified this tick so `kit:elan-memory.after-outcome` records reusable lessons. */
+  readonly closedIncidents?: readonly { readonly key: string; readonly action: string; readonly target: string; readonly note?: string }[];
   /** LOOP-READ-INCIDENT: the subject's source threw / could not be read this tick — the exception line (message ⊕ `src/…:line`).
    *  Set = this tick is unreadable whatever else was seen (the shell raises the read-failure incident with this text). */
   readonly unreadable?: string;
@@ -128,6 +131,14 @@ export interface TickReport {
   readonly retro?: string;
   /** LOOP-AGENT-V3-CLOSED-LOOP: this tick's readback walk (met · retried · failed → incident) ⊕ the incident ladder climbs. */
   readonly readback?: { readonly met: number; readonly retried: string[]; readonly failed: string[]; readonly waiting: number; readonly climbed: string[] };
+  /** ELAN-V2: outcome of the configured `v2.memory.write_hook` (or non-compliant report when `v2:` is missing). */
+  readonly v2MemoryWrite?: ElanMemoryWriteHookResult;
+}
+
+export interface V2TickHookOption {
+  readonly hasV2Block: boolean;
+  readonly writeHook: string | null;
+  readonly onNonCompliant?: (report: NonCompliantElanReport) => void;
 }
 
 export const beatName = (id: string): string => `loop:${id}`;
@@ -285,7 +296,8 @@ function journalRow(card: AgentCard, at: string, status: JournalRow['status'], p
   const seen = obs.subjects.find(s => s.id === pa.target || s.id.endsWith(`:${pa.target}`) || pa.target.endsWith(`:${s.id}`));
   return { v: 1, at, agent: card.id, status, action: pa.action, target: pa.target, what: line.slice(0, 300), why: pa.why.slice(0, 300),
     before: r?.before ?? (seen ? `${seen.kind} · ${seen.summary}`.slice(0, 200) : null), after: status === 'acted' ? (r?.after ?? line).slice(0, 200) : null,
-    evidence: [`case:${card.id}@${at}`, ...(r?.ref ? [r.ref] : [])], undo: r?.undo ?? null, source: by === card.address ? 'tick' : 'voice', by };
+    evidence: [`case:${card.id}@${at}`, ...(r?.ref ? [r.ref] : [])], undo: r?.undo ?? null, source: by === card.address ? 'tick' : 'voice', by,
+    ...(status === 'acted' ? {} : { reason: line.slice(0, 300) }) };
 }
 
 /** DETECT-TO-ACTION: « · 대기 N(쿨다운 a:b 12:04Z…)» — a waiting action says why, so a flat KPI with «행동 0» reads as
@@ -329,6 +341,8 @@ interface TickRun {
   /** DETECT-TO-ACTION: why each planned action waits (cooldown · parked) — the 11-27 journals counted these as «거절». */
   deferred: string[];
   readback: TickReport['readback'] | null;
+  v2?: V2TickHookOption | null;
+  v2MemoryWrite?: ElanMemoryWriteHookResult | null;
 }
 
 const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
@@ -441,6 +455,74 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     } else if (r.breach === 'recovered') {
       mem.appendCase({ at, kind: 'kpi-recovered', subject: card.kpi.name, why: kpiLine(card.kpi, obs.kpi), decidedBy: card.address, supervisedBy: card.supervisor });
       ports.speak?.(`✅ [${card.name}] 회복 — ${kpiLine(card.kpi, obs.kpi)}`);
+    }
+    // ELAN-V2: invoke `v2.memory.write_hook` (or report non-compliance) once outcome & breach status are known.
+    if (r.v2) {
+      if (r.v2.hasV2Block && r.ok === false && r.acted.length > 0) {
+        const firstAct = r.acted[0]!;
+        const sep = firstAct.indexOf(':');
+        const action = sep >= 0 ? firstAct.slice(0, sep) : firstAct;
+        const target = sep >= 0 ? firstAct.slice(sep + 1) : card.id;
+        state.lastBreachAct = {
+          action,
+          target,
+          at,
+          ...(obs.incidents?.[0]?.key ? { incidentKey: obs.incidents[0].key } : {}),
+        };
+      }
+      const hookEvents: ElanOutcomeEvent[] = [];
+      for (const closed of obs.closedIncidents ?? []) {
+        hookEvents.push({
+          incidentKey: closed.key,
+          action: closed.action,
+          target: closed.target,
+          closed: true,
+          outcome: 'healed',
+          at,
+          ...(closed.note ? { note: closed.note } : {}),
+        });
+      }
+      if (r.breach === 'recovered') {
+        const firstAct = r.acted[0];
+        const sep = firstAct ? firstAct.indexOf(':') : -1;
+        const action = firstAct ? (sep >= 0 ? firstAct.slice(0, sep) : firstAct) : state.lastBreachAct?.action ?? 'recover';
+        const target = firstAct ? (sep >= 0 ? firstAct.slice(sep + 1) : card.id) : state.lastBreachAct?.target ?? card.id;
+        hookEvents.push({
+          incidentKey: state.lastBreachAct?.incidentKey ?? `breach:${card.kpi.name}`,
+          action,
+          target,
+          closed: true,
+          outcome: 'healed',
+          at,
+          ...(state.lastBreachAct ? { mttrMin: Math.max(0, Math.round((now.getTime() - Date.parse(state.lastBreachAct.at)) / 60_000)) } : {}),
+        });
+        delete state.lastBreachAct;
+      }
+      if ((r.readback?.met ?? 0) > 0 && !hookEvents.length) {
+        const firstAct = r.acted[0];
+        const sep = firstAct ? firstAct.indexOf(':') : -1;
+        hookEvents.push({
+          incidentKey: `readback:${card.id}`,
+          action: firstAct ? (sep >= 0 ? firstAct.slice(0, sep) : firstAct) : state.lastBreachAct?.action ?? 'recover',
+          target: firstAct ? (sep >= 0 ? firstAct.slice(sep + 1) : card.id) : state.lastBreachAct?.target ?? card.id,
+          closed: true,
+          outcome: 'healed',
+          at,
+        });
+      }
+      if (!r.v2.hasV2Block || hookEvents.length > 0 || !r.v2.writeHook) {
+        r.v2MemoryWrite = afterOutcomeWriteHook({
+          agentId: card.id,
+          address: card.address,
+          supervisor: card.supervisor,
+          memory: mem,
+          hasV2Block: r.v2.hasV2Block,
+          writeHook: r.v2.writeHook,
+          events: hookEvents,
+          now,
+          onNonCompliant: r.v2.onNonCompliant,
+        });
+      }
     }
     return 'ok';
   },
@@ -583,7 +665,7 @@ export function writeRetro(i: { memory: AgentMemory; card: Pick<AgentCard, 'id' 
  *  sims and tests that do not inject it never touch live stores. A throw = `fail` (the walk goes on to the terminal). */
 export type TickNodeRunner = (agentId: string) => Promise<StepOutcome>;
 
-export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null; nodeRunners?: Readonly<Record<string, TickNodeRunner>> } = {}): Promise<TickReport> {
+export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null; nodeRunners?: Readonly<Record<string, TickNodeRunner>>; v2?: V2TickHookOption | null } = {}): Promise<TickReport> {
   return withPolicies(opts.policies ?? baseCard.policies, async () => {
     if (ports.writeFrozen?.()) {
       return { id: baseCard.id, at: now.toISOString(), level: levelOf(baseCard, ports.memory).level,
@@ -594,7 +676,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const mem = ports.memory; const card = nowCard(baseCard, mem); const at = now.toISOString();
     const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state: mem.readState(), ctx: null, obs: null, ok: null, err: null, subjectLost: false,
       plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
-      smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null };
+      smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null, v2: opts.v2 ?? null, v2MemoryWrite: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;
     const visits = new Map<string, number>();
     let node = g.entry;
@@ -620,7 +702,8 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const line = kpiLine(card.kpi, kpi);
     return { ...base, kpi, kpiOk: r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
       breach: r.breach, escalated: r.escalated, ...(r.subjectLost ? { subjectLost: true } : {}),
-      ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}) };
+      ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}),
+      ...(r.v2MemoryWrite ? { v2MemoryWrite: r.v2MemoryWrite } : {}) };
   });
 }
 

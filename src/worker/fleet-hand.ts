@@ -69,7 +69,7 @@ export function createHandFleetDriver(els: HandElsRequester): FleetDriver {
 
     send: (pane, envelope) => ask(els, { op: 'do', pane, text: envelope.body, from: envelope.from }),
 
-    steer: (pane, input) => ask(els, { op: 'send', pane, text: input }),
+    steer: (pane, input) => ask(els, { op: 'send', pane, text: input, line: true }),
 
     async collect(pane, policy, state) {
       const tail = screenTail(await ask(els, { op: 'read', pane }), policy.collectTailLines);

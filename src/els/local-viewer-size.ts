@@ -46,10 +46,46 @@ export function isSizeOwner(core: object, pane: string, viewer: object): boolean
   return owner === undefined || owner === viewer;
 }
 
+// ELS-PER-CLIENT-FOCUS (대표 12-10 08:5x «키 입력이 없어지면 다른 창의 영향을 받는다 · 하단부가 그려지지 않는다»): every
+// view's last PERSON activity (wall ms). An attach is not always the person: after a server restart every open view
+// re-attaches, in whatever order the reconnect timers fire — the old rule (any attach claims) handed the PTY size to
+// whichever view came back LAST, often an unattended one, and the person's view letterboxed (blank bottom rows) until
+// they typed. Now an attach carries how long its person has been idle, and it takes the size only from an owner whose
+// person was idle longer. A machine attach (no owner credential) never takes the size from an attached owner.
+const activeAtByCore = new WeakMap<object, Map<string, Map<object, number>>>();
+
+function activeAtOf(core: object, pane: string): Map<object, number> {
+  let panes = activeAtByCore.get(core);
+  if (!panes) { panes = new Map(); activeAtByCore.set(core, panes); }
+  let views = panes.get(pane);
+  if (!views) { views = new Map(); panes.set(pane, views); }
+  return views;
+}
+
+/** A machine view: it owns a pane's size only while no other view does. */
+export const MACHINE_ACTIVITY = Number.NEGATIVE_INFINITY;
+
+/**
+ * `viewer` attached (or typed) and its person was last active at `activeAt`. It becomes the size owner when there is
+ * none, when it already is, or when the owner's person was idle longer; otherwise its size is only remembered.
+ * `size` is the remembered size to apply when ownership moved to it (as claimSizeOwner).
+ */
+export function offerSizeOwner(core: object, pane: string, viewer: object, activeAt: number): { readonly owner: boolean; readonly size?: PaneSize } {
+  const times = activeAtOf(core, pane);
+  const mine = Math.max(times.get(viewer) ?? MACHINE_ACTIVITY, activeAt);
+  times.set(viewer, mine);
+  const owner = ownersOf(core).get(pane);
+  if (owner !== undefined && owner !== viewer && (times.get(owner) ?? MACHINE_ACTIVITY) > mine) return { owner: false };
+  const size = claimSizeOwner(core, pane, viewer, mine);
+  return size ? { owner: true, size } : { owner: true };
+}
+
 /** `viewer` was active (attached or typed): it owns the pane's size. Returns its remembered size when ownership moved. */
-export function claimSizeOwner(core: object, pane: string, viewer: object): PaneSize | undefined {
+export function claimSizeOwner(core: object, pane: string, viewer: object, activeAt: number = Date.now()): PaneSize | undefined {
   const previous = ownersOf(core).get(pane);
   ownersOf(core).set(pane, viewer);
+  const times = activeAtOf(core, pane);
+  times.set(viewer, Math.max(times.get(viewer) ?? MACHINE_ACTIVITY, activeAt));
   let stamps = activityByCore.get(core);
   if (!stamps) { stamps = new Map(); activityByCore.set(core, stamps); }
   const views = stamps.get(pane) ?? new Map<object, number>();
@@ -70,15 +106,21 @@ export function dropLocalViewer(core: object, pane: string, viewer: object): Pan
   const wasOwner = ownersByCore.get(core)?.get(pane) === viewer;
   if (wasOwner) ownersByCore.get(core)!.delete(pane);
   activityByCore.get(core)?.get(pane)?.delete(viewer);
+  activeAtByCore.get(core)?.get(pane)?.delete(viewer);
   const panes = viewersByCore.get(core);
   const viewers = panes?.get(pane);
   if (!viewers) return undefined;
   viewers.delete(viewer);
-  if (viewers.size === 0) { panes!.delete(pane); activityByCore.get(core)?.delete(pane); return undefined; }
+  if (viewers.size === 0) { panes!.delete(pane); activityByCore.get(core)?.delete(pane); activeAtByCore.get(core)?.delete(pane); return undefined; }
   if (!wasOwner) return undefined;
+  // ELS-PER-CLIENT-FOCUS: the remaining view whose PERSON was active last is promoted; the claim stamp breaks ties.
   const stamps = activityByCore.get(core)?.get(pane);
-  let next: object | undefined; let best = -1;
-  for (const view of viewers.keys()) { const at = stamps?.get(view) ?? 0; if (at > best) { best = at; next = view; } }
+  const times = activeAtByCore.get(core)?.get(pane);
+  let next: object | undefined; let bestAt = MACHINE_ACTIVITY; let best = -1;
+  for (const view of viewers.keys()) {
+    const at = times?.get(view) ?? MACHINE_ACTIVITY; const stamp = stamps?.get(view) ?? 0;
+    if (next === undefined || at > bestAt || (at === bestAt && stamp > best)) { bestAt = at; best = stamp; next = view; }
+  }
   if (next === undefined) return undefined;
   ownersOf(core).set(pane, next);
   return viewers.get(next);

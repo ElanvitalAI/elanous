@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECEIPT-DELTA-CARRY": {
+      "expect": "green",
+      "reason": "Committed review, source, doc and unrelated changes are classified by the exported receiptDelta function.",
+      "greenSince": "2026-12-10 RECEIPT-DELTA-CARRY-1: exported classifier over committed review, source, doc, and unrelated diffs"
+    }
+  }
+}

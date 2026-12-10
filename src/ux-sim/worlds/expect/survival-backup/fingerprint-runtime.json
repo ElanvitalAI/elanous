@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "survival-backup/FINGERPRINT-RUNTIME": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "SURVIVAL-BACKUP-CRITPATH-PRUNE-3: single fingerprint completes within 30s and recorded target list excludes explicit and nested critpath-prepared paths."
+    }
+  }
+}

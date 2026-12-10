@@ -1,5 +1,7 @@
 schema: 1
 world: desktop
 scenarios:
+  - id: DESIGN-LIVE-PREVIEW-EVENT
+    module: src/ux-sim/sim-world/desktop/design-live-preview-overlay.ts
   - id: DESIGN-LIVE-PREVIEW-TOGGLE
     module: src/ux-sim/sim-world/desktop/design-live-preview-overlay.ts

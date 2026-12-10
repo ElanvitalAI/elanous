@@ -1,0 +1,121 @@
+# AI-CONNECT-DETECT · AI-CONNECT-KEY (OP 12-10 · 대표 19:1x «사람 개입이 거의 없어야» · 19:3x «이미 있는 건 자동 감지 · 로그인/키 입력 매우 쉽게»)
+# S: a person who already signed in to Codex/Claude/Antigravity, or keeps an API key in the shell or the vault, was asked again;
+#    a person with only a key had to pick the provider first and then set each tool by hand.
+# C: «what do I already have» had no single answer — doctor --onboarding (files), subscription-sign-in (status commands) and
+#    key-setup (vault/env) each held a piece.
+# A: `eln ai` reads THIS list: one entry per way in — where a sign-in shows (status command · files · macOS keychain item)
+#    and which key names count — and answers «found / not» with the source, never a value. 대표 12-10 20:2x: ONE list screen — a row per
+#    entry below, in this order; found rows show ✓, the others a [Sign in] (when `sign_in`) and an [Enter key] button; [Continue]
+#    works with any number found (0 → the no-AI choices). `eln ai key` also tells the provider from a pasted key's prefix.
+#    Adding a provider = one entry here. The desktop «Connect your AI» screen reads `eln ai --json`.
+# ONE reader: src/onboarding/ai-connect.ts (loadAiConnectPolicy).
+# Sources (12-10): key pages answered 200/redirect to the vendor's own key page (platform.openai.com/api-keys ·
+#   platform.claude.com/settings/keys · aistudio.google.com/apikey · openrouter.ai/keys). Codex API-key sign-in = `codex login
+#   --with-api-key` reading the key on stdin (learn.chatgpt.com/docs/codex/cli). agy reads GEMINI_API_KEY, not GOOGLE_API_KEY
+#   (antigravity.google/docs — CLASSROOM-TOOLS-LATEST-1210 §3).
+schema: 1
+providers:
+  - id: codex
+    label: ChatGPT · Codex
+    sign_in: chatgpt            # `eln ai login codex` → the existing `eln login chatgpt`
+    login_files: ['~/.codex/auth.json']
+    key_env: OPENAI_API_KEY
+    key_provider: openai        # the LLM provider id the key is checked with
+    key_prefixes: ['sk-proj-', 'sk-svcacct-', 'sk-']
+    key_url: https://platform.openai.com/api-keys
+    key_billing: billed per use on your OpenAI API account (separate from a ChatGPT plan)
+    key_to_tool: codex-api-key  # the key also signs the Codex CLI in (`codex login --with-api-key`, key on stdin)
+    tools: [codex-cli, codex-desktop]   # doctor --onboarding rows (onboarding-tools.yaml) — «installed here · sign in only»
+  - id: claude
+    label: Claude
+    sign_in: claude
+    login_files: ['~/.claude/.credentials.json']
+    keychain: { darwin: 'Claude Code-credentials' }   # presence only (`security find-generic-password -s` — never -w)
+    key_env: ANTHROPIC_API_KEY
+    key_provider: anthropic
+    key_prefixes: ['sk-ant-']
+    key_url: https://platform.claude.com/settings/keys
+    key_billing: billed per use on your Anthropic API account (separate from a Claude Pro/Max plan)
+    tools: [claude-code, claude-desktop]
+  - id: agy
+    label: Gemini · Antigravity
+    sign_in: google
+    key_env: GEMINI_API_KEY
+    ignored_env: [GOOGLE_API_KEY]   # present but Antigravity does not read it — said, not counted
+    key_provider: gemini
+    key_prefixes: ['AIza']
+    key_url: https://aistudio.google.com/apikey
+    key_billing: Gemini API key — free tier or billed per use, as set on your Google AI Studio project
+    tools: [antigravity-cli, antigravity-app]
+  - id: grok
+    label: Grok
+    sign_in: grok              # SuperGrok / X Premium+ (`eln login grok` · ~/.grok/auth.json)
+    login_files: ['~/.grok/auth.json']
+    key_env: XAI_API_KEY
+    key_provider: grok
+    key_prefixes: ['xai-']
+    key_url: https://console.x.ai
+    key_billing: billed per use on your xAI API account (separate from a SuperGrok plan)
+  - id: glm
+    label: GLM
+    key_only: true
+    key_env: ZAI_API_KEY
+    key_files: ['~/.cache/zai_api_key']   # where the GLM path reads its plan key (src/llm/zai-coding-plan.ts)
+    key_provider: glm
+    key_prefixes: []                      # Z.ai keys carry no fixed prefix — entered from the GLM row
+    key_check: false                      # no tiny-call check wired for the plan key yet — said, and checked on first use
+    key_store: zai-cache
+    key_url: https://z.ai/manage-apikey/apikey-list
+    key_billing: Z.ai GLM Coding Plan key (plan quota)
+  - id: openrouter
+    label: OpenRouter
+    key_only: true
+    key_env: OPENROUTER_API_KEY
+    key_provider: openrouter
+    key_prefixes: ['sk-or-']
+    key_url: https://openrouter.ai/keys
+    key_billing: billed per use from the credits on your OpenRouter account
+# The last row of the list (대표 12-10 20:3x): a special code — class · company · event. Entering it redeems the code on this device
+# (`eln ai code <CODE>` = the compute-grant redeem: Codex set up by the code, a relay code also sets up Claude Code) and the provider
+# rows the code gives turn ✓ «via code»; the other rows stay choosable. Which rows a code gives, by how its LLM arrives:
+#   relay — the seat token reaches the relay's Responses and Messages surfaces (COMPUTE-GRANT §9i) → Codex and Claude
+#   key   — a same-day provider key written into Codex only (§9b)
+special_code:
+  label: Special code
+  sub: Class · company · event — connects what the code gives
+  gives:
+    relay: [codex, claude]
+    key: [codex]
+# Nothing found: never a dead end — these choices, in this order (대표 12-10 20:1x: the Gemini free tier first, with its data-use notice).
+# Facts only from official pages, checked 12-10: aistudio.google.com/docs/pricing · aistudio.google.com/docs/rate-limits ·
+#   openrouter.ai/docs/api-reference/limits · antigravity.google/pricing · learn.chatgpt.com/docs/pricing · claude.com/pricing (Claude
+#   Code is not in the Free plan) · docs.ollama.com/windows (no official RAM minimum — local_min_memory_gb is our own threshold).
+# Elanous features that work with no AI stay open; the AI places show one «Connect AI» button.
+no_llm:
+  works_without_ai: [terminal, browser, vault, doctor]
+  # A local model is offered only on a PC with at least this much memory (most people: one PC with 16–32 GB). Our value, not Ollama's.
+  local_min_memory_gb: 16
+  options:
+    - id: free-gemini
+      title: Start free — Gemini API free tier (recommended)
+      how: eln ai key   (create a key at the page below)
+      url: https://aistudio.google.com/apikey
+      facts: free tier with per-minute and per-day limits; prompts on the free tier may be used to improve Google products
+    - id: free-other
+      title: Other free starts
+      how: OpenRouter free models · Antigravity free plan · ChatGPT Free (Codex, limited)
+      facts: OpenRouter free models 50 requests/day without credits; Claude Code needs Claude Pro or higher
+    - id: sign-in
+      title: I have a ChatGPT, Claude or Google AI plan
+      how: eln ai login <codex|claude|agy>
+    - id: key
+      title: I have an API key
+      how: eln ai key
+    - id: code
+      title: I have a class, event or company code
+      how: eln ai code <CODE>   # the same command as the last row of the list (one spelling on one screen)
+  local:
+    id: local
+    title: Run a model on this PC (Ollama)
+    how: install Ollama, then eln ai again
+    url: https://ollama.com/download

@@ -51,6 +51,11 @@ rights_turn:
   context:                                          # read-only facts that ride the KPI turn
     - [release, checklist, green-triage, --json]
     - [release, checklist, status, --json]
+# BRD-PR-TRIAGE-MISSION (대표 12-10 21:1x · 0.4.12 P0): the open-PR triage mission — 4×/day every open PR into one class A–F
+# (graphs/policies/pr-triage.yaml · first match) and its door (land · revive job · repair job · owner mail · close with evidence · keep).
+# The graph names loop:brd@1 back (D18). KPI = the mission's own outcome (last-run.json) — no separate number yet.
+supervises:
+  - { graph: brd-pr-triage, kpis: [] }
 # v2 card fields that live only here — graphs/loop-agents/brd/goal.yaml is GENERATED from this file
 card:
   control_kpi: ready_to_claim_per_hour   # BRD-SUPPLY-PULL-HONEST-KPI — the primary flow KPI decides kpiOk (was the stock ready_cells)

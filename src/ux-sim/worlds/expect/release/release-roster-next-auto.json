@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-ROSTER-NEXT-AUTO": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "After publication the next board roster orders the real work next claim while the previous roster remains available."
+    }
+  }
+}

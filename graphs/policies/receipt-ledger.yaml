@@ -7,3 +7,9 @@ ledger: land-graph/receipts.jsonl
 kinds: [contract, proof, pregate, review, train, land, hold, waiver]
 # row fields (long names — the train/review rows already use them): id · kind · goal · pr · odi · head · status · ref · at (· dupOf)
 row_fields: [id, kind, goal, pr, odi, head, status, ref, at]
+# RECEIPT-WRITE-IDENTITY (0.4.11 P0 · 내부 문서 `SMART-RECEIPT` §4.1 · §4.5) — what every pregate receipt writer records
+# (gate desk pregate-light · HQ receipt sync · pregate.py through `eln receipt put-pregate`). Rollback = set a key to false
+# (the receipt keeps its pre-12-11 shape · no ledger row) — no code change, readers fall back to head-only matching.
+pregate_identity:
+  record: true        # receipt.json gets base (measured merge-base) ⊕ the PR-own patch-id ⊕ identities[<pr>] (kit/receipt-identity)
+  ledger_row: true    # one `pregate` row per receipt through the ledger's one write door (putReceiptRow)

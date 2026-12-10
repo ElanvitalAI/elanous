@@ -839,18 +839,16 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
 }
 
 /** LLM-SUBSCRIPTION-PACING: pace per subscription window ⊕ the recommended burn order, from this very report (fresh numbers). */
-function livePacingLines(report: Awaited<ReturnType<typeof collectUnifiedUsage>>, nowMs: number): string[] {
+export function livePacingLines(report: Awaited<ReturnType<typeof collectUnifiedUsage>>, nowMs: number): string[] {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
   const { llmUsageSnapshotFromReport } = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');
-  const { loadLlmAccountPack } = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   const { policy } = mix.loadMix();
   if (!policy) return [];
-  const caps: Record<string, number | null> = {};
-  for (const [p, pp] of Object.entries(loadLlmAccountPack().pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[`${p}:${a}`] = ap.capPercent;
-  const rows = mix.paceRows(llmUsageSnapshotFromReport(report, nowMs).accounts, caps, policy, nowMs);
-  const pace = mix.paceUsageLines(rows, mix.burnOrder(rows, Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id)));
+  const { caps, prepaidBudgets, prepaid } = mix.packPacingCaps();
+  const rows = mix.paceRowsWithBudgets(llmUsageSnapshotFromReport(report, nowMs).accounts, caps, policy, nowMs, nowMs, prepaidBudgets);
+  const pace = rows.length ? mix.paceUsageLines(rows, mix.burnOrder(rows, prepaid)) : ['⚠ 사용량 페이스 계산 불가 — 계산할 사용량 없음'];
   // HQ-ACP-RELAY: how much of these windows went to spot capsules through the HQ relay (lines only on a host that serves it)
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const relay = (require('../llm/brain-relay/usage.js') as typeof import('../llm/brain-relay/usage.js')).liveRelayUsageLines(nowMs);

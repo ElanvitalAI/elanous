@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LINT-SCOPE-STOP-CONTRADICTION": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Goal lint refuses contradictory stop-if-out-of-list goals before spawn, allows complete file lists, and classifies zero-change blocked runs as scope-blocked with a suggested next move."
+    }
+  }
+}

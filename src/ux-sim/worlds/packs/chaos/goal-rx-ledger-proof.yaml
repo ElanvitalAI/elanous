@@ -1,0 +1,5 @@
+schema: 1
+world: chaos
+scenarios:
+  - id: GOAL-RX-LEDGER-PROOF
+    module: src/ux-sim/sim-world/chaos/goal-rx-ledger-proof.ts

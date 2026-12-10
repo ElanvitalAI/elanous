@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-DETOUR-BY-ROLE": {
+      "expect": "green",
+      "reason": "A stopped recipient elan must not stall a role-addressed mail: the liaison deputy handles it within 15 minutes, a silent owner escalates up the ladder, the waiting hand is freed without a human, and every escalation and detour leaves a ledger row.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

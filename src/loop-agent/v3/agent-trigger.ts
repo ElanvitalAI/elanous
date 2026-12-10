@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { liveOverlayPathFor, mergeOverlayText, readAgentOverlay } from './agent-overlay.js';
 
 const ID_RE = /^[a-z][a-z0-9-]{0,62}$/u;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -46,7 +47,10 @@ export function agentTriggerLoop(triggerFile: string, id: string): Record<string
   if (!ID_RE.test(id)) throw new Error(`loop.from_agent ${JSON.stringify(id)} is not an agent id`);
   const path = agentYamlBesideTrigger(triggerFile, id);
   if (!existsSync(path)) throw new Error(`loop.from_agent ${id}: no ${path}`);
-  const j = parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+  // AGENT-POLICY-OVERLAY: the registered wake is read from shipped ⊕ live overlay (policies only — a broken overlay is skipped)
+  let text = readFileSync(path, 'utf8');
+  try { const ov = readAgentOverlay(liveOverlayPathFor(dirname(path))); if (ov.present && !ov.errors.length) { const m = mergeOverlayText(text, ov.policies); if (!m.errors.length) text = m.text; } } catch { /* shipped */ }
+  const j = parse(text) as Record<string, unknown> | null;
   if (!isObj(j)) throw new Error(`loop.from_agent ${id}: agent.yaml is not a mapping`);
   const ident = isObj(j.identity) ? j.identity : {};
   if (ident.id !== id) throw new Error(`loop.from_agent ${id}: agent.yaml identity.id is ${String(ident.id)}`);

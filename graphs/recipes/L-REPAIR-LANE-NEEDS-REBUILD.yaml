@@ -1,0 +1,25 @@
+# L-REPAIR-LANE-NEEDS-REBUILD — 수리 차선이 main 보다 한참 뒤인 옛 head 를 매 회차 다시 잡음
+schema: recipe/1
+id: L-REPAIR-LANE-NEEDS-REBUILD
+title: "수리 차선이 같은 옛 head 를 계속 다시 잡음 — 착지 감사 1위 왜곡"
+signals:
+  - { source: log, match: "repair-lane-conflict" }
+  - { source: log, match: "repair lane: needs-rebuild" }
+  - { source: log, match: "needs-rebuild" }
+words: ["수리 차선", "repair lane", "재구성", "rebuild", "engineHash", "옛 head", "정리 대기"]
+check:
+  - "eln land graph status"
+  - "eln logs --grep needs-rebuild --since 2h"
+device:
+  state: present
+  name: "repair-lane excludedHeads — 같은 PR·head 실패 시도를 engineHash 무관하게 세어 N회면 needs-rebuild (댓글 1회 · 착지 감사 aside) (REPAIR-LANE-STOP-AFTER-N)"
+  evidence: "src/kit/smart-merge/repair-lane.ts"
+manual:
+  - "같은 PR·head 가 수리 차선에 3회 이상 실패했으면 큐에서 빼고 작성자에게 «새 가지로 다시 올리거나 닫기» 한 줄"
+  - "착지 감사 상위를 읽을 때 needs-rebuild 는 aside(정리 대기)로 따로 센다"
+owner: "TRAIN-MANAGER"
+lesson: "정책 해시가 바뀔 때마다 제외가 풀리면 같은 실패가 무한히 돈다 — 실패 횟수는 head 에 붙인다"
+source:
+  date: "2026-12-10"
+  refs: ["#45057"]
+related: [L-REPAIR, L-HOT-FILE-SMART-MERGE]

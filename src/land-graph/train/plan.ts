@@ -25,6 +25,18 @@ export interface FreshnessPolicy {
   pretscHostFit?: import('./pretsc-fit.js').PretscHostFitPolicy;
 }
 
+export interface LandDecidePolicy {
+  mode: 'fanout' | 'inline';
+  jobKind: string;
+  excludeHq: boolean;
+  excludeFleet: boolean;
+  excludeRoles: string[];
+  p0Pattern: RegExp;
+  priorityMode: 'p0-first';
+  failRetries: number;
+  budgetScope: 'distribute-and-collect';
+}
+
 export interface LandTrainPolicy {
   freshness: FreshnessPolicy;
   /** TRAIN-BATCH-COMPOSE (12-08 18:55 실측: 12h compose 137 중 1칸 96 · 70%): `minCars` = when at least `minCarsBacklog` free cars wait,
@@ -43,14 +55,22 @@ export interface LandTrainPolicy {
     /** an unmeasured train keeps its cars together and is checked again this many times (other hosts) before they go back */
     unmeasuredKeepBundle?: number;
     /** a solo car re-checked after a red (classify-red retry · «cannot tell» hold) runs on the next pool hosts, not the ones that failed it */
-    recheckNextHosts?: boolean };
+    recheckNextHosts?: boolean;
+    /** SHARD-HOST-COLD-BENCH: a host whose last `after` attempts of a shard kind (any cars) inside `windowMin` all came back
+     *  unmeasured takes no shard of that kind until the window passes (check.host_unmeasured_bench · absent = off). */
+    hostUnmeasuredBench?: { after: number; windowMin: number } };
   /** TRAIN-VERIFY-RECEIPT-TRANSIENT: a receipt re-verify whose PR / head read failed (transient) is read again this many times, this
    *  many seconds apart, before the car goes back · absent = 0 (the old one-read rule). */
   verify?: { readRetries: number; readRetrySec: number; outageMinPrs?: number };
   /** TRAIN-BUNDLE-FIRST KPI (fed kpi line): cars per landing train ≥ this is the target. */
   kpi?: { carsPerLandingMin: number };
+  /** LAND-DECIDE-FANOUT: PR-level fact gathering on gate-desk (excluding fleet & HQ) + pure decide reduce in HQ tick. */
+  decide?: LandDecidePolicy;
+  /** DIRECT-LAND-GRAPH-UNIFY: `reguardMax` = guard re-runs after «main moved on this PR's files» (graphs/ops/direct-land.yaml merge node's
+   *  in-lock recheck · its loop nodes' max_visits must exceed it — test-pinned). The caller-side switches arrive with B1/B2. */
+  land?: { reguardMax: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold' };
+  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
   classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number; /** TRAIN-BATCH-COMPOSE: a scene-led train takes
    *  a normal car and becomes a normal train (normal cap · isolation on) instead of deferring it (`class`) · absent = false */ ridesWithNormal?: boolean };
@@ -103,6 +123,35 @@ function staleAction(v: unknown): 'refresh' | 'divert' {
   throw new Error('land-train policy: freshness.stale_action must be refresh or divert');
 }
 
+function regexCi(v: unknown, at: string): RegExp {
+  if (typeof v !== 'string' || !v) throw new Error(`land-train policy: ${at} must be a regular expression string`);
+  try { return new RegExp(v, 'iu'); } catch { throw new Error(`land-train policy: ${at} is not a valid regular expression`); }
+}
+
+function parseDecidePolicy(raw: unknown): LandDecidePolicy {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('land-train policy: decide must be a mapping');
+  const d = raw as Record<string, unknown>;
+  const mode = d.mode === 'fanout' || d.mode === 'inline' ? d.mode : (() => { throw new Error('land-train policy: decide.mode must be fanout or inline'); })();
+  if (typeof d.job_kind !== 'string' || !d.job_kind.trim()) throw new Error('land-train policy: decide.job_kind required');
+  if (typeof d.exclude_hq !== 'boolean') throw new Error('land-train policy: decide.exclude_hq must be true or false');
+  if (typeof d.exclude_fleet !== 'boolean') throw new Error('land-train policy: decide.exclude_fleet must be true or false');
+  const priorityMode = d.priority_mode === 'p0-first' ? 'p0-first' : (() => { throw new Error('land-train policy: decide.priority_mode must be p0-first'); })();
+  const budgetScope = d.budget_scope === 'distribute-and-collect' ? 'distribute-and-collect' : (() => { throw new Error('land-train policy: decide.budget_scope must be distribute-and-collect'); })();
+  const failRetries = need(d.fail_retries, 'decide.fail_retries', 0);
+  if (!Number.isInteger(failRetries)) throw new Error('land-train policy: decide.fail_retries must be a whole number');
+  return {
+    mode,
+    jobKind: d.job_kind.trim(),
+    excludeHq: d.exclude_hq,
+    excludeFleet: d.exclude_fleet,
+    excludeRoles: list(d.exclude_roles, 'decide.exclude_roles'),
+    p0Pattern: regexCi(d.p0_pattern, 'decide.p0_pattern'),
+    priorityMode,
+    failRetries,
+    budgetScope,
+  };
+}
+
 function pretscHostFitOf(v: unknown): NonNullable<FreshnessPolicy['pretscHostFit']> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('land-train policy: freshness.pretsc_host_fit must be a mapping');
   const o = v as Record<string, unknown>;
@@ -151,18 +200,26 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     intake: { workers: need(d.intake?.workers, 'intake.workers', 1), window: need(d.intake?.window, 'intake.window', 1), idleSec: need(d.intake?.idle_sec, 'intake.idle_sec', 1),
       holdBackoffSec: need(d.intake?.hold_backoff_sec, 'intake.hold_backoff_sec', 1), cardAfterHolds: need(d.intake?.card_after_holds, 'intake.card_after_holds', 1),
       ...(d.intake?.green_readmit_cap === undefined ? {} : { greenReadmitCap: need(d.intake.green_readmit_cap, 'intake.green_readmit_cap', 1) }),
+      ...(d.intake?.green_orphan_lookback_h === undefined ? {} : { greenOrphanLookbackH: need(d.intake.green_orphan_lookback_h, 'intake.green_orphan_lookback_h', 1) }),
+      ...(d.intake?.green_orphan_per_sweep === undefined ? {} : { greenOrphanPerSweep: need(d.intake.green_orphan_per_sweep, 'intake.green_orphan_per_sweep', 1) }),
       repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0),
-      repairBody: repairBody(d.intake?.repair_body) },
+      repairBody: repairBody(d.intake?.repair_body),
+      ...(d.intake?.stall_sec === undefined || d.intake.stall_sec === 0 ? {} : { stallSec: need(d.intake.stall_sec, 'intake.stall_sec', 1) }) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
       shards: list(d.check?.shards, 'check.shards').map((k) => { if (!SHARD_KINDS.includes(k as ShardKind)) throw new Error(`land-train policy: check.shards: unknown shard ${k}`); return k as ShardKind; }),
       spotHosts: (typeof d.check?.spot_hosts === 'string' ? d.check.spot_hosts : '').split(/\s+/).filter(Boolean), avoidHosts: [],
       infraRed: (d.check?.infra_red === undefined ? [] : list(d.check?.infra_red, 'check.infra_red')).map((x, i) => regex(x, `check.infra_red[${i}]`)),
       hostRedStreak: d.check?.host_red_streak === undefined ? 0 : need(d.check?.host_red_streak, 'check.host_red_streak'),
       unmeasuredKeepBundle: d.check?.unmeasured_keep_bundle === undefined ? 0 : need(d.check?.unmeasured_keep_bundle, 'check.unmeasured_keep_bundle'),
-      recheckNextHosts: d.check?.recheck_next_hosts === true },
+      recheckNextHosts: d.check?.recheck_next_hosts === true,
+      ...(d.check?.host_unmeasured_bench === undefined ? {} : { hostUnmeasuredBench: {
+        after: need(d.check.host_unmeasured_bench?.after, 'check.host_unmeasured_bench.after', 1),
+        windowMin: need(d.check.host_unmeasured_bench?.window_min, 'check.host_unmeasured_bench.window_min', 1) } }) },
     ...(d.verify === undefined ? {} : { verify: { readRetries: need(d.verify?.read_retries, 'verify.read_retries'), readRetrySec: need(d.verify?.read_retry_sec, 'verify.read_retry_sec'), ...(d.verify?.outage_min_prs === undefined ? {} : { outageMinPrs: need(d.verify.outage_min_prs, 'verify.outage_min_prs') }) } }),
     // no target in the policy = no target named (the fed kpi line prints «?»), never an invented 1
     ...(d.kpi?.cars_per_landing_min === undefined ? {} : { kpi: { carsPerLandingMin: need(d.kpi?.cars_per_landing_min, 'kpi.cars_per_landing_min', 1) } }),
+    ...(d.decide === undefined ? {} : { decide: parseDecidePolicy(d.decide) }),
+    ...(d.land === undefined ? {} : { land: { reguardMax: need(d.land?.reguard_max, 'land.reguard_max', 0) } }),
     classes: {
       scene: { maxCars: need(d.classes?.scene?.max_cars, 'classes.scene.max_cars', 1), pattern: regex(d.classes?.scene?.pattern, 'classes.scene.pattern'), skipIsolation: d.classes?.scene?.skip_isolation === true,
         baseGreen: need(d.classes?.scene?.base_green, 'classes.scene.base_green'), ridesWithNormal: d.classes?.scene?.rides_with_normal === true },

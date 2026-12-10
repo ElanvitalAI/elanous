@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-SCAFFOLD-PR-FILTER": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "FLEET-SCAFFOLD-PR-FILTER: of three capsule goals, the real scene opens one ready PR, the scaffold-only goal opens no PR (its work goes to a salvage branch and gets a scaffold stop row), and the partial goal opens a draft labelled scaffold-partial. The batch harvest reports yield 1/3."
+    }
+  }
+}

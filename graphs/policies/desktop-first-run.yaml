@@ -27,6 +27,20 @@ desktop_first_run:
       - { match: "pwa\\.lean|extract", percent: 75 }
       - { match: "Installed elanous", percent: 90 }
       - { match: "Bootstrap ready|prerequisite", percent: 97 }
+  # DESKTOP-CLI-SAME-RELEASE (12-10): the CLI the app installs is the app's own release, not «latest». A 0.4.11-dev app
+  # installed the public 0.4.10 CLI, which has no `eln ai` — the «Connect your AI» list could not be read.
+  # Order: the package shipped inside the app (offline) → the update feed's channel when its pointer names the app's
+  # version → only then the latest public release, and the step says the CLI is older than the app.
+  # An installed CLI older than the app is raised to the app's release (never lowered). Reader: first-run-cli-release.ts.
+  cli_package:
+    # Under the app's resources folder (electron-builder.config.cjs extraResources, when the build has dist/elanous.tgz).
+    bundled_dir: cli
+    package_name: elanous.tgz
+    installer_name: install.sh
+    # Under desktop-update-feed.yaml public_feed_base; {channel} = dev (a prerelease app) or stable.
+    feed_dir: "{channel}/cli/"
+    pointer_name: pointer.json
+    download_timeout_ms: 300000
   register:
     # Per platform: the arguments after the elanous executable. Windows uses the WSL setup kit (wsl-onboarding), not this.
     darwin: [nexus, install, --launchd]
@@ -58,8 +72,12 @@ desktop_first_run:
   # DESKTOP-MEMBER-RESTORE (대표 12-06 13:4x·13:5x): «Sign in to Elanous to restore your keys and settings?» — asked once, first.
   # The member sign-in page opens in the app's built-in browser (never the system browser); the member session it leaves in
   # the pane's cookie jar is handed to `eln secret backup session save` on stdin (0600) — then status / restore / push.
+  # DESKTOP-MEMBER-SIGNIN-URL (P0 · 12-10 22:2x Windows zero-base): sign_in_url is the member PAGE (HTML), never the
+  # API's JSON profile endpoint (/v1/members answered {"error":"unauthorized"} in the pane). elanous.ai/members/ is
+  # one page for both «Sign in» and «Create account»: Google → the api origin sets session_cookie → a new member picks
+  # a handle (lowercase · digits) on the same page. The parser refuses /v1/ API paths here.
   member:
-    sign_in_url: https://api.elanous.ai/v1/members
+    sign_in_url: https://elanous.ai/members/
     session_cookie_url: https://api.elanous.ai
     session_cookie: __Host-elanous_member_session
     # Cookie poll while the person signs in with Google in the pane; a timeout skips (asked again next launch).

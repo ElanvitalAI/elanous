@@ -140,6 +140,15 @@ export async function fireRequest(ctx: NodeContext, now = new Date()): Promise<R
  * predicate's episode>` (the trigger's dedupe key, else the window) — one absence = one incident. Node input: owner · by ·
  * severity? · detail · receipt? (the goal ledger line). Stage ≠ live (a manual run) writes the receipt only.
  */
+export function outcomeIncidentIo(io: import('../kit/incident/index.js').IncidentIo, recipient: unknown): import('../kit/incident/index.js').IncidentIo {
+  if (typeof recipient !== 'string' || !recipient.trim() || !io.notify) return io;
+  const to = recipient.trim();
+  return { ...io, notify(n) {
+    io.notify!(n);
+    if (n.kind === 'mail' && n.to !== to) io.notify!({ ...n, to, dedupeKey: `${n.dedupeKey}:cc:${to}`, actionRequired: false, mailKind: 'event' });
+  } };
+}
+
 export function outcomeIncident(ctx: NodeContext, deps: { raise?: (key: string, owner: string, by: string, severity: string | undefined, detail: string) => { outcome: string; error?: string } } = {}): Record<string, unknown> {
   const input = ctx.input ?? {}; const node = ctx.nodeInput ?? {};
   const owner = str(node.owner, 'owner'); const by = str(node.by, 'by'); const detail = str(node.detail, 'detail');
@@ -159,7 +168,7 @@ export function outcomeIncident(ctx: NodeContext, deps: { raise?: (key: string, 
     const { raise } = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
     const io = liveIncidentIo(vars(input).stateRoot, msgStoreMail(by));
     if (!io) return { outcome: 'refused', error: 'incident policy unreadable' };
-    const x = raise(io, { key, owner, by, ...(severity ? { severity } : {}), detail: `${detail}${why}`, refs: [`graph:${ctx.graphId ?? '?'}`, `run:${ctx.runId ?? '?'}`] }, new Date());
+    const x = raise(outcomeIncidentIo(io, node.notify_also), { key, owner, by, ...(severity ? { severity } : {}), detail: `${detail}${why}`, refs: [`graph:${ctx.graphId ?? '?'}`, `run:${ctx.runId ?? '?'}`] }, new Date());
     return { outcome: x.outcome, ...(x.error ? { error: x.error } : {}) };
   })();
   if (r.outcome === 'refused') return { outcome: 'fail', error: `incident ${key}: ${r.error ?? 'refused'}` };

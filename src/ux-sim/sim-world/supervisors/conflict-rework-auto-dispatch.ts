@@ -67,6 +67,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (added2.map(i => i.id).join(',') !== [1, 2, 3, 4].map(i => `LAND-REPAIR-${base + i}`).join(',')) return red(`added ${added2.map(i => i.id)}`);
     if (added2.some(i => i.contract?.contract !== 'goal-contract@1' || !i.body?.includes('repair lane rework verdict'))) return red('a rework cell lacks its contract or its rework dead end');
     ctx.recorder.event('conflict-rework-skip-verdict', { added: 3, reused: 1, skipped: ['closed', 'older-head'] });
+
+    // part 3 · CONFLICT-REWORK-CLS-GAPS: a train-pretsc head and a vanished head each reach one owner action.
+    const gap = 46000 + ctx.seed;
+    const pre = mk(gap + 1), gone = mk(gap + 2), laterGreen = mk(gap + 3), already = mk(gap + 4);
+    const clsSkip = (p: PrInfo, cls: 'tsc-preflight' | 'content-vanished', head = p.head): TickResult['decisions'][number] => ({
+      pr: p.number, head, action: 'skip', cls,
+      why: cls === 'tsc-preflight' ? 'repair lane: train-pretsc failed' : 'repair lane: own diff empty after merging main',
+      next: { owner: 'author', action: cls === 'tsc-preflight' ? 'fix the standalone typecheck (repair lane case · LAND-REPAIR cell)' : 'close the PR (its own diff is empty after merging main · repair lane does not close it)' },
+    });
+    const d3 = [clsSkip(pre, 'tsc-preflight'), clsSkip(gone, 'content-vanished'), clsSkip(laterGreen, 'tsc-preflight', 'e'.repeat(40)), clsSkip(already, 'content-vanished')];
+    const added3: ChecklistAddInput[] = [];
+    const tick3 = repairCellPass({
+      policy: loadRepairCellPolicy,
+      board: () => ({ version: '9.9.11', ids: new Set([`LAND-REPAIR-${gap + 4}`]) }),
+      add: (_v: string, input: ChecklistAddInput) => { cellDoor({ ...input, origin }); added3.push(input); },
+    }, d3, new Map([pre, gone, laterGreen, already].map(p => [p.number, p])), [], true);
+    const got3 = tick3.outcomes.map(o => `${o.pr}:${o.action}:${o.id ?? ''}`).join(' ');
+    const want3 = `${gap + 1}:added:LAND-REPAIR-${gap + 1} ${gap + 2}:added:LAND-REPAIR-${gap + 2} ${gap + 4}:skip:`;
+    if (got3 !== want3) return red(`cls-gaps: ${got3} (want ${want3})`);
+    if (added3.map(i => i.id).join(',') !== `LAND-REPAIR-${gap + 1},LAND-REPAIR-${gap + 2}`) return red(`cls-gaps added ${added3.map(i => i.id)}`);
+    ctx.recorder.event('conflict-rework-cls-gaps', { pretsc: `LAND-REPAIR-${gap + 1}`, vanished: `LAND-REPAIR-${gap + 2}`, skipped: ['later-green', 'already-on-board'] });
     return { ok: true };
   },
 }];

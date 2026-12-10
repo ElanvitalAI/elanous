@@ -89,7 +89,7 @@ test.each(['none', 'tsc', 'isolation'] as const)('direct land graph: capacity-se
   const r = await runGraph(graph('direct-land'), { quiet: true, input: { pr: '42400', title: 'sim', head }, deps: runDeps(u, w) });
   if (failure === 'none') {
     expect(r.status).toBe('done');
-    expect(r.path).toEqual(['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'merge', 'done']);
+    expect(r.path).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch', 'done']);
     expect(events).toEqual(['probe@gcp4', 'tsc@gcp4', 'probe@gcp4', 'isolation@gcp4', 'merge@hq']);
   } else {
     expect(r.path).not.toContain('merge');
@@ -111,7 +111,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
     const h = (id: string) => readOpsHeader(docOf(id)).header!;
     expect([h('rail').owner, h('rail').supervisor]).toEqual(['RELEASE-ROCKET', 'RELEASE-ROCKET']);
     expect([h('direct-land').owner, h('direct-land').supervisor, h('direct-land').arg]).toEqual(['TRAIN-MANAGER', undefined, undefined]);
-    expect(h('direct-land').rights!.nodes.merge).toEqual(['OP', 'CLAUDE-OP', 'CROWN']);
+    expect(h('direct-land').rights!.nodes.merge).toEqual(['OP', 'CLAUDE-OP', 'CROWN', 'TRAIN-MANAGER']);
     expect([h('codex-mirror-ops').owner, h('codex-mirror-ops').supervisor]).toEqual(['GUARDIAN', 'GUARDIAN']);
     expect(h('rail').replaces).toContain('{seatState}/OP/tools/rail-now-1127.sh');
   });
@@ -249,13 +249,13 @@ describe('E4 rail graph (fake ports — install never runs for real)', () => {
   });
 });
 
-describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN only · fixed graph)', () => {
+describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN · TRAIN-MANAGER (land-train · op-land-chain lanes) · fixed graph)', () => {
   const input = { pr: '41300', head: 'a'.repeat(40), reason: 'receipt 41300 green', extra: '/tmp/x.json' };
   test('normal (actor OP): every guard → merge runs once with the pinned head as env, never interpolated', async () => {
     const u = universe('OP'); const w = world({ 'batch-receipt': [{ rc: 3 }] });
     const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
-    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'merge']);
+    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
     const merge = w.calls.find(c => c.node === 'merge')!;
     expect([merge.env.OPS_IN_PR, merge.env.OPS_IN_HEAD]).toEqual(['41300', 'a'.repeat(40)]);
     expect(merge.body).not.toContain('41300');
@@ -265,16 +265,24 @@ describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN only · fixed g
     const u = universe('OP'); const w = world();
     const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
-    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'waiver', 'hold-check', 'merge']);
+    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
   });
 
-  test('failure: actor TRAIN-MANAGER runs the guards but merge is denied → incident → stopped · merge never executed', async () => {
-    const u = universe('TRAIN-MANAGER'); const w = world();
+  test('the train lane (ELANOUS_ACTOR land-train → TRAIN-MANAGER by step.actor_aliases) merges once', async () => {
+    const u = universe('land-train'); const w = world();
+    const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });
+    expect(run.status).toBe('done');
+    expect(w.calls.filter(c => c.node === 'merge').length).toBe(1);
+    expect(u.incidents).toEqual([]);
+  });
+
+  test('failure: actor TC (not on the run list) → nothing runs · incident → stopped · merge never executed', async () => {
+    const u = universe('TC'); const w = world();
     const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });
     expect(run.status).toBe('failed');
-    expect(w.calls.some(c => c.node === 'merge')).toBe(false);
+    expect(w.calls).toEqual([]);
     expect(u.incidents).toEqual([{ key: `direct-land-stop:${run.runId}`, owner: 'TRAIN-MANAGER' }]);
-    expect(ledgerRows(u, 'direct-land').find(r => r.nodeId === 'merge')).toMatchObject({ outcome: 'denied', actor: 'TRAIN-MANAGER', allowed: ['OP', 'CLAUDE-OP', 'CROWN'] });
+    expect(ledgerRows(u, 'direct-land')[0]).toMatchObject({ nodeId: 'name-diff-base', outcome: 'denied', actor: 'TC' });
   });
 
   test('an injected value is refused before any shell runs', async () => {

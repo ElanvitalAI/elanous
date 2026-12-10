@@ -59,6 +59,10 @@ import {
   applyTriage, applyTriageWithSmartMerge, countDuplicateWorkPairs, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, TRIAGE_DOMAIN, triageKpi, triageRows,
   type TriageAct, type TriageEffects, type TriageJob, type TriageKpi, type TriagePr, type TriageRow, type TriageSmartMergeSummary,
 } from '../kit/pr-aging/index.js';
+import {
+  applyFleet, fleetDue, fleetFactsCommand, fleetTriageRows, parseFleetFacts, parseFleetTriagePolicy,
+  type FleetAct, type FleetBook, type FleetPr, type FleetRow, type JudgeItem,
+} from '../kit/pr-aging/fleet-triage.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner } from '../land-graph/refusal-incident.js';
 import { resolveWriterSeat } from '../kit/writer-seat/index.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
@@ -660,6 +664,8 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     now: () => new Date(),
     stateRoot: effectiveInstanceRoot(),
     mode, slots,
+    // LAND-SLOTS-LIVE-READ: the guardian's fresh cap during the decide phase (a stale/absent snapshot → null → the tick-start number).
+    slotsNow: () => stageSlots.liveLandSlots()?.cap ?? null,
     ...(typeof cfg.orgPath === 'string' ? { org: { path: cfg.orgPath } } : {}),
     ...(typeof cfg.cardSeat === 'string' ? { cardSeat: cfg.cardSeat } : {}),
     async listPrs() {
@@ -922,7 +928,11 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     ...(pinned ? { order: pinned } : {}),
     // TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT): the land command runs as a GATE-DESK land-run job · the tick's budget is the train
     // manager's policy. An unreadable kinds file → a down desk (reservations held · backoff · incident — never an inline land).
-    ...liveLandDeskDeps(effectiveInstanceRoot()),
+    ...liveLandDeskDeps(
+      over.stateRoot ?? effectiveInstanceRoot(),
+      join(import.meta.dir, '..', '..'),
+      { includeFactsDesk: !(over.receipt || over.focused || over.baselineDiff || over.terra || over.reviewHold) && over.factsDesk === undefined },
+    ),
     rehome: liveReceiptRehome(effectiveInstanceRoot(), (pr, head) => {
       // LAND-RECEIPT-REHOME: this head's receipts (GREEN ⊕ RED · none → the PR's older-head receipts a patch-id reuse may have picked)
       const h12 = head.slice(0, 12);
@@ -1042,7 +1052,26 @@ export function trainManagerPolicyNumber(key: string, repoRoot = join(import.met
 }
 
 /** The train manager's tick budget (graphs/loop-agents/train-manager/agent.yaml policies.tick_budget_sec) ⊕ the GATE-DESK port. */
-export function liveLandDeskDeps(stateRoot: string, repoRoot = join(import.meta.dir, '..', '..')): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'deskOutage' | 'finisherDesk'> {
+/** Read fresh each tick; the same fold, expiry and actor ranking as the policy ledger. */
+export function readLandDecideOverrides(now = new Date(), ledgerPath?: string): { budgetSec?: number; mode?: 'inline' | 'fanout' } {
+  const r = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
+  const d = require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js');
+  const { OVERRIDE_RANK } = require('../resource-ledger/llm-policy-events.js') as typeof import('../resource-ledger/llm-policy-events.js');
+  const path = ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath());
+  const events = r.readResourceLedgerShared(path).filter((e): e is import('../resource-ledger/llm-policy-events.js').LlmPolicyLedgerEvent => e.event === 'llm-override' || e.event === 'llm-state');
+  const active = d.foldOverrides(events, d.latestState(events), now).active.filter(o => o.scope === 'land-decide');
+  active.sort ( (a, b) => OVERRIDE_RANK[b.by] - OVERRIDE_RANK[a.by] || Date.parse(b.at) - Date.parse(a.at));
+  const budget = active.find(o => o.action.startsWith('land-budget:'));
+  const mode = active.find(o => o.action.startsWith('land-mode:'));
+  return { ...(budget ? { budgetSec: Number(budget.action.slice('land-budget:'.length)) } : {}),
+    ...(mode ? { mode: mode.action.slice('land-mode:'.length) as 'inline' | 'fanout' } : {}) };
+}
+
+export function liveLandDeskDeps(
+  stateRoot: string,
+  repoRoot = join(import.meta.dir, '..', '..'),
+  opts: { includeFactsDesk?: boolean } = {},
+): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'deskOutage' | 'finisherDesk' | 'factsDesk' | 'decidePolicy'> {
   const out: ReturnType<typeof liveLandDeskDeps> = {};
   let pol: Record<string, unknown> = {};
   try {
@@ -1057,6 +1086,10 @@ export function liveLandDeskDeps(stateRoot: string, repoRoot = join(import.meta.
     const mi = pol.decide_main_independent;
     if (Array.isArray(mi)) out.decideMainIndependent = mi.filter((x): x is string => typeof x === 'string' && x.length > 0);
   } catch { /* no budget: the tick still never waits on a land */ }
+  // Read the authoritative ledger on every tick, bypassing the LLM decision cache.
+  let landingOverrides: ReturnType<typeof readLandDecideOverrides> = {};
+  try { landingOverrides = readLandDecideOverrides(); } catch { /* unreadable ledger: retain YAML policy */ }
+  if (landingOverrides.budgetSec !== undefined) out.decideBudgetSec = landingOverrides.budgetSec;
   const num = (k: string): number | null => (typeof pol[k] === 'number' && (pol[k] as number) > 0 ? pol[k] as number : null);
   // TRAIN-DESK-NO-FALLBACK (CEO 12-02 08:4x): a desk refusal never lands inside the tick — backoff ⊕ incident (op-phase RECOVERY).
   const base = num('desk_retry_backoff_base_ticks'); const max = num('desk_retry_backoff_max_ticks'); const after = num('desk_fail_incident_after');
@@ -1079,6 +1112,18 @@ export function liveLandDeskDeps(stateRoot: string, repoRoot = join(import.meta.
     const kinds = gd.loadJobKinds();
     out.desk = landDesk(store, kinds, Date.now, undefined, staleMin !== null ? { staleMin, lastDispatchMs } : undefined);
     out.finisherDesk = finisherDesk(store, kinds);
+    if (opts.includeFactsDesk) {
+      try {
+        const { parseLandTrainPolicy } = require('../land-graph/train/plan.js') as typeof import('../land-graph/train/plan.js');
+        const { factsDesk } = require('../land-graph/decide-fanout.js') as typeof import('../land-graph/decide-fanout.js');
+        const basePolicy = parseLandTrainPolicy(readFileSync(join(repoRoot, 'graphs', 'policies', 'land-train.yaml'), 'utf8')).decide;
+        const pol = basePolicy && landingOverrides.mode ? { ...basePolicy, mode: landingOverrides.mode } : basePolicy;
+        if (pol) {
+          out.decidePolicy = pol;
+          if (pol.mode === 'fanout') out.factsDesk = factsDesk(store, kinds, { policy: pol });
+        }
+      } catch { /* unreadable decide policy → inline fallback */ }
+    }
   } catch (e) {
     // the desk cannot be opened: the tick keeps its reservations and raises the outage — never an inline land
     const { downDesk } = require('../land-graph/land-desk.js') as typeof import('../land-graph/land-desk.js');
@@ -1131,7 +1176,10 @@ export function reuseByIdentity(receipts: readonly Receipt[], head: string, carr
     // RECEIPT-IDENTITY-NO-MERGE-BASE: each receipt is judged on its OWN recorded patch-id when the old head cannot be measured
     // (a same-head receipt with a different record is judged separately). pregate records `git patch-id --stable`
     // (whitespace-blind) — the kit uses it only when the policy is whitespace-blind too.
-    // pregate records both: `patchIdVerbatim` (whitespace counts) and `patchId` (--stable) — the kit takes the one of its mode.
+    // Who records what (RECEIPT-WRITE-IDENTITY 12-11 · kit/receipt/write-identity): pregate.py (A161) records both `patchId` (--stable)
+    // and `patchIdVerbatim` (whitespace counts) ⊕ `base`; the gate desk's pregate-light job records the one of the policy's mode
+    // (`patchIdVerbatim` today) ⊕ `base` (before 12-11 it recorded neither — those older receipts never carry: no-spin needs `base`).
+    // The kit takes the one of its mode.
     const key = `${r.head}\0${r.patchIdVerbatim ?? ''}\0${r.patchId ?? ''}`;
     if (r.head === head || seen.has(key)) continue;
     if (eligible && !eligible(r)) continue;
@@ -1735,6 +1783,84 @@ function triageEffects(d: LandDeps, prs: readonly PrInfo[], now: Date): TriageEf
   };
 }
 
+// ── PR triage fleet step (PR-TRIAGE-FLEET-ORGAN · kit src/kit/pr-aging/fleet-triage.ts · policy pr-aging.yaml triage.fleet) ──────
+// After the standing triage acts: git facts on a routed host (never this host) → in-main / dup-patch closes → grey zone to
+// read-only agy judge missions · their verdicts applied on a later run (same head only). Observation = land-graph/pr-triage-fleet.json.
+const fleetFile = (stateRoot: string): string => join(landHome(stateRoot), 'pr-triage-fleet.json');
+interface FleetFileBody { at: string; due: string; facts?: { host: string; status: string; n: number }; rows?: FleetRow[]; acts?: FleetAct[]; book: FleetBook }
+function readFleetFile(stateRoot: string): Partial<FleetFileBody> {
+  try { return JSON.parse(readFileSync(fleetFile(stateRoot), 'utf8')) as Partial<FleetFileBody>; } catch { return {}; }
+}
+export async function triageFleetStep(d: LandDeps, prs: readonly PrInfo[], inputs: readonly TriagePr[], rows: readonly TriageRow[], greenStatuses: readonly string[], closeCellStatuses: readonly string[], now: Date, force = false): Promise<{ outcome: string; acts: FleetAct[]; why: string }> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { prAgingPolicyPath } = require('../kit/pr-aging/index.js') as typeof import('../kit/pr-aging/index.js');
+  const pol = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+  const prev = readFleetFile(d.stateRoot); const book: FleetBook = prev.book ?? { jobs: {}, judged: {} };
+  const due = fleetDue(prev.at ? Date.parse(prev.at) : null, prs.length, pol, now.getTime());
+  const hasJobs = Object.keys(book.jobs).length > 0;
+  if (!force && !due.due && !hasJobs) return { outcome: 'idle', acts: [], why: due.why };
+  // facts only when due (a collect-only run reuses no facts: fact classes wait for the next due run)
+  let facts = new Map<number, ReturnType<typeof parseFleetFacts> extends Map<number, infer F> ? F : never>();
+  let factsInfo: FleetFileBody['facts'];
+  if (force || due.due) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { execOnRoutedHost } = require('../kit/host-exec/index.js') as typeof import('../kit/host-exec/index.js');
+    const r = execOnRoutedHost({ purpose: pol.routePurpose as Parameters<typeof execOnRoutedHost>[0]['purpose'], command: fleetFactsCommand(pol.remoteRepo, prs.map(p => p.number), pol.mainPatchIdDays), timeoutMs: 480_000, maxOutputBytes: 4_000_000 });
+    facts = r.status === 'ok' || r.exitCode === 0 ? parseFleetFacts(r.stdout) : new Map();
+    factsInfo = { host: r.host, status: r.reason ? `${r.status} · ${r.reason}` : r.status, n: facts.size };
+  }
+  // board movement · land-repair cells (one read) · queue · train · stack
+  const board = (() => { try {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
+    const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const v = readBoardPointer(); return v ? listChecklist(v).items : [];
+  } catch { return []; } })();
+  const boardBy = new Map(board.map(i => [i.id, i] as const));
+  const queued = (() => { try { return new Set(readFileSync(join(landHome(d.stateRoot), 'train', 'hq-lane.queue'), 'utf8').split('\n').map(l => Number(l.split('|')[0])).filter(Number.isInteger)); } catch { return new Set<number>(); } })();
+  const lastEv = new Map<number, { event: string; at: string }>();
+  for (const x of readLedger(d.stateRoot)) if (x.event === 'landing' || x.event === 'landed' || x.event === 'refused') lastEv.set(x.pr, { event: x.event, at: x.at });
+  const riding = (n: number) => { const e = lastEv.get(n); return !!e && e.event === 'landing' && now.getTime() - Date.parse(e.at) < pol.ridingTrainHours * 3_600_000; };
+  const bases = new Set(prs.map(p => p.base));
+  const clsOf = new Map(rows.map(r => [r.pr, r.cls] as const));
+  const infoOf = new Map(prs.map(p => [p.number, p] as const));
+  const fleetPrs: FleetPr[] = inputs.map(p => {
+    const info = infoOf.get(p.pr);
+    const idle = p.headAt ? Math.max(0, (now.getTime() - p.headAt.at) / 3_600_000) : null;
+    const it = p.cell ? boardBy.get(p.cell.id) : undefined;
+    const upd = (it as { updatedAt?: string } | undefined)?.updatedAt;
+    const lr = boardBy.get(`LAND-REPAIR-${p.pr}`);
+    return {
+      pr: p.pr, head: p.head, base: p.base, headRef: p.headRef ?? info?.headRef ?? '', author: info?.author ?? '', title: p.title, draft: p.draft, labels: p.labels,
+      idleHours: idle, green: p.green !== null && greenStatuses.includes(p.green), triageCls: clsOf.get(p.pr) ?? 'wait',
+      cell: p.cell ? { id: p.cell.id, status: p.cell.status, movedHours: upd ? (now.getTime() - Date.parse(upd)) / 3_600_000 : null } : p.cell,
+      queued: queued.has(p.pr), ridingTrain: riding(p.pr), stackParent: !!p.headRef && bases.has(p.headRef),
+      landRepairOpen: !!lr && !closeCellStatuses.includes(lr.status),
+    };
+  });
+  const frows = fleetTriageRows(fleetPrs, facts, pol, closeCellStatuses);
+  const items = new Map<number, JudgeItem>(fleetPrs.map(p => [p.pr, { pr: p.pr, head: p.head, title: p.title, branch: p.headRef, draft: p.draft, idleHours: p.idleHours === null ? null : Math.round(p.idleHours), cell: p.cell?.id ?? '', cellStatus: p.cell?.status ?? '', conflict: facts.get(p.pr)?.conflict ?? null, why: frows.find(r => r.pr === p.pr)?.why ?? '' }] as const));
+  const outDir = join(landHome(d.stateRoot), 'pr-triage-fleet'); mkdirSync(outDir, { recursive: true });
+  const r = applyFleet(frows, items, pol, {
+    close: (n, comment) => { const info = infoOf.get(n); if (!info || !d.closePr) return { ok: false, why: 'no close door' }; const o = d.closePr(info, comment); if (o.ok) invalidateOpenPrSnapshot(d.stateRoot, { slug: landTarget(readConfig()).slug }); return o; },
+    dispatch: (prompt, out) => {
+      const pf = `${out}.prompt.md`; writeFileSync(pf, prompt, 'utf8');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { spawnElanousSync } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
+      const x = spawnElanousSync(['mission', 'run', '--agent', pol.judge.agent, '--prompt-file', pf, '--out', out, '--json'], { encoding: 'utf8', timeout: 120_000 }) as { stdout: string; stderr: string };
+      try { const j = JSON.parse(x.stdout) as { missionId?: string }; return j.missionId ? { ok: true, missionId: j.missionId } : { ok: false, why: x.stderr.slice(0, 160) }; } catch { return { ok: false, why: (x.stderr || x.stdout || 'mission run failed').slice(0, 160) }; }
+    },
+    readOut: job => { try { return existsSync(job.out) ? readFileSync(job.out, 'utf8') : null; } catch { return null; } },
+  }, book, now, key => join(outDir, `${key}.json`));
+  mkdirSync(landHome(d.stateRoot), { recursive: true });
+  const body: FleetFileBody = { at: force || due.due ? now.toISOString() : (prev.at ?? now.toISOString()), due: due.why, ...(factsInfo ? { facts: factsInfo } : {}), rows: frows.filter(x => x.cls !== 'none'), acts: r.acts, book: r.book };
+  const tmp = `${fleetFile(d.stateRoot)}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(body)); renameSync(tmp, fleetFile(d.stateRoot));
+  const log = r.acts.map(a => JSON.stringify({ at: now.toISOString(), phase: 'fleet', ...a }));
+  if (log.length) appendFileSync(join(landHome(d.stateRoot), 'pr-triage.jsonl'), `${log.join('\n')}\n`);
+  return { outcome: 'ok', acts: r.acts, why: `${due.why}${factsInfo ? ` · facts ${factsInfo.n} on ${factsInfo.host || '-'} (${factsInfo.status})` : ''}` };
+}
+
 // ── CLI ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function emit(v: unknown, json: boolean, text: () => string): void { console.log(json ? JSON.stringify(v) : text()); }
@@ -1923,7 +2049,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const outcome = kpi.breaches.length || dup.pairs > 0 ? 'due' : 'idle';
     emit({ outcome, kpi, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups }, !!o.json, () => `triage count · ${outcome} · green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs} · dup pairs ${dup.pairs}${kpi.breaches.length ? ` · breach ${kpi.breaches.join(', ')}` : ''}`);
   }));
-  triage.command('run').description('classify every open PR once and act: ready · pregate --light · incident case · close (cell checked first)').option('--json').action((o: { json?: boolean }) => handle(async () => {
+  triage.command('run').description('classify every open PR once and act: ready · pregate --light · incident case · close (cell checked first) · fleet step (git facts on a routed host · agy judges)').option('--json').option('--no-fleet', 'skip the fleet step').option('--fleet-now', 'run the fleet step even when not due').action((o: { json?: boolean; fleet?: boolean; fleetNow?: boolean }) => handle(async () => {
     const pol = livePrTriagePolicy();
     if (!pol) throw new Error('pr-triage policy unreadable (graphs/policies/pr-aging.yaml triage:)');
     const seat = process.env.ELANOUS_TRACK ?? landingOwner();
@@ -1935,13 +2061,17 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const { prs, inputs } = await triageInputs(d);
       const rows = triageRows(inputs, pol, now.getTime());
       const r = await applyTriageWithSmartMerge(rows, pol, triageEffects(d, prs, now), readTriageJobs(d.stateRoot), now);
+      // PR-TRIAGE-FLEET-ORGAN: the fleet step (daily ⊕ open set over policy · judge verdicts collected every run) · a fleet failure never fails the run
+      const fleet = o.fleet === false ? { outcome: 'off', acts: [] as FleetAct[], why: '--no-fleet' }
+        : await triageFleetStep(d, prs, inputs, rows, pol.greenStatuses, pol.closeCellStatuses, now, !!o.fleetNow).catch((e: unknown) => ({ outcome: 'error', acts: [] as FleetAct[], why: String(e).slice(0, 200) }));
       const kpi = triageKpi(inputs, pol, now.getTime(), { readied: r.acts.filter(a => a.state === 'readied').map(a => a.pr), closed: r.acts.filter(a => a.state === 'closed').map(a => a.pr) });
       writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, jobs: r.jobs, rows, acts: r.acts, incidents: r.incidents, smartMerge: r.smartMerge });
       const log = r.acts.filter(a => a.state !== 'running' && a.state !== 'launched-before').map(a => JSON.stringify({ at: now.toISOString(), ...a }));
       if (log.length) appendFileSync(join(landHome(d.stateRoot), 'pr-triage.jsonl'), `${log.join('\n')}\n`);
       const counts: Record<string, number> = {};
       for (const x of rows) counts[x.cls] = (counts[x.cls] ?? 0) + 1;
-      emit({ outcome: 'ok', kpi, counts, acts: r.acts, incidents: r.incidents, smartMerge: r.smartMerge }, !!o.json, () => [
+      emit({ outcome: 'ok', kpi, counts, acts: r.acts, incidents: r.incidents, smartMerge: r.smartMerge, fleet }, !!o.json, () => [
+        `fleet ${fleet.outcome} · ${fleet.why} · ${fleet.acts.map(a => `#${a.pr} ${a.cls} ${a.state}`).join(' · ') || 'no acts'}`,
         `triage run · ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · ')} · smart-merge ${r.smartMerge.resolved}/${r.smartMerge.attempted} (del+${r.smartMerge.deletionLinesAppended} · esc ${r.smartMerge.escalated}) · KPI green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs}`,
         ...r.acts.map(a => `#${a.pr} @${a.head.slice(0, 12)} ${a.cls} ${a.state} · ${a.why}`)].join('\n'));
     } finally { release(); }
@@ -1990,6 +2120,8 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
               try { return JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as import('../kit/smart-merge/repair-lane.js').RepairOutcome; }
               catch { return { pr: t.pr, head: t.head, result: out.status === null ? 'transient' : 'failed', why: `repair child rc ${out.status}: ${(out.stderr || out.stdout).trim().slice(-300)}` }; }
             },
+            // REPAIR-LANE-STOP-AFTER-N: one comment per PR·head the lane gave up on (the repair row marks it posted)
+            comment: (n, body) => ghRun(['pr', 'comment', String(n), '--body', body], target).ok,
             post: (to, body, opts) => d.post(to, body, opts) });
         } finally { behindCache.flush(); }
         emit(r, !!o.json, () => [rl.repairLaneLine(r.board), `pre-sort ${Object.entries(r.byClass).map(([k, v]) => `${k} ${v}`).join(' · ')} · focused hosts ${hosts.join(',') || 'none'}${r.landAlarm ? ' · ⚠ 착지 슬롯 대기 초과 → GUARDIAN' : ''}`,

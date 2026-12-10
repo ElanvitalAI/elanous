@@ -26,7 +26,7 @@ export type GateEnvDeficitKind =
 
 export type GateEnvDeficitVerdict =
   | { readonly envDeficit: true; readonly kind: GateEnvDeficitKind }
-  | { readonly envDeficit: false; readonly reason: 'passed' | 'introduced' | 'child-responsible' | 'non-retryable-reason' | 'no-env-signal' };
+  | { readonly envDeficit: false; readonly reason: 'passed' | 'introduced' | 'child-responsible' | 'non-retryable-reason' | 'no-env-signal' | 'conflict-markers' };
 
 export interface GateEnvDeficitInput {
   readonly passed: boolean;
@@ -58,6 +58,9 @@ const LOG_PATTERNS: ReadonlyArray<readonly [GateEnvDeficitKind, RegExp]> = [
  */
 export function classifyGateEnvDeficit(gate: GateEnvDeficitInput): GateEnvDeficitVerdict {
   if (gate.passed) return { envDeficit: false, reason: 'passed' };
+  if (/^(?:[^\r\n]+:\d+(?::\d+)?:[ \t]*(?:conflict-markers|leftover conflict marker)|[^\r\n]+\(\d+,\d+\):[ \t]*error TS1185: Merge conflict marker encountered)\.?[ \t]*\r?$/im.test(gate.log ?? '')) {
+    return { envDeficit: false, reason: 'conflict-markers' };
+  }
   const facts = gate.reflectGateFacts;
   if ((facts?.introduced ?? 0) > 0) return { envDeficit: false, reason: 'introduced' };
   if (facts?.childResponsibility !== undefined && facts.childResponsibility !== 'none') {

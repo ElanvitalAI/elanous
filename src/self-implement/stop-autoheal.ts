@@ -66,6 +66,7 @@ export const AUTOHEAL_ACTION_BY_CLASS: Readonly<Record<RunStopClass, AutohealAct
   // Reauthoring is an optional graph exit, not a code-level guarantee.
   'review-budget-exhausted': 'needs-owner',
   'scope-escape': 'needs-owner',
+  'scope-blocked': 'needs-owner',
   fabric: 'needs-owner',
   'launch-failed': 'needs-owner',
   'gate-failed': 'needs-owner',

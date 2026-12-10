@@ -43,7 +43,7 @@ export type LeverActor = 'machine' | 'op';
 
 export interface TpRefusal { readonly pr: number; readonly cls: string; readonly at: string; readonly files: readonly string[] }
 export interface TpOpenPr { readonly pr: number; readonly head: string; readonly author: string; readonly files: readonly string[]; readonly draft: boolean; readonly updatedAt?: string; readonly body?: string; readonly headRefName?: string; readonly boardOwner?: string }
-export interface TpReceipt { readonly pr: number; readonly head: string; readonly host: string; readonly at: string; readonly tscExit: number | null; readonly author?: string }
+export interface TpReceipt { readonly pr: number; readonly head: string; readonly host: string; readonly at: string; readonly tscExit: number | null; readonly author?: string; readonly red?: boolean }
 
 export type JudgeVerdictDecision = 'NOT_SIGNED' | 'SIGNABLE' | 'UNKNOWN';
 
@@ -237,7 +237,9 @@ export interface ThroughputVerdict {
   readonly at: string;
   readonly measured: { readonly lands: number | null; readonly greens: number | null; readonly targets: ThroughputSnapshot['targets']; readonly ceilingLandsPerH: number | null; readonly pipeline: number | null; readonly staleExcluded?: number;
     /** LAND-TICK-CEILING: tick spacing (min) and the last tick's longest phase — the board's «틱 간격 · 가장 긴 단계». */
-    readonly tickMin?: number | null; readonly longestPhase?: { readonly name: string; readonly min: number } | null };
+    readonly tickMin?: number | null; readonly longestPhase?: { readonly name: string; readonly min: number } | null;
+    /** PULSE-PREGATE-WAIT-RED-RECEIPT-2: awaiting PRs excluded from pregate-wait because their current head has a measured RED receipt. */
+    readonly redRepairPrs?: readonly number[] };
   /** Which target the walk followed (the one missing by more, relative). */
   readonly chain: 'green' | 'land';
   readonly active: readonly Constraint[];
@@ -281,6 +283,11 @@ export const READY_PER_IDLE_HAND = 2;
 export const MAX_CARDS = 8;
 /** tsc exits that are tsc's own verdict (0 clean · 1/2 diagnostics). Anything else (134 abort · 137 kill · null) = blind. */
 export const TSC_OWN_EXITS = [0, 1, 2];
+
+/** Measured RED pregate verdict (tsc diagnostic exit 1/2, or PREGATE-RED receipt with measured tsc exit 0). Blind exits (null/134/137) remain blind. */
+export function isMeasuredRedReceipt(r: TpReceipt): boolean {
+  return r.tscExit === 1 || r.tscExit === 2 || (r.red === true && r.tscExit === 0);
+}
 export const CHURN_CLASSES = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
 
 /** The lever table — the doc's §1 table in code (constraint → lever → owner → mechanism).
@@ -795,13 +802,31 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   if (s.receipts === null) unmeasured.push('receipts');
   if (blind.length) add('pregate-blind', `${blind.length} receipts with a tsc exit outside 0/1/2 (OOM/kill = no verdict): ${blind.slice(0, 4).map(r => `#${r.pr}@${r.host} exit ${r.tscExit ?? 'none'}`).join(' · ')}`);
   // PULSE-PREGATE-WAIT-RED-RECEIPT-2 (12-08): a waiting PR whose current head has a measured RED receipt
-  // (tsc exit 1 — a measured red, never blind 134/137) is a repair (pregate-red → fix the failing tests),
-  // not «awaiting a receipt»: waiting for a receipt the head already has would route it to a re-run forever.
-  const redReceiptHeads = new Set((s.receipts ?? []).filter(r => r.tscExit === 1).map(r => `${r.pr}:${r.head}`));
+  // (tsc exit 1/2 or PREGATE-RED with measured tsc exit 0 — never blind 134/137) is a repair (pregate-red → fix the
+  // failing checks), not «awaiting a receipt»: waiting for a receipt the head already has would route it forever.
+  // Use the newest measured receipt per (pr, head) so a later same-head GREEN supersedes an earlier RED.
+  const latestMeasuredByPrHead = new Map<string, TpReceipt>();
+  for (const r of s.receipts ?? []) {
+    if (r.tscExit === null || !TSC_OWN_EXITS.includes(r.tscExit)) continue;
+    const key = `${r.pr}:${r.head}`;
+    const prev = latestMeasuredByPrHead.get(key);
+    if (!prev) { latestMeasuredByPrHead.set(key, r); continue; }
+    const nextMs = Date.parse(r.at);
+    const prevMs = Date.parse(prev.at);
+    if ((Number.isFinite(nextMs) ? nextMs : 0) >= (Number.isFinite(prevMs) ? prevMs : 0)) latestMeasuredByPrHead.set(key, r);
+  }
+  const redReceiptHeads = new Set(
+    [...latestMeasuredByPrHead.entries()].filter(([, r]) => isMeasuredRedReceipt(r)).map(([key]) => key),
+  );
   const openHeadByPr = new Map((s.openPrs ?? []).map(p => [p.pr, p.head] as const));
+  const redRepairPrs: number[] = [];
   const waiting = (s.awaitingPregate ?? []).filter(w => {
     const head = openHeadByPr.get(w.pr);
-    return !(head !== undefined && redReceiptHeads.has(`${w.pr}:${head}`));
+    if (head !== undefined && redReceiptHeads.has(`${w.pr}:${head}`)) {
+      redRepairPrs.push(w.pr);
+      return false;
+    }
+    return true;
   });
   if (s.awaitingPregate === null) unmeasured.push('awaiting-pregate');
   const waitMed = median(waiting.map(w => w.sinceMin));
@@ -855,7 +880,7 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   const lever = leverFor(binding, s, { hot, waiting, judgeReady, judgeReadiness, judgeVerdictSummary, stuckHands, stuckCardOwners, nowMs, ceiling });
   return {
     at: s.now,
-    measured: { lands: s.landsLastHour, greens: s.greensLastHour, targets: T, ceilingLandsPerH: ceiling, pipeline, tickMin: land?.avgTickMin ?? null, longestPhase: land?.longestPhase ?? null, ...(s.staleExcluded ? { staleExcluded: s.staleExcluded.length } : {}) },
+    measured: { lands: s.landsLastHour, greens: s.greensLastHour, targets: T, ceilingLandsPerH: ceiling, pipeline, tickMin: land?.avgTickMin ?? null, longestPhase: land?.longestPhase ?? null, ...(s.staleExcluded ? { staleExcluded: s.staleExcluded.length } : {}), ...(redRepairPrs.length ? { redRepairPrs } : {}) },
     chain,
     active,
     binding,
@@ -1127,6 +1152,7 @@ export function renderThroughputBlock(v: ThroughputVerdict, did: readonly Throug
   const recipe = recipeHintLine([{ source: 'pulse', value: v.binding.kind }, { source: 'pulse', value: v.lever.id }]);
   if (recipe) lines.push(recipe);
   for (const d of did) lines.push(`${d.status} ${d.key} (${d.evidence})`);
+  if (v.measured.redRepairPrs?.length) lines.push(`수리 분류 (current-head RED): ${ids(v.measured.redRepairPrs)}`);
   if (v.hotFiles.length) lines.push(`핫 파일: ${v.hotFiles.slice(0, 5).map(h => `${h.file} ${h.prs.map(p => `#${p}`).join(',')}`).join(' · ')}`);
   if (v.stuckHands && v.stuckHands.total > 0) lines.push(v.stuckHands.line);
   if (v.unmeasured.length) lines.push(`unmeasured: ${v.unmeasured.join(', ')}`);

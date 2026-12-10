@@ -8,6 +8,7 @@ import { loadHostTagSchema, tagError } from '../kit/resource-facts/host-tags.js'
 const POLICY: SsotPolicy = parseSsotPolicy(`version: 1
 ssot: { backend: gcp, project: sim-project-1, labels: { owner: op } }
 shell: { topic: shell-keys, cache_dir: .cache, keys: [ { name: FAKE_A_KEY, file: fake_a_key, aliases: ['cred:fake.api_key'] }, { name: FAKE_B_KEY, file: fake_b_key } ] }
+vault: { keys: [ { name: FAKE_EVENT_KEY } ] }
 `);
 
 function world(opts: { ssot?: Record<string, string>; local?: Record<string, string>; down?: string[]; stdin?: string; ssotLabels?: Record<string, Record<string, string>> } = {}) {
@@ -65,7 +66,7 @@ describe('secret ssot (SECRETS-SSOT-GCP)', () => {
   test('pull mirrors SSOT into the vault; dry-run writes nothing; output has no values', async () => {
     const w = world({ ssot: { FAKE_A_KEY: 'fake-a-v1\n' }, local: {} });
     const dry = await w.run('pull', '--dry-run');
-    expect(JSON.parse(dry.out)).toMatchObject({ wouldChange: ['FAKE_A_KEY'], absentInSsot: ['FAKE_B_KEY'] });
+    expect(JSON.parse(dry.out)).toMatchObject({ wouldChange: ['FAKE_A_KEY'], absentInSsot: ['FAKE_B_KEY', 'FAKE_EVENT_KEY'] });
     expect(w.local.size).toBe(0);
     const r = await w.run('pull');
     expect(w.local.get('FAKE_A_KEY')).toBe('fake-a-v1');
@@ -178,5 +179,26 @@ describe('failure lines (12-09 live: «pull failed» with no reason)', () => {
     expect(local.get('FAKE_B_KEY')).toBe('fake-v3');
     expect(JSON.parse(logs.at(-1)!)).toMatchObject({ rotated: 'FAKE_B_KEY', ssot: 'ok', mirror: 'ok', hostsError: 'ELANOUS_REGISTRY_DOWN' });
     expect(code).toBe(3);
+  });
+
+  test('SSOT-VAULT-KEYS: a vault-only key goes SSOT ⇄ mirror (push · pull · rotate · status) and is never written to a shell host', async () => {
+    const w = world({ local: { FAKE_EVENT_KEY: 'fake-event-v1' } });
+    const push = await w.run('push', '--names', 'FAKE_EVENT_KEY');
+    expect(push.code).toBe(0);
+    expect(w.ssot.get('FAKE_EVENT_KEY')).toBe('fake-event-v1');
+    expect(push.out).not.toContain('fake-event-v1');
+    const sync = await w.run('shell-sync', '--names', 'FAKE_EVENT_KEY');
+    expect(sync.code).toBe(2);
+    expect(sync.err).toContain('vault-only');
+    await w.run('shell-sync'); // all shell keys: the vault key is not among them
+    expect([...w.files.keys()].some((f) => f.includes('event'))).toBe(false);
+    const w2 = world({ stdin: 'fake-event-v2\n' });
+    const rot = await w2.run('rotate', 'FAKE_EVENT_KEY');
+    expect(JSON.parse(rot.out)).toMatchObject({ rotated: 'FAKE_EVENT_KEY', hosts: [] });
+    expect(w2.local.get('FAKE_EVENT_KEY')).toBe('fake-event-v2');
+    expect(w2.files.size).toBe(0);
+    const st = JSON.parse((await w2.run('status', '--json')).out) as Array<{ name: string; scope?: string; mirror: string; hosts: Record<string, string> }>;
+    expect(st.find((r) => r.name === 'FAKE_EVENT_KEY')).toMatchObject({ scope: 'vault-only', mirror: 'same', hosts: {} });
+    expect(() => parseSsotPolicy('version: 1\nssot: { backend: gcp, project: sim-project-1 }\nshell: { topic: t, cache_dir: .cache, keys: [ { name: A, file: a } ] }\nvault: { keys: [ { name: A } ] }')).toThrow(/duplicate/);
   });
 });

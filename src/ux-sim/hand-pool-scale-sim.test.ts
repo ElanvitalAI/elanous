@@ -74,25 +74,26 @@ describe('scene 2 · the cells run out → the pool shrinks only after the retur
 
 describe('scene 3 · the day budget stops the growth', () => {
   test('hands opened today use the budget; the next up is blocked budget, not opened', async () => {
-    const w = new World(20);
-    // 20 live hands (HAND-01…20) opened by the scale at 00:00 and still open at 20:15 = 20 × 20.25 h × $1.5 = $607.50 — the YAML day budget is $600.
-    w.now = new Date(2026, 10, 29, 20, 0).getTime();
+    const w = new World(26);
+    // 26 live hands (HAND-01…26) opened by the scale at 00:00 and still open at 23:15 = 26 × 23.25 h × $1.5 = $906.75 — the YAML day budget is $900.
+    w.now = new Date(2026, 10, 29, 23, 0).getTime();
     for (const seat of w.hands.keys()) w.facts.push({ ts: iso(new Date(2026, 10, 29, 0, 0).getTime()), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
     for (let m = 0; m <= 15; m += 5) { w.demand(120); if (m < 15) w.tick(5); }
     const p = w.plan();
     expect(p.up).toBe(0);
     expect(p.blocked).toBe('budget');
-    expect(p.spentTodayUsd).toBe(607.5);
+    expect(p.spentTodayUsd).toBe(906.75);
   });
 
-  test('the rest of the day is reserved: 26 open hands at 09:15 commit $585 of $600 → no 27th hand (a hand to midnight = 14.75 h × $1.5 = $22.13)', async () => {
-    const w = new World(26);
-    for (const seat of w.hands.keys()) w.facts.push({ ts: iso(w.now), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
+  test('working hands burn to midnight: 26 WORKING hands since 00:00 at 09:15 project $936 of $900 → no 27th hand (a hand to midnight = 14.75 h × $1.5 = $22.13)', async () => {
+    const w = new World(0);
+    for (let i = 0; i < 26; i++) w.addHand('working', `C-${i}`);
+    for (const seat of w.hands.keys()) w.facts.push({ ts: iso(new Date(2026, 10, 29, 0, 0).getTime()), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
     for (let m = 0; m <= 15; m += 5) { w.demand(120); if (m < 15) w.tick(5); }
     const p = w.plan();
     expect(p.up).toBe(0);
     expect(p.blocked).toBe('budget');
-    expect(p.why).toBe('준비 120 ÷ 쉬는 손 26 = 4.62 (목표 2) — 오늘 $9.75 · 자정까지 예약 $585 + 손 하나 $22.13 > 하루 예산 $600');
+    expect(p.why).toBe('준비 120 ÷ 쉬는 손 0 = 120 (목표 2) — 페이스 경보: 오늘 $360.75 · 소진 $39/h(일하는 손 26 · 쉬는 손 0은 1h 뒤 축소) → 자정 예상 $936 + 손 하나 $22.13 > 하루 예산 $900');
   });
 
   test('carry-over: a hand the scale opened yesterday 22:00 and still running is charged today; one whose pane is gone is not', async () => {
@@ -168,5 +169,47 @@ describe('scene 5 · usage anomalies (coordinator note 12:1x)', () => {
     expect(incidents.filter(f => f.kind === 'working-without-cell').map(f => f.seat))
       .toEqual(['HAND-01', 'HAND-02', 'HAND-03', 'HAND-04']);
     expect(w.log.filter(line => line.includes('working-without-cell'))).toEqual([]);
+  });
+});
+
+describe('scene 6 · HAND-BUDGET-PACE-PROJECTION — the day budget follows the burn, not a reservation of every open hand', () => {
+  // 03:00 local · 24 hands opened by the scale at 00:00: 9 closed at 02:40 (panes gone) · 15 live = 9 WORKING + 6 idle.
+  // spent = 15 × 3 h × $1.5 ($67.50) + 9 × 2.667 h × $1.5 ($36) = $103.50 · hours to midnight 21.
+  const night = (workingLive: number, idleLive: number, gone: number) => {
+    const midnight = new Date(2026, 11, 10, 0, 0).getTime();
+    const w = new World(0, midnight + 2 * 3_600_000 + 45 * 60_000);
+    for (let i = 0; i < workingLive; i++) w.addHand('working', `C-${i}`);
+    for (let i = 0; i < idleLive; i++) w.addHand('idle');
+    for (const seat of w.hands.keys()) w.facts.push({ ts: iso(midnight), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
+    for (let i = 0; i < gone; i++) {
+      const seat = `HAND-G${i}`;
+      w.facts.push({ ts: iso(midnight), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
+      w.facts.push({ ts: iso(midnight + 160 * 60_000), type: 'hand', seat, state: 'closed', ref: `pane-${seat}`, source: 'hand-pool' });
+    }
+    for (let m = 0; m <= 15; m += 5) { w.demand(347); if (m < 15) w.tick(5); }
+    return w;
+  };
+
+  test('03:00 · $103.50 spent · 9 working × $1.5/h × 21 h + 6 idle × 1 h shrink → $396 projected → +4 (before: 15 open × 21 h reserved = $576 + $31.50 > the old $600 → blocked)', async () => {
+    const w = night(9, 6, 9);
+    const p = w.plan();
+    expect(p.spentTodayUsd).toBe(103.5);
+    expect(p.blocked).toBeUndefined();
+    expect(p.up).toBe(4);
+    await w.apply(p, new Set([...w.hands.keys()]));
+    expect(w.log.filter((l) => l.startsWith('open'))).toEqual(['open HAND-16', 'open HAND-17', 'open HAND-18', 'open HAND-19']);
+  });
+
+  test('a real burn spike — 28 hands WORKING at 03:00 → $126 + 28 × $31.50 = $1008 projected > $900 → blocked budget with the pace alarm', async () => {
+    const p = night(28, 0, 0).plan();
+    expect(p.up).toBe(0);
+    expect(p.blocked).toBe('budget');
+    expect(p.why).toBe('준비 347 ÷ 쉬는 손 0 = 347 (목표 2) — 페이스 경보: 오늘 $126 · 소진 $42/h(일하는 손 28 · 쉬는 손 0은 1h 뒤 축소) → 자정 예상 $1008 + 손 하나 $31.5 > 하루 예산 $900');
+  });
+
+  test('near the cap the projection opens only what fits: 22 working at 03:00 → $99 + $693 = $792 → +3 ($31.50 each)', async () => {
+    const p = night(22, 0, 0).plan();
+    expect(p.up).toBe(3);
+    expect(p.why).toContain('(daily budget $900)');
   });
 });

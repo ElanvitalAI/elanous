@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-PARK-RESUME": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "RAIL-PARK-RESUME-1: registered rail service handlers keep failed work, treat a replay as a duplicate, and hold input outside the parked position."
+    }
+  }
+}

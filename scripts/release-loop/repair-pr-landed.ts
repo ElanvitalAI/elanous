@@ -269,7 +269,7 @@ function appendMergedEvidence(existing: string | undefined, pr: number): string 
  */
 export async function reconcileMergedLandRepairCells(
   deps: ReconcileMergedRepairCellsDeps,
-  opts: { readonly live?: boolean } = {},
+  opts: { readonly live?: boolean; readonly startAfterPr?: number } = {},
 ): Promise<ReconcileMergedRepairCellsResult> {
   const live = opts.live !== false;
   let board: { readonly version: string; readonly items: readonly OpenRepairCell[] } | null;
@@ -296,10 +296,20 @@ export async function reconcileMergedLandRepairCells(
   const outcomes: ReconcileRepairCellOutcome[] = [];
   const closed: ReconcileRepairCellOutcome[] = [];
 
-  for (const item of board.items) {
-    if (item.status !== 'yellow' && item.status !== 'red') continue;
-    const pr = parseRepairPrNumber(item.id);
-    if (pr === null) continue;
+  const pending = board.items.filter(item => (item.status === 'yellow' || item.status === 'red') && parseRepairPrNumber(item.id) !== null);
+  const after = opts.startAfterPr;
+  const cursorIndex = after === undefined ? -1 : pending.findIndex(item => parseRepairPrNumber(item.id) === after);
+  // The last examined cell may have been closed and removed from the board. Continue
+  // at the next greater PR instead of restarting at the front of a stable open list.
+  const nextIndex = after === undefined || cursorIndex >= 0 ? -1 : pending.reduce((best, item, index) => {
+    const number = parseRepairPrNumber(item.id)!;
+    const previous = best < 0 ? Infinity : parseRepairPrNumber(pending[best]!.id)!;
+    return number > after && number < previous ? index : best;
+  }, -1);
+  const pivot = cursorIndex >= 0 ? (cursorIndex + 1) % pending.length : Math.max(0, nextIndex);
+  const ordered = pivot > 0 ? [...pending.slice(pivot), ...pending.slice(0, pivot)] : pending;
+  for (const item of ordered) {
+    const pr = parseRepairPrNumber(item.id)!;
     const status = await readPr(pr);
     const prState = status?.state?.trim().toUpperCase() ?? '';
     if (prState === 'MERGED') {

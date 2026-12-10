@@ -3,14 +3,16 @@ import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 // `rev-list HEAD --not --remotes` patched 6~7 default-branch commits as the capsule's). Real git in a temp repo.
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { loadWorkerFleetPolicy } from './fleet.js';
+import { createWorkerFleet, loadWorkerFleetPolicy, type FleetDriverPolicy } from './fleet.js';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
-import type { FleetDriverPolicy } from './fleet.js';
+
 
 test('process tree RSS includes descendants, excludes siblings and preserves missing root', () => {
   const snapshot = '  30 20 300\n 10 1 100\n 20 10 200\n 40 1 400\n';
@@ -41,6 +43,100 @@ test('graph result exposes its verified output PR, not a reference in detail', a
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+
+test('stop terminates the child process group and cleanup removes its capsule worktree', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'capsule-stop-tree-'));
+  const marker = join(repo, 'pids.json');
+  let pids: number[] = [];
+  const policy: FleetDriverPolicy = {
+    id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
+    collectTailLines: 5, defaultRuntime: 'sh',
+    runtimes: { sh: ['node', '-e', `const fs=require('node:fs');const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});const file=${JSON.stringify(marker)};const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify([process.pid,c.pid]));fs.renameSync(tmp,file);setInterval(()=>{},1000);`, '{goal}'] },
+    cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
+  };
+  try {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    const driver = createChildHarnessFleetDriver(realChildHarnessHost, { salvagePushPolicy: null, afterDone: null });
+    const capsule = await driver.spawn({ goal: marker, owner: 'test', params: { repo } }, policy, () => {});
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(10);
+    expect(existsSync(marker)).toBe(true);
+    pids = JSON.parse(readFileSync(marker, 'utf8')) as number[];
+    expect(pids).toHaveLength(2);
+
+    await driver.stop(capsule.ref, 'SIGINT test');
+    const stoppedBy = Date.now() + 5_000;
+    let groupGone = false;
+    while (Date.now() < stoppedBy) {
+      try { process.kill(-pids[0]!, 0); } catch { groupGone = true; break; }
+      await Bun.sleep(20);
+    }
+    expect(groupGone).toBe(true);
+
+    const cleanup = await driver.cleanup!(capsule.ref, policy);
+    expect(cleanup.removed.length).toBe(1);
+    expect(existsSync(join(repo, '.worktrees', 'capsule', capsule.ref))).toBe(false);
+  } finally {
+    if (pids[0]) { try { process.kill(-pids[0], 'SIGKILL'); } catch { /* already stopped */ } }
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('fleet batch SIGINT stops two live harness process trees and removes both capsule worktrees', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'fleet-batch-sigint-tree-'));
+  const markers = [join(repo, 'one.json'), join(repo, 'two.json')];
+  const pids: number[] = [];
+  const base = loadWorkerFleetPolicy();
+  const driverPolicy: FleetDriverPolicy = {
+    ...base.drivers['child-harness']!, defaultRuntime: 'sh',
+    runtimes: { sh: ['node', '-e', `const fs=require('node:fs');const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});const prompt=process.argv.slice(1).join(' ');const marker=${JSON.stringify(markers)}.find(x=>prompt.includes(x));if(!marker)throw new Error('marker goal missing from prompt');fs.writeSync(1,JSON.stringify({reply:'working',sessionId:'test-session'})+'\\n');const tmp=marker+'.tmp';fs.writeFileSync(tmp,JSON.stringify([process.pid,c.pid]));fs.renameSync(tmp,marker);;setInterval(()=>{},1000);`, '{goal}'] },
+    workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
+  };
+  const driver = createChildHarnessFleetDriver(realChildHarnessHost, { salvagePushPolicy: null, afterDone: null });
+  const fleetPolicy = { ...base, drivers: { ...base.drivers, 'child-harness': driverPolicy } };
+  const fleet = createWorkerFleet({ store: new WorkerRegistryStore(':memory:'), drivers: [driver], policy: fleetPolicy });
+  const controller = new AbortController();
+  let abortScheduled = false;
+  try {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    const startedAt = Date.now();
+    const result = await runFleetBatch({
+      goals: markers.map((goal, i) => ({ id: `h${i + 1}`, goal })), kind: 'child-harness', owner: 'test', params: { repo },
+      fleet, host: { hostname: 'test', totalRamMb: 32_768, freeRamMb: 32_768, cpus: 32 },
+      policy: loadFleetBatchPolicy(), signal: controller.signal,
+      sleep: async (ms) => {
+        if (markers.every(existsSync) && !abortScheduled) {
+          abortScheduled = true;
+          await Bun.sleep(10); // let the parent consume both JSON session lines before stopping the live children
+          controller.abort(new Error('SIGINT test'));
+        }
+        await Bun.sleep(Math.min(ms, 10));
+      },
+    });
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(result.envelopes).toHaveLength(2);
+    expect(result.envelopes.map((e) => ({ state: e.state, summary: e.summary.split(' · ')[0] }))).toEqual([{ state: 'stopped', summary: 'batch stopped' }, { state: 'stopped', summary: 'batch stopped' }]);
+    expect(result.worktreesLeft).toBe(0);
+    for (const marker of markers) {
+      const tree = JSON.parse(readFileSync(marker, 'utf8')) as number[];
+      expect(tree).toHaveLength(2);
+      pids.push(...tree);
+      const until = Date.now() + 3_000;
+      let gone = false;
+      while (Date.now() < until) {
+        try { process.kill(-tree[0]!, 0); } catch { gone = true; break; }
+        await Bun.sleep(20);
+      }
+      expect(gone).toBe(true);
+      expect(existsSync(join(repo, '.worktrees', 'capsule', `h${markers.indexOf(marker) + 1}`))).toBe(false);
+    }
+  } finally {
+    for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* already stopped */ } }
+    rmSync(repo, { recursive: true, force: true });
+  }
+}, 20_000);
 
 test('graph child receives the policy verify_how in its goal file', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'child-brief-'));
@@ -148,7 +244,7 @@ test('fleet ask preserves a goal with one non-empty verify_how block', async () 
   expect(ask.goal).toBe(`${original}\n`);
 });
 
-test('stale remotes: salvage patches = the capsule commits only (2), not the default-branch commits after the stale ref', async () => {
+test('stale remotes: salvage patches = capsule commits only; failed salvage push keeps the capsule for autopsy', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'capsule-salvage-'));
   try {
     git(repo, 'init', '-q', '-b', 'main');
@@ -166,8 +262,9 @@ test('stale remotes: salvage patches = the capsule commits only (2), not the def
     const c = await d.cleanup!(s.ref, policy);
     const patches = c.salvaged.filter((f) => f.endsWith('.patch'));
     expect(patches.length).toBe(2);
-    expect(c.removed.length).toBe(1);
-    expect(existsSync(join(repo, '.worktrees', 'capsule', s.ref))).toBe(false);
+    expect(c.kept).toHaveLength(1);
+    expect(c.kept![0]!.reason).toContain('salvage push failed');
+    expect(existsSync(join(repo, '.worktrees', 'capsule', s.ref))).toBe(true);
     expect(readdirSync(join(repo, '.worktrees', 'capsule-salvage', s.ref)).filter((f) => f.endsWith('.patch')).length).toBe(2);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });

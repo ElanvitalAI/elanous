@@ -1,0 +1,23 @@
+# L-DOCTOR-BRAIN-TIMEOUT — 병목 의사 두뇌 노드가 레시피 시한을 넘겨 런 실패 · 재시도 폭주 · last-tick 은 옛 진단을 새것처럼 보임
+schema: recipe/1
+id: L-DOCTOR-BRAIN-TIMEOUT
+title: "병목 의사가 두뇌에서 시한 초과 — 재시도 폭주 · 옛 진단이 살아 있는 것처럼 보임"
+signals:
+  - { source: log, match: "ended at brain" }
+  - { source: log, match: "brain-failed" }
+  - { source: log, match: "tick-incomplete" }
+words: ["병목 의사", "bottleneck doctor", "두뇌 시한", "brain budget", "ACP 걸림", "degraded"]
+check:
+  - "eln loop trigger fires bottleneck-doctor"
+device:
+  state: present
+  name: "chooseWithin — 두뇌 물음마다 남은 예산과 경주 · 답 없으면 결정적 1순위 + brain-failed · observe 도장은 tick-incomplete (BD-BRAIN-BUDGET · cos-capacity doctor.brain_budget_ms)"
+  evidence: "src/kit/bottleneck-doctor/index.ts"
+manual:
+  - "fires 의 실패 사유가 «ended at brain» 이면 두뇌 예산(cos-capacity doctor.brain_budget_ms)을 레시피 시한보다 작게 — 런은 결정적으로 이어간다"
+  - "last-tick 의 at 대신 report_at · degraded 를 읽는다 — 옛 cause 를 지금 병목으로 읽지 않는다"
+owner: "COS"
+lesson: "두뇌가 못 답하면 결정적으로라도 끝내야 한다 — 런 실패는 재시도로 예약 슬롯을 굶긴다"
+source:
+  date: "2026-12-10"
+  refs: ["#45024"]

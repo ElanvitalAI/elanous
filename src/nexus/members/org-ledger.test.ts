@@ -32,6 +32,35 @@ function registerMember(
 }
 
 describe('ENT-ORG-LEDGER', () => {
+  test('preserves and updates a legacy organization across migration and reopen', () => {
+    const dbPath = tempDbPath('ent-org-legacy-roundtrip-');
+    const legacy = new Database(dbPath, { create: true });
+    legacy.exec(`
+      CREATE TABLE orgs (
+        id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
+        plan TEXT NOT NULL, status TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      INSERT INTO orgs VALUES ('org-old', 'old-org', 'Old Org', 'enterprise-trial', 'active', 'admin', '2026-12-01T00:00:00.000Z');
+    `);
+    legacy.close();
+
+    const store = createMemberStore({ path: dbPath });
+    try {
+      expect(store.getOrg('old-org')?.id).toBe('org-old');
+      expect(store.updateOrgPlan('org-old', 'enterprise-paid')?.plan).toBe('enterprise-paid');
+      expect(store.createOrg({ slug: 'new-org', displayName: 'New Org', createdBy: 'admin' }).slug).toBe('new-org');
+    } finally {
+      store.close();
+    }
+    const reopened = createMemberStore({ path: dbPath });
+    try {
+      expect(reopened.getOrg('old-org')?.plan).toBe('enterprise-paid');
+      expect(reopened.getOrg('new-org')?.displayName).toBe('New Org');
+    } finally {
+      reopened.close();
+    }
+  });
+
   test('migrates all four org tables on both fresh and pre-existing member databases without touching legacy rows', () => {
     const dbPath = tempDbPath('ent-org-migrate-');
 

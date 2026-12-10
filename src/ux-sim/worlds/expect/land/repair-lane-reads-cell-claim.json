@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/REPAIR-LANE-READS-CELL-CLAIM": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "selectTargets, repairRun, and liveRepair read the nexus cell-writer lease ledger, skip active LAND-REPAIR-<PR> claims with fleet-claimed <seat> on the repair board, re-admit expired/dead-PID/released leases, and fail open with an observation line when missing/corrupt."
+    }
+  }
+}

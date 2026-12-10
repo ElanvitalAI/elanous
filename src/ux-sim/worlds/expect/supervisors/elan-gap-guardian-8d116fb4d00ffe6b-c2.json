@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-GAP-GUARDIAN-8D116FB4D00FFE6B-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 ELAN-GAP-GUARDIAN-8D116FB4D00FFE6B-C2",
+      "reason": "The existing proof passes in an isolated CLI and a pulse without a converge port offers no converge action."
+    }
+  }
+}

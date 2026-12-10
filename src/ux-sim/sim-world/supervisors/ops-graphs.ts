@@ -10,8 +10,8 @@
 //                           resumed by run id from update-all → done · install ran once · lock released.
 //   OPS-GRAPH-HOST-DOWN   — codex-mirror: one host down (push rc 2) → partial → one incident to GUARDIAN · profiles and grok still run ·
 //                           done · unreachable hosts skipped by the probe are not an alarm.
-//   OPS-GRAPH-LAND-RIGHTS — direct-land by TRAIN-MANAGER · TC · GUARDIAN: every guard runs, merge is denied (never executed) → incident
-//                           → stopped · OP · CLAUDE-OP · CROWN → merge once → done.
+//   OPS-GRAPH-LAND-RIGHTS — direct-land by TC · GUARDIAN · DSP: nothing runs (run rights), merge never executed → incident → stopped ·
+//                           OP · CLAUDE-OP · CROWN · land-train (→ TRAIN-MANAGER) → merge once → done.
 //   OPS-CENSUS            — registered scripts only → 0 incidents (오경보 0) · one unregistered → one incident owner GUARDIAN · mail
 //                           GUARDIAN · fan-out OP · proposed owner in the detail · next tick merges (no second mail) · registered → resolved.
 // Seeds vary hosts, PR numbers and the failing step. Expectations are literals (rule 11).
@@ -95,8 +95,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (!existsSync(join(u.root, 'ops-graphs', 'rail.done')) || existsSync(join(u.root, 'ops-graphs', 'locks', 'rail'))) return fail('rail-done-lock', `seed ${seed}`);
         const wl = world({ 'batch-receipt': [{ rc: seed % 2 ? 0 : 3 }] });
         const land = await runGraph(GRAPH('direct-land'), { quiet: true, input: landInput(seed), deps: deps(u, wl) });
-        const want = seed % 2 ? ['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'waiver', 'hold-check', 'merge']
-          : ['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'merge'];
+        const want = seed % 2 ? ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']
+          : ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch'];
         if (land.status !== 'done' || !same(wl.nodes(), want)) return fail('direct-land', `seed ${seed}: ${land.status} ${JSON.stringify(wl.nodes())}`);
         const merge = wl.calls.find(c => c.node === IRREVERSIBLE_NODE)!;
         if (merge.env.OPS_IN_PR !== String(41300 + seed)) return fail('merge-input', `seed ${seed}: ${merge.env.OPS_IN_PR}`);
@@ -193,17 +193,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'OPS-GRAPH-LAND-RIGHTS',
-    title: 'direct-land: TRAIN-MANAGER · TC · GUARDIAN → merge denied, never executed → incident → stopped · OP · CLAUDE-OP · CROWN → merge once → done',
+    title: 'direct-land: TC · GUARDIAN · DSP → nothing runs, merge never executed → incident → stopped · OP · CLAUDE-OP · CROWN · land-train → merge once → done',
     async run(ctx) {
       for (const seed of seeds(ctx)) {
-        const denied = ['TRAIN-MANAGER', 'TC', 'GUARDIAN'][seed % 3]!; const allowed = ['OP', 'CLAUDE-OP', 'CROWN'][seed % 3]!;
+        const denied = ['TC', 'GUARDIAN', 'DSP'][seed % 3]!; const allowed = ['OP', 'CLAUDE-OP', 'CROWN', 'land-train'][seed % 4]!;
         const u = universe(ctx, 'rights-no', seed, denied); const w = world();
         const run = await runGraph(GRAPH('direct-land'), { quiet: true, input: landInput(seed), deps: deps(u, w) });
-        if (denied === 'TRAIN-MANAGER') {
-          if (run.status !== 'failed' || w.nodes().includes(IRREVERSIBLE_NODE) || !w.nodes().includes('hold-check')) return fail('denied-path', `seed ${seed}: ${run.status} ${JSON.stringify(w.nodes())}`);
-          const merge = rows(u, 'direct-land').find(r => r.nodeId === IRREVERSIBLE_NODE);
-          if (merge?.outcome !== 'denied' || merge.actor !== 'TRAIN-MANAGER') return fail('denied-row', `seed ${seed}: ${JSON.stringify(merge)}`);
-        } else if (run.status !== 'failed' || w.calls.length !== 0) return fail('run-rights', `seed ${seed}: ${denied} ran ${JSON.stringify(w.nodes())}`);
+        if (run.status !== 'failed' || w.calls.length !== 0) return fail('run-rights', `seed ${seed}: ${denied} ran ${JSON.stringify(w.nodes())}`);
+        if (rows(u, 'direct-land')[0]?.outcome !== 'denied') return fail('denied-row', `seed ${seed}: ${JSON.stringify(rows(u, 'direct-land')[0])}`);
         if (!same(u.incidents, [{ key: `direct-land-stop:${run.runId}`, owner: 'TRAIN-MANAGER' }])) return fail('denied-incident', `seed ${seed}: ${JSON.stringify(u.incidents)}`);
         const u2 = universe(ctx, 'rights-ok', seed, allowed); const w2 = world();
         const ok = await runGraph(GRAPH('direct-land'), { quiet: true, input: landInput(seed), deps: deps(u2, w2) });

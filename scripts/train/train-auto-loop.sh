@@ -200,6 +200,22 @@ while :; do
     if [[ ! -f $ASSIGN_FILE ]]; then sleep 5; continue; fi
     ASSIGN_RUNNING=$ASSIGN_FILE.running
     mv "$ASSIGN_FILE" "$ASSIGN_RUNNING" 2>/dev/null || { sleep 2; continue; }
+    # Keep the authoritative assignment and every queue row on a stalled tick.
+    guard_tick(){
+      python3 "$TRAIN_SOURCE_ROOT/scripts/train/train-serve-watchdog.py" \
+        --stall-sec "${TRAIN_SERVE_STALL_SEC:-7200}" --assignment "$ASSIGN_RUNNING" \
+        --queue "$Q" --memory "$MEMORY" --base "$B" --run-id "$RID" -- "$@"
+    }
+    stall_exit(){
+      if [[ $1 == 75 ]]; then
+        log "train.serve-stall run=$RID assignment=$ASSIGN_RUNNING queue retained"
+        release_claim manager-stall
+        # The manager treats .running as busy forever; return this tick to the
+        # pending slot so the supervisor's restarted worker can retry it.
+        mv "$ASSIGN_RUNNING" "$ASSIGN_FILE" || { log "train.serve-stall assignment recovery failed"; exit 75; }
+        exit 75
+      fi
+    }
     stage=$(jq -r '.stage // empty' "$ASSIGN_RUNNING")
     B=$(jq -r '.base // empty' "$ASSIGN_RUNNING")
     RID=$(jq -r '.runId // empty' "$ASSIGN_RUNNING")
@@ -239,7 +255,8 @@ PYASSIGN
         '$HOME/'*) sync_script="$HOME/${sync_script#'$HOME/'}" ;;
         '~/'*) sync_script="$HOME/${sync_script#'~/'}" ;;
       esac
-      sync_out=$(bash "$sync_script" 2>&1); sync_rc=$?
+      sync_out=$(guard_tick bash "$sync_script" 2>&1); sync_rc=$?
+      stall_exit "$sync_rc"
       sync_sha=${sync_out##*sha=}
       if [[ $sync_rc -ne 0 || $sync_out != "$HOST-main-sync ok sha="* || $sync_sha != $B ]]; then
         log "manager pre-dispatch bundle sync not ready rc=$sync_rc output=${sync_out[1,100]} selectedBase=${B[1,12]} synced=${sync_sha[1,12]} · assignment retained"
@@ -268,8 +285,9 @@ PY
          '.gateProfile == $profile and .trainAlwaysRatchets.status == "passed" and .trainAlwaysRatchets.exitCode == 0' \
          "$PREFLIGHT_SUMMARY" >/dev/null 2>&1; then
       row_head=$(jq -r --arg pr "${prs[1]}" '.heads[$pr]' "$ASSIGN_RUNNING")
-      zsh "$LS" "$RID" "${prs[1]}" "$row_head" "${B[1,12]}" "$HOST" "$PREFLIGHT_SUMMARY" > $A.log 2>&1
+      guard_tick zsh "$LS" "$RID" "${prs[1]}" "$row_head" "${B[1,12]}" "$HOST" "$PREFLIGHT_SUMMARY" > $A.log 2>&1
       rc=$?
+      stall_exit "$rc"
       record_express_land "${prs[1]}" "$row_head" "$RID" "$PREFLIGHT_SUMMARY" "$rc"
     else
       opts=()
@@ -282,15 +300,17 @@ PY
       elif [[ $stage == group && ${#prs} -eq 1 ]]; then
         opts=(--express)  # OP 11-03 19:4x 1건짜리 group = 단독 급행(train-batch limit 1 규칙)
       fi
-      python3 $TB --live --op-watching --authorize $auth --queue $Q --repo $REPO --base $B --limit ${#prs} --host $HOST \
+      guard_tick python3 $TB --live --op-watching --authorize $auth --queue $Q --repo $REPO --base $B --limit ${#prs} --host $HOST \
         --artifacts $A --land-single $LS --side-main $B --run-id $RID --shards $SHARDS --gate-timeout 3600 \
         --exclude "$EX" --lock $BL --retry-host $RETRY_HOST $opts > $A.log 2>&1
       rc=$?
+      stall_exit "$rc"
       if [[ $stage == express && $rc == 0 && $(jq -r '.status // empty' "$A/preflight-result.json" 2>/dev/null) == passed ]]; then
         row_head=$(jq -r --arg pr "${prs[1]}" '.heads[$pr]' "$ASSIGN_RUNNING")
         summary=$(jq -r '.summary // empty' "$A/preflight-result.json")
-        zsh "$LS" "$RID" "${prs[1]}" "$row_head" "${B[1,12]}" "$HOST" "$summary" >> $A.log 2>&1
+        guard_tick zsh "$LS" "$RID" "${prs[1]}" "$row_head" "${B[1,12]}" "$HOST" "$summary" >> $A.log 2>&1
         rc=$?
+        stall_exit "$rc"
         record_express_land "${prs[1]}" "$row_head" "$RID" "$summary" "$rc"
       fi
     fi

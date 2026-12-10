@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-RAISE-OWNER-ROUTE-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 HAND-RAISE-OWNER-ROUTE-2",
+      "reason": "Direct delivery reaches the original restriction sender. TC, COS, and DSP acknowledgments and automated replies leave the hand pending."
+    }
+  }
+}

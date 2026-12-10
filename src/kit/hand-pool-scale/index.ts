@@ -46,6 +46,9 @@ export interface HandPoolScalePolicy {
   readonly incidentEveryMin: number;
   /** lanes.hands.readback_min — a hand opened this long ago with no first turn is closed and quarantined. */
   readonly readbackMin: number;
+  /** HAND-BUDGET-PER-PROVIDER-COST — hand_pool.provider_usd_per_hand_hour: $/hand-hour per provider (subscription = 0 ·
+   *  billed = its rate). A hand whose provider is unknown or not listed costs the lane rate (lanes.hands · the old single rate). */
+  readonly providerUsdPerHandHour?: Readonly<Record<string, number>>;
 }
 
 /** Parse the policy document (the whole burst-actuators.yaml object). Missing / invalid values throw — no invented numbers. */
@@ -73,10 +76,30 @@ export function parseHandPoolScalePolicy(doc: unknown): HandPoolScalePolicy {
     workingWithoutCellMin: num(hp, 'working_without_cell_min', 'hand_pool.working_without_cell_min', 1),
     incidentEveryMin: num(hp, 'incident_every_min', 'hand_pool.incident_every_min', 1),
     readbackMin: num(hands, 'readback_min', 'lanes.hands.readback_min', 1),
+    providerUsdPerHandHour: providerRates(hp?.provider_usd_per_hand_hour),
   };
   if (policy.minHands > policy.maxHands) throw new Error('burst-actuators policy: hand_pool.min_hands above max_hands');
   if (policy.sampleMaxAgeMin > policy.sustainUpMin) throw new Error('burst-actuators policy: hand_pool.sample_max_age_min above sustain_up_min');
   return policy;
+}
+
+/** hand_pool.provider_usd_per_hand_hour — absent = {} (every hand at the lane rate) · a non-map or a bad rate throws. */
+function providerRates(raw: unknown): Readonly<Record<string, number>> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('burst-actuators policy: invalid hand_pool.provider_usd_per_hand_hour');
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`burst-actuators policy: invalid hand_pool.provider_usd_per_hand_hour.${k}`);
+    out[k.trim().toLowerCase()] = v;
+  }
+  return out;
+}
+
+/** $/hand-hour of one opened hand: its provider's rate when the policy lists it, else the lane rate (unknown provider ·
+ *  an old row without one · a provider the table does not name — the conservative single rate, as before). */
+export function handHourRate(o: Pick<OpenedHand, 'provider'>, laneRateUsd: number, rates: Readonly<Record<string, number>> = {}): number {
+  const key = o.provider?.trim().toLowerCase();
+  return key && Object.prototype.hasOwnProperty.call(rates, key) ? rates[key]! : laneRateUsd;
 }
 
 // ── the pool's own rows on the fed-state ledger (type hand) ─────────────────────────────────────────────────────────
@@ -101,17 +124,23 @@ export function demandSamples(facts: readonly Fact[]): DemandSample[] {
 /** Ready cells per idle hand (no idle hand = the ready count itself — one hand would face all of them). */
 export const readyPerIdle = (s: Pick<DemandSample, 'ready' | 'idle'>): number => s.ready / Math.max(1, s.idle);
 
-export interface OpenedHand { readonly seat: string; readonly pane: string; readonly at: number; readonly closedAt?: number; readonly firstTurnFailed?: boolean }
+export interface OpenedHand { readonly seat: string; readonly pane: string; readonly at: number; readonly closedAt?: number; readonly firstTurnFailed?: boolean;
+  /** HAND-BUDGET-PER-PROVIDER-COST — the provider the opener launched it on (opened row `provider`) · or the one its live pane's
+   *  observed model names unambiguously (settleOpened) · absent = unknown → the lane rate. */
+  readonly provider?: string }
 
 /** Hands this scale opened (opened rows by source hand-pool) with their close / first-turn-failed rows. */
 export function openedHands(facts: readonly Fact[]): OpenedHand[] {
-  const out: Array<{ seat: string; pane: string; at: number; closedAt?: number; firstTurnFailed?: boolean }> = [];
+  const out: Array<{ seat: string; pane: string; at: number; closedAt?: number; firstTurnFailed?: boolean; provider?: string }> = [];
   for (const f of facts) {
     if (f.type !== 'hand' || !f.seat || f.source !== HAND_POOL_SOURCE) continue;
     const seat = up(f.seat); const t = tsOf(f);
-    if (f.state === 'opened') out.push({ seat, pane: f.ref ?? '', at: t });
+    if (f.state === 'opened') out.push({ seat, pane: f.ref ?? '', at: t, ...(typeof f.provider === 'string' && f.provider ? { provider: f.provider } : {}) });
     else if (f.state === 'closed' || f.state === 'first-turn-failed') {
-      const open = [...out].reverse().find((o) => o.seat === seat && o.closedAt === undefined);
+      // HAND-POOL-FTF-BY-PANE (12-10 22:2x KST): one seat holds several opened panes (HAND-04 · 3 panes) — a row with a pane ref
+      // closes THAT pane. Matching by seat alone hung every row on the newest pane, so the older two were re-checked and recorded
+      // first-turn-failed again every tick (34 rows in 3 h) → the impl stage read 86 % losses and shrank its cap 8 → 1.
+      const open = [...out].reverse().find((o) => o.seat === seat && o.closedAt === undefined && (!f.ref || !o.pane || o.pane === f.ref));
       if (!open) continue;
       if (f.state === 'first-turn-failed') open.firstTurnFailed = true;
       if (f.state === 'closed') open.closedAt = t;
@@ -188,7 +217,9 @@ export function usageSessions(events: readonly WorkEvent[], released: readonly P
 /** A live pool hand (src/seat/hand-pool.ts HandPoolEntry, the fields this kit reads). */
 export interface PoolHand { readonly seat: string; readonly home: string; readonly state: 'idle' | 'working' | 'no-pane'; readonly cell?: string; readonly since?: number; readonly pane?: string;
   /** working: the coordinator whose claim put it on the cell (hand-pool.ts scope) — the incident's fallback addressee. */
-  readonly scope?: string; readonly heartbeatAt?: number }
+  readonly scope?: string; readonly heartbeatAt?: number;
+  /** The pane's OBSERVED model (els ls · seat/hand-pool.ts paneFacts) — settleOpened names a provider from it when the row has none. */
+  readonly model?: string }
 
 /**
  * A session the ledger left open (no end row) ends when the pool row says the hand moved on — the pool row is the live
@@ -343,10 +374,11 @@ export interface PoolScalePlan {
   readonly why: string;
 }
 
-/** Hours open today of each hand this scale opened × $/h — the money the day budget counts. */
-export function spentTodayUsd(opened: readonly OpenedHand[], nowMs: number, costPerHandHourUsd: number): number {
+/** Hours open today of each hand this scale opened × its $/h (handHourRate: provider rate · else the lane rate) — the money
+ *  the day budget counts. HAND-BUDGET-PER-PROVIDER-COST (대표 12-10 23:0x «$1200 = 실제 과금 예산 · 구독 손 = $0»). */
+export function spentTodayUsd(opened: readonly OpenedHand[], nowMs: number, costPerHandHourUsd: number, rates: Readonly<Record<string, number>> = {}): number {
   const d = new Date(nowMs); const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return round2(opened.reduce((n, o) => n + Math.max(0, Math.min(o.closedAt ?? nowMs, nowMs) - Math.max(o.at, dayStart)) / 3_600_000, 0) * costPerHandHourUsd);
+  return round2(opened.reduce((n, o) => n + Math.max(0, Math.min(o.closedAt ?? nowMs, nowMs) - Math.max(o.at, dayStart)) / 3_600_000 * handHourRate(o, costPerHandHourUsd, rates), 0));
 }
 
 export interface ImplOpenLimit {
@@ -362,7 +394,8 @@ export function planPoolScale(input: ImplOpenLimit & {
   const p = input.policy; const now = input.now;
   const maxHands = p.maxHands;
   const live = input.pool.filter((h) => h.state !== 'no-pane');
-  const spent = spentTodayUsd(input.opened, now, input.costPerHandHourUsd);
+  const rates = p.providerUsdPerHandHour ?? {};
+  const spent = spentTodayUsd(input.opened, now, input.costPerHandHourUsd, rates);
   const quarantined = [...input.quarantined].sort();
   const firstTurnCheck = input.opened.filter((o) => o.closedAt === undefined && !o.firstTurnFailed && now - o.at >= p.readbackMin * MIN);
   const base = { close: [] as string[], awaitingRelease: [] as string[], firstTurnCheck, quarantined, spentTodayUsd: spent };
@@ -382,19 +415,36 @@ export function planPoolScale(input: ImplOpenLimit & {
     const openLimit = typeof input.implCap === 'number' && Number.isFinite(input.implCap)
       ? Math.max(0, Math.floor(input.implCap)) : p.step;
     if (openLimit === 0) return { ...base, up: 0, blocked: 'impl-slots', why: `${head} — No implementation slots available for openings` };
-    // Money (Terra r1 #40827): an open hand costs until it closes — reserve the rest of the day for every hand this scale
-    // keeps open AND for each new one, so the day budget holds even if nothing closes before midnight.
+    // Money — pace projection (HAND-BUDGET-PACE-PROJECTION · 대표 12-06 «날짜 배수 말고 창별 소진율»): the day's projected
+    // spend = what this scale's hands cost so far + the current burn (its hands actually WORKING × $/h) to midnight ⊕ its
+    // idle hands only until the low-use shrink closes them (low_util_window_min credited) · hands whose pane is gone (settleOpened) burn
+    // nothing. Only the hand being opened is reserved to midnight. The day budget stays the hard cap: a burn spike (more
+    // hands working) lifts the projection over it and the up stops (blocked budget · the pace alarm in the line).
+    // Before: every open hand was reserved to midnight → 03:00 · $103 spent · 24 open → «예약 $864» froze a 9-working pool.
     const d = new Date(now); const hoursLeft = (new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() - now) / 3_600_000;
     const unit = input.costPerHandHourUsd * hoursLeft;
-    const committed = round2(spent + input.opened.filter((o) => o.closedAt === undefined).length * unit);
-    const affordable = unit > 0 ? Math.floor((p.budgetUsdPerDay - committed) / unit + 1e-9) : Infinity;
+    const bySeat = new Map(input.pool.map((h) => [up(h.seat), h] as const));
+    const stillOpen = input.opened.filter((o) => o.closedAt === undefined);
+    const workingHands = stillOpen.filter((o) => bySeat.get(o.seat)?.state === 'working');
+    const idleHands = stillOpen.filter((o) => bySeat.get(o.seat)?.state === 'idle');
+    const working = workingHands.length; const idle = idleHands.length;
+    const idleH = Math.min(hoursLeft, p.lowUtilWindowMin / 60);
+    // HAND-BUDGET-PER-PROVIDER-COST: each hand burns at its own provider rate (subscription 0) — the hand being opened stays at
+    // the lane rate (its provider is the door's pick, unknown until it opens: conservative).
+    const rate = (o: OpenedHand) => handHourRate(o, input.costPerHandHourUsd, rates);
+    const burnPerH = workingHands.reduce((s, o) => s + rate(o), 0);
+    const idleBurnPerH = idleHands.reduce((s, o) => s + rate(o), 0);
+    const projected = round2(spent + burnPerH * hoursLeft + idleBurnPerH * idleH);
+    const free = stillOpen.filter((o) => (bySeat.get(o.seat)?.state === 'working' || bySeat.get(o.seat)?.state === 'idle') && rate(o) === 0).length;
+    const affordable = unit > 0 ? Math.floor((p.budgetUsdPerDay - projected) / unit + 1e-9) : Infinity;
     const n = Math.min(p.step, room, affordable, openLimit);
-    if (n <= 0) return { ...base, up: 0, blocked: 'budget', why: `${head} — 오늘 $${spent} · 자정까지 예약 $${committed} + 손 하나 $${round2(unit)} > 하루 예산 $${p.budgetUsdPerDay}` };
+    const pace = `오늘 $${spent} · 소진 $${round2(burnPerH)}/h(일하는 손 ${working} · 쉬는 손 ${idle}은 ${round2(idleH)}h 뒤 축소${free ? ` · 구독 손 ${free} = $0` : ''}) → 자정 예상 $${projected}`;
+    if (n <= 0) return { ...base, up: 0, blocked: 'budget', why: `${head} — 페이스 경보: ${pace} + 손 하나 $${round2(unit)} > 하루 예산 $${p.budgetUsdPerDay}` };
     const limit = n >= p.step ? ''
       : n === room ? ` (pool maximum ${maxHands})`
       : n === openLimit ? ` (${openLimit} implementation slots this tick)`
       : ` (daily budget $${p.budgetUsdPerDay})`;
-    return { ...base, up: n, why: `${head} ${p.sustainUpMin}분 지속 → 손 +${n}${limit}` };
+    return { ...base, up: n, why: `${head} ${p.sustainUpMin}분 지속 → 손 +${n}${limit} · ${pace}` };
   }
   // Down: only when the demand is at or under the target, oldest-idle first, at most one step, never under min_hands.
   const util = new Map(input.usage.hands.map((r) => [r.hand, r] as const));
@@ -470,12 +520,19 @@ export function carryOpenHands(all: readonly Fact[], sinceMs: number): Fact[] {
  * `since` (no-pane row) or at the open time when the pool does not list the seat — a pane closed outside this scale never
  * charges the day budget forever.
  */
-export function settleOpened(opened: readonly OpenedHand[], pool: readonly PoolHand[]): OpenedHand[] {
+export function settleOpened(opened: readonly OpenedHand[], pool: readonly PoolHand[], providerOfModel?: (model: string) => string | undefined): OpenedHand[] {
   const bySeat = new Map(pool.map((h) => [up(h.seat), h] as const));
   return opened.map((o) => {
     if (o.closedAt !== undefined) return o;
     const h = bySeat.get(o.seat);
-    if (h && h.state !== 'no-pane') return o;
+    if (h && h.state !== 'no-pane') {
+      // HAND-BUDGET-PER-PROVIDER-COST — a row without a provider (opened before the door recorded one) takes the provider its
+      // live pane's observed model names, when that name is unambiguous (providerOfModel · catalog routes) · else unknown.
+      if (o.provider || !h.model || !providerOfModel) return o;
+      let provider: string | undefined;
+      try { provider = providerOfModel(h.model); } catch { provider = undefined; }
+      return provider ? { ...o, provider } : o;
+    }
     return { ...o, closedAt: Math.max(o.at, h?.since ?? o.at) };
   });
 }
@@ -484,10 +541,12 @@ export interface PoolTick extends ImplOpenLimit { readonly usage: PoolUsage; rea
 
 /** Fold the ledger rows and the pool into usage ⊕ plan — the live measure and the sims run this same fold. `events` =
  *  handUsageEvents(facts) (passed in: fed-state owns that fold). */
-export function tickFrom(input: ImplOpenLimit & { now: number; windowMin?: number; policy: HandPoolScalePolicy; costPerHandHourUsd: number; facts: readonly Fact[]; events: readonly WorkEvent[]; pool: readonly PoolHand[] }): PoolTick {
+export function tickFrom(input: ImplOpenLimit & { now: number; windowMin?: number; policy: HandPoolScalePolicy; costPerHandHourUsd: number; facts: readonly Fact[]; events: readonly WorkEvent[]; pool: readonly PoolHand[];
+  /** The provider an observed pane model names unambiguously (live: the LLM catalog) — for rows opened without one. */
+  providerOfModel?: (model: string) => string | undefined }): PoolTick {
   const { now, policy, facts, pool } = input;
   const sessions = usageSessions(input.events, facts);
-  const opened = settleOpened(openedHands(facts), pool);
+  const opened = settleOpened(openedHands(facts), pool, input.providerOfModel);
   const quarantined = quarantinedSeats(facts, now, policy);
   const samples = demandSamples(facts);
   const usage = poolUsage({ now, windowMin: input.windowMin ?? policy.lowUtilWindowMin, policy, sessions, pool, progress: workProgress(facts), samples, opened, quarantined });

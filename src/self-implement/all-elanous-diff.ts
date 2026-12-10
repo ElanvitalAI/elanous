@@ -71,8 +71,29 @@ const round6 = (x: number): number => Math.round(x * 1e6) / 1e6;
 const mean = (xs: readonly number[]): number | undefined =>
   xs.length ? round6(xs.reduce((a, b) => a + b, 0) / xs.length) : undefined;
 
-function goalsOf(events: readonly SeededEvent[]): readonly string[] {
-  return [...new Set(events.map((e) => e.goal))];
+function groupByGoal(events: readonly SeededEvent[]): Map<string, SeededEvent[]> {
+  const byGoal = new Map<string, SeededEvent[]>();
+  for (const e of events) {
+    let list = byGoal.get(e.goal);
+    if (!list) {
+      list = [];
+      byGoal.set(e.goal, list);
+    }
+    list.push(e);
+  }
+  return byGoal;
+}
+
+function minFinite(xs: readonly number[]): number | undefined {
+  let out: number | undefined;
+  for (const x of xs) if (Number.isFinite(x) && (out === undefined || x < out)) out = x;
+  return out;
+}
+
+function maxFinite(xs: readonly number[]): number | undefined {
+  let out: number | undefined;
+  for (const x of xs) if (Number.isFinite(x) && (out === undefined || x > out)) out = x;
+  return out;
 }
 
 /** (1) needs-you 정밀도/재현율의 F1 — 판정된 이벤트가 없으면 결측. */
@@ -92,11 +113,10 @@ function needsYouAccuracy(events: readonly SeededEvent[]): { value: number | und
 /** (2) 목표 시작 → 첫 progress-event 평균 지연(ms). */
 function visibilityLatency(events: readonly SeededEvent[]): number | undefined {
   const latencies: number[] = [];
-  for (const goal of goalsOf(events)) {
-    const inGoal = events.filter((e) => e.goal === goal);
-    const start = Math.min(...inGoal.map((e) => e.t));
-    const progress = inGoal.filter((e) => e.kind === 'progress-event').map((e) => e.t);
-    if (progress.length) latencies.push(Math.min(...progress) - start);
+  for (const inGoal of groupByGoal(events).values()) {
+    const start = minFinite(inGoal.map((e) => e.t));
+    const firstProgress = minFinite(inGoal.filter((e) => e.kind === 'progress-event').map((e) => e.t));
+    if (start !== undefined && firstProgress !== undefined) latencies.push(firstProgress - start);
   }
   return mean(latencies);
 }
@@ -115,6 +135,7 @@ function handoffLatency(events: readonly SeededEvent[]): number | undefined {
   let lastTurnEnd: number | undefined;
   const latencies: number[] = [];
   for (const e of sorted) {
+    if (!Number.isFinite(e.t)) continue;
     if (e.kind === 'turn-end') lastTurnEnd = e.t;
     else if (e.kind === 'state-change' && lastTurnEnd !== undefined) latencies.push(e.t - lastTurnEnd);
   }
@@ -123,29 +144,28 @@ function handoffLatency(events: readonly SeededEvent[]): number | undefined {
 
 /** (5) 교훈 재사용 목표 비율 — 목표가 없으면 결측. */
 function lessonReuseShare(events: readonly SeededEvent[]): number | undefined {
-  const goals = goalsOf(events);
-  if (!goals.length) return undefined;
+  const byGoal = groupByGoal(events);
+  if (!byGoal.size) return undefined;
   const reused = new Set(events.filter((e) => e.reusedLesson !== undefined).map((e) => e.goal));
-  return round6(reused.size / goals.length);
+  return round6(reused.size / byGoal.size);
 }
 
 /** (6) 목표당 비용 — cost-event가 없으면 결측(한 원장 합계 ÷ 목표 수). */
 function costPerGoal(events: readonly SeededEvent[]): number | undefined {
-  const costs = events.filter((e) => e.kind === 'cost-event' && e.amount !== undefined);
+  const costs = events.filter((e) => e.kind === 'cost-event' && e.amount !== undefined && Number.isFinite(e.amount));
   if (!costs.length) return undefined;
-  const goals = goalsOf(events);
-  if (!goals.length) return undefined;
-  return round6(costs.reduce((a, e) => a + (e.amount ?? 0), 0) / goals.length);
+  const byGoal = groupByGoal(events);
+  if (!byGoal.size) return undefined;
+  return round6(costs.reduce((a, e) => a + (e.amount ?? 0), 0) / byGoal.size);
 }
 
 /** (7) 목표당 시간 완료 — 첫 turn-start → 마지막 turn-end 평균(ms). */
 function timeToDone(events: readonly SeededEvent[]): number | undefined {
   const durations: number[] = [];
-  for (const goal of goalsOf(events)) {
-    const inGoal = events.filter((e) => e.goal === goal);
-    const starts = inGoal.filter((e) => e.kind === 'turn-start').map((e) => e.t);
-    const ends = inGoal.filter((e) => e.kind === 'turn-end').map((e) => e.t);
-    if (starts.length && ends.length) durations.push(Math.max(...ends) - Math.min(...starts));
+  for (const inGoal of groupByGoal(events).values()) {
+    const firstStart = minFinite(inGoal.filter((e) => e.kind === 'turn-start').map((e) => e.t));
+    const lastEnd = maxFinite(inGoal.filter((e) => e.kind === 'turn-end').map((e) => e.t));
+    if (firstStart !== undefined && lastEnd !== undefined) durations.push(lastEnd - firstStart);
   }
   return mean(durations);
 }

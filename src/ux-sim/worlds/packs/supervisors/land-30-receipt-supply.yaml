@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-30-RECEIPT-SUPPLY-PROOF
+    module: src/ux-sim/sim-world/supervisors/land-30-receipt-supply.ts

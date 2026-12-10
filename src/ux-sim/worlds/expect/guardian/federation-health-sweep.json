@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FEDERATION-HEALTH-SWEEP": {
+      "expect": "green",
+      "greenSince": "0.4.10 FEDERATION-HEALTH-SWEEP-AUTONOMOUS",
+      "reason": "11-step sweep detects stalled loop, expired OAuth lease, spot-only vs non-spot ghost host, answerable block, Grok <4h expiry, and stale stage-clamp; GUARDIAN recovers, emits liaison-map signals, and records actor=GUARDIAN ledger rows through full graph runner node kinds."
+    },
+    "guardian/FEDERATION-HEALTH-SWEEP-EDGES": {
+      "expect": "green",
+      "greenSince": "0.4.10 FEDERATION-HEALTH-SWEEP-AUTONOMOUS",
+      "reason": "Tailnet-only HITL edge pauses on tailnet-console and resumes after recovered approval, while failure verification routes through autopsy@1 and writes GUARDIAN autopsy memory."
+    }
+  }
+}

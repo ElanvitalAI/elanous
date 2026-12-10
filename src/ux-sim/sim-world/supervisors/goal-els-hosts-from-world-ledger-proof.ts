@@ -1,5 +1,5 @@
 // GOAL-ELS-HOSTS-FROM-WORLD-LEDGER-PROOF — C1/E1/U1 proof scene inside ctx.universeRoot.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deriveHostsFromWorldLedger, elsHostsPath, loadHostRegistry } from '../../../els/hosts.js';
 import { federation } from '../../../els/federation-client.js';
@@ -51,6 +51,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         },
       });
 
+      const prevHerdrEnv = process.env.HERDR_ENV;
+      delete process.env.HERDR_ENV;
       try {
         resetResourceFactsCache();
         writeFileSync(
@@ -124,7 +126,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             elapsedMs,
           });
 
-          const ok =
+          const mainOk =
             derivedNames.join(',') === 'active-h,down-h,ledger-only-h'
             && syncedNames.join(',') === 'active-h,down-h,ledger-only-h'
             && listed.exitCode === 0
@@ -135,11 +137,128 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             && payload.hosts.find((h) => h.name === 'down-h')?.reach === 'down'
             && elapsedMs < 1000;
 
+          // ── 실패 경로(필수): 세계 원장 읽기 실패 주입 → 실패 결과 기록 ──
+          const ledgerSnapshot = readFileSync(ledgerPath, 'utf8');
+          const hiddenHostLine = `${JSON.stringify({
+            event: 'world-actor',
+            at: '2026-12-09T05:00:00.000Z',
+            by: 'GUARDIAN',
+            actor: {
+              id: 'host:hidden-h',
+              kind: 'host',
+              mode: 'owner',
+              host: 'hidden-h',
+              registered: true,
+              owner: 'GUARDIAN',
+              meta: {
+                tags: ['role:els'],
+                registryState: 'active',
+                registryHealth: 'ready',
+                elsBaseUrl: `http://127.0.0.1:${derivedNewServer.port}`,
+              },
+            },
+          })}\n`;
+          writeFileSync(ledgerPath, ledgerSnapshot + hiddenHostLine, 'utf8');
+          chmodSync(ledgerPath, 0o000);
+          let ledgerReadThrew: string | null = null;
+          let degradedNames: string[] = [];
+          try {
+            resetResourceFactsCache();
+            degradedNames = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'sim-self', ledgerPath })
+              .hosts.map((h) => h.name);
+          } catch (error) {
+            ledgerReadThrew = error instanceof Error ? error.message : String(error);
+          } finally {
+            chmodSync(ledgerPath, 0o644);
+            writeFileSync(ledgerPath, ledgerSnapshot, 'utf8');
+            resetResourceFactsCache();
+          }
+          ctx.recorder.event('els.hosts.ledger-read-failure', { degradedNames, threw: ledgerReadThrew });
+          const ledgerReadFailureOk = ledgerReadThrew === null
+            && [...degradedNames].sort().join(',') === 'active-h,down-h,ledger-only-h';
+
+          // ── 실패 경로(필수): 호스트 목록 반영 쓰기 실패 주입 → 실패 결과 기록 ──
+          writeFileSync(ledgerPath, ledgerSnapshot + hiddenHostLine, 'utf8');
+          chmodSync(join(stateRoot, 'els'), 0o555);
+          let syncWriteThrew: string | null = null;
+          try {
+            resetResourceFactsCache();
+            deriveHostsFromWorldLedger({ stateRoot, selfHost: 'sim-self', ledgerPath, syncFile: true });
+          } catch (error) {
+            syncWriteThrew = error instanceof Error ? error.message : String(error);
+          } finally {
+            chmodSync(join(stateRoot, 'els'), 0o755);
+            writeFileSync(ledgerPath, ledgerSnapshot, 'utf8');
+            resetResourceFactsCache();
+          }
+          const hostsAfterFailedSync = loadHostRegistry(elsHostsPath(stateRoot)).hosts.map((h) => h.name);
+          ctx.recorder.event('els.hosts.sync-write-failure', { threw: syncWriteThrew, hostsAfterFailedSync });
+          const syncWriteFailureOk = syncWriteThrew !== null
+            && hostsAfterFailedSync.join(',') === 'active-h,down-h,ledger-only-h';
+
+          // ── 실패 경로(필수): retired 전환과 els ls 동시 실행 → 전환 후 조회에서 제외 확인 ──
+          const lsDuringRetire = federation(undefined, stateRoot).list();
+          writeHost({ op: 'retire', host: 'down-h', by: 'GUARDIAN', reason: 'retired while els ls in flight' }, { ledgerPath });
+          const duringListed = await lsDuringRetire;
+          resetResourceFactsCache();
+          const afterRetire = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'sim-self', ledgerPath, syncFile: true });
+          const syncedAfterRetire = loadHostRegistry(elsHostsPath(stateRoot)).hosts.map((h) => h.name);
+          const postRetireListed = await federation(undefined, stateRoot).list();
+          const postRetirePayload = JSON.parse(postRetireListed.message) as { hosts: Array<{ name: string; reach: string }> };
+          const listedAfterRetire = postRetirePayload.hosts
+            .filter((h) => ['active-h', 'down-h', 'ledger-only-h', 'sim-retired'].includes(h.name))
+            .map((h) => h.name);
+          ctx.recorder.event('els.hosts.concurrent-retire-ls', {
+            duringExitCode: duringListed.exitCode,
+            derivedAfterRetire: afterRetire.hosts.map((h) => h.name),
+            syncedAfterRetire,
+            listedAfterRetire,
+            reachesAfterRetire: postRetirePayload.hosts,
+          });
+          const concurrentRetireOk = postRetireListed.exitCode === 0
+            && syncedAfterRetire.join(',') === 'active-h,ledger-only-h'
+            && !listedAfterRetire.includes('down-h')
+            && postRetirePayload.hosts.find((h) => h.name === 'active-h')?.reach === 'up'
+            && postRetirePayload.hosts.find((h) => h.name === 'ledger-only-h')?.reach === 'up';
+
+          // ── 실패 경로(필수): 재기동 후 조회 → 원장과 결과 대조 ──
+          resetResourceFactsCache();
+          const restarted = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'sim-self', ledgerPath });
+          const syncedAfterRestart = loadHostRegistry(elsHostsPath(stateRoot)).hosts.map((h) => h.name);
+          const restartListed = await federation(undefined, stateRoot).list();
+          const restartPayload = JSON.parse(restartListed.message) as { hosts: Array<{ name: string; reach: string }> };
+          const listedAfterRestart = restartPayload.hosts
+            .filter((h) => ['active-h', 'down-h', 'ledger-only-h', 'sim-retired'].includes(h.name))
+            .map((h) => h.name);
+          ctx.recorder.event('els.hosts.restart-lookup', {
+            ledgerActiveNames: restarted.hosts.map((h) => h.name),
+            syncedAfterRestart,
+            listedAfterRestart,
+            reachesAfterRestart: restartPayload.hosts,
+          });
+          const restartLookupOk = restartListed.exitCode === 0
+            && restarted.hosts.map((h) => h.name).join(',') === 'active-h,ledger-only-h'
+            && syncedAfterRestart.join(',') === 'active-h,ledger-only-h'
+            && [...listedAfterRestart].sort().join(',') === 'active-h,ledger-only-h'
+            && restartPayload.hosts.find((h) => h.name === 'active-h')?.reach === 'up'
+            && restartPayload.hosts.find((h) => h.name === 'ledger-only-h')?.reach === 'up';
+
+          const ok = mainOk && ledgerReadFailureOk && syncWriteFailureOk && concurrentRetireOk && restartLookupOk;
           if (!ok) {
             return {
               ok: false,
               reason: 'els-hosts-world-ledger-mismatch',
-              diff: JSON.stringify({ derivedNames, syncedNames, hostReaches, retiredHits, elapsedMs }),
+              diff: JSON.stringify({
+                derivedNames,
+                syncedNames,
+                hostReaches,
+                retiredHits,
+                elapsedMs,
+                ledgerReadFailure: { degradedNames, threw: ledgerReadThrew },
+                syncWriteFailure: { threw: syncWriteThrew, hostsAfterFailedSync },
+                concurrentRetire: { syncedAfterRetire, listedAfterRetire, reachesAfterRetire: postRetirePayload.hosts },
+                restartLookup: { syncedAfterRestart, listedAfterRestart },
+              }),
             };
           }
           return { ok: true };
@@ -147,6 +266,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           derivedNewServer.stop(true);
         }
       } finally {
+        if (prevHerdrEnv === undefined) delete process.env.HERDR_ENV;
+        else process.env.HERDR_ENV = prevHerdrEnv;
         resetResourceFactsCache();
         upServer.stop(true);
         hangingServer.stop(true);

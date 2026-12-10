@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "chaos/GOAL-KNOB-LEDGER-PROOF": {
-      "expect": "red",
-      "reason": "KNOB-LEDGER-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
-      "redReason": "scaffold: scene not implemented"
+      "expect": "green",
+      "reason": "KNOB-LEDGER-1: real ledger applies/clamps/verifies/reverts/freezes and reports missing v2 without blocking a distinct knob.",
+      "greenSince": "2026-12-10"
     }
   }
 }

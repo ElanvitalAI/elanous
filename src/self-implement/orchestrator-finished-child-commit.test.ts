@@ -73,6 +73,52 @@ describe('finished child uncommitted work recovery', () => {
     }
   }, 20_000);
 
+  // FINISHED-CHILD-MERGE-COMMIT (12-10 08:5x XS5): a repair child merges origin/main, resolves the conflict and finishes without
+  // committing — git refuses `commit --only <paths>` during a merge («cannot do a partial commit during a merge»), so every
+  // LAND-REPAIR capsule aborted. The merge is now concluded with the whole index (a two-parent commit).
+  test('a child that resolved a merge conflict without committing concludes the merge (two parents · the resolution kept)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'finished-child-merge-'));
+    const repo = join(root, 'repo');
+    const worktree = join(root, 'child');
+    const git = (cwd: string, ...args: string[]): string => {
+      const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd, encoding: 'utf8' });
+      if (result.status !== 0 && args[0] !== 'merge') throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    const target = 'src/self-implement/example.ts';
+    try {
+      mkdirSync(join(repo, 'src/self-implement'), { recursive: true });
+      git(repo, 'init', '-q', '-b', 'main');
+      writeFileSync(join(repo, target), 'export const v = 0;\n');
+      git(repo, 'add', target);
+      git(repo, 'commit', '-qm', 'base');
+      const base = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'branch', 'pr-branch');
+      writeFileSync(join(repo, target), 'export const v = 1; // main\n');
+      git(repo, 'commit', '-qam', 'main moves');
+      git(repo, 'worktree', 'add', '-q', worktree, 'pr-branch');
+      writeFileSync(join(worktree, target), 'export const v = 2; // pr\n');
+      git(worktree, 'commit', '-qam', 'pr change');
+      const prHead = git(worktree, 'rev-parse', 'HEAD');
+      const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+      await run({
+        createWorktree: async () => ({ path: worktree, branch: 'pr-branch', base, resolvedBase: base, invokedHead: prHead }),
+        implement: async () => {
+          git(worktree, 'merge', 'main');                                   // conflicts on the target
+          writeFileSync(join(worktree, target), 'export const v = 3; // both\n');
+          return { ok: true, summary: 'resolved the merge', completionDisposition: 'completed-without-changes' };
+        },
+        writeRunLedger: (entry) => { events.push({ event: entry.event, data: entry.data }); },
+      }, feature, 'worktree-only');
+      expect(events.find(({ event }) => event === 'finished-child-commit')?.data).toMatchObject({ status: 'committed' });
+      expect(git(worktree, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length).toBe(3);
+      expect(git(worktree, 'show', `HEAD:${target}`)).toBe('export const v = 3; // both');
+      expect(spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree }).status).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   test('ignores a target path quoted only as excluded boundary', async () => {
     let committed = false;
     await run({

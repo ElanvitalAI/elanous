@@ -1,0 +1,15 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: AI-CONNECT-ONE
+    module: src/ux-sim/sim-world/desktop/ai-connect-list.ts
+  - id: AI-CONNECT-KEY-ONLY
+    module: src/ux-sim/sim-world/desktop/ai-connect-list.ts
+  - id: AI-CONNECT-SEVERAL
+    module: src/ux-sim/sim-world/desktop/ai-connect-list.ts
+  - id: AI-CONNECT-NONE
+    module: src/ux-sim/sim-world/desktop/ai-connect-list.ts
+  - id: AI-CONNECT-LOGIN
+    module: src/ux-sim/sim-world/desktop/ai-connect-list.ts
+  - id: AI-CONNECT-CODE
+    module: src/ux-sim/sim-world/desktop/ai-connect-list.ts

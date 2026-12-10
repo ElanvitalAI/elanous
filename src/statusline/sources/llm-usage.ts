@@ -24,6 +24,8 @@ export interface LlmUsageAccount {
   /** Prepaid balance as shown (`$977.5`); only for balance accounts. */
   readonly left?: string;
   readonly leftUsd?: number;
+  /** Daily credit spend in USD when supplied by the collector (OpenRouter /key usage_daily). */
+  readonly spentTodayUsd?: number;
   /** Time until the window refills (`3d 8h`); absent for prepaid balances or when unknown. */
   readonly resetsIn?: string;
   /** LLM-SUBSCRIPTION-PACING: the window end (epoch ms) — the pace reader measures from it (resetsIn is rounded for display). */
@@ -77,9 +79,16 @@ export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: nu
     const used = credits.usedPercent !== null && Number.isFinite(credits.usedPercent) ? credits.usedPercent : null;
     if (credits.periodType === 'prepaid-usd') {
       const balance = credits.balance !== null && Number.isFinite(credits.balance) ? credits.balance : null;
-      return balance === null
-        ? { ...base, usedPercent: used, status: used === null ? 'unknown' : 'ok' }
-        : { ...base, usedPercent: used, left: `$${balance}`, leftUsd: balance, status: 'ok' };
+      const spentTodayUsd = typeof credits.spentTodayUsd === 'number' && Number.isFinite(credits.spentTodayUsd) && credits.spentTodayUsd >= 0
+        ? credits.spentTodayUsd
+        : undefined;
+      return {
+        ...base,
+        usedPercent: used,
+        ...(balance === null ? {} : { left: `$${balance}`, leftUsd: balance }),
+        ...(spentTodayUsd === undefined ? {} : { spentTodayUsd }),
+        status: balance === null && used === null ? 'unknown' : 'ok',
+      };
     }
     const subscriptionEnd = row.subscription.status === 'available' ? row.subscription.resetsAt : Number.NaN;
     const end = Number.isFinite(subscriptionEnd) ? subscriptionEnd : credits.periodEnd ? Date.parse(credits.periodEnd) : Number.NaN;

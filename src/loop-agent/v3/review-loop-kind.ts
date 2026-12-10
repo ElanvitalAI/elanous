@@ -29,7 +29,7 @@ import { appendJournal } from '../journal.js';
 import { pn } from '../policy-context.js';
 import type { ReviewDecision, Reviewer } from '../../kit/review-mix/index.js';
 import {
-  countsReviewRetry, failureReasonFromLog, rekeyStaleWaits, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
+  countsReviewRetry, failureReasonFromLog, rekeyStaleWaits, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, withReviewLoopStateLock, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
 import {
@@ -105,8 +105,10 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   const home = agentHome(env.stateRoot, env.card.id);
   let st: ReviewLoopState = readReviewLoopState(home);
   let steps: Step[] = [];
-  let organReviews = new Map<string, { pr: number; head: string; reviewer: Reviewer; target: string; why: string; scope?: string; trainRepo?: string }>();
+  const waiverCards = new Map<string, Extract<Step, { action: 'waiver-card' }>>();
+  const organReviews = new Map<string, { pr: number; head: string; reviewer: Reviewer; target: string; why: string; scope?: string; trainRepo?: string }>();
   let waits: ReviewWait[] = [];
+  const organSettles = new Map<string, Extract<Step, { action: 'settle' }>>();
   let slotReclaimPlan: PlannedAction | null = null;
   let authorFamiliesOf: (pr: number) => readonly string[] | undefined = () => undefined;
   const results = new Map<string, ReviewResultView | null>();
@@ -126,7 +128,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     // LOOP-TICK-BUDGET-INCREMENTAL: identity facts come from the memo (measured inside the tick budget · see review-loop-budget.ts)
     const memo = identityMemo(join(home, 'identity-memo.json'), deps, { ttlMs: pn('identity_memo_ttl_min') * 60_000, missTtlMs: pn('identity_memo_miss_ttl_min') * 60_000, now: () => Date.now() });
     const ids = memo.cached;
-    st = readReviewLoopState(home); results.clear(); unreadableResults.clear(); steps = []; organReviews = new Map(); slotReclaimPlan = null;
+    st = readReviewLoopState(home); results.clear(); unreadableResults.clear(); steps = []; waiverCards.clear(); organReviews.clear(); organSettles.clear(); slotReclaimPlan = null;
     const rows = deps.landRows();
     // JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests (landed heads · scope security-4) join the same queue —
     // read on their own: a land-ledger outage does not stop security judgments already in the review ledger
@@ -200,6 +202,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     if (badResult.length) plan.lines.push(`리뷰 결과 읽기 실패 → 정리·재리뷰 보류: ${badResult.map(w => `#${w.pr} @${w.head.slice(0, 12)} (${(unreadableResults.get(runKey(w.pr, w.head)) ?? '').slice(0, 80)})`).join(' · ')}`);
     authorFamiliesOf = families;
     steps = plan.steps;
+    const keyOfWait = (w: { pr: number; head: string; trainRepo?: string }) => runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
     const running = [...runStates.values()].filter(s => s === 'running').length;
     const deadWaits = waits.filter(w => {
       const k = runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
@@ -210,7 +213,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       return unread.includes(w.pr) || badResult.includes(w) || plan.held.some(h => h.target === k) || overCapWaits.some(x => x.pr === w.pr && x.head === w.head);
     }).length;
     const reviewWaiting = plan.waiting + unread.length + badResult.length + deferredWaits.length - deadWaiting;
-    const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, running, cap: free === null ? null : free + running };
+    // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
+    const split = reviewWaitSplit(plan, [...deferredWaits, ...badResult, ...waits.filter(w => unread.includes(w.pr))]);
+    const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
     // nothing could settle or release them). Observe writes only what it decided (KPI · new incidents · retry resets) onto a fresh read.
@@ -251,7 +256,6 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     ];
     const choices: PlannedAction[] = steps.map(s => ({ action: s.action, target: s.target, why: s.why }));
     const organChoices: PlannedAction[] = [];
-    const keyOfWait = (w: ReviewWait) => runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
     for (const w of overCapWaits) {
       if (steps.some(s => s.action === 'over-cap-note' && s.pr === w.pr && s.head === w.head)) continue;
       const waitRow = waits.find(x => x.pr === w.pr && x.head === w.head);
@@ -262,9 +266,40 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     }
     for (const w of blockedWaits) {
       if (steps.some(s => s.action === 'waiver-card' && s.pr === w.pr && s.head === w.head)) continue;
-      const target = runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
+      const target = keyOfWait(w);
+      waiverCards.set(target, { action: 'waiver-card', target, pr: w.pr, head: w.head, why: w.why });
       if (!organChoices.some(c => c.action === 'waiver-card' && c.target === target)) {
         organChoices.push({ action: 'waiver-card', target, why: w.why });
+      }
+    }
+    // ELAN-GAP-REVIEW-LOOP-52A7E58EE861CEE0: a settle the rule plan already queued must stay on the closed choice table.
+    // Before this, `if (!steps.some(settle))` hid those settles from «고를 수 있는 것» while the rule plan still listed them —
+    // the brain saw no settle, named it missing, and the breached KPI never moved.
+    for (const s of steps) {
+      if (s.action !== 'settle') continue;
+      if (organChoices.some(c => c.action === 'settle' && c.target === s.target)) continue;
+      organChoices.push({ action: 'settle', target: s.target, why: s.why });
+    }
+    if (!steps.some(s => s.action === 'settle')) {
+      for (const run of st.runs) {
+        const state = runStates.get(runKey(run.pr, run.head)) ?? 'running';
+        if (state === 'running') continue;
+        const target = run.runKey ?? runKey(run.pr, run.head);
+        const step: Extract<Step, { action: 'settle' }> = { action: 'settle', target, run, state, why: `${run.reviewer} 리뷰 ${state} 정리` };
+        organSettles.set(target, step);
+        organChoices.push({ action: 'settle', target, why: step.why });
+        if (organSettles.size >= 4) break;
+      }
+      if (!organSettles.size) {
+        for (const w of planWaits) {
+          const res = resultOf(w.pr, w.head);
+          if (!res) continue;
+          const target = keyOfWait(w);
+          const step: Extract<Step, { action: 'settle' }> = { action: 'settle', target, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 결과 정리 (${res.reviewer || '?'})` };
+          organSettles.set(target, step);
+          organChoices.push({ action: 'settle', target, why: step.why });
+          if (organSettles.size >= 4) break;
+        }
       }
     }
     if (!steps.some(s => s.action === 'review') && (reviewWaiting > 0 || plan.held.length > 0)) {
@@ -462,7 +497,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     settle: {
       describe: '끝난 리뷰를 정리 — 슬롯 반납 · 결과 판정(보안 4종 실결함 = 필수 → 작성자 · 그 밖 = 과한 지적 리젝 ⊕ 엣지 FU 분류) · 판정 줄 · 과부하 연속 집계 · PR 내용에 대한 리뷰 실패만 재시도 집계',
       run: (target, ctx): ActionResult => {
-        const s = stepOf('settle', target);
+        const s = stepOf('settle', target) ?? organSettles.get(target);
         if (!s) return { ok: false, line: `${target}: 방금 판정의 정리가 아니다` };
         return locked(() => {
         st = readReviewLoopState(home);
@@ -586,11 +621,17 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     'waiver-card': {
       describe: '리뷰어가 모두 막힘(Terra·Claude ACP 막힘 ⊕ grok 사용량 상한 이상) — 판정국 델타 waiver 카드 한 장을 L0(OP · JUD 탭 은퇴 12-01)에 · PR head 당 1회',
       run: (target): ActionResult => {
-        const s = stepOf('waiver-card', target);
+        const s = stepOf('waiver-card', target) ?? waiverCards.get(target);
         if (!s) return { ok: false, line: `${target}: 방금 판정의 카드가 아니다` };
         const body = `[리뷰 루프 → ${env.card.supervisor} · 판정국 델타 waiver 카드] #${s.pr} @${s.head.slice(0, 12)} — 리뷰어가 모두 막혔다: ${s.why} · 선택지: ① 델타 waiver(보안 4종 경로 diff 직접 판정) ② 리뷰어 회복까지 대기 · GLM 대체 없음(CEO 11-01)`;
         const id = deps.post(`${env.card.id}:waiver:${target}`, env.card.supervisor, body, 'request');
         if (id === false) return { ok: false, line: `${env.card.supervisor} 우편 실패` };
+        try {
+          (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loop-agent.review-loop', 'waiver-card', {
+            target, status: id === null ? 'already-posted' : 'posted', reason: s.why,
+            next: 'await waiver decision or reviewer recovery',
+          });
+        } catch { /* logging never blocks the action */ }
         locked(() => {
           st = readReviewLoopState(home);
           if (!st.waived.includes(target)) st.waived.push(target);

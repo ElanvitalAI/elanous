@@ -86,22 +86,27 @@ function receipts(dir: string, seen?: ReadonlyMap<string, number>, since = -Infi
   return out.sort((a, b) => b.at - a.at);
 }
 
-export async function greenOutsideQueue(d: Pick<GreenIntakeDeps, 'facts' | 'dir' | 'queue' | 'carries'>, since: number): Promise<number> {
+export async function greenOutsideQueue(d: Pick<GreenIntakeDeps, 'facts' | 'dir' | 'queue' | 'carries'>, since: number, lookbackSince = -Infinity): Promise<number> {
   const queued = new Set(parseQueue(d.queue.snapshot()).map(q => q.pr));
-  const outside = receipts(d.dir, undefined, since).filter(r => !queued.has(r.pr));
+  // GREEN-ORPHAN-LOOKBACK r3 (review 4ae4f1d): the status count is a count — every receipt back to the lookback, never cut to the
+  // sweep's per-tick budget — and the lookback never reaches inside the receipt window (same clamp as the sweep).
+  const outside = receipts(d.dir, undefined, Math.min(lookbackSince, since)).filter(r => !queued.has(r.pr));
   if (!outside.length) return 0;
   const facts = await d.facts([...new Set(outside.map(r => r.pr))], false);
   const carried = carryMemo(d.carries);
   return new Set(outside.filter(r => {
     const pr = facts.get(r.pr);
-    return pr?.state === 'OPEN' && (pr.head === r.head || carried(r, pr.head)?.same === true);
+    return pr?.state === 'OPEN' && (r.at >= since
+      ? pr.head === r.head || carried(r, pr.head)?.same === true
+      : !pr.draft && pr.head === r.head);
   }).map(r => r.pr)).size;
 }
 
-export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; windowMs: number; tickMs: number }) {
+export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; windowMs: number; tickMs: number; /** GREEN-ORPHAN-LOOKBACK: oldest receipt an orphan sweep reads · absent = every receipt on disk */ orphanLookbackMs?: number; /** out-of-window receipts read per sweep · absent = all */ orphanPerSweep?: number }) {
   const now = d.now ?? Date.now;
   const history = new Map<number, History>();
   const seen = new Map<string, number>();
+  const departureActions = new Set<string>();
   const state = (pr: number) => {
     if (!history.has(pr)) history.set(pr, {});
     return history.get(pr)!;
@@ -116,6 +121,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     try { row = JSON.parse(line); } catch { continue; }
     if (typeof row.pr !== 'number') continue;
     const h = state(row.pr);
+    if (row.event === 'train.green-departure-action' && typeof row.departed === 'number') departureActions.add(`${row.pr}:${row.departed}`);
     // Two-phase admission: the intent (repeat counted) is appended before the queue rename, the commit after it.
     if (row.event === 'train.green-intake-intent' && typeof row.receiptAt === 'number' && typeof row.repeats === 'number'
       && typeof row.receipt === 'string' && typeof row.head === 'string') {
@@ -159,6 +165,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     const h = state(pr);
     h.departed = departed;
     h.departedHead = head;
+    for (const receipt of seen.keys()) if (receipt.startsWith(`${pr}-`)) seen.delete(receipt);
     d.ledger({ event: 'train.green-departure', pr, head, departed });
   };
   /** REVIEW-INTER-ROUND-TRIAGE: the cap executes the round's verdict — one prescription row (actor · door · due · verify) and one
@@ -177,11 +184,25 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   const sweep = async (busy: ReadonlySet<number> = new Set(), parked: ReadonlyMap<number, string> = new Map()) => {
     const at = now();
     const since = at - policy.windowMs;
-    for (const [receipt, time] of seen) if (time < since) seen.delete(receipt);
-    const pending = receipts(d.dir, seen, since).filter(r => !busy.has(r.pr) && parked.get(r.pr) !== r.head);
+    // GREEN-ORPHAN-LOOKBACK (12-10 20:18–20:5x KST: after #45089 the serve's first sweep read all 9,372 GREEN receipts of 5,682 PRs on
+    // disk ⊕ a facts read for each — the upgraded worker spun 35+ min at 50 % CPU, 0 train rows, 0 landings): the orphan sweep reads
+    // receipts back to the policy lookback only, and an out-of-window receipt that did not board is seen once (a departure clears it).
+    const lookback = policy.orphanLookbackMs === undefined ? -Infinity : at - Math.max(policy.orphanLookbackMs, policy.windowMs);
+    for (const [receipt, time] of seen) if (time < lookback) seen.delete(receipt);
+    const read = receipts(d.dir, seen, lookback).filter(r => !busy.has(r.pr) && parked.get(r.pr) !== r.head);
+    // the newest `orphanPerSweep` out-of-window receipts per sweep (receipts() is newest first) — one sweep stays inside one tick
+    const orphans = read.filter(r => r.at < since).slice(0, policy.orphanPerSweep ?? Infinity);
+    const candidates = [...read.filter(r => r.at >= since), ...orphans];
     const handled = new Set<number>();
-    if (!pending.length) return handled;
-    const facts = await d.facts([...new Set(pending.map(r => r.pr))]);
+    if (!candidates.length) return handled;
+    const facts = await d.facts([...new Set(candidates.map(r => r.pr))]);
+    const pending = candidates.filter(r => {
+      const pr = facts.get(r.pr);
+      return r.at >= since || (pr?.state === 'OPEN' && !pr.draft && pr.head === r.head);
+    });
+    const eligible = new Set(pending.map(r => r.receipt));
+    const judged = new Set<string>();
+    try {
     const carry = carryMemo(d.carries);
     const carriedFor = (r: Receipt, pr: GreenPr) => carry(r, pr.head)?.same === true;
     // The current-PR recheck (a GitHub read) runs before the queue lock, only for receipts the snapshot would admit.
@@ -192,7 +213,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       if (!pr || current.has(r.pr) || seen.get(r.receipt) === r.at) continue;
       if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr)) === 'admit') current.set(r.pr, d.readCurrent(r.pr));
     }
-    const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; repeats?: number }[] = [];
+    const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; repeats?: number; final?: boolean }[] = [];
     if (!d.queue.transact(before => {
       const queue = new Map(parseQueue(before).map(q => [q.pr, q]));
       const changes = new Map<number, string>();
@@ -203,6 +224,9 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         const h = state(r.pr);
         const line = queue.get(r.pr);
         let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, carriedFor(r, pr));
+        // GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR already left (and the identity door does not carry) never becomes
+        // admissible again — the PR's new head needs its own receipt (another file). The race recheck below is not final.
+        const final = why === 'stale-head';
         if (why === 'admit') {
           if (!current.has(r.pr)) continue; // the queue changed since the snapshot — the next sweep rechecks it
           const live = current.get(r.pr);
@@ -215,7 +239,8 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
           queue.set(r.pr, { pr: r.pr, note });
           repeats = h.reserved?.receipt === r.receipt ? h.reserved.repeats : (h.repeats ?? 0) + (h.departed === undefined ? 0 : 1);
         }
-        decisions.push({ r, h, why, repeats });
+        decisions.push({ r, h, why, repeats, final });
+        if (why !== undefined) judged.add(r.receipt);
       }
       if (!changes.size) return;
       // Phase 1 (before the rename): the intent counts the repeat, so a death after the rename cannot lose it.
@@ -237,8 +262,10 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       for (const line of changes.values()) if (line) next.push(line);
       return next.join('\n') + '\n';
     })) return handled;
-    for (const { r, h, why, repeats } of decisions) {
-      if (why === 'admit' || why === 'landed') seen.set(r.receipt, r.at);
+    for (const { r, h, why, repeats, final } of decisions) {
+      // GREEN-INTAKE-STALE-SEEN (12-10 18:2x KST: 66 «stale-head» skips in 1 h = 2 PRs × 33 sweeps, each sweep a GitHub facts read for
+      // a receipt that can never board): a final stale-head is seen once — one skip row, no further reads for that receipt.
+      if (why === 'admit' || why === 'landed' || final) seen.set(r.receipt, r.at);
       if (why === 'admit' || why === 'repeat-cap') handled.add(r.pr);
       if (why === 'admit') {
         // Phase 2 (after the rename): commit.
@@ -249,6 +276,13 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         const m = carry(r, facts.get(r.pr)?.head ?? r.head);
         d.ledger({ event: 'train.green-intake', pr: r.pr, head: r.head.slice(0, 12), receipt: r.receipt, receiptAt: r.at, repeats: h.repeats,
           ...(m?.same ? { carriedTo: facts.get(r.pr)!.head.slice(0, 12), via: m.via } : {}) });
+      } else if (!why && h.departed !== undefined && r.head === h.departedHead && r.at <= h.departed) {
+        const key = `${r.pr}:${h.departed}`;
+        if (!departureActions.has(key)) {
+          d.ledger({ event: 'train.green-departure-action', pr: r.pr, head: r.head, departed: h.departed,
+            why: 'receipt predates departure', next: 'run pregate for this PR and publish a new GREEN receipt' });
+          departureActions.add(key);
+        }
       } else if (why) {
         d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why });
         if (why === 'round-cap') prescribe(r, h, facts.get(r.pr)?.roundVerdict);
@@ -272,6 +306,11 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       }
     }
     return handled;
+    } finally {
+      // GREEN-ORPHAN-LOOKBACK: an out-of-window receipt is judged once per sweep budget — boarded or not, the next sweep reads the next ones
+      // (an eligible orphan the queue lock never judged stays unseen and is read again next sweep)
+      for (const r of orphans) if (!seen.has(r.receipt) && (!eligible.has(r.receipt) || judged.has(r.receipt))) seen.set(r.receipt, r.at);
+    }
   };
   return { sweep, departure };
 }

@@ -221,7 +221,8 @@ describe('edges', () => {
     fresh(7); dies.add('pregate');
     await tickFor(10 * 60);
     let s = loadRun(root, V)!;
-    expect(s.steps.pregate!.warnings![0]).toBe('exit -1 waived (advisory step)'); expect(published()).toBe(1);
+    // RELEASE-STEP-HEAL: the dead pid re-runs pregate once (step-heal.yaml dead_pid), it dies again → the advisory waiver
+    expect(s.steps.pregate!.warnings).toEqual(['dead-pid: exit -1 → retry 1/1 (step-heal)', 'exit -1 waived (advisory step)']); expect(published()).toBe(1);
     fresh(7); dies.add('publish');
     await tickFor(10 * 60);
     s = loadRun(root, V)!;
@@ -229,7 +230,7 @@ describe('edges', () => {
     markDone(root, V, 'publish', 'REL', 'gh release view v0.3.36 shows published', now);
     await tickFor(2 * 60);
     expect(loadRun(root, V)!.done).toBe(true); expect(published()).toBe(1); expect(started).toContain('npm');
-  });
+  }, 20_000); // two 10-hour sims ⊕ the dead-pid retry
 
   test('e5 NO-GO on top of a critical failure: marking the failed step does not clear the NO-GO', async () => {
     fresh(1); exits.prepare = [1];

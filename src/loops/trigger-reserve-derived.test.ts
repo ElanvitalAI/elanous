@@ -35,6 +35,8 @@ test('RESERVE-SLOTS-8 · the shipped pack: 8 supervisors at once ⊕ 4 ordinary 
   const p = loadRunTimeoutPolicy();
   expect(p.hqMax).toBe(12); expect(p.reserve!.slots).toBe(8); expect(p.reserve!.mode).toBe('carve');
   expect(p.reserve!.graphs).toContain('homeostasis-outer-op');
+  // SPOT-ACTUATORS-RESERVE (12-10): the spot fleet window and the lease starter are the scale-up path — never ordinary
+  expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['guardian-spot-workers', 'res-burst-lease']));
   const sups = p.reserve!.graphs.slice(0, 9); expect(sups.length).toBe(9);
   const holders: SlotHolder[] = []; const deferred: string[] = [];
   const offer = (g: string) => { if (admitLaunch(p, g, holders).ok) holders.push({ graphId: g, live: true }); else deferred.push(g); };

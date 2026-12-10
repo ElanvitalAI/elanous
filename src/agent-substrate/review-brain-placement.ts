@@ -3,6 +3,8 @@ import { decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, reviewerMode
 import { accountHome, loadClaudeHandsPolicy } from '../kit/claude-hands/index.js';
 
 export const REVIEW_BRAIN_ENV = 'ELANOUS_REVIEW_BRAIN';
+/** The Claude account a placed claude-acp review runs on (its own login · set only while the review runs). */
+export const CLAUDE_ACCOUNT_PIN_ENV = 'ELANOUS_REVIEW_CLAUDE_ACCOUNT';
 
 export interface ReviewBrainRequest {
   readonly reviewer: Reviewer;
@@ -69,7 +71,13 @@ export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boo
 export async function withPlacedBrainAccount<T>(brain: PlacedReviewBrain | undefined, run: () => Promise<T>): Promise<T> {
   if (!brain) return run();
   const patch: Record<string, string | undefined> = {};
-  if (brain.reviewer === 'claude-acp') patch.CLAUDE_CONFIG_DIR = accountHome(brain.account, loadClaudeHandsPolicy());
+  // The default home is the CLI's own (no CLAUDE_CONFIG_DIR): naming it explicitly makes the CLI look for a different login (macOS
+  // keychain entry per config dir) — 12-09 every claude-acp review on mshq ended «Authentication required» in 8 s → 3 in a row → out.
+  // The placed account is a direct login — never the teamclaude proxy pool (resolveTeamclaudeReviewRoute reads this pin).
+  if (brain.reviewer === 'claude-acp') {
+    patch.CLAUDE_CONFIG_DIR = brain.account === 'default' ? undefined : accountHome(brain.account, loadClaudeHandsPolicy());
+    patch[CLAUDE_ACCOUNT_PIN_ENV] = brain.account;
+  }
   if (brain.reviewer === 'terra') {
     patch.ELANOUS_CODEX_ACCOUNT = brain.account;
     patch.ELANOUS_CODEX_ACCOUNT_HOME = undefined;

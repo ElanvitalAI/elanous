@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/HND-REMOTE-TABS-ONE-SPACE": {
+      "expect": "green",
+      "greenSince": "2026-12-08 ELS-HND-REMOTE-TABS-ONE-SPACE-1",
+      "reason": "local, mbp and minih hands read as one HND space; the host stays a badge"
+    }
+  }
+}

@@ -12,7 +12,7 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { endAfterSalvage, loadSalvagePushPolicy, needsSalvagePush, salvagePush, type SalvagePushOps } from './capsule-salvage-push.js';
+import { endAfterSalvage, loadSalvagePushPolicy, needsSalvagePush, salvageDraftBody, salvagePush, type SalvagePushOps } from './capsule-salvage-push.js';
 import {
   backgroundResultsTurn, isCapsuleChild, liveBackgroundTasks, loadBackgroundWaitPolicy, waitForBackgroundTasks, type BackgroundTaskView,
 } from './capsule-background-wait.js';
@@ -42,6 +42,15 @@ function fakeOps(state: { dirty: boolean; ahead: number; pushFails?: boolean }) 
 }
 const end = (state: 'done' | 'blocked' | 'budget', reason: string) => ({ state, turns: 1, sessionId: 'S1', reply: 'r', reason });
 
+test('draft PR body is compact and its card block parses back', () => {
+  const body = salvageDraftBody('capsule-1', 'PR-BODY-CARD', 'blocked', 'capsule/capsule-1');
+  expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(2048);
+  const card = JSON.parse(body.match(/<!-- pr-card@1 -->\n```json\n([^\n]+)\n```/)?.[1] ?? 'null');
+  expect(card).toMatchObject({ card: 'pr-card@1', goal: { id: 'PR-BODY-CARD' }, train: { s: 'draft' } });
+  expect(body).toContain('## CONTRACT');
+  expect(body).not.toContain('Verification:');
+});
+
 test('real git preserves a dirty capsule diff in the pushed salvage branch', () => {
   const dir = mkdtempSync(join(tmpdir(), 'salvage-real-'));
   const remote = join(dir, 'remote.git');
@@ -61,11 +70,14 @@ test('real git preserves a dirty capsule diff in the pushed salvage branch', () 
     writeFileSync(join(work, 'source.txt'), 'after\n');
     const originalDiff = git(work, 'diff', 'HEAD');
     const outcome = end('blocked', 'done without artifact: no PR named');
+    let draftBody = '';
     const result = salvagePush({ id: 'real', goal: 'preserve work', baseSha: base, end: outcome, policy: SP, ops: {
       git: (args) => git(work, ...args),
-      openDraftPr: () => 'https://example.invalid/draft/1',
+      openDraftPr: (pr) => { draftBody = pr.body; return 'https://example.invalid/draft/1'; },
     } });
     expect(result.pushed).toBe(true);
+    expect(Buffer.byteLength(draftBody, 'utf8')).toBeLessThanOrEqual(2048);
+    expect(JSON.parse(draftBody.match(/<!-- pr-card@1 -->\n```json\n([^\n]+)\n```/)?.[1] ?? 'null').train.s).toBe('draft');
     expect(git(dir, '--git-dir', remote, 'diff', base, 'refs/heads/capsule/real')).toBe(originalDiff);
     expect(endAfterSalvage(outcome, result).state).toBe('done');
   } finally {

@@ -64,7 +64,13 @@ verdict_carry:
       own: true
       globs: ['scripts/isolation/**', 'test/**', '**/*.test.ts', '**/bunfig.toml', '**/package.json']
   # The base diff is read from git; more changed files than this between the two mains = treat as touched (re-run).
-  max_base_diff_files: 400
+  # TRAIN-SINGLE-CAR-1210 (12-10 04:2x KST · lands 15/h · trains of 1 car): 400 was a cost guard, not a safety rule — at 30 lands/h
+  # main moves 400 files in ~3 h, so every receipt older than that lost its carry by count alone. Land ledger 60 min: 40 of 100
+  # decisions «no same-head receipt / receipt ≠ head · re-gate cap 8/tick»; repair-lane repaired 29 heads in 3 h «receipt kept (own diff
+  # unchanged)» and every one had a base diff of 678–1606 files (> 400) → re-gated, capped 8/tick, never boarded (14 of 29 had no own
+  # file touched by main). The name list is read anyway and the intersection is a set lookup — the real rule (main touched own /
+  # focused files · tsc/ratchet/isolation globs) now decides. Above this = still treat as touched (unreadable-scale diff).
+  max_base_diff_files: 6000
   # How long a carried verdict may be reused at most (hours) — an old verdict is measured again.
   max_age_h: 12
   # Book size (newest kept).

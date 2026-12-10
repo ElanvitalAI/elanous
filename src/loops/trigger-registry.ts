@@ -921,9 +921,10 @@ function slotHolders(db: Database, launcher: Pick<TriggerLauncher, 'alive'>): (S
   const reflex = reflexGraphIds(db);
   for (const l of openLaunches(db)) {
     const lane: TriggerLane = reflex.has(l.graphId) ? 'reflex' : 'think';
+    const attempt = l.attempt;
     if (l.pid !== null && l.pidStartedAt !== null) {
-      if (launcher.alive(l.pid, l.pidStartedAt)) out.push({ graphId: l.graphId, live: true, lane, row: l });
-    } else out.push({ graphId: l.graphId, live: false, lane, row: l });
+      if (launcher.alive(l.pid, l.pidStartedAt)) out.push({ graphId: l.graphId, live: true, lane, attempt, row: l });
+    } else out.push({ graphId: l.graphId, live: false, lane, attempt, row: l });
   }
   return out;
 }
@@ -1012,7 +1013,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   const atCapacity = (): boolean => {
     // TRIGGER-SUPERVISOR-RESERVED-SLOTS: a supervisor graph (run_concurrency.supervisor_reserve) admits into its own slots.
     // TWO-TIER-CLOCK-REFLEX-THINK: a reflex trigger admits in its own lane; a think trigger counts think holders only.
-    const verdict = admitLaneLaunch(launcher.timeouts, row.graphId, lane, slotHolders(db, launcher));
+    const verdict = admitLaneLaunch(launcher.timeouts, row.graphId, lane, slotHolders(db, launcher), attempt);
     if (verdict.ok) return false;
     defer(verdict.why, at);
     return true;

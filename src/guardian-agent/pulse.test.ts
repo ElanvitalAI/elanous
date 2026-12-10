@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from './body.js';
 import { codexHomeMeta, liveCredentials, livePulseDeps, runResidentPulse, type PulseDeps } from './pulse.js';
+import { movedAwayMarker } from '../kit/guardian-pulse/pulse-credentials.js';
 import { dueSubAgents, memorySpawnLedger, renderKpiTable, SUB_AGENTS, worldEvents } from './subagents.js';
 import { diffWorld, readPulseSnapshot, renderWorld, supervisorEntries } from './world.js';
 import type { HostProbe } from './hosts.js';
@@ -13,6 +14,9 @@ import { accountEntries, annotateRoutes, judgeFuel, type UsageSnapshot } from '.
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
 import { openCase } from '../kit/case-ledger/index.js';
 import { readMemory, recallForSignature, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
+import { fileQueue, guardianPolicyDefaults, memoryQueue, resolveCapacityConflict, resolveGuardianPolicy } from '../kit/guardian-pulse/hardening.js';
+import type { SpawnLedger, SpawnLine } from './subagents.js';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { readVaccineEvents } from '../kit/immune/vaccine.js';
 
 const T0 = new Date('2026-11-27T10:00:00.000Z');
@@ -273,7 +277,7 @@ describe('열쇠지기 — credential metadata rows · stopped refresh = stale �
       { provider: 'grok', connected: true, expiresAt: 3, lastRefresh: '2026-01-03T00:00:00.000Z', home: null },
     ];
     const packHomes = () => [{ account: 'team', home: '/h/missing' }, { account: 'team', home: '/a/codex-x' }, { account: 'team', home: '/b/codex-x' }];
-    const got = liveCredentials({ rows, readAuth: read, packHomes, real: h => h });
+    const got = liveCredentials({ rows, readAuth: read, packHomes, real: h => h, movedAway: () => null });
     expect(got.map(c => `${c.provider}|${c.connected}|${c.expiresAt}|${c.lastRefresh}|${c.refreshable ?? '-'}`)).toEqual([
       'openai-codex:team|false|null|null|false',
       'openai-codex:third|true|null|null|true',
@@ -282,6 +286,20 @@ describe('열쇠지기 — credential metadata rows · stopped refresh = stale �
       'codex-home:team:/a/codex-x|true|1796176551000|2026-11-27T00:00:00.000Z|true',
       'codex-home:team:/b/codex-x|false|null|null|false',
     ]);
+  });
+
+  // MOVED-HOME-RETIRED (12-10 live): ~/.codex-team-owner moved to gcp1 12-03 (~/.codex-team-owner.moved-gcp1-1203) yet the
+  // pack overlay still listed it → «disconnected» 6×. A moved home yields no row · an absent home without a marker still alarms.
+  test('liveCredentials: a pack home moved away (<home>.moved-*) is retired, not disconnected · a plain absent home still is', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'moved-home-'));
+    mkdirSync(join(dir, '.codex-team-owner.moved-gcp1-1203'));
+    expect(movedAwayMarker(join(dir, '.codex-team-owner'))).toBe('.codex-team-owner.moved-gcp1-1203');
+    expect(movedAwayMarker(join(dir, '.codex-gone'))).toBeNull();
+    mkdirSync(join(dir, '.codex-new'));
+    expect(movedAwayMarker(join(dir, '.codex-new'))).toBeNull();                    // present = never «moved»
+    const packHomes = () => [{ account: 'team', home: join(dir, '.codex-team-owner') }, { account: 'team', home: join(dir, '.codex-gone') }];
+    const got = liveCredentials({ rows: () => [], readAuth: () => { throw new Error('ENOENT'); }, packHomes, real: h => h });
+    expect(got.map(c => `${c.provider}|${c.connected}`)).toEqual([`codex-home:team:${join(dir, '.codex-gone')}|false`]);
   });
 
   test('units: stale only when refresh stopped > 7d and access expired, or disconnected', () => {
@@ -312,5 +330,145 @@ describe('열쇠지기 — credential metadata rows · stopped refresh = stale �
     expect(rows.map(r => `${r.id}:${r.status}`)).toEqual(['oauth:anthropic:stale', 'oauth:openai-codex:third:unknown', 'oauth:openai-codex:team:ok']);
     expect(judgeKeys(rows, [])).toEqual({ stale: ['oauth:anthropic'], value: '자격 3 · 만료/정지 oauth:anthropic · 만료 모름 oauth:openai-codex:third · 노출 0' });
     expect([...worldEvents(rows)]).toEqual(['credential-expiring']);
+  });
+});
+
+describe('pulse hardening — policy defaults, ledger-outage queue, lease-vs-fuel contract (LAND-REPAIR-40385-2)', () => {
+  test('policy defaults fall back cleanly when RES policy is absent, throws, or has invalid fields', () => {
+    const defaults = guardianPolicyDefaults();
+    expect(defaults).toEqual({ headroom: 1, scaleRatio: 2, scaleHeadroom: 0.6, orphanMinAgeH: 2, source: 'code' });
+    expect(resolveGuardianPolicy(() => null)).toEqual(defaults);
+    expect(resolveGuardianPolicy(() => { throw new Error('missing policy'); })).toEqual(defaults);
+    expect(resolveGuardianPolicy(() => ({ scaleRatio: 3, headroom: 'invalid', orphanMinAgeH: -1 }))).toEqual({
+      headroom: 1, scaleRatio: 3, scaleHeadroom: 0.6, orphanMinAgeH: 2, source: 'res-policy',
+    });
+
+    const h = harness();
+    try {
+      const r = runResidentPulse({
+        ...h.deps(T0),
+        policy: () => { throw new Error('policy read failed'); },
+      });
+      expect(r.level).toBe('live');
+      expect(r.spawned.length).toBe(10);
+    } finally {
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+
+  test('ledger-outage queue grants locally during primary outage, tolerates corrupt queue lines, and reconciles on recovery', () => {
+    const h = harness();
+    try {
+      let down = true;
+      let seq = 0;
+      const primaryLines = new Map<string, SpawnLine>();
+      const opened: string[] = [];
+      const closed: string[] = [];
+      const primary: SpawnLedger = {
+        open(input) {
+          if (down) throw new Error('primary ledger unavailable');
+          const id = `p-${++seq}`;
+          const line: SpawnLine = { ...input, id, generation: seq, heartbeatAt: input.at };
+          primaryLines.set(id, line);
+          opened.push(`${line.agent}:${line.why}`);
+          return line;
+        },
+        close(line, outcome, at) {
+          if (down) throw new Error('primary ledger unavailable');
+          const cur = primaryLines.get(line.id);
+          if (cur) primaryLines.set(line.id, { ...cur, closedAt: at, outcome });
+          closed.push(line.id);
+        },
+        findGrant(grantId) {
+          return [...primaryLines.values()].find(l => l.grantId === grantId);
+        },
+        getLine(id) {
+          return primaryLines.get(id);
+        },
+        openLines() {
+          if (down) throw new Error('primary ledger unavailable');
+          return [...primaryLines.values()].filter(l => !l.closedAt);
+        },
+      };
+      const q = fileQueue(h.root);
+      const r1 = runResidentPulse({ ...h.deps(T0), primaryLedger: () => primary, queue: () => q });
+      expect(r1.spawned.length).toBe(10);
+      expect(opened).toEqual([]);
+      expect(q.read().length).toBe(20);
+
+      // Inject a torn queue line before recovery; reconciliation must skip it and replay all valid ops.
+      appendFileSync(join(h.root, 'loop-agents', 'guardian', 'lease-queue.jsonl'), '{corrupt-line\n');
+      down = false;
+      const r2 = runResidentPulse({
+        ...h.deps(new Date(T0.getTime() + 2 * 60 * 60_000)),
+        primaryLedger: () => primary,
+        queue: () => q,
+      });
+      expect(r2.level).toBe('live');
+      expect(opened.length).toBe(20);
+      expect(closed.length).toBe(20);
+      expect(q.read()).toEqual([]);
+
+      // Memory queue fallback sanity: empty primary open lines when recovered.
+      const mq = memoryQueue();
+      expect(mq.read()).toEqual([]);
+    } finally {
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+
+  test('lease-versus-fuel contract holds scale-up when fuel is low unless a cut window or P0 urgency overrides', () => {
+    expect(resolveCapacityConflict({ scaleWanted: true, fuelLow: true, cutWindow: false, p0Ready: 0 }).winner).toBe('budget');
+    expect(resolveCapacityConflict({ scaleWanted: true, fuelLow: true, cutWindow: true, p0Ready: 0 }).winner).toBe('capacity');
+    expect(resolveCapacityConflict({ scaleWanted: true, fuelLow: true, cutWindow: false, p0Ready: 1 }).winner).toBe('capacity');
+
+    const runScenario = (opts: { cutWindow: boolean; p0: number }) => {
+      const h = harness({ snap: { ts: T0.getTime(), accounts: [{ provider: 'codex', account: 'team', usedPercent: 95, status: 'ok' }] } });
+      try {
+        const posts: Array<{ key: string; to: string; body: string }> = [];
+        const probes: HostProbe[] = [
+          { host: 'local-a', reachable: true, load1: 2, ncpu: 16 },
+          { host: 'local-b', reachable: true, load1: 2, ncpu: 16 },
+        ];
+        const base = h.deps(T0);
+        const ports: GuardianPorts = {
+          memory: h.memory,
+          kill: () => ({ killed: [], skipped: [] }),
+          writeRoute: () => {},
+          post: (k, to, b) => { posts.push({ key: k, to, body: b }); return posts.length; },
+          audit: () => {},
+        };
+        const view: GuardianView = {
+          now: T0, probes, procs: new Map(), registry: new Map(),
+          ready: { total: 20, p0: opts.p0 },
+          hands: [{ seat: 'H1', host: null, state: 'idle', idleMs: 0 }],
+        };
+        runResidentPulse({
+          ...base,
+          probes: () => probes,
+          cutWindow: () => opts.cutWindow,
+          post: (k, to, b) => { posts.push({ key: k, to, body: b }); return posts.length; },
+          heavy: () => ({ view, ports, close: () => {} }),
+        });
+        return {
+          posts: posts.filter(p => p.key.startsWith('scale-up:')),
+          heldCases: h.memory.cases().filter(c => c.kind === 'hand-propose' && c.subject === 'held'),
+        };
+      } finally {
+        rmSync(h.root, { recursive: true, force: true });
+      }
+    };
+
+    const held = runScenario({ cutWindow: false, p0: 0 });
+    expect(held.posts).toEqual([]);
+    expect(held.heldCases.length).toBe(1);
+
+    const cutOverride = runScenario({ cutWindow: true, p0: 0 });
+    expect(cutOverride.posts.length).toBe(1);
+    expect(cutOverride.heldCases).toEqual([]);
+
+    const p0Override = runScenario({ cutWindow: false, p0: 1 });
+    expect(p0Override.posts.length).toBe(1);
+    expect(p0Override.heldCases).toEqual([]);
   });
 });

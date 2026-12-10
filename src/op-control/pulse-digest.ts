@@ -267,9 +267,13 @@ export const FED_ANOMALY_MAX_CHARS = 1_500;
 export const FED_REFRESH_MIN_GAP_MS = 5 * 60_000;
 let lastFedRefreshAt = 0;
 
+/** Launch the saved snapshot CLI and report whether it exited successfully. */
+type FedSnapshotLaunch = (advanced: boolean, done: (ok: boolean) => void) => void;
+
 export interface FedAnomalyDeps {
+  readonly launchSnapshot?: FedSnapshotLaunch;
   readonly latest?: () => { text: string | null; stale: boolean };
-  /** Start `eln fed snapshot --advanced --quiet` detached (the next pulse reads it · it refreshes the light snapshot's git values). */
+  /** Override the entire background refresh. */
   readonly refresh?: () => void;
 }
 
@@ -279,16 +283,29 @@ export function readFedAnomalyDigest(deps: FedAnomalyDeps = {}): string | null {
     const latest = deps.latest ?? (() => (require('../fed-observe/fed-observe-cli.js') as typeof import('../fed-observe/fed-observe-cli.js')).latestAnomalyBlock({ maxChars: FED_ANOMALY_MAX_CHARS }));
     const r = latest();
     // One refresh in flight at a time: a slow or failing collector must not pile up detached processes.
-    if (r.stale && (deps.refresh || Date.now() - lastFedRefreshAt >= FED_REFRESH_MIN_GAP_MS)) {
-      if (!deps.refresh) lastFedRefreshAt = Date.now();
+    if (r.stale && (deps.refresh || deps.launchSnapshot || Date.now() - lastFedRefreshAt >= FED_REFRESH_MIN_GAP_MS)) {
+      if (!deps.refresh && !deps.launchSnapshot) lastFedRefreshAt = Date.now();
       try {
         (deps.refresh ?? (() => {
-          const { spawnElanous } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
-          const child = spawnElanous(['fed', 'snapshot', '--advanced', '--quiet'], { executable: 'eln', stdio: 'ignore', detached: true }); // the one advanced writer (single flight · deadline)
-          child.once('error', () => {}); child.unref();
+          const launch = deps.launchSnapshot ?? launchFedSnapshot;
+          launch(true, ok => {
+            try {
+              if (ok && !latest().stale) return;
+              // Keep the blocker ledger moving even when git collection fails or hits the advanced deadline.
+              launch(false, () => {});
+            } catch { /* the next pulse tries again */ }
+          });
         }))();
       } catch { /* the next pulse tries again */ }
     }
     return r.text && r.text.length > FED_ANOMALY_MAX_CHARS ? `${r.text.slice(0, FED_ANOMALY_MAX_CHARS - 1)}…` : r.text;
   } catch { return null; }
+}
+
+function launchFedSnapshot(advanced: boolean, done: (ok: boolean) => void): void {
+  const { spawnElanous } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
+  const child = spawnElanous(['fed', 'snapshot', ...(advanced ? ['--advanced'] : []), '--quiet'], { executable: 'eln', stdio: 'ignore', detached: true });
+  child.once('error', () => {});
+  child.once('close', code => done(code === 0));
+  child.unref();
 }

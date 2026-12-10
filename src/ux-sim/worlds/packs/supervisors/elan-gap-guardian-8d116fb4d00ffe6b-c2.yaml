@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-GAP-GUARDIAN-8D116FB4D00FFE6B-C2
+    module: src/ux-sim/sim-world/supervisors/elan-gap-guardian-8d116fb4d00ffe6b-c2.ts

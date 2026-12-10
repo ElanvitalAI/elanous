@@ -95,9 +95,9 @@ tiers:
     grade: 하
     subscription:    { order: [agy], fallback: [luna, glm-flash, grok, or-glm-flash, or-glm, or-luna] }
     no-subscription: { order: [glm-flash], fallback: [glm, grok, or-glm-flash, or-glm, or-luna] }
-  review:              # 리뷰 — never GLM (대표 11-01) · terra 50 : Claude ACP 50 with codex · Claude ACP 50 : Gemini ACP 50 without
+  review:              # 리뷰 — never GLM (대표 11-01) · terra 40 : Claude ACP 30 : agy Gemini 30 with codex · Claude ACP 50 : Gemini ACP 50 without
     grade: 리뷰
-    subscription:    { order: [terra, claude-acp], mix: { terra: 50, claude-acp: 50 }, fallback: [gemini-acp, grok] }   # REVIEW-REFUSAL-NOT-REVIEWER (대표 12-05 «agy 놀리지 말 것»): agy before grok
+    subscription:    { order: [terra, claude-acp, gemini-acp], mix: { terra: 40, claude-acp: 30, gemini-acp: 30 }, fallback: [grok] }   # REVIEW-ROOM-ALL-REVIEWERS (12-10 05:2x: claude-acp out on a streak → room = terra 1 × 10 while hosts had 40 · wait p50 2157 min): every non-GLM subscription reviewer is a weighted half (agy too · 대표 12-05 «agy 놀리지 말 것») · grok stays fallback
     no-subscription: { order: [claude-acp, gemini-acp], mix: { claude-acp: 50, gemini-acp: 50 }, fallback: [grok] }
   # 저작 — 대표 18:3x «저작은 codex 가 있으면 sol 로, 없으면 acp claude opus 로 · acp 채널» · lint: subscription first = codex sol ·
   # no-subscription = Claude opus over ACP only · GLM never · uses.yaml author keeps the ACP chain (its fallbacks)

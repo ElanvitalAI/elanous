@@ -13,6 +13,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { currentInstallInfo } from '../version/install-info.js';
 import { dirname, join } from 'node:path';
+import { dueReleaseCutEvents, hasReleaseRunForEvent } from '../release-loop/release-schedule.js';
 
 export type Facts = Record<string, string | number | boolean | null | undefined>;
 
@@ -53,6 +54,16 @@ function rehearsalState(dir: string, version: string, scheduledAt?: string): str
   if (st.hardStop) return 'failed';
   if (st.done) return 'passed';
   return Object.values(st.steps ?? {}).some(s => s.status && s.status !== 'pending') ? 'started' : 'scheduled';
+}
+
+/** Independent schedule evidence: never substitute another version's graph run. */
+export function absentCutScheduleFacts(stateRoot: string, now: Date): Facts {
+  if (!existsSync(join(stateRoot, 'release', 'features.sqlite'))) return {};
+  const due = dueReleaseCutEvents(now.toISOString(), stateRoot)
+    .filter(event => !existsSync(join(stateRoot, 'release-graph', event.version, 'state.json'))
+      && !hasReleaseRunForEvent(stateRoot, event.id))
+    .sort((a, b) => Date.parse(a.cutAt) - Date.parse(b.cutAt))[0];
+  return due ? { 'release.absentCut.version': due.version, 'release.absentCut.cutAt': due.cutAt } : {};
 }
 
 export function releaseFacts(stateRoot: string, now: Date): Facts {
@@ -123,7 +134,7 @@ export function liveRailInputs(seatState: string): RailFactInputs {
 
 export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState), absorbHost: () => string | null = registryAbsorbHost): Facts {
   const res = resFacts(join(seatState, 'RES', 'graph-state'), now);
-  return { ...releaseFacts(stateRoot, now), ...res, ...roleLeaseFacts(res, absorbHost()), ...railFacts(rail) };
+  return { ...releaseFacts(stateRoot, now), ...absentCutScheduleFacts(stateRoot, now), ...res, ...roleLeaseFacts(res, absorbHost()), ...railFacts(rail) };
 }
 
 /** Pure: `res.lease.absorb.live` = the per-host lease fact of the registry's absorb host — undefined when no host carries the tag

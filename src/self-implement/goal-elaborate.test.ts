@@ -98,6 +98,27 @@ describe('checkCardAgainstFixedLayer — newFiles', () => {
   });
 });
 
+// GOAL-ELABORATE-FIRSTTEST-NEW (12-10 10:3x XS7 live: hydrogen-medium cards named the goal's new scene test
+// src/ux-sim/sim-world/land/land-repair-<n>.test.ts as firstTest without repeating it in newFiles → every LAND-REPAIR capsule
+// parked «ungrounded path» after 2 attempts).
+describe('checkCardAgainstFixedLayer — a missing firstTest is a new file', () => {
+  test('a firstTest path the repo lacks (and the card does not claim as existing) is grounded as new', () => {
+    const fixed = extractGoalFixedLayer(GOAL);
+    const parsed = parseElaborationCard(card({ newFiles: [], firstTest: { path: 'src/ux-sim/sim-world/land/land-repair-1.test.ts', name: 'repair', redReason: 'scene missing' } }));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(checkCardAgainstFixedLayer(parsed.card, fixed, exists).filter((v) => v.includes('ungrounded'))).toEqual(['ungrounded path: src/self-implement/goal-elaborate.ts does not exist and is not listed in newFiles']);
+  });
+  test('…but a missing path the card lists as an existing file stays ungrounded, and a protected firstTest stays a violation', () => {
+    const fixed = extractGoalFixedLayer(GOAL);
+    const listed = parseElaborationCard(card({ files: ['src/nowhere.test.ts'], newFiles: [], firstTest: { path: 'src/nowhere.test.ts', name: 'x', redReason: 'y' } }));
+    if (!listed.ok) throw new Error(listed.error);
+    expect(checkCardAgainstFixedLayer(listed.card, fixed, exists).some((v) => v.includes('ungrounded') && v.includes('src/nowhere.test.ts'))).toBe(true);
+    const guarded = parseElaborationCard(card({ firstTest: { path: 'src/self-implement/goal-author.ts', name: 'x', redReason: 'y' } }));
+    if (!guarded.ok) throw new Error(guarded.error);
+    expect(checkCardAgainstFixedLayer(guarded.card, fixed, exists).some((v) => v.includes('protected') && v.includes('goal-author.ts'))).toBe(true);
+  });
+});
+
 describe('elaborateGoalOnArrival', () => {
   test('KPI 안 카드 → 한 번에 elaborated · 카드 해시·파일 수·층', async () => {
     const llm = scripted([card(), CONSISTENT]);

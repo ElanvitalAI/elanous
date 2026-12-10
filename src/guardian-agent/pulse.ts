@@ -8,7 +8,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, runGuardian, type GuardianPorts, type GuardianView } from './body.js';
 import { pickHost, probeHost, type HostProbe } from './hosts.js';
-import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow, type SubAgentId, type SubAgentRunner, type SubAgentResult } from './subagents.js';
+import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow, type SpawnLedger, type SubAgentId, type SubAgentRunner, type SubAgentResult } from './subagents.js';
 import { readLeases, subTick } from '../kit/loop-sub/sub-harvest.js';
 import { accountEntries, annotateRoutes, judgeFuel, type FuelRoutes, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
@@ -39,6 +39,7 @@ import { codexHomeMeta, liveCredentials } from '../kit/guardian-pulse/pulse-cred
 import { liveFuelPhasePorts, liveFuelRoutes } from '../kit/guardian-pulse/pulse-fuel.js';
 
 export { codexHomeMeta, liveCredentials, liveFuelPhasePorts, liveFuelRoutes };
+import { fileQueue, resilientLedger, resolveGuardianPolicy, type GuardianPolicy, type LocalQueue } from '../kit/guardian-pulse/hardening.js';
 
 export interface PulseDeps {
   readonly stateRoot: string;
@@ -62,6 +63,8 @@ export interface PulseDeps {
   /** HAND-WORKTREE-AGE-HYGIENE (macrophage `hand-wt-age` step): every host's last hand tree pass ⊕ the next one started there ⊕ the
    *  disk hold written into its world row (hosts.ts handDiskSweep) · absent / null = no rows (unknown). */
   handDisk?(): readonly import('../kit/reap/hand-wt-age.js').HandDiskRow[] | null;
+  /** GUARDIAN-ORPHAN-SWEEP: the remote hand · gate hosts the t-killer also patrols (same reachable sweep set as handDisk) · absent = this host only. */
+  orphanSweepHosts?(): readonly string[];
   /** <state>/status/llm-usage.json (#40354) — null = none yet */
   fuelSnapshot(): UsageSnapshot | null;
   /** one bounded `eln usage status-cache` (the 연료관 refreshes a stale snapshot) */
@@ -84,6 +87,13 @@ export interface PulseDeps {
   leaseRenew?(host: string, envNames: readonly string[]): { ok: boolean; line: string };
   /** OWNER-ACCOUNT-DISTINCT — a short hash of the account id in one owner CODEX_HOME (never the id) · null = unknown */
   accountTag?(home: string): string | null;
+  /** RES thresholds (YAML/code defaults when missing · LAND-REPAIR-40385-2) */
+  policy?(): GuardianPolicy;
+  /** release cut window / reservation active (LAND-REPAIR-40385-2) */
+  cutWindow?(): boolean;
+  /** primary lease ledger (falls back to memorySpawnLedger + outage queue when down · LAND-REPAIR-40385-2) */
+  primaryLedger?(): SpawnLedger;
+  queue?(): LocalQueue;
   supervisors(): SupervisorIn[];
   post(key: string, to: string, body: string): number | null;
   /** the heavy view (process lists per host · supply) — built only when a sub-agent needs it */
@@ -706,12 +716,22 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   };
   const runPorts: Record<string, () => RunResult | null> = {
     'scale-proposal': () => {
-      const h = H(); const r = runGuardian(h.view, h.ports, new Set(['scale']));
-      proposedRoute = planGuardian(h.view).route;
+      const h = H();
+      const pol = d.policy ? (() => { try { return d.policy!(); } catch { return undefined; } })() : undefined;
+      const fuel = (() => { try { return judgeFuel(world); } catch { return { low: [], exhausted: [] }; } })();
+      // Source: PR #40385 lease-versus-fuel contract (at least one low/exhausted account sets fuelLow)
+      const fuelLow = fuel.low.length + fuel.exhausted.length > 0;
+      const cutWindow = (() => { try { return d.cutWindow?.() ?? false; } catch { return false; } })();
+      const view = { ...h.view, ...(pol ? { policy: pol } : {}), cutWindow, fuelLow };
+      const r = runGuardian(view, h.ports, new Set(['scale']));
+      proposedRoute = planGuardian(view).route;
       return { facts: { maxRatio: r.kpi.maxRatio, overloaded: r.kpi.overloaded, route: proposedRoute.host }, log: [...r.proposals, ...r.escalations] };
     },
     reap: () => {
-      const h = H(); const before = planGuardian(h.view).reap; const r = runGuardian(h.view, h.ports, new Set(['sanitize']));
+      const h = H();
+      const pol = d.policy ? (() => { try { return d.policy!(); } catch { return undefined; } })() : undefined;
+      const view = pol ? { ...h.view, policy: pol } : h.view;
+      const before = planGuardian(view).reap; const r = runGuardian(view, h.ports, new Set(['sanitize']));
       const n = Object.values(r.reaped).reduce((a, b) => a + b, 0);
       reapRows = [...h.view.procs.keys()].filter(host => h.view.procs.get(host) !== null).map(host => {
         const cands = before.get(host)?.length ?? 0; const killed = r.reaped[host] ?? 0; const skipped = r.skipped[host] ?? 0; const left = Math.max(0, cands - killed);
@@ -789,13 +809,21 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
         // ELAN-IMMUNE-HEAL-TKILLER: ownerless long runners on this host (immune-killer.yaml) — Treg ⊕ the macrophage kill door ⊕ receipt
         const reap = require('../kit/reap/index.js') as typeof import('../kit/reap/index.js');
         const host = (require('node:os') as typeof import('node:os')).hostname().split('.')[0]!.toLowerCase();
-        const tk = (require('../kit/immune/t-killer.js') as typeof import('../kit/immune/t-killer.js')).runHostKillerPatrol({
-          stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT, host, self: new Set([process.pid, process.ppid]),
-          procs: () => reap.listProcs(host), registry: () => reap.readLocalRegistry(d.stateRoot),
+        // GUARDIAN-ORPHAN-SWEEP: this host ⊕ every reachable hand · gate host (d.orphanSweepHosts · resource facts) — orphan kill ⊕ bun census
+        let remote: readonly string[] = [];
+        try { remote = d.orphanSweepHosts?.() ?? []; } catch { remote = []; }
+        const sw = (require('../kit/immune/t-killer.js') as typeof import('../kit/immune/t-killer.js')).runHostOrphanSweep({
+          stateRoot: d.stateRoot, now: d.now, by: GUARDIAN_SEAT, local: host, hosts: remote, self: new Set([process.pid, process.ppid]),
+          procs: (h) => reap.listProcs(h), registry: (h) => h === host ? reap.readLocalRegistry(d.stateRoot) : reap.remoteRegistry(h),
           kill: (h, c) => reap.withReapLock(d.stateRoot, () => reap.killExact(h, c)), audit: row => reap.auditReap(d.stateRoot, row),
+          alert: (key, body) => { d.post(key, l0, body); },
         });
-        if (tk.decision && (tk.decision.plans.length || tk.decision.stops.length)) debug.log('guardian.immune', 't-killer', { killed: tk.killed, refused: tk.decision.refused, stops: tk.decision.stops.length });
-        actions.push(...tk.killed.map(pid => `t-killer ${pid}`));
+        for (const tk of sw.results) {
+          if (tk.decision && (tk.decision.plans.length || tk.decision.stops.length)) debug.log('guardian.immune', 't-killer', { host: tk.host, killed: tk.killed, refused: tk.decision.refused, stops: tk.decision.stops.length });
+          if (tk.census) debug.log('guardian.immune', 'host-census', { host: tk.host, count: tk.census.count, prev: tk.census.prev, alarm: tk.census.alarm });
+          actions.push(...tk.killed.map(pid => `t-killer ${tk.host} ${pid}`));
+        }
+        actions.push(...sw.alarms.map(() => 'orphan-census-alarm'));
       } catch (e) { debug.log('guardian.immune', 't-killer-failed', { error: String(e).slice(0, 200) }, { level: 'error' }); }
       try {
         const rs = (require('../kit/immune/repair-stall.js') as typeof import('../kit/immune/repair-stall.js')).runRepairLaneStallPatrol({
@@ -887,7 +915,10 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     return { ...report([d.onlySub], [], null), kpi: [], cases: mergeLadder(ladders), subResult, def: def.source };
   }
   const launch = (() => { try { return d.subLaunch?.() ?? null; } catch { return null; } })();
-  const ledger = memorySpawnLedger(mem);
+  const localLedger = memorySpawnLedger(mem);
+  const resLedger = d.primaryLedger ? resilientLedger(d.primaryLedger(), localLedger, d.queue?.() ?? fileQueue(d.stateRoot)) : null;
+  if (resLedger) { try { resLedger.reconcile(); } catch { /* retry next pulse if still degraded */ } }
+  const ledger: SpawnLedger = resLedger ?? localLedger;
   let ran: KpiRow[] = []; let reaped: string[] = []; let subIncidents: string[] = [];
   const jobs: PulseJobKpi[] = [];
   try {
@@ -1161,6 +1192,14 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       try { debug.log('guardian.host-health', 'tick', { probed: r.probed.join(','), applied: r.applied.map(t => `${t.host}→${t.to}`).join(','), failed: r.failed.map(t => `${t.host}→${t.to}`).join(','), held: r.held.length, commonFailure: r.commonFailure }); } catch { /* observe only */ }
       return r.applied.length;
     },
+    // GUARDIAN-ORPHAN-SWEEP: the t-killer's remote hosts = the macrophage's reachable sweep set minus this host
+    orphanSweepHosts: () => {
+      const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+      const { hostname } = require('node:os') as typeof import('node:os');
+      const me = new Set([hostname().split('.')[0]!.toLowerCase()]);
+      try { const n = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName(); if (n) me.add(n); } catch { /* OS hostname */ }
+      return sweepHosts(rf.sanitizeHosts(rf.resourceFacts().hosts)).filter(h => !me.has(h));
+    },
     // HAND-WORKTREE-AGE-HYGIENE: every sanitized host (the macrophage's own host set · a reserved host too — it must come back)
     handDisk: () => {
       const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
@@ -1293,6 +1332,14 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     // GUARDIAN-KPI-ACT — the guardian's own supervised graphs that never got a registry row (their KPI reads «?» until they fire)
     supervisedGraphs: (supervises) => (require('../kit/supervised-graphs/index.js') as typeof import('../kit/supervised-graphs/index.js')).liveSupervisedGraphs(guardianPackageRoot(), stateRoot, supervises),
     registerGraph: (file) => (require('../kit/supervised-graphs/index.js') as typeof import('../kit/supervised-graphs/index.js')).liveRegisterSupervised(guardianPackageRoot(), stateRoot, file),
+    policy: () => resolveGuardianPolicy(() => {
+      const config = (require('../user-config.js') as typeof import('../user-config.js')).getUserConfig().raw as { res?: { policy?: { guardian?: Record<string, unknown> } } };
+      return config.res?.policy?.guardian ?? null;
+    }),
+    cutWindow: () => {
+      try { return !!(require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js')).loadReservation(stateRoot)?.active; } catch { return false; }
+    },
+    queue: () => fileQueue(stateRoot),
     // GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL — the required world rows ⊕ their doors (graphs/policies/guardian-world-rows.yaml)
     world: (i) => {
       const wl = require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js');

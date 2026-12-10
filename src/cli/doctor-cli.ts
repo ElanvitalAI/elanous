@@ -14,6 +14,11 @@ import { findRetiredConfigKeysInFile, getUserConfig } from '../user-config.js';
 import type { RetiredConfigKey, UserConfig } from '../user-config/types.js';
 import { codeRevision } from '../version/code-revision.js';
 import {
+  probeClaudeDesktop,
+  type ClaudeDesktopProbeDeps,
+  type ClaudeDesktopProbeResult,
+} from '../onboarding/claude-desktop-probe.js';
+import {
   checkReadiness,
   servicePathRefs,
   detectSubstrate,
@@ -203,9 +208,17 @@ export interface DoctorOptions {
   ghAuthStatus?: () => number | null;
   /** `gh --version` 의 판(예: "2.45.0") · null = 못 쟀다(시험 seam). */
   ghVersion?: () => string | null;
+  /** Claude Desktop probe inputs or precomputed result (test seam). */
+  claudeDesktop?: ClaudeDesktopProbeDeps | ClaudeDesktopProbeResult | null;
 }
 
 export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'home' | 'readdir' | 'appendFile' | 'writeFile' | 'mkdir' | 'lstat' | 'chmod' | 'rename' | 'remove' | 'temporaryPath' | 'installStaticTool' | 'smokeCheck' | 'pythonSetup' | 'recheckPythonEnv'> {
+  /** WIN-ONBOARD-DOCTOR-NATIVE-WSL seams — tests inject the probe and the fix runner. */
+  loadOnboarding?: () => Promise<typeof import('./doctor-onboarding.js')>;
+  onboardingDeps?: import('./doctor-onboarding.js').OnboardingDeps;
+  onboardingFixRunner?: (line: string) => { code: number; output: string };
+  /** ONBOARD-ELEVATE-ONCE: the one elevated run (tests pass their own; default = liveAdminRunner on an interactive Windows session). */
+  onboardingAdminRunner?: import('./doctor-onboarding.js').AdminRunner | null;
   /** Git install-only seams; all other doctor repairs retain their existing consent rules. */
   gitInteractive?: boolean;
   confirmGitInstall?: (display: string) => Promise<boolean>;
@@ -417,6 +430,8 @@ interface ReadinessLookup {
   readServiceFile?: () => { path: string; text: string } | null;
   /** 첫 PATH 의 `elanous` 실경로(시험 seam). */
   elanousOnPath?: (pathEntries: readonly string[]) => string | null;
+  /** Claude Desktop probe inputs or precomputed result (test seam). */
+  claudeDesktop?: ClaudeDesktopProbeDeps | ClaudeDesktopProbeResult | null;
 }
 
 /** 경로(또는 그 조상)에 `.git` 이 있나 — 읽기만. */
@@ -576,6 +591,15 @@ function resolveReadinessDeps(lookup: ReadinessLookup): ReadinessDeps {
     memory: host?.memory ?? null,
     backendTier: recommendBackendTier({ memory: host?.memory ?? null, engines: host?.engines ?? [] }),
     distro: detectDistroFamily(lookup.platform, lookup.platform === 'linux' ? readOsReleaseSafely(lookup) : null),
+    claudeDesktop: (() => {
+      try {
+        return lookup.claudeDesktop !== undefined
+          ? lookup.claudeDesktop
+          : probeClaudeDesktop({ platform: lookup.platform, env: lookup.env });
+      } catch {
+        return null;
+      }
+    })(),
   };
 }
 
@@ -777,6 +801,7 @@ export function runBootstrap(deps: DoctorCliDeps = {}): { ok: boolean; marker: s
     ghVersion: deps.ghVersion ?? (() => defaultGhVersion(commandExists)),
     tmpdirSameFsAsBunCache: deps.tmpdirSameFsAsBunCache ?? (() => defaultTmpdirSameFsAsBunCache(env)),
     probeHostEnvironment: () => null,
+    ...(deps.claudeDesktop !== undefined ? { claudeDesktop: deps.claudeDesktop } : {}),
   });
   const fixes: DoctorFixDeps = { env, home, setupTools: true, readiness, installStaticTool: deps.installStaticTool, smokeCheck: deps.smokeCheck };
   const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -1189,6 +1214,7 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
         ...(options.probeBuildToolchain ? { probeBuildToolchain: options.probeBuildToolchain } : {}),
         ...(options.checkPythonEnv ? { checkPythonEnv: options.checkPythonEnv } : {}),
         ...(options.probeHostEnvironment ? { probeHostEnvironment: options.probeHostEnvironment } : {}),
+        ...(options.claudeDesktop !== undefined ? { claudeDesktop: options.claudeDesktop } : {}),
       });
     // An injected readiness snapshot stays as-is. For a real machine, measure the
     // same runtime route as `start` rather than inferring usability from key names.
@@ -1667,7 +1693,44 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
     .option('--yes', 'apply planned doctor repairs (--fix), or confirm bundle upload (--bundle --upload)')
     .option('--sudo', 'also run the planned sudo install lines — only where `sudo -n true` works (requires --fix --yes)')
     .option('--restart', 'restart the nexus service when it runs a different version than this installed copy, then verify it (requires --fix --yes · interrupts bots, terminals and running turns)')
-    .action(async (opts: { json?: boolean; credentials?: boolean; bundle?: boolean; upload?: boolean; out?: string; fix?: boolean; setupTools?: boolean; advise?: boolean; yes?: boolean; sudo?: boolean; restart?: boolean }) => {
+    .option('--onboarding', 'can this machine use its AI tools now? env ⊕ one row per tool on this side (Windows native · WSL · macOS · Linux) — installed · version · signed in · fix · person step (graphs/policies/onboarding-tools.yaml) · with --fix --yes runs the fix lines')
+    .option('--classroom', 'same as --onboarding')
+    .option('--events', 'with --onboarding: print progress as JSON lines (step · approval waiting/approved/declined · restart) for the setup screens')
+    .action(async (opts: { json?: boolean; credentials?: boolean; bundle?: boolean; upload?: boolean; out?: string; fix?: boolean; setupTools?: boolean; advise?: boolean; yes?: boolean; sudo?: boolean; restart?: boolean; onboarding?: boolean; classroom?: boolean; events?: boolean }) => {
+      if (opts.onboarding || opts.classroom) {
+        // WIN-ONBOARD-DOCTOR-NATIVE-WSL: its own report — the credential/readiness doctor is a different question.
+        const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
+        const probe = deps.onboardingDeps ?? onboarding.liveOnboardingDeps();
+        let report = onboarding.buildOnboardingReport(probe);
+        let ran: { id: string; line: string; code: number; admin?: boolean }[] | undefined;
+        let approval: string | undefined;
+        if (opts.fix && opts.yes) {
+          // ONBOARD-ELEVATE-ONCE: user-level lines first, then every administrator line in ONE elevated run (one approval)
+          const live = deps.onboardingAdminRunner !== undefined ? { runner: deps.onboardingAdminRunner ?? undefined, unavailable: 'no administrator runner' }
+            : onboarding.liveAdminRunner(probe.env, 'cmd /c elanous doctor --onboarding --fix --yes');
+          // MAC-ONBOARD-FIX-CONVERGE: re-check after each pass — a fix that creates a new fix line (Claude Code → ~/.local/bin off PATH) is
+          // finished in the same run
+          const applied = onboarding.settleOnboardingFixes(probe, deps.onboardingFixRunner ?? onboarding.liveOnboardingFixRunner(probe.platform), {
+            ...(live.runner ? { runAdmin: live.runner } : {}), ...(live.unavailable ? { adminUnavailable: live.unavailable } : {}),
+            ...(opts.events ? { onEvent: (e: import('./doctor-onboarding.js').OnboardingEvent) => { void out.log(JSON.stringify(e)); } } : {}),
+          });
+          ran = applied.ran;
+          approval = applied.approval;
+          report = applied.report;
+        }
+        debug.log('doctor.onboarding', 'report', { side: report.side, platform: report.platform, todo: report.todo, ran: ran?.length ?? 0,
+          tools: report.tools.map((t) => `${t.tool}:${t.status}`) });
+        if (opts.events) { await out.log(JSON.stringify({ t: 'report', todo: report.todo, ...(approval ? { approval } : {}), report })); return; }
+        if (opts.json) await out.log(JSON.stringify({ ...report, ...(ran ? { ran } : {}), ...(approval ? { approval } : {}) }, null, 2));
+        else {
+          for (const r of ran ?? []) await out.log(`fix ${r.id}${r.admin ? ' (approved once)' : ''}: ${r.code === 0 ? 'ok' : `exit ${r.code}`} — ${r.line}`);
+          if (approval === 'declined') await out.log('The Windows approval was declined — nothing changed. Run the same command again when ready.');
+          if (approval === 'unavailable') await out.log('Steps that need one Windows approval were not run here (run this on the PC itself, not over a remote session).');
+          for (const line of onboarding.formatOnboardingReport(report)) await out.log(line);
+          if (opts.fix && !opts.yes) await out.log('Add --yes to run the fix lines above.');
+        }
+        return;
+      }
       if (opts.upload && !opts.bundle) {
         err.error('--upload requires --bundle');
         setExitCode(1);
@@ -1786,6 +1849,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           // `--sudo` 가 `sudo systemctl start docker` 를 «설치 줄»로 치지 않게 하고, docker·kubectl 탐침(최대 수 초)을 두 번 돌리지 않는다.
           // 보고서(`runDoctor`)에는 그대로 나온다.
           probeHostEnvironment: () => null,
+          ...(deps.claudeDesktop !== undefined ? { claudeDesktop: deps.claudeDesktop } : {}),
         }), usableLlm: (() => {
           try { return deps.resolveLlm ? deps.resolveLlm() : resolveUsableLlm({ config: deps.userConfig ?? (deps.getUserConfig ?? getUserConfig)() }); }
           catch { return null; }

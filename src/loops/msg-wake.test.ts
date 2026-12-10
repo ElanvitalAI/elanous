@@ -359,10 +359,12 @@ test('missing pane address fields preserve unknown instead of confirming dead ad
   expect(resolveWake('session:sess-4', sessionMissing.deps))
     .toMatchObject({ wake: 'none', source: 'unresolved', reason: 'session-address-fields-unknown:candidates=1' });
   const seatMissing = fixture({ readRegistry: () => ({ status: 'absent' }), listHerdrPanes: () => [
-    { paneId: 'wT:p4', title: 'work | TC', status: 'idle' },
+    { paneId: 'wT:p4', title: 'work | OPC', status: 'idle' },
   ] });
-  expect(resolveWake('TC', seatMissing.deps))
+  expect(resolveWake('OPC', seatMissing.deps))
     .toMatchObject({ wake: 'none', source: 'unresolved', reason: 'seat-address-fields-unknown:candidates=1' });
+  // GATE-DESK-MAIL-WAKE: an address a loop agent declares (TC → tc-super-agent) is read by that agent's next tick, not «모름»
+  expect(resolveWake('TC', seatMissing.deps)).toEqual({ wake: 'cron', target: 'tc-super-agent', source: 'loop-agent' });
 });
 
 test('pane census command failures and malformed rows stay unknown; direct panes require one live match', () => {

@@ -39,6 +39,22 @@ export interface JournalRow {
   readonly undo: string | null;
   readonly source: 'tick' | 'voice' | 'case';
   readonly by: string;
+  /** ELS-LOOP-AGENT-CHAT (대표 11-27 «왜 실패했어?» → «실패 원인은 일지에 없습니다»): why a failed / refused correction did not
+   *  happen. Written by every writer since; {@link appendJournal} fills it from `what` when a writer leaves it out, and says
+   *  «(원인 미기록)» when there is nothing — the voice reports that honestly. Absent on rows written before this field. */
+  readonly reason?: string | null;
+}
+
+export const REASON_MISSING = '(원인 미기록)';
+/** The failure reason a row carries (older rows: their `what` line) · null = the journal does not say. */
+export const reasonOf = (r: Pick<JournalRow, 'status' | 'what' | 'reason'>): string | null => {
+  const t = (r.reason ?? r.what ?? '').trim();
+  return t && t !== REASON_MISSING ? t : null;
+};
+/** The writer's rule: a failed / refused row always carries a reason (or the explicit «not recorded» marker). */
+export function withReason(r: JournalRow): JournalRow {
+  if (r.status === 'acted' || (typeof r.reason === 'string' && r.reason.trim())) return r;
+  return { ...r, reason: (r.what ?? '').trim().slice(0, 300) || REASON_MISSING };
 }
 
 export interface JournalPolicy {
@@ -124,7 +140,7 @@ export function appendJournal(home: string, rows: readonly JournalRow[], policy:
     const day = dayKey(r.at, policy.tz);
     const file = join(dir, `${day}.jsonl`);
     const fresh = !existsSync(file);
-    appendJsonl(file, r);
+    appendJsonl(file, withReason(r));
     if (fresh) pruneDays(dir, day, policy.keepDays);
   }
   return rows.length;
@@ -297,8 +313,37 @@ export function journalBrief(home: string, agent: string, now: Date, policy: Jou
   const summary = summarize(agent, rows, policy.top);
   const total = summary.acted + summary.failed + summary.refused;
   const hm = (iso: string) => new Intl.DateTimeFormat('en-GB', { timeZone: policy.tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
+  const why = failureReasons(rows);
   const text = total === 0 ? `오늘(${dayKey(now, policy.tz)}) 교정 0건 — 일지에 행동·실패·거절이 없다.`
     : [`오늘(${dayKey(now, policy.tz)}) 교정 ${total}건: ${countsLine(summary)}${summary.top.length ? ` — ${topLine(summary)}` : ''}`,
-      ...rows.slice(-recent).reverse().map(r => `- ${hm(r.at)} ${STATUS_KO[r.status]} ${r.action}:${r.target} — ${r.what.slice(0, 120)}${r.undo ? ` · 되돌림 ${r.undo.slice(0, 80)}` : ''}`)].join('\n');
+      ...(why.failed ? [`실패 원인: ${why.groups.slice(0, 3).map(g => `×${g.n} ${g.action}: ${g.sample.slice(0, 100)}`).join(' · ') || '없음'}${why.missing ? ` · 원인 미기록 ${why.missing}건` : ''}`] : []),
+      ...rows.slice(-recent).reverse().map(r => `- ${hm(r.at)} ${STATUS_KO[r.status]} ${r.action}:${r.target} — ${r.what.slice(0, 120)}${r.status !== 'acted' && reasonOf(r) && reasonOf(r) !== r.what.trim() ? ` · 원인 ${reasonOf(r)!.slice(0, 100)}` : ''}${r.undo ? ` · 되돌림 ${r.undo.slice(0, 80)}` : ''}`)].join('\n');
   return { text, summary, rows };
+}
+
+/** Failed rows grouped by reason (ids and numbers folded so «pid 77987» and «pid 43850» are one group), most frequent first;
+ *  `missing` = failed rows whose journal line does not say why. */
+export function failureReasons(rows: readonly JournalRow[]): { failed: number; missing: number; groups: Array<{ action: string; n: number; sample: string }> } {
+  const failed = rows.filter(r => r.status === 'failed');
+  const groups = new Map<string, { action: string; n: number; sample: string }>();
+  let missing = 0;
+  for (const r of failed) {
+    const why = reasonOf(r);
+    if (!why) { missing += 1; continue; }
+    const key = `${r.action}\u0000${why.replace(/\b[0-9a-f]{7,}\b/gu, '#').replace(/\d+/gu, 'N')}`;
+    const g = groups.get(key) ?? { action: r.action, n: 0, sample: why };
+    g.n += 1; groups.set(key, g);
+  }
+  return { failed: failed.length, missing, groups: [...groups.values()].sort((a, b) => b.n - a.n || a.action.localeCompare(b.action)) };
+}
+
+/** «왜 실패했어?» — answered from the journal alone (no LLM): the reasons of today's failures, and an honest «the journal
+ *  does not say» for the rows without one. */
+export function failureWhyText(home: string, agent: string, now: Date, policy: JournalPolicy = readJournalPolicy()): string {
+  const rows = readJournal(home, dayStartMs(now, policy.tz), now.getTime(), policy);
+  const why = failureReasons(rows);
+  if (!why.failed) return `오늘(${dayKey(now, policy.tz)}) ${agent} 실패 0건 — 일지에 실패 줄이 없다.`;
+  return [`오늘(${dayKey(now, policy.tz)}) ${agent} 실패 ${why.failed}건 — 원인(일지):`,
+    ...why.groups.slice(0, 5).map(g => `- ×${g.n} ${g.action}: ${g.sample.slice(0, 160)}`),
+    ...(why.missing ? [`- 원인 미기록 ${why.missing}건 — 일지에 원인이 없다. 이제부터 실패·거절 줄마다 reason 을 남긴다.`] : [])].join('\n');
 }

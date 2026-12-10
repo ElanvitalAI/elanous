@@ -643,13 +643,17 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
 
   let receipts: TpReceipt[] | null = null;
   try {
-    const root = pregateLaneDir('PREGATE-GREEN', roots.seatState);
     const authorOf = new Map((openPrs ?? []).map(p => [p.pr, p.author] as const));
-    receipts = scanRecentPregateReceipts(root, { nowMs, maxAgeMs: 2 * HOUR })
+    // Scan both PREGATE-GREEN and PREGATE-RED so measured same-head RED receipts route to repair instead of pregate-wait.
+    const greenReceipts = scanRecentPregateReceipts(pregateLaneDir('PREGATE-GREEN', roots.seatState), { nowMs, maxAgeMs: 2 * HOUR })
+      .map(r => ({ ...r, red: false }));
+    const redReceipts = scanRecentPregateReceipts(pregateLaneDir('PREGATE-RED', roots.seatState), { nowMs, maxAgeMs: 2 * HOUR })
+      .map(r => ({ ...r, red: true }));
+    receipts = [...greenReceipts, ...redReceipts]
       .filter(r => r.hasTscStep)
       .map(r => {
         const author = authorOf.get(r.pr);
-        return { pr: r.pr, head: r.head, host: r.host, at: new Date(r.atMs).toISOString(), tscExit: r.tscExit, ...(author ? { author } : {}) };
+        return { pr: r.pr, head: r.head, host: r.host, at: new Date(r.atMs).toISOString(), tscExit: r.tscExit, ...(r.red ? { red: true } : {}), ...(author ? { author } : {}) };
       });
   } catch (e) { unmeasured.push(`receipts(${short(e)})`); }
 

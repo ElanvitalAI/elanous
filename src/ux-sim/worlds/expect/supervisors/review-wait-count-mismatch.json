@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-WAIT-COUNT-MISMATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10 REVIEW-WAIT-COUNT-MISMATCH",
+      "reason": "13 loop waits capped by the review door and 26 ledger-only rows: the guardian review stage reads the loop's split (waiting 0 · blocked 13 · ledger-only 26) instead of 39; slot-only holds are waiting supply with their age; a stale split falls back to the ledger count."
+    }
+  }
+}

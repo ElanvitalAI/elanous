@@ -2,6 +2,7 @@
 // policy file answers, and each use is logged («default used») so the guardian knows which fact it still has to own.
 // This is the one place in src/ allowed to spell host / account / model names and expiry dates (resource-facts ratchet).
 import type { Caps, HostFact, LlmRouting, ReviewPolicy } from './types.js';
+import { catalogRouteModelId } from './llm-catalog.js';
 
 type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'guardian'> & { ncpu?: number | null };
 
@@ -53,6 +54,10 @@ export const DEFAULT_LLM: LlmRouting = {
     // Gemini over agy acp (Antigravity CLI · personal login · the GEMINI quota group) — the ACP model is always explicit.
     // NEON-TO-HYDROGEN (대표 12-02 09:4x «모두 hydrogen 으로 · neon 이 토큰을 너무 많이 씀»): agy review / hand model = hydrogen.
     'gemini-acp': { provider: 'agy', accounts: ['default'], engine: 'gemini-acp', model: 'gemini-4-hydrogen-high', cost: 'subscription', owner: 'OP' },
+    // REVIEW-AGY-NEON (대표 12-10 08:5x «리뷰는 neon medium · 구현은 hydrogen medium»): the review mix's agy reviewer (uses.yaml
+    // review.reviewers.gemini-acp.engine) — hands and loop voices keep gemini-acp (hydrogen).
+    // The model id lives only in graphs/policies/llm/catalog.yaml (route gemini-neon-acp) — read lazily (LLM-CATALOG-ONE).
+    'gemini-neon-acp': { provider: 'agy', accounts: ['default'], engine: 'gemini-neon-acp', get model() { return catalogRouteModelId('gemini-neon-acp'); }, cost: 'subscription', owner: 'OP' },
     'grok': { provider: 'grok', accounts: ['default'], engine: 'grok', model: 'grok-4.7', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-plan': { provider: 'zai', accounts: ['plan-5h', 'plan-week'], engine: 'glm', model: 'glm-5.3', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'glm', model: 'z-ai/glm-5.3', cost: 'credits', owner: 'GUARDIAN' },

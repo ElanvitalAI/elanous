@@ -8,7 +8,7 @@ export interface HandPoolDoors {
   /** Did the hand take its first turn since it was opened? true · false · undefined = unknown (never closes on unknown). */
   firstTurn(o: OpenedHand): boolean | undefined;
   /** Open up to `count` hands (the burst seat door): the exact pane ids and seats it opened, plus a note when fewer. */
-  open(count: number, now: Date): Promise<{ units: ReadonlyArray<{ id: string; host?: string }>; note?: string }>;
+  open(count: number, now: Date): Promise<{ units: ReadonlyArray<{ id: string; host?: string; provider?: string }>; note?: string }>;
   /** Close one pane by its exact id (throws on failure). */
   close(pane: string): Promise<void>;
   /** The live pane id of a seat (els) when the ledger does not know it · undefined = unknown. */
@@ -47,7 +47,8 @@ export async function applyHandPoolPlan(tick: PoolTick, doors: HandPoolDoors, op
       const r = await doors.open(tick.plan.up, new Date(now));
       for (const u of r.units.slice(0, tick.plan.up)) {
         const seat = (u.host ?? '').toUpperCase();
-        rec({ type: 'hand', seat, state: 'opened', ref: u.id });
+        // HAND-BUDGET-PER-PROVIDER-COST: the provider the door launched it on (the day budget prices it) — unknown = not written.
+        rec({ type: 'hand', seat, state: 'opened', ref: u.id, ...(u.provider ? { provider: u.provider } : {}) });
         // A quarantined name the door picked again: close it at once (the door has no exclude list — FU HAND-POOL-DOOR-EXCLUDE).
         if (tick.plan.quarantined.includes(seat)) {
           try { await doors.close(u.id); rec({ type: 'hand', seat, state: 'closed', ref: u.id, result: 'quarantined' }); lines.push(`늘림: 격리 손 ${seat} 다시 열림 — 바로 닫음`); }

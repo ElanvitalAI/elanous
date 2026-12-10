@@ -3,7 +3,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from '../../msg/msg-store.js';
-import { addressVerdict, BUILTIN_MAIL_ADDRESSES_FILE, DeadAddressError, mailAddressBookFrom, readMailAddressBook } from './addresses.js';
+import { messageRouteFor } from '../../loops/msg-address.js';
+import { addressVerdict, BUILTIN_MAIL_ADDRESSES_FILE, currentAddressOf, DeadAddressError, mailAddressBookFrom, readMailAddressBook } from './addresses.js';
 
 const book = mailAddressBookFrom({
   fallback: 'SIM-HQ',
@@ -85,4 +86,27 @@ test('COS-RENAME: the OP chief of staff answers at COS — a seat post to the ol
     expect([m.to, m.refs]).toEqual(['COS', ['forwarded-from:STEWARD-MAIL']]);
     expect(store.post({ from: 'TC', to: 'loop:steward-mail', kind: 'request', body: 'runner again?' }, { dedupe: true }).to).toBe('COS');
   } finally { store.close(); }
+});
+
+// ALIAS-OWNER-WAKE (OP 조직 결정 12-10): the seven demoted cron addresses are read and woken by their owner — the store moves the
+// post (a body's own self-addressed incident too), and route/wake answer the owner's loop, not the voiceless body.
+test('ALIAS-OWNER-WAKE scene: alias post → owner box · self-post moves too · route/wake = the owner loop', () => {
+  const live = readMailAddressBook([BUILTIN_MAIL_ADDRESSES_FILE]);
+  const owners: Record<string, string> = { AUD: 'JUDGE-BUTLER', AUTOPSY: 'RUN-DOCTOR', 'RUN-SUPERVISOR': 'RUN-DOCTOR', MACROPHAGE: 'GUARDIAN', 'SILENCE-WATCH': 'GUARDIAN', 'WATCHERS-CHECK': 'GUARDIAN', 'FED-ANALYST': 'GUARDIAN' };
+  const dir = mkdtempSync(join(tmpdir(), 'mail-alias-owner-'));
+  const store = new MsgStore(join(dir, 'm.db'), { addressBook: live });
+  try {
+    for (const [alias, owner] of Object.entries(owners)) {
+      expect(currentAddressOf(alias, live)).toBe(owner);
+      expect(store.appendWithProvenance({ from: 'OP', to: alias, kind: 'request', body: 'x' }, `k-${alias}`).to).toBe(owner);
+      // the demoted body's own incident post (from === to) no longer stays in the unread alias box
+      expect(store.appendWithProvenance({ from: alias, to: alias, kind: 'request', body: 'incident' }, `s-${alias}`).to).toBe(owner);
+      const r = messageRouteFor(alias);
+      expect(r?.msgAddress).toBe(owner);
+      expect(r?.wake).toBe('cron');
+    }
+    expect(currentAddressOf('SUPERVISOR-AUDITOR', live)).toBe('JUDGE-BUTLER');
+  } finally { store.close(); }
+  // a non-alias self-post still passes as addressed
+  expect(addressVerdict(live, { from: 'GUARDIAN', to: 'GUARDIAN', seatTurn: false })).toEqual({ action: 'pass' });
 });

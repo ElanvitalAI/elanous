@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REPAIR-LANE-GIT-TIMEOUT-UNDER-LOAD
+    module: src/ux-sim/sim-world/supervisors/repair-lane-git-timeout-under-load.ts

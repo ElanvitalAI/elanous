@@ -28,6 +28,11 @@ knob:
   # the escalation Rx a freeze opens: its door and how long the parent has (관측 정의: one decision window · 60 min)
   freeze_door: knob.unfreeze-or-restructure
   freeze_due_min: 60
+  # KNOB-FREEZE-TTL (OP 12-10 21:0x — stage-slots.impl.cap frozen 12-09 18:30Z at cap 8 · 604 waiting · lane room 42 · no unfreeze
+  # door: the Rx to OP had no actor that writes a decision row): a freeze older than this lets the next change through as ONE
+  # re-test (a second no-effect re-freezes at once). 관측 정의: two cooldown-free hours · two guardian maintenance windows of
+  # re-measure. Remove the key = frozen until a later row (the old behaviour).
+  freeze_ttl_min: 120
 unmeasured:
   # KPI-TREE-NO-NULL-MEASURE — a tree node with `measure: null` (or a measure that read null) is unknown = red: its owner gets one
   # «unmeasured» Rx per day. The door is the owner's measure wiring; the time is one working day (관측 정의: 1440 min).

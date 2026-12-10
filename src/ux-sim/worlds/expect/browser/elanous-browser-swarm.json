@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-07",
       "reason": "Three isolated browser actors independently read synthetic vendor pages, recover a failed member, and produce one verified decision card. A conflicting price or source blocks the card."
+    },
+    "browser/ELANOUS-BROWSER-SWARM-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "A failed member result is rejected for one retry before the graph emits its single decision card."
     }
   }
 }

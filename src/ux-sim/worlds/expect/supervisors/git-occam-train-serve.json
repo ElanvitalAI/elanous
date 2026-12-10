@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GIT-OCCAM-TRAIN-SERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-09 GIT-OCCAM-TRAIN-SERVE",
+      "reason": "A fresh local-git-latest snapshot answers the injected PR head. Train serve reads that head and spawns no git fetch."
+    }
+  }
+}

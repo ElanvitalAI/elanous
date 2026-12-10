@@ -78,6 +78,15 @@ import { registerReleaseCadenceCommands } from './release-cadence-cli.js';
 import { registerReleaseCurrentCommands } from './release-current-cli.js';
 import { registerReleaseCritpathCommand } from './release-critpath-cli.js';
 import { registerReleaseRevisionCommands } from './release-revision-cli.js';
+import {
+  findStagedDesktopDmg,
+  resolveDesktopSigningOptions,
+  signAndNotarizeDesktopDmgWithReceipt,
+  type DesktopDmgReceipt,
+  type SigningOptions,
+} from '../self-implement/desktop-sign-notarize.js';
+import { appendRunLedgerEntry } from '../self-implement/run-ledger.js';
+import { desktopSignNotarizeRunStep } from '../self-implement/runtime-overlay-run-steps.js';
 
 export const GATE_SHARD_JSON_PAGE_MAX_BYTES = 60_000;
 
@@ -173,6 +182,9 @@ export interface PrepareOptions {
 }
 
 /** 공개 한 판을 «로컬에서만» 만든다 — 산출 폴더에 `public/`(공개 저장소 작업 트리 · 새 커밋 1) · `dist/`(자산 넷) · `release.json`. */
+/** RELEASE-PUBLIC-CLONE-STOP: the only clone failure that means «first release — start a new history». */
+export const PUBLIC_REPO_ABSENT = /Repository not found|repository '[^']*' not found|remote: Not Found/iu;
+
 export async function prepareRelease(opts: PrepareOptions, run: Runner = defaultRunner): Promise<ReleaseManifest> {
   const log = opts.log ?? ((l: string) => console.error(l));
   if (!isReleaseVersion(opts.version)) throw new Error(`버전 모양이 아니다: ${opts.version} (예: 0.1.1 · 0.2.0-rc.1)`);
@@ -212,6 +224,11 @@ export async function prepareRelease(opts: PrepareOptions, run: Runner = default
       renameSync(join(out, 'public-git', '.git'), join(publicDir, '.git'));
       rmSync(join(out, 'public-git'), { recursive: true, force: true });
     } else {
+      // RELEASE-PUBLIC-CLONE-STOP (0.4.10 · 12-10): a DNS failure («Could not resolve host: github.com») was read as «no public repo
+      // yet» and prepare went on with a NEW history over ElanvitalAI/elanous. Only a repository that really does not exist starts
+      // one; any other clone failure (network · auth · TLS) stops here — the step-heal ladder re-runs prepare once the network is back.
+      const why = (clone.stderr || clone.stdout || '').trim();
+      if (!PUBLIC_REPO_ABSENT.test(why)) throw new Error(`공개 저장소 ${publicRepo} 를 읽지 못했다 — 새 이력으로 시작하지 않는다(망·인증을 고친 뒤 다시): ${why.slice(0, 300)}`);
       must(run('git', ['init', '-q', '-b', 'main'], publicDir), 'git init');
       must(run('git', ['remote', 'add', 'origin', `https://github.com/${publicRepo}.git`], publicDir), 'git remote add');
       log(`   (공개 저장소를 못 읽었다 — 새 이력으로 시작: ${(clone.stderr || '').trim().slice(0, 120)})`);
@@ -364,7 +381,7 @@ export async function tagRelease(opts: TagOptions, run: Runner = defaultRunner):
   return { tagged: true };
 }
 
-export async function publishRelease(opts: { dir: string; notesFile: string; yes?: boolean; repoRoot?: string; instanceRoot?: string; ledgerRoot?: string; log?: (l: string) => void }, run: Runner = defaultRunner): Promise<{ published: boolean; steps: PublishStep[] }> {
+export async function publishRelease(opts: { dir: string; notesFile: string; yes?: boolean; repoRoot?: string; instanceRoot?: string; ledgerRoot?: string; desktopSigning?: Partial<Omit<SigningOptions, 'dmgPath'>>; runId?: string; runLedgerRoot?: string; receiptPath?: string; log?: (l: string) => void }, run: Runner = defaultRunner): Promise<{ published: boolean; steps: PublishStep[]; dmgReceipt?: DesktopDmgReceipt }> {
   const log = opts.log ?? ((l: string) => console.log(l));
   const m = readManifest(opts.dir);
   if (!existsSync(opts.notesFile)) throw new Error(`릴리스 본문 파일이 없다: ${opts.notesFile} (초안: ${m.notesDraft ?? 'release notes --from <ref>'})`);
@@ -376,13 +393,21 @@ export async function publishRelease(opts: { dir: string; notesFile: string; yes
   const steps = planPublish(m, resolve(opts.notesFile));
   for (const s of steps) log(`${opts.yes ? '▶' : '·'} ${s.what}\n    ${s.command} ${s.args.join(' ')}`);
   if (!opts.yes) { log('⛔ 보기만 했다 — 공개는 되돌릴 수 없다. 실행하려면 --yes'); return { published: false, steps }; }
+  const stagedDmg = findStagedDesktopDmg(m.distDir);
+  const dmgReceipt = stagedDmg
+    ? signAndNotarizeDesktopDmgWithReceipt(
+      resolveDesktopSigningOptions(stagedDmg, opts.desktopSigning),
+      (file, args, input) => run(file, args, m.publicDir, { input }),
+    )
+    : undefined;
   const repoRoot = resolve(opts.repoRoot ?? join(import.meta.dir, '..', '..'));
   checkSourceTag(m.version, m.sourceCommit, repoRoot, run);
   for (const s of steps) must(run(s.command, s.args, s.cwd), s.what);
   applySourceTag(m.version, m.sourceCommit, repoRoot, run);
   // 판 기록은 이 우주 ⊕ 기계 단위 릴리스 원장(`releaseLedgerRoot()` · 다음 판 gate 가 기준선으로 읽는 자리) 두 곳에 남긴다.
   // 공개는 이미 끝났으니 한 자리가 실패해도 다른 자리는 쓰고, 실패는 숨기지 않고 알린다(되돌릴 수 없는 단계 뒤라 던지지 않는다).
-  const body = `${JSON.stringify({ ...m, publishedAt: new Date().toISOString() }, null, 2)}\n`;
+  const publishedAt = new Date().toISOString();
+  const body = `${JSON.stringify({ ...m, ...(dmgReceipt ? { desktopDmgReceipt: dmgReceipt } : {}), publishedAt }, null, 2)}\n`;
   // 설정 디렉터리를 명시로 바꿔 끼운 경우(시험·`--config-dir`)는 그 우주만 — 다른 원장으로 넘지 않는다(gate 의 `releaseLedgerRoot` 와 같은 규칙).
   const roots = getElanousConfigDirOverride() ? [effectiveInstanceRoot()]
     : [...new Set([opts.instanceRoot ?? effectiveInstanceRoot(), opts.ledgerRoot ?? releaseLedgerRoot()])];
@@ -398,8 +423,23 @@ export async function publishRelease(opts: { dir: string; notesFile: string; yes
       log(`⚠ 판 기록을 못 남겼다: ${record} — ${error instanceof Error ? error.message : String(error)} (공개는 끝났다 · 다음 판 gate 는 기준선을 다시 스윕한다)`);
     }
   }
+  if (dmgReceipt) {
+    const receiptPath = opts.receiptPath ?? process.env.ELANOUS_RELEASE_STEP_RECEIPT;
+    if (receiptPath) {
+      mkdirSync(dirname(receiptPath), { recursive: true });
+      const temp = `${receiptPath}.${process.pid}.tmp`;
+      writeFileSync(temp, `${JSON.stringify({ desktopSignNotarize: dmgReceipt })}\n`, { mode: 0o600 });
+      renameSync(temp, receiptPath);
+    }
+    if (opts.runId) {
+      appendRunLedgerEntry(
+        desktopSignNotarizeRunStep({ runId: opts.runId, timestamp: publishedAt, receipt: dmgReceipt }),
+        opts.runLedgerRoot,
+      );
+    }
+  }
   log(`✅ 공개: https://github.com/${m.publicRepo}/releases/tag/${m.tag} — 이어서 \`elanous release verify --version ${m.version}\``);
-  return { published: true, steps };
+  return { published: true, steps, ...(dmgReceipt ? { dmgReceipt } : {}) };
 }
 
 // ── yank(릴리스 내리기 · CEO 09-26 승인 · 로드맵 #2) ─────────────────────────────────────────

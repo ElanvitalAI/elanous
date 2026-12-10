@@ -36,6 +36,7 @@ import { remoteCredScenarios } from './remote-cred-scenes.js';
 import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
 import { guardianStableScenarios } from './guardian-stable-scenes.js';
 import { envHandSlaScenarios } from './env-hand-sla-scenes.js';
+import { requeueFloodScenario } from './requeue-flood.js';
 
 const DEVICE = 'GUARDIAN-WORLD';
 const REPO = resolve(import.meta.dir, '../../../..');
@@ -184,6 +185,7 @@ const editedPackage = (root: string, edits: ReadonlyArray<readonly [string, stri
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  requeueFloodScenario,
   // ── 순찰대 ──────────────────────────────────────────────────────────────────────────────────────────────────────
   {
     id: 'GRD-PATROL-ZOMBIE',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SCHEDULE-NIGHT-CHAIN-FU-40E082CE": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-NIGHT-CHAIN-FU-40E082CE (0.4.7)",
+      "reason": "The migration CLI stages a night-chain trigger while preserving the synthetic crontab."
+    }
+  }
+}

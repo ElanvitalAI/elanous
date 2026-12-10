@@ -156,10 +156,11 @@ export function readNexusSetupMode(
   if (env.ELANOUS_NEXUS_SETUP_MODE !== '1') {
     return { setupMode: false, setupMissing: [] };
   }
-  return {
-    setupMode: true,
-    setupMissing: setupBootMode(check()).missing,
-  };
+  const missing = setupBootMode(check()).missing;
+  // DESKTOP-HUB-KEY-NOT-BRAIN — a flag inherited from an earlier boot (a supervisor's environment) does not keep a daemon whose
+  // setup is complete now in setup mode: nothing missing = normal mode
+  if (missing.length === 0) return { setupMode: false, setupMissing: [] };
+  return { setupMode: true, setupMissing: missing };
 }
 
 export interface SetupCheckOpts {
@@ -203,7 +204,12 @@ function checkLlm(
     } else if (provider === 'openai-codex') {
       passed = hasText(cfg.llm.apiKey) || hasOAuthToken('openai-codex') || codexOAuthAvailableDependency();
     } else if (provider === 'anthropic') {
-      passed = hasText(cfg.llm.apiKey) || hasOAuthToken('anthropic');
+      passed = hasText(cfg.llm.apiKey) || hasOAuthToken('anthropic') || (() => {
+        try {
+          const decision = decideProviderForConfigDependency(cfg);
+          return decision.auth !== 'none' && decision.provider === provider;
+        } catch { return false; }
+      })();
     } else if (provider === 'grok') {
       if (hasText(cfg.llm.apiKey)) {
         passed = true;
@@ -214,7 +220,16 @@ function checkLlm(
         credential = passed ? 'subscription' : undefined;
       }
     } else {
-      passed = hasText(cfg.llm.apiKey);
+      // DESKTOP-HUB-KEY-NOT-BRAIN — an API-key provider is ready with a key from config OR where its own getter reads it
+      // (env · key cache · the vault keys loaded at boot): the runtime's own decision, not a second rule here
+      //   only a decision for THIS provider counts (a config model routed elsewhere is not this key) · a provider the decision does
+      //   not know (glm · kimi · qwen) never throws out of the setup check — it reads «not passed» as before (review #45155)
+      passed = hasText(cfg.llm.apiKey) || (() => {
+        try {
+          const decision = decideProviderForConfigDependency(cfg);
+          return decision.auth !== 'none' && (decision.provider === provider || decision.provider === `auto:${provider}`);
+        } catch { return false; }
+      })();
     }
   }
   return {

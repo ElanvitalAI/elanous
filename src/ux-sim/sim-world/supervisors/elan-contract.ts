@@ -306,7 +306,7 @@ export const elanContractScenarios: readonly SimWorldScenario[] = [
       if (r1) return r1;
       const f = contractFile(h.root, 'dsp');
       const r2 = check('dsp-records', [f?.kpi.defects, f?.kpi.silence, kinds(f).filter(k => k.startsWith('missing-organ:idle_hands')).sort()],
-        [0, 0, ['missing-organ:idle_hands_with_ready_cells:assign', 'missing-organ:idle_hands_with_ready_cells:claim-for', 'missing-organ:idle_hands_with_ready_cells:release-unhealthy-lease', 'missing-organ:idle_hands_with_ready_cells:unassign', 'missing-organ:idle_hands_with_ready_cells:unclaim']]);
+        [0, 0, ['missing-organ:idle_hands_with_ready_cells:assign', 'missing-organ:idle_hands_with_ready_cells:claim-for', 'missing-organ:idle_hands_with_ready_cells:release-unhealthy-lease', 'missing-organ:idle_hands_with_ready_cells:spawn-hand', 'missing-organ:idle_hands_with_ready_cells:unassign', 'missing-organ:idle_hands_with_ready_cells:unclaim']]);
       if (r2) return r2;
       const why = (f?.records ?? []).find(r => r.kind === 'missing-organ' && r.organ === 'assign');
       return check('assign-why', why && 'why' in why ? why.why : null, 'organ could not act: every idle hand already hinted (2) — hints not taken yet') ?? { ok: true };

@@ -9,7 +9,10 @@ export interface SeatEntry { relay: string; grant: string; seat: string; token: 
   /** class code v1 — where the class key went (never the key itself) */
   llm?: { provider: string; envKey: string; profile: string; providerId: string; model: string; limit?: string; expiresAt?: string };
   /** what the code gave, as the server named it (provider-credential · credits · …) — older seats: inferred from `llm` */
-  benefit?: CodeBenefit }
+  benefit?: CodeBenefit;
+  /** GRANT-REDEEM-IDEMPOTENT-DEVICE — the code ⊕ this device's retry key for it, kept after success: the same code typed again on
+   *  this device asks with the same key, so the relay hands back the same seat (store.redeem retry · no new seat taken). */
+  code?: string; redeemKey?: string }
 /** A code's benefit as the server names it: the device chooses a handler by `kind`; `name` ⊕ `until` make the result line. */
 export interface CodeBenefit { kind: string; name: string; until: string }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -100,7 +103,9 @@ export async function redeemCode(input: string, opts: { install: string; name: s
   try {
     await updateState(opts.seatsPath, (st) => {
       const prior = st.pending.find((p) => p.code === parsed.code && p.relay === base(relay));
-      key = prior?.key ?? `egr_${randomBytes(32).toString('base64url')}`;
+      // a seat this device already holds for the code: ask again with its own key → the relay returns that seat (GRANT-REDEEM-IDEMPOTENT-DEVICE)
+      const held = st.seats.find((s) => s.code === parsed.code && s.relay === base(relay) && s.redeemKey);
+      key = prior?.key ?? held?.redeemKey ?? `egr_${randomBytes(32).toString('base64url')}`;
       return prior ? st : { ...st, pending: [...st.pending, { code: parsed.code, relay: base(relay), key, at }] };
     });
   } catch (e) { return { ok: false as const, code: 'seat-file', message: `${(e as Error).message} (${opts.seatsPath})` }; }
@@ -120,7 +125,7 @@ export async function redeemCode(input: string, opts: { install: string; name: s
   const benefit: CodeBenefit = b && typeof b.kind === 'string' && /^[a-z][a-z0-9-]{0,40}$/.test(b.kind)
     ? { kind: b.kind, name: String(b.name ?? r.body.badge.from ?? ''), until: String(b.until ?? r.body.badge.until ?? '') }
     : { kind: llmBody ? 'provider-credential' : 'credits', name: String(r.body.badge.from ?? ''), until: String(llmBody?.expiresAt ?? r.body.badge.until ?? '') };
-  const entry: SeatEntry = { relay: base(relay), grant: r.body.grant, seat: r.body.seat, token: r.body.token, from: r.body.badge.from, jobs: r.body.badge.jobs, until: r.body.badge.until, redeemedAt: at, benefit,
+  const entry: SeatEntry = { relay: base(relay), grant: r.body.grant, seat: r.body.seat, token: r.body.token, from: r.body.badge.from, jobs: r.body.badge.jobs, until: r.body.badge.until, redeemedAt: at, benefit, code: parsed.code, redeemKey: key,
     ...(llmBody ? { llm: { provider: llmBody.provider, envKey: llmBody.envKey, profile: llmBody.profile, providerId: llmBody.providerId, model: llmBody.model, limit: llmBody.limit, expiresAt: llmBody.expiresAt } } : {}) };
   try {
     // a class key that is not set up yet keeps the retry key: redeeming the same code again re-issues it (the old key is disabled)
@@ -153,6 +158,12 @@ export async function redeemCode(input: string, opts: { install: string; name: s
     if (!llm.applied) return refuse('setup-failed', `Could not set it up on this device: ${llm.detail ?? 'not set up'} — nothing was kept; fix that and redeem the code again.`);
   }
   return { ok: true as const, seat: entry.seat, badge: r.body.badge as { from: string; left: string; until: string }, benefit, ...(llm ? { llm } : {}) };
+}
+
+/** DESKTOP-WIN-CODE-BRAIN-WSL — keep a seat redeemed by another side of this PC (the Windows desktop hands its seat to the eln
+ *  inside WSL): the same entry, so `eln ai` there shows the code ✓ and a release from either side gives back the one seat. */
+export async function adoptSeat(entry: SeatEntry, seatsPath: string): Promise<void> {
+  await updateState(seatsPath, (st) => ({ ...st, seats: [...st.seats.filter((s) => s.grant !== entry.grant), entry] }));
 }
 
 export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch) {

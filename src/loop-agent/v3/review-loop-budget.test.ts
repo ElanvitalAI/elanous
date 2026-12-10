@@ -2,7 +2,7 @@
 // waits whose heads changed, inside the budget · an unchanged tick measures nothing · a wait not measured yet is deferred (KPI
 // counts it · no review planned on a guessed key). Synthetic doors · temp dirs · LLM 0 · git 0 · network 0.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadCard } from '../card.js';
@@ -80,5 +80,22 @@ describe('review loop on the tick budget (LOOP-TICK-BUDGET-INCREMENTAL)', () => 
     expect(w.calls.key - measured1).toBeGreaterThan(0); // the next tick continues where the first stopped (no re-measure from the top)
     expect(w.calls.key).toBeLessThanOrEqual(12);
     expect(t2.kpi).toBe(12);
+  });
+
+  test('REVIEW-DEFER-MEMO-EXPIRY: an unchanged wait whose memo facts expired is measured again — never deferred forever', async () => {
+    const w = world(10, { budgetSec: 120 });
+    await w.tick();
+    expect(w.calls.key).toBe(10);
+    // the memo facts expire (TTL) while nothing about the waits changed (live 12-10: memo held 3 keys · 10 waits deferred since 12-07)
+    const memoFile = join(w.home, 'identity-memo.json');
+    const memo = JSON.parse(readFileSync(memoFile, 'utf8')) as { key: Record<string, { v: string | null; at: number }> };
+    for (const k of Object.keys(memo.key)) memo.key[k]!.at = 0;
+    writeFileSync(memoFile, JSON.stringify(memo));
+    const t2 = await w.tick();
+    expect(w.calls.key).toBe(20); // re-measured once
+    expect(t2.facts.some(f => f.includes('미측정 이월 0'))).toBe(true);
+    const t3 = await w.tick();
+    expect(w.calls.key).toBe(20); // memo fresh again — no git
+    expect(t3.facts.some(f => f.includes('미측정 이월 0'))).toBe(true);
   });
 });

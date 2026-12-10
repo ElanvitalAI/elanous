@@ -293,7 +293,7 @@ test('ORG-STORE: on a state root — memory note kept · channel removed at diss
 
 test('the shipped land-repair organ loads: members resolve to the existing Elans · every verb resolves through the verb catalog', () => {
   const all = loadOrgans(resolve(import.meta.dir, '..', '..', '..'));
-  expect(all.map(o => `${o.name}:${o.errors.length}`)).toEqual(['booth-studio:0', 'dev-mission:0', 'elanous-design:0', 'event-prep:0', 'land-repair:0', 'land-stage:0', 'mk:0', 'op:0', 'tc:0', 'ux:0']);
+  expect(all.map(o => `${o.name}:${o.errors.length}`)).toEqual(['booth-studio:0', 'dev-mission:0', 'elanous-design:0', 'event-prep:0', 'fed-health-sweep:0', 'land-repair:0', 'land-stage:0', 'mk:0', 'op:0', 'tc:0', 'ux:0']);
   const o = all.find(x => x.name === 'land-repair')!;
   expect(o.members.map(m => `${m.role}=${m.ref}:${m.resolved}`)).toEqual(['convener=resident:dsp:true', 'doctor=resident:run-doctor:true', 'repairer=task:land-repair-task:true', 'hand=hand:hand:true']);
   expect(o.verbs.map(v => `${v.verb}=${v.call}`)).toEqual(['collect=verb-watch@1', 'research=verb-research@1', 'make=make-code@1', 'verify=verb-verify@1', 'remember=verb-remember@1']);
@@ -354,6 +354,6 @@ test('live facts: the land ledger lists PRs whose latest event is refused · res
     expect(f.members).toEqual({ convener: 'up', doctor: 'down' });
     expect(f.hands).toBe(null);
     const other = parseOrganSpec(yaml(LR).replace('source: land-ledger-refused', 'source: nope')).spec!;
-    expect((await liveOrganFacts(other, root, new Date())).unreadable).toBe('no source adapter named nope (known: land-ledger-refused, elan-escalation, land-stage, op-intake, seat-cells:<arg>)');
+    expect((await liveOrganFacts(other, root, new Date())).unreadable).toBe('no source adapter named nope (known: land-ledger-refused, elan-escalation, land-stage, op-intake, fed-health-sweep, seat-cells:<arg>)');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

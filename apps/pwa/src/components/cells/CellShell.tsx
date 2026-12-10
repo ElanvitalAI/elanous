@@ -110,7 +110,7 @@ import {
   type DesktopCellLayoutPolicy,
 } from '@/lib/cell-layout';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
-import { BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserOpenConsoleLines, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest } from '../../../../../src/maturity/desktop-browser-rail';
+import { BROWSER_FULL_OFF, BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserDocked, browserFullState, browserFullStep, browserOpenConsoleLines, addFullRequest, fullRequestId, fullRequestStep, keepCellsWhileFull, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest, type BrowserFull, type BrowserFullEvent, type FullRequest } from '../../../../../src/maturity/desktop-browser-rail';
 
 const mint = (kind: CellKind): string => mintCellId(kind, Date.now(), Math.random());
 
@@ -158,14 +158,35 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const spaceRef = useRef(space);
   const terminalMode = space === 'terminal';
   const [notice, setNotice] = useState<string | null>(null);
+  // DESKTOP-BROWSER-FULL — the rail's 🌐 fills the window with the browser alone; the mode (and every cell) stays underneath.
+  const [full, setFull] = useState<BrowserFull>(BROWSER_FULL_OFF);
+  const fullRef = useRef(full);
+  /** The rail's full view asked main for the browser and it has not reported docked yet (null = no such request) — the
+   *  count of main's reports since: its first answer may still say «closed» (it is opening); a later «closed» ends it. */
+  const fullAsked = useRef<FullRequest | null>(null);
+  /** The page's browser request counter and its per-page nonce (ids sent as «request <id>» before «open browser»; main
+   *  echoes the id as `answered` — unique across pages, so a reloaded page never takes an old answer for its own). */
+  const fullGen = useRef(0);
+  const fullNonce = useRef(`${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
+  const stepFull = useCallback((event: BrowserFullEvent) => {
+    // Every rail request that will open the browser gets its own id (a second click before the first answer too · r8).
+    if (event.kind === 'rail' && !event.docked) fullAsked.current = addFullRequest(fullAsked.current, fullRequestId(fullNonce.current, ++fullGen.current));
+    const next = browserFullStep(fullRef.current, event);
+    if (next === fullRef.current) return;
+    if (next.on !== fullRef.current.on) debugLog('desktop.browser.full', { on: next.on, via: event.kind, space: spaceRef.current });
+    fullRef.current = next;
+    setFull(next);
+  }, []);
+  const browserFull = desktopSpaces && full.on;
   const view = desktopModeView(space);
   const applyMode = useCallback((next: DesktopSpace, remember: boolean) => {
     setNotice(null);
+    stepFull({ kind: 'mode' });
     setSpace(next);
     spaceRef.current = next;
     if (remember) saveDesktopSpace(storage(), currentProjectId(), next);
     debugLog('desktop.space.select', { space: next });
-  }, []);
+  }, [stepFull]);
   const changeMode = useCallback((action: DesktopModeAction) => {
     const previous = spaceRef.current;
     const next = desktopModeTransition(previous, action);
@@ -197,7 +218,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const areaRef = useRef<HTMLDivElement>(null);
   const rightPanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!desktopSpaces || !terminalMode) return;
+    if (!desktopSpaces || !terminalMode || browserFull) return;
     const pane = rightPanelRef.current;
     if (!pane) return;
     let last = '';
@@ -220,7 +241,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       window.removeEventListener('resize', measure);
       console.info('[desktop-mode-panel] reset');
     };
-  }, [desktopSpaces, terminalMode]);
+  }, [desktopSpaces, terminalMode, browserFull]);
 
   // The project comes from the URL (?project=…), read after mount (static export: no window while prerendering).
   useEffect(() => {
@@ -503,10 +524,10 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   }, [addTerminals, changeMode, close, commit, desktopSpaces, focus, newTerminal, policy, split]);
 
   const layout = useMemo(
-    () => (terminalMode && state && box.w > 0 ? cellLayout(policy,
-      desktopSpaces ? { ...state, cells: desktopSpaceCells('terminal', state.cells) } : state,
+    () => ((terminalMode || browserFull) && state && box.w > 0 ? cellLayout(policy,
+      browserFull ? browserFullState(state) : desktopSpaces ? { ...state, cells: desktopSpaceCells('terminal', state.cells) } : state,
       box.w, box.h, { sidebar: false, windowWidth: box.windowW || box.w }) : null),
-    [policy, state, box, terminalMode, desktopSpaces],
+    [policy, state, box, terminalMode, desktopSpaces, browserFull],
   );
   layoutRef.current = layout;
   // DESKTOP-BROWSER-AS-CELL — the desktop main's browser and Files views are cells. Say hello once the cells are drawn (main
@@ -527,10 +548,17 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       const s = stateRef.current;
       if (!native || !s) return;
       setNativeTitle(native.browser.title ?? '');
+      stepFull({ kind: 'native', browserOpen: native.browser.open, poppedOut: native.browser.poppedOut });
       let next = reconcileNativeCells(s, native, policy, CHAT_CELL_ID);
-      // DESKTOP-BROWSER-RAIL — the rail asked for the browser: it takes the focus once it is a docked cell.
+      // DESKTOP-BROWSER-RAIL — the rail asked for the browser: it takes the focus once it is a docked cell (not while it
+      // fills the window — the cells' own focus is kept for the mode it returns to · DESKTOP-BROWSER-FULL).
       const settled = settleRailBrowser(next, railAwaiting.current);
-      next = settled.state;
+      // The full view asked for the browser: until main reports it docked, its arrival never moves the focus — even when
+      // the person went Back before it came (a late answer keeps the layout they returned to).
+      const asked = fullRequestStep(fullAsked.current, { docked: native.browser.open && !native.browser.poppedOut, ...(native.browser.answered !== undefined ? { answered: native.browser.answered } : {}) });
+      fullAsked.current = asked.next;
+      const keep = fullRef.current.on || asked.keep;
+      next = keep ? keepCellsWhileFull(s, next) : settled.state;
       railAwaiting.current = settled.awaitingFocus;
       if (next !== s) {
         debugLog('desktop.cells.native', { browser: native.browser.open, poppedOut: native.browser.poppedOut, driving: native.browser.driving, files: native.files.open });
@@ -539,7 +567,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     };
     window.addEventListener('elanous:cells-native', onNative);
     return () => window.removeEventListener('elanous:cells-native', onNative);
-  }, [loaded, commit, policy]);
+  }, [loaded, commit, policy, stepFull]);
   // DESKTOP-BROWSER-RAIL — the rail's «Browser» (SidebarNav): a one-shot request in this window's session storage, read
   // after the hello (main ignores «open» before it) and again whenever the rail fires its event on this page.
   const railAwaiting = useRef(false);
@@ -547,10 +575,14 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   // The rail's event alone is enough on this page (a window without session storage still gets its browser).
   const railForced = useRef(false);
   useEffect(() => {
-    const onRail = (): void => { railCheck.current = true; railForced.current = true; setState((s) => (s ? { ...s } : s)); };
+    const onRail = (): void => {
+      railCheck.current = true; railForced.current = true;
+      if (desktopSpaces) stepFull({ kind: 'rail', docked: browserDocked(stateRef.current) });
+      setState((s) => (s ? { ...s } : s));
+    };
     window.addEventListener(BROWSER_RAIL_EVENT, onRail);
     return () => window.removeEventListener(BROWSER_RAIL_EVENT, onRail);
-  }, []);
+  }, [desktopSpaces, stepFull]);
   const nativeSent = useRef('');
   const helloSent = useRef(false);
   useLayoutEffect(() => {
@@ -560,11 +592,11 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       // No cell area drawn (chat mode): once main is in cell mode, its views have no cell to cover.
       const none = JSON.stringify({ browser: null, files: null });
       if (helloSent.current && nativeSent.current !== none) { nativeSent.current = none; nativeLine(`rects ${none}`); }
-      // DESKTOP-BROWSER-RAIL — the rail asked for the browser while the Chat mode shows: go to Terminal mode, where the cells
-      // are (the request stays pending and is taken once the cells are drawn).
-      if (desktopSpaces && spaceRef.current === 'chat' && railCheck.current
+      // DESKTOP-BROWSER-FULL — the rail asked for the browser (a click on another screen leaves the request): the browser
+      // fills the window over the current mode (the request stays pending and is taken once the browser box is drawn).
+      if (desktopSpaces && railCheck.current
         && (railForced.current || sessionStore()?.getItem(BROWSER_RAIL_REQUEST_KEY) === 'open')) {
-        changeMode({ kind: 'select', mode: 'terminal' });
+        stepFull({ kind: 'rail', docked: browserDocked(stateRef.current) });
       }
       return;
     }
@@ -576,11 +608,18 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       const asked = takeRailBrowserRequest(sessionStore()) || railForced.current;
       railForced.current = false;
       if (s && asked) {
+        // DESKTOP-BROWSER-FULL — on the desktop the rail's browser fills the window; the cells keep their own focus.
+        if (desktopSpaces) stepFull({ kind: 'rail', docked: browserDocked(stateRef.current) });
         const step = railBrowserRequest(s);
-        railAwaiting.current = step.awaitingFocus;
-        debugLog('desktop.cells.rail-browser', { line: step.line ?? 'focus', cells: s.cells.length });
-        if (step.line) openBrowserLine(mainSpeaksCells.current);
-        if (step.state !== s) commit(step.state);
+        railAwaiting.current = desktopSpaces ? false : step.awaitingFocus;
+        debugLog('desktop.cells.rail-browser', { line: step.line ?? 'focus', cells: s.cells.length, full: desktopSpaces });
+        if (step.line) {
+          // DESKTOP-BROWSER-FULL — number the full view's request so main's answer to it can be told from any other open.
+          const newest = fullAsked.current?.ids.at(-1);
+          if (newest) nativeLine(`request ${newest}`);
+          openBrowserLine(mainSpeaksCells.current);
+        }
+        if (!desktopSpaces && step.state !== s) commit(step.state);
       }
     }
     const rectOf = (kind: 'browser' | 'files'): { x: number; y: number; width: number; height: number } | null => {
@@ -689,7 +728,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     const placed = !!layout?.slots.some((slot) => slot.id === cell.id);
     return (
       <div data-cell-native={cell.kind} data-cell-native-placed={placed ? 'true' : undefined} className="flex h-full w-full items-center justify-center bg-muted/20 px-2 text-center text-xs text-muted-foreground">
-        {cell.kind === 'browser' ? (nativeTitle || 'Browser') : 'Files'}
+        {cell.kind === 'browser' ? (nativeTitle || (browserFull ? 'New tab' : 'Browser')) : 'Files'}
       </div>
     );
   };
@@ -699,11 +738,14 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const focusedApp = cells.find((cell) => cell.id === state?.focus && cell.kind === 'app');
   const displayCells = desktopSpaces ? desktopSpaceCells('terminal', cells)
     : chatOpen ? cells : [...cells, { id: CHAT_CELL_ID, kind: 'chat' } as const];
+  // DESKTOP-BROWSER-FULL — every terminal cell stays mounted (hidden, no slot) under the browser that fills the window.
+  const fullBrowser = browserFull && state ? browserFullState(state).cells[0]! : null;
+  const areaCells = fullBrowser ? [...displayCells.filter((c) => c.id !== BROWSER_CELL_ID), fullBrowser] : terminalMode ? displayCells : [];
   const center = (
       <div ref={areaRef} data-cells={cells.length} data-cells-view={layout?.view ?? 'focus'} data-cells-strip={layout?.stripAs ?? 'none'} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-        {terminalMode && appRefused && <p role="alert" data-elanous-app-refused className="absolute left-1/2 top-2 z-30 -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-1.5 text-xs shadow">
+        {terminalMode && !browserFull && appRefused && <p role="alert" data-elanous-app-refused className="absolute left-1/2 top-2 z-30 -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-1.5 text-xs shadow">
           No room for {appRefused} — close a cell, then run it again from Apps. <button type="button" className="ml-2 underline" onClick={() => setAppRefused(null)}>Dismiss</button></p>}
-        <CellArea cells={terminalMode ? displayCells : []} focusId={state?.focus ?? null} layout={layout} policy={policy} box={box} label={label} renderBody={renderBody} onFocus={focus} onClose={close} onSplit={desktopSpaces ? split : undefined}
+        <CellArea cells={areaCells} focusId={fullBrowser ? BROWSER_CELL_ID : state?.focus ?? null} layout={layout} policy={policy} box={box} label={label} renderBody={renderBody} onFocus={focus} onClose={close} onSplit={desktopSpaces ? split : undefined}
           status={(cell) => (cell.terminalId ? cellStatusView(statuses.get(cell.terminalId)) : null)} />
         {state && layout?.stripAs === 'column' && layout.strip && layout.view === 'focus' && (
           <div role="separator" aria-orientation="vertical" aria-label="Resize the focus cell" onPointerDown={onDividerDown}
@@ -718,7 +760,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
             className="z-10 cursor-col-resize hover:bg-primary/40" />
         )}
         {/* The cell buttons sit on the strip (a native browser view in the focus slot would cover the centre's corner). */}
-        {terminalMode && <div className="absolute bottom-2 z-20 flex flex-wrap items-center justify-end gap-1"
+        {terminalMode && !browserFull && <div className="absolute bottom-2 z-20 flex flex-wrap items-center justify-end gap-1"
           style={layout?.stripAs === 'column' && layout.strip ? { left: layout.strip.x + 4, right: 8 } : { right: 8 }}>
           {!desktopSpaces && !chatOpen && (
             <button type="button" onClick={openChat} title="Show the chat" aria-label="Show the chat"
@@ -727,7 +769,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
             </button>
           )}
           {state && !state.cells.some((c) => c.id === BROWSER_CELL_ID && !c.poppedOut) && (
-            <button type="button" onClick={() => { debugLog('desktop.cells.browser-button', { wire: mainSpeaksCells.current ? 'cells' : 'old-desktop' }); openBrowserLine(mainSpeaksCells.current); }} title="Open the browser (⌘⇧B)" aria-label="Open the browser"
+            <button type="button" onClick={() => { fullAsked.current = null; debugLog('desktop.cells.browser-button', { wire: mainSpeaksCells.current ? 'cells' : 'old-desktop' }); openBrowserLine(mainSpeaksCells.current); }} title="Open the browser (⌘⇧B)" aria-label="Open the browser"
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground">
               <Globe className="h-3.5 w-3.5" aria-hidden="true" /> Browser
             </button>
@@ -756,7 +798,16 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const rightWidth = desktopSpacePolicy.rightWidthRatio * 100;
   const chatHeight = desktopSpacePolicy.chatHeightRatio * 100;
   return (
-    <div data-desktop-space={space} className="flex h-full min-h-0 min-w-0 flex-col">
+    <div data-desktop-space={space} data-desktop-full={browserFull ? 'browser' : undefined} className="flex h-full min-h-0 min-w-0 flex-col">
+      {browserFull ? (
+        // DESKTOP-BROWSER-FULL — the browser fills the window; one line to go back to the mode underneath (it and its cells
+        // are kept as they were). The left rail's Chat · Terminal also go back.
+        <div data-el="desktop.browser-full.bar" className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-sm">
+          <button type="button" data-el="desktop.browser-full.back" onClick={() => changeMode({ kind: 'select', mode: space })}
+            className="rounded px-2 py-0.5 hover:bg-muted">← Back to {terminalMode ? 'Terminal' : 'Chat'}</button>
+          <span data-el="desktop.browser-full.title" className="truncate text-muted-foreground">{nativeTitle || 'New tab'}</span>
+        </div>
+      ) : (
       <div role="group" aria-label="Desktop mode" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
         <button type="button" aria-pressed={!terminalMode} title={desktopSpacePolicy.toggleKey} onClick={() => changeMode({ kind: 'select', mode: 'chat' })}
           className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">Chat</button>
@@ -767,26 +818,27 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
           <button type="button" className="absolute right-0 z-30 rounded border bg-popover px-3 py-1 shadow" onClick={split}>Split</button>
         </details>}
       </div>
-      {notice && <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-sm">
+      )}
+      {notice && !browserFull && <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-sm">
         <span role="status">{notice} ·</span>
         <button type="button" className="underline" onClick={() => changeMode({ kind: 'back' })}>Back to chat</button>
       </div>}
       <div className="flex min-h-0 flex-1">
-        {navigation && <aside data-desktop-list={view.leftList} style={{ width: policy.sidebar.widthPx }}
+        {navigation && !browserFull && <aside data-desktop-list={view.leftList} style={{ width: policy.sidebar.widthPx }}
           className="hidden min-h-0 shrink-0 border-r border-border md:block">{navigation(space)}</aside>}
         <div className="grid min-h-0 min-w-0 flex-1 motion-safe:transition-[grid-template-columns,grid-template-rows] motion-reduce:transition-none"
           style={{
-            gridTemplateColumns: `${terminalMode ? 100 - rightWidth : 0}% ${terminalMode ? rightWidth : 100}%`,
-            gridTemplateRows: `${terminalMode ? chatHeight : 100}% ${terminalMode ? 100 - chatHeight : 0}%`,
+            gridTemplateColumns: browserFull ? '100% 0%' : `${terminalMode ? 100 - rightWidth : 0}% ${terminalMode ? rightWidth : 100}%`,
+            gridTemplateRows: browserFull ? '100% 0%' : `${terminalMode ? chatHeight : 100}% ${terminalMode ? 100 - chatHeight : 0}%`,
             transitionDuration: `${desktopSpacePolicy.transitionMs}ms`,
           }}>
-          <div hidden={!terminalMode} className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
+          <div hidden={!terminalMode && !browserFull} className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
             <div className="relative flex h-full min-h-0 flex-col">
               {center}
-              {displayCells.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">Choose a session or open a terminal</p>}
+              {!browserFull && displayCells.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">Choose a session or open a terminal</p>}
             </div>
           </div>
-          <section aria-label="Conversation" data-chat-placement={view.chatPlacement} data-chat-view={chatView} data-conversation-id={sessionId}
+          <section hidden={browserFull} aria-label="Conversation" data-chat-placement={view.chatPlacement} data-chat-view={chatView} data-conversation-id={sessionId}
             className="relative col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-hidden">
             <ConductorBar view={chatView} context={conductor} emptyNote={conductorPolicy().emptyNote} write={writeCell} onFocus={focus} onNote={conductorNote} />
             <div className="relative min-h-0 flex-1"><ConductorTurnContext.Provider value={readTurnMeta}>{children}</ConductorTurnContext.Provider></div>
@@ -795,7 +847,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
               <div className="relative min-h-0 flex-1">{renderBody(focusedApp)}</div>
             </div>}
           </section>
-          <div ref={rightPanelRef} hidden={!terminalMode} aria-hidden="true" className="col-start-2 row-start-2 min-h-0 min-w-0" />
+          <div ref={rightPanelRef} hidden={!terminalMode || browserFull} aria-hidden="true" className="col-start-2 row-start-2 min-h-0 min-w-0" />
         </div>
       </div>
     </div>

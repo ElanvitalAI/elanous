@@ -33,6 +33,12 @@ export interface OuterPorts {
   spec(id: string): HomeostasisSpec | null;
   fact(id: string, o: DutySpec['observe']): FactRead;
   heartbeat(id: string): Heartbeat | null;
+  /** Current installed build identity at `<prefix>/current` (null = checkout or unreadable). */
+  readonly currentBuild?: () => string | null;
+  /** Gracefully drain and stop a drifted inner sidecar by exact PID before respawning. Default falls back to `kill(pid)`. */
+  readonly drainInner?: (id: string, pid: number) => boolean;
+  /** Report or resolve an incident (e.g. `loops.sidecar-stale-install`) in the federation incident ledger. */
+  readonly reportIncident?: (row: { readonly key: string; readonly owner: string; readonly detail: string; readonly resolved?: boolean; readonly antigen?: string }) => void;
   /** The pid of the agent's inner sidecar (pidfile) · null = none recorded. */
   innerPid(id: string): number | null;
   /** True only for a live process that IS this agent's sidecar (never another pid). */
@@ -105,17 +111,47 @@ export function outerPass(as: string, watched: readonly string[], policy: KitPol
     const reg = p.triggerRegistered(id);
     if (reg === false && !marks[`open:no-trigger:${id}`]) { marks[`open:no-trigger:${id}`] = at; finding(`no-trigger:${id}`, 'wiring', spec.address, 'open', `${spec.address} 의 깨움 트리거 ${spec.trigger ?? '(미선언)'} 가 레지스트리에 없다`); }
     else if (reg === true && marks[`open:no-trigger:${id}`]) { delete marks[`open:no-trigger:${id}`]; finding(`no-trigger:${id}`, 'wiring', spec.address, 'healed', `${spec.address} 깨움 트리거 등록됨`); }
-    // ① the inner watchdog (E1: stale = dead or hung)
+    // ① the inner watchdog (E1: stale = dead or hung) + SIDECAR-RAIL-RESPAWN (binary version drift against current)
     const hb = p.heartbeat(id);
     const hbAgeSec = hb ? (nowMs - Date.parse(hb.at)) / 1000 : Number.POSITIVE_INFINITY;
     const innerDead = !(hbAgeSec <= spec.inner.staleAfterSec);
+    const wantBuild = p.currentBuild?.() ?? null;
+    const hbBuild = hb?.build ?? null;
+    const innerDrifted = !innerDead && wantBuild !== null && hbBuild !== null && hbBuild !== wantBuild;
+    const recordDriftIncident = (fromBuild: string, toBuild: string, respawnOk: boolean) => {
+      const detail = `${spec.address} 사이드카 버전 드리프트 (${fromBuild} → ${toBuild}) → 드레인 후 재기동 · ${respawnOk ? 'ok' : 'fail'}`;
+      marks[`open:sidecar-drift:${id}`] = `${fromBuild}->${toBuild}`;
+      finding(`sidecar-stale-install:${id}@${fromBuild}->${toBuild}`, 'sidecar-stale-install', spec.address, 'open', detail);
+      p.reportIncident?.({ key: `loops.sidecar-stale-install:${id}`, owner: spec.address, detail, antigen: 'loops.sidecar-stale-install' });
+    };
     if (innerDead) {
       const pid = p.innerPid(id);
       let line = hb ? `heartbeat ${Math.round(hbAgeSec)}s old` : 'no heartbeat';
+      if (hbBuild !== null && wantBuild !== null && hbBuild !== wantBuild) line += ` · stale build ${hbBuild} != current ${wantBuild}`;
       if (pid !== null && p.isInner(id, pid)) line += ` · hung pid ${pid} ${p.kill(pid) ? 'killed' : 'kill failed'}`;
       const s = p.spawnInner(id); line += ` · respawn ${s.ok ? 'ok' : 'fail'} ${s.line}`;
       innerLines.push(`${id}: ${line}`);
       p.record(id, 'homeostasis', `inner:${id}`, `inner watchdog stale → respawn (by ${as})`, { rung: 'inner-restart', line });
+      if (hbBuild !== null && wantBuild !== null && hbBuild !== wantBuild) recordDriftIncident(hbBuild, wantBuild, s.ok);
+    } else if (innerDrifted) {
+      const pid = p.innerPid(id);
+      let line = `stale build ${hbBuild} != current ${wantBuild}`;
+      if (pid !== null && p.isInner(id, pid)) {
+        const drained = p.drainInner ? p.drainInner(id, pid) : p.kill(pid);
+        line += ` · drained pid ${pid} ${drained ? 'ok' : 'fail'}`;
+      }
+      const s = p.spawnInner(id); line += ` · respawn ${s.ok ? 'ok' : 'fail'} ${s.line}`;
+      innerLines.push(`${id}: ${line}`);
+      p.record(id, 'homeostasis', `sidecar-stale-install:${id}`, `sidecar version drift ${hbBuild} -> ${wantBuild} → drained & respawned (by ${as})`, {
+        rung: 'inner-restart', antigen: 'loops.sidecar-stale-install', fromBuild: hbBuild!, toBuild: wantBuild!, line,
+      });
+      recordDriftIncident(hbBuild!, wantBuild!, s.ok);
+    } else if (marks[`open:sidecar-drift:${id}`]) {
+      const prevDrift = marks[`open:sidecar-drift:${id}`]!;
+      delete marks[`open:sidecar-drift:${id}`];
+      const healedLine = `${spec.address} 사이드카 버전 드리프트 해소 (${prevDrift} · ${wantBuild ?? hbBuild ?? 'current'})`;
+      finding(`sidecar-stale-install:${id}@${prevDrift}`, 'sidecar-stale-install', spec.address, 'healed', healedLine);
+      p.reportIncident?.({ key: `loops.sidecar-stale-install:${id}`, owner: spec.address, detail: healedLine, resolved: true, antigen: 'loops.sidecar-stale-install' });
     }
     // ② duties from their own facts
     const duties = spec.duties.map(d => judgeDuty(d, p.fact(id, d.observe), d.progress ? p.fact(id, d.progress) : null, nowMs));

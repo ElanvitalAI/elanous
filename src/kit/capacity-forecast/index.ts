@@ -69,7 +69,7 @@ export interface CapacityForecast {
   readonly horizonMin: number;
   /** 시폭 뒤 예비 ready(칸) = max(0, roster - 소화) + 추세. */
   readonly forecastReady: number;
-  /** 예보 시점 필요 손 수 = ceil((forecastReady + 편향) / readyPerHand). */
+  /** 예보 시점 필요 손 수 = ceil(forecastReady / readyPerHand); 편향은 forecastReady에 이미 반영됨. */
   readonly needHands: number;
   /** 청구 전에 지금 데워야 할 몸·두뇌 수(0 = 불필요). */
   readonly prewarmNow: number;
@@ -109,7 +109,7 @@ export function forecastCapacity(input: { policy: CapacityForecastPolicy; sample
     : 0;
   const bias = average(input.observe.recentErrors, p.errorCorrectWindow);
   const forecastReady = Math.max(0, Math.round(baseForecast + trend + bias));
-  const needHands = handsFor(forecastReady + Math.max(0, bias), p.readyPerHand);
+  const needHands = handsFor(forecastReady, p.readyPerHand);
   const idle = Math.max(0, latest?.idle ?? 0);
   const prewarmNow = Math.max(0, needHands - idle - input.observe.warm);
   // 스팟: 편향이 양수면 예보 초과 수요가 이미 도착한 것 — 안전계수를 곱해 즉시 확대.

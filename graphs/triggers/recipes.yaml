@@ -190,6 +190,11 @@ space-advisor-tick:
 release-traffic-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/release-traffic.ts"'
   timeout_ms: 1900000 # A few config get/set + one ssh probe; update-all after publish can take ≤30 min.
+# GRAPH-ADOPTION-CHOKEPOINT d) (graphs/triggers/guardian.yaml node graph-adoption): daily adoption measure · one JSON line. A failure
+# never blocks the pulse (the edge goes to the tick either way).
+graph-adoption:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/adoption.ts" --tick || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 120000 # once a day: ≤ 20 ops graphs × (one step ledger + one run dir stat) + crontab/launchd/ps + registry read
 guardian-pulse:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop guardian pulse --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # 4 host probes (ssh ≤ 10 s) every pulse; a spawned 임대관/대식세포 adds one ps + exact-PID kills per host.
@@ -551,3 +556,30 @@ plugin-scout-tick:
 bottleneck-doctor-node:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/bottleneck-doctor/node.ts"'
   timeout_ms: 105000 # Three bounded subscription turns and command startup.
+# BRD-PR-TRIAGE-MISSION (graphs/triggers/brd-pr-triage.yaml · BRD · 4×/day): one operation per node (observe · classify · judge · act · human · autopsy-record).
+pr-triage-node:
+  command: 'ELANOUS_ACTOR=BRD bun "$ELANOUS_GRAPH_DIR/../../src/kit/pr-triage/node.ts"'
+  timeout_ms: 300000 # observe reads every open PR's receipts once · act runs one door per new key
+
+# COS-PIPELINE-COUNCIL (graphs/triggers/pipeline-council.yaml · one operation per node · gather reads two CLI sources in parallel ≤ 45 s).
+pipeline-council-node:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/pipeline-council/node.ts"'
+  timeout_ms: 90000 # gather: fed kpi ⊕ job capacity in parallel (source_timeout_ms 45000) ⊕ file reads · the other ops are file writes and a few mails.
+
+# FEDERATION-HEALTH-SWEEP-AUTONOMOUS (graphs/triggers/federation-health-sweep.yaml · GUARDIAN captain · ELANOUS_ACTOR=GUARDIAN).
+fed-health-observe:
+  command: 'ELANOUS_ACTOR=GUARDIAN bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/fed-health-sweep.ts" observe'
+  timeout_ms: 30000
+fed-health-escalate:
+  command: 'ELANOUS_ACTOR=GUARDIAN bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/fed-health-sweep.ts" escalate-only'
+  timeout_ms: 30000
+fed-health-verify:
+  command: 'ELANOUS_ACTOR=GUARDIAN bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/fed-health-sweep.ts" verify'
+  timeout_ms: 30000
+fed-health-autopsy:
+  command: 'ELANOUS_ACTOR=GUARDIAN bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/fed-health-sweep.ts" autopsy'
+  timeout_ms: 30000
+# HAND-PREGATE-RECEIPT-HQ-SYNC: hand hosts' PASS lanes → HQ PREGATE-GREEN (graphs/triggers/pregate-receipt-collect.yaml · owner GATE-DESK) — LLM 0 · ssh reads only.
+pregate-receipt-collect-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work pregate-receipt --collect --since-min 180 && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 150000 # one ssh listing per worker host ⊕ one read per missing lane

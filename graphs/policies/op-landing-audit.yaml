@@ -35,6 +35,11 @@ classes:
     owner: GUARDIAN
     acts: [quarantine-request, recheck-other-host]   # recheck = rows that carry a PR (a gate-desk pregate red on one host); a train shard
                                                      # red reruns on the remaining hosts once the guardian avoids the host
+  - id: needs-rebuild          # REPAIR-LANE-STOP-AFTER-N: heads the repair lane gave up on (the author rebuilds on a new branch or closes ·
+    match: { text: ['repair lane: needs-rebuild'] }   # one PR comment already went out) — «정리 대기», counted aside, never in the top N
+    owner: TRAIN-MANAGER
+    acts: []
+    aside: true
   - id: repair-lane-conflict
     match: { cls: [merge-conflict], text: ['repair-lane', 'needs-merge', 'merge-tree conflict'] }
     owner: TRAIN-MANAGER
@@ -47,6 +52,26 @@ classes:
     match: { cls: [stale-head] }
     owner: GATE-DESK
     acts: [pregate-head]
+  - id: decide-budget          # LANDING-REFUSAL-TABLE-GAPS: the decide step spent its budget — the train manager, not a silent other:
+    match: { cls: [decide-budget] }
+    owner: TRAIN-MANAGER
+    acts: [reclassify-request]
+  - id: tsc-memory             # a typecheck that died short of memory is the checker's row
+    match: { cls: [tsc-timeout], text: ['reason=memory-short'] }
+    owner: TC
+    acts: [repair-one]
+  - id: ratchet-mismatch       # the car's ratchet and the gate desk disagree — the desk owns the row
+    match: { cls: [ratchet-mismatch] }
+    owner: GATE-DESK
+    acts: [pregate-head]
+  - id: main-baseline-red      # main itself is red — TC, not the car
+    match: { cls: [main-baseline-red] }
+    owner: TC
+    acts: [repair-one]
+  - id: owner-misassigned      # the named owner is not the cell's owner
+    match: { cls: [owner-misassigned] }
+    owner: TRAIN-MANAGER
+    acts: [owner-request]
   - id: build-red
     match: { cls: [shard-red] }   # a train build red on every host it ran on — the train bisects it itself; this member only verifies and hands it on
     owner: TRAIN-MANAGER

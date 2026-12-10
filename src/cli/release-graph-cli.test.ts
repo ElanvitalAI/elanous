@@ -31,8 +31,8 @@ async function cli(args: string[], mode: Mode = 'shadow') {
 
 test('plan --json gives the quick DAG and its critical path', async () => {
   const [out] = await cli(['plan', '0.3.36', '--rehearsal-at', '2026-11-25T13:00:00Z', '--cut-at', '2026-11-25T19:00:00Z', '--publish-at', '2026-11-25T21:00:00Z', '--json']);
-  expect((out!.steps as unknown[]).length).toBe(22); // 21 golden + board-flip (CURRENT-RELEASE-ONE-SOURCE)
-  expect((out!.criticalPath as { minutes: number }).minutes).toBe(23.5);
+  expect((out!.steps as unknown[]).length).toBe(23); // 21 golden + board-flip (CURRENT-RELEASE-ONE-SOURCE) + notes-land (RELEASE-DOCS-ZERO-CHANGE)
+  expect((out!.criticalPath as { minutes: number }).minutes).toBe(42); // notes-land's wait for main is the long pole after publish (RELEASE-DOCS-ZERO-CHANGE)
 });
 
 test('first run without clock times is refused', async () => {
@@ -144,4 +144,4 @@ test('STAGE-SLOTS-BY-PRESSURE (release stage): partitionReleaseRuns enforces cap
   const sigs2 = stageSignals(readStageSignals(stageSignalsPath(root)), 'release');
   expect(sigs2).toHaveLength(2);
   expect(sigs2[1]).toEqual({ at: t0.getTime() + 300_000, stage: 'release', waiting: 0, cap: relCap, done: 0, refused: { 'rehearsal-red': 1, rollback: 1 } });
-});
+}, 20_000); // 3.5 s on a warm laptop, > 5 s on the remote pregate hosts (live world-ledger host routing) — not a hang

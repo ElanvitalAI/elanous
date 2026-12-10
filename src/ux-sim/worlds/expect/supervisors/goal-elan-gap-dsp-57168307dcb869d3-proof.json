@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-DSP-57168307DCB869D3-PROOF": {
+      "expect": "green",
+      "reason": "dsp declares spawn-hand, puts it in the pairing table when idle hands = 0, stops naming missing organ spawn-hand, and moves the breached KPI.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

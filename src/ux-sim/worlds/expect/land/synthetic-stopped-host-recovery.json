@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SYNTHETIC-STOPPED-HOST-RECOVERY": {
+      "expect": "green",
+      "reason": "LAND-REPAIR-43155-3: a synthetic stopped-host receipt triggers host-gone regate on synth-live, binds local focused.raw, and clears focused-unreadable host-unavailable to 0.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

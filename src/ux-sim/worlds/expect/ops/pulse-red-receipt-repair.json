@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PULSE-RED-RECEIPT-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "PULSE-PREGATE-WAIT-RED-RECEIPT-2: liveThroughputSnapshot reads PREGATE-RED alongside PREGATE-GREEN; decideThroughput classifies current-head measured RED receipts (tsc 1/2 or PREGATE-RED tsc 0) into redRepairPrs and excludes them from pregate-wait while leaving missing/old-head/blind PRs untouched."
+    }
+  }
+}

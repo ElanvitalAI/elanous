@@ -48,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         () => quit.signal.aborted,
       );
       const options = await Promise.race([sheet, Bun.sleep(1000).then(() => { throw new Error('sheet not shown'); })]);
-      if (!marked || options.title !== 'Elanous diagnostics' || JSON.stringify(options.buttons) !== '["Repair all","Retry checks","Continue"]') {
+      if (!marked || options.title !== 'Elanous' || JSON.stringify(options.buttons) !== '["Fix it","Show details","Not now"]') {
         return { ok: false, diff: 'First-run warning was not presented as expected' };
       }
       // Drive the real HTTP server handler with in-memory socket devices: the OS sandbox

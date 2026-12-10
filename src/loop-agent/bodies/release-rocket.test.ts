@@ -58,7 +58,7 @@ describe('release-rocket card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('release-rocket');
     expect(c).toMatchObject({ id: 'release-rocket', address: 'RELEASE-ROCKET', supervisor: 'OP', name: '발행 매니저', kpi: { name: 'late_milestones', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['start-rehearsal', 'archive-rehearsal', 'start-cut-run', 'wake-after-cut', 'propose-waiver']);
+    expect(c.rights.actions).toEqual(['start-rehearsal', 'archive-rehearsal', 'start-cut-run', 'wake-after-cut', 'propose-waiver', 'kick-tick']);
     expect(c.rights.neverAuto).not.toContain('컷 실행');
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/release-rocket/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'RELEASE-ROCKET').length).toBeGreaterThanOrEqual(3);
@@ -241,5 +241,52 @@ describe('release-rocket cut owner: cut time → start-cut-run → cut done → 
     for (let m = 1; m <= 80; m += 10) await h.tick(new Date(Date.parse('2026-11-29T19:00:00.000Z') + m * 60_000));
     expect(h.memory.cases(100).filter(c => c.kind === 'act-failed' && c.subject === 'start-cut-run:0.3.40').length).toBeGreaterThanOrEqual(1);
     expect(h.posts.filter(p => p.key.startsWith('kpi-breach')).length).toBe(1);
+  });
+});
+
+// RELEASE-ROCKET-TICK-WATCHDOG (0.4.10 · 12-10): the countdown executor's tick starved behind LLM turns (74 min · 2 h 15 min) while
+// the run was open; OP ran `release graph run --watch` by hand twice. The supervisor now reads the executor's heartbeat
+// (last-tick.json age) and kicks one tick through the executor's own door — never a step, never a completion.
+describe('release-rocket tick watchdog', () => {
+  function tickWorld(tickAgeMin: number | null | undefined, run: RunView) {
+    const root = mkdtempSync(join(tmpdir(), 'rr-tick-'));
+    const card = loadCard('release-rocket');
+    const memory = fileAgentMemory(root, card.id, card.supervisor);
+    const kicks: string[] = [];
+    const deps: ReleaseRocketDeps = {
+      readRelease: (): ReleaseView => ({ version: '0.4.11', published: false, clock: CLOCK, clockSource: 'run', run, rehearsal: NONE, yellow: [], ...(tickAgeMin !== undefined ? { tickAgeMin } : {}) }),
+      startRehearsal: () => ({ ok: false, line: 'unused' }), archiveRehearsal: () => null, post: () => null,
+      kickTick: (v) => { kicks.push(v); return { ok: true, line: `tick ${v}` }; },
+    };
+    const ports: AgentPorts = { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null };
+    const body = createBody({ stateRoot: root, card }, deps);
+    return { kicks, tick: (d: Date) => tickAgent(card, body, ports, d) };
+  }
+  const OPEN: RunView = { exists: true, done: false, hardStop: null, steps: { cut: 'done', prepare: 'running' } };
+  const now = at(CLOCK.cutAt, 40);
+
+  test('open run · last tick 74 min ago (the 0.4.10 gap) → one kick-tick through the executor door', async () => {
+    const w = tickWorld(74, OPEN);
+    const r = await w.tick(now);
+    expect(r.acted).toContain('kick-tick:0.4.11');
+    expect(w.kicks).toEqual(['0.4.11']);
+  });
+
+  test('fresh tick · finished run · no run · unmeasured heartbeat → never kicks', async () => {
+    for (const [age, run] of [[2, OPEN], [74, { ...OPEN, done: true }], [74, NONE], [undefined, OPEN]] as Array<[number | undefined, RunView]>) {
+      const w = tickWorld(age, run);
+      const r = await w.tick(now);
+      expect(r.acted.filter(a => a.startsWith('kick-tick'))).toEqual([]);
+      expect(w.kicks).toEqual([]);
+    }
+  });
+
+  test('threshold and wake cadence come from agent.yaml (tick_stale_min ≤ the clock wake)', () => {
+    const yaml = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/release-rocket/agent.yaml'), 'utf8');
+    const stale = Number(/tick_stale_min:\s*(\d+)/u.exec(yaml)?.[1]);
+    const maxWait = Number(/max_wait_min:\s*(\d+)/u.exec(yaml)?.[1]);
+    expect(stale).toBeGreaterThan(2); // > the 2-min cron: one missed window is not a stall
+    expect(maxWait).toBeGreaterThanOrEqual(stale);
+    expect(maxWait).toBeLessThanOrEqual(15);
   });
 });

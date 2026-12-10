@@ -258,6 +258,8 @@ export function loadHostRegistryWithFederation(
 }
 
 interface DeriveWorldHostsOptions extends DeriveHostsOptions {
+  /** Other names this machine goes by (the HQ identity `hq host` — «mshq» — next to the OS hostname): never a peer of itself. */
+  readonly selfAliases?: readonly string[];
   readonly stateRoot: string;
   readonly selfHost?: string;
   readonly ledgerPath?: string;
@@ -328,11 +330,33 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const hostsFile = opts.hostsPath ?? elsHostsPath(opts.stateRoot);
   const baseExisting = opts.existing ?? loadHostRegistry(hostsFile);
   const selfLower = (opts.selfHost ?? '').trim().toLowerCase();
+  const selfNames = new Set([selfLower, ...(opts.selfAliases ?? []).map((a) => a.trim().toLowerCase())].filter(Boolean));
   const fedPath = opts.federationPath ?? join(opts.stateRoot, 'federation.yaml');
-  const baseRegistry = opts.selfHost && existsSync(fedPath)
+  const fedRegistry = opts.selfHost && existsSync(fedPath)
     ? loadHostRegistryWithFederation(opts.stateRoot, { ...opts, existing: baseExisting, selfHost: opts.selfHost })
     : baseExisting;
   const facts = readWorldFactsForEls(opts);
+  // RAIL-RELIABILITY-1210: every OP `els update-all` since 12-09 failed «els-host-registry-invalid» — federation.yaml still declares
+  // the HQ itself (as «mshq», while this process knows itself as the OS hostname) and hosts the world no longer has (sold mbp,
+  // deleted aws1/gcp3/gcp4), and update-all refuses any rejection. A declaration that cannot be a peer is not a registry error:
+  // this machine under any of its names, a host the world ledger does not know, or one it retired / marks down.
+  const worldByName = new Map((facts?.hosts ?? []).map((h) => [h.host.toLowerCase(), h]));
+  const retiredNames = new Set((facts?.retiredHosts ?? []).map((h) => h.host.toLowerCase()));
+  const notAPeer = (name: string): boolean => {
+    const key = name.toLowerCase();
+    if (selfNames.has(key)) return true;
+    if (!facts) return false;
+    const w = worldByName.get(key);
+    return !w || retiredNames.has(key) || (w.state !== undefined && w.state !== 'active') || w.registryHealth === 'retired' || w.registryHealth === 'down';
+  };
+  const baseRegistry: HostRegistry = {
+    ...fedRegistry,
+    hosts: fedRegistry.hosts.filter((h) => !selfNames.has(h.name.toLowerCase())),
+    rejected: fedRegistry.rejected.filter((r) => {
+      const name = /^([^:\s]+): cannot derive tailnet baseUrl/u.exec(r)?.[1];
+      return !(name && notAPeer(name));
+    }),
+  };
   const elsUrls = readWorldElsBaseUrls(opts);
   const retired = new Set<string>();
   for (const h of facts?.retiredHosts ?? []) retired.add(h.host.toLowerCase());
@@ -345,7 +369,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const rejected = [...baseRegistry.rejected];
   const pushHost = (host: FederatedHost) => {
     const key = host.name.toLowerCase();
-    if (seen.has(key) || retired.has(key) || (selfLower && key === selfLower)) return;
+    if (seen.has(key) || retired.has(key) || selfNames.has(key)) return;
     seen.add(key);
     hosts.push(host);
   };
@@ -356,7 +380,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const domain = opts.tailnetDomain?.trim().replace(/^\.+|\.+$/g, '') || '';
   for (const fact of facts?.hosts ?? []) {
     const key = fact.host.toLowerCase();
-    if (retired.has(key) || seen.has(key) || (selfLower && key === selfLower)) continue;
+    if (retired.has(key) || seen.has(key) || selfNames.has(key)) continue;
     const rawElsUrl = elsUrls.get(key);
     const candidateUrl = rawElsUrl
       ? tailnetOrigin(rawElsUrl)

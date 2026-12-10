@@ -735,3 +735,131 @@ describe('service-file — a service that depends on a git working tree', () => 
     expect(by({ platform: 'darwin', serviceFile: { path: '/p.plist', text: plist }, serviceGitTreeRefs: [] }).status).toBe('ok');
   });
 });
+
+describe('claude-desktop readiness row', () => {
+  test('probes Claude Desktop through checkReadiness with injected fs/env/exec', () => {
+    const exePath = 'C:\\Users\\student\\AppData\\Local\\AnthropicClaude\\claude.exe';
+    const userDir = 'C:\\Users\\student\\AppData\\Roaming\\Claude';
+    const cfgPath = `${userDir}\\claude_desktop_config.json`;
+    const files = new Map<string, string>([
+      [exePath, ''],
+      [cfgPath, '{ invalid json "apiKey": "sk-ant-leak"'],
+    ]);
+    const dirs = new Set<string>([userDir]);
+
+    const report = checkReadiness({
+      ...healthy,
+      claudeDesktop: {
+        platform: 'win32',
+        home: 'C:\\Users\\student',
+        env: {
+          USERPROFILE: 'C:\\Users\\student',
+          LOCALAPPDATA: 'C:\\Users\\student\\AppData\\Local',
+          APPDATA: 'C:\\Users\\student\\AppData\\Roaming',
+        },
+        fs: {
+          existsSync: (p) => files.has(p) || dirs.has(p),
+          readFileSync: (p) => {
+            const val = files.get(p);
+            if (val === undefined) throw new Error(`ENOENT: ${p}`);
+            return val;
+          },
+          isDirectory: (p) => dirs.has(p),
+          readdirSync: (p) => (p === userDir ? ['claude_desktop_config.json'] : []),
+        },
+        exec: () => ({ status: 0, stdout: '0.8.7\r\n' }),
+      },
+    });
+
+    const row = report.items.find((entry) => entry.id === 'claude-desktop');
+    expect(row).toBeDefined();
+    expect(row!.status).toBe('fixable');
+    expect(row!.evidence).toContain('exe v0.8.7');
+    expect(row!.evidence).toContain('config unparsable');
+    expect(row!.remedy).toContain('back up');
+    expect(JSON.stringify(row)).not.toContain('sk-ant-leak');
+  });
+
+  test('reports manual install guidance when Claude Desktop is absent via checkReadiness', () => {
+    const report = checkReadiness({
+      ...healthy,
+      claudeDesktop: {
+        platform: 'win32',
+        home: 'C:\\Users\\student',
+        env: {
+          USERPROFILE: 'C:\\Users\\student',
+          LOCALAPPDATA: 'C:\\Users\\student\\AppData\\Local',
+          APPDATA: 'C:\\Users\\student\\AppData\\Roaming',
+        },
+        fs: {
+          existsSync: () => false,
+          readFileSync: () => { throw new Error('ENOENT'); },
+          readdirSync: () => [],
+          isDirectory: () => false,
+        },
+        exec: () => ({ status: 1, stdout: '' }),
+      },
+    });
+    const row = report.items.find((entry) => entry.id === 'claude-desktop');
+    expect(row).toEqual({
+      id: 'claude-desktop',
+      status: 'manual',
+      evidence: 'not installed',
+      remedy: 'Install Claude Desktop: winget install Anthropic.Claude (or https://claude.ai/download)',
+    });
+  });
+
+  test('claude-desktop readiness row includes installPath and flags plaintext key on disk as fixable without leaking', () => {
+    const exePath = 'C:\\Users\\student\\AppData\\Local\\AnthropicClaude\\claude.exe';
+    const userDir = 'C:\\Users\\student\\AppData\\Roaming\\Claude';
+    const cfgPath = `${userDir}\\claude_desktop_config.json`;
+    const files = new Map<string, string>([
+      [exePath, ''],
+      [`${userDir}\\account.json`, JSON.stringify({ signedIn: true })],
+      [
+        cfgPath,
+        JSON.stringify({
+          mcpServers: {
+            'instructor-relay': {
+              command: 'node',
+              args: ['relay.js'],
+              env: { INSTRUCTOR_GRANT_TOKEN: 'sk-ant-readiness-leak' },
+            },
+          },
+        }),
+      ],
+    ]);
+    const dirs = new Set<string>([userDir]);
+
+    const report = checkReadiness({
+      ...healthy,
+      claudeDesktop: {
+        platform: 'win32',
+        home: 'C:\\Users\\student',
+        env: {
+          USERPROFILE: 'C:\\Users\\student',
+          LOCALAPPDATA: 'C:\\Users\\student\\AppData\\Local',
+          APPDATA: 'C:\\Users\\student\\AppData\\Roaming',
+        },
+        fs: {
+          existsSync: (p) => files.has(p) || dirs.has(p),
+          readFileSync: (p) => {
+            const val = files.get(p);
+            if (val === undefined) throw new Error(`ENOENT: ${p}`);
+            return val;
+          },
+          isDirectory: (p) => dirs.has(p),
+          readdirSync: (p) => (p === userDir ? ['account.json', 'claude_desktop_config.json'] : []),
+        },
+        exec: () => ({ status: 0, stdout: '0.9.4\r\n' }),
+      },
+    });
+
+    const row = report.items.find((entry) => entry.id === 'claude-desktop');
+    expect(row).toBeDefined();
+    expect(row!.status).toBe('fixable');
+    expect(row!.evidence).toContain(exePath);
+    expect(row!.evidence).toContain('plaintext key on disk');
+    expect(JSON.stringify(row)).not.toContain('sk-ant-readiness-leak');
+  });
+});

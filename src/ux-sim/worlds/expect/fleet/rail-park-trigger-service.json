@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RAIL-PARK-TRIGGER-SERVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "RAIL-PARK-SERVICE-ADAPTERS-3: passes through the agent-trigger entrance and stored consumption ledger, preserving work ID across rail parking without duplicate consumption."
+    }
+  }
+}

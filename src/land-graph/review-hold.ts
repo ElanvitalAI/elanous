@@ -130,18 +130,30 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
   };
 }
 
-let policyCache: { key: string; policy: ReviewHoldPolicy } | null = null;
+let policyCache: {
+  path: string;
+  statKey: string;
+  delegationPath: string | null;
+  delegationKey: string;
+  policy: ReviewHoldPolicy;
+} | null = null;
 /** The live policy (re-read when the file or the delegation policy it names changes). Throws when unreadable — callers fail closed. */
 export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY ?? LAND_REVIEW_HOLD_POLICY_FILE): ReviewHoldPolicy {
+  const pStat = statSync(path);
+  const statKey = `${pStat.size}:${pStat.mtimeMs}`;
+  if (policyCache && policyCache.path === path && policyCache.statKey === statKey) {
+    const delKey = policyCache.delegationPath
+      ? (() => { const ds = statSync(policyCache.delegationPath!); return `${ds.size}:${ds.mtimeMs}`; })()
+      : '-';
+    if (delKey === policyCache.delegationKey) return policyCache.policy;
+  }
   const text = readFileSync(path, 'utf8');
   const named = (parse(text) as { waiver?: { delegation_policy?: unknown } } | null)?.waiver?.delegation_policy;
   const delegationPath = typeof named === 'string' && named.trim() ? resolve(import.meta.dir, '../..', named) : null;
-  // The cache key covers both files: a revoked or narrowed delegation is seen by a long-running process on its next call.
-  const key = `${path}:${statSync(path).mtimeMs}:${delegationPath ? `${delegationPath}:${statSync(delegationPath).mtimeMs}` : '-'}`;
-  if (policyCache && policyCache.key === key) return policyCache.policy;
+  const delegationKey = delegationPath ? (() => { const ds = statSync(delegationPath); return `${ds.size}:${ds.mtimeMs}`; })() : '-';
   const delegationsText = delegationPath ? readFileSync(delegationPath, 'utf8') : undefined;
   const policy = parseReviewHoldPolicy(text, delegationsText ? { delegationsText } : {});
-  policyCache = { key, policy };
+  policyCache = { path, statKey, delegationPath, delegationKey, policy };
   return policy;
 }
 
@@ -402,13 +414,31 @@ export function createReviewIndex(configRoot: string, accept: Accept,
           const hit = /^pr-(\d+)-[0-9a-f]+\.json$/.exec(name);
           if (!hit) continue;
           const n = Number(hit[1]);
-          byPr.set(n, [...(byPr.get(n) ?? []), name]);
+          const list = byPr.get(n);
+          if (list) list.push(name);
+          else byPr.set(n, [name]);
         }
         legacy = { mtimeMs: m, byPr };
       }
       return legacy.byPr.get(pr) ?? [];
     } catch { return []; }
   };
+  type CachedLegacyFile = {
+    readonly key: string;
+    readonly parsed: {
+      readonly headCommit: string;
+      readonly verdict: string;
+      readonly reviewer: string;
+      readonly respondedModel: unknown;
+      readonly model: unknown;
+      readonly at: string;
+      readonly must?: number;
+      readonly ownSecurity: number | undefined;
+      readonly securityFindingsUndefined: boolean;
+      readonly proof: ReviewProof;
+    } | null;
+  };
+  const legacyFileCache = new Map<string, CachedLegacyFile>();
   return (pr: number) => {
     const ledgerRows = build().get(pr) ?? [];
     const rows = [...ledgerRows];
@@ -416,26 +446,47 @@ export function createReviewIndex(configRoot: string, accept: Accept,
     try {
       for (const name of legacyNames(pr)) {
         try {
-          const fd = openSync(join(legacyDir, name), 'r');
-          try {
-            const j: unknown = JSON.parse(readFileSync(fd, 'utf8'));
-            if (!isObj(j) || j.reviewed !== true || j.invalid === true || typeof j.verdict !== 'string' || typeof j.headCommit !== 'string') continue;
-            if (!accept({ respondedModel: j.respondedModel, model: j.model })) continue;
-            // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews.
-            const proof = readReviewProof(j);
-            if (rows.some(r => r.head === j.headCommit && r.proof)) continue;
-            const at = legacyReviewAt(j, fd);
-            const reviewer = String(j.model ?? '?');
-            const must = Array.isArray(j.mustFix) ? j.mustFix.length : undefined;
-            const ownSecurity = legacyReviewSecurityCount(j);
-            // A standalone legacy file retains the writer's empty-list convention. With ledger evidence
-            // for this head, an omitted count needs an unambiguous pair before it can clear a FAIL.
-            const security = j.securityFindings === undefined && ownSecurity === 0 && ledgerRows.some(r => r.head === j.headCommit)
-              ? ledgerPairOf(ledgerRows, j.headCommit, j.verdict, at, pairMin(), reviewer, must)?.security
-              : ownSecurity;
-            rows.unshift({ ...(proof.findings ? { proof } : {}), head: j.headCommit, verdict: j.verdict, reviewer, at,
-              ...(security !== undefined ? { security } : {}), ...(must !== undefined ? { must } : {}) });
-          } finally { closeSync(fd); }
+          const filePath = join(legacyDir, name);
+          const st = statSync(filePath);
+          const key = `${st.size}:${st.mtimeMs}`;
+          const cached = legacyFileCache.get(name);
+          const entry: CachedLegacyFile = cached && cached.key === key ? cached : (() => {
+            const fd = openSync(filePath, 'r');
+            try {
+              const j: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+              const next: CachedLegacyFile = !isObj(j) || j.reviewed !== true || j.invalid === true || typeof j.verdict !== 'string' || typeof j.headCommit !== 'string'
+                ? { key, parsed: null }
+                : {
+                    key,
+                    parsed: {
+                      headCommit: j.headCommit,
+                      verdict: j.verdict,
+                      reviewer: String(j.model ?? '?'),
+                      respondedModel: j.respondedModel,
+                      model: j.model,
+                      at: legacyReviewAt(j, fd),
+                      ...(Array.isArray(j.mustFix) ? { must: j.mustFix.length } : {}),
+                      ownSecurity: legacyReviewSecurityCount(j),
+                      securityFindingsUndefined: j.securityFindings === undefined,
+                      proof: readReviewProof(j),
+                    },
+                  };
+              legacyFileCache.set(name, next);
+              return next;
+            } finally { closeSync(fd); }
+          })();
+          const parsed = entry.parsed;
+          if (!parsed) continue;
+          if (!accept({ respondedModel: parsed.respondedModel, model: parsed.model })) continue;
+          // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews.
+          if (rows.some(r => r.head === parsed.headCommit && r.proof)) continue;
+          // A standalone legacy file retains the writer's empty-list convention. With ledger evidence
+          // for this head, an omitted count needs an unambiguous pair before it can clear a FAIL.
+          const security = parsed.securityFindingsUndefined && parsed.ownSecurity === 0 && ledgerRows.some(r => r.head === parsed.headCommit)
+            ? ledgerPairOf(ledgerRows, parsed.headCommit, parsed.verdict, parsed.at, pairMin(), parsed.reviewer, parsed.must)?.security
+            : parsed.ownSecurity;
+          rows.unshift({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer, at: parsed.at,
+            ...(security !== undefined ? { security } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}) });
         } catch { continue; }
       }
     } catch { /* no legacy dir */ }

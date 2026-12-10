@@ -351,6 +351,7 @@ export interface BatchEnvelope {
 }
 
 export interface BatchPlan {
+  readonly startVersionRoot?: string;
   readonly kind: string;
   readonly goals: number;
   readonly slots: BatchSlots;
@@ -427,8 +428,9 @@ export interface BatchCellRequest { readonly cellId: string; readonly owner: str
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const MIB = 1024 * 1024; // not-policy: unit conversion
 
-export function planFleetBatch(input: Pick<RunFleetBatchInput, 'goals' | 'kind' | 'host' | 'policy' | 'llmSlots' | 'hqHost' | 'byHost' | 'eligibleRemoteHosts'>): BatchPlan {
+export function planFleetBatch(input: Pick<RunFleetBatchInput, 'goals' | 'kind' | 'host' | 'policy' | 'llmSlots' | 'hqHost' | 'byHost' | 'eligibleRemoteHosts' | 'startVersionRoot'>): BatchPlan {
   return {
+    ...(input.startVersionRoot !== undefined ? { startVersionRoot: input.startVersionRoot } : {}),
     kind: input.kind,
     goals: input.goals.length,
     slots: batchSlots(input.host, input.policy, input.llmSlots ?? null),
@@ -624,7 +626,16 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
           if (!r.ok) return { ...base(id), workerId, state: stopReason.state, summary: `${stopReason.why} · stop refused: ${r.refused}` };
           continue;
         }
-        await sleep(input.policy.pollMs);
+        if (input.signal) {
+          if (input.signal.aborted) continue;
+          await new Promise<void>((resolve) => {
+            const onAbort = () => resolve();
+            input.signal!.addEventListener('abort', onAbort, { once: true });
+            void sleep(input.policy.pollMs).then(resolve, resolve).finally(() => input.signal!.removeEventListener('abort', onAbort));
+          });
+        } else {
+          await sleep(input.policy.pollMs);
+        }
       }
     } finally { running -= 1; }
   };

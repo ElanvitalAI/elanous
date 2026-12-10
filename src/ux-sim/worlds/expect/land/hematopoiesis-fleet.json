@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HEMATOPOIESIS-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "ELAN-HSC-POOL-5: proves live stem pool adapts cells onto createFleetPool, refuses HQ host placement in both mixed and HQ-only runs, leases fleet/spot cells without HQ placement, and resets released cells."
+    }
+  }
+}

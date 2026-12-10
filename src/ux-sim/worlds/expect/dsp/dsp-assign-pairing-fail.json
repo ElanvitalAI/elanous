@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/DSP-ASSIGN-PAIRING-FAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "DSP-ASSIGN-PAIRING-FAIL-1: slow first wake budget deferral happens before taking the hand action lease, leaving deferred hands free and preventing lease-held parking."
+    },
+    "dsp/DSP-ASSIGN-PAIRING-FAIL-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 (DSP-ASSIGN-PAIRING-FAIL-2)",
+      "reason": "A hand is paired once per tick; a second brain/voice pick is deferred. Minih HQ-ledger unread stays pinned."
+    }
+  }
+}

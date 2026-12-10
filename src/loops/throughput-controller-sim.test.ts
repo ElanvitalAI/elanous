@@ -998,10 +998,65 @@ test('PULSE-PREGATE-WAIT-RED-RECEIPT-2: a same-head RED row is a repair, not pre
     openPrs: [{ pr: 123, head: redHead, author: 'shared-account', files: [], draft: false }],
     receipts: [{ pr: 123, head: redHead, host: 'msb1', at: ago(10), tscExit: 1 }] } as unknown as ThroughputSnapshot;
   const verdict = decideThroughput(snapshot);
-  // After the fix: #123 (same-head RED) is filtered out of the waiting list, so only 2 remain
+  // After the fix: #123 (same-head RED) is filtered out of the waiting list and tracked as repair, so only 2 remain
   // (< PREGATE_WAIT_N) and the binding is no longer pregate-wait.
   expect(verdict.binding.kind).not.toBe('pregate-wait');
+  expect(verdict.measured.redRepairPrs).toEqual([123]);
+  expect(renderThroughputBlock(verdict)).toContain('수리 분류 (current-head RED): #123');
   // Control: without a RED receipt on the head the same waiting list still binds pregate-wait.
   const control = { ...snapshot, receipts: [{ pr: 123, head: '0'.repeat(40), host: 'msb1', at: ago(10), tscExit: 1 }] } as unknown as ThroughputSnapshot;
   const controlVerdict = decideThroughput(control);
-  expect(controlVerdict.binding.kind).toBe('pregate-wait');});
+  expect(controlVerdict.binding.kind).toBe('pregate-wait');
+  expect(controlVerdict.measured.redRepairPrs).toBeUndefined();
+});
+
+test('PULSE-PREGATE-WAIT-RED-RECEIPT-2: tsc exit 2 and PREGATE-RED measured failure route to repair while blind exits stay pregate-blind and newer green clears red', () => {
+  const r = rng(10);
+  const headA = 'a'.repeat(40);
+  const headB = 'b'.repeat(40);
+  const headC = 'c'.repeat(40);
+  const headD = 'd'.repeat(40);
+  const headE = 'e'.repeat(40);
+  const snapshot: ThroughputSnapshot = {
+    ...base(r),
+    landsLastHour: 0,
+    awaitingPregate: [
+      { pr: 201, sinceMin: 90 },
+      { pr: 202, sinceMin: 90 },
+      { pr: 203, sinceMin: 90 },
+      { pr: 204, sinceMin: 90 },
+      { pr: 205, sinceMin: 90 },
+    ],
+    openPrs: [
+      { pr: 201, head: headA, author: 'HAND-01', files: [], draft: false },
+      { pr: 202, head: headB, author: 'HAND-02', files: [], draft: false },
+      { pr: 203, head: headC, author: 'HAND-03', files: [], draft: false },
+      { pr: 204, head: headD, author: 'HAND-04', files: [], draft: false },
+      { pr: 205, head: headE, author: 'HAND-05', files: [], draft: false },
+    ],
+    receipts: [
+      { pr: 201, head: headA, host: 'msb1', at: ago(10), tscExit: 2 },
+      { pr: 202, head: headB, host: 'msb1', at: ago(10), tscExit: 0, red: true },
+      { pr: 203, head: headC, host: 'msb1', at: ago(10), tscExit: 137 },
+      { pr: 204, head: headD, host: 'msb1', at: ago(25), tscExit: 1, red: true },
+      { pr: 204, head: headD, host: 'minim5', at: ago(5), tscExit: 0 },
+    ],
+  };
+  const v = decideThroughput(snapshot);
+  // 201 (tscExit=2) & 202 (PREGATE-RED tscExit=0) are classified as repair;
+  // 203 (blind 137) is NOT dropped as repair (fires pregate-blind safety re-run and stays ahead in LAND_ORDER);
+  // 204's newer GREEN supersedes the older RED.
+  expect(v.measured.redRepairPrs).toEqual([201, 202]);
+  expect(v.binding.kind).toBe('pregate-blind');
+  expect(v.safety.map(a => a.pr ?? Number(a.key.split(':')[1]))).toContain(203);
+
+  // Without the blind receipt, [203, 204, 205] bind pregate-wait while 201 & 202 still stay in redRepairPrs and out of routes.
+  const cleanWait = decideThroughput({
+    ...snapshot,
+    receipts: snapshot.receipts!.filter(rec => rec.pr !== 203),
+  });
+  expect(cleanWait.measured.redRepairPrs).toEqual([201, 202]);
+  expect(cleanWait.binding.kind).toBe('pregate-wait');
+  const routePrs = cleanWait.lever.actions.filter(a => a.do === 'pregate-route').map(a => a.pr).sort((a, b) => (a ?? 0) - (b ?? 0));
+  expect(routePrs).toEqual([203, 204, 205]);
+});

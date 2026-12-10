@@ -168,6 +168,7 @@
     "src/ux-sim/sim-world/seat-mail/mail-route-scenarios.ts": 13,
     "src/ux-sim/sim-world/supervisors/common.ts": 1,
     "src/ux-sim/sim-world/supervisors/delegates.ts": 3,
+    "src/ux-sim/sim-world/supervisors/goal-elan-gap-guardian-8d116fb4d00ffe6b-proof.ts": 16,
     "src/ux-sim/sim-world/supervisors/journal-defects.ts": 4,
     "src/ux-sim/sim-world/supervisors/judge-binding.ts": 2,
     "src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts": 1,
@@ -206,6 +207,7 @@
     "src/ux-sim/sim-world/guardian/llm-supply-account-self-check.ts": 3,
     "src/ux-sim/sim-world/guardian/scenarios.ts": 23,
     "src/ux-sim/sim-world/llm-route/scenarios.ts": 10,
+    "src/ux-sim/sim-world/supervisors/goal-elan-gap-guardian-8d116fb4d00ffe6b-proof.ts": 1,
     "src/ux-sim/sim-world/supervisors/llm-supply-no-pin.ts": 1
   },
   "model": {

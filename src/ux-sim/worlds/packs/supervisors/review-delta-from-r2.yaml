@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-REVIEW-DELTA-FROM-R2-PROOF, module: src/ux-sim/sim-world/supervisors/review-delta-from-r2.ts }

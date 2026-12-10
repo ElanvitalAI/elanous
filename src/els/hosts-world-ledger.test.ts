@@ -82,6 +82,31 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
     expect(synced.hosts.map((h) => h.name)).toEqual(['msb1', 'node-new']);
   });
 
+  test('RAIL-RELIABILITY-1210: federation.yaml naming this HQ (by its hq name) or hosts the world lost is not a registry error; a live world host without a URL still is', () => {
+    const stateRoot = makeScratch();
+    const ledgerPath = resourceLedgerPath(stateRoot);
+    mkdirSync(join(stateRoot, 'els'), { recursive: true });
+    writeFileSync(elsHostsPath(stateRoot), JSON.stringify({ hosts: [{ name: 'msb1', baseUrl: 'http://127.0.0.1:8791' }] }));
+    // 12-10 HQ: the OS hostname is «Studio-Mac», federation.yaml calls this machine «hq-self»; «sold-mbp» is unknown to the world,
+    // «stopped-vm» is down in the registry, «live-nourl» is an active world host nobody gave an els URL.
+    writeFileSync(join(stateRoot, 'federation.yaml'), [
+      'version: 1', 'hosts:', '  hq-self: { ssh: hq-self }', '  msb1: { ssh: msb1 }', '  sold-mbp: { ssh: sold-mbp }',
+      '  stopped-vm: { ssh: stopped-vm }', '  live-nourl: { ssh: live-nourl }',
+      'spaces:', '  OP: { coordinator: OP, seats: [OP] }', 'seats:', '  OP: { runtime: shell, host: local, cwd: /tmp, title: OP }', '',
+    ].join('\n'));
+    for (const host of ['hq-self', 'msb1', 'stopped-vm', 'live-nourl']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world host' }, { ledgerPath });
+    writeHost({ op: 'set', host: 'stopped-vm', by: 'GUARDIAN', reason: 'stopped', health: 'down' }, { ledgerPath });
+
+    const derived = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'Studio-Mac', selfAliases: ['hq-self'] });
+    expect(derived.hosts.map((h) => h.name)).toEqual(['msb1']);
+    expect(derived.rejected).toEqual(['live-nourl: cannot derive tailnet baseUrl (provide tailnetDomain or existing hosts.json entry)']);
+
+    // without the alias the HQ rejects itself — the 12-10 «els-host-registry-invalid» shape
+    resetResourceFactsCache();
+    const before = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'Studio-Mac' });
+    expect(before.rejected.some((r) => r.startsWith('hq-self:'))).toBe(true);
+  });
+
   test('C1/U1: fetchHostJson bounds total wait to timeoutMs and federation.list queries active hosts in parallel', async () => {
     const stateRoot = makeScratch();
     const ledgerPath = resourceLedgerPath(stateRoot);
@@ -237,6 +262,33 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       upServer.stop(true);
       slowServer.stop(true);
       retiredServer.stop(true);
+    }
+  });
+
+  test('isolation: federation(undefined, customStateRoot) ignores ambient HERDR_ENV=1 and ambient hosts.json', async () => {
+    const stateRoot = makeScratch();
+    const ledgerPath = resourceLedgerPath(stateRoot);
+    mkdirSync(join(stateRoot, 'els'), { recursive: true });
+    const isoServer = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => Response.json({ host: 'iso-only', panes: [] }),
+    });
+    writeFileSync(elsHostsPath(stateRoot), JSON.stringify({ hosts: [{ name: 'iso-only', baseUrl: `http://127.0.0.1:${isoServer.port}` }] }));
+    writeHost({ op: 'add', host: 'iso-only', by: 'GUARDIAN', reason: 'isolated' }, { ledgerPath });
+
+    const prevHerdr = process.env.HERDR_ENV;
+    process.env.HERDR_ENV = '1';
+    try {
+      const listed = await federation(undefined, stateRoot).list();
+      expect(listed.exitCode).toBe(0);
+      const parsed = JSON.parse(listed.message) as { hosts: Array<{ name: string }> };
+      expect(parsed.hosts.some((h) => h.name === 'iso-only')).toBe(true);
+      expect(parsed.hosts.some((h) => h.name === 'herdr')).toBe(false);
+    } finally {
+      isoServer.stop(true);
+      if (prevHerdr === undefined) delete process.env.HERDR_ENV;
+      else process.env.HERDR_ENV = prevHerdr;
     }
   });
 });

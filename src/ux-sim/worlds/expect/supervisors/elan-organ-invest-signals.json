@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ORGAN-INVEST-SIGNALS": {
+      "expect": "green",
+      "greenSince": "2026-12-09 ELAN-ORGAN-INVEST-SIGNALS",
+      "reason": "origin/main has no invest organ. The eight signal kinds stay named, a live order stays behind a person, stage 5 stays deferred until the stock project resumes, and an id outside the contract makes no row."
+    }
+  }
+}

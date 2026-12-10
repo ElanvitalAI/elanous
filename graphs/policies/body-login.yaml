@@ -16,6 +16,11 @@ version: 1
 # PATH prefix for every remote command (a non-login ssh shell misses brew and ~/.local/bin).
 remote_path: '$HOME/.local/bin:$HOME/.grok/bin:/opt/homebrew/bin:/usr/local/bin'
 
+# AGY-HOSTS-EXPAND (대표 12-10 08:3x «agy 를 더 많이 깔아서 대상 컴퓨터를 늘려주세요»): on a Linux VM with no display agy refuses the
+# sign-in («No browser is available here») before it ever calls xdg-open. The sign-in runs with this DISPLAY so agy hands its URL
+# to the shim (the shim also answers as xdg-open) — no X server is started or needed; the browser step runs on the CEO's machine.
+headless_display: ':99'
+
 timeouts:
   # ssh reachability (`true`).
   reach_sec: 10

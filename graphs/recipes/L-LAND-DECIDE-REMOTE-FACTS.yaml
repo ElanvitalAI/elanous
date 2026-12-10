@@ -1,0 +1,25 @@
+# L-LAND-DECIDE-REMOTE-FACTS — 판정 사실(fanout)이 원격에서 한 번도 못 끝남 — decide 대기가 쌓이고 초록 공급이 끊김
+schema: recipe/1
+id: L-LAND-DECIDE-REMOTE-FACTS
+title: "착지 decide fanout 이 원격에서 실패 — 판정 사실 대기가 쌓임"
+signals:
+  - { source: log, match: "gh not found" }
+  - { source: log, match: "decide-facts-worker" }
+  - { source: log, match: "land-facts" }
+words: ["decide", "fanout", "inline", "판정 사실", "land-facts", "원격 판정"]
+check:
+  - "eln land graph status"
+  - "eln pulse throughput"
+device:
+  state: present
+  name: "land-train decide.mode = inline (HQ 틱이 직접 판정) · fanout 재개는 LAND-FACTS-HOST-INDEPENDENT 착지 뒤 (LAND-DECIDE-INLINE-EMERGENCY)"
+  evidence: "graphs/policies/land-train.yaml"
+manual:
+  - "원격 판정 사실이 연속 실패면 land-train.yaml decide.mode 를 inline 으로 바꾸는 정책 PR 하나(근거 주석 ⊕ 되돌림 조건)"
+  - "원격 일꾼이 HQ 상태(gh · PREGATE 영수 · holds · 원장)를 전제하는지 먼저 본다 — 전제하면 원격에 내보내지 않는다"
+owner: "TRAIN-MANAGER"
+lesson: "HQ 상태를 읽는 일을 원격에 펼치면 어디서도 못 끝난다 — 호스트 독립이 될 때까지 HQ 안에서 판정"
+source:
+  date: "2026-12-10"
+  refs: ["#44989", "#44382 LAND-DECIDE-FANOUT", "#44967"]
+related: [L-LAND-TICK]

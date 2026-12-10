@@ -12,6 +12,8 @@ import { homedir, loadavg } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { WorkspaceConfig } from '../els/workspace-config.js';
+import { elsHostsPath, loadHostRegistry, type HostRegistry } from '../els/hosts.js';
+import type { LintFinding } from '../federation/lint.js';
 import type { Observed, ObservedPane, UpStep } from '../federation/up-plan.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -214,16 +216,38 @@ export function registerFederationCommands(program: Command): void {
       } catch (e) { console.error(`federation up: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
 
-  fed.command('lint').description('Drift between federation.yaml and org-map · seat-roles.yaml · addresses.yaml · graphs/loop-agents (exit 1 on an error)')
+  fed.command('lint').description('Check federation.yaml against ELS hosts and organization registries (exit 1 on an error)')
     .option('--file <path>', 'the declaration (default: the federation.yaml els reads)')
     .option('--json', 'JSON rows')
     .action(async (opts: { file?: string; json?: boolean }) => {
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');
-      const findings = [...await federationLintLive(opts.file), ...coordinatorTickLint(effectiveInstanceRoot()), ...retiredLiveAgentLint(effectiveInstanceRoot())];
+      const root = effectiveInstanceRoot();
+      const findings = [...await federationLintLive(opts.file), ...coordinatorTickLint(root), ...retiredLiveAgentLint(root)];
       if (opts.json) console.log(JSON.stringify(findings, null, 2));
       else { for (const f of findings) console.log(`${f.level === 'error' ? '✗' : '⚠'} ${f.code} · ${f.message}`); const stages = stageLedgerSummaryLine(); if (stages) console.log(stages); console.log(`federation lint: ${findings.filter(f => f.level === 'error').length} error · ${findings.filter(f => f.level === 'warning').length} warning`); }
       if (findings.some(f => f.level === 'error')) process.exitCode = 1;
     });
+}
+
+/** Compare the on-disk peer list before ELS can fill missing entries from the declaration. */
+export function lintElsPeers(config: WorkspaceConfig, registry: HostRegistry): LintFinding[] {
+  const authority = config.hq?.authorityLocation?.toLowerCase();
+  const declared = new Set(Object.entries(config.hosts)
+    .filter(([name, host]) => name.toLowerCase() !== authority && host.ssh.toLowerCase() !== authority)
+    .map(([name]) => name));
+  const registered = new Set(registry.hosts.filter(host => host.kind !== 'herdr').map(host => host.name));
+  const missing = [...declared].filter(name => !registered.has(name)).sort();
+  const unexpected = [...registered].filter(name => !declared.has(name)).sort();
+  const details = [
+    ...(registry.problem ? [registry.problem] : []),
+    ...registry.rejected,
+    ...(missing.length ? [`missing peers: ${missing.join(', ')}`] : []),
+    ...(unexpected.length ? [`unexpected peers: ${unexpected.join(', ')}`] : []),
+  ];
+  return details.length ? [{
+    level: 'error', code: 'els-hosts-drift',
+    message: `els/hosts.json differs from federation.yaml remote hosts (${details.join(' | ')})`,
+  }] : [];
 }
 
 /** RNR-MAP-ONE-SOURCE: org duty → the A of the R&R domain that names it (export fills an undeclared duty from here). */
@@ -248,11 +272,12 @@ export async function federationLintLive(file?: string): Promise<import('../fede
   const { readAgents } = await import('../kit/supervisor-index/owners.js');
   const { lintFederationDrift, lintRemoteHostInventory } = await import('../federation/lint.js');
   const { effectiveInstanceRoot } = await import('../instance/resolve.js');
-  const { elsHostsPath, loadHostRegistry } = await import('../els/hosts.js');
   const { elsHostName } = await import('../els/protocol.js');
+  const { elanousStateRoot } = await import('../autopilot/state-paths.js');
   return [
     ...lintRemoteHostInventory(decl.config, elsHostName(), loadHostRegistry(elsHostsPath(effectiveInstanceRoot()))),
     ...decl.warnings.map(message => ({ level: 'warning' as const, code: 'declaration', message })),
+    ...lintElsPeers(decl.config, loadHostRegistry(elsHostsPath(elanousStateRoot()))),
     ...lintFederationDrift({
       config: decl.config, org, nonTabRoles: [...LOOP_AGENT_ROLES, 'proxy'],
       seatRoles: { exact: roles.seats.filter(s => !/[*?[]/.test(s.key)).map(s => ({ seat: s.key, kind: s.rule.kind })), ...(roles.hands ? { handsHome: roles.hands.homeWorkspace } : {}), ...(roles.naming ? { handPrefix: roles.naming.hand.prefix } : {}) },

@@ -135,6 +135,8 @@ export type CreditAxis =
       readonly periodEnd: string | null;
       readonly monthlyLimit: number | null;
       readonly used: number | null;
+      /** Today's spend in USD when supplied by provider key metadata (e.g. OpenRouter /api/v1/key usage_daily). */
+      readonly spentTodayUsd?: number | null;
       readonly onDemandCap: number | null;
       readonly onDemandUsed: number | null;
       readonly prepaidBalance: number | null;

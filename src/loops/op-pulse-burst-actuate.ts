@@ -115,7 +115,9 @@ export function normalizeBurstState(state: BurstState): BurstState {
 
 // ── actuation ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface BurstUnit { readonly id: string; readonly host?: string }
+export interface BurstUnit { readonly id: string; readonly host?: string;
+  /** hands: the provider the seat door launched the hand on (els seat result · HAND-BUDGET-PER-PROVIDER-COST) · absent = unknown. */
+  readonly provider?: string }
 /** One lane's door: launch up to `count` units now; returns the exact ids it launched (fewer = no more capacity, with why). */
 export type BurstLaunchDoor = (input: { lane: BurstLane; count: number; state: BurstState; now: Date }) => Promise<{ units: BurstUnit[]; note?: string }>;
 export interface BurstActuators {

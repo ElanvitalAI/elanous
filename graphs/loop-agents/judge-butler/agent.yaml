@@ -137,8 +137,8 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
   contract:
     organs:
-      greens_per_hour: [capsule-scale]
-      judge_queue_median_wait: [capsule-scale]
+      greens_per_hour: [yellow-green-sign, capsule-scale]
+      judge_queue_median_wait: [yellow-green-sign, capsule-scale]
       judge_capsule_success_ratio: [capsule-scale]
     graph_organs:
       capsule-scale: { graph: judge-butler, file: organs/capsule-scale.json }
@@ -245,9 +245,10 @@ actions:                            # for one HOLD-narrowing proposal (security-
   - { id: request-review, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: return-rework, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: dispose, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
+  - { id: yellow-green-sign, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
 execution_authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
-  executes: [sign-green, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
-  undo: { sign-green: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
+  executes: [sign-green, yellow-green-sign, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
+  undo: { sign-green: veto, yellow-green-sign: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
           hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }
   limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick, sign_every_min]
   respect_hold: true                # a registered HOLD naming the cell → not signed (JUD's)
@@ -263,3 +264,7 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for (TC organ member · green signing).
+capabilities:
+  - { verbs: [judge, hold, escalate], domains: [greens, cells, holds], doors: [hold-add, hold-lift, cell-note, escalate-l0], kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, live_wait_cells] }

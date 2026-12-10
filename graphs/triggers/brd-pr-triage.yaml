@@ -1,0 +1,116 @@
+# BRD PR 트리아지 미션 (brd-pr-triage) — BRD-PR-TRIAGE-MISSION (0.4.12 P0 · A = BRD · 손 OP · 대표 12-10 21:1x).
+# S: 12-10 the open-PR pile was triaged by hand (a Claude OP subagent · seat-state/OP/PR-TRIAGE-1210.md).
+# A: four times a day BRD sorts every open PR into one class A–F (graphs/policies/pr-triage.yaml · first match · unmatched = D) and
+#    acts: A rides (land door) · B main merge ⊕ re-gate job · C repair job · D one mail per owner · E close with in-main evidence
+#    (branch kept · a push / hold / hand lease inside protect_recent_min is never closed) · F draft / skeleton kept.
+# Node kinds: observe (code) · agent (code classify) · decision rule (route) · decision llm (brain — only the rows a rule marks
+#    `ask` · a failed / low-confidence answer keeps the rule's class) · judge (plan invariants) · agent (act) · hitl (an E held by
+#    protection hitl_after_runs times) · subgraph autopsy@1 (a PR whose repair jobs failed repair_fail_max times) · gate.
+# 세 얼굴: 관측 = <stateRoot>/loop-agents/brd/pr-triage/{triage.jsonl · outbox.jsonl · last-run.json} / 판단 근거 = the matched
+#   rule's why ⊕ the facts the organs keep (receipts · review ledger · land ledger · fleet git facts · board lease) / 수복과 인계 =
+#   doors keyed per PR per head (a re-run on the same heads adds nothing) · D → owner mail · HITL → hitl_to · autopsy → autopsy.jsonl.
+# No shadow mode: the trigger runs live from its first window (sim proof = src/kit/pr-triage/pr-triage.sim.test.ts).
+graph_id: brd-pr-triage
+version: 1
+supervisors:
+  - { ref: 'loop:brd@1', role: primary, scope: run, authority: [repair, hitl, cleanup] }
+loop:
+  title: BRD PR 트리아지 — 열린 PR 전체를 하루 4회 A–F 한 칸씩 (pr-triage.yaml 규칙 · 첫 일치)
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Four times a day (runs_per_day in graphs/policies/pr-triage.yaml): read every open PR from the organs' own files (API 0),
+    classify A–F by the policy rules (first match · unmatched = D), let one LLM decision move only the rows a rule marks ask,
+    judge the plan (one class per PR · E only with in-main evidence and never protected), then act through the existing doors —
+    keyed per PR per head, so a re-run on the same heads sends no second job, close or mail.
+  owner: BRD
+  trigger:
+    cron: '20 0,6,12,18 * * *'
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/brd/pr-triage/last-run.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 2
+    backoff_sec: [300]
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, kind: observe, recipe: 'cmd:pr-triage-node', input: { operation: observe }, max_visits: 1 }
+  - { node_id: classify, kind: agent, recipe: 'cmd:pr-triage-node', input: { operation: classify }, max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [ambiguous, clear]
+      rules:
+        - { when: 'ambiguous >= 1', choice: ambiguous, rationale: 'a rule marked rows ask — one LLM decision reads them' }
+      default_choice: clear
+  - node_id: brain
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: llm
+      choices: [move, keep]
+      min_confidence: 0.7
+      max_retries: 1
+      prompt: >-
+        classify_ambiguous_list lists open PRs a triage rule could not settle (format: #PR class->ask red=<failed pregate steps> title).
+        Choose move when the failures read as flaky or mechanical (a re-gate after a main merge would likely pass), so those PRs go to
+        their ask class; choose keep when they read as real defects the owner must fix. When unsure choose keep.
+    contract: { inputs: [classify], tools: llm, outputs: [outcome, choice, rationale, confidence] }
+  - { node_id: judge, kind: judge, recipe: 'cmd:pr-triage-node', input: { operation: judge }, max_visits: 1 }
+  - { node_id: act, kind: agent, recipe: 'cmd:pr-triage-node', input: { operation: act }, max_visits: 1 }
+  - node_id: after
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [hitl, autopsy, done]
+      rules:
+        - { when: 'hitl_due >= 1', choice: hitl, rationale: 'an E close held by protection too many runs on the same head' }
+        - { when: 'autopsy_due >= 1', choice: autopsy, rationale: 'a PR whose repair jobs did not clear it' }
+      default_choice: done
+  - { node_id: human, kind: hitl, recipe: 'cmd:pr-triage-node', input: { operation: human }, max_visits: 1 }
+  - node_id: after-human
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [autopsy, done]
+      rules:
+        - { when: 'act_autopsy_due >= 1', choice: autopsy, rationale: 'a PR whose repair jobs did not clear it' }
+      default_choice: done
+  - node_id: autopsy-unit
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input: { ask: 'Diagnose why BRD PR triage repair jobs or its plan failed', context: { graph: brd-pr-triage } }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: autopsy-record, kind: agent, recipe: 'cmd:pr-triage-node', input: { operation: autopsy-record }, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: classify, fail: failed, error: failed } }
+  - { from: classify, on: outcome, map: { ok: route, fail: failed, error: failed } }
+  - { from: route, on: outcome, map: { ambiguous: brain, clear: judge, failed: judge } }
+  # the LLM is advisory: move / keep / low confidence (hitl) / failure all go on to the judge — only «move» changes a class
+  - { from: brain, on: outcome, map: { move: judge, keep: judge, hitl: judge, failed: judge } }
+  - { from: judge, on: outcome, map: { ok: act, fail: autopsy-unit, error: failed } }
+  - { from: act, on: outcome, map: { ok: after, fail: failed, error: failed } }
+  - { from: after, on: outcome, map: { hitl: human, autopsy: autopsy-unit, done: done, failed: done } }
+  - { from: human, on: outcome, map: { ok: after-human, error: after-human } }
+  - { from: after-human, on: outcome, map: { autopsy: autopsy-unit, done: done, failed: done } }
+  - from: autopsy-unit
+    on: outcome
+    map: { recover: autopsy-record, re-author: autopsy-record, split: autopsy-record, land-repair: autopsy-record, needs-human: autopsy-record, no-action: autopsy-record }
+    fallback: [{ node: autopsy-record, requires: [] }]
+  - { from: autopsy-record, on: outcome, map: { ok: done, judge-failed: failed, error: failed } }

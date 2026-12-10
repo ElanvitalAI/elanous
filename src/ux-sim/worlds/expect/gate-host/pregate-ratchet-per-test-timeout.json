@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/PREGATE-RATCHET-PER-TEST-TIMEOUT": {
+      "expect": "green",
+      "reason": "A 6s ratchet is RED without per_test_timeout_sec and GREEN with shipped policy --timeout; absent ratchet and on_missing preserve main behavior.",
+      "greenSince": "PREGATE-RATCHET-PER-TEST-TIMEOUT"
+    }
+  }
+}

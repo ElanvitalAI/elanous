@@ -171,12 +171,19 @@ export function registerGuardianCommands(loop: Command): void {
   // WORKTREE-CHURN-FSEVENTS (P0 · 대표 12-09 09:3x): the guardian's worktree reclaimer (kit/reap/worktree-reclaim) — idle · clean ·
   // merged · old trees only · `git worktree remove` (never --force) · dry without --apply · one ledger row per run
   g.command('worktree-reclaim').description('WORKTREE-CHURN-FSEVENTS: return idle · clean · merged · old git worktrees (guardian-world-rows.yaml worktrees:) — dry unless --apply')
-    .option('--apply').option('--json')
-    .action(async (o: { apply?: boolean; json?: boolean }) => {
+    .option('--apply').option('--merged-heads <path>', 'JSON file containing merged PR head SHAs').option('--json')
+    .action(async (o: { apply?: boolean; mergedHeads?: string; json?: boolean }) => {
+      const { readFileSync } = await import('node:fs');
       const wl = await import('../kit/res-organs/world-rows-live.js');
       const wt = await import('../kit/reap/worktree-reclaim.js');
       const p = wl.loadWorldRowsPolicy().worktrees;
+      let mergedHeads: ReadonlySet<string> | undefined;
+      if (o.mergedHeads) {
+        const raw = JSON.parse(readFileSync(o.mergedHeads, 'utf8')) as unknown;
+        if (Array.isArray(raw)) mergedHeads = new Set(raw.filter((x): x is string => typeof x === 'string'));
+      }
       const run = wt.reclaimWorktrees({ repoGit: p.repoGit, originMain: p.originMain, stateRoot: stateRoot(), apply: !!o.apply, nowMs: Date.now(),
+        ...(mergedHeads ? { mergedHeads } : {}),
         policy: { minAgeH: p.minAgeH, maxPerRun: p.maxPerRun, keepPrefixes: p.keepPrefixes, countMax: p.countMax } });
       console.log(o.json ? JSON.stringify(run) : `worktrees ${run.total} · judged ${run.judged} · ${run.apply ? 'removed' : 'would remove'} ${run.removed.length} · kept ${Object.entries(run.kept).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
     });
