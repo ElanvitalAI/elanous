@@ -6571,6 +6571,47 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 
 ---
 
+# 0.4.10
+
+Source: https://docs.elanous.ai/releases/0-4-10/
+
+## What you get
+
+A steadier desktop for everyday work: browser tabs you can drag and pin, address-bar suggestions, a quieter project chat that renders results in place, and a larger default text size you can adjust.
+
+## Feat
+
+- Desktop browser: drag tabs, a tab menu, and pinned tabs that come back after restart; address bar suggestions from bookmarks and history.
+- Desktop: the main window opens at 80% of the work area and remembers its size; larger default text/UI size with Settings → Display adjust/reset.
+- Desktop: ten emoji rail items in a fixed order, with older destinations kept inside.
+- Desktop chat: quiet turns — one phase line while a turn runs, and reloaded answers fold their tool calls.
+- Desktop chat: HTML widgets render their result in place (auto height, snapshot fallback); answer links open in the built-in browser.
+- Desktop chat: a decision block can carry several cards; «What Elanous knows here» is folded by default.
+- Desktop: Terminal mode chat works as a conductor — open cells become turn context with send, summary, and suggest.
+- Desktop: a project chat reads the folder's personal instruction pair (AGENTS.local.md · CLAUDE.local.md).
+- Desktop: start a graph template from a desktop action; downloaded HWP documents flow into browser work.
+- Connections: codes as one way in under «Connect your AI», with Windows credentials for code benefits.
+- App builds: system design knowledge — six architecture cards and a checklist in the app build recipe.
+- Secrets: `eln secret ssot pull | push | rotate | shell-sync | status`.
+
+## Fix
+
+- Desktop: opening the browser no longer folds the app into the phone layout.
+- ELS: `els update-all` keeps every wave's result instead of overwriting half-failed ones, and a remote failure no longer skips migration.
+- ELS: a `do` line is queued when the tab owner refuses raw typing.
+- ACP: the codex app-server agent selects the session model.
+- Self-update: unconfigured installs skip the accounts check quietly instead of alerting.
+
+## Security
+
+- Desktop installer: full bundle license audit; unused telegram/cryptography files are excluded from installer files.
+
+## Known issues
+
+- None new in this release.
+
+---
+
 # 0.4.6
 
 Source: https://docs.elanous.ai/releases/0-4-6/
