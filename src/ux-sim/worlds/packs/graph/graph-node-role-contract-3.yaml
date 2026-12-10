@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: GRAPH-NODE-ROLE-CONTRACT-3
+    module: src/ux-sim/sim-world/graph/graph-node-role-contract-3.ts

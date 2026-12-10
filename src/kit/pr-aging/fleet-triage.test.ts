@@ -1,0 +1,143 @@
+// PR-TRIAGE-FLEET-ORGAN: the fleet step of the PR triage organ. Replays the 12-09 night — 173 manual closes, 16 of them the
+// false-positive class «same cell = duplicate» — as fixed rules: duplicate = same patch-id only · «already in main» from a real
+// merge-tree · grey zone → agy judge · protections never overridden. Expectations are independent literals.
+import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  applyFleet, fleetDue, fleetFactsCommand, fleetTriageRows, parseFleetFacts, parseFleetTriagePolicy, parseJudgeVerdicts,
+  type FleetEffects, type FleetFacts, type FleetPr, type JudgeItem,
+} from './fleet-triage.js';
+import { prAgingPolicyPath } from './index.js';
+
+const POL = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+const CLOSE = ['green', 'done'];
+const NOW = new Date('2026-12-10T00:00:00Z');
+const h = (n: number) => `${n}`.padEnd(40, 'a');
+const mk = (o: Partial<FleetPr> & { pr: number }): FleetPr => ({
+  head: h(o.pr), base: 'main', headRef: `OP/x-${o.pr}`, author: 'joosung80', title: `pr ${o.pr}`, draft: true, labels: [], idleHours: 100, green: false,
+  triageCls: 'wait', cell: null, queued: false, ridingTrain: false, stackParent: false, ...o,
+});
+const fact = (pr: number, o: Partial<FleetFacts> = {}): FleetFacts => ({ pr, head: h(pr), mergeBase: 'b'.repeat(40), nfiles: 2, patchId: `p${pr}`, patchIdInMain: false, inMain: false, conflict: false, ...o });
+
+describe('policy', () => {
+  test('the live triage.fleet section parses and names a routed purpose (never a host literal)', () => {
+    expect(POL.routePurpose).toBe('pregate');
+    expect(POL.judge.agent).toBe('agy');
+    expect(POL.closePerRun).toBeGreaterThan(0);
+  });
+  test('due daily, or sooner when the open set is over the threshold', () => {
+    const t = NOW.getTime();
+    expect(fleetDue(null, 10, POL, t).due).toBe(true);
+    expect(fleetDue(t - 3_600_000, 10, POL, t).due).toBe(false);
+    expect(fleetDue(t - (POL.burstCooldownHours + 0.1) * 3_600_000, POL.openPrsOver + 1, POL, t).due).toBe(true);
+    expect(fleetDue(t - POL.everyHours * 3_600_000, 0, POL, t).due).toBe(true);
+  });
+});
+
+describe('git facts on a real repository', () => {
+  test('in-main (merge-tree) · same patch-id twice · conflict — from refs/pull/*/head', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-facts-'));
+    const git = (cwd: string, ...a: string[]) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+    try {
+      const w = join(root, 'w'); const origin = join(root, 'origin.git'); const clone = join(root, 'clone');
+      git(root, 'init', '-q', '--bare', origin); git(root, 'init', '-q', '-b', 'main', w);
+      writeFileSync(join(w, 'a.txt'), 'one\n'); writeFileSync(join(w, 'b.txt'), 'base\n'); git(w, 'add', '.'); git(w, 'commit', '-qm', 'base');
+      const base = git(w, 'rev-parse', 'HEAD');
+      // PR 1: a change main later receives as its own commit (already in main)
+      git(w, 'checkout', '-qb', 'p1'); writeFileSync(join(w, 'a.txt'), 'one\ntwo\n'); git(w, 'commit', '-qam', 'p1');
+      // PR 2 and PR 3: the identical change on two branches (same patch-id)
+      git(w, 'checkout', '-q', base); git(w, 'checkout', '-qb', 'p2'); writeFileSync(join(w, 'c.txt'), 'new\n'); git(w, 'add', '.'); git(w, 'commit', '-qm', 'p2');
+      git(w, 'checkout', '-q', base); git(w, 'checkout', '-qb', 'p3'); writeFileSync(join(w, 'c.txt'), 'new\n'); git(w, 'add', '.'); git(w, 'commit', '-qm', 'p3 same change');
+      // PR 4: conflicts with main's b.txt
+      git(w, 'checkout', '-q', base); git(w, 'checkout', '-qb', 'p4'); writeFileSync(join(w, 'b.txt'), 'theirs\n'); git(w, 'commit', '-qam', 'p4');
+      git(w, 'checkout', '-q', 'main'); writeFileSync(join(w, 'a.txt'), 'one\ntwo\n'); writeFileSync(join(w, 'b.txt'), 'ours\n'); git(w, 'commit', '-qam', 'main lands p1 + edits b');
+      git(w, 'push', '-q', origin, 'main', 'p1:refs/pull/1/head', 'p2:refs/pull/2/head', 'p3:refs/pull/3/head', 'p4:refs/pull/4/head');
+      git(root, 'clone', '-q', origin, clone);
+      const r = spawnSync('sh', ['-c', fleetFactsCommand(clone, [1, 2, 3, 4, 9], 30)], { encoding: 'utf8' });
+      expect(r.status).toBe(0);
+      const f = parseFleetFacts(r.stdout);
+      expect(f.get(1)!.inMain).toBe(true);
+      expect(f.get(2)!.inMain).toBe(false);
+      expect(f.get(2)!.patchId).toBe(f.get(3)!.patchId);
+      expect(f.get(2)!.patchId).not.toBe('');
+      expect(f.get(4)!.conflict).toBe(true);
+      expect(f.has(9)).toBe(false); // no such ref → no facts → never closed by facts
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('classification', () => {
+  test('in-main closes past soft protections (GREEN · fresh head) but never past a hard one (queue)', () => {
+    const rows = fleetTriageRows([mk({ pr: 1, green: true, idleHours: 2 }), mk({ pr: 2, queued: true })], new Map([[1, fact(1, { inMain: true })], [2, fact(2, { patchIdInMain: true })]]), POL, CLOSE);
+    expect(rows.map(r => [r.pr, r.cls, r.protectedBy.length])).toEqual([[1, 'in-main', 0], [2, 'in-main', 1]]);
+  });
+  test('12-09 false positive replay: same cell, different patch → not a duplicate', () => {
+    const cell = { id: 'ACP-PARITY', status: 'yellow', movedHours: 100 };
+    const rows = fleetTriageRows([mk({ pr: 10, cell, triageCls: 'land', idleHours: 10 }), mk({ pr: 11, cell, triageCls: 'land', idleHours: 10 })], new Map([[10, fact(10)], [11, fact(11)]]), POL, CLOSE);
+    expect(rows.map(r => r.cls)).toEqual(['none', 'none']);
+  });
+  test('same patch-id → the older/less green one is dup-patch of the better one', () => {
+    const rows = fleetTriageRows([mk({ pr: 20, idleHours: 60 }), mk({ pr: 21, idleHours: 50, green: true })], new Map([[20, fact(20, { patchId: 'same' })], [21, fact(21, { patchId: 'same' })]]), POL, CLOSE);
+    expect(rows.find(r => r.pr === 20)).toMatchObject({ cls: 'dup-patch', dupOf: 21, protectedBy: [] });
+    expect(rows.find(r => r.pr === 21)!.cls).toBe('none');
+  });
+  test('facts of an older head never count', () => {
+    const rows = fleetTriageRows([mk({ pr: 30 })], new Map([[30, fact(30, { inMain: true, head: 'f'.repeat(40) })]]), POL, CLOSE);
+    expect(rows[0]!.cls).not.toBe('in-main');
+  });
+  test('grey zone → judge · a fresh head, a moved live cell, a non-agent branch protect it', () => {
+    const live = { id: 'X-1', status: 'yellow', movedHours: 3 };
+    const rows = fleetTriageRows([
+      mk({ pr: 40, triageCls: 'candidate' }), mk({ pr: 41, triageCls: 'land', idleHours: 20 }), mk({ pr: 42, triageCls: 'land', cell: live }),
+      mk({ pr: 43, triageCls: 'land', headRef: 'feature/human' }), mk({ pr: 44, triageCls: 'land', idleHours: 30 }),
+    ], new Map(), POL, CLOSE);
+    const by = Object.fromEntries(rows.map(r => [r.pr, r]));
+    expect(by[40]!.cls).toBe('judge'); expect(by[40]!.protectedBy).toEqual([]);
+    expect(by[42]!.protectedBy.some(x => x.startsWith('cell X-1 moved'))).toBe(true);
+    expect(by[43]!.protectedBy).toContain('non-agent branch');
+    expect(by[44]!.cls).toBe('none'); // idle < judge_idle_hours
+  });
+});
+
+describe('apply', () => {
+  const item = (pr: number): JudgeItem => ({ pr, head: h(pr), title: '', branch: '', draft: true, idleHours: 100, cell: '', cellStatus: '', conflict: false, why: '' });
+  const fx = (out: Record<string, string | null> = {}) => {
+    const closed: number[] = []; const prompts: string[] = [];
+    const e: FleetEffects = {
+      close: n => { closed.push(n); return { ok: true }; },
+      dispatch: (p) => { prompts.push(p); return { ok: true, missionId: `m${prompts.length}` }; },
+      readOut: j => out[j.missionId] ?? null,
+    };
+    return { e, closed, prompts };
+  };
+  test('fact classes close · grey rows go out as judge batches · a verdict on the same head closes on the next run', () => {
+    const rows = fleetTriageRows([mk({ pr: 1 }), mk({ pr: 2, triageCls: 'candidate' })], new Map([[1, fact(1, { inMain: true })]]), POL, CLOSE);
+    const items = new Map([[2, item(2)]]);
+    const a = fx();
+    const r1 = applyFleet(rows, items, POL, a.e, { jobs: {}, judged: {} }, NOW, k => `/tmp/${k}.json`);
+    expect(a.closed).toEqual([1]);
+    expect(a.prompts.length).toBe(1);
+    expect(a.prompts[0]).toContain('"pr":2');
+    const [job] = Object.values(r1.book.jobs);
+    const b = fx({ [job!.missionId]: 'done: [{"pr":2,"verdict":"close","reason":"obsolete"}]' });
+    const r2 = applyFleet(rows.filter(r => r.pr !== 1), items, POL, b.e, r1.book, new Date(NOW.getTime() + 60_000), k => `/tmp/${k}.json`);
+    expect(b.closed).toEqual([2]);
+    expect(b.prompts.length).toBe(0); // judged on this head — not re-dispatched
+    expect(Object.keys(r2.book.jobs).length).toBe(0);
+  });
+  test('a close verdict for a moved head or a now-protected PR is not applied', () => {
+    const rows = fleetTriageRows([mk({ pr: 5, triageCls: 'candidate', head: 'e'.repeat(40) }), mk({ pr: 6, triageCls: 'candidate', queued: true })], new Map(), POL, CLOSE);
+    const book = { jobs: { J: { missionId: 'm', out: '/x', at: NOW.toISOString(), prs: [{ pr: 5, head: h(5) }, { pr: 6, head: h(6) }] } }, judged: {} };
+    const a = fx({ m: '[{"pr":5,"verdict":"close","reason":"x"},{"pr":6,"verdict":"close","reason":"y"}]' });
+    const r = applyFleet(rows, new Map(), POL, a.e, book, NOW, k => k);
+    expect(a.closed).toEqual([]);
+    expect(r.acts.find(x => x.pr === 6)?.state).toBe('judged-keep');
+  });
+  test('verdict parsing tolerates prose around the array', () => {
+    expect(parseJudgeVerdicts('ok\n[{"pr":3,"verdict":"rework","reason":"r"}] bye')).toEqual([{ pr: 3, verdict: 'rework', reason: 'r' }]);
+    expect(parseJudgeVerdicts('nothing')).toEqual([]);
+  });
+});

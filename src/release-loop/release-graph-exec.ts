@@ -1,3 +1,4 @@
+import { activateRoster } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
 /**
@@ -23,7 +24,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from '../loops/trigger-conditions.js';
@@ -109,6 +111,53 @@ export interface StepState {
   handWaitCarded?: boolean;
   /** DECISION-FENCE-AT-CUT: the decision epoch already warned at cut so re-ticks emit at most one card per epoch. */
   fenceWarnedEpoch?: number;
+  /** RELEASE-STEP-HEAL: retries the decision ladder already spent on this step, per failure class (graphs/release/step-heal.yaml). */
+  healRetries?: Partial<Record<HealClass, number>>;
+  /** RELEASE-STEP-HEAL: a healed step waits until this time (and, for `network`, until the network probe answers). */
+  retryAfter?: string;
+  /** RELEASE-STEP-HEAL: the class the pending retry waits on (`network` waits on the probe too). */
+  retryClass?: HealClass;
+  /** RELEASE-STEP-HEAL: when the step first fell into the network wait (give_up_after_min counts from here). */
+  netWaitSince?: string;
+}
+
+/** RELEASE-STEP-HEAL failure classes the decision ladder retries (graphs/release/step-heal.yaml). */
+export type HealClass = 'dead-pid' | 'network';
+
+export interface StepHealPolicy {
+  neverRetry: string[];
+  deadPid: { maxRetries: number };
+  network: { maxRetries: number; waitMin: number; giveUpAfterMin: number; patterns: string[]; tailBytes: number };
+}
+
+/** Fail-closed reader for graphs/release/step-heal.yaml (the executor's decision ladder · change behaviour there, not here). */
+export function parseStepHealPolicy(text: string): StepHealPolicy {
+  const raw = parseYaml(text) as Record<string, any> | null;
+  const fail = (what: string): never => { throw new Error(`step-heal policy: ${what}`); };
+  if (!raw || raw.version !== 1) fail('version must be 1');
+  const int = (v: unknown, key: string, min = 0): number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : fail(`${key} must be an integer ≥ ${min}`);
+  const dp = raw!.dead_pid ?? fail('dead_pid missing'); const nw = raw!.network ?? fail('network missing');
+  const patterns = Array.isArray(nw.patterns) && nw.patterns.every((x: unknown) => typeof x === 'string' && x.length > 0) ? nw.patterns as string[] : fail('network.patterns must be non-empty strings');
+  const never = raw!.never_retry ?? [];
+  if (!Array.isArray(never) || !never.every((x: unknown) => typeof x === 'string')) fail('never_retry must be a list of step ids');
+  return {
+    neverRetry: never as string[],
+    deadPid: { maxRetries: int(dp.max_retries, 'dead_pid.max_retries') },
+    network: { maxRetries: int(nw.max_retries, 'network.max_retries'), waitMin: int(nw.wait_min, 'network.wait_min'),
+      giveUpAfterMin: int(nw.give_up_after_min, 'network.give_up_after_min', 1), patterns, tailBytes: int(nw.tail_bytes, 'network.tail_bytes', 256) },
+  };
+}
+
+export function stepHealPolicyPath(root = resolve(import.meta.dir, '../..')): string { return join(root, 'graphs', 'release', 'step-heal.yaml'); }
+export function loadStepHealPolicy(path = stepHealPolicyPath()): StepHealPolicy { return parseStepHealPolicy(readFileSync(path, 'utf8')); }
+
+/** The network class: the step log's tail names a transport failure (DNS · TLS · git RPC) — not the step's own verdict. */
+export function isNetworkFailure(logTail: string, policy: StepHealPolicy): boolean {
+  return policy.network.patterns.some(p => logTail.includes(p));
+}
+
+function readTail(path: string, bytes: number): string {
+  try { const b = readFileSync(path); return b.subarray(Math.max(0, b.length - bytes)).toString('utf8'); } catch { return ''; }
 }
 
 export interface RunState {
@@ -158,6 +207,8 @@ export const HOST_CAP: Record<Host, { heavy: number; any: number }> = {
 export const POLL_VOTERS = ['REL', 'JUD', 'RES', 'UX', 'TC'];
 /** Security-4 env name handed to every step. */
 export const SECURITY4_ENV = 'ELANOUS_RELEASE_GRAPH_SECURITY4';
+/** Step receipt env name handed to every live release-graph step (`publish`, etc.). */
+export const RELEASE_STEP_RECEIPT_ENV = 'ELANOUS_RELEASE_STEP_RECEIPT';
 
 function q(s: string): string { return /^[\w./@:+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`; }
 
@@ -223,7 +274,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const preferredPregateHost = opts.pregateHost;
   const pregateHost = preferredPregateHost && pregateHosts.includes(preferredPregateHost)
     ? preferredPregateHost : pregateHosts[0];
-  if (!pregateHost) throw new Error('release graph pregate: hosts.pregate has no available hosts');
+  // RELEASE-PLAN-NO-THROW (0.4.10 · 12-10): the advisory pregate's host list is a live world-ledger read — empty for a moment must
+  // not throw the whole plan (every tick of the release, and every test on a host whose ledger has no pregate lane). The step stays
+  // and fails loudly as advisory (soft-fail card) instead.
+  const noPregateHost = !pregateHost;
   const pagesHost = opts.pagesHost ?? RELEASE_TAIL_DEFAULTS.pagesHost;
   const railHost = (opts.railHqHost === undefined ? resourceFacts().activeHqHost : opts.railHqHost) ?? 'local';
   const railHosts = [...new Set([railHost, ...(opts.railHosts?.trim().split(/\s+/u).filter(Boolean) ?? [])])].join(' ');
@@ -253,13 +307,17 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))} && bun install --frozen-lockfile` }),
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
-    s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost, expectMin: 20,
-      ...(preferredPregateHost && preferredPregateHost !== pregateHost ? { pregateFallbackFrom: preferredPregateHost } : {}),
-      cmd: `python3 ${W}/seat-state/RES/tools/pregate.py --host ${q(pregateHost)} --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
+    s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost ?? 'none', expectMin: 20,
+      ...(preferredPregateHost && preferredPregateHost !== pregateHost && !noPregateHost ? { pregateFallbackFrom: preferredPregateHost } : {}),
+      cmd: noPregateHost ? `echo 'release graph pregate: hosts.pregate has no available hosts (world ledger) — advisory pregate not run' >&2; exit 1` : `python3 ${W}/seat-state/RES/tools/pregate.py --host ${q(pregateHost)} --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
     s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'msb1', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
-    s({ id: 'prepare', phase: 'L-4', label: 'prepare: critpath --dry-run (export · PWA · bundle · checksum · A158)', needs: ['cut', 'notes'], host: 'mshq', hard: true, expectMin: 3,
-      cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
+    // RELEASE-HEAVY-STEPS-REMOTE (0.4.10 · 12-10): the whole prepare runs on the first world-ledger gate host whose mirror holds
+    // the cut (scripts/release-loop/prepare-remote.ts · it needs release/<v> pushed) and comes back as the prepared dir; the critpath
+    // dry-run after it sees «already prepared». Every host failing = rc 1 → hard stop ⊕ OP card — never the HQ (0.4.10: the HQ's
+    // PWA build could not offload and OP re-ran prepare by hand at load ~100).
+    s({ id: 'prepare', phase: 'L-4', label: 'prepare on a ledger gate host (export · PWA · bundle · e2e) → critpath --dry-run (checksum · A158)', needs: ['cut', 'notes', 'cut-push'], host: 'none', hard: true, expectMin: 3,
+      cmd: `cd ${W} && bun scripts/release-loop/prepare-remote.ts --version ${v} --cut $(cat ${SHA}) --out ${D} && ${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'rehearsal', phase: 'L-4', label: 'rehearsal: the same dry-run (publish · npm dry-run) — partial is a warning', needs: ['prepare'], host: 'mshq', expectMin: 1,
       cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'go', phase: 'L-3', label: 'OP GO bound to cut — only an explicit NO-GO stops; missing proof is a card', needs: ['prepare', 'roster'], clock: at('publish', -cadence.primary.goBeforePublishMin), expectMin: 0, cmd: null,
@@ -281,8 +339,14 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // post-publish verify distinguishes not-yet-landed public notes from a failed docs deployment.
     s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish', 'docs'], expectMin: 1,
       cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
-    s({ id: 'docs', phase: 'L-7', label: 'docs pages', needs: ['publish'], expectMin: 15,
-      cmd: `cd ${q(repo)} && git fetch -q origin main && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; exit $rc` }),
+    // RELEASE-DOCS-ZERO-CHANGE (0.4.10): nothing in this table ever put the public notes on main, so `docs` deployed origin/main with
+    // no page for the version — «gh-pages 에서 바뀌는 파일 0» · rc 0 (0.4.7–0.4.10 never got a notes page). notes-land opens the
+    // release-docs/<v> PR with the shipped public notes (idempotent: already on main = done) and waits for main; docs then fails
+    // LOUDLY (rc 3) when the source or its registry entry is still missing, instead of a silent rc 0.
+    s({ id: 'notes-land', phase: 'L-7', label: 'public notes → main (release-docs/<v> PR · wait for main)', needs: ['publish', 'notes-public'], expectMin: 20, maxWaitMin: 90,
+      cmd: `cd ${q(repo)} && bun ${W}/scripts/release-loop/notes-land.ts --version ${v} --notes ${NP} --repo ${q(repo)} --wait-min 60` }),
+    s({ id: 'docs', phase: 'L-7', label: 'docs pages (fails loudly without the notes source on main)', needs: ['publish', 'notes-land'], expectMin: 15,
+      cmd: `cd ${q(repo)} && git fetch -q origin main && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo ${q(`docs: release/public/docs/releases/${v}.md or its website/pages.json entry is not on origin/main — the deploy published no ${v} notes page (RELEASE-DOCS-ZERO-CHANGE)`)} >&2; rc=3; fi; exit $rc` }),
     s({ id: 'rail', phase: 'L-8', label: 'rail active HQ and configured hosts', needs: ['publish'], host: railHost, hard: true, expectMin: 2.5,
       cmd: `RAIL_ACTOR=${RELEASE_RAIL_ACTOR} RAIL_HOSTS=${q(railHosts)} zsh ${q(join(seat, 'OP', 'tools', 'rail-now.sh'))}` }),
     // Mac HQ = launchd agent · Linux cloud HQ (gcp1) = systemd user unit — one command, the host decides.
@@ -436,6 +500,10 @@ export interface ExecDeps {
   /** DECISION-FENCE-AT-CUT: memory-barrier check before `cut` starts; when any required seat has not confirmed the
    *  current decision epoch, emits 1 warning card per epoch and holds `cut` pending until all seats confirm. */
   checkDecisionFence?(version: string, state: RunState): CutFenceVerdict | null;
+  /** RELEASE-STEP-HEAL: the decision ladder (absent = graphs/release/step-heal.yaml). */
+  healPolicy?: StepHealPolicy;
+  /** RELEASE-STEP-HEAL: does the network answer now? (absent = no probe · the retry waits wait_min only) */
+  networkUp?(): boolean;
 }
 
 /** The per-version release home the hand quick pass uses (<instance root>/release/<v> — same root as `release critpath`). */
@@ -714,29 +782,40 @@ export function skipStep(stateRoot: string, version: string, target: string, by:
   return state;
 }
 
-/** Resume from a step/phase: only the target(s) and their descendants run again; every other step counts as done (by resume). */
-export function resumeFrom(stateRoot: string, version: string, target: string, by: string, now: Date, opts?: PlanOptions): RunState {
+/**
+ * Resume from a step/phase (RELEASE-RESUME-PRESERVE · 0.4.10 · 대표 12-10 10:2x «인스턴스 런으로 resume 을 제대로»): the run's
+ * recorded state is kept — the target(s) and their descendants run again, every other step keeps its status, except that a
+ * failed step and a running step whose pid is dead are re-queued. A completion is never invented: only a real completion
+ * (graph exit 0 · detected · marked · skipped) counts as done. The old meaning («every other unfinished step = done by resume»,
+ * the 11-28 trap that faked pregate/npm done) is `markRest: true` (CLI `--resume-mark-rest`, a danger flag).
+ */
+export function resumeFrom(stateRoot: string, version: string, target: string, by: string, now: Date, opts?: PlanOptions,
+  resumeOpts: { markRest?: boolean; alive?: (pid: number) => boolean } = {}): RunState {
   const state = loadRun(stateRoot, version);
   if (!state) throw new Error(`release graph: no run for ${version}`);
   const steps = stepsFor(state, opts);
+  const alive = resumeOpts.alive ?? pidAlive;
   const descendants = new Set<string>(resolveTargets(steps, target));
   let grew = true;
   while (grew) { grew = false; for (const s of steps) if (!descendants.has(s.id) && s.needs.some(n => descendants.has(n))) { descendants.add(s.id); grew = true; } }
   const kept: string[] = [];
   const reran: string[] = [];
+  const preserved: string[] = [];
   for (const s of steps) {
     const st = state.steps[s.id] ?? { status: 'pending' as const };
-    if (descendants.has(s.id)) state.steps[s.id] = { status: 'pending', ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) };
-    // RELEASE-DEV-BUMP-AFTER-TAG: a resume never marks the dev bump done without its PR (0.4.5 lost its bump this way) — it is
-    // idempotent (main already on the target = no PR), so a not-yet-done dev-bump re-runs instead.
-    else if (st.status !== 'done' && st.status !== 'skipped' && REENTRANT_STEPS.has(s.id)) { state.steps[s.id] = { status: 'pending' }; reran.push(s.id); }
-    else if (st.status !== 'done' && st.status !== 'skipped') { state.steps[s.id] = { ...st, status: 'done', by: `${by}(resume)`, ref: `resume ${target}`, endedAt: now.toISOString() }; kept.push(s.id); }
+    if (descendants.has(s.id)) { state.steps[s.id] = { status: 'pending', ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) }; continue; }
+    if (st.status === 'done' || st.status === 'skipped') continue;
+    if (st.status === 'running' && st.pid && alive(st.pid)) { preserved.push(s.id); continue; }
+    // RELEASE-DEV-BUMP-AFTER-TAG: a resume never marks the dev bump done without its PR (0.4.5 lost its bump this way).
+    if (resumeOpts.markRest && !REENTRANT_STEPS.has(s.id)) { state.steps[s.id] = { ...st, status: 'done', by: `${by}(resume)`, ref: `resume ${target}`, endedAt: now.toISOString() }; kept.push(s.id); continue; }
+    if (st.status === 'failed' || st.status === 'running' || REENTRANT_STEPS.has(s.id)) { state.steps[s.id] = { status: 'pending', ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) }; reran.push(s.id); continue; }
+    preserved.push(s.id); // pending · would-run: left exactly as recorded
   }
   state.hardStop = null; state.done = false;
   rmSync(security4Path(stateRoot, version), { force: true });
   state.lastProgressAt = now.toISOString();
   saveRun(stateRoot, state);
-  ledger(stateRoot, version, { kind: 'resumed', target, by, markedDone: kept, reopened: [...descendants, ...reran] }, now);
+  ledger(stateRoot, version, { kind: 'resumed', target, by, markedDone: kept, reopened: [...descendants, ...reran], preserved, ...(resumeOpts.markRest ? { markRest: true } : {}) }, now);
   return state;
 }
 
@@ -848,6 +927,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
 
   // 0a. Auto-switch: a normal run blocked only by a non-critical refusal becomes the quick-surgery publish at publish − auto_surgery_before_publish_minutes.
   const cadence = deps.planOptions?.cadence ?? loadReleaseCadencePolicy();
+  const heal = deps.healPolicy ?? loadStepHealPolicy();
   if (state.profile === 'normal' && state.hardStop?.noncritical && isAutoSurgeryDue(cadence, state.clock.publishAt, now)) {
     const was = state.hardStop;
     state.profile = 'quick-surgery'; state.hardStop = null; state.done = false;
@@ -930,13 +1010,51 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
     const exit = rc === null ? -1 : rc;
     st.exit = exit; st.endedAt = at; progress();
+    // RELEASE-STEP-HEAL decision node (graphs/release/step-heal.yaml): a dead pid without rc, or a transport failure in the
+    // log's tail, re-runs THIS step only (its siblings and dependents keep their state) — the stop/waiver path below is the
+    // ladder's last rung, after the retries. Security-4 always stops first.
+    if (!existsSync(join(logs, `${step.id}.security4`)) && exit !== 0) {
+      const cls: HealClass | null = rc === null ? 'dead-pid'
+        : isNetworkFailure(readTail(join(logs, `${step.id}.log`), heal.network.tailBytes), heal) ? 'network' : null;
+      const max = heal.neverRetry.includes(step.id) ? 0 : cls === 'dead-pid' ? heal.deadPid.maxRetries : cls === 'network' ? heal.network.maxRetries : 0;
+      const used = cls ? st.healRetries?.[cls] ?? 0 : 0;
+      if (cls && used < max) {
+        st.healRetries = { ...(st.healRetries ?? {}), [cls]: used + 1 };
+        st.status = 'pending'; delete st.pid; st.retryClass = cls;
+        st.retryAfter = new Date(nowMs + (cls === 'network' ? heal.network.waitMin : 0) * 60_000).toISOString();
+        if (cls === 'network') st.netWaitSince ??= at;
+        st.warnings = [...(st.warnings ?? []), `${cls}: exit ${exit} → retry ${used + 1}/${max} (step-heal)`];
+        log({ kind: 'heal-retry', step: step.id, class: cls, attempt: used + 1, max, exit, retryAfter: st.retryAfter });
+        continue;
+      }
+      if (cls) log({ kind: 'heal-exhausted', step: step.id, class: cls, attempts: used, exit, log: join(logs, `${step.id}.log`) });
+    }
     if (existsSync(join(logs, `${step.id}.security4`))) {
       st.status = 'failed';
       log({ kind: 'step-failed', step: step.id, exit, security4: true });
       stop(step.id, 'security-4', `security-4 finding surfaced by ${step.id}`);
       continue;
     }
-    if (exit === 0) { st.status = 'done'; st.by = 'graph'; log({ kind: 'step-done', step: step.id, exit }); continue; }
+    if (exit === 0) {
+      let stepReceipt: Record<string, unknown> | undefined;
+      const receiptPath = join(logs, `${step.id}.receipt.json`);
+      if (existsSync(receiptPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(receiptPath, 'utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            stepReceipt = parsed as Record<string, unknown>;
+          }
+        } catch { /* corrupt optional step receipt does not erase exit=0 completion */ }
+      }
+      st.status = 'done';
+      st.by = 'graph';
+      log({ kind: 'step-done', step: step.id, exit, ...(stepReceipt ?? {}) });
+      const dmgReceipt = stepReceipt?.desktopSignNotarize;
+      if (dmgReceipt && typeof dmgReceipt === 'object' && !Array.isArray(dmgReceipt)) {
+        log({ kind: 'release-sign-notarize-receipt', step: step.id, ...(dmgReceipt as Record<string, unknown>) });
+      }
+      continue;
+    }
     if (step.hard) {
       st.status = 'failed';
       log({ kind: 'step-failed', step: step.id, exit, log: join(logs, `${step.id}.log`), hard: true });
@@ -981,6 +1099,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
     try {
       const r = deps.flipBoard(version, { by: `release-graph:${version}`, cause: `published ${version} (${pub.by ?? 'graph'})`, now });
+      if (r.kind !== 'refused') {
+        const activated = activateRoster(deps.planOptions?.instanceRoot ?? deps.stateRoot, r.current);
+        log({ kind: 'roster-activation', step: step.id, version: r.current, outcome: activated ? 'active' : 'missing', reason: activated ? 'published board advanced' : 'no prepared roster; retain priority order' });
+      }
       st.status = 'done'; st.by = 'graph'; st.startedAt ??= at; st.endedAt = at; st.ref = `board ${r.previous ?? '-'} → ${r.current} (${r.kind})`;
       progress();
       log({ kind: 'board-flip', step: step.id, outcome: r.kind, current: r.current, previous: r.previous, ...(r.reason ? { reason: r.reason } : {}), ...(r.announced ? { announced: r.announced } : {}) });
@@ -1013,6 +1135,24 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         if (!ancestorsSatisfied(step)) continue;
         const earliest = earliestStart(step, state.clock);
         if (earliest !== null && nowMs < earliest) continue;
+      }
+      // RELEASE-STEP-HEAL: a healed step waits out its retry time; a network retry also waits for the probe (give-up → its
+      // normal failure path: the human card is the last rung).
+      if (st.retryAfter && mode === 'live') {
+        if (nowMs < Date.parse(st.retryAfter)) continue;
+        if (st.retryClass === 'network' && deps.networkUp && !deps.networkUp()) {
+          const since = Date.parse(st.netWaitSince ?? st.retryAfter);
+          if (nowMs - since < heal.network.giveUpAfterMin * 60_000) {
+            if (!st.warnings?.includes('network: waiting for the network probe')) { st.warnings = [...(st.warnings ?? []), 'network: waiting for the network probe']; log({ kind: 'heal-net-wait', step: step.id }); }
+            continue;
+          }
+          log({ kind: 'heal-net-give-up', step: step.id, waitedMin: Math.round((nowMs - since) / 60_000) });
+          st.status = 'failed'; st.exit = st.exit ?? -1; st.endedAt = at; delete st.retryAfter; progress();
+          if (step.hard) stop(step.id, 'graph', `${step.id}: network did not come back within ${heal.network.giveUpAfterMin} min`);
+          else { st.status = 'done'; st.by = 'graph(soft-fail)'; card(step.id, `soft:${step.id}`, `[release graph warning · ${version}] ${step.id}: network did not come back within ${heal.network.giveUpAfterMin} min — waived and continuing.`); }
+          changed = true; continue;
+        }
+        delete st.retryAfter;
       }
       st.readyAt ??= at;
       // RELEASE-CUT-TRIGGER-OWNER ③ — a cut already in place (hand cut) is the cut: adopt it, never a second worktree add.
@@ -1232,7 +1372,7 @@ export function defaultStart(cwd: string) {
     // The tick runs from cron (PATH=/usr/bin:/bin): give the step the toolchain REL's shell has — this bun, the installed
     // elanous/eln/els shims, Homebrew (gh · npm · git).
     env.PATH = [dirname(process.execPath), join(homedir(), '.local', 'share', 'elanous', 'bin'), join(homedir(), '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', env.PATH ?? '/usr/bin:/bin'].join(':');
-    const child = spawn('/bin/zsh', ['-c', `(${cmd}) > ${q(logPath)} 2>&1; echo $? > ${q(rcPath)}`], { cwd, detached: true, stdio: 'ignore', env: { ...env, ELANOUS_TRACK: process.env.ELANOUS_TRACK ?? 'REL', [SECURITY4_ENV]: security4Path } });
+    const child = spawn('/bin/zsh', ['-c', `(${cmd}) > ${q(logPath)} 2>&1; echo $? > ${q(rcPath)}`], { cwd, detached: true, stdio: 'ignore', env: { ...env, ELANOUS_TRACK: process.env.ELANOUS_TRACK ?? 'REL', [SECURITY4_ENV]: security4Path, [RELEASE_STEP_RECEIPT_ENV]: join(dirname(rcPath), `${_step.id}.receipt.json`) } });
     child.unref();
     if (!child.pid) throw new Error('spawn returned no pid');
     return child.pid;

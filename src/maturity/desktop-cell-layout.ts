@@ -487,6 +487,9 @@ export interface NativeCellsState {
     readonly open: boolean; readonly poppedOut: boolean; readonly driving: boolean; readonly title?: string;
     /** The PTY id of the pane whose agent drives (its tool call names it — ELANOUS_EVENT_PANE); '' = not known. */
     readonly driver?: string;
+    /** DESKTOP-BROWSER-FULL — the id of the last page browser request main acted on («elanous-cells request <id>» · '' =
+     *  none yet); absent = an older main that does not number requests. */
+    readonly answered?: string;
   };
   readonly files: { readonly open: boolean };
 }
@@ -499,6 +502,7 @@ export function parseNativeCellsState(detail: unknown): NativeCellsState | null 
     browser: {
       open: d.browser.open === true, poppedOut: d.browser.poppedOut === true, driving: d.browser.driving === true,
       title: typeof d.browser.title === 'string' ? d.browser.title : '', driver: typeof d.browser.driver === 'string' ? d.browser.driver : '',
+      ...(typeof d.browser.answered === 'string' ? { answered: d.browser.answered } : {}),
     },
     files: { open: d.files.open === true },
   };

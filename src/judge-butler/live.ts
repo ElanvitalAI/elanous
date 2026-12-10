@@ -256,6 +256,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     simMainIndependent: (main12, pr, head) => mainIndependentLive(main12, pr, head),
     // JUDGE-MAIN-RED-NOT-BLOCKING ③: the PR's comments ⊕ body (sim world summary JSON blocks) — one gh call per PR per 30 min
     prSimSummaries: pr => prSimSummariesLive(pr, butlerHome(stateRoot), now),
+    adoptionObserved: graphId => { try { const { loadGraphAdoptionPolicy, latestAdoption } = require('../kit/ops-work/adoption.js') as typeof import('../kit/ops-work/adoption.js'); return latestAdoption(loadGraphAdoptionPolicy().detect.ledger.replaceAll('{stateRoot}', stateRoot), graphId); } catch { return null; } },
     // JUDGE-MAIN-RED-NOT-BLOCKING ②: one «main 빨강» cell per scene on this release (merged when it exists)
     openMainRed: (red, fromCell) => openMainRedLive(version, red, fromCell),
     // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 대표 12-01 19:5x «의뢰만 하고 fire & forget»): the butler runs NO evidence in its tick —

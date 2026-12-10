@@ -20,9 +20,10 @@ export function readAudits(stateRoot: string): AuditRow[] {
 const MIN = 60_000; // not-policy: unit conversion
 const atMs = (v: unknown): number => (typeof v === 'number' ? v : Date.parse(String(v ?? '')));
 
-/** COS through its intake ledger (<state>/cos/intake.jsonl · src/kit/cos-capacity): fresh = a row inside the window · prescription =
- *  a row it routed to a named owner inside the window. OP through its ceo ticks (<state>/elan/organs/op/ceo-ticks.jsonl) — no file
- *  yet = «not-landed» (the member is not built), never «unobserved». */
+/** COS through its intake ledger (<state>/cos/intake.jsonl · src/kit/cos-capacity) ⊕ its capacity heartbeat (<state>/cos/inspection.json ·
+ *  graphs/ops/cos-capacity.yaml, every minute): the intake only grows when an incident routes to OP, so a quiet hour is not a dead COS —
+ *  up = an intake row or a heartbeat inside the window · prescription = a row it routed to a named owner inside the window.
+ *  OP through its ceo ticks (<state>/elan/organs/op/ceo-ticks.jsonl) — no file yet = «not-landed» (the member is not built), never «unobserved». */
 export function observeLedgerReceivers(stateRoot: string, nowMs: number, windowMin: number, tailBytes: number): Record<string, ObservedReceiver> {
   const out: Record<string, ObservedReceiver> = {};
   const from = nowMs - windowMin * MIN;
@@ -31,7 +32,10 @@ export function observeLedgerReceivers(stateRoot: string, nowMs: number, windowM
   else {
     const rows = readTailRows(cos, tailBytes) as Record<string, unknown>[];
     const lastAt = Math.max(-Infinity, ...rows.map(r => atMs(r.decidedAt ?? r.at)).filter(Number.isFinite));
-    const ageMin = Number.isFinite(lastAt) ? Math.max(0, (nowMs - lastAt) / MIN) : null;
+    const beat = join(stateRoot, 'cos', 'inspection.json');
+    const beatAt = existsSync(beat) ? statSync(beat).mtimeMs : -Infinity;
+    const newest = Math.max(lastAt, beatAt);
+    const ageMin = Number.isFinite(newest) ? Math.max(0, (nowMs - newest) / MIN) : null;
     const prescription = rows.some(r => { const t = atMs(r.decidedAt ?? r.at); return t >= from && t <= nowMs && typeof r.owner === 'string' && !!r.owner; });
     out.COS = { state: ageMin !== null && ageMin <= windowMin ? 'up' : 'down', ledger: 'cos/intake.jsonl', ageMin: ageMin === null ? null : Math.round(ageMin), prescription };
   }

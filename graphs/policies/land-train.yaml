@@ -125,6 +125,13 @@ check:
   # 대표 12-07 11:3x (classify-red hold 42/h · the main reason bundles end as one-car trains): a solo red that names no file, or a «cannot
   # tell» hold on a car never re-checked, is re-checked once on the NEXT pool hosts before it is blamed or held
   recheck_next_hosts: true
+  # SHARD-HOST-COLD-BENCH (12-10 18:2x KST: 9 of 22 shard verdicts in 30 min unmeasured — all on the 17:38 spot batch (16 GB ·
+  # slot cap «0 GB of -1 GB» under slots.mem_reserve_gb 16) · new cars kept drawing them · 1 empty train): the last `after` attempts
+  # of one shard kind on a host (any cars · rc 2 «not started») inside `window_min` → that host takes no shard of that kind until the
+  # window passes (then one attempt re-probes it). Only while another host is eligible. Remove the block to turn it off.
+  host_unmeasured_bench:
+    after: 2
+    window_min: 45
 
 # Queue intake (`eln land train serve` · the lane queue file LAND_TRAIN_QUEUE under its flock): trains in flight at once with
 # disjoint file sets (12-04 lane dispatcher: one per check host · 4) · PRs read from the queue head per pick · wait when empty.
@@ -138,6 +145,12 @@ intake:
   card_after_holds: 3
   # TRAIN-MANAGER · fresh GREEN re-admissions after a train departure before an owner card.
   green_readmit_cap: 3
+  # GREEN-ORPHAN-LOOKBACK (12-10 20:18 KST: an unbounded orphan sweep read 9,372 receipts of 5,682 PRs → the serve spun 35+ min,
+  # 0 landings · OP 21:0x: 24 h = 482 PRs × ~4 s ≈ 30 min first scan, still a stall on every upgrade): the orphan sweep (same-head
+  # GREEN outside receipt_max_age_min) reads receipts this many hours back, and at most green_orphan_per_sweep of those
+  # out-of-window receipts per sweep (newest first · each judged once · a departure clears it). Remove a key = unbounded.
+  green_orphan_lookback_h: 3
+  green_orphan_per_sweep: 8
   # A needs-merge park (the car conflicts with main) goes to the smart-merge graph (graphs/land/smart-merge.yaml · verified merge ·
   # plain push · changed-file tsc ⊕ focused on capacity-ranked remote hosts, never HQ); its new head comes back through unpark when
   # the smart-merge receipt (verify green) follows a same-head GREEN receipt of the old head. This many smart-merge runs at once.
@@ -146,6 +159,19 @@ intake:
   # elan.stem.plan) — stem = decide ⊕ record, then run the cold smart-merge child until ELAN-HSC-EXEC-PATH lands (elan.stem.cold-fallback)
   # · cold = the plain child, no plan.
   repair_body: stem
+  # TRAIN-SERVE-STALL-WATCHDOG (12-10 05:47 KST: HQ Wi-Fi drop · the worker sat 2h8m on one await that never settled — no socket · no
+  # child · main thread idle · 0 lands): no tick progress for this long while no train is in flight → `train.serve-stall` row · cars held
+  # only in memory go back to the queue file (the upgrade-restart requeue) · exit 75 → launchd KeepAlive restarts the serve. A healthy
+  # tick beats at least every idle_sec (max quiet gap 12-09: 466 s) · 0 = off.
+  stall_sec: 900
+
+# LAND-LOCK-MERGE-ONLY ⊕ DIRECT-LAND-GRAPH-UNIFY (대표 12-10 23:4x «30 목표에 턱없이 부족» · 12-11 00:1x «착지 실행은 그래프 러너로»): the
+# single-writer lock wrapped the whole land command (name-diff ×2 · fetch · stale-base guard · squash message · merge) → every lane
+# ≈ 12–15 lands/h. graphs/ops/direct-land.yaml takes the lock (`lock: land-merge`) only on its merge node: «head pinned ⊕ main moved on
+# none of this PR's files since the guard» ⊕ merge · rc 76 = guard again (≤ reguard_max · cap 5) · then HOLD 75. The caller switches
+# (lock scope · parallel guards · the rollback switch) arrive with the caller PRs (B1 land-one · B2 train).
+land:
+  reguard_max: 2
 
 # Car classes (12-04 lane dispatch.sh: ~90 lands/h). The first car of a train sets its class and size cap.
 classes:
@@ -164,3 +190,26 @@ classes:
 # TRAIN-BUNDLE-FIRST KPI (`eln fed kpi` «land train» line · train.jsonl green checks of the window): cars per landing train target.
 kpi:
   cars_per_landing_min: 8
+
+# LAND-DECIDE-FANOUT: PR-level fact gathering maps onto gate-desk jobs (fleet and HQ excluded) ·
+# HQ tick executes pure decide(facts) reduce + land submission only · p0 first · tick budget = distribute + collect.
+decide:
+  # LAND-DECIDE-INLINE-EMERGENCY (OP 12-10 11:0x · 대표 승인): fanout → inline. The remote land-facts worker
+  # (src/land-graph/decide-facts-worker.ts) calls defaultLandDeps() on the worker host — it needs gh ⊕ the HQ state (PREGATE
+  # receipts · holds · review holds · ledger) that no remote host has: 04:43–11:00 land-facts done 0 (invalid-commit #44967 ·
+  # then «gh not found» on spots · and HQ-only receipts would read as «no receipt» anywhere else). Back to fanout only after
+  # LAND-FACTS-HOST-INDEPENDENT lands (remote = git facts only · receipts/holds/review/gh reduced on HQ).
+  mode: inline
+  job_kind: land-facts
+  exclude_hq: true
+  # LAND-FACTS-HQ-ONLY (OP 12-10 08:1x KST): 12-10 07:xx every ready gate host in the world ledger (minih · minim5 · msb1 · aws2 ·
+  # spot) also carries role:hand → with exclude_fleet (the gate desk reads role:hand as fleet) and exclude_roles [hand] the
+  # land-facts lane had 0 eligible hosts while it showed room 17 — 82 jobs queued 154 min, the train's decide starved. Only HQ is
+  # protected now; a hand host with free gate room takes land-facts (a 1-slot · 10-min job). Long term: a world-ledger capability
+  # (land-facts) instead of role exclusion (HOST-SOURCE-ONE-LEDGER).
+  exclude_fleet: false
+  exclude_roles: [hq]
+  p0_pattern: '(?:^|\b)p0\b'
+  priority_mode: p0-first
+  fail_retries: 1
+  budget_scope: distribute-and-collect

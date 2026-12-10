@@ -382,6 +382,14 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
       `git clone -q --shared --no-checkout ${mirror} "$T" >"$W/setup.log" 2>&1 || infra clone`,
     ]),
     'cd "$T" || infra cd',
+    // Shared clones can retain refs to objects pruned from their alternate mirror. Remove only
+    // missing-object refs, in one transaction, while the slot lock excludes other gate runs.
+    ...(input.stableCheckout ? [
+      'git for-each-ref --format="%(objectname) %(refname)" refs/elanous/gate refs/remotes > "$W/slot-refs" || infra slot-refs',
+      'cut -d " " -f 1 "$W/slot-refs" | git cat-file --batch-check="%(objectname) %(objecttype)" > "$W/slot-objects" || infra slot-objects',
+      `paste "$W/slot-refs" "$W/slot-objects" | awk '$4 == "missing" { print "delete " $2 " " $1 }' > "$W/slot-deletes" || infra slot-refs`,
+      'git update-ref --stdin < "$W/slot-deletes" >>"$W/setup.log" 2>&1 || infra slot-prune',
+    ] : []),
     `git fetch -q origin ${fetches} >>"$W/setup.log" 2>&1 || infra fetch`,
     `git checkout -q --detach ${input.commit} >>"$W/setup.log" 2>&1 || infra checkout`,
     ...(input.mainSha ? [`git update-ref refs/remotes/origin/main ${input.mainSha} || infra origin-main`] : []),

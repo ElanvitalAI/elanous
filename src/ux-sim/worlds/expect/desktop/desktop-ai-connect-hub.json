@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-AI-CONNECT-HUB": {
+      "expect": "green",
+      "greenSince": "2026-12-10 DESKTOP-AI-CONNECT-HUB",
+      "reason": "one provider list from eln ai --json: a found row is ✓ with no question, a key goes on stdin and never into a view or the log, the special code fills its rows."
+    },
+    "desktop/DESKTOP-AI-CONNECT-HUB-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 DESKTOP-AI-CONNECT-HUB",
+      "reason": "Continue with nothing found skips the step with the no-AI choices (Gemini free first) and the app opens."
+    }
+  }
+}

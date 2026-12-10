@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/AI-CONNECT-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-10 AI-CONNECT-DETECT",
+      "reason": "one subscription found: that row is ✓, every other row only offers its buttons (no ✗), 0 questions, ready."
+    },
+    "desktop/AI-CONNECT-KEY-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-10 AI-CONNECT-DETECT",
+      "reason": "one paste: provider from the prefix, checked, vault, Codex CLI signed in; a second key kept beside the first; the GLM row keeps its key where the GLM path reads it."
+    },
+    "desktop/AI-CONNECT-SEVERAL": {
+      "expect": "green",
+      "greenSince": "2026-12-10 AI-CONNECT-DETECT",
+      "reason": "several sign-ins and keys are all ✓ on the same list with 0 questions; GOOGLE_API_KEY is said, not counted."
+    },
+    "desktop/AI-CONNECT-NONE": {
+      "expect": "green",
+      "greenSince": "2026-12-10 AI-CONNECT-DETECT",
+      "reason": "nothing found: [Continue] still works → no-AI choices with the Gemini free tier first and its data-use notice; local model only with the memory."
+    },
+    "desktop/AI-CONNECT-LOGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-10 AI-CONNECT-DETECT",
+      "reason": "a row's [Sign in] runs the existing vendor sign-in and the list read right after shows that row ✓."
+    },
+    "desktop/AI-CONNECT-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-10 AI-CONNECT-DETECT special code",
+      "reason": "the special-code row redeems once; a relay code makes Codex and Claude ✓ via code, a key code Codex only, an expired code nothing; other rows stay choosable."
+    }
+  }
+}

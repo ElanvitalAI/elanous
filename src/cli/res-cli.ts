@@ -269,12 +269,83 @@ export function registerResCommands(program: Command): void {
     debug.log('res.capacity', d.outcome, { ramGiB: req.ramGiB, count: req.count, hosts: d.outcome === 'refused' ? [] : d.picks.map(p => p.host) });
     if (d.outcome !== 'picked') process.exitCode = d.outcome === 'needs-ceo' ? 3 : 2;
   };
-  lease.command('request').description('ask for capacity (RAM/cpu), not a host — the planner picks local/LAN → ready cloud → cheapest cloud')
-    .requiredOption('--ram <size>', 'RAM per machine: 128G · 64GB · 1T').option('--cpu <n>', 'min cpus').option('--ttl <dur>', 'lease length: 4h · 90m', '4h')
+  // GUARDIAN-SERVICE-HOST (OP 12-10 16:0x): the door's service shape — request → reconcile (ensure steps) → active · stop → 잔재 0.
+  const serviceDeps = async (log: (l: string) => void) => {
+    const sh = await import('../res-graphs/service-host.js');
+    const { gcpServiceCloud } = await import('../res-graphs/service-host-gcp.js');
+    const policy = sh.loadServicePolicy();
+    const cloud = process.env.ELANOUS_SERVICE_CLOUD_FAKE ? (await import('../res-graphs/service-host-fake.js')).fakeServiceCloudFromEnv() : gcpServiceCloud();
+    const tailnetKey = () => {
+      const id = policy.gcp.tailnetAuthkeySecret; if (!id) return null;
+      if (process.env.ELANOUS_SERVICE_CLOUD_FAKE) return 'fake-tailnet-key-not-real'; // the fake cloud never sees a real key
+      const { getSecret } = require('../nexus/config/secrets/index.js') as typeof import('../nexus/config/secrets/index.js');
+      return getSecret(id) ?? null;
+    };
+    return { sh, deps: { cloud, policy, tailnetKey, log } };
+  };
+  const serviceTick = async (root: string, json?: boolean) => {
+    const { sh, deps } = await serviceDeps((l) => { if (!json) console.log(`  · ${l}`); });
+    const moved = sh.reconcileServices(root, deps);
+    if (json) {
+      const ids = new Set((moved ?? []).map((m) => m.id));
+      await writeStdoutJson(`${JSON.stringify({ busy: moved === null, moved: moved ?? [], services: sh.loadServices(root).filter((x) => ids.has(x.id)) })}\n`);
+      if ((moved ?? []).some((m) => m.to === 'failed')) process.exitCode = 1;
+      return;
+    }
+    if (moved === null) { console.log('another service reconcile is running — it will carry this request'); return; }
+    for (const m of moved) console.log(`${m.id} ${m.from} → ${m.to}${m.error ? ` · ${m.error}` : ''}`);
+    for (const l of sh.loadServices(root).filter((x) => moved.some((m) => m.id === x.id))) console.log(sh.serviceLine(l, deps.policy));
+    if (moved.some((m) => m.to === 'failed')) process.exitCode = 1;
+  };
+  const serviceRequest = async (opts: { name?: string; dns?: string; secret?: string[]; reason: string; requester: string; root?: string; json?: boolean; apply?: boolean; dryRun?: boolean }) => {
+    const sh = await import('../res-graphs/service-host.js');
+    if (!opts.name) { console.error('--name is required for --kind service'); process.exitCode = 2; return; }
+    const r = await leaseRoot(opts);
+    if (opts.dryRun) {
+      const g = sh.loadServicePolicy().gcp;
+      const plan = { dryRun: true, name: opts.name, provider: 'gcp', project: g.project, zone: g.zone, machineType: g.machineType, dns: opts.dns ?? null, secrets: opts.secret ?? [], estMonthUsd: Math.round(g.estUsdPerHour * sh.loadServicePolicy().caps.hoursPerMonth * 100) / 100 };
+      if (opts.json) await writeStdoutJson(`${JSON.stringify(plan)}\n`); else console.log(`(dry run) service ${plan.name} · ${plan.machineType} · ${plan.project}/${plan.zone} · dns ${plan.dns ?? '-'} · secrets ${plan.secrets.join(',') || '-'} · ~$${plan.estMonthUsd}/month`);
+      return;
+    }
+    const out = sh.requestService(r, sh.loadServicePolicy(), { name: opts.name, dns: opts.dns ?? null, secrets: opts.secret ?? [], reason: opts.reason, requester: opts.requester }, new Date());
+    if (!out.ok) {
+      if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: false, code: out.code, message: out.message })}\n`); else console.error(`service request refused (${out.code}): ${out.message}`);
+      process.exitCode = out.code === 'needs-ceo' ? 3 : 2; return;
+    }
+    if (opts.json) {
+      const { deps } = await serviceDeps(() => {});
+      const moved = opts.apply !== false ? sh.reconcileServices(r, deps) : [];
+      const lease = sh.loadServices(r).find((x) => x.id === out.lease.id);
+      await writeStdoutJson(`${JSON.stringify({ ok: true, estMonthUsd: out.estMonthUsd, moved, lease })}\n`);
+      if ((moved ?? []).some((m) => m.to === 'failed')) process.exitCode = 1;
+      return;
+    }
+    console.log(`lease ${out.lease.id} requested · service ${out.lease.name} · ~$${out.estMonthUsd}/month`);
+    if (opts.apply !== false) await serviceTick(r, opts.json);
+  };
+  lease.command('retry <idOrName>').description('a service lease that used its attempts gets them back (the cause was fixed outside) → one reconcile').option('--root <dir>')
+    .action(async (idOrName: string, opts: { root?: string }) => {
+      const sh = await import('../res-graphs/service-host.js'); const root = await leaseRoot(opts);
+      const l = sh.requestServiceRetry(root, idOrName, new Date());
+      if (!l) { console.error(`no failed service lease ${idOrName}`); process.exitCode = 2; return; }
+      console.log(`lease ${l.id} retry · resumes at ${l.step ?? 'start'}`);
+      await serviceTick(root);
+    });
+  lease.command('service-tick').description('reconcile service leases once (request → active · stop → 잔재 0) — the guardian graph runs the same').option('--json').option('--root <dir>')
+    .action(async (opts: { json?: boolean; root?: string }) => { await serviceTick(await leaseRoot(opts), opts.json); });
+  lease.command('request').description('ask for capacity (RAM/cpu), not a host — the planner picks local/LAN → ready cloud → cheapest cloud · --kind service = a small always-on public service host (GUARDIAN-SERVICE-HOST)')
+    .option('--ram <size>', 'RAM per machine: 128G · 64GB · 1T (capacity kind)')
+    .option('--kind <kind>', 'capacity (default) | service').option('--name <name>', 'service: its name (resource names derive from it)')
+    .option('--dns <fqdn>', 'service: the public A record (a Cloud DNS zone of the policy covers it)')
+    .option('--secret <name...>', 'service: SSOT secret names the host identity may read (nothing else)').option('--no-apply', 'service: write the request only (the next tick applies it)').option('--cpu <n>', 'min cpus').option('--ttl <dur>', 'lease length: 4h · 90m', '4h')
     .option('--count <n>', 'machines', '1').option('--budget <usd>', 'cloud spend this request may use without a CEO card')
     .requiredOption('--reason <text>', 'why').option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP')
     .option('--discover', 'refresh the host catalog (ssh/cloud map) first').option('--dry-run', 'decide only').option('--json').option('--root <dir>', 'state root (tests)')
-    .action(async (opts: { ram: string; cpu?: string; ttl: string; count: string; budget?: string; reason: string; requester: string; discover?: boolean; dryRun?: boolean; json?: boolean; root?: string }) => {
+    .action(async (opts: { ram?: string; cpu?: string; ttl: string; count: string; budget?: string; reason: string; requester: string; discover?: boolean; dryRun?: boolean; json?: boolean; root?: string;
+      kind?: string; name?: string; dns?: string; secret?: string[]; apply?: boolean }) => {
+      if (opts.kind === 'service') { await serviceRequest(opts); return; }
+      if (opts.kind && opts.kind !== 'capacity') { console.error(`--kind must be capacity or service (got ${opts.kind})`); process.exitCode = 2; return; }
+      if (!opts.ram) { console.error('--ram is required for a capacity lease (or --kind service)'); process.exitCode = 2; return; }
       const { parseSize } = await import('../res-graphs/capacity.js');
       await capacityRun({ ramGiB: parseSize(opts.ram), cpu: opts.cpu ? Number(opts.cpu) : null, ttlMin: parseTtl(opts.ttl), count: Number(opts.count),
         budgetUsd: opts.budget === undefined ? null : Number(opts.budget), reason: opts.reason, requester: opts.requester }, opts);
@@ -298,7 +369,8 @@ export function registerResCommands(program: Command): void {
     .option('--json').option('--root <dir>')
     .action(async (opts: { json?: boolean; root?: string }) => {
       const sp = await import('../res-graphs/spend.js'); const b = await import('../res-graphs/burst.js');
-      const s = sp.monthSpend(b.loadLeases(await leaseRoot(opts)), new Date(), sp.readResBudget());
+      const root = await leaseRoot(opts); const sh = await import('../res-graphs/service-host.js');
+      const s = sp.monthSpend([...b.loadLeases(root), ...sh.serviceSpendRows(sh.loadServices(root))], new Date(), sp.readResBudget());
       if (opts.json) { await writeStdoutJson(`${JSON.stringify(s)}\n`); return; }
       console.log(sp.spendLine(s));
     });
@@ -340,9 +412,14 @@ export function registerResCommands(program: Command): void {
       console.log(`lease ${l.id} adopted · ${l.host} active until ${l.endsAt} · rail permit issued by the graph`);
     });
   lease.command('stop <hostOrId>').description('requester done → the graph drains and stops on its next tick').option('--root <dir>')
-    .action(async (hostOrId: string, opts: { root?: string }) => {
+    .option('--no-apply', 'service: mark only (the next tick tears down)')
+    .action(async (hostOrId: string, opts: { root?: string; apply?: boolean }) => {
+      const sh = await import('../res-graphs/service-host.js');
+      const root = await leaseRoot(opts);
+      const svc = sh.requestServiceStop(root, hostOrId, new Date());
+      if (svc) { console.log(`lease ${svc.id} stop requested · service ${svc.name} → tear down → verify 잔재 0`); if (opts.apply !== false) await serviceTick(root); return; }
       const { markRequesterDone } = await import('../res-graphs/burst.js');
-      const l = markRequesterDone(await leaseRoot(opts), hostOrId, new Date());
+      const l = markRequesterDone(root, hostOrId, new Date());
       console.log(`lease ${l.id} stop requested · res-burst-lease drains → stops → receipt`);
     });
   lease.command('list').description('leases, ready rows and the msb1 reservation').option('--json').option('--all', 'include stopped/failed').option('--root <dir>')
@@ -350,12 +427,16 @@ export function registerResCommands(program: Command): void {
       const { isLeaseLiveAt, loadLeases, loadReady, loadReservation, spentUsd } = await import('../res-graphs/burst.js');
       const r = await leaseRoot(opts); const now = new Date();
       const leases = loadLeases(r).filter(l => opts.all || isLeaseLiveAt(l, now));
-      if (opts.json) { await writeStdoutJson(JSON.stringify({ leases, ready: loadReady(r), reservation: loadReservation(r) }, null, 2) + '\n'); return; }
-      if (!leases.length) console.log('no live lease');
+      if (opts.json) { const sh = await import('../res-graphs/service-host.js'); await writeStdoutJson(JSON.stringify({ leases, services: sh.loadServices(r).filter((x) => opts.all || sh.isServiceLive(x)), ready: loadReady(r), reservation: loadReservation(r) }, null, 2) + '\n'); return; }
+      const svc = await import('../res-graphs/service-host.js');
+      const liveSvc = svc.loadServices(r).filter((x) => opts.all || svc.isServiceLive(x));
+      if (!leases.length && !liveSvc.length) console.log('no live lease');
       for (const l of leases) {
         const spent = spentUsd(l, now);
         console.log(`${l.id} ${l.host} ${l.state} ttl ${l.ttlMin}m${l.endsAt ? ` → ${l.endsAt}` : ''}${spent !== null ? ` · $${spent.toFixed(2)}` : ''}${l.budgetUsd != null ? `/$${l.budgetUsd}` : ''} · ${l.requester} · ${l.reason}`);
       }
+      const svcPolicy = (() => { try { return svc.loadServicePolicy(); } catch { return undefined; } })();
+      for (const l of liveSvc) console.log(svc.serviceLine(l, svcPolicy));
       const rv = loadReservation(r);
       console.log(`reservation: ${rv?.active ? `msb1 release-only (${rv.phase} ${rv.version} until ${rv.until})` : 'none'}`);
     });

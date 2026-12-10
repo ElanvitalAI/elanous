@@ -51,7 +51,7 @@ import {
 } from './child-harness-continue.js';
 import {
   childHarnessEngineFor, fillGraphRuntimeArgv, graphNodeKinds, graphTerminalStatus, judgeGraphRunEnd, loadChildHarnessEngineSettings,
-  nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readGraphRunFailure, readGraphRunPath, requireDoneArtifact,
+  doneArtifactGap, nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readGraphRunFailure, readGraphRunPath, requireDoneArtifact,
   findCapsuleRun, latestGraphWalk, withLedgerFacts,
   type ChildHarnessEngine, type ChildHarnessEngineSettings,
 } from './child-harness-graph.js';
@@ -478,6 +478,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         run: runTurn,
         stopped: () => capsule.stopReason,
         onTurn: (turn, limit) => emit({ kind: 'output', stream: 'stdout', text: `child harness turn ${turn}/${limit} ended (cap from ${bound})\n` }),
+        rejectDone: doneArtifact === 'pr' ? (reply) => doneArtifactGap(reply, checkPr) : undefined,
       }).then((end) => requireDoneArtifact(end, doneArtifact, prRefInReply(end.reply), checkPr, () => {
         try { handbackArtifacts([worktree, ...nestedWorktrees(worktree)], body.body!.artifactsDir); } catch { /* the envelope read below decides */ }
         return readArtifactEnvelopes(body.body!.artifactsDir).envelopes.map((e) => e.id);

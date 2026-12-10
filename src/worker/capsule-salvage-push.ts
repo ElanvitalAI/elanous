@@ -86,6 +86,17 @@ export interface SalvagePushResult {
   readonly line: string;
 }
 
+/** A draft has no pregate receipt or reviewed contract yet: never fabricate either. Keep its compact card parseable. */
+export function salvageDraftBody(id: string, goal: string, state: ChildHarnessContinueResult['state'], branch: string): string {
+  const cell = goal.replace(/\s+/g, ' ').slice(0, 80);
+  const card = { card: 'pr-card@1', goal: { id: cell }, train: { s: 'draft' }, next: 'Continue on branch; run pregate before landing.' };
+  return [
+    `Capsule ${id.slice(0, 80)} ended ${state}; its unfinished work was preserved on \`${branch}\`.`,
+    '', `Goal: ${cell}`, '', '<!-- pr-card@1 -->', '```json', JSON.stringify(card), '```',
+    '', '## CONTRACT', 'No verified goal contract yet; attach the original contract before review.',
+  ].join('\n');
+}
+
 /** Commit what is left, push it to `<prefix><id>`, open a draft PR. No change after the base → nothing pushed. */
 export function salvagePush(input: {
   readonly id: string;
@@ -111,8 +122,7 @@ export function salvagePush(input: {
     const base = head.startsWith(`${policy.remote}/`) ? head.slice(policy.remote.length + 1) : 'main';
     const prUrl = ops.openDraftPr({
       head: branch, base, title: `${policy.titlePrefix} ${firstLine}`,
-      body: [`Salvaged by the capsule parent (CHILD-HARNESS-SALVAGE-PUSH): capsule \`${input.id}\` ended **${input.end.state}** — ${input.end.reason.slice(0, 300)}.`,
-        '', `Goal: ${firstLine}`, '', 'DRAFT — the landing train still needs its pregate. Continue the work on this branch.'].join('\n'),
+      body: salvageDraftBody(input.id, firstLine, input.end.state, branch),
     });
     return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (draft · ${branch})` };
   } catch (error) {

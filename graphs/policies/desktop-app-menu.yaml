@@ -12,6 +12,7 @@
 #   role: <electron role> a native item (quit) · label optional
 # A menu is `items:` or `role:` (editMenu: copy / paste / IME).
 # register_accelerator: false = the page owns the key; the menu only shows it.
+# platforms: [win32 | darwin | linux] = the action item shows only there (absent = everywhere).
 # Accelerators declared here are reserved: a route of the menu tree may not take one (menu-accelerators.ts drops it).
 version: 1
 menus:
@@ -40,6 +41,8 @@ menus:
       - { action: first-run.connect-subscription, label: "Connect AI Subscription…" }
       # DESKTOP-MEMBER-RESTORE — «Settings › Account» of the design: the only place a «Not now» person signs in later.
       - { action: first-run.sign-in, label: "Sign in to Elanous…" }
+      # ONBOARD-WSL-PRECHECK-ADD-LATER — Settings › Environment › WSL: the precondition checklist · Add WSL · Windows Update guide.
+      - { action: first-run.wsl, label: "Linux side (WSL)…", platforms: [win32] }
   - { id: edit, role: editMenu }
   - id: browser
     label: Browser

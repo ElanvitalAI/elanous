@@ -2,6 +2,15 @@ import { registeredSeats } from '../seat-address/seat-address.js';
 import { LOOP_AGENT_SEATS } from '../msg/msg-store.js';
 import { V2_AGENT_SEATS } from '../loop-agent/seats.js';
 
+/** The owner an alias forwards to (mail book forward chain) — null when not an alias or the book is unreadable. */
+function aliasOwnerOf(name: string): string | null {
+  try {
+    const { currentAddressOf, readMailAddressBook } = require('../kit/mail-door/addresses.js') as typeof import('../kit/mail-door/addresses.js');
+    const owner = currentAddressOf(name, readMailAddressBook());
+    return owner && owner !== name ? owner : null;
+  } catch { return null; }
+}
+
 /** Current single-root aliases. Address issuance and `loop:` aliases belong to a later slice. */
 // `wake` = how a post reaches a body that is not already listening. The coordinator ticks on cron
 // (08·12·18) until its SSE reply body is switched on; the guardian has no reply body to wake.
@@ -57,6 +66,10 @@ export function loopMessageRoute(id: string): { msgAddress: string | null; reply
 /** The declared table row for one canonical address — a loop body or a seat — or null when unlisted. */
 export function messageRouteFor(address: string): { msgAddress: string; replyBody: LoopReplyBody; wake?: MessageWake; wakeFrom?: 'host' } | null {
   const name = address.trim().toUpperCase();
+  // ALIAS-OWNER-WAKE (OP 12-10): an alias row in the mail book (src/kit/mail-door/addresses.yaml `forward:` — the one place) is
+  // read and woken as its owner — the store already moves the post there; route/wake used to answer the dead body's cron.
+  const owner = aliasOwnerOf(name);
+  if (owner && owner !== name) { const r = messageRouteFor(owner); if (r) return { ...r, msgAddress: owner }; }
   const loop = Object.values(LOOP_MESSAGE_ROUTES).find(route => route.msgAddress === name);
   if (loop) return loop;
   // LOOP-AGENT v2 (e.g. JUDGE-BUTLER): its body reads its own mail on every wake (trigger: events ⊕ ≤10 min).

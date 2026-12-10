@@ -171,7 +171,31 @@ export interface ReviewLoopState {
   headNow?: Record<string, { old: string; now: string; at: string }>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
-  kpi?: { review_waiting: number; running: number; cap: number | null };
+  kpi?: { review_waiting: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
+}
+
+/** REVIEW-WAIT-COUNT-MISMATCH (12-10 04:4x: stage-slots «리뷰 대기 39 · p50 ~2095분» while this loop held 13, all capped/settled —
+ *  the stage signal counted every `requested` row left in the review ledger: 34 on closed/merged PRs or superseded heads, 5 on PRs
+ *  the land graph moved to merge-conflict). The ONE wait split both readers use: this loop's waits (land graph review-required at the
+ *  PR's current head ⊕ judge ⊕ train asks) → `supply` (reviewable: held only for a slot · not measured yet) and `blocked` (this loop's
+ *  own hold: capped · over-cap · retries exhausted · no reviewer). A ledger row outside the split is a dead row, never waiting supply. */
+export interface ReviewWaitSplit { readonly supply: number; readonly blocked: number; readonly supplySince: readonly string[] }
+
+/** The split of one tick: the plan's slot-only holds ⊕ the waits the tick could not plan yet (not measured · unreadable author/result —
+ *  still reviewable) = supply · the plan's other holds = blocked. Pure. */
+export function reviewWaitSplit(plan: Pick<Plan, 'waiting' | 'slotWaits'>, notPlanned: readonly { since: string }[]): ReviewWaitSplit {
+  const supply = [...plan.slotWaits, ...notPlanned];
+  return { supply: supply.length, blocked: Math.max(0, plan.waiting - plan.slotWaits.length), supplySince: supply.map(w => w.since) };
+}
+
+/** The split the guardian's stage signal reads (null = no fresh split: the loop wrote none within `maxAgeMin`). Pure. */
+export function reviewWaitSplitOf(state: unknown, nowMs: number, maxAgeMin: number): (ReviewWaitSplit & { at: string }) | null {
+  const kpi = (state as { kpi?: { at?: unknown; split?: Partial<ReviewWaitSplit> } } | null)?.kpi;
+  const at = typeof kpi?.at === 'string' ? Date.parse(kpi.at) : NaN;
+  const sp = kpi?.split;
+  if (!Number.isFinite(at) || nowMs - at > maxAgeMin * 60_000 || at - nowMs > 60_000 || !sp) return null;
+  if (typeof sp.supply !== 'number' || typeof sp.blocked !== 'number' || !Array.isArray(sp.supplySince)) return null;
+  return { at: kpi!.at as string, supply: sp.supply, blocked: sp.blocked, supplySince: sp.supplySince.filter((x): x is string => typeof x === 'string') };
 }
 export const emptyReviewLoopState = (): ReviewLoopState => ({ v: 1, runs: [], overload: {}, retries: {}, settled: {}, incidents: [], waived: [], picks: [] });
 export const reviewLoopStatePath = (home: string): string => join(home, 'review-loop.json');
@@ -394,7 +418,10 @@ export interface HeldWait { readonly target: string; readonly pr: number; readon
 export interface RetryReset { readonly target: string; readonly count: number; readonly reason: 'legacy-counter' | 'train-reask' | 'expired'
   /** The failure time the plan saw (compare-and-set: a newer failure recorded since the plan is never wiped). */
   readonly failedAt?: string }
-export interface Plan { readonly retryResets: RetryReset[]; readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[] }
+export interface Plan { readonly retryResets: RetryReset[]; readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[]
+  /** REVIEW-WAIT-COUNT-MISMATCH: the waits held ONLY for a free slot (reviewable supply · `since` each) — the rest of `waiting` is
+   *  blocked by this loop's own rule (capped · over-cap · retries exhausted · no reviewer) and is not review supply. */
+  readonly slotWaits: readonly { pr: number; head: string; since: string }[] }
 
 /** Classify a retry budget using the same reset policy as dispatch. */
 export function classifyReviewRetry(count: number, lastFailure: string | undefined, trainAskedAt: string | undefined, now: Date, policy: Pick<ReviewLoopPolicy, 'retryMax' | 'retryExpireMin'>): { exhausted: boolean; resetReason: RetryReset['reason'] | null } {
@@ -419,6 +446,7 @@ export function planReviewTick(i: PlanInput): Plan {
   const busy = new Set(i.state.runs.map(r => key(r.pr, r.head, r.trainRepo)));
   // a settle releases its slot before the reviews of the same tick acquire (acts run in step order)
   let free = i.free === null ? 0 : i.free + steps.length; let waiting = 0;
+  const slotWaits: { pr: number; head: string; since: string }[] = [];
   const seen: ReviewWait[] = [];
   for (const w of i.waits) {
     const k = key(w.pr, w.head, w.trainRepo);
@@ -464,11 +492,12 @@ export function planReviewTick(i: PlanInput): Plan {
       const why = `#${w.pr} @${w.head.slice(0, 12)} 미발사: ${i.free === null ? '리뷰 슬롯 cap 을 읽지 못함' : '빈 슬롯 0'}`;
       lines.push(why);
       held.push({ target: k, pr: w.pr, why });
+      slotWaits.push({ pr: w.pr, head: w.head, since: w.since });
       waiting += 1; continue;
     }
     free -= 1;
     steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}), ...(w.trainRepo ? { trainRepo: w.trainRepo } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');
-  return { steps, waiting, lines, incidents, held, retryResets };
+  return { steps, waiting, lines, incidents, held, retryResets, slotWaits };
 }

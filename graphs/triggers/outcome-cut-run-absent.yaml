@@ -1,8 +1,7 @@
 # OUTCOME-CHECK-ONE «예정된 사건의 부재» ② (대표 11-30 05:4x · OCH-HOLES-1130 ②): the 0.3.40 cut at 04:00 never started (the
 # release graph target stayed on 0.3.39) and nothing noticed. One condition: the active release's cutAt + 10 min has passed
 # (and publishAt has not) while its graph is still in a rehearsal-* state (no cut step ever left pending) → one incident.
-# The key is the resolved instant (one fire per release). A release whose run is missing has no facts → the time atom is
-# unresolved and this never fires — the cut-trigger fix (발행국) owns «no run at all»; it registers its own result contract.
+# The key is the resolved instant (one fire per release). A separately scheduled cut with no run is also checked.
 graph_id: outcome-cut-run-absent
 version: 1
 supervisors:
@@ -20,10 +19,13 @@ loop:
   trigger:
     condition:
       predicate:
-        kind: all
+        kind: any
         of:
-          - { kind: time, after: 'release.cutAt + 10m', before: 'release.publishAt' }
-          - { kind: fact, fact: release.graph.state, in: [rehearsal-none, rehearsal-scheduled, rehearsal-started, rehearsal-passed, rehearsal-failed] }
+          - kind: all
+            of:
+              - { kind: time, after: 'release.cutAt + 10m', before: 'release.publishAt' }
+              - { kind: fact, fact: release.graph.state, in: [rehearsal-none, rehearsal-scheduled, rehearsal-started, rehearsal-passed, rehearsal-failed] }
+          - { kind: time, after: 'release.absentCut.cutAt + 10m' }
       cooldown_min: 60
   goal:
     kind: ledger-line
@@ -42,6 +44,7 @@ nodes:
     max_visits: 1
     input:
       owner: OP
+      notify_also: RELEASE-ROCKET
       by: OUTCOME-CHECK
       severity: P0
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'

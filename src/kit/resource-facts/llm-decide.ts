@@ -18,8 +18,8 @@ import { debug } from '../../debug/log.js';
 import type { LlmOverrideSet, LlmPolicyLedgerEvent, LlmStateEvent, OverrideActor } from '../../resource-ledger/llm-policy-events.js';
 import { loadLlmAccountPack, PACK_NAME, type Level, type LevelAction, type LlmAccountPack, type LlmUse, type LoadedPack, type UsePayment } from './llm-accounts.js';
 
-export type ClaimLayer = 'CEO' | 'safety' | 'OP' | 'RES' | 'GUARDIAN' | 'phase' | 'level' | 'pack';
-export const LAYER_RANK: Readonly<Record<ClaimLayer, number>> = { CEO: 60, safety: 50, OP: 40, RES: 40, GUARDIAN: 30, phase: 20, level: 10, pack: 0 };
+export type ClaimLayer = 'CEO' | 'safety' | 'OP' | 'RES' | 'GUARDIAN' | 'TRAIN-MANAGER' | 'phase' | 'level' | 'pack';
+export const LAYER_RANK: Readonly<Record<ClaimLayer, number>> = { CEO: 60, safety: 50, OP: 40, RES: 40, GUARDIAN: 30, 'TRAIN-MANAGER': 30, phase: 20, level: 10, pack: 0 };
 export interface Claim<V> { readonly value: V; readonly layer: ClaimLayer; readonly why: string; readonly at?: string; readonly overrideId?: string; readonly until?: string }
 export interface Knob<V> { readonly value: V; readonly winner: Claim<V> | null; readonly claims: readonly Claim<V>[] }
 
@@ -93,7 +93,7 @@ export function foldOverrides(events: readonly LlmPolicyLedgerEvent[], state: Ll
   const expired: Array<{ o: LlmOverrideSet; why: string }> = [];
   for (const o of sets.values()) {
     const c = cleared.get(o.id);
-    if (c) { expired.push({ o, why: `cleared by ${c.by} ${c.at} (${c.why})` }); continue; }
+    if (c && !(c.by === 'TRAIN-MANAGER' && (o.scope !== 'land-decide' || LAYER_RANK[c.by] < LAYER_RANK[o.by]))) { expired.push({ o, why: `cleared by ${c.by} ${c.at} (${c.why})` }); continue; }
     if (Date.parse(o.until) <= now.getTime()) { expired.push({ o, why: `until ${o.until} passed` }); continue; }
     if (o.untilEvent) {
       // Once seen, gone for good: ANY guardian state after the override in which every named resource was back at L0

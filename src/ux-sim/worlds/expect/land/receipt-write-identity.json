@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RECEIPT-WRITE-IDENTITY": { "expect": "green", "reason": "A gate-desk GREEN records base ⊕ patchIdVerbatim ⊕ identities[pr] and one ledger row; the land reader carries it to a main-merge head with no new pregate and refuses an own-diff change", "greenSince": "2026-12-11" },
+    "land/RECEIPT-WRITE-IDENTITY-EDGE": { "expect": "green", "reason": "The pre-12-11 receipt shape (no base) is refused by the train receipt door; a hand lane reaching HQ by the real push or collect word becomes one ledger row, a failed first put is recovered by the next delivery, a twin folds", "greenSince": "2026-12-11" }
+  }
+}

@@ -19,6 +19,7 @@ scenarios:
   - { id: SUP-TRAIN-MANAGER, module: src/ux-sim/sim-world/supervisors/delegates.ts }
   - { id: SUP-LANE-POLICY, module: src/ux-sim/sim-world/supervisors/delegates.ts }
   - { id: SUP-LAND-KIND-PARAMS, module: src/ux-sim/sim-world/supervisors/land-kind.ts }
+  - { id: LAND-DECIDE-OVERLAY-KNOB, module: src/ux-sim/sim-world/supervisors/land-decide-overlay-knob.ts }
   - { id: SUP-LAND-ABSORB-ONE-TICK, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
   - { id: SUP-LAND-TICK-RECORD, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
   - { id: SUP-LAND-ABSORB-ADDRESS, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
@@ -56,6 +57,7 @@ scenarios:
   - { id: SEAT-POOL-IDLE-IGNORES-WIP, module: src/ux-sim/sim-world/supervisors/seat-pool-wip.ts }
   - { id: SUP-YAML-RUNTIME, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
   - { id: SUP-YAML-SHIPPED, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
+  - { id: SUP-CHAT-LINE, module: src/ux-sim/sim-world/supervisors/chat.ts }
   - { id: SUP-RETIRE-ABSORB, module: src/ux-sim/sim-world/supervisors/retire.ts }
   - { id: SUP-RETIRE-BEAT, module: src/ux-sim/sim-world/supervisors/retire.ts }
   - { id: SUP-RETIRE-FAULTS, module: src/ux-sim/sim-world/supervisors/retire.ts }
@@ -274,6 +276,8 @@ scenarios:
   - { id: PRINCIPLES-DOOR, module: src/ux-sim/sim-world/supervisors/principles-door.ts }
   - { id: SUP-WORK-BLOCK-CLOCK, module: src/ux-sim/sim-world/supervisors/work-block-clock.ts }
   - { id: SUP-BLOCK-CHURN-AT-DOOR, module: src/ux-sim/sim-world/supervisors/block-churn.ts }
+  - { id: ELAN-MEMORY-RECALL-FIRST, module: src/ux-sim/sim-world/supervisors/elan-memory-recall-first.ts }
+  - { id: ELAN-MEMORY-WRITE-HOOK, module: src/ux-sim/sim-world/supervisors/elan-memory-write-hook.ts }
   - { id: SUP-BLOCK-AUTO-ANSWER, module: src/ux-sim/sim-world/supervisors/block-auto-answer.ts }
   - { id: SUP-BLOCK-RUNNER-STATUS, module: src/ux-sim/sim-world/supervisors/block-runner-status.ts }
   - { id: BLOCK-ON-NO-PANE-ROUTE, module: src/ux-sim/sim-world/supervisors/block-on-no-pane-route.ts }
@@ -413,6 +417,10 @@ scenarios:
   - { id: LAND-STACK-BASE-WAIT, module: src/ux-sim/sim-world/supervisors/land-stack-base-wait.ts }
   # CONFLICT-REWORK-AUTO-DISPATCH (OP 12-09 LAND-30) — a semantic-conflict rework head becomes a fleet land-repair goal through the real cell door
   - { id: CONFLICT-REWORK-AUTO-DISPATCH, module: src/ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.ts }
+  # CONFLICT-REWORK-CLS-GAPS — a vanished head and a train-pretsc head each reach one owner action
+  - { id: GOAL-CONFLICT-REWORK-CLS-GAPS-PROOF, module: src/ux-sim/sim-world/supervisors/goal-conflict-rework-cls-gaps-proof.ts }
+  # MACHINE-LEDGER-LIVENESS-ONE-SOURCE — a stop outside the ledger does not block assignment
+  - { id: MACHINE-LEDGER-LIVENESS-ONE-SOURCE, module: src/ux-sim/sim-world/supervisors/machine-ledger-liveness-one-source.ts }
   # COS-MAIL-TICK-V4 (LOOP-AGENT-V4 · 대표 12-01 «COS 도 v4») — the COS mail tick's ten edges (budget · per-tick cap · wait age · stale info)
   - { id: COS-V4-E1, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
   - { id: COS-V4-E2, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
@@ -461,3 +469,5 @@ scenarios:
   - { id: SUP-OP-PROXY-LESSON-LOOP, module: src/ux-sim/sim-world/supervisors/op-proxy-lesson-loop.ts }
   - { id: LANE-CLASSIFIER-JEV-FALLBACK, module: src/ux-sim/sim-world/supervisors/lane-classifier.ts }
   - { id: LANE-CLASSIFIER-JEV-ANSWERS, module: src/ux-sim/sim-world/supervisors/lane-classifier.ts }
+  # ELAN-V2-LINT-KERNEL-1 — synthetic contract event through the exported handler; out-of-scope input keeps origin/main
+  - { id: ELAN-V2-LINT-KERNEL, module: src/ux-sim/sim-world/supervisors/elan-v2-lint-kernel.ts }

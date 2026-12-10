@@ -43,6 +43,7 @@ pacing:
     zai:plan-5h: 5
     agy: 168                # LLM-HYDROGEN-SUB-FIRST — the agy week (Gemini Models · resets in the usage snapshot) gets a pace
     claude: 168
+    openrouter:daily: 24    # OR-DAILY-PACE-RUBRIC — OpenRouter daily credit budget window (UTC day, matching /api/v1/key usage_daily)
 
 # Declared factor per pace state (the payer's weight is multiplied by it).
 #   at_cap  used ≥ accounts.yaml subscription_cap_percent → 0 (never routed first)

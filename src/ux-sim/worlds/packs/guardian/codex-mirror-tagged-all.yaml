@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: CODEX-MIRROR-TAGGED-ALL
+    module: src/ux-sim/sim-world/guardian/codex-mirror-tagged-all.ts

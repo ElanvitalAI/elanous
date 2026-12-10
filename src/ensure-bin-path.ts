@@ -8,6 +8,8 @@
 // 여기서 표준 bin 디렉토리를 process.env.PATH 에 **없을 때만 append**(기존 우선순위 무접촉·이미 있으면
 // no-op). index.ts 최상단에서 import 되어 어떤 커맨드보다 먼저 1회 실행된다.
 import { homedir } from 'node:os';
+// first: capture the person's PATH before the append below (doctor --onboarding reads it)
+import './shell-path.js';
 
 /** cron/launchd 최소 PATH 에서도 gh/git/bun 등을 찾도록 append 할 표준 bin 디렉토리 후보.
  *

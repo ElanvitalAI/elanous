@@ -81,3 +81,30 @@ triage:
     green_draft_prs_max: 0
     inactive_prs_max: 0
     open_prs_max: 150
+  # PR-TRIAGE-FLEET-ORGAN (CEO 12-10 08:0x «PR 트리아지도 연합 함대» · P1 · owner TC): the fleet step of `eln land triage run`
+  # (src/kit/pr-aging/fleet-triage.ts). 12-09 night: one manual pass closed 173 open PRs; its «same cell = duplicate» class closed
+  # 16 distinct PRs (reopened). Fixed rules: duplicate = same patch-id only · «already in main» = merging the head onto main
+  # changes nothing (merge-tree on a routed host) or same patch-id as a main commit · the grey zone (triage candidate · land/wait
+  # heads idle ≥ judge_idle_hours without GREEN) → read-only agy judge missions, verdicts applied next run on the same head only.
+  # Protections: hard (queue · train · stack · keep/hold · non-agent branch/author) hold every class · soft (GREEN · LAND-REPAIR
+  # open · fresh head · cell moved) hold judged closes · dup-patch also keeps a GREEN head. Every close is reopenable.
+  fleet:
+    route_purpose: pregate              # kit/resource-facts route — a host with a clone (never the HQ host · no host literal)
+    remote_repo: '~/source/elanous'
+    main_patch_id_days: 21
+    agent_branch_prefixes: [OP/, op/, self-impl/, capsule/, fleet/, claude-op/, hand, HAND-, tc-h-, session/, elan-]
+    agent_authors: [joosung80, app/elanous-automation-joosung80]
+    protect_touched_hours: 48
+    protect_cell_moved_hours: 24
+    riding_train_hours: 6
+    judge_idle_hours: 72
+    close_per_run: 40
+    every_hours: 24                     # daily ⊕ sooner when the open set is over open_prs_over (burst cooldown between)
+    open_prs_over: 300
+    burst_cooldown_hours: 2
+    judge:
+      agent: agy
+      batch_size: 20
+      parallel: 3
+      max_age_hours: 6                  # a judge with no result by then is dropped (its PRs go out again)
+      rejudge_after_hours: 72           # a keep / rework verdict on a head holds this long

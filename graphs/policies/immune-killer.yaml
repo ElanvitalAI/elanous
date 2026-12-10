@@ -11,8 +11,28 @@ killer:
       command: '(^|/)bun(\s+--?\S+)*\s+test(\s|$)'
       max_age_min: 240
       min_cpu: 50
+    # GUARDIAN-ORPHAN-SWEEP (12-10 msb1 load 80~160): 275 sim sidecars (scene-respawn-sidecar.ts · /tmp/simkit universe ·
+    # HAND-AGY-10 worktree) lived 6 h under launchd at 1~3% CPU each (≈6 cores together) — below orphan-bun-test's min_cpu.
+    # A bun/node started from a worktree / sim universe whose parent is gone and no reaper registration holds = nobody's.
+    - id: orphan-sim-child
+      command: '(^|/)(bun|node)\s.*(/tmp/simkit/|/worktrees/|/\.claude/wt/|/\.universe/)'
+      max_age_min: 60
+      min_cpu: 0
+      # OP 12-10 19:5x: own cap 100 per host per tick (strict shape: orphan · sim/worktree path · 60 min+ · unregistered ·
+      # untolerated) — 275 leaked on msb1 would take ~28 ticks at the shared 10. Other targets keep storm.treatments_per_tick_max.
+      per_tick_max: 100
   # command → Treg tolerance class (immune.yaml tolerance). A tolerated process is never treated.
   tolerance_classes:
     - { class: hq-resident-service, command: 'land-train-serve|nexus' }
     - { class: seat-tui, command: '(^|/)(eln|elanous)(\s|$)' }
     - { class: human-session, command: '(^|/)(claude|codex|tmux|herdr|zsh|bash)(\s|$)' }
+    # GUARDIAN-ORPHAN-SWEEP: launchd-parented daemons that are ours on purpose (els pane holder · side/control serve · warm pool · fleet batch)
+    - { class: fed-daemon, command: 'holder-main\.ts|\sside serve(\s|$)|\scontrol (serve|member)(\s|$)|warm-pool|\sfleet batch(\s|$)|land-train-serve' }
+# GUARDIAN-ORPHAN-SWEEP: per-host bun/node census (KPI · guardian.immune log) ⊕ alarm to the owner when it is high or jumps.
+# Source: 12-10 msb1 292 bun (275 leaked) vs ~20 normal; minih 41 · mshq/minim5 < 30.
+census:
+  command: '(^|/)(bun|node)(\s|$)'
+  warn_count: 150          # at or over this many bun/node processes on one host = alarm
+  spike_ratio: 3           # …or this many times the host's previous count
+  spike_min_delta: 60      # …and at least this many more (a jump from 5 to 15 is not a leak)
+  alarm_every_min: 60      # one alarm per host per this window

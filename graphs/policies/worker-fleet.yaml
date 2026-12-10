@@ -174,7 +174,8 @@ drivers:
         This capsule repairs open PR #{pr} on its own branch `{branch}`. Your worktree already starts at that PR's head ({head}) —
         do not check out another branch, do not open a new PR and do not `git push` yourself: commit your repair here and the
         capsule pushes your commits to `{branch}` (never forced). A push made by `land smart-merge-graph {pr}` counts as well. `gh pr view {pr} --comments` and `gh pr checks {pr}` show why it was refused.
-        If main already has the change, leave a `gh pr comment {pr}` with the evidence and make no commit.
+        If main already has the change, merge origin/main into this branch and commit a proof scene or test that shows it on the
+        real entrypoint (the same-head GREEN receipt is the evidence) — a comment alone with no commit is a failed repair.
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
   ta:
     label: TA graph run (graph runner · its nodes may be Pod harness jobs)

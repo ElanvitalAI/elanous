@@ -57,6 +57,10 @@ export async function liveSweepSources(onlyHost?: string): Promise<SweepSources>
     hosts: onlyHost ? [onlyHost] : all,
     probe: d.defaultProbeRunner,
     hostRecords,
+    observeHost: (host, ok, error) => {
+      const ob = require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js');
+      ob.recordHostObservations([ob.hostObservation({ host, signal: 'sweep', ok, source: 'world-sweep', by: 'loop:guardian', ...(error ? { detail: error } : {}) })]);
+    },
     loops: () => { const { listAllLoops } = require('../loops/registry.js') as typeof import('../loops/registry.js'); return listAllLoops(); },
     beats: () => { const { readBeats } = require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js'); return readBeats(); },
     panes: () => {

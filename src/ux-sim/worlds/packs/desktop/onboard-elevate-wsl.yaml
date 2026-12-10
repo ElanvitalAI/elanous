@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ONBOARD-WSL-PRECHECK-ADD-LATER
+    module: src/ux-sim/sim-world/desktop/onboard-elevate-wsl.ts
+  - id: ONBOARD-WSL-PRECHECK-ADD-LATER-2
+    module: src/ux-sim/sim-world/desktop/onboard-elevate-wsl.ts
+  - id: ONBOARD-ELEVATE-ONCE
+    module: src/ux-sim/sim-world/desktop/onboard-elevate-wsl.ts
+  - id: ONBOARD-ELEVATE-ONCE-2
+    module: src/ux-sim/sim-world/desktop/onboard-elevate-wsl.ts

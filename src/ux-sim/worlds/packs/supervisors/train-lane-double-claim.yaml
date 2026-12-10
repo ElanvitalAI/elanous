@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-LANE-DOUBLE-CLAIM
+    module: src/ux-sim/sim-world/supervisors/train-lane-double-claim.ts

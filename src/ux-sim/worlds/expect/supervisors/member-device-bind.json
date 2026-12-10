@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MEMBER-DEVICE-BIND": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Member device store binds first device approved, subsequent pending up to devicesMax, rejects over-limit, rebinds after revoke, preserves idempotency, and never leaks secret canary."
+    }
+  }
+}

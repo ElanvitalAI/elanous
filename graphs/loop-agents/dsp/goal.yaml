@@ -31,6 +31,7 @@ rights:
     - requeue-stalled-hand
     - recover-stalled-hand
     - recover-stopped-hand
+    - spawn-hand
     - risk-report-answer
   never_auto:
     - 칸 주인 강제 변경(claim --force)
@@ -114,6 +115,7 @@ authority:
     - requeue-stalled-hand
     - recover-stalled-hand
     - recover-stopped-hand
+    - spawn-hand
     - risk-report-answer
   undo:
     assign: unassign
@@ -123,6 +125,7 @@ authority:
     requeue-stalled-hand: unassign
     recover-stalled-hand: unclaim
     recover-stopped-hand: unassign
+    spawn-hand: observe-only
     risk-report-answer: observe-only
   limits:
     - claim_after_hint_min

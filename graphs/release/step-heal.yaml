@@ -1,0 +1,38 @@
+# RELEASE-STEP-HEAL (0.4.10 · 12-10 · 대표 10:1x «버전 발행은 ARG 로도 동작해야» · diag seat-state/OP/RELEASE-ARG-DIAG-1210.md)
+# The release countdown executor's decision ladder after a step's verify (rc ⊕ log) fails — read by
+# src/release-loop/release-graph-exec.ts (loadStepHealPolicy). Change behaviour here, not in TS.
+#   classes: dead-pid  = the step's pid is gone and it wrote no rc (host reboot · killed tick · OOM)
+#            network   = rc ≠ 0 and the step log's tail matches one of `network.patterns` (DNS · TLS · git RPC timeouts)
+#   ladder:  retry (the same step only — never its siblings or dependents) → after max_retries the existing path:
+#            hard step = hard-stop + OP card (the human node, last) · advisory step = soft-fail waiver + card.
+# Each retry is a ledger row (`heal-retry`) with the class and the attempt — the autopsy reads the same rows.
+version: 1
+dead_pid:
+  # 0.4.10: a tick that found a dead pid without rc treated it as «exited -1» → hard stop. One re-run of that step only.
+  max_retries: 1
+# Steps the ladder never re-runs on its own (a half-done public push / GH release is the human's — the detect probe still
+# promotes a publish that really finished).
+never_retry: [publish]
+network:
+  # 0.4.10 cut-push «RPC failed; curl 28» was waived (branch never pushed → pregate RED · hand push).
+  max_retries: 1
+  # Wait before the retry; with a probe wired the retry also waits until the network answers (probe = git ls-remote origin).
+  wait_min: 2
+  # Give up waiting for the network after this long → the step falls to its normal failure path (card).
+  give_up_after_min: 45
+  patterns:
+    - 'Could not resolve host'
+    - 'RPC failed'
+    - 'Operation timed out'
+    - 'Connection timed out'
+    - 'Connection reset by peer'
+    - 'unexpected disconnect while reading sideband packet'
+    - 'the remote end hung up unexpectedly'
+    - 'Failed to connect to'
+    - 'Temporary failure in name resolution'
+    - 'TLS connect error'
+    - 'ETIMEDOUT'
+    - 'ECONNRESET'
+    - 'EAI_AGAIN'
+  # Bytes of the step log tail the classifier reads.
+  tail_bytes: 8192

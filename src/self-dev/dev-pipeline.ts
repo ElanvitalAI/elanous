@@ -22,7 +22,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import type { DispatchTaskDeps } from '../execution-loop/dispatch-task.js';
 import { getNestDepth } from '../agent/nest-depth.js';
 import { appendRunLedgerEntry } from '../self-implement/run-ledger.js';
-import { appendEvidenceLocationRequirement, extractVerbatimOriginalAsk, formatGoalFileLintFinding, inspectAskDecisionSignalMarker, inspectGoalDoneBoundary, leadingGoalMetadata, lintGoalFile, markdownSection, parseGoalId, parseGoalType, tracedPathReferences, SUPERSEDED_BY_LINE, type GoalFileLintFinding, type GoalFileLintResult } from '../self-implement/goal-author.js';
+import { appendEvidenceLocationRequirement, detectScopeStopContradiction, extractVerbatimOriginalAsk, formatGoalFileLintFinding, inspectAskDecisionSignalMarker, inspectGoalDoneBoundary, leadingGoalMetadata, lintGoalFile, markdownSection, parseGoalId, parseGoalType, tracedPathReferences, SUPERSEDED_BY_LINE, type GoalFileLintFinding, type GoalFileLintResult } from '../self-implement/goal-author.js';
 import { createRepositoryReferencedFileReader, type ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { parseGoalDocumentClarifications } from '../self-implement/goal-author-clarification.js';
 import { requiredEvidenceFromGoal } from '../self-implement/off-diff-evidence.js';
@@ -1748,9 +1748,26 @@ function preflightGoalFileLint(
   dispatch: DevDispatch,
   cwd: string,
   allowGoalLintErrors = false,
-  deps: Pick<DevPipelineDeps, 'branch' | 'readReferencedFile'> = {},
+  deps: Pick<DevPipelineDeps, 'branch' | 'readReferencedFile' | 'readFile'> & { selfGoalFile?: string } = {},
 ): void {
-  if ('text' in input) return;
+  if ('text' in input) {
+    if (!deps.selfGoalFile || allowGoalLintErrors) return;
+    let selfGoalText: string;
+    try {
+      selfGoalText = (deps.readFile ?? ((p: string) => readFileSync(p, 'utf8')))(deps.selfGoalFile);
+    } catch {
+      return;
+    }
+    const contradiction = detectScopeStopContradiction(selfGoalText);
+    if (contradiction.contradicted) {
+      throw new DevPipelineError(formatGoalFileLintFinding({
+        level: 'ERROR',
+        tag: 'out-of-target-requirement',
+        message: `scope-stop-contradiction: stop-if-out-of-list clause conflicts with wiring target(s) not in file list (${contradiction.missingWiringTargets.join(', ')}); add them to 대상 경로 or relax the stop clause before launch`,
+      }));
+    }
+    return;
+  }
   let findings: GoalFileLintResult;
   // ⛔⭐⭐ 브랜치를 못 읽는 것으로 **관문 전체를 죽이지 않는다**(2026-08-03 회귀 · 저자 자수).
   //   `cwd` 가 git 트리가 아니면 `git rev-parse` 가 던지는데, 그 값은 린트 **여섯 축 중
@@ -2279,7 +2296,7 @@ async function runDevPipelineDispatch(
   preflightGoalDoneBoundary(plan.input, inputText, process.env.ELANOUS_TASK_CARD_ID, plan.entrance);
   preflightGoalFileEvidence(plan.input, inputText, spec.allowNoEvidence === true);
   preflightSupersededGoalFile(plan.input, inputText, spec.allowSupersededGoal === true);
-  preflightGoalFileLint(plan.input, inputText, plan.dispatch, deps.cwd ?? process.cwd(), spec.allowGoalLintErrors === true, deps);
+  preflightGoalFileLint(plan.input, inputText, plan.dispatch, deps.cwd ?? process.cwd(), spec.allowGoalLintErrors === true, { ...deps, selfGoalFile: spec.self?.goalFile });
   let text = applyManualGoalEvidenceRequirement(plan.input, inputText);
   let autoInitAppScratch = false;
   if ('text' in plan.input && spec.self?.naturalLanguageDispatch === true) {

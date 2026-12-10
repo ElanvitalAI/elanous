@@ -105,6 +105,29 @@ describe('recipe find — the 12-01 recipes by their representative words (한�
   });
 });
 
+describe('recipe find — the 12-10 hand fixes reach their owner organ (ORGAN-SELF-HEAL-RECIPES-1210)', () => {
+  const first = (q: string) => findRecipes(book, q)[0]?.recipe.id;
+  const cases: Array<[string, string, string]> = [
+    ['L-LAND-DECIDE-REMOTE-FACTS', 'gh not found', 'TRAIN-MANAGER'],
+    ['L-TICK-PHASE-OVERRUN', 'timed out after 2700000 ms', 'TRAIN-MANAGER'],
+    ['L-HAND-RECEIPT-NOT-AT-HQ', 'receipt-not-delivered', 'GATE-DESK'],
+    ['L-REPAIR-LANE-NEEDS-REBUILD', 'repair lane: needs-rebuild', 'TRAIN-MANAGER'],
+    ['L-SHARD-HOST-COLD', 'train.shard-cold-bench', 'TRAIN-MANAGER'],
+    ['L-STALE-HEAD-HOTLOOP', 'train.green-intake-skip', 'TRAIN-MANAGER'],
+    ['L-DOCTOR-BRAIN-TIMEOUT', 'ended at brain', 'COS'],
+    ['L-ACTUATOR-RESERVE-DEFERRED', 'reached for ordinary runs', 'GUARDIAN'],
+    ['L-ORPHAN-SIM-CHILD', 'orphan-sim-child', 'GUARDIAN'],
+    ['L-LLM-WINDOW-RESET-LAG', 'llm.window.reset', 'GUARDIAN'],
+  ];
+  for (const [id, signal, owner] of cases) test(`${id} ← «${signal}» · owner ${owner}`, () => {
+    expect(first(signal)).toBe(id);
+    const r = book.recipes.find(x => x.id === id)!;
+    expect(r.owner).toContain(owner);
+    expect(r.owner).not.toMatch(/^OP\b/u);
+    expect(recipesForSignals(book, [{ source: 'log', value: `x ${signal} y` }]).map(x => x.id)).toContain(id); // a broader neighbour (e.g. L-LAND-TICK «orphan») may share the line
+  });
+});
+
 describe('print paths carry the recipe id', () => {
   const verdict = (kind: string, lever: string): ThroughputVerdict => ({
     at: '2026-11-30T09:00:00.000Z', measured: { lands: 3, greens: 2, targets: { landsPerH: 10, greensPerH: 10 }, ceilingLandsPerH: 6, pipeline: 30 }, chain: 'land',

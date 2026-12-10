@@ -130,3 +130,7 @@ budget:
 levels:
   start: live
   values: [L1, live, off]
+
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
+capabilities:
+  - { verbs: [prescribe, dispatch], domains: [cells, organs, brand, content], doors: [prescribe-front-red, scale-dispatch], kpis: [organ_contract_breaches, capsule_reassignments] }

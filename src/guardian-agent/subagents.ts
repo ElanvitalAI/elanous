@@ -72,10 +72,12 @@ export function dueSubAgents(events: ReadonlySet<WorldEventKind>, lastSpawnAt: R
 
 // ── spawn ledger port (Nexus lease-ledger shape; guardian memory backs it until the Nexus ledger exists) ──────────────
 
-export interface SpawnLine { readonly id: string; readonly agent: SubAgentId; readonly generation: number; readonly by: string; readonly why: string; readonly resource: string; readonly ttlMin: number; readonly at: string; readonly heartbeatAt: string; readonly closedAt?: string; readonly outcome?: string }
+export interface SpawnLine { readonly id: string; readonly agent: SubAgentId; readonly generation: number; readonly by: string; readonly why: string; readonly resource: string; readonly ttlMin: number; readonly at: string; readonly heartbeatAt: string; readonly grantId?: string; readonly closedAt?: string; readonly outcome?: string }
 export interface SpawnLedger {
   open(line: Omit<SpawnLine, 'id' | 'generation' | 'heartbeatAt'>): SpawnLine;
   close(line: SpawnLine, outcome: string, at: string): void;
+  findGrant?(grantId: string): SpawnLine | undefined;
+  getLine?(id: string): SpawnLine | undefined;
   /** lines still open */
   openLines(): SpawnLine[];
 }

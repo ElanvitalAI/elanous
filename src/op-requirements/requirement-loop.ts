@@ -230,17 +230,24 @@ export interface SeedInput {
   delegated?: ReadonlyArray<{ commitmentId: string; msgId: string; text: string; status: string; doneEvidence?: string; wait?: WaitFor; peer?: string }>;
 }
 
+const landRepairPrNumber = (cellId: string): number | undefined => {
+  const match = /^LAND-REPAIR-([1-9]\d*)$/u.exec(cellId);
+  return match ? Number(match[1]) : undefined;
+};
+
 /** Apply facts before deciding whether to continue or route a blocked requirement. */
 export function reconcileP0Closures(store: RequirementStore, facts: P0ClosureFacts, at: string): void {
   const cells = new Map(facts.cells.map(cell => [JSON.stringify([cell.version, cell.id]), cell]));
   for (const r of store.requirements) {
     if (r.source.kind !== 'p0-cell' || isFinal(r)) continue;
     const cell = cells.get(JSON.stringify([r.source.version, r.source.cellId]));
-    if (!cell) continue;
-    if (cell.status === 'green' || cell.status === 'done') {
+    if (cell && (cell.status === 'green' || cell.status === 'done')) {
       closeRequirement(store, r.id, { kind: 'checklist', cellId: cell.id, status: cell.status }, at);
-    } else if (cell.pr !== undefined && facts.mergedPrs.has(cell.pr)) {
-      closeRequirement(store, r.id, { kind: 'pr', number: cell.pr }, at);
+    } else {
+      const pr = cell?.pr ?? landRepairPrNumber(r.source.cellId);
+      if (pr !== undefined && facts.mergedPrs.has(pr)) {
+        closeRequirement(store, r.id, { kind: 'pr', number: pr }, at);
+      }
     }
   }
 }

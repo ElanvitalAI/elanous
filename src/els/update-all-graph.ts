@@ -284,8 +284,12 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
 }
 
 /** The CLI door's text from the wave ledger: the same reason line · summary · table as before ⊕ one line for carried seats. */
+/** RAIL-RELIABILITY-1210: «not done yet» is not «failed» — the rail reads this rc as in-progress (no [RAIL FAIL], no els kick). */
+export const UPDATE_ALL_IN_PROGRESS_RC = 75; // EX_TEMPFAIL
+
 export function renderUpdateAllWave(w: UpdateWave | null, actorOutcome: StepResult | null, cwd: string): { stdout: string; stderr: string; rc: number } {
-  if (actorOutcome?.outcome === 'busy') return { stdout: '', stderr: `els update-all: another update-all run holds the wave (${actorOutcome.detail ?? ''}) — it continues there\n`, rc: 1 };
+  // A second door while a wave runs: that wave owns the migration — in progress, not a failure (12-10 11:40 rail read it as rc 1).
+  if (actorOutcome?.outcome === 'busy') return { stdout: '', stderr: `els update-all: in-progress — another update-all run holds the wave (${actorOutcome.detail ?? ''}) — it continues there\n`, rc: UPDATE_ALL_IN_PROGRESS_RC };
   if (actorOutcome?.outcome === 'refused') return { stdout: '', stderr: `els update-all: rail ledger refused: ${actorOutcome.detail ?? ''}\n`, rc: 1 };
   if (!w) return { stdout: '', stderr: 'els update-all: graph produced no wave ledger\n', rc: 1 };
   const waiting = Object.entries(w.waits);
@@ -295,6 +299,10 @@ export function renderUpdateAllWave(w: UpdateWave | null, actorOutcome: StepResu
   // Older completed waves can record rc 1 for a turn-boundary carry after a successful install.
   const carriedOnly = w.rc === 1 && w.phase === 'waiting' && !w.lock && waiting.length > 0 && !w.reason
     && (w.install === 'updated' || w.install === 'already up to date (skipped)') && !hasFailedRows(w.rows);
+  // A wave still locked with no rc yet (seats carried to graph ticks · the OP baton deferred) is in progress: the graph finishes it.
+  // A failed row or a run reason is still a failure now — only «not finished» becomes in-progress.
+  const inProgress = w.rc == null && !!w.lock && !w.reason && !hasFailedRows(w.rows);
+  if (inProgress) return { stdout: `${stdout}In progress: wave ${w.lock!.runId} continues in graph els-update-all (${railUpdateSummaryLine(w.rows, waiting.length)})\n`, stderr, rc: UPDATE_ALL_IN_PROGRESS_RC };
   return { stdout, stderr, rc: carriedOnly ? 0 : (w.rc ?? 1) };
 }
 

@@ -1,9 +1,39 @@
-// DESIGN-LIVE-PREVIEW-OVERLAY-1 — the real LivePreview overlay on a jsdom page (the Electron webContents stand-in).
+// DESIGN-LIVE-PREVIEW-OVERLAY — the real LivePreview overlay on a jsdom page (the Electron webContents stand-in).
 import { JSDOM } from 'jsdom';
-import { LivePreview } from '../../../../apps/desktop/src/design/live-preview.js';
+import { LivePreview, type StylePatch } from '../../../../apps/desktop/src/design/live-preview.js';
 import type { SimWorldScenario } from '../types.js';
 
+export interface PreviewApplyEvent {
+  type: 'apply';
+  patches: readonly StylePatch[];
+}
+
+/** The only path from a synthetic apply event into the document: the real module. */
+export function handlePreviewEvent(preview: LivePreview, event: PreviewApplyEvent): void {
+  if (event.type !== 'apply') return;
+  preview.apply(event.patches);
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'DESIGN-LIVE-PREVIEW-EVENT',
+  title: 'A synthetic apply event reaches handlePreviewEvent and changes the target document',
+  async run(ctx) {
+    const dom = new JSDOM('<head><style>.target { color: red }</style></head><body><p class="target">text</p></body>');
+    try {
+      const doc = dom.window.document;
+      const color = () => dom.window.getComputedStyle(doc.querySelector('p')!).color;
+      const before = color();
+      const preview = new LivePreview(doc);
+      handlePreviewEvent(preview, { type: 'apply', patches: [{ selector: '.target', properties: { color: 'blue' } }] });
+      const after = color();
+      const ok = before === 'rgb(255, 0, 0)' && preview.state === 'preview' && after === 'rgb(0, 0, 255)';
+      ctx.recorder.event('preview-event', { ok, before, state: preview.state, after });
+      return ok
+        ? { ok: true }
+        : { ok: false, diff: `before ${before} state ${preview.state} after ${after}` };
+    } finally { dom.window.close(); }
+  },
+}, {
   id: 'DESIGN-LIVE-PREVIEW-TOGGLE',
   title: 'Applied patches change computed styles, toggle restores the original, and revert removes the overlay',
   async run(ctx) {

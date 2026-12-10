@@ -8,18 +8,20 @@ import { HandPoolWorld, COST, iso, policy } from '../../ux-sim/sim-world/supervi
 test('midnight simulation: three prior-day hands still running consume today budget and prevent growth', () => {
   const midnight = new Date(2026, 10, 29).getTime();
   const now = midnight + 20 * 3_600_000;
-  // 25 hands at 20:00: 3 opened yesterday 23:00 (20 h today) ⊕ 22 opened 09:00 (11 h) × $1.5 = $90 + $363 = $453 spent ·
-  // the rest of the day (4 h × $1.5 = $6 a hand) for 25 open hands = $150 → $603 committed > the $600 day budget.
+  // 25 hands at 20:00: 3 opened yesterday 23:00 (20 h today) ⊕ 22 opened 00:00 (20 h) × $1.5 = $90 + $660 = $750 spent ·
+  // the burn to midnight (4 h × $1.5 = $6 a hand) for 25 WORKING hands = $150 → $900 committed + one hand > the $900 day budget.
   // Without the carry-over the 3 vanish: $363 + 22 × $6 = $495 → room for more → +4 (one step).
-  const w = new HandPoolWorld(25, now);
+  const w = new HandPoolWorld(0, now);
+  for (let i = 0; i < 25; i++) w.addHand('working', `C-${i}`); // all 25 WORKING → each burns to midnight (pace projection)
   const seats = [...w.hands.keys()];
-  for (const [i, seat] of seats.entries()) w.facts.push({ ts: iso(i < 3 ? midnight - 3_600_000 : midnight + 9 * 3_600_000), type: 'hand', state: 'opened', seat, ref: `pane-${seat}`, source: 'hand-pool' });
+  for (const [i, seat] of seats.entries()) w.facts.push({ ts: iso(i < 3 ? midnight - 3_600_000 : midnight), type: 'hand', state: 'opened', seat, ref: `pane-${seat}`, source: 'hand-pool' });
   for (const minutes of [15, 10, 5, 0]) { w.now = now - minutes * 60_000; w.demand(100); }
   const since = midnight;
   const facts = factsWithCarryover(w.facts, since);
-  const input = { now, policy, costPerHandHourUsd: COST, pool: [...w.hands.values()] };
+  // The day budget is pinned (not the live YAML value — 대표 raises it · 12-10 21:0x 900 → 1200): $900 = the scene's arithmetic above.
+  const input = { now, policy: { ...policy, budgetUsdPerDay: 900 }, costPerHandHourUsd: COST, pool: [...w.hands.values()] };
   const plan = tickFrom({ ...input, facts, events: handUsageEvents(facts) }).plan;
-  expect(plan.spentTodayUsd).toBe(453);
+  expect(plan.spentTodayUsd).toBe(750);
   expect(plan.up).toBe(0);
   expect(plan.blocked).toBe('budget');
   const truncated = w.facts.filter((f) => Date.parse(f.ts!) >= since);

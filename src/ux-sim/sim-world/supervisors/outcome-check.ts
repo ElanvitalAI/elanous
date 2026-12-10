@@ -21,6 +21,8 @@
 // contracts), the silence-watch graph body card through tickAgent (the runtime registers the contract). Literal
 // expectations (OPS-RULES 11) · LLM 0 · no mail outside the universe.
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { setSchedule } from '../../../release-loop/release-schedule.js';
+import { absentCutScheduleFacts, type Facts } from '../../../loops/trigger-facts.js';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, readReadbacks, tick, type IncidentIo, type IncidentNotice } from '../../../kit/incident/index.js';
@@ -30,7 +32,7 @@ import { tickAgent, type ActionResult, type AgentBody, type AgentPorts } from '.
 import { GRAPH_BODY_TICK, readGraphBody } from '../../../loop-agent/v3/graph-body.js';
 import { createFleetAuditBody } from '../../../loop-agent/v3/fleet-audit-kind.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from '../../../loops/trigger-conditions.js';
-import { outcomeIncident } from '../../../loops/trigger-nodes.js';
+import { outcomeIncident, outcomeIncidentIo } from '../../../loops/trigger-nodes.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerRunInput, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -55,7 +57,7 @@ function universe(ctx: SimWorldScenarioContext, part: string) {
   const receipts = new Map<number, string[]>();   // message id → receipt states (a seat «seeing» it)
   const unreadable = new Set<number>();           // message ids whose receipt source cannot be read (no seat-state)
   const json = new Map<string, unknown>();
-  const outside = { unread: 0, lastSeen: null as number | null, facts: {} as Record<string, string | number | boolean | null> };
+  const outside = { unread: 0, lastSeen: null as number | null, facts: {} as Facts };
   const conditions: ConditionProbes = {
     now: () => new Date(clock), watch: async () => null,
     mtimeMs: p => (existsSync(p) ? statSync(p).mtimeMs : null),
@@ -91,7 +93,7 @@ async function runTrigger(ctx: SimWorldScenarioContext, u: U, id: string, end: n
   const fires: number[] = [];
   const vars = { stateRoot: u.stateRoot, seatState: u.seatState };
   const node = (input: Partial<TriggerRunInput>, runId: string) => outcomeIncident({ graphId: id, runId, input, nodeInput: t.nodeInput },
-    { raise: (key, owner, by, severity, detail) => { const r = raise(u.io, { key, owner, by, ...(severity ? { severity } : {}), detail }, u.now()); return { outcome: r.outcome, ...(r.error ? { error: r.error } : {}) }; } });
+    { raise: (key, owner, by, severity, detail) => { const r = raise(outcomeIncidentIo(u.io, t.nodeInput.notify_also), { key, owner, by, ...(severity ? { severity } : {}), detail }, u.now()); return { outcome: r.outcome, ...(r.error ? { error: r.error } : {}) }; } });
   if (ctx.engine === 'legacy') {
     const memo: Record<string, unknown> = {}; const keys = new Set<string>(); let last = -Infinity;
     const expand = (s: string) => s.replaceAll('{stateRoot}', u.stateRoot).replaceAll('{seatState}', u.seatState);
@@ -153,15 +155,18 @@ async function cutAbsent(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   const stuck = ctx.seed % 2 === 1;                                     // odd seeds: 0.3.40 never leaves rehearsal (11-30 04:00)
   const startAt = 2 + 2 * Math.floor(ctx.random() * 4);                 // even seeds: the cut starts at +2..+8 (inside the 10 min)
   const base = { 'release.version': '0.3.40', 'release.cutAt': at(0).toISOString(), 'release.publishAt': at(120).toISOString() };
+  // Exercise the actual no-state-file path, not merely a fabricated rehearsal state.
+  if (stuck) setSchedule('0.3.40', { cutAt: at(0).toISOString() }, 'OP', u.stateRoot);
   const fires = await runTrigger(ctx, u, 'outcome-cut-run-absent', 40, m => {
-    u.outside.facts = { ...base, 'release.graph.state': !stuck && m >= startAt ? 'cut' : 'rehearsal-passed' };
+    u.outside.facts = stuck ? absentCutScheduleFacts(u.stateRoot, u.now()) :
+      { ...base, 'release.graph.state': m >= startAt ? 'cut' : 'rehearsal-passed' };
   });
   ctx.recorder.event('outcome:cut', { fires, sent: u.sent });
   if (!stuck) return fires.length || readIncidents(u.io).length ? fail('cut-started-no-incident', { fires, inc: incidentRows(u) }) : { ok: true };
   if (!same(fires, [10])) return fail('cut-fire-minute', fires);
   const inc = readIncidents(u.io);
   if (inc.length !== 1 || !inc[0]!.key.startsWith('absent:outcome-cut-run-absent@') || inc[0]!.owner !== 'OP' || inc[0]!.meta.severity !== 'P0') return fail('cut-incident', incidentRows(u));
-  if (!same(u.sent.map(s => `${s.m}:${s.kind}:${s.to}`), ['10:mail:OP'])) return fail('cut-mail', u.sent);
+  if (!same(u.sent.map(s => `${s.m}:${s.kind}:${s.to}`), ['10:mail:OP', '10:mail:RELEASE-ROCKET'])) return fail('cut-mail', u.sent);
   return { ok: true };
 }
 

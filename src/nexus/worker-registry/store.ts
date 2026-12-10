@@ -327,6 +327,36 @@ export class WorkerRegistryStore {
     });
   }
 
+  /** STALL-DOOR-CROSS-PROCESS-2 — a remote requester leaves one pending row. The owner process acks it. */
+  enqueueRemoteStop(id: string, who: string, reason: string): { readonly state: 'pending' | 'stopped' } | null {
+    return this.atomic(() => {
+      const row = this.getWorker(id);
+      if (!row || row.actualState === 'done' || row.actualState === 'failed') return null;
+      const existing = this.db.query('SELECT state FROM worker_stop_requests WHERE worker_id = ?').get(id) as { state: 'pending' | 'stopped' } | null;
+      if (existing) return { state: existing.state };
+      this.db.query(`INSERT INTO worker_stop_requests (worker_id, who, reason, state, created_at) VALUES (?, ?, ?, 'pending', ?)`)
+        .run(id, who || 'unknown', (reason || 'unspecified').replace(/\s+/g, ' ').slice(0, 240), nowIso(this.now));
+      return { state: 'pending' as const };
+    });
+  }
+
+  /** The owning process reads its pending remote stops. */
+  pendingRemoteStops(): readonly { readonly workerId: string; readonly who: string; readonly reason: string }[] {
+    return (this.db.query(`SELECT worker_id, who, reason FROM worker_stop_requests WHERE state = 'pending' ORDER BY created_at`).all() as { worker_id: string; who: string; reason: string }[])
+      .map((row) => ({ workerId: row.worker_id, who: row.who, reason: row.reason }));
+  }
+
+  /** The owning process records the stopped ack after its local door stops the worker. */
+  ackRemoteStop(id: string): boolean {
+    return this.atomic(() => this.db.query(`UPDATE worker_stop_requests SET state = 'stopped', acked_at = ? WHERE worker_id = ? AND state = 'pending'`)
+      .run(nowIso(this.now), id).changes === 1);
+  }
+
+  remoteStopState(id: string): 'pending' | 'stopped' | null {
+    const row = this.db.query('SELECT state FROM worker_stop_requests WHERE worker_id = ?').get(id) as { state: 'pending' | 'stopped' } | null;
+    return row?.state ?? null;
+  }
+
   /** WORKER-UNIFY-STALL-DOOR-ONE — a stall claim whose stop did not land goes back to working (updated_at kept: the next sweep retries). */
   releaseStalled(id: string): boolean {
     return this.atomic(() => {

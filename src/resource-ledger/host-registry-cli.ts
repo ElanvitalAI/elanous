@@ -11,6 +11,8 @@
 //   reconcile [--apply] [--json]                    GUARDIAN: registry ⊕ power ↔ cloud census drift (safe heals · power rows with --apply)
 //   record <host> --state <change> --reason r       HOST-CHANGE-RECORD: one machine change (host-change-cli.ts) · changes · react
 //   topics [--json]                                 the YAML topics with the hosts each selector picks now
+//   observe <host> --signal s --ok|--fail [--rc n]  HOST-HEALTH-ONE-WRITER: one observation into the guardian's stream (any observer)
+//   health-tick [--json]                            GUARDIAN: one tick of the one writer of registry health
 // Writers: host-registry.yaml `writers` (GUARDIAN · CROWN · loop:guardian). Anyone else's write lands as a proposal (exit 4).
 import type { Command } from 'commander';
 import type { HostOp, HostWrite, HostWritePlan } from './host-registry.js';
@@ -86,6 +88,34 @@ export function registerHostSubcommands(world: Command): void {
   common(host.command('retire <host>').description('Retire: the host leaves every consumer at once (row kept)')).action(async (name: string, o: Record<string, unknown>) => write('retire', name, o));
   common(host.command('rm <host>').description('Remove: state removed (row kept · retire=never)')).action(async (name: string, o: Record<string, unknown>) => write('rm', name, o));
   common(host.command('restore <host>').description('Back to active')).action(async (name: string, o: Record<string, unknown>) => write('restore', name, o));
+
+  // HOST-HEALTH-ONE-WRITER-GUARDIAN: any observer (shell scripts too — pregate · rail · spot actuator) reports a host observation;
+  // only the guardian's tick turns observations into registry health.
+  host.command('observe <host>').description('Report one host observation to the guardian\'s stream (never writes health) — ssh · push · tailnet · probe · sweep')
+    .requiredOption('--signal <s>', 'ssh · push · tailnet · probe · sweep').option('--ok', 'the host answered').option('--fail', 'the host did not answer')
+    .option('--rc <n>', 'the transport exit code (git 128 · ssh 255)').option('--source <s>', 'who observed (script / organ name)').option('--detail <text>').option('--json')
+    .action(async (name: string, o: { signal: string; ok?: boolean; fail?: boolean; rc?: string; source?: string; detail?: string; json?: boolean }) => {
+      const ob = await import('../kit/host-liveness/observations.js');
+      const { HOST_OBSERVATION_SIGNALS } = await import('./world-ledger-events.js');
+      if (!(HOST_OBSERVATION_SIGNALS as readonly string[]).includes(o.signal)) { console.error(`unknown signal «${o.signal}» (${HOST_OBSERVATION_SIGNALS.join(' · ')})`); process.exitCode = 2; return; }
+      if (!!o.ok === !!o.fail) { console.error('give exactly one of --ok / --fail'); process.exitCode = 2; return; }
+      const rc = o.rc !== undefined ? Number(o.rc) : null;
+      if (rc !== null && !Number.isSafeInteger(rc)) { console.error('--rc must be an integer'); process.exitCode = 2; return; }
+      const row = ob.hostObservation({ host: name, signal: o.signal as never, ok: !!o.ok, rc, source: o.source ?? writer(o as { by?: string }), by: writer(o as { by?: string }), ...(o.detail ? { detail: o.detail } : {}) });
+      const done = ob.recordHostObservations([row]);
+      if (o.json) console.log(JSON.stringify({ recorded: done, row })); else console.log(`${done ? 'recorded' : 'refused'} · ${name} ${row.signal} ${row.ok ? 'ok' : 'fail'}${row.rc !== undefined ? ` rc ${row.rc}` : ''}`);
+      process.exitCode = done ? 0 : 1;
+    });
+  host.command('health-tick').description('GUARDIAN: one tick of the one writer — self-probe silent ⊕ down hosts · judge observations · write registry health · verify · Rx row').option('--json')
+    .action(async (o: { json?: boolean }) => {
+      const ob = await import('../kit/host-liveness/observations.js');
+      const r = ob.liveHostHealthTick(new Date());
+      if (o.json) { console.log(JSON.stringify(r)); return; }
+      console.log(`host-health ${r.at} · probed ${r.probed.join(',') || '-'} · applied ${r.applied.map(t => `${t.host}→${t.to}`).join(',') || '-'} · failed ${r.failed.map(t => `${t.host}→${t.to}`).join(',') || '-'}${r.commonFailure ? ' · COMMON FAILURE hold' : ''}`);
+      for (const t of [...r.applied, ...r.failed]) console.log(`  ${t.host} ${t.from ?? '-'}→${t.to} · ${t.reason}`);
+      for (const h of r.held) console.log(`  held ${h.host} · ${h.why}`);
+      process.exitCode = r.failed.length ? 1 : 0;
+    });
 
   host.command('proposals').description('Proposal / refusal rows (newest first)').option('--host <h>').option('--json')
     .action(async (o: { host?: string; json?: boolean }) => {

@@ -6,7 +6,7 @@ import { LogStore } from '../mss/logging/log-store.js';
 import { listLoops } from '../loops/registry.js';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
 import { parse } from 'yaml';
-import { scanSecretExposures } from './secret-exposure-scan.js';
+import { isLowEntropyIdentifier, loadSecretScanPolicy, scanSecretExposures } from './secret-exposure-scan.js';
 
 const now = new Date('2026-10-03T12:00:00.000Z');
 const version = { released: '0.1.0', dev: '0.1.1', codename: 'test' };
@@ -85,5 +85,41 @@ test('clean and out-of-window logs yield zero candidates; other ledgers scan wit
     ]);
     expect(JSON.stringify(result)).not.toContain('a'.repeat(20));
     expect(JSON.stringify(result)).not.toContain('-----BEGIN PRIVATE KEY-----');
+  } finally { f.close(); }
+});
+
+// SECRET-SCAN-KEY-FALSE-POSITIVE (0.4.11): intake search terms `token:<word-word-word-word>` raised two false OP security reports.
+test('scene: a kebab identifier after token: yields 0 · a real-shaped fake key yields 1 · provider prefixes stay strict', () => {
+  const f = fixture();
+  try {
+    const identifier = 'release-train-land-queue'; // the incident shape: four lowercase words · ~3.4 bit/char · no provider prefix
+    f.logs.insertBatch([{ rec: { ts: now.toISOString(), category: 'intake', event: 'search', data: { patterns: [`token:${identifier}`, `token: ${identifier}.`] } }, surface: 'nexus' }]);
+    expect(scanSecretExposures({}, f.deps).candidates).toEqual([]);
+    expect(isLowEntropyIdentifier(identifier, loadSecretScanPolicy().maxIdentifierEntropy)).toBe(true);
+    // hex/UUID chunks mix letters and digits inside a segment — still a key
+    expect(isLowEntropyIdentifier('550e8400-e29b-41d4-a716-446655440000', 3.8)).toBe(false);
+    const fakeKey = 'Qx7' + 'kP2m'.repeat(4) + 'Zr9tW'; // FAKE fixture, mixed case
+    const fakeGh = 'ghp_' + 'T'.repeat(28); // provider prefix: never relaxed
+    f.logs.insertBatch([{ rec: { ts: now.toISOString(), category: 'fixture', event: 'leak', data: { note: `token=${fakeKey}` } }, surface: 'nexus' }]);
+    const found = scanSecretExposures({}, f.deps).candidates;
+    expect(found.map(c => ({ kind: c.kind, prefix: c.prefix }))).toEqual([{ kind: 'key', prefix: 'Qx7k' }]);
+    expect(JSON.stringify(found)).not.toContain(fakeKey);
+    f.logs.insertBatch([{ rec: { ts: now.toISOString(), category: 'fixture', event: 'gh', data: { note: `token: ${fakeGh}` } }, surface: 'nexus' }]);
+    expect(scanSecretExposures({}, f.deps).candidates.filter(c => c.kind === 'token-prefix')).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test('scene: a decision card last touched before the window is not scanned (no permanent false positive)', () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.root, 'decisions'), { recursive: true });
+    const card = (id: string, at: string) => ({ id, title: 'Bearer ' + 'q'.repeat(20), category: 'other', scqa: { s: 's', c: 'c' }, options: [],
+      recommendation: { skipped: true, reason: 'r' }, raisedBy: { agent: 'fixture' }, status: 'open', history: [{ type: 'raised', at, by: 'fixture' }], raisedAt: at });
+    const old = card('D-20261001-01', new Date(now.getTime() - 86_400_001).toISOString());
+    const fresh = card('D-20261003-02', now.toISOString());
+    appendFileSync(f.decisions.path, JSON.stringify({ type: 'raised', entry: old }) + '\n' + JSON.stringify({ type: 'raised', entry: fresh }) + '\n');
+    expect(scanSecretExposures({}, f.deps).candidates.map(c => c.rowId)).toEqual([fresh.id]);
+    // the window is the policy's — widen it and the old card is back in range
+    expect(scanSecretExposures({}, { ...f.deps, policy: { windowHours: 72, maxIdentifierEntropy: 3.8 } }).candidates.map(c => c.rowId).sort()).toEqual([old.id, fresh.id].sort());
   } finally { f.close(); }
 });

@@ -64,7 +64,7 @@ test('classic dashboard has no root launcher seam and only the shared production
   // #38069 ELN-SELF-TIMER-WATCH · #38186 seat AGENTS.md 적재 · #38006 TURN-ROUTE-PIN — 0.3.29 착지군이
   // 대시보드 내부 계약 모듈(플러그인 경로 어댑터·commitment-ledger·turn-life 사건·seat 부트) 을 참조하게 했다.
   // CLASSIC-TUI-RETIRE-SWEEP ② — next-mail-wake 의 seat-boot seam 을 정본 src/seat/seat-boot-preamble 으로 전환해 목록에서 제거.
-  // #39242 ELN-SEAT-AUTOWAKE-BUDGET — next-mail-wake 의 budget seam 등록 누락 보충: fbd9c03ade 착지가 이 목록을 갱신하지 않아 main known-fail.
+  // #39242 ELN-SEAT-AUTOWAKE-BUDGET — CLASSIC-HELPER-SEAT-AUTOWAKE-BUDGET-2 에서 seat-autowake-budget 을 정본 src/tui-client/ 로 이동해 seam 목록에서 제거.
   // CLASSIC-TUI-RETIRE-SWEEP ① 2단계 — goal-continue 의 turn-outcome-shadow seam 을 정본 src/commitment/turn-outcome-shadow 로 전환해 목록에서 제거.
   // TEST-FAILURE-CLEARING(11-23) — next TUI 의 seat-local-instructions · seat-task-decompose seam 을 정본 src/seat/ 로 전환해 목록에서 제거.
   // self-timer-watch uses src/commitment/ledger.ts, not the dashboard shim.
@@ -73,7 +73,6 @@ test('classic dashboard has no root launcher seam and only the shared production
     'src/repl/index.ts dynamic ../dashboard/plugin-route-adapter.js',
     'src/repl/index.ts dynamic ../dashboard/plugin-route-adapter.js',
     'src/repl/index.ts dynamic ../dashboard/plugin-route-adapter.js',
-    'src/tui-client/next-mail-wake.ts static ../dashboard/input/seat-autowake-budget.js',
   ]);
 }, 60_000); // 출처: #38824 — 스캔 6.8s > bun 기본 5s(부하 호스트 실측) · 저장소 관례 숫자 인자
 

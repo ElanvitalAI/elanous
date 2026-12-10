@@ -117,7 +117,10 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # tick re-gates them inside 7 ticks without flooding the pregate lane the authors' own pregates share.
   # LAND-30-RECEIPT-SUPPLY (대표 12-09 20:3x): the same port now also pregates a ready head with no same-head receipt (173 of 381 ready
   # PRs at 20:2x · GREEN 20/h · trains left with 1.4 cars) — 4 → 8 a tick; the desk room (guardian) still bounds what runs at once.
-  receipt_rehome_per_tick_max: 8
+  # TRAIN-SINGLE-CAR-1210 (12-10 04:5x KST · lands ~15/h · trains of ~1.4 cars): after #44911 (carry by own/focused files) the heads
+  # main really touched still need a re-gate — repair lane 3 h: 15 of 29 «receipt kept» heads had own files changed on main · land
+  # ledger 60 min: 40/100 decisions «re-gate cap 8/tick reached». Desk room 12+ with run headroom (coordinator 04:5x) → 8 → 16 a tick.
+  receipt_rehome_per_tick_max: 16
   # RECEIPT-SOURCE-REGATE (12-06 12:4x · land refusal #1 «Receipt source could not be verified» 110–190/h): the same 12 heads were
   # re-checked by every land tick, train intake and review-waiver run and each check appended one ledger row (one head = 22 rows/h).
   # A (PR · head · verdict) row is written again only after this many minutes — the KPI still sees each stuck head once an hour.
@@ -288,3 +291,6 @@ homeostasis:
       progress: { kind: json, file: last-tick.json, path: at }
       progress_window_min: 30
       recipe: K-TRAIN-MANAGER-DUTY-TICK
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
+capabilities:
+  - { verbs: [land, pin, serialize, park], domains: [land.train, pr.ready, hot-files], doors: [apply-pin, release-pin, serialize-pair, overlap-settle], kpis: [lands_per_hour, hot_file_churn_refusals, land_refusal_top1_cleared_1h, land_ready_but_zero_ticks] }

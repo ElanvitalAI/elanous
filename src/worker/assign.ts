@@ -166,6 +166,13 @@ export function localFleetBatchLiveness(): FleetBatchLiveness {
   };
 }
 
+function isFleetBatchGone(seat: string, batch?: FleetBatchLiveness): boolean {
+  const batchSeat = /^FLEET-BATCH@([^#]+)#([0-9]+)$/.exec(up(seat));
+  if (!batchSeat || !batch || batchSeat[1] !== up(batch.host)) return false;
+  const pid = Number(batchSeat[2]);
+  return pid > 0 && pid <= 0x7fff_ffff && batch.isGone(pid);
+}
+
 export interface StaleLease { readonly lease: CellWriterLease; readonly why: 'holder-gone' | 'holder-idle' }
 
 /**
@@ -184,16 +191,11 @@ export function staleLeases(rows: readonly CellWriterLease[], census: CensusView
   const out: StaleLease[] = [];
   for (const lease of foldLeases(rows).values()) {
     if (lease.endedAt) continue;
-    const batchSeat = /^FLEET-BATCH@([^#]+)#([0-9]+)$/.exec(up(lease.seat));
-    if (batchSeat) {
-      const pid = Number(batchSeat[2]);
-      // Node's process.kill takes a signed 32-bit PID. Only a positive, representable PID identifies one process.
-      if (policy.releaseGoneHolder && batch && batchSeat[1] === up(batch.host)
-        && pid > 0 && pid <= 0x7fff_ffff && batch.isGone(pid)) {
-        out.push({ lease, why: 'holder-gone' });
-      }
+    if (isFleetBatchGone(lease.seat, batch)) {
+      if (policy.releaseGoneHolder) out.push({ lease, why: 'holder-gone' });
       continue;
     }
+    if (/^FLEET-BATCH@([^#]+)#([0-9]+)$/.test(up(lease.seat))) continue;
     const p = byId.get(up(lease.assignment?.worker ?? lease.seat)) ?? byId.get(up(lease.seat));
     const basis = Date.parse(lease.lastReceiptAt ?? lease.startedAt);
     const goneOk = policy.releaseGoneHolder && censusWhole && Number.isFinite(basis) && nowMs - basis > policy.goneGraceMin * MIN;
@@ -447,6 +449,130 @@ export function missionDoor(parts: DoorParts): {
       { nowMs: parts.now(), silenceMin: parts.silenceMin, policy: parts.policy });
     },
   };
+}
+
+export interface RepairCellClaim {
+  readonly pr: number;
+  readonly cell: string;
+  readonly seat: string;
+  readonly startedAt: string;
+  readonly version: string;
+}
+
+export interface RepairClaimReadResult {
+  readonly claims: ReadonlyMap<number, RepairCellClaim>;
+  readonly error?: string;
+}
+
+const REPAIR_CELL_RE = /^LAND-REPAIR-(\d+)$/i;
+
+function isLeaseRow(value: unknown): value is CellWriterLease {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.cell === 'string' && typeof r.version === 'string' && typeof r.seat === 'string'
+    && typeof r.startedAt === 'string'
+    && (r.endedAt === null || typeof r.endedAt === 'string')
+    && (r.lastReceiptAt === null || typeof r.lastReceiptAt === 'string');
+}
+
+/**
+ * Pure reader over nexus cell-writer lease rows: returns currently active `LAND-REPAIR-<PR>` claims,
+ * skipping ended, silence-expired, or confirmed-dead local `fleet-batch@host#pid` leases.
+ */
+export function activeRepairCellClaims(
+  rows: readonly CellWriterLease[],
+  nowMs: number,
+  silenceMin: number,
+  batch: FleetBatchLiveness = localFleetBatchLiveness(),
+): ReadonlyMap<number, RepairCellClaim> {
+  const out = new Map<number, RepairCellClaim>();
+  for (const row of foldLeases(rows).values()) {
+    const match = REPAIR_CELL_RE.exec(row.cell.trim());
+    if (!match) continue;
+    const pr = Number(match[1]);
+    if (!Number.isSafeInteger(pr) || pr <= 0) continue;
+    if (!activeLease([row], row.version, row.cell, nowMs, silenceMin)) continue;
+    if (isFleetBatchGone(row.seat, batch)) continue;
+    const prev = out.get(pr);
+    if (!prev || row.startedAt > prev.startedAt) {
+      out.set(pr, { pr, cell: row.cell.trim().toUpperCase(), seat: up(row.seat), startedAt: row.startedAt, version: row.version });
+    }
+  }
+  return out;
+}
+
+/**
+ * Fail-open reader for live repair lane / land-train callers: reads `<stateRoot>/nexus/cell-writer-leases.jsonl`,
+ * returning active `LAND-REPAIR-<PR>` claims. If the ledger is missing, unreadable, or corrupt, logs one
+ * observation line and returns an empty/fail-open result without throwing.
+ */
+export function readRepairCellClaims(opts?: {
+  readonly stateRoot?: string;
+  readonly leasePath?: string;
+  readonly nowMs?: number;
+  readonly silenceMin?: number;
+  readonly batch?: FleetBatchLiveness;
+  readonly warn?: (line: string) => void;
+}): RepairClaimReadResult {
+  const { join } = require('node:path') as typeof import('node:path');
+  const noteIssue = (line: string): void => {
+    try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('repair-lane', 'repair-lane.claim-ledger-unreadable', { line }); } catch { /* observation is fail-open */ }
+    try { opts?.warn?.(line); } catch { /* fail-open */ }
+  };
+  let leasePath = opts?.leasePath;
+  if (!leasePath) {
+    try {
+      const root = opts?.stateRoot ?? (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
+      leasePath = join(root, 'nexus', 'cell-writer-leases.jsonl');
+    } catch (error) {
+      const line = `claim ledger path unresolved (fail-open): ${error instanceof Error ? error.message : String(error)}`;
+      noteIssue(line);
+      return { claims: new Map(), error: line };
+    }
+  }
+  let silenceMin = opts?.silenceMin;
+  if (silenceMin === undefined) {
+    try {
+      silenceMin = (require('../nexus/cell-writer-lease.js') as typeof import('../nexus/cell-writer-lease.js')).writerLeaseSilenceMin();
+    } catch (error) {
+      const line = `writer lease policy unreadable (fail-open): ${error instanceof Error ? error.message : String(error)}`;
+      noteIssue(line);
+      return { claims: new Map(), error: line };
+    }
+  }
+  if (!existsSync(leasePath)) {
+    const line = `claim ledger missing (fail-open): ${leasePath}`;
+    noteIssue(line);
+    return { claims: new Map(), error: line };
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(leasePath, 'utf8');
+  } catch (error) {
+    const line = `claim ledger unreadable (fail-open): ${leasePath} (${error instanceof Error ? error.message : String(error)})`;
+    noteIssue(line);
+    return { claims: new Map(), error: line };
+  }
+  const rows: CellWriterLease[] = [];
+  let badLines = 0;
+  for (const chunk of raw.split('\n')) {
+    const trimmed = chunk.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isLeaseRow(parsed)) rows.push(parsed);
+      else badLines++;
+    } catch {
+      badLines++;
+    }
+  }
+  const claims = activeRepairCellClaims(rows, opts?.nowMs ?? Date.now(), silenceMin, opts?.batch);
+  if (badLines > 0) {
+    const line = `claim ledger corrupt rows (${badLines} skipped, fail-open): ${leasePath}`;
+    noteIssue(line);
+    return { claims, error: line };
+  }
+  return { claims };
 }
 
 /** Live wiring of the door's shared parts: the nexus lease ledger ⊕ the silence window ⊕ the policy. */

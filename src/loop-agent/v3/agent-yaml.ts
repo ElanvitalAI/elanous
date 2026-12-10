@@ -17,6 +17,7 @@
 // 세 얼굴: 관측 = lint result (errors · warnings · compiled) · `eln loop agent lint <id>` · 판단 근거 = node-kinds.ts (what
 // this install runs) ⊕ org duties ⊕ trigger parser · 수복과 인계 = refusalReport() → L0 mail (deduped by error digest).
 import { loadCosCapacity } from '../../kit/cos-capacity/index.js';
+import { liveOverlayPathFor, mergeOverlayText, readAgentOverlay } from './agent-overlay.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
@@ -27,6 +28,7 @@ import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-c
 import { parseFireSpec, type FireSpec } from '../../kit/fire/index.js';
 import { parseElanResident, type ElanResidentSpec } from '../../kit/elan-resident/spec.js';
 import { parseCapabilities } from '../../kit/actor-resolve/index.js';
+import { parseElanV2Spec, type ElanV2Spec } from '../../kit/elan-memory/index.js';
 import { EXECUTOR, EXECUTOR_TAG, INSTALLED_KITS, SUB_KINDS, nodeKind } from './node-kinds.js';
 import type { SmartAction } from './smart.js';
 import { parseKpiRollup, type RollupSpec } from '../../kit/kpi/rollup.js';
@@ -198,6 +200,8 @@ export interface CompiledAgent {
   readonly workflowText?: string;
   /** DSP-TO-ELAN: `elan:` of a resident Elan (src/kit/elan-resident · self-check ⊕ brain organs wrap the body) · absent = none. */
   readonly elan?: ElanResidentSpec | null;
+  /** ELAN-V2: `v2:` autonomy contract memory hook (`kit:elan-memory.after-outcome`) · absent = legacy non-v2 agent. */
+  readonly v2?: ElanV2Spec | null;
 }
 export interface AgentMemoryConfig {
   readonly subscribeRoles: readonly string[];
@@ -227,7 +231,9 @@ export interface AgentSupervises { readonly graph: string; readonly file: string
  *  `executes` = declared actions the agent runs itself (no proposal waiting on a coordinator) · `undo` = each one's reverse
  *  action · `limits` = the policies that bound it (caps · TTL · grace) · `respectHold` = an active HOLD over the target stops it. */
 export interface AgentAuthority { readonly executes: readonly string[]; readonly undo: Readonly<Record<string, string>>; readonly limits: readonly string[]; readonly respectHold: boolean }
-export interface LintResult { readonly ok: boolean; readonly id: string | null; readonly errors: string[]; readonly warnings: string[]; readonly compiled: CompiledAgent | null; readonly rightsProfile?: string }
+export interface LintResult { readonly ok: boolean; readonly id: string | null; readonly errors: string[]; readonly warnings: string[]; readonly compiled: CompiledAgent | null; readonly rightsProfile?: string;
+  /** AGENT-POLICY-OVERLAY: the live overlay merged into `compiled` (absent = the shipped agent.yaml alone). */
+  readonly overlay?: { readonly path: string; readonly keys: readonly string[] } }
 
 export interface LintEnv {
   readonly parseYaml?: (text: string) => unknown;
@@ -238,6 +244,9 @@ export interface LintEnv {
   /** Override what the install provides (sim: «missing kit» case). */
   readonly installedKits?: readonly string[];
   readonly nodeKindOk?: (kind: string) => boolean;
+  /** AGENT-POLICY-OVERLAY: the live `policies:` overlay merged over the shipped file — undefined = this instance's
+   *  <state>/loop-agents/<id>/agent.overlay.yaml · a path = that file · false = the shipped file alone (gen · parity). */
+  readonly overlayPath?: string | false;
   /** LOOP-AGENT-V5-TASK-MODE: the fleet driver ids a task template's capsule ladder may name · absent = graphs/policies/worker-fleet.yaml. */
   readonly fleetDrivers?: readonly string[];
 }
@@ -303,6 +312,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'diagnosis',
   // ACTOR-RESOLVE: `capabilities` (verbs × domains × doors × KPIs this elan can move · read by src/kit/actor-resolve — validated below)
   'capabilities',
+  // ELAN-V2: `v2` contract block carrying `memory.write_hook` (read by src/kit/elan-memory)
+  'v2',
 ]);
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
@@ -314,6 +325,8 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   // ELAN-V5 S8.e: a top-level key nobody reads (a typo · a field not built yet) used to pass silently — now one warning each.
   for (const k of Object.keys(j)) if (!AGENT_TOP_KEYS.has(k)) warnings.push(`${k}: unknown top-level key — nothing reads it (typo, or a field that is not built)`);
   if (j.capabilities !== undefined) errors.push(...parseCapabilities(j.capabilities).errors);
+  const v2Parsed = parseElanV2Spec(j.v2);
+  if (v2Parsed.errors.length) errors.push(...v2Parsed.errors);
 
   // ── identity ──
   const ident = isObj(j.identity) ? j.identity : {};
@@ -953,6 +966,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     ...(mode === 'task' ? { mode, task, domainPackText, workflowText } : {}),
     ...(memoryConfig ? { memory: memoryConfig } : {}),
     ...(elan ? { elan } : {}),
+    ...(v2Parsed.spec ? { v2: v2Parsed.spec } : {}),
   } : null;
   return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled, ...(rightsProfile ? { rightsProfile } : {}) };
 }
@@ -963,7 +977,20 @@ export function lintAgentDir(dir: string, env: LintEnv = {}): LintResult & { pre
   if (!existsSync(p)) return { ok: false, id: null, errors: [], warnings: [], compiled: null, present: false };
   let text: string;
   try { text = readFileSync(p, 'utf8'); } catch (e) { return { ok: false, id: null, errors: [`unreadable ${AGENT_FILE} — ${e instanceof Error ? e.message : String(e)}`], warnings: [], compiled: null, present: true }; }
-  return { ...lintAgentYaml(text, dir, env), present: true };
+  const shipped = { ...lintAgentYaml(text, dir, env), present: true };
+  // AGENT-POLICY-OVERLAY: shipped ⊕ live overlay, linted as one; a broken overlay is ignored (warning), never half-applied.
+  if (env.overlayPath === false || !shipped.ok) return shipped;
+  let ovPath: string;
+  try { ovPath = env.overlayPath ?? liveOverlayPathFor(dir); } catch { return shipped; }
+  const ov = readAgentOverlay(ovPath);
+  if (!ov.present) return shipped;
+  const ignored = (why: string) => ({ ...shipped, warnings: [...shipped.warnings, `overlay ignored (${ovPath}): ${why}`] });
+  if (ov.errors.length) return ignored(ov.errors.slice(0, 3).join(' · '));
+  const merged = mergeOverlayText(text, ov.policies);
+  if (merged.errors.length) return ignored(merged.errors.slice(0, 3).join(' · '));
+  const r = lintAgentYaml(merged.text, dir, env);
+  if (!r.ok) return ignored(`merged agent.yaml refused — ${r.errors.slice(0, 2).join(' · ')}`);
+  return { ...r, present: true, ...(merged.keys.length ? { overlay: { path: ovPath, keys: merged.keys } } : {}) };
 }
 
 export const kpiOf = (c: CompiledAgent, name: string): AgentKpi | null => c.kpis.find(k => k.name === name) ?? null;

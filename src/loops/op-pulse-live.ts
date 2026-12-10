@@ -196,10 +196,13 @@ export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators 
         }
         // The `els seat` door: runtime / launch command from the seat's registry row (default eln), the canonical seat folder.
         const r = await openSeat(p.seat, stateRoot, (request) => requestEls(elsSocketPath(), request, hands.timeoutSec! * 1000), { ws: p.ws });
-        let pane: string | undefined;
-        try { pane = r.exitCode === 0 ? (JSON.parse(r.message) as { pane?: string }).pane : undefined; } catch { pane = undefined; }
+        let pane: string | undefined; let provider: string | undefined;
+        try {
+          const made = r.exitCode === 0 ? JSON.parse(r.message) as { pane?: string; provider?: unknown } : undefined;
+          pane = made?.pane; provider = typeof made?.provider === 'string' && made.provider ? made.provider : undefined;
+        } catch { pane = undefined; }
         if (!pane) { failed.push(`${p.seat} (${r.message.slice(0, 80)})`); continue; }
-        units.push({ id: pane, host: p.seat }); opened.add(p.seat);
+        units.push({ id: pane, host: p.seat, ...(provider ? { provider } : {}) }); opened.add(p.seat);
       }
       // PR 3/3 — the registry follows the panes just opened (opt-in for the seats this door opened).
       if (opened.size) { const after = await liveElsList(); if (after) { try { syncSeatRegistryFromEls(after.panes, opened, { seatStateRoot: stateRoot }); } catch (e) { failed.push(`registry sync: ${short(e)}`); } } }

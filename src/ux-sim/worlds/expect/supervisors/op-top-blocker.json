@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OBS-STALE-TOPBLOCKER-READY-COUNT-FED": {
+      "expect": "green",
+      "reason": "A 27-hour-old blocker loses its action prompt. When the advanced collector fails, the light refresh appends a new ledger row and updates the overview.",
+      "greenSince": "2026-12-06 OBS-STALE-TOPBLOCKER-READY-COUNT-FED"
+    }
+  }
+}

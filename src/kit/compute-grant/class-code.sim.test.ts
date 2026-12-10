@@ -5,7 +5,8 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { releaseClassSeat } from './cli.js';
+import { classToolsSeat, endClassSession, releaseClassSeat, undoClaudeCodeOnDevice } from './cli.js';
+import { applyClaudeCode, claudeSettingsPath } from './tool-connect.js';
 import { readSeats, redeemCode, releaseSeat, seatBadge } from './client.js';
 import { applyClassLlm, codexConfigPath, codexEnvPath, codexConfigWithClass, codexConfigWithoutClass, undoClassLlm, type CodexSetupDeps } from './codex-setup.js';
 import { LlmKeyError, issueSeatKey, mintSheet, openRouterKeysClient, syncGrantKeys, withdrawKeys, writeSecretFile } from './llm-keys.js';
@@ -433,7 +434,7 @@ describe('CLASS CODE — one official same-day key per seat (COMPUTE-GRANT §9)'
     const one = store2.share(w.grant.id, 1, null).code;
     expect((await w.join('kim', one)).ok).toBe(true);
     expect((await w.join('lee', one)).ok).toBe(false); // the one seat is taken
-    const seat = readSeats(w.seatsPath('kim'))[0]!;
+    const seat = readSeats(w.seatsPath('kim'))[0]!; // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
     const r = await releaseSeat(seat, w.seatsPath('kim'), (u, i) => w.relay.handle(new Request(u, i)));
     expect(r.ok).toBe(true);
     expect(readSeats(w.seatsPath('kim'))).toHaveLength(0);
@@ -445,7 +446,7 @@ describe('CLASS CODE — one official same-day key per seat (COMPUTE-GRANT §9)'
   test('Terra #44227: a release whose key cannot be switched off is not «released» — the seat stays, stopped and tracked', async () => {
     const w = world();
     await w.join('kim');
-    const seat = readSeats(w.seatsPath('kim'))[0]!;
+    const seat = readSeats(w.seatsPath('kim'))[0]!; // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
     const realDisable = w.client.disable;
     w.client.disable = async () => { throw new Error('provider down'); };
     const r = await releaseSeat(seat, w.seatsPath('kim'), (u, i) => w.relay.handle(new Request(u, i)));
@@ -577,6 +578,69 @@ describe('CLASS CODE — one official same-day key per seat (COMPUTE-GRANT §9)'
     expect(relB.ok && !relB.notOwner).toBe(true);
     expect(outB.join('\n')).toContain('removed');
     expect(readSeats(w.seatsPath('kim'))).toEqual([]);
+  });
+
+  test('review r1: `eln grant end` — one key will not switch off → error audit row ⊕ exit 1 · run again → only that key retried, idempotent, exit 0', async () => {
+    const w = world();
+    for (const who of ['a', 'b']) await w.join(who);
+    const dir = mkdtempSync(join(tmpdir(), 'grant-end-'));
+    const auditPath = join(dir, 'audit.jsonl');
+    const stuck = w.or.keys[0]!.hash; // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    let refuse = true;
+    const flaky = openRouterKeysClient(MGMT, { apiBase: API, fetch: async (u: string, i: RequestInit) => (refuse && i.method === 'PATCH' && u.endsWith(`/${stuck}`) ? new Response('busy', { status: 503 }) : w.or.fetch(u, i)) }); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    const lines: string[] = [];
+    const first = await endClassSession({ store: w.store, grantId: w.grant.id, keysClient: async () => flaky, auditPath, out: (x) => lines.push(x) });
+    expect(first.exitCode).toBe(1); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    expect(first.keys).toEqual({ disabled: 1, failed: 1 }); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    expect(lines.join('\n')).toContain('NOT switched off');
+    expect(w.or.keys.filter((k) => !k.disabled).map((k) => k.hash)).toEqual([stuck]);
+    let rows = readFileSync(auditPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.at(-1)).toMatchObject({ event: 'session-end', grant: w.grant.id, outcome: 'error', keysDisabled: 1, keysFailed: 1 }); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    refuse = false;
+    const again = await endClassSession({ store: w.store, grantId: w.grant.id, keysClient: async () => flaky, auditPath });
+    expect(again).toMatchObject({ exitCode: 0, codes: 0, keys: { disabled: 1, failed: 0 } }); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    const third = await endClassSession({ store: w.store, grantId: w.grant.id, keysClient: async () => flaky, auditPath });
+    expect(third).toMatchObject({ exitCode: 0, codes: 0, keys: { disabled: 0, failed: 0 } }); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    rows = readFileSync(auditPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.map((r) => r.outcome)).toEqual(['error', 'ok', 'ok']);
+    expect(w.or.keys.every((k) => k.disabled)).toBe(true);
+    expect((await endClassSession({ store: w.store, grantId: 'nope', keysClient: async () => flaky, auditPath })).exitCode).toBe(1); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('review r1: release cannot undo Claude Code → said, not hidden · the seat goes back · `tools --undo claude-code` then works with no seat', async () => {
+    const w = world();
+    await w.join('kim');
+    const seat = readSeats(w.seatsPath('kim'))[0]!; // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
+    const cd = { ...w.deps('kim'), platform: 'linux' as const, env: {} };
+    applyClaudeCode({ relay: RELAY, token: seat.token, claudeModel: null, owner: seat.grant }, cd);
+    const p = claudeSettingsPath(cd);
+    const good = readFileSync(p, 'utf8');
+    writeFileSync(p, `${good},,`);
+    const f = (u: string | URL | Request, i?: RequestInit) => w.relay.handle(new Request(u, i));
+    const lines: string[] = [];
+    const rel = await releaseClassSeat({ seatsPath: w.seatsPath('kim'), codexDeps: cd, fetch: f, out: (x) => lines.push(x) });
+    expect(rel.ok && rel.claudeCodeError).toContain('not valid JSON');
+    expect(lines.join('\n')).toContain('eln grant tools --undo claude-code');
+    expect(lines.join('\n')).not.toContain(seat.token);
+    expect(readSeats(w.seatsPath('kim'))).toEqual([]);
+    expect(undoClaudeCodeOnDevice({ seatsPath: w.seatsPath('kim'), codexDeps: cd }).ok).toBe(false);
+    writeFileSync(p, good);
+    expect(undoClaudeCodeOnDevice({ seatsPath: w.seatsPath('kim'), codexDeps: cd })).toEqual({ ok: true, message: 'Claude Code settings restored.' });
+    expect(existsSync(p)).toBe(false);
+    expect(undoClaudeCodeOnDevice({ seatsPath: w.seatsPath('kim'), codexDeps: cd })).toEqual({ ok: true, message: 'Claude Code had no class setup.' });
+  });
+
+  test('review r1: `eln grant tools` with several seats picks the relay seat, whatever the order in seats.json', () => {
+    const base = { relay: RELAY, token: 't', from: 'x', jobs: ['llm-key'], until: '2027-01-04', redeemedAt: '2027-01-04', benefit: { kind: 'provider-credential', name: 'n', until: '2027-01-04' } };
+    const llm = (provider: string) => ({ provider, envKey: 'OPENROUTER_API_KEY', profile: 'p', providerId: 'i', model: 'm' });
+    const keySeat = { ...base, grant: 'g_key', seat: 's1', llm: llm('openrouter') };
+    const relaySeat = { ...base, grant: 'g_relay', seat: 's2', llm: llm('openrouter-relay') };
+    const gpuSeat = { ...base, grant: 'g_gpu', seat: 's3', benefit: { kind: 'credits', name: 'n', until: '2027-01-04' } };
+    expect(classToolsSeat([gpuSeat, keySeat, relaySeat])).toEqual({ seat: relaySeat, relay: true });
+    expect(classToolsSeat([relaySeat, keySeat])).toEqual({ seat: relaySeat, relay: true });
+    expect(classToolsSeat([keySeat])).toEqual({ seat: keySeat, relay: false });
+    expect(classToolsSeat([gpuSeat])).toBeNull();
   });
 
   test('GRANT-SEAT-RELEASE-EDGES: seat-file write failure releases the seat on the relay instead of leaving it counted', async () => {

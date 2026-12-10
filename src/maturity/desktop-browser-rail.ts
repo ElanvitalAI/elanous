@@ -84,3 +84,110 @@ export const OLD_DESKTOP_BROWSER_LINE = 'elanous-browser-widget {"kind":"expand"
 export function browserOpenConsoleLines(mainSpeaksCells: boolean): readonly string[] {
   return mainSpeaksCells ? ['elanous-cells open browser'] : ['elanous-cells open browser', OLD_DESKTOP_BROWSER_LINE];
 }
+
+/**
+ * DESKTOP-BROWSER-FULL (polish goal · Figma xq2JyLt9… 13:45 · 11:75 · 대표 12-08) — the rail's 🌐 fills the window with the
+ * browser alone. It is a view over the cells, never a change to them: the person's cells (focus · strip · sizes · grid) are
+ * kept as they were and come back as they were when the previous mode (Chat or Terminal) returns; the browser is the same
+ * BrowserPane view (its tabs stay). Only the rail enters it; each mode's own way to open the browser at the side (the cells'
+ * Browser button · ⌘⇧B · the chat browser widget) is unchanged.
+ */
+export interface BrowserFull {
+  readonly on: boolean;
+  /** The browser has shown docked while full — from then on its closing (or popping out) ends the full view. */
+  readonly sawOpen: boolean;
+}
+export const BROWSER_FULL_OFF: BrowserFull = { on: false, sawOpen: false };
+
+export type BrowserFullEvent =
+  /** `docked`: the browser is already a docked cell with a page (it showed — closing it now ends the full view). */
+  | { readonly kind: 'rail'; readonly docked: boolean }
+  /** Any mode action (Chat · Terminal · Back · Ctrl+` · split · new chat): the previous mode returns. */
+  | { readonly kind: 'mode' }
+  /** Main's report over the cells wire. */
+  | { readonly kind: 'native'; readonly browserOpen: boolean; readonly poppedOut: boolean };
+
+export function browserFullStep(full: BrowserFull, event: BrowserFullEvent): BrowserFull {
+  switch (event.kind) {
+    case 'rail': return full.on ? (event.docked && !full.sawOpen ? { on: true, sawOpen: true } : full) : { on: true, sawOpen: event.docked };
+    case 'mode': return BROWSER_FULL_OFF;
+    case 'native': {
+      if (!full.on) return full;
+      const docked = event.browserOpen && !event.poppedOut;
+      if (docked) return full.sawOpen ? full : { on: true, sawOpen: true };
+      // Closed (⌘⇧B · the cell's ✕) or popped out after it showed: nothing left to fill the window with → back to the mode.
+      // Before it ever showed (main's first answer may still say «closed» while it opens): stay and wait.
+      return full.sawOpen ? BROWSER_FULL_OFF : full;
+    }
+  }
+}
+
+/**
+ * The cells the page lays out while full: the browser alone, focused, in the focus view (an empty or not-yet-open browser
+ * still gets the whole box — its placeholder says «New tab» until a page shows). The person's own cells are not touched.
+ */
+export function browserFullState(state: CellState): CellState {
+  const browser = state.cells.find((c) => c.id === BROWSER_CELL_ID);
+  const { empty: _empty, poppedOut: _poppedOut, ...cell } = browser ?? { id: BROWSER_CELL_ID, kind: 'browser' as const };
+  return { cells: [cell], focus: BROWSER_CELL_ID, companion: null, stripTop: [], view: 'focus', sizes: state.sizes, driving: null };
+}
+
+/**
+ * While full, main's reports still fold into the person's cells (the browser becomes a cell, a closed one leaves) — but the
+ * focus stays where the person left it: the browser that showed up goes to the head of the strip, not into the focus. So
+ * the mode the person returns to has the layout it had (DESKTOP-BROWSER-FULL «레이아웃 보존»).
+ */
+/** The browser is a docked cell with a page right now (what the rail's full view starts from). */
+export function browserDocked(state: CellState | null): boolean {
+  const cell = state?.cells.find((c) => c.id === BROWSER_CELL_ID);
+  return !!cell && !cell.poppedOut && !cell.empty;
+}
+
+export function keepCellsWhileFull(before: CellState, after: CellState): CellState {
+  if (after === before) return after;
+  const has = (id: string | null): id is string => !!id && after.cells.some((c) => c.id === id);
+  if (!has(before.focus) || after.focus === before.focus) return after;
+  const moved = after.focus;
+  return {
+    ...after,
+    focus: before.focus,
+    companion: has(before.companion) ? before.companion : null,
+    stripTop: [...(moved && moved !== before.focus ? [moved] : []), ...after.stripTop.filter((id) => id !== before.focus && id !== moved)],
+  };
+}
+
+/**
+ * DESKTOP-BROWSER-FULL — the full view's browser request until main answers it. Each request has an id unique across
+ * pages (this page's nonce + a counter · «elanous-cells request <id>»); a main that numbers requests echoes the id it last
+ * acted on as `browser.answered` (''= none yet). Only the docked report carrying THIS id ends the request — any number of
+ * «closed» reports before it, an answer left over from another page, or a browser the person opened (⌘⇧B · another id)
+ * never end it early; that last one follows the normal focus rule. Main reports an answer once (then '' again), so a
+ * browser opened after it is never taken for it. An older main (no `answered`) cannot tell answers apart: no focus is
+ * kept for the request there — a late open may take the focus (edge · Terra #44174 r7).
+ */
+export interface FullRequest {
+  /** The outstanding request ids (each rail click before an answer adds one · Terra #44174 r8); the newest is last. */
+  readonly ids: readonly string[];
+}
+
+export function fullRequestStep(req: FullRequest | null, report: { readonly docked: boolean; readonly answered?: string }): { keep: boolean; next: FullRequest | null } {
+  if (!req || req.ids.length === 0) return { keep: false, next: null };
+  if (report.answered !== undefined) {
+    if (report.docked && req.ids.includes(report.answered)) {
+      const ids = req.ids.filter((id) => id !== report.answered);
+      return { keep: true, next: ids.length ? { ids } : null };
+    }
+    return { keep: !report.docked, next: req };
+  }
+  return { keep: false, next: null };
+}
+
+/** One more rail request: its own id, added to the outstanding ones. */
+export function addFullRequest(req: FullRequest | null, id: string): FullRequest {
+  return { ids: [...(req?.ids ?? []), id] };
+}
+
+/** A request id no other page of this desktop shares: a per-page nonce and the page's own counter. */
+export function fullRequestId(nonce: string, n: number): string {
+  return `${nonce}-${n}`;
+}

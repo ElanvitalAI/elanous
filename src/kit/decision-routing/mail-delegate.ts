@@ -6,6 +6,7 @@
 // head (with the usual wrappers `signal:` · `incident:` · `reason:` · `exception:` peeled), then the ✋ reason / cause. First match
 // wins. A first_class kind, an unrouted signal, or an owner that is OP itself → null (it stays an OP decision — conservative).
 import { routeDecision, type DecisionRoute, type DecisionRouting } from './index.js';
+import { DECISION_KIND_REF, DELEGATED_FROM_REF } from './mail-delegate-refs.js';
 
 export interface DelegateInput {
   readonly from: string;
@@ -16,9 +17,7 @@ export interface DelegateInput {
 }
 
 const WRAPPERS = ['signal:', 'incident:', 'reason:', 'exception:', 'cause:'];
-export const DECISION_KIND_REF = 'decision-kind:';
-/** The ref a delegated mail carries back to the seat it left (audit · reopen). */
-export const DELEGATED_FROM_REF = 'delegated-from:';
+export { DECISION_KIND_REF, DELEGATED_FROM_REF } from './mail-delegate-refs.js';
 
 /** The signal candidates of one mail, in the order they are tried. Pure. */
 export function signalCandidates(input: DelegateInput): string[] {

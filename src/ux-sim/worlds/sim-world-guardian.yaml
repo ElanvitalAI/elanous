@@ -3,6 +3,8 @@
 schema: 1
 world: guardian
 scenarios:
+  - id: input-flood-no-self-feedback
+    module: src/ux-sim/sim-world/guardian/scenarios.ts
   - { id: GRD-PATROL-ZOMBIE, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GRD-PATROL-RUN-FAILED, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GRD-PATROL-LOOP-EXC, module: src/ux-sim/sim-world/guardian/scenarios.ts }

@@ -1,6 +1,6 @@
 // LAND-CELL-LINK-ALWAYS sims — seeds 1–5 replay the 11-27 morning merges (bodies as hands wrote them). Fake ports only.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../release-loop/checklist.js';
@@ -136,5 +136,44 @@ describe('seed 5 — backfill and dry run', () => {
     const again = await sweepMainCellLinks(deps(s, w, { since: '2026-11-27T00:00:00Z' }));
     expect(again.rows.find(x => x.pr === 40440)?.action).toBe('linked');
     expect(w.posts).toHaveLength(bf.posted.length); // backfill twice → no repeat line
+  });
+});
+
+describe('seed 6 — CELL-LINK-SWEEP-BUDGET (12-10 02:3x→07:1x: six 45-min land ticks killed inside the sweep)', () => {
+  // the 12-10 scene: each live doneWhen cost 144 s and the cursor was written only at the end, so every killed tick
+  // re-listed the same 100+ merges. Here a slow doneWhen (spin) blows a tiny budget after the first PR.
+  const spin = (ms: number) => { const t = Date.now(); while (Date.now() - t < ms) { /* busy */ } };
+  test('past the budget the sweep stops · cursor = last finished PR · state persisted · close() called · the next wake finishes the tail once', async () => {
+    const s = tmp('mcl-6-');
+    const w: World = {
+      items: [cell('A-ONE'), cell('B-TWO'), cell('C-THREE')],
+      merged: [
+        pr(45001, '2026-11-27T01:00:00Z', { title: 'fix: A-ONE' }),
+        pr(45002, '2026-11-27T01:10:00Z', { title: 'fix: B-TWO' }),
+        pr(45003, '2026-11-27T01:20:00Z', { title: 'fix: C-THREE' }),
+      ],
+      posts: [], attached: [],
+    };
+    let closed = 0;
+    const slow = deps(s, w, { budgetMs: 5, doneWhen: () => { spin(15); return { kind: 'sign' }; }, close: () => { closed++; } });
+    const r1 = await sweepMainCellLinks(slow);
+    expect(r1.deferred).toBe(2);
+    expect(w.attached).toEqual(['A-ONE #45001']);
+    expect(closed).toBe(1);
+    const st = JSON.parse(readFileSync(join(s, 'land-graph', 'cell-link-state.json'), 'utf8')) as { cursor: string; done: Record<string, string> };
+    expect(st.cursor).toBe('2026-11-27T01:00:00Z');
+    expect(Object.keys(st.done)).toEqual(['45001']);
+    // next wake (normal budget): the deferred tail is linked once · #45001 is never re-attached
+    const r2 = await sweepMainCellLinks(deps(s, w, { close: () => { closed++; } }));
+    expect(r2.deferred).toBeUndefined();
+    expect(w.attached).toEqual(['A-ONE #45001', 'B-TWO #45002', 'C-THREE #45003']);
+    expect(closed).toBe(2);
+  });
+  test('a throwing listMerged still closes the ports', async () => {
+    let closed = 0;
+    const w: World = { items: [cell('A-ONE')], merged: [], posts: [], attached: [] };
+    const r = await sweepMainCellLinks(deps(tmp('mcl-6b-'), w, { listMerged: () => { throw new Error('gh down'); }, close: () => { closed++; } }));
+    expect(r.error).toMatch(/list merged failed/u);
+    expect(closed).toBe(1);
   });
 });

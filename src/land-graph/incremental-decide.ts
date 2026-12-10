@@ -224,7 +224,7 @@ export function classifyPrDirtyReason(input: {
   readonly receiptFp: string;
   readonly holdFp: string;
   readonly mainSha: string | null;
-  readonly mainChangedFiles: ReadonlySet<string> | null;
+  readonly mainChangedFiles: ReadonlySet<string> | null | (() => ReadonlySet<string> | null);
   readonly finisherChanged?: boolean;
   readonly forceDirty?: boolean;
   /** LAND-DECIDE-BUDGET-STARVE (12-09 실측: 156 of 291 dirty PRs were «main-touched», 47 of them on a verdict main cannot change):
@@ -245,10 +245,14 @@ export function classifyPrDirtyReason(input: {
   if (input.finisherChanged) return 'finisher-changed';
   if (prev.mainSha !== input.mainSha) {
     if (prev.cls && input.mainIndependent?.has(prev.cls)) return null;
-    if (input.mainSha === null || prev.mainSha === null || input.mainChangedFiles === null) {
+    if (input.mainSha === null || prev.mainSha === null) {
       return 'main-touched-files';
     }
-    if (pr.files.length === 0 || pr.files.some((file) => input.mainChangedFiles!.has(file))) {
+    const changed = typeof input.mainChangedFiles === 'function' ? input.mainChangedFiles() : input.mainChangedFiles;
+    if (changed === null) {
+      return 'main-touched-files';
+    }
+    if (pr.files.length === 0 || pr.files.some((file) => changed.has(file))) {
       return 'main-touched-files';
     }
   }

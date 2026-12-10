@@ -23,4 +23,4 @@ test('STAGE-SLOTS · seeds 1–5 × legacy/graph green', async () => {
     out.push(`${engine}/${seed} ${r.ok ? 'green' : `red ${(r as { reason?: string }).reason} ${(r as { diff: string }).diff}`}`);
   }
   expect(out).toEqual(['legacy/1 green', 'legacy/2 green', 'legacy/3 green', 'legacy/4 green', 'legacy/5 green', 'graph/1 green', 'graph/2 green', 'graph/3 green', 'graph/4 green', 'graph/5 green']);
-});
+}, 120_000); // not-policy: a test-runner bound — 10 seeded runs take ~39 s on msb1 (12-07 · red at bun's 5 s default on main 9497f9c too)

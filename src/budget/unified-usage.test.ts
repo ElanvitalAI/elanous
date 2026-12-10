@@ -115,6 +115,31 @@ describe('collectUnifiedUsage — 계정 행 × 크레딧 축 × 구독 축', ()
     expect(team.status === 'error' && team.detail).toContain('account import team');
   });
 
+  it('CODEX-USAGE-MIRROR-HOME — a named account with no recorded home is ✗ «home unknown», never the default account\'s numbers under its name', async () => {
+    // 12-10 hand hosts: third had no row in the store its home was read from, so its fetch ran against the default home
+    //   and the row said «third 100%» (the default account's weekly) while HQ read third at 26%.
+    const homes: string[] = [];
+    const report = await collectUnifiedUsage({
+      listCodexAccounts: () => [
+        { name: 'default', storeKey: 'openai-codex' },
+        { name: 'team', storeKey: 'openai-codex:team' },
+        { name: 'third', storeKey: 'openai-codex:third' },
+      ],
+      loadCodexHome: (key) => key === 'openai-codex:team' ? '/mirror/codex-accounts/team' : undefined,
+      codexHomeExists: () => true,
+      fetchCodex: async (opts) => { homes.push(opts.codexHome ?? '(default)'); return opts.codexHome ? codexSnap(76, 24) : codexSnap(100, 0); },
+      codexHomeSignals: () => [],
+      fetchGrok: async () => grokOk(),
+      resolveGrokCredential: () => GROK_CREDENTIAL,
+    });
+    const codex = report.rows.filter((r) => r.provider === 'codex');
+    expect(codex.map((r) => [r.accountName, r.credits.status])).toEqual([['default', 'ok'], ['team', 'ok'], ['third', 'error']]);
+    // third is never fetched through the default home (that read printed the default account's 100% as «third»)
+    expect(homes).toEqual(['(default)', '/mirror/codex-accounts/team']);
+    const third = codex[2]!.credits;
+    expect(third.status === 'error' && third.detail).toContain('codexHome unknown for third');
+  });
+
   it('계정이 하나뿐이면 하나뿐임이 값으로 보인다', async () => {
     const report = await collectUnifiedUsage({
       listCodexAccounts: () => [{ name: 'default', storeKey: 'openai-codex' }],

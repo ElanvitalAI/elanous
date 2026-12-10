@@ -47,8 +47,12 @@ export function operatorMemo(note: string): string {
 /** REPAIR-LANE-DIVERT-NOT-LOST: a diverted car stays in `hq-lane.queue` until repaired (`newHead`) or updated (`unrepairable`). */
 export const isRepairParkedNote = (note: string): boolean => /\bparked:\s*repair-lane\b/i.test(note);
 
+/** The head parked by the repair lane — the `head=` after `parked: repair-lane`, not an older memo `head=` before it.
+ *  A line with no park marker keeps the first-token read. An unrepairable note puts `head=` at the tail and is still read. */
 export function repairParkedHead(note: string): string | null {
-  return note.match(/(?:^|\s)head=([a-f0-9]{12,40})\b/i)?.[1] ?? null;
+  const parked = note.match(/\bparked:\s*repair-lane\b([\s\S]*)$/i);
+  const scope = parked?.[1] ?? note;
+  return scope.match(/(?:^|\s)head=([a-f0-9]{12,40})\b/i)?.[1] ?? null;
 }
 
 function prefixNote(stackParent?: number, p0?: boolean, memo?: string): string {
@@ -57,13 +61,15 @@ function prefixNote(stackParent?: number, p0?: boolean, memo?: string): string {
 }
 
 /** Build a `parked: repair-lane head=<sha>` note preserving p0 / stack / memo while keeping `head=<sha>` intact inside 200 chars. */
-export function formatRepairParkedNote(head: string, why: string, opts: { stackParent?: number; p0?: boolean; memo?: string; unrepairable?: string } = {}): string {
+export function formatRepairParkedNote(head: string, why: string, opts: { stackParent?: number; p0?: boolean; memo?: string; unrepairable?: string; label?: 'unrepairable' | 'needs-rebuild' } = {}): string {
   const cleanWhy = why.replace(/\s+/g, ' ').trim();
+  // REPAIR-LANE-STOP-AFTER-N: `parked: repair-lane needs-rebuild: …` — still a repair-lane park (the train skips it) under its own word
+  const word = opts.label ?? 'unrepairable';
   const tail = opts.unrepairable
-    ? `parked: repair-lane unrepairable: ${opts.unrepairable.replace(/\s+/g, ' ').trim()} head=${head}`
+    ? `parked: repair-lane ${word}: ${opts.unrepairable.replace(/\s+/g, ' ').trim()} head=${head}`
     : `parked: repair-lane head=${head}${cleanWhy ? ` (${cleanWhy})` : ''}`;
   const headToken = `head=${head}`;
-  const marker = opts.unrepairable ? `parked: repair-lane unrepairable: ` : `parked: repair-lane ${headToken}`;
+  const marker = opts.unrepairable ? `parked: repair-lane ${word}: ` : `parked: repair-lane ${headToken}`;
   const pre = prefixNote(opts.stackParent, opts.p0, opts.memo);
   if (pre.length + tail.length <= 200) return pre + tail;
   const maxPre = Math.max(0, 200 - marker.length - headToken.length - 12);
@@ -76,14 +82,14 @@ export function formatRepairParkedNote(head: string, why: string, opts: { stackP
     return (compactPre + core + suffix).slice(0, 200);
   }
   const suffix = ` ${headToken}`;
-  const reasonBudget = Math.max(0, budget - 'parked: repair-lane unrepairable: '.length - suffix.length);
+  const reasonBudget = Math.max(0, budget - marker.length - suffix.length);
   const reasonPart = opts.unrepairable.replace(/\s+/g, ' ').trim().slice(0, reasonBudget);
-  return `${compactPre}parked: repair-lane unrepairable: ${reasonPart}${suffix}`.slice(0, 200);
+  return `${compactPre}${marker}${reasonPart}${suffix}`.slice(0, 200);
 }
 
 export type RepairQueueUpdate =
   | { pr: number; kind: 'repaired'; oldHead: string; newHead: string; why?: string }
-  | { pr: number; kind: 'unrepairable'; head: string; why: string };
+  | { pr: number; kind: 'unrepairable'; head: string; why: string; label?: 'unrepairable' | 'needs-rebuild' };
 
 /** Replace `parked: repair-lane` lines on repair outcome (`repaired` → new head, `unrepairable` → reason). */
 export function reconcileRepairQueue(
@@ -92,6 +98,14 @@ export function reconcileRepairQueue(
 ): number {
   if (!updates.length) return 0;
   const byPr = new Map(updates.map((u) => [u.pr, u]));
+  // REPAIR-LANE-STOP-AFTER-N: a needs-rebuild head parks its line even when the line was not repair-parked yet (the train would
+  // otherwise board a head the lane gave up on) — unless the line names another head (the author pushed a new one).
+  const touches = (note: string, u: RepairQueueUpdate): boolean => {
+    if (u.kind === 'repaired' || isRepairParkedNote(note)) return true;
+    if (u.label !== 'needs-rebuild') return false;
+    const h = repairParkedHead(note);
+    return !h || u.head.startsWith(h) || h.startsWith(u.head);
+  };
   const nextNote = (existing: string, u: RepairQueueUpdate): string | null => {
     const p0 = isP0Line({ pr: u.pr, note: existing });
     const stackParent = stackParentOf(existing) ?? undefined;
@@ -102,7 +116,7 @@ export function reconcileRepairQueue(
       if (!isRepairParkedNote(existing) && parked === u.newHead) return null;
       return retryNote(`requeued: repaired head=${u.newHead}`, stackParent, p0, memo);
     }
-    const desired = formatRepairParkedNote(u.head, u.why, { stackParent, p0, memo, unrepairable: u.why });
+    const desired = formatRepairParkedNote(u.head, u.why, { stackParent, p0, memo, unrepairable: u.why, ...(u.label ? { label: u.label } : {}) });
     return existing === desired ? null : desired;
   };
   let updated = 0;
@@ -117,7 +131,7 @@ export function reconcileRepairQueue(
         const u = Number.isSafeInteger(pr) ? byPr.get(pr) : undefined;
         if (!u) return raw;
         const note = idx >= 0 ? line.slice(idx + 1) : '';
-        if (!isRepairParkedNote(note) && u.kind !== 'repaired') return raw;
+        if (!touches(note, u)) return raw;
         const replacement = nextNote(note, u);
         if (replacement === null) return raw;
         changed = true;
@@ -132,7 +146,7 @@ export function reconcileRepairQueue(
   const replacements: QueueLine[] = [];
   for (const row of current) {
     const u = byPr.get(row.pr);
-    if (!u || (!isRepairParkedNote(row.note) && u.kind !== 'repaired')) continue;
+    if (!u || !touches(row.note, u)) continue;
     const replacement = nextNote(row.note, u);
     if (replacement === null) continue;
     replacements.push({ pr: row.pr, note: replacement });
@@ -221,6 +235,9 @@ export interface ServeDeps {
     hold?: { head: string } }[] }>;
   runTrain(cars: readonly Car[]): Promise<TrainRunResult>;
   ledger(event: Record<string, unknown>): void;
+  /** REVIEW-HOLD-PARK-DEDUPE: pr → `head|why` of the intake review holds the previous serve process left parked (lastIntakeHolds
+   *  over the train ledger tail) — a restart re-reading the same hold on the same head writes `train.park-renew`, not `train.parked`. */
+  recentHolds?(): ReadonlyMap<number, string>;
   wait(ms: number): Promise<void>;
   /** clock for park backoffs (sims) · live = Date.now */
   now?(): number;
@@ -260,6 +277,8 @@ export interface ServeDeps {
   /** At a tick or pick boundary, a pending upgrade retires this scheduler.
    * Without a managed handoff, the caller restarts after the drain. */
   upgrade?: { pending(): { from: string; to: string } | null; restart(extra?: Record<string, unknown>): void };
+  /** TRAIN-SERVE-STALL-WATCHDOG: after the `train.serve-stall` row and the requeue · live (absent) = exit 75 (launchd KeepAlive restarts). */
+  onStall?(row: Record<string, unknown>): void;
 }
 
 /** LAND-NO-SPIN (b): one strike for car `pr` · past repeat_n a `train.loop-backoff` row · the ONE card at repeat_n. Returns the
@@ -421,6 +440,24 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   return train;
 }
 
+const HOLD_PREFIX = 'review hold (queued): ';
+/** The train ledger (text, a tail is enough) → pr → `head|why` of each PR's last intake review hold still standing: a
+ *  `train.parked`/`train.park-renew` row with the hold prefix sets it · a `train.unpark` on another head or a `train.unpark-drop` clears it. */
+export function lastIntakeHolds(ledgerText: string): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const line of ledgerText.split('\n')) {
+    if (!line.includes('"train.park') && !line.includes('"train.unpark')) continue;
+    let r: Record<string, unknown>;
+    try { r = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+    if (typeof r.pr !== 'number') continue;
+    // a backoff re-read unparks on the same head (the hold may stand again → renew) · a new head or a drop ends it
+    if (r.event === 'train.unpark-drop' || (r.event === 'train.unpark' && !(out.get(r.pr) ?? '').startsWith(`${String(r.head)}|`))) { out.delete(r.pr); continue; }
+    if ((r.event === 'train.parked' || r.event === 'train.park-renew') && typeof r.head === 'string' && typeof r.why === 'string'
+      && r.why.startsWith(HOLD_PREFIX)) out.set(r.pr, `${r.head}|${r.why.slice(HOLD_PREFIX.length)}`);
+  }
+  return out;
+}
+
 /** Keep up to intake.workers trains in flight until stop() (live: forever). */
 export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Promise<{ trains: number; landed: number[]; culprits: number[]; requeued: number[]; parked: number[]; cards: number[]; upgrade?: { from: string; to: string } }> {
   const busyFiles = new Set<string>(); const busyPrs = new Set<number>();
@@ -428,6 +465,8 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
   // Parked cars remain in the queue, excluded from picks until their hold expires or a new head is resolved.
   const parked = new Map<number, { head: string; why: string; until?: number; transport?: boolean; stackParent?: number; p0?: boolean; memo?: string; /** still a line in the queue file (an intake review hold) */ queued?: boolean; intakeHold?: boolean }>();
   const transportHolds = new Map<number, number>();
+  /** pr → `head|why` of its last intake review hold (the same hold re-read after a backoff is a renew, not a new park) */
+  const intakeHeld = new Map<number, string>(deps.recentHolds?.() ?? []);
   const earlyReadback = new Set<string>();
   const now = deps.now ?? (() => Date.now());
   // Smart-merge runs in flight (not trains: they hold no worker) · the head each PR was last sent with (one try per head).
@@ -565,14 +604,49 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       for (const pr of handled ?? []) parked.delete(pr);
     } catch (e) { deps.ledger({ event: 'train.green-intake-error', error: String(e) }); }
   };
+  // TRAIN-SERVE-STALL-WATCHDOG (12-10 05:47 KST HQ Wi-Fi drop: the worker sat 2h8m on one await that never settled — no socket · no
+  // child · main thread idle in kevent · 0 lands · only a hand kill brought it back). Every await of the loop beats first (progress ⊕
+  // the stage it now waits on); an unref'd timer outside the loop sees a beat older than intake.stall_sec with no train in flight →
+  // cars held only in memory go back to the queue file (the upgrade-restart requeue) → one `train.serve-stall` row → exit 75 (launchd
+  // KeepAlive). A refused requeue stays (exiting would lose those cars) and tries again on the next check.
+  // 세 얼굴: 관측 = train.jsonl `train.serve-stall` (stage · quietSec) · 판단 근거 = beat age ⊕ intake.stall_sec ⊕ inFlight 0 ·
+  //          수복과 인계 = requeue ⊕ exit 75 → a fresh serve re-reads the queue file · TRAIN-MANAGER reads the stage.
+  let beatAt = Date.now(); let stage = 'start'; let stalled = false;
+  const beat = (at: string) => { beatAt = Date.now(); stage = at; };
+  const stallMs = (policy.intake.stallSec ?? 0) * 1000;
+  // a one-shot timer re-armed per check (not a resident setInterval — SETINTERVAL-HIDDEN-SCHED-RATCHET) · unref'd · cleared on return
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const everyMs = Math.max(50, Math.min(stallMs / 4, 30_000));
+  const arm = () => { watchdog = setTimeout(check, everyMs); (watchdog as { unref?: () => void }).unref?.(); };
+  function check(): void {
+    if (stalled) return;
+    const quietMs = Date.now() - beatAt;
+    if (inFlight.size || quietMs < stallMs) { arm(); return; }
+    const back = [...parked].filter(([, p]) => !p.queued).map(([pr, p]) => ({ pr, note: retryNote(`requeued: serve stall-restart (was parked: ${p.why})`, p.stackParent, p.p0, p.memo) }));
+    try { deps.queue.requeue(back); } catch (e) {
+      deps.ledger({ event: 'train.serve-stall-requeue-error', stage, prs: back.map((b) => b.pr), error: String(e).slice(0, 300) });
+      arm();
+      return;
+    }
+    for (const b of back) parked.delete(b.pr);
+    stalled = true;
+    const row = { event: 'train.serve-stall', stage, quietSec: Math.round(quietMs / 1000), stallSec: stallMs / 1000, requeued: back.map((b) => b.pr),
+      repairing: [...repairing], next: { owner: 'TRAIN-MANAGER', action: `exit 75 → launchd restart · find the await at «${stage}» that never settled` } };
+    deps.ledger(row);
+    (deps.onStall ?? (() => process.exit(75)))(row);
+  }
+  if (stallMs > 0) arm();
   let retirement: UpgradePending | null = null;
+  try {
   for (;;) {
+    beat('tick');
     let picked = false;
     // tick boundary (and between two picks, below): where an upgrade is noticed (a train · a land · a push · a repair is never cut)
     let upgrade: UpgradePending | null = retirement;
     try { upgrade ??= deps.upgrade?.pending() ?? null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
     if (upgrade) {
       if (deps.handoff && !retirement) {
+        beat('handoff-release');
         const accepted = await deps.handoff.release(upgrade, {
           files: [...busyFiles],
           prs: [...new Set([...busyPrs, ...repairing, ...parked.keys()])],
@@ -592,6 +666,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
           return { ...sum, upgrade };
         }
         // the queue file refused: exiting would lose these cars — stay draining, try again next tick
+        beat('drain-requeue-wait');
         await deps.wait(policy.intake.idleSec * 1000);
         continue;
       }
@@ -612,35 +687,47 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
         deps.handoff.update({ files: [...busyFiles], prs: [...new Set([...busyPrs, ...repairing, ...parked.keys()])] });
       }
       // draining: no new boarding · no new repair · no stack release — wait for what is in flight
+      beat('drain-wait');
       if (inFlight.size) await Promise.race([...inFlight, deps.wait(policy.intake.idleSec * 1000)]);
       else await deps.wait(policy.intake.idleSec * 1000);
       continue;
     }
     deps.handoff?.intake();
+    beat('intake');
     await intake();
     try { deps.stacks?.(new Set(deps.handoff?.reserve().prs)); } catch (e) { deps.ledger({ event: 'train.stack-error', error: String(e).slice(0, 300) }); }
+    beat('unpark');
     try { await unpark(); } catch (e) { deps.ledger({ event: 'train.unpark-error', error: String(e).slice(0, 300) }); }
     try { kickRepairs(); } catch (e) { deps.ledger({ event: 'train.repair-error', error: String(e).slice(0, 300) }); }
     let upgradeSeen = false;
     while (inFlight.size < policy.intake.workers) {
       // Let the event loop breathe before each pick (12-04 14:2x live: resolve is synchronous git and a conflict-only train
       // settles in microtasks, so back-to-back picks never yielded — finished shard children sat unreaped 6+ min, checks stalled).
+      beat('pick-yield');
       await new Promise<void>((r) => setImmediate(r));
       // SERVE-UPGRADE-PICK-LOOP (12-07 13:26 live: 10+ min after a new install, 0 upgrade rows): with a long queue, trains finish
       // while the next pick resolves, so inFlight never reaches `workers` and the pick loop never returned to the tick top — the
       // upgrade was never asked. Between two picks is a tick boundary too (nothing boarding · no land is cut): ask here as well.
       try { upgradeSeen = (deps.upgrade?.pending() ?? null) !== null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
       if (upgradeSeen) break;
+      beat('intake');
       await intake();
       const priority = new Set<number>(); const memos = new Map<number, string>();
       const reserved = deps.handoff?.reserve();
       const files = reserved?.files.length ? new Set([...busyFiles, ...reserved.files]) : busyFiles;
+      beat('pick');
       const train = await pickTrain(deps, policy, files, new Set([...busyPrs, ...parked.keys(), ...(reserved?.prs ?? [])]), (h) => {
         if (parked.has(h.pr)) return;
         const until = now() + policy.intake.holdBackoffSec * 1000;
         parked.set(h.pr, { head: h.head, why: h.why.slice(0, 120), until, queued: true, intakeHold: true });
         sum.parked.push(h.pr);
-        deps.ledger({ event: 'train.parked', pr: h.pr, head: h.head, why: `review hold (queued): ${h.why.slice(0, 160)}`, until: new Date(until).toISOString() });
+        // REVIEW-HOLD-PARK-DEDUPE (12-10): the backoff re-read finding the same hold on the same head is not a new refusal —
+        // #44321 · #44630 wrote a fresh `train.parked` every 10 min for hours and the landing audit ranked «review-hold» #1.
+        // The first park of a PR@head@why is `train.parked`; each re-read that finds it unchanged is `train.park-renew`.
+        const key = `${h.head}|${h.why.slice(0, 160)}`;
+        const renew = intakeHeld.get(h.pr) === key;
+        intakeHeld.set(h.pr, key);
+        deps.ledger({ event: renew ? 'train.park-renew' : 'train.parked', pr: h.pr, head: h.head, why: `${HOLD_PREFIX}${h.why.slice(0, 160)}`, until: new Date(until).toISOString() });
       }, (lines) => {
         for (const line of lines) {
           if (isP0Line(line)) priority.add(line.pr);
@@ -655,12 +742,15 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     // stop() is asked only when nothing is in flight (a finishing train may requeue cars).
     if (!inFlight.size && deps.stop?.()) return sum;
     if (picked && inFlight.size && inFlight.size < policy.intake.workers) {
+      beat('in-flight');
       await Promise.race([...inFlight, new Promise<void>((r) => setImmediate(r))]);
       if (!inFlight.size && deps.stop?.()) return sum;
     }
     const wake = deps.handoff ? [deps.handoff.wake] : [];
     const full = inFlight.size >= policy.intake.workers;
     if (!full || deps.handoff || deps.greenIntake) wake.push(deps.wait(policy.intake.idleSec * 1000));
+    beat('idle-wait');
     if (inFlight.size || wake.length) await Promise.race([...inFlight, ...wake]);
   }
+  } finally { stalled = true; if (watchdog) clearTimeout(watchdog); }
 }

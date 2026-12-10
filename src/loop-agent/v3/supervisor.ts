@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { goalYamlParity } from './card-gen.js';
 import type { AgentCard } from '../card.js';
 import { cardsRoot } from '../card.js';
-import { tickAgent, type AgentBody, type AgentPorts, type ShellSmart, type TickGraph, type TickReport, type TickStep } from '../runtime.js';
+import { tickAgent, type AgentBody, type AgentPorts, type ShellSmart, type TickGraph, type TickReport, type TickStep, type V2TickHookOption } from '../runtime.js';
 import { lintAgentDir, refusalReport, supervisorSeat, type AgentMemoryConfig, type AgentSoul, type CompiledAgent, type LintResult } from './agent-yaml.js';
 import { smartConfig } from './smart.js';
 import { nodeKind } from './node-kinds.js';
@@ -15,12 +15,16 @@ import { createWorkerWatchBody, liveWorkerWatchDeps, type WorkerWatchDeps } from
 
 /** `opts.parity` (lint CLI · rail · OP world card): also refuse a goal.yaml that is not what agent.yaml generates. The tick
  *  path leaves it off — agent.yaml is the truth; a stale fallback card must not stop the agent (it is a lint failure). */
-export function lintSupervisor(id: string, root = cardsRoot(), opts: { parity?: boolean } = {}): LintResult & { present: boolean } {
-  const r = lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers') });
+export function lintSupervisor(id: string, root = cardsRoot(), opts: { parity?: boolean; overlayPath?: string | false } = {}): LintResult & { present: boolean } {
+  // AGENT-POLICY-OVERLAY: the installed tree reads this instance's live overlay; another tree (a sim copy) only the one it names
+  const overlayPath = opts.overlayPath !== undefined ? opts.overlayPath : root === cardsRoot() ? undefined : false;
+  const r = lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers'), ...(overlayPath !== undefined ? { overlayPath } : {}) });
   if (!opts.parity || !r.ok || !r.compiled?.card) return r;
-  // YAML-SUPERVISORS-RUNTIME: goal.yaml is generated from agent.yaml — a hand edit (drift) is a second definition
+  // YAML-SUPERVISORS-RUNTIME: goal.yaml is generated from the SHIPPED agent.yaml — a hand edit (drift) is a second definition
+  // (the live overlay never touches goal.yaml: parity is judged on the shipped file)
+  const shipped = r.overlay ? lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers'), overlayPath: false }).compiled : r.compiled;
   const gp = join(root, id, 'goal.yaml');
-  const parity = goalYamlParity(r.compiled, existsSync(gp) ? readFileSync(gp, 'utf8') : null);
+  const parity = shipped ? goalYamlParity(shipped, existsSync(gp) ? readFileSync(gp, 'utf8') : null) : [];
   return parity.length ? { ...r, ok: false, errors: [...r.errors, ...parity], compiled: null } : r;
 }
 
@@ -73,6 +77,8 @@ export interface SupervisorDef {
   readonly elanKpiMaxAgeMin?: number;
   /** OP-PHASE: the policy name the card's KPI target reads ($policies.<name>) — a phase knob on it moves the target too. */
   readonly kpiRef?: string | null;
+  /** ELAN-V2: `v2.memory.write_hook` spec (when declared in `agent.yaml`, else explicit non-v2 report state). */
+  readonly v2?: V2TickHookOption | null;
 }
 
 /** OP-PHASE (구독 확장 · 대표 12-01 «가속 → 국면»): the card numbers that cardFromCompiled froze from the base policies (rights
@@ -109,6 +115,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
     elan: r.compiled.elan ?? null,
     ...(r.compiled.elan?.contract ? { elanKpis: r.compiled.kpis, elanKpiMaxAgeMin: r.compiled.policies.elan_kpi_max_age_min ?? 60 } : {}), // not-policy: fallback = guardian's elan_kpi_max_age_min when an agent names none
     kpiRef: (r.compiled.kpis.find(k => k.name === (r.compiled?.card?.controlKpi ?? card.kpi.name)) ?? r.compiled.kpis[0])?.ref ?? null,
+    v2: r.compiled.v2 ? { hasV2Block: true, writeHook: r.compiled.v2.memory.writeHook } : { hasV2Block: false, writeHook: null },
   };
 }
 
@@ -143,7 +150,7 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
       ports.elanOrgans([def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${tickCard.goal}`].filter(Boolean).join('\n')))
     : body;
   const watchBody = def.workers ? createWorkerWatchBody(elanBody, def.workers, workerWatch ?? liveWorkerWatchDeps(tickCard, ports, (await import('../live.js')).liveStateRoot())) : elanBody;
-  const report = await tickAgent(tickCard, watchBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
+  const report = await tickAgent(tickCard, watchBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}), ...(def.v2 ? { v2: def.v2 } : {}) });
   phase?.finish();
   return { def, report };
 }

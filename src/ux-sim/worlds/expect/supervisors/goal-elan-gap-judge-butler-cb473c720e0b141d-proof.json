@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-JUDGE-BUTLER-CB473C720E0B141D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10 ELAN-GAP-JUDGE-BUTLER-CB473C720E0B141D (this PR)",
+      "reason": "A 170m-stale judge-butler graph declines capsule-scale; the Elan table offers judge-butler-graph-refresh, the queued pick walks the graph and writes a fresh receipt, and the next table no longer names judge-butler-graph-refresh (C1, E1, U1)"
+    }
+  }
+}

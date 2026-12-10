@@ -32,8 +32,8 @@ describe('policy (graphs/policies/stage-slots.yaml)', () => {
     expect([l.start, l.floor, l.ceiling, l.waitPerSlotUp, l.sustainMin, l.stepUp, l.conflictRateDown, l.conflictWindowMin, l.conflictMinAttempts, l.stepDown, l.cooldownMin, l.signalMaxAgeMin, l.ghMinShareLeft])
       .toEqual([4, 1, Infinity, 2, 5, null, 0.3, 30, 3, null, 5, 12, 0.2]);
     expect(l.conflictClasses).toEqual(['unmerged-conflict']);
-    expect(Object.values(l.remoteLane!)).toEqual(['tsc', null, null, 0.25, 1, 'P2']); // route_purpose · slots_per_host (measured) · headroom (live fills) · unmeasured_cpu_share · min_open_hosts · incident_severity
-    expect([l.silence, l.behind, l.perReviewerSlots]).toEqual([{ incidentAfterMin: 15, owner: 'TRAIN-MANAGER', severity: 'P2' }, { gapRatio: 0.5, waitPerSlotUp: 1, target: 'lands_per_hour', holdDown: true }, null]);
+    expect(Object.values(l.remoteLane!)).toEqual(['tsc', null, null, 0.25, 'capacity', null, 1, 'P2']); // route_purpose · slots_per_host (measured) · headroom (live fills) · unmeasured_cpu_share · room_basis (LAND-SLOTS-CAPACITY-ROOM) · overload line (live fills) · min_open_hosts · incident_severity
+    expect([l.silence, l.behind, l.perReviewerSlots]).toEqual([{ incidentAfterMin: 15, owner: 'TRAIN-MANAGER', severity: 'P2' }, { gapRatio: 0.5, waitPerSlotUp: 1, target: 'lands_per_hour', holdDown: true, stepUpOnQueue: true }, null]);
     expect([p.snapshotMaxAgeMin, p.kpiWindowMin, p.signalsKeepRows]).toEqual([15, 60, 2000]);
   });
   test('a missing number of a wired stage is refused · an undeclared stage is refused', () => {
@@ -455,6 +455,27 @@ describe('STAGE-SLOTS-TEST-CAP-FLOOR (12-09 08:32Z: test cap 1 · 3–6 pregates
     const hosts: LaneHost[] = ['minih', 'minim5', 'msb1'].map((host) => ({ host, ok: true, why: '', capacity: null, active: 0 }));
     const lane = planRemoteLane({ hosts, need: 6, prevOpen: ['minih'], policy: tp.remoteLane! });
     expect([lane.open.map((o) => o.host), lane.room]).toEqual([['minih', 'minim5'], 8]);
+  });
+});
+
+describe('LAND-STEP-UP-ON-QUEUE (12-10 20:42 KST: land cap 5 · 대기 9 · 4/50 lands/h · «그대로»)', () => {
+  const lp = parseStageSlotsPolicy(doc()).stages.land!;
+  const row = (min: number, waiting: number) => ({ at: new Date(T + min * M).toISOString(), stage: 'land', waiting, cap: 5, done: 0, refused: {} }); // 출처: R-TST36 장면 리터럴 — 12-10 20:42 KST land cap 5 · 대기 9/3/9 (guardian stage-slots.json)
+  const behind = { measured: 4, target: 50 };
+  test('the live land policy steps up on any queue far behind the target', () => {
+    expect(lp.behind.stepUpOnQueue).toBe(true);
+  });
+  test('a swinging queue (9 → 3 → 9 at cap 5) far behind the target steps up · on target it holds', () => {
+    const sig = stageSignals([row(0, 9), row(5, 3), row(10, 9)], 'land');
+    const far = planStageCap({ now: T + 10 * M, stage: 'land', policy: lp, signals: sig, current: 5, lastChangeAt: null, laneRoom: 19, ghShareLeft: null, throughput: behind });
+    const ok = planStageCap({ now: T + 10 * M, stage: 'land', policy: lp, signals: sig, current: 5, lastChangeAt: null, laneRoom: 19, ghShareLeft: null, throughput: { measured: 40, target: 50 } });
+    expect(far.cap > 5).toBe(true); // 출처: R-TST36 같은 장면의 cap 5 — 상향이면 그보다 크다
+    expect(ok.cap).toBe(5);
+  });
+  test('an empty queue in the window holds (no step on nothing)', () => {
+    const sig = stageSignals([row(0, 9), row(5, 0), row(10, 9)], 'land');
+    const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: lp, signals: sig, current: 5, lastChangeAt: null, laneRoom: 19, ghShareLeft: null, throughput: behind });
+    expect(r.cap).toBe(5);
   });
 });
 

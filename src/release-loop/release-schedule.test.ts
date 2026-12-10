@@ -7,6 +7,8 @@ import { debug } from '../debug/log.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { formatSchedule, getSchedule, listSchedules, setSchedule, dueReleaseCutEvents, emitDueReleaseCutEvents, planIncrementalSweepTick } from './release-schedule.js';
 import { addItem } from './checklist.js';
+import { absentCutScheduleFacts } from '../loops/trigger-facts.js';
+import { evaluatePredicate, parsePredicate, type ConditionProbes } from '../loops/trigger-conditions.js';
 import { runGraph } from '../graph-runner/runner.js';
 import { writeReleaseGraphFixture } from '../../test/helpers/release-graph-fixture.js';
 import { runUnattendedRelease } from '../../scripts/release-loop/unattended-release.js';
@@ -179,6 +181,36 @@ edges: []
   expect(await emitDueReleaseCutEvents(now, emit, dir)).toEqual([]);
   expect(JSON.parse(readFileSync(claim, 'utf8'))).toMatchObject({ status: 'emitted', recovered: true });
   expect(started).toHaveLength(1);
+});
+
+test('missing scheduled release produces absent facts; a matching release run suppresses them', () => {
+  setup();
+  setSchedule('0.4.7', { cutAt: '2026-12-06T19:00:00Z' }, 'OP');
+  expect(absentCutScheduleFacts(dir, new Date('2026-12-06T18:59:00Z'))).toEqual({});
+  expect(absentCutScheduleFacts(dir, new Date('2026-12-06T19:10:00Z'))).toMatchObject({
+    'release.absentCut.version': '0.4.7', 'release.absentCut.cutAt': '2026-12-06T19:00:00.000Z',
+  });
+  mkdirSync(join(dir, 'release-graph', '0.4.7'), { recursive: true });
+  writeFileSync(join(dir, 'release-graph', '0.4.7', 'state.json'), '{}');
+  expect(absentCutScheduleFacts(dir, new Date('2026-12-06T19:10:00Z'))).toEqual({});
+});
+
+test('scheduled missing run meets the real trigger at cut plus ten minutes, but an existing run does not', async () => {
+  setup();
+  setSchedule('0.4.7', { cutAt: '2026-12-06T19:00:00Z' }, 'OP');
+  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/triggers/outcome-cut-run-absent.yaml'), 'utf8'));
+  const predicate = parsePredicate(graph.loop.trigger.condition.predicate);
+  const evaluate = (iso: string) => {
+    const now = new Date(iso);
+    return evaluatePredicate(predicate, { now: () => now } as ConditionProbes, {
+      expand: s => s, sinceIso: '', facts: absentCutScheduleFacts(dir, now),
+    });
+  };
+  expect((await evaluate('2026-12-06T19:09:59Z')).met).toBe(false);
+  expect((await evaluate('2026-12-06T19:10:00Z')).met).toBe(true);
+  mkdirSync(join(dir, 'release-graph', '0.4.7'), { recursive: true });
+  writeFileSync(join(dir, 'release-graph', '0.4.7', 'state.json'), '{}');
+  expect((await evaluate('2026-12-06T19:10:00Z')).met).toBe(false);
 });
 
 test('실제 릴리스 그래프는 컷 사건과 스케줄러 tick을 모두 선언한다', () => {

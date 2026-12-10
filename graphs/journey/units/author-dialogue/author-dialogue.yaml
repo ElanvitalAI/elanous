@@ -15,24 +15,30 @@ unit:
 entry_node: author
 terminal_nodes: [done, needs-human, failed]
 nodes:
+  # author edits the elaboration layer (deliver vN / vN+1) — a driver, even though the recipe is read-only.
   - node_id: author
+    role: driver
     kind: agent
     recipe: 'cmd:dialogue-author'
     max_visits: 5
-    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+    contract: { inputs: [ask, context, prior], outputs: [result, evidence] }
+  # implement asks and proposes; it does not own the layer.
   - node_id: implement
+    role: observer
     kind: agent
     recipe: 'cmd:dialogue-implement'
     max_visits: 5
     contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  # judge reviews the round; a verifier, not a second driver.
   - node_id: judge
+    role: verifier
     kind: gate
     recipe: 'cmd:dialogue-judge'
     max_visits: 5
     contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+  - { node_id: done, role: observer, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, role: observer, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, role: observer, kind: observe, recipe: none, max_visits: 1 }
 edges:
   # ① vN 전달(첫 회 = E1) · ③ 답 = vN+1 은 같은 간선 «deliver» — 판은 spec ledger(goal-elaborated · goal-refined)가 가른다.
   - { from: author, on: outcome, map: { deliver: implement, needs-human: needs-human, failed: failed } }

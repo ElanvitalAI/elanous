@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseLandTrainPolicy } from './plan.js';
-import { pickTrain, serveQueue, type ServeDeps } from './queue.js';
+import { lastIntakeHolds, pickTrain, serveQueue, type ServeDeps } from './queue.js';
 import type { TrainRunResult } from './body.js';
 import type { Car } from './plan.js';
 
@@ -57,5 +57,36 @@ describe('intake review hold: stays queued · parked · re-read every backoff', 
     const w = world({ liftAfterTicks: 99 });
     await pickTrain(w.deps, policy, new Set(), new Set());
     expect(w.lines().map((l) => l.pr)).toEqual([]);
+  });
+});
+
+// REVIEW-HOLD-PARK-DEDUPE (12-10 live): #44321 @c07734a72818 · #44630 @be5647b9f493 wrote a fresh `train.parked` at every serve
+// restart / backoff re-read (01:06 · 01:17 · 01:47 · 02:16Z) on the same review-fail head → the landing audit ranked review-hold #1.
+describe('the same review hold on the same head is parked once · re-reads are renews (also across a serve restart)', () => {
+  const HOLD = `review hold (queued): ${FAIL_WHY}`;
+  test('lastIntakeHolds: the last standing hold per PR · same-head unpark keeps it · new head / drop ends it', () => {
+    const rows = [
+      { event: 'train.parked', pr: 44321, head: H, why: HOLD },
+      { event: 'train.unpark', pr: 44321, head: H, why: 'review hold lifted' },
+      { event: 'train.parked', pr: 44630, head: 'b'.repeat(40), why: HOLD },
+      { event: 'train.unpark', pr: 44630, head: 'c'.repeat(40), why: 'new identity' },
+      { event: 'train.parked', pr: 1, head: H, why: 'hold: classify-red' },
+      { event: 'train.parked', pr: 2, head: H, why: HOLD },
+      { event: 'train.unpark-drop', pr: 2, why: 'state CLOSED' },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\nnot json\n';
+    expect([...lastIntakeHolds(rows)]).toEqual([[44321, `${H}|${FAIL_WHY}`]]);
+  });
+  test('a serve restart seeded with the standing hold writes train.park-renew, not a second train.parked', async () => {
+    const w = world({ liftAfterTicks: 0, security: true });
+    await serveQueue({ ...w.deps, recentHolds: () => new Map([[43113, `${H}|${FAIL_WHY}`]]) }, policy);
+    expect(w.events.filter((e) => e.event === 'train.parked')).toEqual([]);
+    expect(w.events.find((e) => e.event === 'train.park-renew')).toMatchObject({ pr: 43113, head: H, why: HOLD });
+    expect(w.lines().map((l) => l.pr)).toEqual([43113]);                                  // still queued · still held
+  });
+  test('a restart whose held PR moved to a new head parks it fresh (a new head is a new refusal)', async () => {
+    const w = world({ liftAfterTicks: 0, security: true });
+    await serveQueue({ ...w.deps, recentHolds: () => new Map([[43113, `${'e'.repeat(40)}|${FAIL_WHY}`]]) }, policy);
+    expect(w.events.filter((e) => e.event === 'train.parked').map((e) => e.pr)).toEqual([43113]);
+    expect(w.events.some((e) => e.event === 'train.park-renew')).toBe(false);
   });
 });

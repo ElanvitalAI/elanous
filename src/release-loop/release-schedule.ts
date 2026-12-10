@@ -69,7 +69,7 @@ export function dueReleaseCutEvents(now: string, root = releaseLedgerRoot()): Re
     version: row.version, cutAt: row.cutAt, at: new Date(at).toISOString() }));
 }
 
-function hasReleaseRunForEvent(root: string, eventId: string): boolean {
+export function hasReleaseRunForEvent(root: string, eventId: string): boolean {
   const dir = join(root, 'graph-runs', 'release-loop');
   if (!existsSync(dir)) return false;
   for (const name of readdirSync(dir)) {

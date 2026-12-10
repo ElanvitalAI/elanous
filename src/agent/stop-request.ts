@@ -182,7 +182,15 @@ export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
       if (local) return workerStopDoor(holders, local)(id, req);
       const shared = openSharedWorkerStore();
       if (!shared) return stores[0] ? workerStopDoor(holders, stores[0])(id, req) : { kind: 'worker', id, stopped: false, alreadyEnded: false, refused: 'not-found', ...(req.reason ? { reason: req.reason } : {}) };
-      try { return workerStopDoor(holders, shared)(id, req); } finally { try { shared.close(); } catch { /* closed */ } }
+      try {
+        const local = workerStopDoor(holders, shared)(id, req);
+        const verdict = await local;
+        if (verdict.stopped || verdict.alreadyEnded || verdict.refused !== 'not-owner') return verdict;
+        const queued = shared.enqueueRemoteStop(id, req.who, req.reason);
+        return queued?.state === 'pending'
+          ? { kind: 'worker', id, stopped: false, alreadyEnded: false, reason: 'pending' }
+          : verdict;
+      } finally { try { shared.close(); } catch { /* closed */ } }
     },
   };
 }

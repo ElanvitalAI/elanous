@@ -20,7 +20,7 @@ describe('recordRunStop', () => {
     expect(entries).toHaveLength(2);
     expect(entries[0]).toBe(prior);
     expect(entries[1]).toMatchObject({ runId: 'run-test', event: 'stop', data: { class: 'main-sync', cause: 'merge held: main-sync-conflict-unresolved', evidenceRef: 'run-ledger:run-test:merge-decision', nextMove: 'Review merge decision' } });
-    expect(RUN_STOP_CLASSES).toEqual(['env-unrelated', 'main-sync', 'pod-died', 'pod-vanished', 'review-repeat', 'review-out-of-scope', 'review-budget-exhausted', 'scope-escape', 'evidence-uncovered', 'fabric', 'launch-failed', 'gate-failed', 'implement-aborted', 'out-of-scope-held', 'provider-auth-missing', 'provider-unavailable', 'merge-held-release-path', 'pr-guard-failed', 'gate-unmeasured', 'no-review-provider', 'no-progress', 'unclassified']);
+    expect(RUN_STOP_CLASSES).toEqual(['env-unrelated', 'main-sync', 'pod-died', 'pod-vanished', 'review-repeat', 'review-out-of-scope', 'review-budget-exhausted', 'scope-escape', 'scope-blocked', 'evidence-uncovered', 'fabric', 'launch-failed', 'gate-failed', 'implement-aborted', 'out-of-scope-held', 'provider-auth-missing', 'provider-unavailable', 'merge-held-release-path', 'pr-guard-failed', 'gate-unmeasured', 'no-review-provider', 'no-progress', 'unclassified']);
   });
 
   test('unknown class is unclassified; cause is one line at most 120 characters without truncation marker', () => {
@@ -77,6 +77,7 @@ describe('recordRunStop', () => {
   test('HARNESS-HEAL-EXITS routes exhausted failure shapes into the existing prescription ladder', async () => {
     const cases = [
       [{ stage: 'aborted', abandonedClassification: 'report-deficit' }, 'pod-died', 'resume-from-salvage'],
+      [{ stage: 'aborted', abandonedClassification: 'report-deficit', completionDisposition: 'completed-without-changes' }, 'no-progress', 'needs-owner'],
       [{ stage: 'gate-failed' }, 'gate-failed', 'needs-owner'],
       [{ stage: 'review-blocked', supervisorVerdict: 'EXTEND' }, 'review-repeat', 'needs-owner'],
       [{ stage: 'aborted', providerErrorCategory: 'credential', abandonedClassification: 'credential-failure' }, 'provider-auth-missing', 'switch-provider'],

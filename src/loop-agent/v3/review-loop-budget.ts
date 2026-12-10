@@ -13,7 +13,7 @@
 //          over by fingerprint · back-pressure line to COS (capacity owner).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { backPressureLine, loadTickBudgetPolicy, runBudgetedTick, type TickBudgetPolicy, type TickItem, type TickOutcome } from '../../kit/loop-tick-budget/index.js';
+import { backPressureLine, loadTickBudgetPolicy, readTickProgress, runBudgetedTick, type TickBudgetPolicy, type TickItem, type TickOutcome } from '../../kit/loop-tick-budget/index.js';
 import type { ReviewLoopState, ReviewWait } from '../../kit/review-loop/index.js';
 
 export interface IdentityDoors {
@@ -98,11 +98,17 @@ export async function budgetWaits(o: {
   let policy: TickBudgetPolicy;
   try { policy = o.policy ?? loadTickBudgetPolicy(o.agent); } catch (e) { return { ready: [...o.waits], deferred: [], outcome: null, line: `틱 예산 정책 읽기 실패 — 예산 없이 진행 (${String(e).slice(0, 80)})`, backPressure: null }; }
   const pairsOf = new Map(o.waits.map(w => [w, comparePairs(w, o.st, o.waits)] as const));
-  const items = o.waits.map(w => ({
-    key: `${w.pr}@${w.head.toLowerCase()}|${w.trainRepo ?? ''}`,
-    fingerprint: pairsOf.get(w)!.map(p => `${p.old.slice(0, 12)}:${p.verdict ?? ''}`).sort().join(','),
-    rank: o.rank(w), since: w.since, wait: w,
-  } satisfies TickItem & { wait: ReviewWait }));
+  // REVIEW-DEFER-MEMO-EXPIRY (12-10 05:2x: 10 waits deferred every tick since 12-07 — their memo facts expired (TTL) while their
+  // fingerprint never changed, so the incremental tick never measured them again · review running 0): a wait done with this very
+  // fingerprint whose memo is incomplete now is dirty again (one re-measure per expiry · a new wait is dirty anyway).
+  const doneBefore = readTickProgress(join(o.home, 'tick-progress.json'))?.done ?? {};
+  const items = o.waits.map(w => {
+    const key = `${w.pr}@${w.head.toLowerCase()}|${w.trainRepo ?? ''}`;
+    const base = pairsOf.get(w)!.map(p => `${p.old.slice(0, 12)}:${p.verdict ?? ''}`).sort().join(',');
+    const expired = doneBefore[key] === base && !o.memo.complete(w, pairsOf.get(w)!);
+    return { key, fingerprint: expired ? `${base}|memo-miss@${o.tickId}` : base,
+    rank: o.rank(w), since: w.since, wait: w } satisfies TickItem & { wait: ReviewWait };
+  });
   const outcome = await runBudgetedTick({
     items, file: join(o.home, 'tick-progress.json'), policy, tickId: o.tickId, now: o.now,
     work: (item) => {

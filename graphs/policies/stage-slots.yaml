@@ -52,7 +52,10 @@ stages:
     # wait_per_slot_up (instead of 2) and the jump goes to ⌈waiting ÷ 1⌉. Source: gap 0.5 = «차이가 크다» (half the target).
     # hold_down: far behind (under target × gap_ratio) with a queue → the down rule holds (a shrink only lowers lands/h · the loss
     # itself is already the author's case).
-    behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1, hold_down: true }
+    # LAND-STEP-UP-ON-QUEUE (OP 12-10 21:3x · 대표 «착지 30/h 압력»): 12-10 20:42 KST cap 5 · 대기 9 · 4/50 lands/h held «그대로» —
+    # the sustain rule needs EVERY sample of the window over waiting ÷ slots > 1 and a land queue swings tick to tick (9 → 3 → 9).
+    # Far behind the target with any PR waiting the whole window → step up (cooldown · lane room · the loss rule still bound it).
+    behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1, hold_down: true, step_up_on_queue: true }
     # The loss class the down rule counts (kit/stage-slots LAND_LOSS_CLASS · written by landSignalOf / landSmartMergeSignalOf).
     # SLOT-CONFLICT-EXCLUDE-SERIAL (0.4.3 P1): intentional hot-file serialization waits (main-moved-overlap) are excluded from
     # the conflict rate — overlap never shrinks slots. Only unmerged-conflict (a conflict smart-merge could not merge) counts;
@@ -75,8 +78,17 @@ stages:
     # → 1». The pulse now writes the facts; a host whose load is stale but whose core count is known gives
     # ⌊ncpu × unmeasured_cpu_share⌋ (at least 1) instead of a flat 1. Source: 0.25 = one land check (≈ 1 core of tsc + git) per
     # 4 cores — under the guardian scale_headroom 0.6 with room for the work already there (a 16-core host → 4 · an 8-core → 2).
+    # LAND-SLOTS-CAPACITY-ROOM (대표 12-07 10:0x «열차 슬롯 6개 가득 참 → 스케일아웃을 해야지 · 왜 자동 조정이 안 되죠?»): a measured host
+    # gives its capacity share ⌊ncpu × scale_headroom⌋ while load1 ÷ ncpu stays under the guardian's overload line
+    # (host_load_per_cpu_max) — over it, 0. 12-06 22:53–00:28Z the free-cores rule (⌊ncpu × headroom − load1⌋) took the cap
+    # 28 → 4 → 6 in 40 min: the train's own remote tsc checks raised load1 and the room fell with them (self-referential), with
+    # 67–85 waiting and no loss. Each remote check is admitted by the host's RAM slot probe (land-checks-remote.yaml slots ·
+    # wait_sec), so the train cap counts capacity, not this minute's idle cores. HQ load is not an input (HQ only merges).
+    # Saturated (every routable host's share used) → blocked host-room → the guardian spot door (guardian-spot-workers.yaml
+    # demand.stages land) asks for workers. Inspector: a real loss (unmerged-conflict over conflict_rate_down) still shrinks.
     remote_lane:
       route_purpose: tsc
+      room_basis: capacity
       unmeasured_cpu_share: 0.25
       min_open_hosts: 1
       incident_severity: P2

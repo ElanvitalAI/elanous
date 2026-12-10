@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "Scoped organization selection emits design.theme.applied with the selected theme and literal scope; the focused real ThemeProvider test passes.",
       "greenSince": "2026-12-08"
+    },
+    "desktop/DESIGN-THEME-TOKENS-3": {
+      "expect": "green",
+      "reason": "Replays design.theme.applied from ThemeProvider.test.tsx against an independent expected theme.",
+      "greenSince": "2026-12-09"
     }
   }
 }

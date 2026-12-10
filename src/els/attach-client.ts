@@ -74,6 +74,13 @@ function attachAuth(socketPath: string): string | undefined {
   catch { return owner; }
 }
 
+/** ELS-PER-CLIENT-FOCUS: when this view's person last touched a pane (keys, mouse, wheel) — process start counts (the
+ *  person just ran the view). Every attach line says how long ago, so a re-attach after a server restart does not take
+ *  the pane size away from another view whose person is typing now. Process-wide: one view process = one person. */
+let personActiveAt = Date.now();
+export const notePersonActivity = (at: number = Date.now()): void => { personActiveAt = Math.max(personActiveAt, at); };
+export const personIdleMs = (now: number = Date.now()): number => Math.max(0, now - personActiveAt);
+
 export function attachEls(socketPath: string, pane: string, size: { cols: number; rows: number }, handlers: AttachHandlers, opts?: { diff?: boolean; byteStream?: boolean; afterOffset?: number; byteAck?: boolean }): Attached {
   let ended = false;
   const tooLong = elsSocketPathProblem(socketPath);
@@ -96,7 +103,7 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
   // ELS-ATTACH-FRAME-DIFF (OP #127484 ③): `diff:true` asks the server for row diffs; the assembler below rebuilds the
   // full screen before the handlers see it, so the AttachHandlers contract (a full frame) never changes.
   const wantsBytes = opts?.byteStream === true || handlers.onSnapshot !== undefined || handlers.onBytes !== undefined;
-  write({ op: 'attach', pane, frameAck: true, cols: size.cols, rows: size.rows, ...(opts?.diff ? { diff: true } : {}), ...(handlers.onFocus ? { focusEvents: true } : {}), ...(wantsBytes ? { byteStream: true } : {}), ...(opts?.byteAck === true ? { byteAck: true } : {}), ...(typeof opts?.afterOffset === 'number' ? { afterOffset: opts.afterOffset } : {}) });
+  write({ op: 'attach', pane, frameAck: true, cols: size.cols, rows: size.rows, idleMs: personIdleMs(), ...(opts?.diff ? { diff: true } : {}), ...(handlers.onFocus ? { focusEvents: true } : {}), ...(wantsBytes ? { byteStream: true } : {}), ...(opts?.byteAck === true ? { byteAck: true } : {}), ...(typeof opts?.afterOffset === 'number' ? { afterOffset: opts.afterOffset } : {}) });
   // The row-diff assembler: the last full screen this attach assembled. A `frame` (always full) resets it; a
   // `frame-diff` patches the changed rows. Cleared on end — a re-attach starts from a server full frame again.
   let assembled: string[] | undefined;
@@ -166,9 +173,9 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
   });
   socket.on('close', () => end(1, 'els: the els server closed the connection'));
   return {
-    input: (bytes) => write({ op: 'input', bytes }),
+    input: (bytes) => { notePersonActivity(); write({ op: 'input', bytes }); },
     resize: (cols, rows) => write({ op: 'resize', cols, rows }),
-    scroll: (lines) => write({ op: 'scroll', lines }),
+    scroll: (lines) => { notePersonActivity(); write({ op: 'scroll', lines }); },
     detach: () => { if (!ended) { ended = true; socket.end(); } },
   };
 }

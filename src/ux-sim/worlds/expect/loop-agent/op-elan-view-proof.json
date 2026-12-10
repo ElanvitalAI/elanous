@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/OP-ELAN-VIEW-PROOF": {
+      "expect": "red",
+      "reason": "OP-ELAN-VIEW-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

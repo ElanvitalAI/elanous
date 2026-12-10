@@ -88,12 +88,12 @@ describe('the hub calls the voice', () => {
       });
       await hub.apply({ action: 'post', channel: 'loop:boom', body: 'go' }, hand('p1'));
       await hub.idle();
-      expect((await read(hub, 'loop:boom'))[1]).toMatchObject({ type: 'system', body: 'loop:boom voice failed: graph runner down' });
+      expect((await read(hub, 'loop:boom'))[1]).toMatchObject({ type: 'system', body: 'loop:boom 못 답함: graph runner down' });
       await hub.apply({ action: 'post', channel: 'loop:slow', body: 'go' }, hand('p1'));
       await new Promise((r) => setTimeout(r, 5));
       timers[timers.length - 1]!();
       await hub.idle();
-      expect((await read(hub, 'loop:slow'))[1]).toMatchObject({ type: 'system', body: 'loop:slow voice failed: timed out' });
+      expect((await read(hub, 'loop:slow'))[1]).toMatchObject({ type: 'system', body: 'loop:slow 못 답함: timed out' });
       await hub.apply({ action: 'post', channel: 'loop:q', body: 'one' }, hand('p1'));
       await hub.apply({ action: 'post', channel: 'loop:q', body: 'two' }, hand('p2'));
       await hub.idle();

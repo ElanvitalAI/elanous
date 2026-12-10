@@ -92,9 +92,10 @@ function readJsonlRows<T>(path: string, tailBytes?: number): T[] {
 /** Pure: the snapshot's top-blocker lines (the line every overview tool prints first · ⊕ the KPI line). [] = none saved. */
 export function topBlockerLinesOf(s: Pick<FedSnapshot, 'at' | 'top' | 'topKpi'> | null, now: Date, staleMin: number, tzOffsetMin: number = -now.getTimezoneOffset()): string[] {
   if (!s?.top) return [];
-  const age = (now.getTime() - Date.parse(s.at)) / 60_000;
-  const stale = Number.isFinite(age) && age > staleMin ? ` ⚠ stale snapshot (${Math.round(age)}m old — eln fed snapshot)` : '';
-  return [`${topBlockerLine(s.top, tzOffsetMin)}${stale}`, ...(s.topKpi ? [topBlockerKpiLine(s.topKpi)] : [])];
+  const age = (now.getTime() - Date.parse(s.top.at)) / 60_000;
+  if (!Number.isFinite(age)) return ['🎯 Top blocker: unknown (invalid snapshot time — eln fed snapshot)'];
+  if (age > staleMin) return [`🎯 Top blocker: unknown (stale snapshot, ${Math.round(age)}m old — eln fed snapshot)`];
+  return [topBlockerLine(s.top, tzOffsetMin), ...(s.topKpi ? [topBlockerKpiLine(s.topKpi)] : [])];
 }
 
 /** The saved snapshot's top-blocker lines (latest.json) — what op world · fed kpi · fed analyze · pulse next print first. */

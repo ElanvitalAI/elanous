@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: sidecar-rail-respawn
+    module: src/ux-sim/sim-world/guardian/sidecar-rail-respawn.ts

@@ -53,3 +53,12 @@ export function pruneDoor(door: Readonly<Record<string, DoorBlock>>, yellow: Rea
   for (const [cell, b] of Object.entries(door)) if (yellow.has(cell) && nowMs - Date.parse(b.at) < Math.max(holdMs, 1)) out[cell] = b;
   return out;
 }
+
+export {
+  checkDoorBeforeFresh,
+  resolveFactsWithDoorPrecheck,
+  viewFactsForCell,
+  type DoorBeforeFreshInput,
+  type DoorBeforeFreshResult,
+  type DoorCellSnapshot,
+} from './before-fresh.js';

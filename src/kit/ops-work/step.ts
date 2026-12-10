@@ -5,6 +5,8 @@
 // Q: 단계 정의는 YAML(노드 input) 에 두고, 실행·전문 기록·행동권·잠금·사건만 한 곳이 하려면?
 // A: 이 노드 하나 — 노드 input 이 단계다:
 //      run: <셸 한 줄>          · timeout_ms · cwd · ok_rc(기본 [0]) · partial_rc(→ outcome partial)
+//                               · lock: <name>(이 노드의 run 만 잠금 안 · 바쁘면 정책 lock_wait_ms 대기 → rc 75 HOLD)
+//      env: OPS_RUN_DIR(이 런의 노드 사이 값 전달 폴더) · OPS_VISIT(이 노드의 이 런 안 몇 번째 실행인지 · 1부터)
 //      builtin: lock-acquire | lock-release | incident | done   (name · key · owner · severity · detail)
 //    그래프 input 값은 셸 문자열에 넣지 않는다 — 머리 ops.inputs 의 꼴(ops-work.yaml step.input_patterns)로 검사한 뒤 OPS_IN_<KEY> 환경 변수로만.
 //    머리 ops.rights.nodes[<node>] 가 있으면 행위자(ELANOUS_ACTOR → ELANOUS_TRACK)가 그 목록에 없을 때 실행하지 않는다(outcome denied).
@@ -43,6 +45,8 @@ export interface StepDeps {
   /** Incident raise port (live = kit/incident) — returns the outcome word. */
   readonly raise?: (i: { key: string; owner: string; severity: string; detail: string; by: string }) => string;
   readonly pidAlive?: (pid: number) => boolean;
+  /** Wait port for a busy node lock (tests: a fake clock) — default setTimeout. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
@@ -50,6 +54,10 @@ export const expandVars = (text: string, v: StepDeps['vars']): string =>
   text.replaceAll('{stateRoot}', v.stateRoot).replaceAll('{seatState}', v.seatState).replaceAll('{runtime}', v.runtime);
 const tail = (s: string, n: number): string => (Buffer.byteLength(s) <= n ? s : Buffer.from(s).subarray(-n).toString('utf8'));
 const actorOf = (env: NodeJS.ProcessEnv): string => (env.ELANOUS_ACTOR || env.ELANOUS_TRACK || '').trim().toUpperCase();
+/** The liaison actor a process lane name stands for (policy step.actor_aliases · land-train → TRAIN-MANAGER) — else itself. */
+const rightsActor = (raw: string, policy: OpsWorkPolicy): string => policy.step.actorAliases?.[raw] ?? raw;
+/** LOCK_BUSY_RC: a node lock still busy after lock_wait_ms — HOLD (requeue), never a refusal (same code as the gh governor hold). */
+export const LOCK_BUSY_RC = 75;
 const SAFE_ID_RE = /^[a-z][a-z0-9-]{0,63}$/u;
 const SAFE_HOST_RE = /^[A-Za-z0-9._-]+$/u;
 const SHA40_WORD_RE = /\b([0-9a-f]{40})\b/u;
@@ -208,6 +216,29 @@ function lockRelease(deps: StepDeps, ctx: StepContext, name: string): StepResult
   } catch { /* absent = released */ }
   return { outcome: 'ok', rc: 0, lock: name };
 }
+/** Acquire `name` for this run, polling a busy lock every lockPollMs up to lockWaitMs (policy) — the last answer ⊕ the time waited. */
+async function waitLock(deps: StepDeps, ctx: StepContext, name: string): Promise<{ r: StepResult; waitedMs: number }> {
+  const t0 = deps.now().getTime();
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(res => setTimeout(res, ms)));
+  for (;;) {
+    const r = lockAcquire(deps, ctx, name);
+    const waitedMs = deps.now().getTime() - t0;
+    if (r.outcome === 'ok' || waitedMs >= deps.policy.step.lockWaitMs) return { r, waitedMs };
+    await sleep(Math.max(1, deps.policy.step.lockPollMs));
+  }
+}
+/** The run's scratch dir (policy step.run_dir/<runId>) ⊕ this node's visit number in the run (counted in <dir>/.visits/<node>). */
+function runScratch(deps: StepDeps, ctx: StepContext): { dir: string; visit: number } | null {
+  if (!deps.policy.step.runDir || !/^[A-Za-z0-9._:-]{1,128}$/u.test(ctx.runId) || !/^[A-Za-z0-9._-]{1,64}$/u.test(ctx.nodeId)) return null;
+  try {
+    const dir = join(expandVars(deps.policy.step.runDir, deps.vars), ctx.runId.replaceAll(':', '_'));
+    mkdirSync(join(dir, '.visits'), { recursive: true });
+    const f = join(dir, '.visits', ctx.nodeId);
+    const visit = (Number.parseInt(existsSync(f) ? readFileSync(f, 'utf8') : '0', 10) || 0) + 1;
+    writeFileSync(f, String(visit));
+    return { dir, visit };
+  } catch { return null; }
+}
 const defaultPidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 /** Node ids whose recorded output says it did not succeed (outcome ≠ ok) — `node(outcome rc)`. */
@@ -224,7 +255,8 @@ export function failedNodes(outputs: Record<string, unknown>): string[] {
 /** Run one node. Never throws for a step failure — the outcome word drives the graph edge. */
 export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>, deps: StepDeps): Promise<StepResult> {
   const n = ctx.nodeInput;
-  const actor = actorOf(deps.env);
+  const lane = actorOf(deps.env);
+  const actor = rightsActor(lane, deps.policy);
   // Run rights (who may launch the graph at all) then node rights (irreversible nodes narrower) — checked on every node, so a
   // resumed run by another actor is held to the same list.
   const runList = deps.header?.rights?.run ?? [];
@@ -234,7 +266,7 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   const isBuiltin = typeof n.builtin === 'string';
   const allowed = nodeList ?? (runList.length && !isBuiltin ? runList : undefined);
   if (allowed && !allowed.includes(actor)) {
-    const r: StepResult = { outcome: 'denied', rc: null, actor: actor || null, allowed, why: `${nodeList ? `node ${ctx.nodeId}` : `graph ${ctx.graphId}`} runs only for ${allowed.join('·')}` };
+    const r: StepResult = { outcome: 'denied', rc: null, actor: actor || null, ...(lane !== actor ? { lane } : {}), allowed, why: `${nodeList ? `node ${ctx.nodeId}` : `graph ${ctx.graphId}`} runs only for ${allowed.join('·')}` };
     ledgerRow(deps, ctx, r);
     return r;
   }
@@ -270,8 +302,10 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   const override = rec(rec(ctx.input.__ops_params)[ctx.nodeId]);
   const timeoutRaw = deps.policy.arg.paramKeys.includes('timeout_ms') && typeof override.timeout_ms === 'number' ? override.timeout_ms : n.timeout_ms;
   const timeoutMs = typeof timeoutRaw === 'number' && timeoutRaw > 0 ? timeoutRaw : deps.policy.step.defaultTimeoutMs;
+  const runDir = runScratch(deps, ctx);
   const env: NodeJS.ProcessEnv = { ...deps.env, ...inputs.env, OPS_GRAPH: ctx.graphId, OPS_RUN: ctx.runId, OPS_NODE: ctx.nodeId,
-    OPS_ACTOR: actor, OPS_STATE_ROOT: deps.vars.stateRoot, OPS_SEAT_STATE: deps.vars.seatState, OPS_RUNTIME: deps.vars.runtime };
+    OPS_ACTOR: actor, OPS_STATE_ROOT: deps.vars.stateRoot, OPS_SEAT_STATE: deps.vars.seatState, OPS_RUNTIME: deps.vars.runtime,
+    ...(runDir ? { OPS_RUN_DIR: runDir.dir, OPS_VISIT: String(runDir.visit) } : {}) };
   const guard = parseChangeGuard(n);
   const ledgerDir = expandVars(deps.policy.step.ledgerDir, deps.vars);
   let guardHosts: string[] = [];
@@ -300,7 +334,24 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
     }
   }
   const started = deps.now().getTime();
-  const res = await deps.shell(expandVars(n.run, deps.vars), { ...(typeof n.cwd === 'string' ? { cwd: expandVars(n.cwd, deps.vars) } : {}), env, timeoutMs });
+  // DIRECT-LAND-GRAPH-UNIFY: `lock: <name>` = only this node's run holds the lock (direct land: the merge node — guards stay parallel).
+  const lockName = typeof n.lock === 'string' && n.lock.trim() ? n.lock.trim() : undefined;
+  let lockWaitMs = 0;
+  if (lockName) {
+    const got = await waitLock(deps, ctx, lockName);
+    lockWaitMs = got.waitedMs;
+    if (got.r.outcome !== 'ok') {
+      const r: StepResult = { outcome: 'fail', rc: LOCK_BUSY_RC, lock: lockName, lockBusy: got.r.busy ?? true, lockWaitMs, why: `HOLD ${String(got.r.why)} after ${lockWaitMs} ms — requeue` };
+      ledgerRow(deps, ctx, r);
+      return { ...r, stdoutTail: `${String(r.why)}\n` };
+    }
+  }
+  let res: ShellResult;
+  try {
+    res = await deps.shell(expandVars(n.run, deps.vars), { ...(typeof n.cwd === 'string' ? { cwd: expandVars(n.cwd, deps.vars) } : {}), env, timeoutMs });
+  } finally {
+    if (lockName) lockRelease(deps, ctx, lockName);
+  }
   const okRc = Array.isArray(n.ok_rc) ? n.ok_rc as number[] : [0];
   const partialRc = Array.isArray(n.partial_rc) ? n.partial_rc as number[] : [];
   const outcome: StepOutcome = res.timedOut ? 'fail' : res.rc !== null && okRc.includes(res.rc) ? 'ok' : res.rc !== null && partialRc.includes(res.rc) ? 'partial' : 'fail';
@@ -334,7 +385,8 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
       ...(prevVal !== undefined ? { prevSha: prevVal } : {}),
     };
   }
-  const r: StepResult = { outcome, rc: res.rc, ...(res.timedOut ? { timedOut: true } : {}), ms: deps.now().getTime() - started, ...guardMeta };
+  const r: StepResult = { outcome, rc: res.rc, ...(res.timedOut ? { timedOut: true } : {}), ms: deps.now().getTime() - started, ...guardMeta,
+    ...(lockName ? { lock: lockName, lockWaitMs } : {}), ...(runDir && runDir.visit > 1 ? { visit: runDir.visit } : {}) };
   ledgerRow(deps, ctx, { ...r, stdout: tail(res.stdout, max), stderr: tail(res.stderr, max) });
   return { ...r, stdoutTail: tail(res.stdout, 2000) };
 }

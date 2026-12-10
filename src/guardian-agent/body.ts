@@ -12,6 +12,7 @@
 import { pickHost, ratio, isPaid, type HostProbe } from './hosts.js';
 import { gp } from './def.js';
 import { planReap, type Proc, type ReapCandidate, type Registration } from '../kit/reap/index.js';
+import { guardianPolicyDefaults, resolveCapacityConflict, type GuardianPolicy } from '../kit/guardian-pulse/hardening.js';
 import { fixed, kpiBreached, type KpiTarget } from '../kit/kpi/index.js';
 import type { ButlerLevel, ButlerMemory, Case } from '../judge-butler/memory.js';
 
@@ -36,6 +37,12 @@ export interface GuardianView {
   readonly hands: readonly HandIn[] | null;
   /** pids this tick must never touch, per host (itself and its parents) */
   readonly self?: ReadonlyMap<string, ReadonlySet<number>>;
+  /** RES thresholds (YAML/code defaults when policy doc is missing · LAND-REPAIR-40385-2) */
+  readonly policy?: GuardianPolicy;
+  /** 연료관 verdict: an account is >= 90% (lease vs fuel contract · LAND-REPAIR-40385-2) */
+  readonly fuelLow?: boolean;
+  /** release cut window / reservation active (capacity wins over budget) */
+  readonly cutWindow?: boolean;
   /** DETECT-TO-ACTION: «미정상화 사건» (kit/case-ledger open cases · target 0) · null/absent = unread. */
   readonly cases?: { readonly open: number; readonly overdue: number } | null;
 }
@@ -59,26 +66,28 @@ export interface GuardianPlan {
   readonly scaleUp: { readonly hosts: string[]; readonly count: number; readonly tier: 'high' | 'mid'; readonly why: string } | null;
   readonly scaleDown: string[];
   readonly paidEscalation: string | null;
+  readonly budgetHold?: string | null;
   readonly kpi: { maxRatio: number | null; overloaded: string[]; orphansOver2h: number; unnormalized?: number | null };
 }
 
 /** 임대관 KPI «load/ncpu ≤ host_load_per_cpu_max» — a host above it is overloaded. */
-const loadKpi = (): KpiTarget => ({ target: gp('host_load_per_cpu_max'), dir: 'at_most' });
+const loadKpi = (target: number): KpiTarget => ({ target, dir: 'at_most' });
 
 /** Pure: one observation → the plan. */
 export function planGuardian(view: GuardianView): GuardianPlan {
   const nowMs = view.now.getTime();
+  const pol = view.policy ?? guardianPolicyDefaults();
   const reap = new Map<string, ReapCandidate[]>();
   for (const [host, procs] of view.procs) if (procs) reap.set(host, planReap(procs, view.registry.get(host) ?? [], nowMs, { self: view.self?.get(host) ?? new Set() }));
   const route = pickHost(view.probes);
   const measured = view.probes.filter(p => p.reachable && p.load1 !== null && p.ncpu);
-  const LOAD_KPI = loadKpi();
+  const LOAD_KPI = loadKpi(pol.headroom);
   const overloaded = measured.filter(p => kpiBreached(LOAD_KPI, ratio(p)) === true).map(p => p.host); // raw ratio vs target (kit/kpi)
   const maxRatio = measured.length ? Math.max(...measured.map(ratio)) : null;
   const orphansOver2h = [...reap.values()].reduce((n, c) => n + c.length, 0);
   let scaleUp: GuardianPlan['scaleUp'] = null; let paidEscalation: string | null = null;
   const idle = view.hands?.filter(h => h.state === 'idle').length ?? null;
-  const SCALE_RATIO = gp('scale_ratio'); const SCALE_HEADROOM = gp('scale_headroom'); const IDLE_HAND_SCALE_DOWN_MS = gp('idle_hand_scale_down_h') * 3_600_000;
+  const SCALE_RATIO = pol.scaleRatio; const SCALE_HEADROOM = pol.scaleHeadroom; const IDLE_HAND_SCALE_DOWN_MS = gp('idle_hand_scale_down_h') * 3_600_000;
   if (view.ready && idle !== null && view.ready.total >= SCALE_RATIO * Math.max(1, idle)) {
     const room = measured.filter(p => !isPaid(p.host) && !p.hq && !p.reserved && ratio(p) < SCALE_HEADROOM).sort((a, b) => ratio(a) - ratio(b));
     const want = Math.max(1, Math.ceil(view.ready.total / SCALE_RATIO) - idle);
@@ -88,8 +97,13 @@ export function planGuardian(view: GuardianView): GuardianPlan {
       scaleUp = { hosts, count: want, tier: view.ready.p0 > 0 ? 'high' : 'mid', why: `ready ${view.ready.total} ≥ ${SCALE_RATIO} × idle ${idle} · headroom ${room.map(p => `${p.host} ${ratio(p).toFixed(2)}`).join(' ')}` };
     } else paidEscalation = `ready ${view.ready.total} ≥ ${SCALE_RATIO} × idle ${idle} but no local host under ${SCALE_HEADROOM} load/ncpu — a paid VM (res lease) is OP's call`;
   }
+  let budgetHold: string | null = null;
+  if (scaleUp || paidEscalation) {
+    const conflict = resolveCapacityConflict({ scaleWanted: true, fuelLow: !!view.fuelLow, cutWindow: !!view.cutWindow, p0Ready: view.ready?.p0 ?? 0 });
+    if (conflict.winner === 'budget') { budgetHold = conflict.why; scaleUp = null; paidEscalation = null; }
+  }
   const scaleDown = (view.hands ?? []).filter(h => h.state === 'idle' && h.idleMs >= IDLE_HAND_SCALE_DOWN_MS).map(h => h.seat);
-  return { reap, route, scaleUp, scaleDown, paidEscalation, kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
+  return { reap, route, scaleUp, scaleDown, paidEscalation, ...(budgetHold ? { budgetHold } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
 }
 
 export interface GuardianReport {
@@ -144,6 +158,10 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
     const body = `[수호자 · 손 늘리기 제안] ${s.why}. 원격 손 탭 ${s.count}개: ${s.hosts.join(', ')} · 모델 등급 ${s.tier}(P0 칸 있으면 high). 절차 = 새너타이즈(eln res reap --apply --host <h>) → 실제 작업 1회 PASS → 편입(memory resource-onboard-verify-first). 수호자는 제안만 — 탭 기동은 RES.`;
     const id = ports.post(`scale-up:${now.toISOString().slice(0, 13)}`, GUARDIAN_SUPERVISOR, body, 'request');
     if (id !== null) { state.sent['scale-up'] = now.toISOString(); report.proposals.push(`scale-up#${id}`); mem.appendCase(kase('hand-propose', s.hosts.join(','), s.why, now, [`msg:${id}`])); }
+  }
+  if (steps.has('scale') && plan.budgetHold && hourly('budget-hold')) {
+    state.sent['budget-hold'] = now.toISOString();
+    mem.appendCase(kase('hand-propose', 'held', `scale-up held by the lease-vs-fuel contract: ${plan.budgetHold}`, now));
   }
   if (steps.has('scale') && plan.scaleDown.length && hourly('scale-down')) {
     const id = ports.post(`scale-down:${now.toISOString().slice(0, 13)}`, GUARDIAN_SUPERVISOR, `[수호자 · 손 줄이기 제안] ${IDLE_H}h 넘게 유휴: ${plan.scaleDown.slice(0, 12).join(', ')} — 닫기 전 몫 이관(seat-close-needs-ownership-handoff).`, 'request');

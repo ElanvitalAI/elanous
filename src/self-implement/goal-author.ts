@@ -2252,6 +2252,129 @@ function outOfTargetRequirementPaths(document: string): string[] {
   return [...paths];
 }
 
+interface ScopeStopContradiction {
+  readonly contradicted: boolean;
+  readonly hasStopIfOutOfList: boolean;
+  readonly fileList: readonly string[];
+  readonly wiringTargets: readonly string[];
+  readonly missingWiringTargets: readonly string[];
+}
+
+const FILE_LIST_LABEL = /^\s*(?:[-*+]\s+|>\s*)?(?:대상\s*(?:경로|파일)|target\s*(?:paths?|files?)|file\s*list|허용\s*(?:파일|목록)|allowed\s*files?|수정\s*파일\s*목록)\s*:\s*(.+)$/i;
+const WIRING_TARGET_LABEL = /^\s*(?:[-*+]\s+|>\s*)?(?:wiring(?:\s+targets?)?|배선(?:\s*대상)?|연결(?:\s*대상)?|caller(?:\s*targets?)?)\s*[:：]\s*(.+)$/i;
+const WIRING_EVIDENCE_PREFIX = /^\s*(?:[-*+]\s*)?\[(?:wiring|integration)\]/i;
+const WIRING_ACTION_CUE = /\b(?:wire|wiring|wired|register|integrate|connect|hook(?:\s+up)?|call(?:er|ers)?|entry\s*point|route|dispatch|subscribe)\b|(?:배선|연결|등록|호출|진입점|연동|라우팅|구독)/iu;
+const STOP_OUT_OF_LIST_DIRECT = /\bstop[-_ ]if[-_ ]out[-_ ]of[-_ ]list\b/i;
+const STOP_OUT_OF_LIST_EN = /\b(?:stop|abort|halt|refuse)\b[^.\n]*(?:outside|out\s+of)\s+(?:the\s+)?(?:file\s*list|target\s*(?:paths?|files?|list)|listed\s*(?:paths?|files?)|allowed\s*(?:paths?|files?)|scope)\b|(?:outside|out\s+of)\s+(?:the\s+)?(?:file\s*list|target\s*(?:paths?|files?|list)|listed\s*(?:paths?|files?)|allowed\s*(?:paths?|files?))[^.\n]*(?:\b(?:stop|abort|halt|refuse)\b|(?:do|must)\s+not\s+(?:edit|modify|touch|change)|never\s+(?:edit|modify|touch|change))/i;
+const STOP_OUT_OF_LIST_KO = /(?:목록|파일\s*목록|대상\s*(?:경로|파일|목록)|허용\s*(?:목록|파일)|리스트)\s*(?:밖|외)(?:의|은|는|을|를|으로|에서|에)?[^.\n]*(?:수정\s*금지|변경\s*금지|편집\s*금지|건드리지|손대지|중단|멈춤|멈춘다|멈춰|멈추|거부|포기)|(?:중단|멈춤|멈춘다|멈춰|멈추|수정\s*금지|변경\s*금지|건드리지)[^.\n]*(?:목록|파일\s*목록|대상\s*(?:경로|파일|목록)|허용\s*(?:목록|파일)|리스트)\s*(?:밖|외)/u;
+const EXCLUSION_OR_NEGATION_LINE = /^\s*(?:-\s*Checkable preservation criterion:|⛔)|(?:\b(?:do|must)\s+not\s+(?:edit|modify|touch|change)|\bnever\s+(?:edit|modify|touch|change)|\bunrelated\b|\belsewhere\b|(?:건드리지|손대지|수정하지|변경하지)\s*않|수정\s*금지|변경\s*금지)/iu;
+const WIRING_REPO_PATH = /(?:^|[\s`"'(\[,·:;])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.(?:[cm]?[jt]sx?|ya?ml|json|md|py|rs|go|sh|mjs))\b/g;
+
+function normalizeRepoPathCandidate(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^`+|`+$/g, '').replaceAll('\\', '/');
+  if (!cleaned || cleaned.includes('://')) return null;
+  const trailingSlash = cleaned.endsWith('/');
+  const base = trailingSlash ? cleaned.slice(0, -1) : cleaned;
+  const normalized = normalizedRepositoryPath(base);
+  if (!normalized) return null;
+  return trailingSlash ? `${normalized}/` : normalized;
+}
+
+function extractRepoPathsFromLine(line: string, includeRootFilenames = false): string[] {
+  const out = new Set<string>();
+  const stripped = line.replace(/https?:\/\/\S+/g, ' ');
+  for (const match of stripped.matchAll(WIRING_REPO_PATH)) {
+    const normalized = normalizeRepoPathCandidate(match[1]!);
+    if (normalized) out.add(normalized);
+  }
+  if (includeRootFilenames) {
+    for (const match of stripped.matchAll(SOURCE_PATH)) {
+      const normalized = normalizeRepoPathCandidate(match[0]);
+      if (normalized) out.add(normalized);
+    }
+  }
+  return [...out];
+}
+
+function collectDeclaredFileList(document: string, corpusLines: readonly string[]): string[] {
+  const explicit: string[] = [];
+  for (const line of corpusLines) {
+    const match = FILE_LIST_LABEL.exec(line);
+    if (!match) continue;
+    for (const piece of match[1]!.split(/\s+[·,]\s*|[·,;]\s+|\s+/)) {
+      const token = piece.replace(/^`+|`+$/g, '').trim();
+      if (!token || token.includes('://')) continue;
+      if (token.includes('/') || SOURCE_PATH.test(token)) {
+        const normalized = normalizeRepoPathCandidate(token);
+        if (normalized) explicit.push(normalized);
+      }
+      SOURCE_PATH.lastIndex = 0;
+    }
+  }
+  const ask = verbatimOriginalAsk(document);
+  const declaredNew = (ask ? declaredNewFilePaths(ask) : [])
+    .map(normalizeRepoPathCandidate)
+    .filter((path): path is string => path !== null);
+  if (explicit.length > 0) return [...new Set([...explicit, ...declaredNew])];
+  const traced = tracedPathReferences(document)
+    .map((reference) => normalizeRepoPathCandidate(reference.path))
+    .filter((path): path is string => path !== null);
+  return [...new Set([...traced, ...declaredNew])];
+}
+
+function isPathCoveredByFileList(candidate: string, fileList: readonly string[]): boolean {
+  return fileList.some((allowed) => {
+    if (allowed === candidate) return true;
+    const prefix = allowed.endsWith('/') ? allowed : !allowed.includes('.') ? `${allowed}/` : null;
+    return prefix !== null && candidate.startsWith(prefix);
+  });
+}
+
+function isStopIfOutOfListLine(line: string): boolean {
+  return STOP_OUT_OF_LIST_DIRECT.test(line) || STOP_OUT_OF_LIST_EN.test(line) || STOP_OUT_OF_LIST_KO.test(line);
+}
+
+/**
+ * Detect when a goal's stop-if-out-of-list clause forbids edits outside its listed
+ * target paths while its wiring requirements reference paths absent from that list.
+ */
+export function detectScopeStopContradiction(document: string): ScopeStopContradiction {
+  const outsideFence = linesOutsideFencedCode(document).map(({ text }) => text);
+  const ask = verbatimOriginalAsk(document);
+  const askLines = ask ? ask.split(METADATA_LINE_BOUNDARY) : [];
+  const corpusLines = [...outsideFence, ...askLines];
+
+  const fileList = collectDeclaredFileList(document, corpusLines);
+  const hasStopIfOutOfList = corpusLines.some(isStopIfOutOfListLine);
+
+  const wiring = new Set<string>();
+  for (const line of corpusLines) {
+    if (FILE_LIST_LABEL.test(line)) continue;
+    const labelMatch = WIRING_TARGET_LABEL.exec(line);
+    if (labelMatch) {
+      for (const path of extractRepoPathsFromLine(labelMatch[1]!, true)) wiring.add(path);
+      continue;
+    }
+    if (isStopIfOutOfListLine(line) || EXCLUSION_OR_NEGATION_LINE.test(line)) continue;
+    const isWiringEvidence = WIRING_EVIDENCE_PREFIX.test(line);
+    if (!isWiringEvidence && !WIRING_ACTION_CUE.test(line)) continue;
+    for (const path of extractRepoPathsFromLine(line, isWiringEvidence)) wiring.add(path);
+  }
+
+  const wiringTargets = [...wiring];
+  const missingWiringTargets = fileList.length > 0
+    ? wiringTargets.filter((target) => !isPathCoveredByFileList(target, fileList))
+    : [];
+
+  return {
+    contradicted: hasStopIfOutOfList && missingWiringTargets.length > 0,
+    hasStopIfOutOfList,
+    fileList,
+    wiringTargets,
+    missingWiringTargets,
+  };
+}
+
 /**
  * AUTO-TARGET (10-08 canary · TSC-HEAP run-446cdc71): an authored goal whose `## PROBLEM` Situation line says
  * NOT-GROUNDED has no persistent (Read-verified) evidence — `scqaNarrative` writes NOT-GROUNDED exactly when that
@@ -2459,6 +2582,14 @@ export function lintGoalFile(document: string, branch: string, deps: GoalFileLin
       level: 'WARN',
       tag: 'out-of-target-requirement',
       message: `requested criterion references path outside 대상 경로: ${outOfTargetPaths.join(', ')}`,
+    });
+  }
+  const scopeStopContradiction = detectScopeStopContradiction(document);
+  if (scopeStopContradiction.contradicted) {
+    findings.push({
+      level: 'ERROR',
+      tag: 'out-of-target-requirement',
+      message: `scope-stop-contradiction: stop-if-out-of-list clause conflicts with wiring target(s) not in file list (${scopeStopContradiction.missingWiringTargets.join(', ')}); add them to 대상 경로 or relax the stop clause before launch`,
     });
   }
   const unansweredClarifications = parseGoalDocumentClarifications(document).filter((clarification) => !clarification.answered);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/super-elan-observe-cognize-heal": {
+      "expect": "green",
+      "reason": "GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL: sustained desk ask + stopped on-demand host -> spot-launch, 2x missing-organ -> deduplicated cell, adverse clamp -> auto-rollback.",
+      "greenSince": "2026-12-10 GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL"
+    }
+  }
+}

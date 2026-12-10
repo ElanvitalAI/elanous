@@ -10,7 +10,20 @@ export type CredSources = {
   readAuth?: (path: string) => string;
   packHomes?: () => Array<{ account: string; home: string }>;
   real?: (h: string) => string;
+  /** MOVED-HOME-RETIRED: a pack home that is gone on purpose → the marker name (`<home>.moved-<where>`) · null = not moved */
+  movedAway?: (h: string) => string | null;
 };
+/** A home that no longer exists but left a `<home>.moved-<where>` sibling (12-03: `~/.codex-team-owner.moved-gcp1-1203`) moved
+ *  on purpose — its login lives on the other host now. Absent with no marker stays absent (a real disconnect). */
+export function movedAwayMarker(home: string): string | null {
+  const { existsSync, readdirSync } = require('node:fs') as typeof import('node:fs');
+  const { basename, dirname } = require('node:path') as typeof import('node:path');
+  if (existsSync(home)) return null;
+  try {
+    const prefix = `${basename(home)}.moved-`;
+    return readdirSync(dirname(home)).find(n => n.startsWith(prefix)) ?? null;
+  } catch { return null; }
+}
 export function liveCredentials(src: CredSources = {}): CredentialIn[] {
   const out: CredentialIn[] = [];
   const { realpathSync } = require('node:fs') as typeof import('node:fs');
@@ -36,8 +49,12 @@ export function liveCredentials(src: CredSources = {}): CredentialIn[] {
     }
   } catch { /* store unreadable → only the pack-declared homes below */ }
   // KEYS-PROACTIVE-REFRESH: the homes the seats actually run on (llm-accounts pack · providers.<p>.accounts.<a>.homes · overlay)
+  const moved = src.movedAway ?? movedAwayMarker;
   for (const h of (src.packHomes ?? packCredentialHomes)()) {
     if (seen.has(real(h.home))) continue;
+    // MOVED-HOME-RETIRED (12-10: «codex-home:team:~/.codex-team-owner disconnected» ×6 — the home moved to gcp1 12-03): a moved
+    // home is not a disconnected login here — no row (the pack overlay should drop it; this keeps a stale overlay from alarming)
+    if (moved(h.home) !== null) continue;
     seen.add(real(h.home));
     const cli = meta(h.home);
     // Terra #40656 r1 ②: the id carries the normalized full path — two homes with one basename never share a cooldown

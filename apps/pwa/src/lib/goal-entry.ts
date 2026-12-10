@@ -42,3 +42,25 @@ export async function startGoal(client: Client, input: { goal: string; projectId
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/** One Practice goal (graphs/policies/copilot-practice.yaml · GET /v1/copilot/practice). */
+export interface PracticeTrack {
+  readonly id: string; readonly track: string; readonly label: string; readonly minutes: number; readonly goal: string;
+  readonly deliverable: string; readonly seed: readonly string[]; readonly checks: number;
+}
+export const COPILOT_PRACTICE_PATH = '/v1/copilot/practice';
+
+/** The Practice goals; [] on a daemon without them (the row is not drawn). */
+export async function practiceTracks(client: Client): Promise<PracticeTrack[]> {
+  try { return (await client.fetchJson<{ tracks?: PracticeTrack[] }>(COPILOT_PRACTICE_PATH)).tracks ?? []; } catch { return []; }
+}
+
+/** Seeds the track's files into the project's folder (never overwrites) and runs it with the track's own checks. */
+export async function startPractice(client: Client, practice: string, projectId: string): Promise<{ ok: true; run: string } | { ok: false; message: string }> {
+  try {
+    const body = await post<{ run?: unknown }>(client, COPILOT_RUNS_PATH, { practice, projectId });
+    return typeof body?.run === 'string' ? { ok: true, run: body.run } : { ok: false, message: 'The daemon did not name the run.' };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}

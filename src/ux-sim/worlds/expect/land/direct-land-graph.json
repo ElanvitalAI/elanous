@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DIRECT-LAND-TRAIN-PARALLEL": {"expect": "green", "greenSince": "2026-12-11 DIRECT-LAND-GRAPH-UNIFY", "reason": "5 GREEN cars on the real direct-land graph: guards in parallel · merges one at a time under the land-merge lock (lock wait in the ledger) · all landed < 7 min (old whole lock 21.7 min) · 5 seeds"},
+    "land/DIRECT-LAND-REGUARD": {"expect": "green", "greenSince": "2026-12-11 DIRECT-LAND-GRAPH-UNIFY", "reason": "main moves on a PR file after the guards → rc 76 → every guard again → merged · unrelated file → merged at once · keeps moving past land.reguard_max 2 → HOLD 75 · no merge · incident · 5 seeds"},
+    "land/DIRECT-LAND-HEAD-PINNED": {"expect": "green", "greenSince": "2026-12-11 DIRECT-LAND-GRAPH-UNIFY", "reason": "PR head changes after the guards → merge node refuses rc 7 · 0 gh writes · 5 seeds"},
+    "land/DIRECT-LAND-POSTFETCH-NONFATAL": {"expect": "green", "greenSince": "2026-12-11 DIRECT-LAND-GRAPH-UNIFY", "reason": "merged, then the post-merge fetch fails → done · no incident · 5 seeds"},
+    "land/DIRECT-LAND-SQUASH-SCRUB": {"expect": "green", "greenSince": "2026-12-11 DIRECT-LAND-GRAPH-UNIFY", "reason": "merge call carries the train-written squash message · a customer-named body line never reaches it · 5 seeds"},
+    "land/DIRECT-LAND-RIGHTS-TRAIN": {"expect": "green", "greenSince": "2026-12-11 DIRECT-LAND-GRAPH-UNIFY", "reason": "land-train · op-land-chain lanes (→ TRAIN-MANAGER) merge once · TC · HAND-3 · GUARDIAN run nothing → one incident · 5 seeds"}
+  }
+}

@@ -23,7 +23,8 @@ import {
 import { resolveGrokCredential } from '../grok/credential.js';
 import { getOpenRouterApiKey } from '../config.js';
 import { listCodexAccountsInStore } from '../oauth/codex-account-store.js';
-import { loadTokens } from '../oauth/store.js';
+import { authStorePath, loadTokens } from '../oauth/store.js';
+import { codexAccountReadStorePath } from '../oauth/codex-owner-mirror.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { describeResetCreditExpiry } from './codex-reset-credit-state.js';
 import { visibleWidth } from '../tui-string-width.js';
@@ -391,7 +392,13 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
   const accounts = listed;
   const accountCount = accounts.length;
   const soleAccount = accountCount === 1;
-  const loadHome = deps.loadCodexHome ?? ((storeKey: string) => loadTokens(storeKey)?.codexHome);
+  // ⛔⭐ CODEX-USAGE-MIRROR-HOME (12-10 · 손 호스트 «default ✗ · team ✗ · third 100%» 오표시): the accounts were listed from the
+  //   READ store (`codexAccountReadStorePath` — on an access-only hand host that is the HQ owner mirror), but their homes
+  //   were looked up in the local `~/.elanous/auth.json`. There `team` was a stale October row (401 → ✗) and `third` had
+  //   no row at all, so its fetch ran against ~/.codex and printed the DEFAULT account's 100% under the name «third»
+  //   (HQ said third 26%). The home comes from the same store the account came from — one store, like the run path.
+  const readStorePath = deps.loadCodexHome ? undefined : codexAccountReadStorePath(authStorePath());
+  const loadHome = deps.loadCodexHome ?? ((storeKey: string) => loadTokens(storeKey, readStorePath)?.codexHome);
   const fetchOne = deps.fetchCodex ?? ((opts: CodexFetcherOpts) => createCodexFetcher(opts).fetch());
   const listResetCredits = deps.listCodexResetCredits ?? listCodexResetCredits;
   const warningWindowMs = deps.resetCreditExpiryWarningMs ?? configuredResetCreditExpiryWarningMs();
@@ -418,6 +425,21 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
         credits: { status: 'error', detail: `codexHome missing: ${storedHome} — re-import: elanous provider codex account import ${account.name} --home <home>` },
         subscription: { status: 'unavailable', reason: 'query-does-not-supply' },
         resetCredits: { status: 'unavailable', detail: 'codexHome missing' },
+      });
+      continue;
+    }
+    // A named account without a home would be read through the default home and show the DEFAULT account's numbers
+    //   under its own name — say «unknown home» instead (✗ with a reason, never another account's percent).
+    if (storedHome === undefined && account.name !== 'default') {
+      debug.log('budget.usage', 'codex-home-unknown', { account: account.name }, { level: 'warn' });
+      rows.push({
+        provider: 'codex',
+        accountName: account.name,
+        accountCount,
+        soleAccount,
+        credits: { status: 'error', detail: `codexHome unknown for ${account.name} — the store that lists it records no home (re-import: elanous provider codex account import ${account.name} --home <home>)` },
+        subscription: { status: 'unavailable', reason: 'query-does-not-supply' },
+        resetCredits: { status: 'unavailable', detail: 'codexHome unknown' },
       });
       continue;
     }
@@ -659,13 +681,18 @@ async function collectOpenRouterRows(deps: UnifiedUsageDeps): Promise<AccountUsa
     if (total === null || used === null) return [{ ...base, credits: { status: 'error', detail: 'upstream-shape' } }];
     const balance = Math.round((total - used) * 100) / 100;
     let note: string | undefined;
+    let spentTodayUsd: number | undefined;
     try {
       const keyRes = await (deps.fetchOpenRouterImpl ?? fetch)(OPENROUTER_KEY_ENDPOINT, {
         headers: { authorization: `Bearer ${key}` },
         signal: AbortSignal.timeout(10_000),
       });
       if (keyRes.ok) {
-        const keyBody = (await keyRes.json()) as { data?: { limit?: unknown; limit_remaining?: unknown } };
+        const keyBody = (await keyRes.json()) as { data?: { limit?: unknown; limit_remaining?: unknown; usage_daily?: unknown } };
+        const usageDaily = keyBody.data?.usage_daily;
+        if (typeof usageDaily === 'number' && Number.isFinite(usageDaily) && usageDaily >= 0) {
+          spentTodayUsd = Math.round(usageDaily * 1000) / 1000;
+        }
         const limit = keyBody.data?.limit;
         const limitRemaining = keyBody.data?.limit_remaining;
         if (typeof limit === 'number' && Number.isFinite(limit)
@@ -693,6 +720,7 @@ async function collectOpenRouterRows(deps: UnifiedUsageDeps): Promise<AccountUsa
         periodEnd: null,
         monthlyLimit: null,
         used: Math.round(used * 100) / 100,
+        ...(spentTodayUsd !== undefined ? { spentTodayUsd } : {}),
         onDemandCap: null,
         onDemandUsed: null,
         prepaidBalance: total,

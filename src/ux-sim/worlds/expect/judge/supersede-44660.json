@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SUPERSEDE-44660": {
+      "expect": "green",
+      "reason": "ELAN-GAP-REVIEW-LOOP-FF871489C3149F49: review-loop exposes waiver-card in its Elan closed choice table for all-blocked PRs (#44253/#44264/#44292) including subsequent breach ticks, stops naming missing-organ waiver-card, and keeps the empty-table detector pinned.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

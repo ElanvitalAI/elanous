@@ -43,7 +43,7 @@ export function sanitizeOutput(output: unknown, allowed: readonly string[], key:
   const out: Record<string, string | number | boolean | null | Array<string | number | boolean | null>> = {};
   if (!output || typeof output !== 'object' || Array.isArray(output)) return out;
   const prim = (v: unknown): string | number | boolean | null | undefined =>
-    v === null ? null : typeof v === 'string' ? maskKey(v, key, 500) : typeof v === 'number' ? (Number.isFinite(v) ? v : undefined) : typeof v === 'boolean' ? v : undefined;
+    v === null ? null : typeof v === 'string' ? maskKey(v, key, 2048) : typeof v === 'number' ? (Number.isFinite(v) ? v : undefined) : typeof v === 'boolean' ? v : undefined;
   for (const field of allowed) {
     if (SECRETISH_FIELD.test(field) || !Object.prototype.hasOwnProperty.call(output, field)) continue;
     const v = (output as Record<string, unknown>)[field];
@@ -176,6 +176,94 @@ export function runpodAdapter(deps: RunPodDeps = {}): GrantProviderAdapter {
         return { ok: false, output: r.output, seconds, costMicros, stillRunning: true, detail: `${r.detail ? `${r.detail} · ` : ''}pod ${ids} may still be running — terminate it in RunPod` };
       }
       return { ok: r.ok, output: r.output, seconds, costMicros, ...(r.detail ? { detail: r.detail } : {}) };
+    },
+  };
+}
+
+interface MeshyDeps { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now?: () => number; pollMs?: number; apiBase?: string; callTimeoutMs?: number;
+  /** tasks this relay keeps open at Meshy at once — under the account's concurrent-task cap (Pro 10), so a full class queues here
+   *  instead of meeting Meshy's 429 `NoMorePendingTasks` */
+  maxConcurrent?: number }
+type MeshyTask = { id?: string; status?: string; progress?: number; model_urls?: Record<string, unknown> | null; thumbnail_url?: unknown; task_error?: { message?: unknown } | null };
+
+/** Meshy AI (3D generation) — the first media provider (GRANT-PROVIDER-MESHY · COMPUTE-GRANT §9e). A text → 3D preview task:
+ *  create → poll until it ends or the deadline → the model link. The key stays on the relay; a seat holder sends only a prompt
+ *  (`input.prompt`) — the model (`image` = Meshy's `ai_model`) and options are the policy's. Meshy prices per task, so the run
+ *  settles at the job's `usd_per_run` once a task was created (a create that was refused costs 0). Nothing keeps running on our
+ *  side after the deadline: a task Meshy still works on is already paid for, so there is nothing to stop. */
+export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
+  const doFetch: Fetch = deps.fetch ?? ((u, i) => fetch(u, i));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+  const pollMs = deps.pollMs ?? 5000;
+  const apiBase = (deps.apiBase ?? 'https://api.meshy.ai').replace(/\/+$/, '');
+  const callTimeoutMs = deps.callTimeoutMs ?? 30_000;
+  // the class queue: a run waits here (until its deadline) for one of `maxConcurrent` places before a task is created
+  const maxConcurrent = Math.max(1, deps.maxConcurrent ?? 8);
+  let open = 0;
+  const waiters: Array<() => void> = [];
+  const enter = async (deadlineMs: number, signal?: AbortSignal): Promise<boolean> => {
+    for (;;) {
+      // checked again after every wake: a run whose deadline passed (or that was stopped) while it waited never starts a task
+      if (now() >= deadlineMs || signal?.aborted) {
+        if (open < maxConcurrent) waiters.shift()?.(); // the place this wake freed goes on to the next in line
+        return false;
+      }
+      if (open < maxConcurrent) break;
+      // woken only by a run leaving — every open run ends by its own deadline, so the queue always moves
+      await new Promise<void>((r) => waiters.push(r));
+    }
+    open++;
+    return true;
+  };
+  const leave = () => { open--; waiters.shift()?.(); };
+  return {
+    id: 'meshy',
+    async run(job, ctx) {
+      const started = now();
+      const price = job.usdPerRun != null ? Math.ceil(job.usdPerRun * 1e6) : 0;
+      const done = (ok: boolean, output: Record<string, unknown>, charged: boolean, detail?: string): ProviderRunResult =>
+        ({ ok, output, seconds: (now() - started) / 1000, costMicros: charged ? price : 0, ...(detail ? { detail: maskKey(detail, ctx.key) } : {}) });
+      const prompt = typeof ctx.input?.prompt === 'string' ? ctx.input.prompt.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
+      if (!prompt || prompt.length > 600) return done(false, {}, false, 'give a prompt of 1–600 characters (input.prompt)');
+      if (!job.image) return done(false, {}, false, 'job has no model yet');
+      const call = async (path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> => {
+        const limit = AbortSignal.timeout(callTimeoutMs);
+        const res = await doFetch(`${apiBase}${path}`, { ...init, headers: { authorization: `Bearer ${ctx.key}`, 'content-type': 'application/json' }, signal: ctx.signal ? AbortSignal.any([ctx.signal, limit]) : limit });
+        return { status: res.status, body: await res.json().catch(() => null) };
+      };
+      if (!(await enter(ctx.deadlineMs, ctx.signal))) return done(false, {}, false, 'the class queue for 3D did not move before the deadline — try again');
+      try { return await task(); } finally { leave(); }
+      async function task(): Promise<ProviderRunResult> {
+      let taskId: string;
+      try {
+        let r = await call('/openapi/v2/text-to-3d', { method: 'POST', body: JSON.stringify({ mode: 'preview', prompt, ai_model: job.image }) });
+        // 429 = Meshy's own rate / pending-task cap: nothing was created — wait (Retry-After or one poll) and ask again until the deadline
+        while (r.status === 429 && now() < ctx.deadlineMs && !ctx.signal?.aborted) {
+          await sleep(pollMs);
+          r = await call('/openapi/v2/text-to-3d', { method: 'POST', body: JSON.stringify({ mode: 'preview', prompt, ai_model: job.image }) });
+        }
+        if (r.status >= 400 && r.status < 500) return done(false, {}, false, `meshy refused the task (${r.status}): ${String(r.body?.message ?? '')}`);
+        if (r.status !== 200 && r.status !== 202 || typeof r.body?.result !== 'string') return done(false, {}, true, `meshy answered ${r.status} — the task may have started`);
+        taskId = r.body.result;
+      } catch (e) {
+        // no answer: a task may exist and be charged — counted at its price (the budget is never over-promised)
+        return done(false, {}, true, `meshy unreachable: ${(e as Error)?.message ?? e}`);
+      }
+      if (!/^[A-Za-z0-9-]{8,80}$/.test(taskId)) return done(false, {}, true, 'meshy gave an unexpected task id');
+      while (now() < ctx.deadlineMs && !ctx.signal?.aborted) {
+        let t: MeshyTask | null = null;
+        try { const r = await call(`/openapi/v2/text-to-3d/${taskId}`); if (r.status === 200) t = r.body as MeshyTask; } catch { /* poll again */ }
+        if (t?.status === 'SUCCEEDED') {
+          const glb = typeof t.model_urls?.glb === 'string' ? t.model_urls.glb : null;
+          return glb ? done(true, { taskId, modelUrl: glb, thumbnailUrl: typeof t.thumbnail_url === 'string' ? t.thumbnail_url : null, format: 'glb' }, true)
+            : done(false, { taskId }, true, 'meshy finished without a model link');
+        }
+        if (t?.status === 'FAILED' || t?.status === 'CANCELED' || t?.status === 'EXPIRED') return done(false, { taskId }, true, `meshy task ${t.status.toLowerCase()}: ${String(t.task_error?.message ?? '')}`);
+        await sleep(pollMs);
+      }
+      return done(false, { taskId }, true, ctx.signal?.aborted ? 'stopped' : 'the model was not ready before the deadline');
+      }
     },
   };
 }

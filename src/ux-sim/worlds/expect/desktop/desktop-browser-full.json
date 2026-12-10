@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-FULL": {
+      "expect": "green",
+      "reason": "The rail's Browser turns the full view on and the browser alone owns the whole cell box (an empty or not-yet-open browser included); main's first «closed» answer does not end it; the browser opening while full becomes the person's cell without moving their focus; Back returns the same focus cell and box with no cell lost; a second click with the browser docked opens nothing new; closing or popping out after it showed ends the full view.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-BUNDLED-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-11 DESKTOP-WIN-BUNDLED-CLI",
+      "reason": "zero-base Windows: the package inside the app goes to the WSL kit (no network) and step 6 installs it with install.sh --source → elanous-ready 0.4.11-dev.0, not the public 0.4.10."
+    },
+    "desktop/DESKTOP-WIN-BUNDLED-CLI-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-11 DESKTOP-WIN-BUNDLED-CLI",
+      "reason": "no package inside the app: the feed's same release is handed to the kit; with neither, the kit installs the latest public release and the log says why."
+    },
+    "desktop/DESKTOP-WIN-BUNDLED-CLI-RAISE": {
+      "expect": "green",
+      "greenSince": "2026-12-11 DESKTOP-WIN-BUNDLED-CLI",
+      "reason": "a WSL CLI older than the app is raised (kit + health steps, daemon restarted); a newer one is left alone."
+    }
+  }
+}

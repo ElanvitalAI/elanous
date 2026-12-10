@@ -34,7 +34,7 @@ placement:
   # Source: #43687, 12-07 11:1x — HQ has the usable Claude login. Bound existing ACP reviews on HQ.
   # REVIEW-TERRA-LOCAL-SLOT (12-09 00:3x P0 · 대표 «리뷰 문제 0순위»): terra too — the codex accounts with room (team · third) are
   # signed in on the HQ only (every review host holds the spent default) · the brain door picks the account (per-account sign-in).
-  acp_local_slots: { claude-acp: 2, terra: 2 }
+  acp_local_slots: { claude-acp: 2, terra: 2, gemini-acp: 2 }   # REVIEW-ROOM-ALL-REVIEWERS (12-10 08:1x: `--acp-backend agy` fell through to terra — no HQ lane for agy)
   remote_entry: '$HOME/.local/share/elanous/bin/elanous'   # the remote install (same install layout on every hand host)
   remote_config_dir: '$HOME/.elanous'                      # the remote operating universe (its own LLM sign-ins)
   # the remote checkout the review body diffs in = the host's HQ bare repo (resource-facts DEFAULT_HQ_REPO_SEGMENTS · not here)

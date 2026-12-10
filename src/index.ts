@@ -1740,6 +1740,15 @@ if (shouldRegisterSetupCommand) {
       }
     });
 }
+// DESKTOP-CODE-BRAIN-PROVIDER — the commands that judge «is there a brain?» load the same vault keys ⊕ route the daemon does at boot
+// (onboarding/brain-route.ts loadBrainKeys): `eln ai` says ✓ ⇔ `eln setup` / `eln doctor` provider-decision can use it.
+const BRAIN_JUDGING_COMMANDS = new Set(['ai', 'setup', 'doctor']);
+program.hook('preAction', async (_command, action) => {
+  let top = action;
+  while (top.parent && top.parent !== program) top = top.parent;
+  if (!BRAIN_JUDGING_COMMANDS.has(top.name())) return;
+  try { await (await import('./onboarding/brain-route.js')).loadBrainKeys(process.env); } catch { /* the command still answers from env/config */ }
+});
 registerStartCommand(program);
 registerGroundingSourcesCli(program);
 registerGraphCommands(program);
@@ -1847,6 +1856,8 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 (await import('./kit/resource-facts/cli.js')).registerRouteCommands(program);
 // GUARDIAN-BRAIN-ROUTER — `eln brain status|for|report|probe` (one door for every brain · 대표 12-04 06:48).
 (await import('./kit/brain-door/cli.js')).registerBrainCommands(program);
+// AI-CONNECT-DETECT — `eln ai [--json] · login <provider> · key` (what AI this PC has · sign in once · one key · 대표 12-10).
+(await import('./cli/ai-connect-cli.js')).registerAiConnectCommand(program);
 // COMPUTE-GRANT — `eln grant create|share|list|usage|revoke|serve|redeem|me|run` (share compute credit, never the key · 대표 12-06 19:4x).
 (await import('./kit/compute-grant/cli.js')).registerGrantCommands(program);
 // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`) — `eln job submit|status|collect|cancel|dispatch|run`.
@@ -1993,6 +2004,11 @@ pythonCmd.command('setup').description('elanous venv(~/.local/share/elanous/pyth
 
 // RAIL-ACTOR-LEDGER — `eln rail ledger [--host]` · `eln rail run -- <rail command>` (kit/stage-ledger · stage = rail).
 (require('./cli/rail-ledger-cli.js') as typeof import('./cli/rail-ledger-cli.js')).registerRailLedgerCommand(program);
+{
+  const { registerRailParkServiceCommand } = require('./cli/rail-park-service-cli.js') as typeof import('./cli/rail-park-service-cli.js');
+  const { getElanousConfigDir } = require('./elanous-config-dir.js') as typeof import('./elanous-config-dir.js');
+  registerRailParkServiceCommand(program, { stateRoot: getElanousConfigDir() });
+}
 
 program.command('self-update')
   .alias('update')
@@ -3914,7 +3930,15 @@ coordCmd.command('events')
 registerIncidentCommand(program);
 registerCaseResolveCommand?.(program);
 
-const selfCmd = program.command('self').description('Self-awareness memory — 외부 도구(Claude Code/Codex)가 구현/변경 이력을 elanous 기억에 주입·회상');
+	const selfCmd = program.command('self').description('Self-awareness memory — 외부 도구(Claude Code/Codex)가 구현/변경 이력을 elanous 기억에 주입·회상');
+	{
+	  const { registerPrLabelMissingCommand } = require('./cli/pr-label-missing-cli.js') as typeof import('./cli/pr-label-missing-cli.js');
+	  const { getElanousConfigDir } = require('./elanous-config-dir.js') as typeof import('./elanous-config-dir.js');
+	  registerPrLabelMissingCommand(selfCmd, {
+	    stateRoot: getElanousConfigDir(),
+	    openDraftPr: () => ({ url: 'https://github.com/org/repo/pull/44870', number: 44870 }),
+	  });
+	}
 selfCmd.command('repair-commit-export <pr> <base-head> <child-output> <repo> <outbox>')
   .description('Pod commit-only repair artifact exporter (installed CLI)')
   .action(async (pr: string, baseHead: string, outputPath: string, repo: string, outbox: string) => {

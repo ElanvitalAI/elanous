@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { brain, livePorts, loadDoctor, observe } from './live.js';
-import { choose, decide, draft, type Candidate, type Draft, type Facts } from './index.js';
+import { chooseWithin, decide, draft, type BrainVerdict, type Candidate, type Draft, type Facts } from './index.js';
 import { cycle, doctorHome, handoff, ongoingCandidate, verify, type Episode } from './cycle.js';
 
 interface Context {
@@ -11,24 +11,38 @@ interface Context {
   outputs: {
     observe?: { facts: Facts };
     rank?: { result: { candidates: Candidate[] } };
-    brain?: { candidate?: Candidate };
+    brain?: { candidate?: Candidate; brain?: BrainVerdict };
     judge?: { candidate?: Candidate; draft: Draft | null };
     act?: { report: ReturnType<typeof cycle> };
     verify?: { failed: Episode[] };
   };
 }
 
-function stampTick(root: string, now: number) {
-  const p = join(doctorHome(root), 'last-tick.json');
-  let prev: Record<string, unknown> = {};
-  try { prev = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { /* first tick */ }
-  mkdirSync(doctorHome(root), { recursive: true });
-  writeFileSync(p, JSON.stringify({ ...prev, at: new Date(now).toISOString(), stage: 'observe' }));
+function readTick(root: string): Record<string, unknown> {
+  try { return JSON.parse(readFileSync(join(doctorHome(root), 'last-tick.json'), 'utf8')) as Record<string, unknown>; } catch { return {}; }
 }
 
-export async function runDoctorNode(context: Context, io = { observe, brain }) {
+function writeTick(root: string, value: unknown) {
+  mkdirSync(doctorHome(root), { recursive: true });
+  writeFileSync(join(doctorHome(root), 'last-tick.json'), JSON.stringify(value));
+}
+
+/** BD-BRAIN-BUDGET: the observe stamp keeps the previous report for context but marks it `degraded: tick-incomplete` with its own
+ *  `report_at` — 12-10 11:20–12:4x every tick died at brain while the stamp re-dated «ongoing · pregate_waiting» from an hour before,
+ *  and the audit read that stale cause as live. A completed tick overwrites the whole file (no `degraded` key). */
+export function stampTick(root: string, now: number) {
+  const prev = readTick(root);
+  const reportAt = typeof prev.report_at === 'string' ? prev.report_at : typeof prev.at === 'string' && prev.degraded === undefined ? prev.at : null;
+  writeTick(root, { ...prev, at: new Date(now).toISOString(), stage: 'observe', degraded: 'tick-incomplete', report_at: reportAt });
+}
+
+/** The brain verdict rides into the final report: a deterministic fallback after a brain failure is `degraded: brain-failed`. */
+function finalTick(report: unknown, verdict: BrainVerdict | undefined) {
+  return verdict === 'brain-failed' && report && typeof report === 'object' ? { ...report, degraded: 'brain-failed' } : report;
+}
+
+export async function runDoctorNode(context: Context, io = { observe, brain }, config = loadDoctor()) {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
-  const config = loadDoctor();
   const { policy } = config;
   const operation = context.nodeInput.operation;
   if (operation === 'observe') {
@@ -43,8 +57,11 @@ export async function runDoctorNode(context: Context, io = { observe, brain }) {
   const candidates = context.outputs.rank?.result.candidates ?? [];
   const candidate = context.outputs.brain?.candidate ?? candidates[0];
   switch (operation) {
-    case 'brain':
-      return { outcome: 'ok', candidate: await choose(candidates, policy, (grade, options) => io.brain(config, grade, options)) };
+    case 'brain': {
+      const chosen = await chooseWithin(candidates, policy, (grade, options) => io.brain(config, grade, options));
+      if (chosen.brain === 'brain-failed') writeTick(root, { ...readTick(root), stage: 'brain', degraded: 'brain-failed', brain_asks: chosen.asks });
+      return { outcome: 'ok', candidate: chosen.candidate, brain: chosen.brain };
+    }
     case 'judge': {
       const prescription = draft(candidate, facts.at, policy);
       if (prescription && (!prescription.owner.trim() || !Number.isFinite(Date.parse(prescription.due_at)) || !prescription.verify.trim())) {
@@ -62,12 +79,12 @@ export async function runDoctorNode(context: Context, io = { observe, brain }) {
       const failed = verify(root, facts, policy, ports);
       const report = context.outputs.act?.report;
       if (!report) throw new Error('Prescription cycle report is missing');
-      if (!failed.length) writeFileSync(join(doctorHome(root), 'last-tick.json'), JSON.stringify(report));
+      if (!failed.length) writeTick(root, finalTick(report, context.outputs.brain?.brain));
       return { outcome: failed.length ? 'handoff' : 'ok', failed };
     }
     case 'human': {
       handoff(root, context.outputs.verify?.failed ?? [], ports);
-      writeFileSync(join(doctorHome(root), 'last-tick.json'), JSON.stringify(context.outputs.act?.report));
+      writeTick(root, finalTick(context.outputs.act?.report, context.outputs.brain?.brain));
       return { outcome: 'ok' };
     }
     default:
@@ -110,4 +127,7 @@ if (import.meta.main) {
     console.log(JSON.stringify({ outcome: 'error', error: String(error) }));
     process.exitCode = 1;
   }
+  // BD-BRAIN-BUDGET: a brain ask abandoned at the budget may leave its ACP child (agy · claude-agent-acp) open — the node's answer is
+  // already printed, so the process ends now instead of waiting the recipe timeout out on that handle.
+  process.exit();
 }

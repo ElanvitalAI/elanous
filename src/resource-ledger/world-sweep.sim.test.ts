@@ -91,3 +91,12 @@ test('a failing els does not close panes; an answering els that no longer lists 
   runSweep(world({ probes: {}, panes: () => [] }), at(2), { path });
   expect(get('pane:OP/OP@mshq', at(2))!.state).toBe('off');
 });
+
+// HOST-HEALTH-ONE-WRITER-GUARDIAN: each remote probe is one observation for the guardian (the local host never) — the sweep itself
+// writes no health.
+test('the sweep reports every remote host probe as an observation (ok ⊕ failed with its error) · the local host is not observed', () => {
+  const seen: Array<[string, boolean, string | null]> = [];
+  runSweep(world({ probes: { mshq: ok(probeText([])), vm9: { ok: false, stdout: '', error: 'ssh: connect to host vm9 port 22: Operation timed out' }, h2: ok(probeText([])) },
+    observeHost: (h, o, e) => { seen.push([h, o, e]); } }), T0, { path });
+  expect(seen).toEqual([['vm9', false, 'ssh: connect to host vm9 port 22: Operation timed out'], ['h2', true, null]]);
+});

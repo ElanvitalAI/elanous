@@ -203,7 +203,10 @@ export function startScript(policy: BodyLoginPolicy, body: BodyName, dir: string
     'exit 0',
     'ELN_SHIM',
     'chmod +x "$D/open"',
+    // Linux CLIs open the browser through xdg-open — the same shim answers under that name.
+    'ln -sf "$D/open" "$D/xdg-open"',
     'export PATH="$D:$PATH" BROWSER="$D/open"',
+    ...(policy.headlessDisplay ? [`[ -n "$DISPLAY$WAYLAND_DISPLAY" ] || [ "$(uname -s)" = Darwin ] || export DISPLAY=${q(policy.headlessDisplay)}`] : []),
     envUnset(spec).trimEnd(),
     'echo "ELN-PID $$"',
     `exec ${cmd}`,

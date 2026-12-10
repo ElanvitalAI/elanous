@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "guardian/input-flood-no-self-feedback": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-INPUT-FLOOD-NO-SELF-FEEDBACK",
+      "reason": "pregate requeues propose COS capacity while the test ceiling stays unchanged and no input-cut occurs"
+    },
     "guardian/LOOP-V4-WAVE2-GUARDIAN-STALL": {
       "expect": "green",
       "greenSince": "LOOP-V4-WAVE2",

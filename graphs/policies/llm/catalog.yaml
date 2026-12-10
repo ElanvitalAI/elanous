@@ -258,6 +258,8 @@ models:
     routes:
       - { name: gemini-acp, provider: agy, channel: acp, billing: subscription, model_id: gemini-4-hydrogen-high }
       - { name: agy-hand, provider: agy, channel: hand, billing: subscription, model_id: gemini-4-hydrogen-high }
+      # FLEET-BRAIN-HYDROGEN-MEDIUM (대표 12-10 08:5x «구현은 hydrogen medium · 리뷰는 neon medium»): the fleet implement brain.
+      - { name: gemini-acp-medium, provider: agy, channel: acp, billing: subscription, model_id: gemini-4-hydrogen-medium }
       # NEON-TO-HYDROGEN (CEO 12-02 09:4x): 옛 이름 `or-neon` 은 이 경로를 불렀다 — 이름을 실제 모델에 맞추고 옛 이름은 남긴다.
       - { name: or-hydrogen, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-4-hydrogen, deprecated_aliases: [or-neon] }
       - { name: gemini-openrouter, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-4-hydrogen }
@@ -283,7 +285,11 @@ models:
     context: 1000000
     price: { input: 3, output: 15, cached_input: 0.15 }
     routes:
+      # 대표 12-10 08:5x «리뷰는 neon medium» — the agy subscription route a reviewer names (the review wiring is its own change).
+      - { name: gemini-neon-acp-medium, provider: agy, channel: acp, billing: subscription, model_id: gemini-4-neon-medium }
       - { name: gemini-neon-openrouter, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-4-neon }
+      # REVIEW-AGY-NEON (대표 12-10 08:5x «리뷰는 neon medium · 구현은 hydrogen medium»): the agy reviewer's model — the review mix's gemini-acp reviewer runs this route.
+      - { name: gemini-neon-acp, provider: agy, channel: acp, billing: subscription, model_id: gemini-4-neon-medium }
     notes: 'CEO 12-03 05:4x «예비에 gemini neon · sol 급» — apex 넷이 다 막혔을 때만 · 토큰 많음(12-02 일반 용도 은퇴 사유)'
 
 # 코드가 부르는 슬롯 → 모델 id 또는 경로 이름. 코드는 슬롯 이름만 쓴다(src/kit/resource-facts/llm-catalog.ts catalogModelId).

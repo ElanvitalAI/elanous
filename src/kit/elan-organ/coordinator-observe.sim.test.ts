@@ -169,6 +169,47 @@ test('ALIGN: the TC organ convenes JUDGE-BUTLER (green signing) · UX escalates 
   expect(seat('mk-super-agent')[0]).toEqual({ duty: 'escalation-parent' });
 });
 
+test('MAIL: a mail to TC → the next tick reads it into one intake Rx row (actor TC · succession OP) · receipt reply · ack · never twice', async () => {
+  const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
+  const box = new Map<number, { id: number; from: string; body: string }>([[346913, { id: 346913, from: 'OP', body: 'TC 정렬 표 회신 부탁\n멤버 6' }]]);
+  const replies: string[] = []; const acks: number[] = [];
+  const port = {
+    unread: (address: string) => (address === 'TC' ? [...box.values()] : []),
+    reply: (to: string, from: string, body: string, replyTo: number) => { replies.push(`${from}→${to}#${replyTo} ${body.slice(0, 40)}`); },
+    ack: (_a: string, id: number) => { acks.push(id); box.delete(id); },
+  };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
+  expect(o.mail).toEqual({ read: 1, rows: ['tc:mail#346913'] });
+  expect([acks, replies]).toEqual([[346913], ['TC→OP#346913 [TC 기관 접수] #346913 → 처방 원장 행 tc:mail#346']]);
+  const row = readRx(prescriptionsPath(root, 'tc')).find(r => r.id === 'tc:mail#346913')!;
+  expect([row.actor, row.succession, row.symptom, row.due]).toEqual(['TC', ['OP', 'DIRECTOR'], 'mail #346913 from OP: TC 정렬 표 회신 부탁 멤버 6', '2026-12-09T09:00:00.000Z']);
+  const again = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 60_000), organs: shipped(), mail: port });
+  expect([again.mail, acks.length]).toEqual([{ read: 0, rows: [] }, 1]);
+  const broken = { ...port, unread: () => { throw new Error('store locked'); } };
+  const b = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: broken });
+  expect(b.why.endsWith('mail intake failed: store locked')).toBe(true);
+});
+
+test('MAIL-STALE: a day-old backlog is acked without rows or replies · fresh mail still intakes · mail rows never fill the prescription cap', async () => {
+  const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
+  const old = (i: number) => ({ id: 179000 + i, from: 'TC-H-CX-2', body: `old ${i}`, at: new Date(NOW.getTime() - 3 * 24 * 60 * 60_000).toISOString() });
+  const box = new Map<number, { id: number; from: string; body: string; at?: string }>([...Array.from({ length: 60 }, (_, i) => [179000 + i, old(i)] as const),
+    [346913, { id: 346913, from: 'OP', body: 'fresh', at: new Date(NOW.getTime() - 5 * 60_000).toISOString() }]]);
+  const replies: string[] = []; const acks: number[] = [];
+  const port = {
+    unread: (address: string, max: number) => (address === 'TC' ? [...box.values()].sort((a, b) => a.id - b.id).slice(0, max) : []),
+    reply: (to: string, _from: string, _b: string, replyTo: number) => { replies.push(`${to}#${replyTo}`); },
+    ack: (_a: string, id: number) => { acks.push(id); box.delete(id); },
+  };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
+  expect([o.mail?.read, o.mail?.stale, replies]).toEqual([0, 50, []]);   // the batch (5 + 50) held only old mail: 50 acked, no row
+  const o2 = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 60_000), organs: shipped(), mail: port });
+  expect([o2.mail?.read, o2.mail?.stale, o2.mail?.rows, replies]).toEqual([1, 10, ['tc:mail#346913'], ['OP#346913']]);
+  expect(box.size).toBe(0);
+  const mailRows = readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.startsWith('tc:mail#')).length;
+  expect([mailRows, o2.why.includes('prescription cap')]).toEqual([1, false]);
+});
+
 test('AUTHORITY: TC declares the seven decisions (brain-swap via GUARDIAN only) · the hourly cap stops new rows', async () => {
   const { parse } = await import('yaml');
   const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml'), 'utf8')) as { organs: Record<string, { decisions: Record<string, { mode: string; owner: string }> }> };

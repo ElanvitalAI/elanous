@@ -268,7 +268,7 @@ export function holdLine(rows: readonly { readonly cell: string; readonly hold: 
 // A small ledger OP rewrites when it sets a version's roster (ROSTER-<v>.md «로스터 N»): cell ids in rank order. Absent /
 // another version / unreadable = no rank (roster cells order by priority).
 export const rosterPath = (root: string): string => join(root, 'steward', 'roster.json');
-export interface RosterLedger { readonly version: string; readonly cells: readonly string[]; readonly at?: string; readonly by?: string }
+export interface RosterLedger { readonly version: string; readonly cells: readonly string[]; readonly at?: string; readonly by?: string; readonly rows?: readonly RosterLedger[] }
 
 export function readRoster(root: string): RosterLedger | undefined {
   try {
@@ -277,15 +277,18 @@ export function readRoster(root: string): RosterLedger | undefined {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown; cells?: unknown; at?: unknown; by?: unknown };
     if (typeof raw.version !== 'string' || !Array.isArray(raw.cells)) return undefined;
     return { version: raw.version, cells: raw.cells.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()),
-      ...(typeof raw.at === 'string' ? { at: raw.at } : {}), ...(typeof raw.by === 'string' ? { by: raw.by } : {}) };
+      ...(typeof raw.at === 'string' ? { at: raw.at } : {}), ...(typeof raw.by === 'string' ? { by: raw.by } : {}),
+      ...(Array.isArray((raw as { rows?: unknown }).rows) ? { rows: ((raw as { rows: unknown[] }).rows).filter((r): r is RosterLedger => !!r && typeof r === 'object' && typeof (r as RosterLedger).version === 'string' && Array.isArray((r as RosterLedger).cells)).map(r => ({ version: r.version, cells: r.cells.filter((c): c is string => typeof c === 'string' && !!c.trim()).map(c => c.trim()), ...(typeof r.at === 'string' ? { at: r.at } : {}), ...(typeof r.by === 'string' ? { by: r.by } : {}) })) } : {}) };
   } catch { return undefined; }
 }
 
 /** cell id → rank (0 = first) for `version`, or undefined. */
 export function rosterRank(ledger: RosterLedger | undefined, version: string): Map<string, number> | undefined {
-  if (!ledger || ledger.version !== version || !ledger.cells.length) return undefined;
+  if (!ledger) return undefined;
+  const selected = ledger.version === version ? ledger : ledger.rows?.find(r => r.version === version);
+  if (!selected || !selected.cells.length) return undefined;
   const out = new Map<string, number>();
-  ledger.cells.forEach((id, i) => { if (!out.has(id)) out.set(id, i); });
+  selected.cells.forEach((id, i) => { if (!out.has(id)) out.set(id, i); });
   return out;
 }
 
@@ -293,7 +296,23 @@ export function writeRoster(root: string, row: { version: string; cells: readonl
   const ledger: RosterLedger = { version: row.version, cells: [...new Set(row.cells.map((c) => c.trim()).filter(Boolean))], at: new Date(row.nowMs).toISOString(), by: row.by.toUpperCase() };
   const path = rosterPath(root);
   mkdirSync(join(root, 'steward'), { recursive: true });
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(ledger)}\n`);
+  const previous = readRoster(root);
+  const rows = previous ? [previous, ...(previous.rows ?? [])].filter(r => r.version !== ledger.version).map(({ version, cells, at, by }) => ({ version, cells, ...(at ? { at } : {}), ...(by ? { by } : {}) })) : [];
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(rows.length ? { ...ledger, rows } : ledger)}\n`);
   renameSync(`${path}.tmp`, path);
   return ledger;
+}
+
+/** Promote a prepared version without changing its authored rank or metadata. */
+export function activateRoster(root: string, version: string): boolean {
+  const ledger = readRoster(root);
+  if (!ledger || ledger.version === version) return !!ledger && ledger.version === version;
+  const selected = ledger.rows?.find(row => row.version === version);
+  if (!selected) return false;
+  const rows = [ledger, ...(ledger.rows ?? [])].filter(row => row.version !== version)
+    .map(({ version, cells, at, by }) => ({ version, cells, ...(at ? { at } : {}), ...(by ? { by } : {}) }));
+  const path = rosterPath(root);
+  writeFileSync(`${path}.tmp`, `${JSON.stringify({ ...selected, rows })}\n`);
+  renameSync(`${path}.tmp`, path);
+  return true;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELEGATE-LEASE": {
+      "expect": "red",
+      "reason": "REVIEW-DELEGATE-LEASE-1: origin/main lacks remote review-delegate verdict envelopes; under HQ tick starvation, 50 completed reviews record 0 delegated ledger envelopes and refuse 0 missing-reason envelopes.",
+      "redReason": "review-delegate-lease-missing"
+    }
+  }
+}

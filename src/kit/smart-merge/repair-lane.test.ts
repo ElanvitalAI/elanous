@@ -17,7 +17,7 @@ const at = (min: number) => new Date(NOW - min * 60_000).toISOString();
 describe('policy.yaml repair_lane', () => {
   test('the shipped section parses with its numbers', () => {
     const p = parseRepairPolicy(readFileSync(join(import.meta.dir, 'policy.yaml'), 'utf8'))!;
-    expect([p.refusalsMin, p.windowH, p.staleBehind, p.perTickMax, p.maxFailures, p.reworkOwnerFallback, p.parallel, p.focusedRoute, p.landWaitAlarmPerCap]).toEqual([2, 2, 300, 12, 3, 'DSP', 6, 'test-run', 3]);
+    expect([p.refusalsMin, p.windowH, p.staleBehind, p.perTickMax, p.maxFailures, p.reworkOwnerFallback, p.parallel, p.focusedRoute, p.landWaitAlarmPerCap]).toEqual([2, 2, 300, 12, 3, 'DSP', 2, 'test-run', 3]);
     // REPAIR-ONE-CONFLICT (대표 12-01 14:4x): one merge-conflict / stale-base-revert refusal is enough · main-moved-overlap keeps 2
     expect(p.refusalsMinByClass).toEqual({ 'merge-conflict': 1, 'stale-base-revert': 1 });
     expect(p.mainDeletionWins).toEqual(['src/retired/**', 'src/dashboard/**']);

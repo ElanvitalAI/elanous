@@ -15,7 +15,7 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 const deps = (hosts: Record<string, unknown>, fail: string[] = [], hqHost: string | null = null): NodeDeps & { pushed: string[] } => {
   const pushed: string[] = [];
   return { pushed, stateRoot: root, now: () => new Date('2026-12-05T07:00:00Z'), schema: () => schema,
-    facts: () => resolveFacts({ actors: null, policy: { hosts } as never, tagSchema: schema, hqHost }),
+    facts: () => resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: schema, hqHost }),   // closed world: no code-default seed hosts (they carry role:hand)
     push: h => { pushed.push(h); return fail.includes(h) ? { rc: 1, line: '실패' } : { rc: 0, line: 'codex=3 · 설치 완료' }; } };
 };
 
@@ -28,7 +28,7 @@ test('targets = role:codex-mirror active · ready hosts (never the HQ) → push 
     other: { roles: ['gate'], health: 'healthy', tags: ['role:review'] },
     hq: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
   }, [], 'hq');
-  expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', selector: 'role:codex-mirror', targets: ['m1', 'm2'] });
+  expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', selector: 'role:codex-mirror | role:hand', targets: ['m1', 'm2'] });
   expect(runNode('push', d)).toMatchObject({ outcome: 'ok', pushed: 2, failed: [] });
   expect(d.pushed).toEqual(['m1', 'm2']);
   expect(runNode('verify', d)).toMatchObject({ outcome: 'ok', mirrored: ['m1', 'm2'] });
@@ -61,4 +61,17 @@ test('CODEX-MIRROR-TARGETS-DROP-TAGGED-HOST-1: two active tagged non-HQ hosts ar
   // retired hq2 is not a selected host at all: no target, no skipped row
   expect(t.skipped.map(s => s.host)).not.toContain('hq2');
   expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', targets: ['m1', 'm2'], skipped: [{ host: 'hq1', reason: 'hq' }] });
+});
+test('CODEX-MIRROR-HAND-HOSTS: every ready hand host is a target with no codex-mirror tag (12-10: 0 targets · minim5 on one device login) — never the HQ', () => {
+  const d = deps({
+    hq: { roles: ['hand'], health: 'healthy' },
+    m5: { roles: ['gate', 'hand', 'review'], health: 'healthy' },
+    b1: { roles: ['gate', 'hand'], health: 'healthy' },
+    spot: { roles: ['gate', 'hand', 'test'], health: 'healthy' },
+    down: { roles: ['hand'], health: 'unhealthy' },
+    gate: { roles: ['gate'], health: 'healthy' },
+  }, [], 'hq');
+  const t = mirrorTargets(d.facts(), d.schema());
+  expect(t.targets).toEqual(['b1', 'm5', 'spot']);
+  expect(t.skipped).toEqual([{ host: 'hq', reason: 'hq' }]);
 });

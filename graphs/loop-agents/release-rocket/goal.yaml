@@ -28,6 +28,7 @@ rights:
     - start-cut-run
     - wake-after-cut
     - propose-waiver
+    - kick-tick
   never_auto:
     - 발행 실행
     - NO-GO·hard stop
@@ -44,7 +45,7 @@ wake:
     - 발행 시각 06:15
     - 발행 2시간 전 04:00
     - release-graph 런 상태 변경
-  max_wait_min: 30
+  max_wait_min: 10
 heartbeat_every_min: 30
 voice:
   per_hour_max: 6
@@ -59,6 +60,7 @@ policies:
   subject_lost_ticks: 3
   grace_min: 15
   waiver_window_min: 120
+  tick_stale_min: 6
   act_grace_min: 0
   lesson_repeat_min: 3
   reflect_window_min: 60

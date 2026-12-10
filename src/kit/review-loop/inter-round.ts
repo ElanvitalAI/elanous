@@ -37,6 +37,9 @@ export interface InterRoundPolicy {
   readonly splitFiles: number;
   readonly splitNewRounds: number;
   readonly prescriptions: Readonly<Record<RoundVerdict, Prescription>>;
+  /** REVIEW-DELTA-FROM-R2: a saved review of an older head makes every later model round a delta verdict (`delta_from_r2` ·
+   *  absent/false = the old full-review doors · the revert switch). */
+  readonly deltaFromR2: boolean;
 }
 
 const num = (v: unknown, k: string): number => {
@@ -87,6 +90,7 @@ export function parseInterRoundPolicy(text: string): InterRoundPolicy {
     splitFiles: num(v.split_files, 'verdict.split_files'),
     splitNewRounds: num(v.split_new_rounds, 'verdict.split_new_rounds'),
     prescriptions,
+    deltaFromR2: doc.delta_from_r2 === true,
   };
 }
 

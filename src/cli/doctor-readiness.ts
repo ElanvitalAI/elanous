@@ -3,6 +3,12 @@ import type { UsableLlm } from '../llm/usable-llm.js';
 import { providerSecretNames } from '../nexus/install/launchd.js';
 import { win32 } from 'node:path';
 import type { BackendEngine, BackendTier } from '../nexus/apps/backend-tier.js';
+import {
+  formatClaudeDesktopDoctorRow,
+  probeClaudeDesktop,
+  type ClaudeDesktopProbeDeps,
+  type ClaudeDesktopProbeResult,
+} from '../onboarding/claude-desktop-probe.js';
 /**
  * F1 readiness — read-only detection for the four places a new user actually falls.
  * Every external lookup is an injected dependency. This module never writes and
@@ -121,6 +127,8 @@ export interface ReadinessDeps {
   backendTier?: { tier: BackendTier; reasons: string[]; engines: BackendEngine[]; estimatedThresholds: true };
   /** 서비스 파일(launchd plist · systemd unit) 경로와 본문. `null` = 서비스 파일 없음 · 없으면(undefined) 못 쟀다. ⛔ 본문은 보고에 싣지 않는다(평문 키가 있을 수 있다). */
   serviceFile?: { path: string; text: string } | null;
+  /** Claude Desktop probe inputs (injected fs/env/exec) or precomputed probe result. */
+  claudeDesktop?: ClaudeDesktopProbeDeps | ClaudeDesktopProbeResult | null;
 }
 
 /**
@@ -281,7 +289,13 @@ function harnessTools(deps: ReadinessDeps): ReadinessItem {
   if (!missing.length && !nodeMissing) {
     return rgOnPath == null || codexOnPath == null || nodeOnPath == null
       ? item('harness-tools', 'unknown', 'rg, codex or node on PATH was not measured')
-      : item('harness-tools', 'ok', 'rg, codex and node are on PATH');
+      : item(
+        'harness-tools',
+        'ok',
+        nodeOnPath === false && deps.codexNeedsNode === false
+          ? 'rg and codex are on PATH; codex is static (node not needed)'
+          : 'rg, codex and node are on PATH',
+      );
   }
   const remedies = remediesFor(deps.distro ?? 'unknown');
   const commands = [
@@ -678,25 +692,35 @@ export function parseKubectlServerVersion(text: string): string | null {
   }
 }
 
+function claudeDesktopItem(input: ClaudeDesktopProbeDeps | ClaudeDesktopProbeResult | null): ReadinessItem {
+  if (input === null) {
+    return item('claude-desktop', 'unknown', 'Claude Desktop was not measured');
+  }
+  const probe = 'installed' in input ? input : probeClaudeDesktop(input);
+  return formatClaudeDesktopDoctorRow(probe);
+}
+
 export function checkReadiness(deps: ReadinessDeps = {}): ReadinessReport {
-  return {
-    items: [
-      providerDecision(deps),
-      ghAuth(deps),
-      harnessTools(deps),
-      checkInstallPath(deps),
-      serviceVersion(deps),
-      bunVersionItem(deps),
-      bunTmpdir(deps),
-      serviceFile(deps),
-      serviceSecrets(deps),
-      buildToolchain(deps),
-      nodePty(deps),
-      pythonEnv(deps),
-      substrateItem(deps),
-      dockerItem(deps),
-      kubernetesItem(deps),
-      memoryItem(deps),
-    ],
-  };
+  const items: ReadinessItem[] = [
+    providerDecision(deps),
+    ghAuth(deps),
+    harnessTools(deps),
+    checkInstallPath(deps),
+    serviceVersion(deps),
+    bunVersionItem(deps),
+    bunTmpdir(deps),
+    serviceFile(deps),
+    serviceSecrets(deps),
+    buildToolchain(deps),
+    nodePty(deps),
+    pythonEnv(deps),
+    substrateItem(deps),
+    dockerItem(deps),
+    kubernetesItem(deps),
+    memoryItem(deps),
+  ];
+  if (deps.claudeDesktop !== undefined) {
+    items.push(claudeDesktopItem(deps.claudeDesktop));
+  }
+  return { items };
 }

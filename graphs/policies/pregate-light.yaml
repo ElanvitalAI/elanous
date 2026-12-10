@@ -14,6 +14,7 @@
 schema: 1
 ratchet:
   timeout_sec: 300
+  per_test_timeout_sec: 60      # bun test per-test ceiling (--timeout); prevents loaded-host 5s false RED while timeout_sec caps the whole step
   on_missing: fail              # a listed test absent from the PR head (an older base) = PREGATE-RED ratchet-missing — the train would run it · record = run the rest
   # PREGATE-TRAIN-RATCHET-PARITY (OP 12-09): no list here — the ratchet set is graphs/policies/always-ratchets.yaml, the one the
   # RES pregate (pregate.py) and the train's RATCHET_PREFLIGHT read. This file's own copy had drifted (no ci-isolation-hardcode-gate).

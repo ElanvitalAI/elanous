@@ -145,7 +145,11 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     // OP-PHASE (구독 확장): the butler ticks with its phase knobs (desk_submit_per_tick · sign_every_min) and leaves one observed ⊕
     // capacity row · RECOVERY → the cause's cells / PRs are not signed this tick (view.recovery) · fail-open (base · no hold)
     const phase = io.phaseBegin(basePolicies as Record<string, number>, stateRoot);
-    const policies = phase?.sub ? phase.policies : basePolicies;
+    const { takePulseElanPicks } = await import('../../kit/elan-resident/pulse.js');
+    const maxAgeMin = typeof basePolicies.elan_kpi_max_age_min === 'number' ? basePolicies.elan_kpi_max_age_min : 60;
+    const picked = takePulseElanPicks(stateRoot, 'judge-butler', io.nowMs(), maxAgeMin);
+    const baseOrPhase = phase?.sub ? phase.policies : basePolicies;
+    const policies = picked.some(p => p.action === 'yellow-green-sign') ? { ...baseOrPhase, sign_every_min: 0 } : baseOrPhase;
     // JUDGE-TICK-COMPLETE (12-07): the tick's wall clock starts with this process (collect included) — no new sign and no new voice
     // turn starts past the wall budget, so report · state · beat always run inside the trigger's sub-thread cap (1800 s)
     const tickDeadlineMs = wall.wallSec !== null ? processStartMs + wall.wallSec * 1000 : null;
@@ -387,10 +391,11 @@ const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {
 /** elan-organ.observe — the live coordinator body (UX/MK/TC-SUPER-ELAN-LIVE): this agent's organ tick ⊕ front red ⊕ prescription row. */
 const elanOrganObserve: KindRunner = async ({ stateRoot, agentId, nowMs }) => {
   if (!agentId) throw new Error('elan-organ.observe needs the agent id (run it through runAgentBody)');
-  const { observeCoordinatorOrgan } = await import('../../kit/elan-organ/coordinator-observe.js');
-  const o = await observeCoordinatorOrgan({ stateRoot, agentId, ...(nowMs !== undefined ? { now: new Date(nowMs) } : {}) });
+  const { observeCoordinatorOrgan, liveOrganMail } = await import('../../kit/elan-organ/coordinator-observe.js');
+  // SUPER-ELAN-MAIL-INTAKE: the organ's own address mail (TC · UX · MK) is read on every tick
+  const o = await observeCoordinatorOrgan({ stateRoot, agentId, mail: liveOrganMail(), ...(nowMs !== undefined ? { now: new Date(nowMs) } : {}) });
   return { summary: o, outcome: o.outcome,
-    text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}` };
+    text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.mail?.read ? ` · 우편 ${o.mail.read} 접수` : ''}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}` };
 };
 
 /** risk-report.respond — RISK-REPORT-RESPONDERS: one agentId's own risk-phase respondent address → an unanswered

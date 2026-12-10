@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PULSE-RED-RECEIPT-REPAIR
+    module: src/ux-sim/sim-world/ops/pulse-red-receipt-repair.ts

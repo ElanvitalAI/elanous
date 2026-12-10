@@ -93,19 +93,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       singleArm.table.find((r) => r.measure === 'cost-per-goal')?.byArm['external-only'] === undefined &&
       singleArm.verdict.unmeasured > 0;
 
+    // Edge: empty seeded event injection leaves all 7 measures undefined (never 0) and eventBacked=true
+    const empty = computeDiffBenchmark([]);
+    const emptyOk =
+      empty.eventBacked &&
+      empty.table.length === DIFF_MEASURES.length &&
+      empty.verdict.unmeasured === DIFF_MEASURES.length &&
+      empty.table.every((r) => DIFF_ARMS.every((arm) => r.byArm[arm] === undefined));
+
+    // Edge: large seeded event injection across many goals scales cleanly without stack/quadratic failure
+    const largeEvents: SeededEvent[] = [];
+    for (let i = 0; i < 400; i++) {
+      for (const e of base) largeEvents.push({ ...e, goal: `${e.goal}#${i}`, t: e.t + i * 10 });
+    }
+    const large = computeDiffBenchmark(largeEvents);
+    const largeOk =
+      large.eventBacked &&
+      large.table.length === DIFF_MEASURES.length &&
+      large.verdict.unmeasured === 0 &&
+      large.table.every((r) => DIFF_ARMS.every((arm) => typeof r.byArm[arm] === 'number' && Number.isFinite(r.byArm[arm])));
+
     ctx.recorder.event('benchmark.measures', {
       seed: ctx.seed,
       rows: benchmark.table.length,
       wins: benchmark.verdict.allElanousWins,
       unchanged,
       missingKeptUndefined,
+      emptyOk,
+      largeEvents: largeEvents.length,
+      largeOk,
     });
 
-    if (unchanged.length > 0 || !missingKeptUndefined) {
+    if (unchanged.length > 0 || !missingKeptUndefined || !emptyOk || !largeOk) {
       return {
         ok: false,
-        reason: 'measure sensitivity or missing-arm undefined check failed',
-        diff: JSON.stringify({ unchanged, missingKeptUndefined }),
+        reason: 'measure sensitivity or edge check (empty/large/missing-arm) failed',
+        diff: JSON.stringify({ unchanged, missingKeptUndefined, emptyOk, largeOk }),
       };
     }
     return { ok: true };

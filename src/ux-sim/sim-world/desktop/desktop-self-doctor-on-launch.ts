@@ -21,6 +21,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
         () => {},
         async ({ buttons }) => {
+          // The plain-words sheet comes first (DESKTOP-FIRST-RUN-NO-SCARY-MODAL); the repair buttons sit behind «Show details».
+          if (buttons.includes('Show details')) return { response: buttons.indexOf('Show details') };
           events.push('open diagnostics', action);
           return { response: buttons.indexOf(action) };
         },

@@ -14,6 +14,7 @@ import type { PrRefResolveResult } from '../kit/smart-merge/pr-ref-resolve.js';
 import { raise as raiseIncident, readIncidents, resolve as resolveIncident } from '../kit/incident/index.js';
 import { landHome, readLedger, type PrInfo } from './land-graph.js';
 import { fileQueueStore, landTrainQueuePath, reconcileRepairQueue, type QueueStore, type RepairQueueUpdate } from './train/queue.js';
+import { conflictFilesOf } from './conflict-route.js';
 import { coordinatorOf, landKitPolicy, reconcileIncidents, resolveOwner, type IncidentPolicy, type Refusal } from './refusal-incident.js';
 
 export const REPAIR_DOMAIN = 'repair-lane';
@@ -38,6 +39,8 @@ export interface RepairRunDeps {
   /** Optional queue store override (tests/sims); defaults to `<stateRoot>/land-graph/train/hq-lane.queue` when present. */
   queue?: Pick<QueueStore, 'read' | 'take' | 'requeue'> & { transact?: (update: (before: string) => string | undefined) => boolean };
   post(to: string, body: string, opts?: { kind: 'request' | 'event'; deadlineAt?: string; correlationId: string; threadRef?: string }): void;
+  /** REPAIR-LANE-STOP-AFTER-N: one PR comment on a head the lane gave up on (true = posted) · absent = no comment door (no row). */
+  comment?(pr: number, body: string): boolean;
   synthetic?: boolean;
 }
 export interface RepairRunResult {
@@ -102,6 +105,14 @@ export function writerOf(pr: PrInfo, ip: IncidentPolicy | null, fallback: string
   return o.basis === 'fallback' ? { seat: fallback, basis: 'fallback' } : o;
 }
 
+/** ⑦ The one comment on a head the lane gave up on (REPAIR-LANE-STOP-AFTER-N). */
+export function needsRebuildComment(o: { head: string; behind: number | null; files: readonly string[]; attempts: number }): string {
+  const files = o.files.length ? `충돌 파일 ${o.files.length}(${o.files.slice(0, 5).join(', ')}${o.files.length > 5 ? ' …' : ''})` : '충돌 파일 ?';
+  return [`[수리 레인 · needs-rebuild] @${o.head.slice(0, 12)} — 이 head 에서 수리 레인이 ${o.attempts}회 main 병합에 실패해 더 시도하지 않는다.`,
+    `main 보다 ${o.behind ?? '?'} 커밋 뒤 · ${files} · origin/main 에서 새 가지로 다시 올리거나 닫기 권장 · 함대 XS8 재구현 대상.`,
+    '새 head 를 push 하면 수리 레인·착지 그래프가 다시 본다(REPAIR-LANE-STOP-AFTER-N).'].join('\n');
+}
+
 export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const open = d.prs.filter(p => p.state === 'OPEN');
   const byNo = new Map(open.map(p => [p.number, p] as const));
@@ -136,6 +147,7 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     prs: enrichedOpen.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
     landRows, triage: readTriageRows(d.stateRoot), repairRows: rows,
     behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken, freshness,
+    stateRoot: d.stateRoot,
     ...(d.classify ? { classify: (t: Target) => d.classify!(t, semantic.has(`${t.pr}@${t.head}`)) } : {}),
   });
   // ③ a · c never take a repair slot: a vanished head → its row (off the land line · close recommended) · a semantic head → the
@@ -169,6 +181,20 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   for (const p of open) {
     const e = ex.get(`${p.number}@${p.head}`);
     if (e?.state === 'unrepairable') queueUpdates.push({ pr: p.number, kind: 'unrepairable', head: p.head, why: e.why });
+    if (e?.state === 'needs-rebuild') queueUpdates.push({ pr: p.number, kind: 'unrepairable', label: 'needs-rebuild', head: p.head, why: e.why.replace(/^repair lane: needs-rebuild — /u, '') });
+  }
+  // ⑦ REPAIR-LANE-STOP-AFTER-N: one comment per PR·head the lane gave up on (the `needs-rebuild` row marks it · a new head resets)
+  if (d.comment) {
+    const noticed = new Set(rows.filter(r => r.result === 'needs-rebuild').map(r => `${r.pr}@${r.head}`));
+    for (const p of open) {
+      const k = `${p.number}@${p.head}`; const e = ex.get(k);
+      if (e?.state !== 'needs-rebuild' || noticed.has(k)) continue;
+      const body = needsRebuildComment({ head: p.head, behind: (() => { try { return d.behind(p.head); } catch { return null; } })(),
+        files: conflictFilesOf(e.detail), attempts: rows.filter(r => r.pr === p.number && r.head === p.head && ['rework', 'red', 'failed'].includes(r.result)).length });
+      let ok = false;
+      try { ok = d.comment(p.number, body); } catch { ok = false; }
+      if (ok) record({ at: d.now.toISOString(), pr: p.number, head: p.head, result: 'needs-rebuild', why: body.slice(0, 2000), ...tag });
+    }
   }
   if (queueUpdates.length) {
     try {
@@ -189,6 +215,7 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
           fix: `main 을 병합하면 이 PR 의 자기 diff 가 비거나 공백뿐이다(내용이 이미 main 에 있음) — 닫기 권고 · 남길 내용이 있으면 main 병합 뒤 그 내용만 push (수리 레인은 PR 을 닫지 않는다)` });
         continue;
       }
+      if (e?.state === 'needs-rebuild') { blocked.add(p.number); continue; } // still blocked — the PR comment carries it, not a new case
       if (e?.state !== 'rework') continue;
       blocked.add(p.number);
       const w = writerOf(p, d.incident, d.policy.reworkOwnerFallback);
@@ -205,7 +232,10 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   }
   const settled = outcomes.filter(o => o.result !== 'transient').length;
   const openHeads = new Map(open.map(p => [p.number, p.head] as const));
-  const board = boardOf(rows, openHeads, Math.max(0, sel.waiting - settled), d.policy, d.now);
+  const board = boardOf(rows, openHeads, Math.max(0, sel.waiting - settled), d.policy, d.now, {
+    ...(sel.fleetClaimed.length ? { fleetClaimed: sel.fleetClaimed } : {}),
+    ...(sel.leaseReadNote ? { leaseNote: sel.leaseReadNote } : {}),
+  });
   // ⑤ the next bottleneck: repaired heads waiting for a land slot vs the land slot cap (the slot policy itself is the guardian's)
   let landCap: number | null = null;
   try { landCap = d.landCap?.() ?? null; } catch { landCap = null; }

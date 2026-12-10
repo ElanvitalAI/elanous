@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- ONBOARD-ELEVATE-ONCE approval guide (OP 12-10 · Figma 78-2 F2b): the page the setup opens in the system browser
+     right before Windows asks once for approval — the same design as the desktop guide (F2). Images = the Figma asset frame
+     «UAC guide assets» exported here (light/dark × ko/en). Language: #ko / #en (else the browser language) · theme: the system. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elanous setup — one approval</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --ink:#1f2328; --sub:#656d76; --pill:#ddf4ff; --pillInk:#0969da; --track:#eaeef2; --bar:#005fb8; --card:#f6f8fa; --line:#d0d7de; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#121214; --ink:#f2f2f4; --sub:#b3b8bf; --pill:#1a3f66; --pillInk:#9bd5ff; --track:#33343a; --bar:#4cc2ff; --card:#1c1d21; --line:#33343a; } }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 48px 32px; text-align: center; }
+  .pill { display:inline-block; padding:4px 12px; border-radius:999px; background:var(--pill); color:var(--pillInk); font-weight:600; font-size:13px; }
+  h1 { font-size: 32px; margin: 18px 0 8px; }
+  .why { color: var(--sub); max-width: 720px; margin: 0 auto 26px; }
+  .steps { display:flex; gap:20px; justify-content:center; flex-wrap:wrap; }
+  .step img { width: 300px; height: auto; border-radius: 12px; display:block; }
+  .step p { font-weight:600; margin: 8px 0 0; }
+  .wait { margin: 28px auto 6px; width: 560px; max-width: 90%; height: 6px; border-radius: 3px; background: var(--track); overflow:hidden; position:relative; }
+  .wait i { position:absolute; left:-35%; width:35%; height:100%; background:var(--bar); border-radius:3px; animation: slide 1.6s ease-in-out infinite; }
+  @keyframes slide { to { left: 100%; } }
+  @media (prefers-reduced-motion: reduce) { .wait i { animation: none; left: 32%; } }
+  .sub { color: var(--sub); font-size: 13px; }
+  .dialog { margin: 24px auto 0; } .dialog img { width: 456px; max-width: 90%; height: auto; display:block; margin: 0 auto; }
+  .foot { display:flex; gap:32px; justify-content:center; align-items:center; margin-top:28px; flex-wrap:wrap; text-align:left; }
+  .foot img { width: 360px; height:auto; display:block; }
+  .note { max-width: 340px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="pill" data-t="prog"></span>
+  <h1 data-t="head"></h1>
+  <p class="why" data-t="why"></p>
+  <div class="steps">
+    <div class="step"><picture><source media="(prefers-color-scheme: dark)" srcset="step1-dark.png"><img src="step1-light.png" alt="" data-alt="s1"></picture><p data-t="s1"></p></div>
+    <div class="step"><picture><source media="(prefers-color-scheme: dark)" srcset="step2-dark.png"><img src="step2-light.png" alt="" data-alt="s2"></picture><p data-t="s2"></p></div>
+    <div class="step"><picture><source media="(prefers-color-scheme: dark)" srcset="step3-dark.png"><img src="step3-light.png" alt="" data-alt="s3"></picture><p data-t="s3"></p></div>
+  </div>
+  <figure class="dialog"><picture><source media="(prefers-color-scheme: dark)" data-srcset="dark"><img data-dialog="light" alt=""></picture><figcaption class="sub" data-t="dialog"></figcaption></figure>
+  <div class="wait" role="progressbar" aria-busy="true"><i></i></div>
+  <p class="sub" data-t="wait"></p>
+  <div class="foot">
+    <div><picture><source media="(prefers-color-scheme: dark)" srcset="taskbar-dark.png"><img src="taskbar-light.png" alt="" data-alt="taskbar"></picture><p class="sub" data-t="taskbar"></p></div>
+    <div class="note"><p class="sub" data-t="pub"></p><p class="sub" data-t="no"></p></div>
+  </div>
+</main>
+<script>
+  // The strings — the desktop guide (apps/desktop/src/setup.html) carries the same two languages.
+  const S = {
+    en: { prog: 'Approval 1/1', head: 'Windows will ask once — press [Yes]',
+      why: 'Installing the Linux side (WSL) and the security sandbox needs one administrator approval. Everything else runs by itself.',
+      dialog: 'What the Windows window looks like', s1: '① A Windows window appears in the middle', s2: '② Press the blue [Yes]', s3: '③ The rest continues by itself',
+      wait: 'Waiting for your approval… setup continues by itself once approved (you can close this page then).',
+      taskbar: 'Don’t see it? Click the flashing shield in the taskbar.',
+      pub: 'It shows publisher «ElanvitalAI». A build before signing may show «Publisher: Unknown» — that is expected.',
+      no: 'Pressed [No]? Nothing changed. Run the same setup command again when you are ready.' },
+    ko: { prog: '승인 1/1', head: '곧 Windows 가 한 번 묻습니다 — [예] 를 눌러 주세요',
+      why: 'Linux 환경(WSL)과 보안 샌드박스를 설치하려면 관리자 승인이 한 번 필요해요. 나머지는 자동으로 진행됩니다.',
+      dialog: '실제 Windows 창 모양', s1: '① 화면 가운데에 Windows 창이 떠요', s2: '② 파란 [예] 를 눌러요', s3: '③ 나머지는 저절로 진행돼요',
+      wait: '승인을 기다리는 중… 승인되면 설치가 저절로 이어져요(그때 이 페이지는 닫아도 돼요).',
+      taskbar: '창이 안 보이면: 작업표시줄에서 깜빡이는 방패 아이콘을 눌러요.',
+      pub: '게시자 «ElanvitalAI» 로 보여요. 서명 전 빌드는 «게시자: 알 수 없음» 으로 보일 수 있어요(정상).',
+      no: '[아니요] 를 눌렀다면 아무것도 바뀌지 않았어요. 준비되면 같은 설치 명령을 다시 실행해요.' },
+  };
+  const want = (location.hash || '').slice(1) || (navigator.language || 'en').slice(0, 2);
+  const lang = S[want] ? want : 'en';
+  document.documentElement.lang = lang;
+  for (const n of document.querySelectorAll('[data-t]')) n.textContent = S[lang][n.dataset.t];
+  for (const n of document.querySelectorAll('[data-alt]')) n.alt = S[lang][n.dataset.alt] || '';
+  // the real dialog in this language (light, and dark when the system is dark)
+  for (const n of document.querySelectorAll('[data-dialog]')) { n.src = `uac-light-${lang}.png`; n.alt = S[lang].dialog; }
+  for (const n of document.querySelectorAll('[data-srcset]')) n.srcset = `uac-dark-${lang}.png`;
+</script>
+</body>
+</html>

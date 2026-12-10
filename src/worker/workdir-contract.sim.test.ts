@@ -180,7 +180,7 @@ test('W5 a capsule that failed by itself keeps its worktree for autopsy · swept
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
   const runtimes = {
     red: ['sh', '-c', 'echo wip > wip.txt && echo "CHILD_HARNESS_END blocked tests red"'],
-    green: ['sh', '-c', 'echo "CHILD_HARNESS_END done ok · PR #42001"'],
+    green: ['sh', '-c', 'echo "CHILD_HARNESS_END done ok · PR #42001 sha 0123456789abcdef receipt artifacts/receipt.json"'],
   };
   let clock = Date.parse('2026-12-03T12:00:00.000Z');
   // CHILD-HARNESS-DONE-NEEDS-ARTIFACT: a done end names its PR · this host answers «exists» (no gh in a test)

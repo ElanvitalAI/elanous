@@ -11,6 +11,7 @@ import {
   directLandQuotaIncidentPath,
   executeDirectLandGitFirst,
   defaultDirectLandGit,
+  landReguardMax,
   readPrMetaViaGit,
   type DirectLandQuotaIncident,
 } from './direct-land-git.js';
@@ -197,7 +198,7 @@ describe('direct land execution boundary', () => {
     const runtime = resolve(import.meta.dir, '../..');
     const graph = join(runtime, 'graphs/ops/direct-land.yaml');
     const policy = loadOpsWorkPolicy();
-    const guards = ['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check'];
+    const guards = ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message'];
     for (const failing of [null, ...guards]) {
       const root = mkTemp('dl-graph-');
       const calls: string[] = [];
@@ -222,7 +223,7 @@ describe('direct land execution boundary', () => {
       const result = await runGraph(graph, { quiet: true, input: { pr: '41811', head: headSha, reason: 'test', extra: '/tmp/test' }, deps });
       if (failing === null) {
         expect(result.status).toBe('done');
-        expect(calls).toEqual(['name-diff-base', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'merge']);
+        expect(calls).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
         expect(writes).toEqual([`pr merge 41811 --squash --match-head-commit ${headSha}`]);
       } else {
         expect(result.status).toBe('failed');
@@ -520,5 +521,36 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
       if (prevStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = prevStateDir;
     }
+  });
+});
+
+describe('DIRECT-LAND-GRAPH-UNIFY in-lock recheck (review #45166 r3)', () => {
+  const head = 'b'.repeat(40); const guardMain = 'c'.repeat(40); const now = 'd'.repeat(40);
+  /** The PR renamed src/a.ts → src/b.ts · main (guard → now) changed src/a.ts. */
+  const git = (_repo: string, args: readonly string[]) => {
+    const ok = (stdout: string) => ({ ok: true, status: 0, stdout, stderr: '' });
+    if (args[0] === 'ls-remote') return ok(`${head}\trefs/pull/7/head\n`);
+    if (args[0] === 'rev-parse') return ok(`${now}\n`);
+    if (args[0] === 'merge-base') return ok(`${guardMain}\n`);
+    if (args[0] === 'diff' && args.includes(`${guardMain}..${now}`)) return ok('src/a.ts\n');
+    if (args[0] === 'diff') return ok(args.includes('--no-renames') ? 'src/a.ts\nsrc/b.ts\n' : 'src/b.ts\n');
+    return ok('');
+  };
+  test('main touching the old path of a file the PR renamed is a move on its files → reguard (no merge write)', () => {
+    const writes: string[] = [];
+    const r = executeDirectLandGitFirst({ repo: '/x', pr: 7, expectedHead: head, snapshotRow: null, git, guardMain, visit: 1, reguardMax: 2,
+      gh: (_r, a) => { writes.push(a.join(' ')); return { ok: true, status: 0, stdout: '', stderr: '' }; } });
+    expect(r).toMatchObject({ ok: false, outcome: 'reguard', movedFiles: ['src/a.ts'] });
+    expect(writes).toEqual([]);
+  });
+  test('land.reguard_max is bounded by the graph: a policy above the merge node\'s max_visits − 1 never reaches the runner budget', () => {
+    const root = mkTemp('dl-reguard-');
+    const repo = resolve(import.meta.dir, '../..');
+    mkdirSync(join(root, 'graphs', 'policies'), { recursive: true }); mkdirSync(join(root, 'graphs', 'ops'), { recursive: true });
+    const policy = readFileSync(join(repo, 'graphs/policies/land-train.yaml'), 'utf8');
+    writeFileSync(join(root, 'graphs/policies/land-train.yaml'), policy.replace(/^  reguard_max: \d+$/mu, '  reguard_max: 9'));
+    writeFileSync(join(root, 'graphs/ops/direct-land.yaml'), readFileSync(join(repo, 'graphs/ops/direct-land.yaml'), 'utf8'));
+    expect(landReguardMax(repo)).toBe(2);
+    expect(landReguardMax(root)).toBe(5);
   });
 });

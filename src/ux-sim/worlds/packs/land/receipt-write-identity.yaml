@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: RECEIPT-WRITE-IDENTITY
+    module: src/ux-sim/sim-world/land/receipt-write-identity.ts
+  - id: RECEIPT-WRITE-IDENTITY-EDGE
+    module: src/ux-sim/sim-world/land/receipt-write-identity.ts

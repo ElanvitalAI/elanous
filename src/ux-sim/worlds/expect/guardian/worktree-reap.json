@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/WORKTREE-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "WORKTREE-CHURN-FSEVENTS: guardian maintenance tick reclaims clean merged stale worktrees via git worktree remove using policy YAML thresholds, keeps dirty/live/unmerged/young/locked/seat-root trees, and appends ledger rows."
+    }
+  }
+}

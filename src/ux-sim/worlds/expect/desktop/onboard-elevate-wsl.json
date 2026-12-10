@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ONBOARD-WSL-PRECHECK-ADD-LATER": {
+      "expect": "green",
+      "greenSince": "2026-12-10 ONBOARD-ELEVATE-ONCE",
+      "reason": "build below 19041, a policy off, virtualization off or a VM without nesting → the WSL row is «can be added later» with what to do (Windows Update button · IT request · BIOS) and not a to-do."
+    },
+    "desktop/ONBOARD-WSL-PRECHECK-ADD-LATER-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 ONBOARD-ELEVATE-ONCE",
+      "reason": "all preconditions hold → WSL is one approval (admin line); a WSL 1 default gets set to 2; the distribution installs for the person."
+    },
+    "desktop/ONBOARD-ELEVATE-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-10 ONBOARD-ELEVATE-ONCE",
+      "reason": "--fix --yes --events: user lines first, every administrator line in one elevated run; events waiting → approved → restart resume."
+    },
+    "desktop/ONBOARD-ELEVATE-ONCE-2": {
+      "expect": "green",
+      "greenSince": "2026-12-10 ONBOARD-ELEVATE-ONCE",
+      "reason": "No pressed → declined, nothing elevated ran, the row stays a fix; a remote session never tries and says so."
+    }
+  }
+}

@@ -69,7 +69,7 @@ describe('DSP is a resident Elan (one registration)', () => {
     expect(r.compiled?.wake.registeredAs).toBe('dsp-agent');
     // 출처: 내부 문서 `ELAN` §0i (DSP agent.yaml elan: values · toy budget 1/hour) ⊕ §0j (ELAN-INTELLIGENCE-CONTRACT values)
     expect(r.compiled?.elan).toEqual({ selfCheck: { afterMin: 15 }, brain: { model: 'brain-high', perHourMax: 6, timeoutSec: 90, picksMax: 3, periodicEveryMin: 30, outcomesKept: 10, noEffectExcludeAfter: 2 },
-      contract: { organs: { idle_hands_with_ready_cells: ['assign', 'claim-for', 'unclaim', 'unassign', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stopped-hand'], blocked_hands: [], working_hands_ratio: ['assign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stopped-hand'] }, silenceBusEveryMin: 60, activationGraceMin: 20, repairTo: 'RUN-DOCTOR' } });
+      contract: { organs: { idle_hands_with_ready_cells: ['assign', 'claim-for', 'unclaim', 'unassign', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stopped-hand', 'spawn-hand'], blocked_hands: [], working_hands_ratio: ['assign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand'] }, silenceBusEveryMin: 60, activationGraceMin: 20, repairTo: 'RUN-DOCTOR' } });
     expect(lintAgentDir(resolve(import.meta.dir, '../../../graphs/loop-agents/_templates/dsp')).present).toBe(false);
   });
   test('elan: lint — self_check required · literals refused · unknown key named', () => {

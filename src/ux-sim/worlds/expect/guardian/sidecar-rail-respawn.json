@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/sidecar-rail-respawn": {
+      "expect": "green",
+      "greenSince": "2026-12-09 SIDECAR-RAIL-RESPAWN",
+      "reason": "After a rail advances the host install, homeostasis sidecars (guardian · run-doctor · train-manager) still on the old build are respawned onto the new build within one tick — drift count 0, no respawn for already-fresh or unobserved sidecars, one action-ledger row per respawn."
+    }
+  }
+}

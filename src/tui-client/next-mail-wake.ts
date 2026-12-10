@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { emitTurnLife } from '../debug/turn-life.js';
-import { readSeatBudgetUsage, type SeatUsageBucket } from '../dashboard/input/seat-autowake-budget.js';
+import { readSeatBudgetUsage, type SeatUsageBucket } from './seat-autowake-budget.js';
 import { detectSeatTui } from '../seat/seat-boot-preamble.js';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../tui/input/internal-turn.js';
 import { defaultMsgStorePath, MsgStore, readUnreadSource, readUnreadSummary, type UnreadSource } from '../msg/msg-store.js';

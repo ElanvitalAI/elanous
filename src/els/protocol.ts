@@ -73,10 +73,14 @@ export type ElsRequest =
   | { readonly op: 'side-ask'; readonly id: string; readonly approve: boolean }
   | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string; readonly showPopup?: boolean }
   | { readonly op: 'read'; readonly pane: string; readonly at?: { readonly ws: string; readonly tab: string }; readonly ansi?: boolean }
-  | { readonly op: 'send'; readonly pane: string; readonly text: string }
+  /** `line`: a whole line — Enter after the text, queued while the pane's turn runs (the local-operator `do` fallback, a
+   *  fleet steer). Absent = text only, never Enter (`els send --no-enter` · `els pane send-text` · ELS-NO-ENTER-SENDS-ENTER). */
+  | { readonly op: 'send'; readonly pane: string; readonly text: string; readonly line?: boolean }
   | { readonly op: 'status'; readonly pane: string }
   | { readonly op: 'send-verified'; readonly pane: string; readonly text: string; readonly requireEmpty?: boolean }
-  | { readonly op: 'attach'; readonly pane: string; readonly cols?: number; readonly rows?: number; readonly diff?: boolean; readonly focusEvents?: boolean; readonly frameAck?: boolean; readonly byteStream?: boolean; readonly byteAck?: boolean; readonly afterOffset?: number }
+  | { readonly op: 'attach'; readonly pane: string; readonly cols?: number; readonly rows?: number; readonly diff?: boolean; readonly focusEvents?: boolean; readonly frameAck?: boolean; readonly byteStream?: boolean; readonly byteAck?: boolean; readonly afterOffset?: number;
+      /** ELS-PER-CLIENT-FOCUS: ms since this view's person last typed — a re-attach takes the pane size only from a view idle longer. */
+      readonly idleMs?: number }
   | { readonly op: 'seat-focus'; readonly pane: string }
   | { readonly op: 'focus-empty'; readonly ws: string }
   | { readonly op: 'focus-ack'; readonly id: string; readonly accepted: boolean }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "chaos/GOAL-ACTOR-RESOLVE-PROOF": {
+      "expect": "green",
+      "reason": "ACTOR-RESOLVE-1: drives landed actor-resolve, elan-ledger succession (DEPUTY -> CAPTAIN -> OP -> DIRECTOR), agent-yaml lint, elan-memory hook, and conformity drill in ctx.universeRoot, reporting product gaps without changing product code.",
+      "greenSince": "2026-12-10 ACTOR-RESOLVE-1"
+    }
+  }
+}

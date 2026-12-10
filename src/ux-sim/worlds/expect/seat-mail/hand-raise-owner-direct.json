@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "seat-mail/HAND-RAISE-OWNER-DIRECT": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "HUMAN_DECISION referencing the original restriction message routes to its original sender OP and other-role or automated acknowledgements leave it unresolved."
+    }
+  }
+}

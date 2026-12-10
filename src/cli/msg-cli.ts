@@ -76,7 +76,7 @@ async function readHookStdinWithLimit(readStdin: () => Promise<string>, limitMs:
   return settled;
 }
 import type { AgentReplyAddress, AgentReplyInput, AgentReplyResult } from '../loops/agent-reply.js';
-import { noReplyBodyNotice, unsupportedLoopAddressNotice } from '../loops/msg-address.js';
+import { messageRouteFor, noReplyBodyNotice, unsupportedLoopAddressNotice } from '../loops/msg-address.js';
 import { isLocalWakeHost, messageReplyBodyFor, registerSeatPaneAddress, registrySnapshot, resolveElsSeat, resolveHerdrSeatLiveness, resolveRemoteSeatLiveness, resolveSeatStateRoot, resolveWake, seatDeliveryView, seatRouteHint, isLiveWakeUniverse, wakeRecipient, type WakeDeps, type WakeOutcome } from '../loops/msg-wake.js';
 import { classifySeatInbox, loopAgentTickLiveness, seatInboxAlivePath } from '../loops/inbox-liveness.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -1220,17 +1220,20 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         ? undefined : await resolveHerdrSeatLiveness(to, shared);
       const primaryLiveness = els.liveness?.state === 'live' ? els.liveness : remoteLiveness ?? (herdrLiveness?.state === 'live' ? herdrLiveness : els.liveness ?? herdrLiveness);
       // LOOP-TAB-PARITY ⓔ: a loop agent's address is alive by its last tick (it reads its mailbox there), not by a tab beat
-      const loopAgentId = wake.source === 'loop-table' ? loopAgentIdOf(to) : null;
+      // ALIAS-OWNER-WAKE (OP 12-10): an alias (mail book forward) is read and woken as its owner — show the owner's tick, not the dead body's
+      const aliasOwner = messageRouteFor(to)?.msgAddress;
+      const readBy = aliasOwner && aliasOwner !== to ? aliasOwner : null;
+      const loopAgentId = wake.source === 'loop-table' ? loopAgentIdOf(readBy ?? to) : null;
       const liveness = loopAgentId
         ? loopAgentTickLiveness(join(deps.wakeDeps?.stateRoot ?? effectiveInstanceRoot(), 'loop-agents', loopAgentId), Date.now())
         : primaryLiveness?.state === 'unknown' && (legacyLiveness?.state === 'live' || legacyLiveness?.state === 'stale')
           ? legacyLiveness : primaryLiveness ?? legacyLiveness;
-      const row = { msgAddress: to, replyBody: messageReplyBodyFor(to, shared), ...wake, ...delivery, ...(liveness ? {
+      const row = { msgAddress: to, ...(readBy ? { readBy } : {}), replyBody: messageReplyBodyFor(to, shared), ...wake, ...delivery, ...(liveness ? {
         liveness: liveness.state,
         livenessAgeMs: 'ageMs' in liveness && Number.isFinite(liveness.ageMs) ? Math.round(liveness.ageMs) : undefined,
         ...('reason' in liveness ? { livenessReason: liveness.reason } : {}),
       } : {}) };
-      emit(row, opts.json, () => out.log(`${to}\treplyBody=${row.replyBody ?? '모름'}\twake=${wake.wake}`
+      emit(row, opts.json, () => out.log(`${to}${readBy ? `\treadBy=${readBy}` : ''}\treplyBody=${row.replyBody ?? '모름'}\twake=${wake.wake}`
         + `${wake.host ? `\thost=${wake.host}` : ''}${wake.target ? `\ttarget=${wake.target}` : ''}${wake.optIn === undefined ? '' : `\toptIn=${wake.optIn ? 'yes' : 'no(주입 0)'}`}`
         + `${delivery.runtime ? `\truntime=${delivery.runtime}` : ''}${delivery.delivery ? `\tdelivery=${delivery.delivery}` : ''}${delivery.session ? `\tsession=${delivery.session}` : ''}`
         + `${liveness ? `\tliveness=${liveness.state}` : ''}`

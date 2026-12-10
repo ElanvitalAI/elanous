@@ -47,6 +47,7 @@ card:
     - start-cut-run
     - wake-after-cut
     - propose-waiver
+    - kick-tick
   wake_events:
     - 예행 시각 22:15
     - 컷 시각 04:00(컷 런 열기) · 04:15
@@ -65,6 +66,9 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   subject_lost_ticks: 3   # unreadable subject this many ticks → reattach proposal to the L0
   grace_min: 15   # 마일스톤 늦음 판정 유예
   waiver_window_min: 120   # 발행 전 면제 제안 창
+  # RELEASE-ROCKET-TICK-WATCHDOG (0.4.10 · 12-10): the executor tick sat starved 74 min · 2 h 15 min while the run was open → OP ran
+  # `release graph run --watch` by hand twice. An open run whose last-tick.json is older than this → kick-tick (one tick, own door).
+  tick_stale_min: 6
   # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
   act_grace_min: 0   # an action's outcome is known when it returns (acted | failed) — no waiting
   lesson_repeat_min: 3   # the same action failing 3× in a row on one kind of subject → ONE lesson with the cause
@@ -113,7 +117,7 @@ wake:
     condition:
       predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/release-graph/last-tick.json"}]}
       cooldown_min: 2
-      max_wait_min: 30
+      max_wait_min: 10   # RELEASE-ROCKET-TICK-WATCHDOG: a stalled tick never changes last-tick.json — wake on the clock to notice (was 30)
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }   # the registry's goal deadline · attempts · backoff (was graphs/triggers/release-rocket-agent.yaml)
 body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
@@ -144,6 +148,7 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: start-cut-run, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }   # RELEASE-CUT-TRIGGER-OWNER ①
   - { id: wake-after-cut, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }  # ④c · one pass of idle-with-work-wake
   - { id: propose-waiver, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }
+  - { id: kick-tick, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }   # RELEASE-ROCKET-TICK-WATCHDOG
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
   channel: loop:release-rocket
   speak_on: [kpi-breach, kpi-recovered, subject-lost]

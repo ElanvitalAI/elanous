@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { isLevelAction, loadLlmAccountPack, type LevelAction } from './llm-accounts.js';
 import { resetLlmDecisionCache } from './llm-decide.js';
-import { isOverrideActor, isOverrideScope, isUntilEvent, OVERRIDE_ACTORS, type LlmOverrideClear, type LlmOverrideSet, type OverrideActor } from '../../resource-ledger/llm-policy-events.js';
+import { isOverrideActor, isOverrideScope, isUntilEvent, isLandDecideAction, OVERRIDE_ACTORS, type LlmOverrideClear, type LlmOverrideSet, type OverrideActor } from '../../resource-ledger/llm-policy-events.js';
 
 export interface SetOverrideInput {
   readonly by: string;
@@ -53,6 +53,7 @@ const DUR = /^(\d+(?:\.\d+)?)(m|h|d)$/u;
 export function resolveUntil(until: string | undefined, now: Date, defaultHours: number): { until: string } | { error: string } {
   if (!until) return { until: new Date(now.getTime() + defaultHours * 3_600_000).toISOString() };
   const m = DUR.exec(until.trim());
+  if (m && Number(m[1]) <= 0) return { error: 'until duration must be positive' };
   if (m) return { until: new Date(now.getTime() + Number(m[1]) * ({ m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as 'm' | 'h' | 'd'])).toISOString() };
   const t = Date.parse(until);
   if (!Number.isFinite(t)) return { error: `until ${JSON.stringify(until)} is neither an ISO time nor <n>m|h|d` };
@@ -64,14 +65,18 @@ export function resolveUntil(until: string | undefined, now: Date, defaultHours:
 export function buildOverrideSet(input: SetOverrideInput, defaultHours: number, phases: readonly string[]): { event: LlmOverrideSet } | { error: string } {
   const now = input.now ?? new Date();
   const by = input.by.trim().toUpperCase();
-  if (!isOverrideActor(by)) return { error: `by ${by || '(none)'} cannot set an override (${OVERRIDE_ACTORS.join('|')}) — other seats ask OP` };
+  if (!isOverrideActor(by)) return { error: `by ${by || '(none)'} cannot set an override (${OVERRIDE_ACTORS.filter(a => input.scope === 'land-decide' || a !== 'TRAIN-MANAGER').join('|')}) — other seats ask OP` };
   if (by === 'CEO') {
     const ref = input.ref?.trim() ?? '';
     if (!ref) return { error: 'a CEO override needs --crown <decision id> (the CEO decision it carries out)' };
     if (!(input.crownApproves ?? decisionApproves)(ref, input.action, input.scope)) return { error: `crown ${ref} is not a CEO decision answered with an option that carries out ${input.action}${GLOBAL_ACTION.test(input.action) ? '' : ` ${input.scope}`}` };
   }
   if (!isOverrideScope(input.scope)) return { error: `scope ${input.scope} must be <provider>:<account>[:credits] · <provider> · *` };
-  if (!isLevelAction(input.action, phases)) return { error: `action ${input.action} must be demote|skip|tier_down|credits_deny|credits_allow|fallback:<n>|mode:<${['normal', ...phases].join('|')}>` };
+  if (by === 'TRAIN-MANAGER' && input.scope !== 'land-decide') return { error: 'TRAIN-MANAGER can only set land-decide overrides' };
+  const budget = /^land-budget:(-?\d+)$/u.exec(input.action);
+  const action = budget ? `land-budget:${Math.max(1, Math.min(86400, Number(budget[1])))}` : input.action;
+  if (!(isLevelAction(action, phases) || isLandDecideAction(action))) return { error: `action ${input.action} must be demote|skip|tier_down|credits_deny|credits_allow|fallback:<n>|mode:<${['normal', ...phases].join('|')}>` };
+  if (isLandDecideAction(action) !== (input.scope === 'land-decide')) return { error: 'landing actions require --scope land-decide; other actions cannot use that scope' };
   if (GLOBAL_ACTION.test(input.action) && input.scope !== '*') return { error: `${input.action} is global — use --scope '*'` };
   if (!input.why.trim()) return { error: 'why is required' };
   if (input.untilEvent !== undefined && !isUntilEvent(input.untilEvent)) return { error: `until-event ${input.untilEvent} must be reset:<provider>:<account>[,…]` };
@@ -80,7 +85,7 @@ export function buildOverrideSet(input: SetOverrideInput, defaultHours: number, 
   return { event: {
     event: 'llm-override', at: now.toISOString(), by: by as OverrideActor, op: 'set',
     id: `ovr-${now.toISOString().slice(0, 10).replace(/-/gu, '')}-${randomBytes(3).toString('hex')}`,
-    scope: input.scope, action: input.action as LevelAction, why: input.why.trim().slice(0, 500), until: u.until,
+    scope: input.scope, action: action as LlmOverrideSet['action'], why: input.why.trim().slice(0, 500), until: u.until,
     ...(input.untilEvent ? { untilEvent: input.untilEvent } : {}), ...(input.ref?.trim() ? { ref: input.ref.trim().slice(0, 200) } : {}),
   } };
 }
@@ -107,6 +112,7 @@ export function clearOverride(input: { by: string; id: string; why: string; now?
   const d = require('./llm-decide.js') as typeof import('./llm-decide.js');
   const target = r.readResourceLedger(path).reverse().find((e): e is LlmOverrideSet => e.event === 'llm-override' && e.op === 'set' && e.id === input.id);
   if (!target) return { error: `no override ${input.id}` };
+  if (by === 'TRAIN-MANAGER' && target.scope !== 'land-decide') return { error: 'TRAIN-MANAGER can only clear land-decide overrides' };
   if (d.LAYER_RANK[by as OverrideActor] < d.LAYER_RANK[target.by]) return { error: `${by} cannot clear a ${target.by} override (${input.id}) — rank CEO > OP=RES > GUARDIAN` };
   const event: LlmOverrideClear = { event: 'llm-override', at: (input.now ?? new Date()).toISOString(), by: by as OverrideActor, op: 'clear', id: input.id, why: input.why.trim().slice(0, 500),
     ...(input.ref?.trim() ? { ref: input.ref.trim().slice(0, 200) } : {}) };

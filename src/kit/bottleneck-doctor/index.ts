@@ -10,6 +10,23 @@ export interface Check {
   liaison?: string;
   risk?: string;
   action: string;
+  /** BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT: the cause key when no risk row names it (default = the metric) */
+  cause?: string;
+  /** red → this check is the sole candidate unless a `land_stage.preempt_after` stage is red too (a stalled train outranks every
+   *  upstream stage — 12-10 the doctor said «supply» five ticks while the train landed 0 for 2 h with 42~54 cars queued) */
+  preempt?: boolean;
+  /** msg ledger priority of the prescription mail (1 = ledger p0 · throughput-targets drop.mail_priority) · absent = none */
+  mail_priority?: number;
+}
+/** BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT: the land stage read beside the upstream (cos-capacity.yaml doctor.land_stage). */
+export interface LandStagePolicy {
+  stage: string;
+  window_min: number;
+  upstream_metric: string;
+  upstream_target: keyof ThroughputTargets;
+  upstream_supplied_ratio: number;
+  skip_when_supplied: string[];
+  preempt_after: string[];
 }
 export interface DoctorPolicy {
   order: string[];
@@ -25,6 +42,9 @@ export interface DoctorPolicy {
   brain_attempts: number;
   brain_grades: string[];
   brain_timeout_ms: number;
+  /** BD-BRAIN-BUDGET (OP 12-10 12:3x): the whole brain step (every grade · every attempt) ends inside this budget — below the node
+   *  recipe timeout — so a hung provider falls back to the ranked first candidate instead of failing the run. Absent = no cap. */
+  brain_budget_ms?: number;
   checks: Record<string, Check>;
   review: { waiting_max: number; tick_gap_min: number; backoff_sec: number };
   /** prescription receivers' liveness (tick file under <state>/loop-agents/) · absent = every receiver counts as alive */
@@ -33,6 +53,7 @@ export interface DoctorPolicy {
   main_red_window_min?: number;
   train_tail_bytes?: number;
   unobserved_owner?: string;
+  land_stage?: LandStagePolicy;
 }
 export interface Facts {
   at: number;
@@ -50,6 +71,7 @@ export interface Candidate {
   bound: number;
   below: boolean;
   score: number;
+  mail_priority?: number;
 }
 export interface Draft extends Candidate {
   owner: string;
@@ -69,6 +91,13 @@ function share(row: Bottleneck, snapshot: Snapshot): number {
   return count !== null && total !== null && total > 0 ? Math.min(1, count / total) : 0;
 }
 
+/** The upstream delivered to the land door (GREEN intake/h ≥ ratio × target) — then a red land stage is the binding one. */
+export function upstreamSupplied(facts: Facts, policy: DoctorPolicy, targets: ThroughputTargets): boolean {
+  const land = policy.land_stage;
+  const value = land ? facts.metrics[land.upstream_metric] : null;
+  return Boolean(land) && value != null && Number.isFinite(value) && value >= land!.upstream_supplied_ratio * targets[land!.upstream_target];
+}
+
 export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, targets: ThroughputTargets, owners: Readonly<Record<string, string>>) {
   const red = Object.entries(policy.checks).flatMap(([metric, check]) => {
     const value = facts.metrics[metric];
@@ -78,9 +107,15 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
     const row = risk.bottlenecks.find(row => row.id === check.risk);
     return [{ stage: check.stage, metric, bound, below: Boolean(check.target),
       owner: row?.owner ?? (check.liaison ? owners[check.liaison] : undefined) ?? null,
-      action: row?.knob ?? check.action, cause_key: row?.id ?? metric, score: row ? share(row, facts.risk) : 0 }];
+      action: row?.knob ?? check.action, cause_key: row?.id ?? check.cause ?? metric, score: row ? share(row, facts.risk) : 0,
+      ...(check.mail_priority === undefined ? {} : { mail_priority: check.mail_priority }) }];
   });
-  const stage = policy.order.find(stage => red.some(check => check.stage === stage));
+  const land = policy.land_stage;
+  const preempt = red.find(check => policy.checks[check.metric]?.preempt);
+  if (preempt && !red.some(check => (land?.preempt_after ?? []).includes(check.stage))) return { candidates: [preempt], ignite: !preempt.owner };
+  // upstream supplied ⊕ land red → the upstream stages are not the bottleneck (their own reds stay visible in the metrics)
+  const skip = new Set(land && upstreamSupplied(facts, policy, targets) && red.some(check => check.stage === land.stage) ? land.skip_when_supplied : []);
+  const stage = policy.order.find(stage => !skip.has(stage) && red.some(check => check.stage === stage));
   const fallback = red.find(check => check.stage === stage);
   if (!fallback) return { candidates: [], ignite: false };
   const ranked = risk.bottlenecks.flatMap(row => {
@@ -108,13 +143,31 @@ export function recovered(row: Candidate, facts: Facts): boolean {
   return value != null && Number.isFinite(value) && (row.below ? value >= row.bound : value <= row.bound);
 }
 
-export async function choose(candidates: readonly Candidate[], policy: DoctorPolicy, ask: (grade: string, options: readonly Candidate[]) => Promise<string | null>) {
+export type BrainVerdict = 'ok' | 'brain-failed';
+
+/** BD-BRAIN-BUDGET: the brain asks its grades in order inside one total budget. Each ask races the remaining budget (a provider that
+ *  ignores its abort signal cannot hold the node past the recipe timeout). No supported answer → the ranked first candidate, and the
+ *  verdict says so (`brain-failed`) — the tick still prescribes deterministically and the observation is honest about it. */
+export async function chooseWithin(candidates: readonly Candidate[], policy: DoctorPolicy, ask: (grade: string, options: readonly Candidate[]) => Promise<string | null>,
+  now: () => number = Date.now): Promise<{ candidate: Candidate | undefined; brain: BrainVerdict; asks: number }> {
+  const deadline = policy.brain_budget_ms ? now() + policy.brain_budget_ms : null;
+  let asks = 0;
   for (const [index, grade] of policy.brain_grades.entries()) {
     for (let attempt = 0; attempt < (index === 0 ? policy.brain_attempts : 1); attempt++) {
-      const key = await ask(grade, candidates).catch(() => null);
+      const remaining = deadline === null ? null : deadline - now();
+      if (remaining !== null && remaining <= 0) return { candidate: candidates[0], brain: 'brain-failed', asks };
+      asks++;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const capped = remaining === null ? ask(grade, candidates)
+        : Promise.race([ask(grade, candidates), new Promise<null>(done => { timer = setTimeout(() => done(null), remaining); })]);
+      const key = await capped.catch(() => null).finally(() => clearTimeout(timer));
       const selected = candidates.find(row => row.cause_key === key);
-      if (selected) return selected;
+      if (selected) return { candidate: selected, brain: 'ok', asks };
     }
   }
-  return candidates[0];
+  return { candidate: candidates[0], brain: 'brain-failed', asks };
+}
+
+export async function choose(candidates: readonly Candidate[], policy: DoctorPolicy, ask: (grade: string, options: readonly Candidate[]) => Promise<string | null>) {
+  return (await chooseWithin(candidates, policy, ask)).candidate;
 }

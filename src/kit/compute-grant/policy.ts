@@ -1,10 +1,12 @@
 // kit/compute-grant — policy (graphs/policies/compute-grant.yaml) · codes · seat tokens. 🔗 내부 문서 `COMPUTE-GRANT`
+import { parseFilesPolicy, type GrantFilesPolicy } from './files.js';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { catalogRouteModelId } from '../resource-facts/llm-catalog.js';
+import { parseTrustedProxies, readRelayOverlay, withRelayOverlay } from './relay-peer.js';
 
 export interface GrantJobSpec {
   id: string;
@@ -14,6 +16,9 @@ export interface GrantJobSpec {
   gpuTypes: string[];
   maxSeconds: number;
   maxUsdPerHour: number;
+  /** a provider that charges per task, not per second (Meshy · media): the fixed price of one run — the hold and the settle.
+   *  null = time-priced (hold = max_seconds × max_usd_per_hour). */
+  usdPerRun: number | null;
   /** the only output fields a seat holder gets back (allow-list · anything else the provider returns is dropped) */
   outputFields: string[];
 }
@@ -31,16 +36,44 @@ export interface LlmKeyProviderSpec {
   pendingMintGraceMs: number;
   /** provider workspace (slug or id) keys are made in · null = the management key's default */
   workspace: string | null;
+  /** how a seat gets the class LLM (GRANT-CLASS-LLM-ALL-TOOLS): `key` = its own limited key is handed to the device once ·
+   *  `relay` = the seat key stays in the relay's memory and the device holds only its seat token, calling the relay's protocol
+   *  surfaces (llm-relay.ts) — no provider key on the student PC */
+  delivery: 'key' | 'relay';
+  /** relay delivery: the protocol surfaces the relay speaks for this provider (`/llm/<id>/…`) */
+  surfaces: Record<string, LlmSurfaceSpec>;
   /** what the student's tools are pointed at (Codex desktop · Elanous chat) */
   codex: { providerId: string; profile: string; envKey: string; model: string; wireApi: string };
 }
+/** One protocol a student's tool speaks, relayed to the provider with the seat's key (llm-relay.ts). */
+export interface LlmSurfaceSpec {
+  id: string;
+  /** https base the allowed paths are joined to (e.g. https://openrouter.ai/api) */
+  upstream: string;
+  /** allowed paths under the surface (anchored regexes over `v1/…`) — anything else is 404 at the relay */
+  paths: string[];
+  /** how the upstream is given the key */
+  auth: 'bearer' | 'x-api-key';
+  /** body `model` allow-list (empty = any the key may use) */
+  models: string[];
+  /** `GET v1/models` answered in this vendor's list shape, filtered to model ids matching `modelsMatch` (Claude Desktop shows only
+   *  ids naming claude/anthropic) · null = passed through */
+  modelsShape: 'anthropic' | null;
+  modelsMatch: string | null;
+}
 export interface GrantPolicy {
-  relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number; redeemPerPeerPerMin: number };
+  relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number; redeemPerPeerPerMin: number;
+    /** socket addresses (a local TLS proxy) allowed to name the caller via X-Forwarded-For (relay-peer.ts) · [] = none */
+    trustedProxies: string[] };
   defaults: { runsPerSeatPerHour: number; concurrentPerSeat: number };
   jobs: Record<string, GrantJobSpec>;
   llmKeys: Record<string, LlmKeyProviderSpec>;
   /** shown next to dollars: ₩ per $ and the zone a `YYYY-MM-DD` expiry ends in (23:59:59 local) */
   display: { krwPerUsd: number; expiryUtcOffsetMinutes: number };
+  /** result files kept on the relay past the provider's signed link (files.ts · GRANT-MESHY-GLB-KEEP) */
+  files: GrantFilesPolicy;
+  /** DESKTOP-CODE-DEFAULT-RELAY — where a bare code (ELN-XXXX-XXXX, no link) is redeemed · null = ask for the link */
+  redeem: { defaultRelay: string | null };
 }
 
 // BRILS-REHEARSAL-1208 P0: the desktop main bundles this module and runs on Electron's Node, where Bun's `import.meta.dir`
@@ -73,6 +106,7 @@ export function parseGrantPolicy(raw: unknown): GrantPolicy {
       gpuTypes: Array.isArray(j.gpu_types) ? j.gpu_types.filter((g): g is string => typeof g === 'string') : [],
       maxSeconds: Math.min(num(j.max_seconds, 300, 1), 3600),
       maxUsdPerHour: num(j.max_usd_per_hour, 0.5, 0),
+      usdPerRun: typeof j.usd_per_run === 'number' && Number.isFinite(j.usd_per_run) && j.usd_per_run > 0 ? j.usd_per_run : null,
       outputFields: Array.isArray(j.output_fields) ? j.output_fields.filter((f): f is string => typeof f === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(f)) : [],
     };
   }
@@ -83,6 +117,7 @@ export function parseGrantPolicy(raw: unknown): GrantPolicy {
       publicBase: str(relay.public_base),
       maxBodyBytes: num(relay.max_body_bytes, 65536, 1024),
       redeemPerPeerPerMin: num(relay.redeem_per_peer_per_min, 10, 1),
+      trustedProxies: parseTrustedProxies(relay.trusted_proxies),
     },
     defaults: { runsPerSeatPerHour: num(defaults.runs_per_seat_per_hour, 20, 1), concurrentPerSeat: num(defaults.concurrent_per_seat, 1, 1) },
     jobs,
@@ -91,7 +126,31 @@ export function parseGrantPolicy(raw: unknown): GrantPolicy {
       krwPerUsd: num((r.display ?? {}).krw_per_usd, 1400, 1),
       expiryUtcOffsetMinutes: Math.max(-720, Math.min(840, Math.round(num((r.display ?? {}).expiry_utc_offset_minutes, 540, -720)))),
     },
+    files: parseFilesPolicy(r.files),
+    redeem: { defaultRelay: redeemDefaultRelay(r) },
   };
+}
+
+/** DESKTOP-CODE-DEFAULT-RELAY — the relay a bare code goes to when the person typed no link: `redeem.default_relay`, else this
+ *  host's `relay.public_base`, else null (the caller keeps «Open the shared link, or add the relay address.»). https only, no
+ *  trailing slash. Pure on the raw YAML so the desktop main (which bundles the YAML, no file reads) shares it with the CLI. */
+export function redeemDefaultRelay(raw: unknown): string | null {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  for (const v of [(r.redeem ?? {}).default_relay, (r.relay ?? {}).public_base]) {
+    const t = str(v);
+    if (!t) continue;
+    let u: URL;
+    try { u = new URL(t); } catch { continue; } // «https://host:invalid» and the like are not an address (Terra r1)
+    if (u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash && t.startsWith('https://')) return t.replace(/\/+$/, '');
+  }
+  return null;
+}
+
+/** The management key the class grant needs is not stored here — said in people's words, with the one command that fixes it. */
+export function missingManagementKeyMessage(secret: string, provider: string): string {
+  const name = provider.startsWith('openrouter') ? 'OpenRouter' : provider;
+  return `The ${name} management (provisioning) key is not saved on this machine as «${secret}». Save it once with: eln secret set ${secret}` +
+    ` — or, if you saved it under another name, add --secret <that name>.`;
 }
 
 function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
@@ -112,6 +171,8 @@ function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
       // never shorter than a provider call can take (20 s timeout · llm-keys.ts): a slow first mint can't overlap a second (r3)
       pendingMintGraceMs: Math.round(num(v.pending_mint_grace_sec, 60, 30) * 1000),
       workspace: ident(v.workspace, '') || null,
+      delivery: v.delivery === 'relay' ? 'relay' : 'key',
+      surfaces: parseSurfaces(v.relay_surfaces),
       codex: {
         providerId: ident(c.provider_id, `elanous-${id}`),
         profile: ident(c.profile, 'elanous-class'),
@@ -120,6 +181,25 @@ function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
         model: classModel(id, c),
         wireApi: c.wire_api === 'chat' ? 'chat' : 'responses',
       },
+    };
+  }
+  return out;
+}
+
+function parseSurfaces(raw: unknown): Record<string, LlmSurfaceSpec> {
+  const out: Record<string, LlmSurfaceSpec> = {};
+  for (const [id, v] of Object.entries((raw && typeof raw === 'object' ? raw : {}) as Record<string, Record<string, unknown>>)) {
+    if (!/^[a-z][a-z0-9-]{0,23}$/.test(id) || !v || typeof v !== 'object') continue;
+    const upstream = str(v.upstream);
+    if (!upstream || !/^https:\/\/[^\s]+$/.test(upstream)) continue; // a provider is only ever reached over https
+    const paths = (Array.isArray(v.paths) ? v.paths : []).filter((x): x is string => typeof x === 'string' && x.length < 200).filter((x) => { try { new RegExp(x); return true; } catch { return false; } });
+    if (!paths.length) continue;
+    out[id] = {
+      id, upstream: upstream.replace(/\/+$/, ''), paths,
+      auth: v.auth === 'x-api-key' ? 'x-api-key' : 'bearer',
+      models: (Array.isArray(v.models) ? v.models : []).filter((m): m is string => typeof m === 'string' && /^[\w./:-]{1,120}$/.test(m)),
+      modelsShape: v.models_shape === 'anthropic' ? 'anthropic' : null,
+      modelsMatch: str(v.models_match),
     };
   }
   return out;
@@ -149,10 +229,13 @@ export function parseMoney(v: string, krwPerUsd: number): number {
 /** «$71.42 (≈ ₩100,000)» */
 export const usdKrw = (micros: number, krwPerUsd: number): string => `${usd(micros)} (≈ ₩${Math.round((micros / 1e6) * krwPerUsd).toLocaleString('en-US')})`;
 
-export const loadGrantPolicy = (path = COMPUTE_GRANT_POLICY_PATH): GrantPolicy => parseGrantPolicy(parseYaml(readFileSync(path, 'utf8')));
+/** The packaged policy ⊕ this host's relay overlay (`ELANOUS_GRANT_RELAY_LOCAL` · relay-peer.ts · GRANT-RELAY-PROXY-PEER). */
+export const loadGrantPolicy = (path = COMPUTE_GRANT_POLICY_PATH): GrantPolicy =>
+  parseGrantPolicy(withRelayOverlay(parseYaml(readFileSync(path, 'utf8')), readRelayOverlay()));
 
-/** The most one run of a job can cost (the hold), in micro-USD. */
-export const holdMicros = (job: GrantJobSpec): number => Math.ceil((job.maxSeconds / 3600) * job.maxUsdPerHour * 1e6);
+/** The most one run of a job can cost (the hold), in micro-USD: a per-task price as is · else max_seconds × max_usd_per_hour. */
+export const holdMicros = (job: GrantJobSpec): number =>
+  job.usdPerRun != null ? Math.ceil(job.usdPerRun * 1e6) : Math.ceil((job.maxSeconds / 3600) * job.maxUsdPerHour * 1e6);
 
 /** $0.10 for whole cents, $0.0983 otherwise (a remaining balance is never rounded up). */
 export const usd = (micros: number): string => `$${(Math.round(micros) % 10_000 === 0 ? (micros / 1e6).toFixed(2) : (Math.floor(micros / 100) / 1e4).toFixed(4))}`;

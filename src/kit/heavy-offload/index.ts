@@ -201,6 +201,61 @@ export function runawayWhy(rows: readonly OffloadRow[], q: { by: string; cmdHash
     : null;
 }
 
+// ── RELEASE-HEAVY-STEPS-REMOTE: mirror freshness, failover, HQ last resort ──────────────────────────────────────────────
+/** A ledger host offered for a release heavy step. `mirrorAgeMin` is how old its gate mirror is; null = no mirror. */
+export interface ReleaseHost {
+  readonly host: string;
+  readonly healthy: boolean;
+  readonly mirrorAgeMin: number | null;
+  readonly hq?: boolean;
+}
+export interface ReleaseDispatch {
+  readonly host: string;
+  readonly skipped: readonly { readonly host: string; readonly why: string }[];
+  readonly alarm: string | null;
+  readonly hqLastResort: boolean;
+}
+/** Skip a host whose mirror is missing or older than `maxAgeMin`, then the first healthy remote host.
+ *  HQ is only the last resort, and choosing it raises an alarm. Pure. */
+export function dispatchReleaseHeavyStep(
+  hosts: readonly ReleaseHost[],
+  opts: { readonly maxMirrorAgeMin: number },
+): ReleaseDispatch {
+  const skipped: { host: string; why: string }[] = [];
+  const usable: ReleaseHost[] = [];
+  for (const h of hosts) {
+    if (!h.healthy) { skipped.push({ host: h.host, why: 'unhealthy' }); continue; }
+    if (h.mirrorAgeMin === null) { skipped.push({ host: h.host, why: 'no-mirror' }); continue; }
+    if (h.mirrorAgeMin > opts.maxMirrorAgeMin) { skipped.push({ host: h.host, why: `stale-mirror:${h.mirrorAgeMin}min` }); continue; }
+    usable.push(h);
+  }
+  const remote = usable.find((h) => h.hq !== true);
+  const chosen = remote ?? usable.find((h) => h.hq === true) ?? null;
+  if (!chosen) {
+    return { host: '', skipped, alarm: 'no healthy ledger host with a fresh mirror — release heavy step not dispatched', hqLastResort: false };
+  }
+  const hqLastResort = chosen.hq === true;
+  return {
+    host: chosen.host,
+    skipped,
+    alarm: hqLastResort ? `HQ last resort: remote ledger hosts skipped (${skipped.map((s) => `${s.host}:${s.why}`).join(', ') || 'none'}) — alarm` : null,
+    hqLastResort,
+  };
+}
+
+/** After an infra failure on `failed`, dispatch again on the remaining hosts (same freshness rule). Pure. */
+export function failoverReleaseHeavyStep(
+  hosts: readonly ReleaseHost[],
+  failed: readonly string[],
+  opts: { readonly maxMirrorAgeMin: number },
+): ReleaseDispatch {
+  const blocked = new Set(failed);
+  const rest = hosts.filter((h) => !blocked.has(h.host));
+  const skippedFailed = hosts.filter((h) => blocked.has(h.host)).map((h) => ({ host: h.host, why: 'infra-failed' }));
+  const next = dispatchReleaseHeavyStep(rest, opts);
+  return { ...next, skipped: [...skippedFailed, ...next.skipped] };
+}
+
 export interface OffloadKpi {
   readonly windowMin: number;
   readonly remote: { readonly n: number; readonly sec: number; readonly hosts: Readonly<Record<string, number>> };

@@ -3,7 +3,7 @@
   "entries": {
     "desktop/KD-PRACTICE-10MIN": {
       "expect": "green",
-      "reason": "Practice goals by track (MICE · Design · Management & site support with three choices: notice, quote/order sheet, F&B), 10 minutes each, from the real daemon door; each seeded into an empty plain folder and run through the real conductor with its own file/judge checks (no shell · Windows) to done; the quote sheet's first try is retried; an edited seed is never overwritten.",
+      "reason": "The Practice row on the desktop's first screen (COPILOT-ABSORB ④, was the Copilot page) shows the goals by track (MICE · Design · Management & site support with three choices: notice, quote/order sheet, F&B), 10 minutes each, from the real daemon door; a press asks only the project (most recent preselected); each track is seeded into its project's empty plain folder and run through the real conductor with its own file/judge checks (no shell · Windows) to done, and its chat opens; the quote sheet's first try is retried; an edited seed is never overwritten.",
       "greenSince": "2026-12-04"
     }
   }

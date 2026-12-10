@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-WORLD-OPHELD-WARNING-WRONG": {
+      "expect": "green",
+      "greenSince": "2026-12-07 OP-WORLD-OPHELD-WARNING-WRONG",
+      "reason": "The work-pull door lends a ready OP-owned cell to a hand in another space while both World renderers report ownership and direct eligible hands to eln work next."
+    }
+  }
+}

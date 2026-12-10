@@ -256,7 +256,7 @@ export function createFederation(deps: FederationDeps) {
     async doLocalOrQueue(pane: string, text: string, request: ElsRequest): Promise<ElsResult> {
       const answer = await deps.askLocal(request);
       if (answer.exitCode === 1 && answer.message === operatorFallbackRefusal('do')) {
-        return deps.askLocal({ op: 'send', pane, text });
+        return deps.askLocal({ op: 'send', pane, text, line: true });
       }
       return answer;
     },

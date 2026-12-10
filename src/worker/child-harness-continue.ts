@@ -124,6 +124,11 @@ export async function continueChildHarness(opts: {
   readonly stopped?: () => string | null;
   /** Observation hook after each turn (the driver emits it as an output event). */
   readonly onTurn?: (turn: number, limit: number, reply: string) => void;
+  /**
+   * CHILD-HARNESS-DONE-NEEDS-ARTIFACT: a done line whose artifact contract is incomplete is interim.
+   * Return the gap reason to continue the same session; null accepts the done. Cap spent → blocked, never done.
+   */
+  readonly rejectDone?: (reply: string) => string | null;
 }): Promise<ChildHarnessContinueResult> {
   const cap = opts.policy.continueCap;
   let sessionId: string | null = null;
@@ -132,6 +137,10 @@ export async function continueChildHarness(opts: {
   let lastExit: number | null = null;
   const limit = 1 + (Number.isInteger(cap) && cap > 0 ? cap : 0);
   for (let i = 0; i < limit; i++) {
+    const stop = opts.stopped?.() ?? null;
+    if (stop !== null) {
+      return { state: 'blocked', turns, sessionId, reply, reason: `stopped: ${stop}` };
+    }
     // a continuation without the session would start a fresh one — never pretend that is the same work
     if (i > 0 && !sessionId) {
       return { state: 'budget', turns, sessionId, reply, reason: 'session lost — no session id to continue' };
@@ -146,6 +155,13 @@ export async function continueChildHarness(opts: {
     if (turn.sessionId) sessionId = turn.sessionId;
     opts.onTurn?.(turns, limit, reply);
     const end = childHarnessEndLine(reply);
+    // A done line without the artifact contract is not the end — continue the same session.
+    if (end?.state === 'done') {
+      const gap = opts.rejectDone?.(reply) ?? null;
+      if (!gap) return { state: 'done', turns, sessionId, reply, reason: end.text || 'done' };
+      if (i + 1 >= limit) return { state: 'blocked', turns, sessionId, reply, reason: gap };
+      continue;
+    }
     // Only override a blocked line whose own reason is a per-turn tool cap. A historical
     // mention elsewhere in the reply must not turn a genuine blocker into a retry.
     const toolCapBlocked = end?.state === 'blocked' && TOOL_CAP.test(end.text);
@@ -155,9 +171,9 @@ export async function continueChildHarness(opts: {
     if (end?.state === 'budget') {
       return { state: 'budget', turns, sessionId, reply, reason: `child reported budget${end.text ? `: ${end.text}` : ''}` };
     }
-    const stop = opts.stopped?.() ?? null;
-    if (stop !== null) {
-      return { state: 'blocked', turns, sessionId, reply, reason: `stopped: ${stop}` };
+    const stopAfterTurn = opts.stopped?.() ?? null;
+    if (stopAfterTurn !== null) {
+      return { state: 'blocked', turns, sessionId, reply, reason: `stopped: ${stopAfterTurn}` };
     }
     // done without the end line only when the process exited 0 and the reply is not an interim one
     if (ran.exitCode === 0 && !childHarnessReplyIsInterim(reply)) {

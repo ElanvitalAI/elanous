@@ -53,7 +53,8 @@ export function landDesk(store: DeskStore, kinds: JobKinds, nowMs: () => number 
     submit(s) {
       const r = submit(store, kinds, { kind: LAND_RUN_KIND, by: LAND_DESK_BY, params: {
         pr: String(s.pr.number), head: s.pr.head, n: String(s.n), retry: s.retry ? '1' : '0',
-        why: s.why.slice(0, 400), ctx: s.ctx, tsc: String(s.tscAttempt), ratchet: String(s.ratchetAttempt), ...(s.lane ? { lane: s.lane } : {}),
+        why: s.why.slice(0, 400), ctx: s.ctx, tsc: String(s.tscAttempt), ratchet: String(s.ratchetAttempt),
+        ...(s.lane ? { lane: s.lane } : {}), ...(s.p0 ? { p0: '1' } : {}),
       } }, nowMs());
       return { key: r.job.key, reused: r.reused, terminal: TERMINAL.has(r.job.status) };
     },

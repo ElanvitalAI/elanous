@@ -13,6 +13,7 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { DESKTOP_MENU_TREE, isDesktopUserAgent, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { NewProjectButton } from '@/components/chat/NewProjectButton';
 import { GoalDraftCard, type GoalDraftAccept } from '@/components/goal/GoalDraftCard';
+import { PracticeRow } from './PracticeRow';
 import { draftGoal, markGoalStarted, startGoal } from '@/lib/goal-entry';
 import { generateSessionId } from '@/lib/daemon-session';
 import { startInProject } from '@/lib/new-project';
@@ -313,12 +314,15 @@ export function DesktopOverview() {
     setBusy(true); setGoalError('');
     const started = await startGoal(client, { goal: goal.text, projectId: accepted.projectId, doneWhen: accepted.doneWhen, deliverable: goal.draft.deliverable });
     if (!started.ok) { setBusy(false); setGoalError(`Not started: ${started.message}`); return; }
-    const known = projects.find((p) => p.id === accepted.projectId);
-    const project = { id: accepted.projectId, name: known?.name ?? accepted.projectId };
+    await openProjectChat(accepted.projectId);
+  };
+  /** The run's project chat (its Elan stage blooms when the organ forms). */
+  const openProjectChat = async (projectId: string) => {
+    const known = projects.find((p) => p.id === projectId);
     let storage: Storage | null = null;
     try { storage = window.localStorage; } catch { storage = null; }
-    // the project's fresh chat is where the goal runs: its next lines are chat (talk to the running work), not a new goal
-    await startInProject(client, project, { storage, newSessionId: () => { const id = generateSessionId(); markGoalStarted(storage, id); return id; }, go: (url) => window.location.assign(url) });
+    // the project's fresh chat is where the goal (or the practice run) runs: its next lines are chat, not a new goal
+    await startInProject(client, { id: projectId, name: known?.name ?? projectId }, { storage, newSessionId: () => { const id = generateSessionId(); markGoalStarted(storage, id); return id; }, go: (url) => window.location.assign(url) });
   };
   const continueCard = (card: ContinueCard) => {
     if (card.action === 'open') { openChat({ id: card.id, title: card.line, updatedAt: '', ...(card.projectId ? { projectId: card.projectId } : {}) }); return; }
@@ -419,6 +423,8 @@ export function DesktopOverview() {
           projects={projects} desktop={shell.desktop} busy={busy} error={goalError}
           onAccept={(accepted) => void acceptGoal(goalDraft, accepted)} onChat={() => { setGoalDraft(null); toChat(goalDraft.text, goalDraft.projectId); }} />
       )}
+      {/* COPILOT-ABSORB ④ — the Practice goals (KD-PRACTICE-SIMPLE-TRACKS · 01-04 practice) live here now, not on a Copilot page. */}
+      <PracticeRow client={client} projects={projects} desktop={shell.desktop} busy={busy} onStarted={(projectId) => void openProjectChat(projectId)} />
       {/* DESKTOP-NEW-PROJECT (§5g) — a project in one step: open a folder, or type a name and Elanous makes the folder. */}
       <div className="flex items-center gap-2" data-elanous-first-screen-new-project={projects.length === 0 ? 'no-project-yet' : 'has-projects'}>
         <NewProjectButton desktop={shell.desktop} variant="inline" />

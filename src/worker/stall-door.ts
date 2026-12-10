@@ -124,7 +124,26 @@ export async function sweepStalledWorkers(input: {
 }
 
 /** Run the sweep every `sweep_every_sec` in this process (unref'd · one sweep at a time). Invalid policy = a warning, no sweep. */
-export function startStallSweep(input: { readonly store: Pick<WorkerRegistryStore, 'getWorker' | 'listWorkers' | 'hasEvent' | 'claimStalled' | 'releaseStalled'>; readonly holders: readonly StallHolder[]; readonly who: string; readonly now?: () => number }): { stop(): void } {
+/** STALL-DOOR-CROSS-PROCESS-2 — the process that owns the live handle acks pending remote stops. */
+export async function ackPendingRemoteStops(input: {
+  readonly holders: readonly StallHolder[];
+  readonly store: Pick<WorkerRegistryStore, 'getWorker' | 'pendingRemoteStops' | 'ackRemoteStop'>;
+  readonly ledgerPath?: string;
+}): Promise<readonly StopRequestResult[]> {
+  const acked: StopRequestResult[] = [];
+  for (const pending of input.store.pendingRemoteStops()) {
+    if (!input.holders.some((holder) => holder.owns(pending.workerId))) continue;
+    const result = await requestStop(
+      { who: pending.who, target: `worker:${pending.workerId}`, reason: pending.reason },
+      { worker: workerStopDoor(input.holders, input.store, { sweep: true }) },
+      { ...(input.ledgerPath ? { ledgerPath: input.ledgerPath } : {}) },
+    );
+    if (result.outcome.stopped && input.store.ackRemoteStop(pending.workerId)) acked.push(result);
+  }
+  return acked;
+}
+
+export function startStallSweep(input: { readonly store: Pick<WorkerRegistryStore, 'getWorker' | 'listWorkers' | 'hasEvent' | 'claimStalled' | 'releaseStalled' | 'pendingRemoteStops' | 'ackRemoteStop'>; readonly holders: readonly StallHolder[]; readonly who: string; readonly now?: () => number }): { stop(): void } {
   const policy = loadStallDoorPolicy();
   if (!policy) {
     try { debug.log('worker.stall-door', 'policy-missing', { who: input.who, why: 'worker-fleet.yaml stall_door missing or invalid — stalled workers are not auto-recovered' }, { level: 'warn' }); } catch { /* fail-open */ }
@@ -134,7 +153,8 @@ export function startStallSweep(input: { readonly store: Pick<WorkerRegistryStor
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
-    void sweepStalledWorkers({ holders: input.holders, store: input.store, policy, nowMs: input.now ? input.now() : Date.now(), who: input.who })
+    void ackPendingRemoteStops({ holders: input.holders, store: input.store })
+      .then(() => sweepStalledWorkers({ holders: input.holders, store: input.store, policy, nowMs: input.now ? input.now() : Date.now(), who: input.who }))
       .catch((error: unknown) => { try { debug.log('worker.stall-door', 'sweep-failed', { who: input.who, error: String(error).slice(0, 160) }, { level: 'warn' }); } catch { /* fail-open */ } })
       .finally(() => { busy = false; });
   }, policy.sweepEverySec * 1000);

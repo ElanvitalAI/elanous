@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/REQ-LAND-REPAIR-AUTOCLOSE-ON-MERGE": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "REQ-LAND-REPAIR-AUTOCLOSE-ON-MERGE: missing/old-version LAND-REPAIR-<PR> P0 requirements auto-close with pr:<N> evidence when the target PR is MERGED, leaving 0 in requirement-loop over 24h while non-merged/non-repair items remain unchanged."
+    }
+  }
+}

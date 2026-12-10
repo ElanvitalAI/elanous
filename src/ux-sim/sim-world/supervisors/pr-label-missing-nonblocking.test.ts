@@ -1,25 +1,31 @@
 import { expect, test } from 'bun:test';
-import type { SimWorldScenarioContext } from '../types.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simCli } from '../../in-process-cli.js';
 import { observeMissingLabel, simWorldScenarios } from './pr-label-missing-nonblocking.js';
 
 const SEEDS = [1, 2, 3] as const;
 
-test('PR-LABEL-MISSING-NONBLOCKING opens a draft with no labels across three seeds', async () => {
-  const direct = await observeMissingLabel();
-  expect(direct.opened).toBe(true);
-  expect(direct.number).toBe(44870);
-  expect(direct.outsideHeld).toBe(true);
+test('PR-LABEL-MISSING-NONBLOCKING drives the registered draft-PR handler through simCli across three seeds', async () => {
   expect(simWorldScenarios.map((scene) => scene.id)).toEqual(['PR-LABEL-MISSING-NONBLOCKING']);
+  const baselines = new Set<string>();
   for (const seed of SEEDS) {
-    const events: Array<{ kind: string; data: unknown }> = [];
-    const ctx = {
-      world: 'supervisors',
-      scenarioId: 'PR-LABEL-MISSING-NONBLOCKING',
-      seed,
-      engine: 'legacy',
-      recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } },
-    } as unknown as SimWorldScenarioContext;
-    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-    expect(events[0]?.kind).toBe('pr-label-missing');
+    const observed = await observeMissingLabel(seed);
+    expect(observed.opened).toBe(true);
+    expect(observed.number).toBe(44870);
+    expect(observed.outsideHeld).toBe(true);
+    baselines.add(observed.baseline);
+    const configDir = mkdtempSync(join(tmpdir(), `pr-label-scene-${seed}-`));
+    try {
+      const result = await simCli(
+        ['--config-dir', configDir, 'sim', 'world', 'run', 'supervisors', '--only', 'PR-LABEL-MISSING-NONBLOCKING', '--seed', String(seed), '--engine', 'legacy'],
+        { mode: 'spawn', stateRoot: configDir, configRoot: configDir, allowPaths: [['sim', 'world', 'run']], timeoutMs: 120_000 },
+      );
+      expect(result.exitCode, `${result.stdout.slice(-2000)}\n${result.stderr.slice(-2000)}`).toBe(0);
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
   }
-});
+  expect(baselines.size).toBe(1);
+}, 180_000);

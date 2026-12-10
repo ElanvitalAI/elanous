@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-REVIEW-LOOP-52A7E58EE861CEE0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "ELAN-GAP-REVIEW-LOOP-52A7E58EE861CEE0: review-loop exposes settle in elan choice/organ tables and declared-organ fallback preserves inner.plan choices so brain stops naming settle missing."
+    }
+  }
+}

@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 export interface SigningOptions {
   dmgPath: string;
@@ -9,6 +11,25 @@ export interface SigningOptions {
   notaryProfile: string;
 }
 
+export interface DesktopDmgReceipt {
+  readonly ok: true;
+  readonly dmgPath: string;
+  readonly identity: string;
+  readonly notaryProfile: string;
+  readonly notarizationStatus: 'Accepted';
+  readonly codesignVerified: true;
+  readonly stapled: true;
+  readonly spctl: {
+    readonly accepted: true;
+    readonly source: 'Notarized Developer ID';
+    readonly exitCode: number;
+  };
+  readonly staplerValidate: {
+    readonly exitCode: number;
+    readonly validated: true;
+  };
+}
+
 type CommandResult = { status: number | null; stdout: string; stderr: string };
 export type CommandRunner = (file: string, args: string[], input?: string) => CommandResult;
 
@@ -17,8 +38,28 @@ const runCommand: CommandRunner = (file, args, input) => {
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 };
 
-/** Runs the real commands by default; external output is never returned or logged. */
-export function signAndNotarizeDesktopDmg(options: SigningOptions, run: CommandRunner = runCommand): { ok: true } {
+export function findStagedDesktopDmg(distDir: string): string | null {
+  if (!existsSync(distDir)) return null;
+  const dmg = readdirSync(distDir).filter((name) => name.endsWith('.dmg')).sort()[0];
+  return dmg ? join(distDir, dmg) : null;
+}
+
+export function resolveDesktopSigningOptions(
+  dmgPath: string,
+  override: Partial<Omit<SigningOptions, 'dmgPath'>> = {},
+  env: NodeJS.ProcessEnv = process.env,
+): SigningOptions {
+  return {
+    dmgPath,
+    keychainPath: override.keychainPath ?? env.ELANOUS_KEYCHAIN_PATH ?? '',
+    keychainPassword: override.keychainPassword ?? env.ELANOUS_KEYCHAIN_PASSWORD ?? '',
+    identity: override.identity ?? env.ELANOUS_SIGN_IDENTITY ?? '',
+    notaryProfile: override.notaryProfile ?? env.ELANOUS_NOTARY_PROFILE ?? '',
+  };
+}
+
+/** Runs the real commands and returns a sanitized receipt proving Gatekeeper & stapler verification. */
+export function signAndNotarizeDesktopDmgWithReceipt(options: SigningOptions, run: CommandRunner = runCommand): DesktopDmgReceipt {
   const { dmgPath, keychainPath, keychainPassword, identity, notaryProfile } = options;
   if (![dmgPath, keychainPath, keychainPassword, identity, notaryProfile].every(value => typeof value === 'string' && value.trim().length > 0)) {
     throw new Error('Missing signing or notarization configuration');
@@ -50,6 +91,22 @@ export function signAndNotarizeDesktopDmg(options: SigningOptions, run: CommandR
   if (!/(?:^|\n)source=Notarized Developer ID\s*(?:\n|$)/.test(`${gatekeeper.stdout}\n${gatekeeper.stderr}`)) {
     throw new Error('Gatekeeper verification not notarized');
   }
-  invoke('staple verification', 'xcrun', ['stapler', 'validate', dmgPath]);
+  const stapleValidation = invoke('staple verification', 'xcrun', ['stapler', 'validate', dmgPath]);
+  return {
+    ok: true,
+    dmgPath,
+    identity,
+    notaryProfile,
+    notarizationStatus: 'Accepted',
+    codesignVerified: true,
+    stapled: true,
+    spctl: { accepted: true, source: 'Notarized Developer ID', exitCode: gatekeeper.status ?? 0 },
+    staplerValidate: { exitCode: stapleValidation.status ?? 0, validated: true },
+  };
+}
+
+/** Runs the real commands by default; external output is never returned or logged. */
+export function signAndNotarizeDesktopDmg(options: SigningOptions, run: CommandRunner = runCommand): { ok: true } {
+  signAndNotarizeDesktopDmgWithReceipt(options, run);
   return { ok: true };
 }

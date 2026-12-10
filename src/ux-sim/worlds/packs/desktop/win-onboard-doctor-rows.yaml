@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-ONBOARD-DOCTOR-ROWS
+    module: src/ux-sim/sim-world/desktop/win-onboard-doctor-rows.ts
+  - id: WIN-ONBOARD-DOCTOR-ROWS-2
+    module: src/ux-sim/sim-world/desktop/win-onboard-doctor-rows.ts

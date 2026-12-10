@@ -16,8 +16,8 @@
 //   restores the tree) · a tree kept for a reason stays with that reason in the row.
 
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export interface WorktreeFact {
   readonly path: string; readonly head: string | null; readonly branch: string | null; readonly locked: boolean;
@@ -56,14 +56,15 @@ export function parsePorcelain(text: string): Array<Pick<WorktreeFact, 'path' | 
 export const cwdInside = (cwds: readonly string[], dir: string): boolean => cwds.some(c => c === dir || c.startsWith(`${dir}/`));
 
 // ── live (git ⊕ lsof · read-only until --apply) ─────────────────────────────────────────────────────────────────────────
-const git = (cwd: string, args: readonly string[], timeoutMs = 20_000): { ok: boolean; out: string } => {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: timeoutMs });
+const git = (cwd: string, args: readonly string[], timeoutMs = 20_000, readOnly = false): { ok: boolean; out: string } => {
+  const prefix = readOnly ? ['--no-optional-locks', '-C', cwd] : ['-C', cwd];
+  const r = spawnSync('git', [...prefix, ...args], { encoding: 'utf8', timeout: timeoutMs });
   return { ok: r.status === 0, out: String(r.stdout ?? '') };
 };
 export const worktreeReclaimLedger = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian', 'worktree-reclaim.jsonl');
 /** The trees of one repo (porcelain) — the count the world row reads (cheap: one git call). */
 export function listWorktrees(repoGit: string): Array<Pick<WorktreeFact, 'path' | 'head' | 'branch' | 'locked'>> {
-  const r = git(repoGit, ['worktree', 'list', '--porcelain']);
+  const r = git(repoGit, ['worktree', 'list', '--porcelain'], 20_000, true);
   if (!r.ok) throw new Error(`git worktree list failed in ${repoGit}`);
   return parsePorcelain(r.out);
 }
@@ -76,47 +77,98 @@ export function processCwds(): string[] | null {
 /** Is the tree's work already in origin/main? An ancestor — or (squash landing) every file the branch changed since its merge base
  *  is byte-identical in origin/main now. A file main changed again after the landing differs → «not merged» (the tree is kept). */
 export function contentInMain(repoGit: string, head: string, originMain: string): boolean | null {
-  const anc = spawnSync('git', ['-C', repoGit, 'merge-base', '--is-ancestor', head, originMain], { timeout: 20_000 }).status;
+  const anc = spawnSync('git', ['--no-optional-locks', '-C', repoGit, 'merge-base', '--is-ancestor', head, originMain], { timeout: 20_000 }).status;
   if (anc === 0) return true;
   if (anc !== 1) return null;
-  const base = git(repoGit, ['merge-base', head, originMain]);
+  const base = git(repoGit, ['merge-base', head, originMain], 20_000, true);
   if (!base.ok) return null;
-  const files = git(repoGit, ['diff', '--name-only', base.out.trim(), head]);
+  const files = git(repoGit, ['diff', '--name-only', base.out.trim(), head], 20_000, true);
   if (!files.ok) return null;
   const list = files.out.split('\n').filter(Boolean);
   if (!list.length) return true;
-  const same = spawnSync('git', ['-C', repoGit, 'diff', '--quiet', head, originMain, '--', ...list.slice(0, 400)], { timeout: 30_000 }).status;
+  const same = spawnSync('git', ['--no-optional-locks', '-C', repoGit, 'diff', '--quiet', head, originMain, '--', ...list.slice(0, 400)], { timeout: 30_000 }).status;
   return list.length > 400 ? null : same === 0 ? true : same === 1 ? false : null;
 }
+
+/** True when `head` is explicitly in merged PR heads OR its diff/ancestry is already in `originMain`. */
+export function isMergedWorktree(
+  repoGit: string,
+  head: string,
+  originMain: string,
+  mergedHeads?: ReadonlySet<string>,
+): boolean | null {
+  if (mergedHeads?.has(head)) return true;
+  return contentInMain(repoGit, head, originMain);
+}
+
 export interface ReclaimRun { readonly at: string; readonly total: number; readonly judged: number; readonly removed: readonly string[]; readonly kept: Readonly<Record<string, number>>; readonly apply: boolean }
+export interface ReclaimWorktreesInput {
+  readonly repoGit: string;
+  readonly originMain: string;
+  readonly stateRoot: string;
+  readonly policy: WorktreeReclaimPolicy;
+  readonly apply: boolean;
+  readonly nowMs: number;
+  /** Optional merged PR head SHAs (`PR head ⊂ merged`) in addition to `origin/main` ancestry/content. */
+  readonly mergedHeads?: ReadonlySet<string>;
+  /** Optional live-cwd reader override (defaults to host-wide `processCwds`). */
+  readonly cwds?: () => readonly string[] | null;
+  /** Optional remover override for testing write/remove failure paths (defaults to `git worktree remove`). */
+  readonly removeWorktree?: (repoGit: string, wtPath: string) => boolean;
+}
+const canonicalPath = (p: string): string => {
+  let cur = resolve(p);
+  const tail: string[] = [];
+  while (true) {
+    try { return join(realpathSync(cur), ...tail); } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return resolve(p);
+      tail.unshift(basename(cur));
+      cur = parent;
+    }
+  }
+};
+
 /** Judge the oldest trees (≤ max_per_run removals) and, with apply, `git worktree remove` each one that may go. One ledger row per run. */
-export function reclaimWorktrees(i: { repoGit: string; originMain: string; stateRoot: string; policy: WorktreeReclaimPolicy; apply: boolean; nowMs: number }): ReclaimRun {
+export function reclaimWorktrees(i: ReclaimWorktreesInput): ReclaimRun {
   const trees = listWorktrees(i.repoGit);
-  const cwds = processCwds();
+  const rawCwds = (i.cwds ?? processCwds)();
+  const cwds = rawCwds === null ? null : rawCwds.map(canonicalPath);
+  const keepPrefixes = i.policy.keepPrefixes.map(canonicalPath);
+  const policy: WorktreeReclaimPolicy = { ...i.policy, keepPrefixes };
+  const mainRoot = basename(i.repoGit) === '.git' ? canonicalPath(dirname(i.repoGit)) : null;
   // last touch = the newest of the tree root and its git admin dir's index / HEAD (a commit, checkout or add moves them — an edit deep in
   // the tree with no git op does not, which is why the dirty and merged checks below still decide)
   const touched = (path: string): number | null => {
     const ts: number[] = [];
     try { ts.push(statSync(path).mtimeMs); } catch { return null; }
-    try { const gd = /^gitdir: (.+)$/mu.exec(readFileSync(join(path, '.git'), 'utf8'))?.[1]?.trim(); if (gd) for (const f of ['index', 'HEAD']) { try { ts.push(statSync(join(gd, f)).mtimeMs); } catch { /* none */ } } } catch { /* a main checkout */ }
+    try {
+      const rawGd = /^gitdir: (.+)$/mu.exec(readFileSync(join(path, '.git'), 'utf8'))?.[1]?.trim();
+      const gd = rawGd ? resolve(path, rawGd) : null;
+      if (gd) for (const f of ['index', 'HEAD']) { try { ts.push(statSync(join(gd, f)).mtimeMs); } catch { /* none */ } }
+    } catch { /* a main checkout */ }
     return Math.max(...ts);
   };
-  const withTime = trees.map(t => ({ ...t, mtimeMs: touched(t.path) }))
+  const withTime = trees.map(t => ({ ...t, path: canonicalPath(t.path), mtimeMs: touched(t.path) }))
     .filter(t => t.mtimeMs !== null).sort((a, b) => a.mtimeMs! - b.mtimeMs!);
   const removed: string[] = []; const kept: Record<string, number> = {}; let judged = 0;
   for (const t of withTime) {
-    if (removed.length >= i.policy.maxPerRun) break;
+    if (removed.length >= policy.maxPerRun) break;
     judged++;
+    if (mainRoot && t.path === mainRoot) { kept['main checkout'] = (kept['main checkout'] ?? 0) + 1; continue; }
     // cheap checks first — git is asked only for a tree that is old, unlocked and idle
-    const pre = judgeWorktree({ ...t, inUse: cwds === null ? null : cwdInside(cwds, t.path), dirty: false, merged: true }, i.nowMs, i.policy);
+    const pre = judgeWorktree({ ...t, inUse: cwds === null ? null : cwdInside(cwds, t.path), dirty: false, merged: true }, i.nowMs, policy);
     if (!pre.reclaim) { kept[pre.why] = (kept[pre.why] ?? 0) + 1; continue; }
-    const st = git(t.path, ['status', '--porcelain', '--untracked-files=no']);
-    const merged = t.head ? contentInMain(i.repoGit, t.head, i.originMain) : null;
-    const v = judgeWorktree({ ...t, inUse: false, dirty: st.ok ? st.out.trim() !== '' : null, merged }, i.nowMs, i.policy);
+    const st = git(t.path, ['status', '--porcelain'], 20_000, true);
+    const merged = t.head ? isMergedWorktree(i.repoGit, t.head, i.originMain, i.mergedHeads) : null;
+    const liveNow = i.cwds
+      ? (() => { const cur = i.cwds(); return cur === null ? null : cwdInside(cur.map(canonicalPath), t.path); })()
+      : false;
+    const v = judgeWorktree({ ...t, inUse: liveNow, dirty: st.ok ? st.out.trim() !== '' : null, merged }, i.nowMs, policy);
     if (!v.reclaim) { kept[v.why] = (kept[v.why] ?? 0) + 1; continue; }
     if (!i.apply) { removed.push(`(dry) ${t.path}`); continue; }
-    const r = git(i.repoGit, ['worktree', 'remove', t.path], 60_000);   // never --force: git refuses a dirty tree on its own
-    if (r.ok) removed.push(t.path); else kept['remove refused'] = (kept['remove refused'] ?? 0) + 1;
+    const ok = i.removeWorktree ? i.removeWorktree(i.repoGit, t.path) : git(i.repoGit, ['worktree', 'remove', t.path], 60_000).ok;   // never --force: git refuses a dirty tree on its own
+    if (ok) removed.push(t.path); else kept['remove refused'] = (kept['remove refused'] ?? 0) + 1;
   }
   const run: ReclaimRun = { at: new Date(i.nowMs).toISOString(), total: trees.length, judged, removed, kept, apply: i.apply };
   try { mkdirSync(dirname(worktreeReclaimLedger(i.stateRoot)), { recursive: true }); appendFileSync(worktreeReclaimLedger(i.stateRoot), `${JSON.stringify(run)}\n`); } catch { /* the run line is observation */ }

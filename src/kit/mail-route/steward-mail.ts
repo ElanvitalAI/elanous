@@ -26,6 +26,7 @@ import type { JevAnswer, JevQuestion, JevRequest, JevResponse } from '../../deci
 import { loadCosCapacity } from '../cos-capacity/index.js';
 import { seatMailRoute, type SeatMailRoute, type SeatMailRouteReason } from '../../tui/seat-mail-turn-policy.js';
 import { isProxyLaneMail } from '../../msg/proxy-lane.js';
+import { fixedAnswerCauses } from '../../loop-agent/v3/mail-queue-pack.js';
 import { parseBlockAnswerPolicy, type BlockAnswerPolicy } from './block-answer.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────────
@@ -228,8 +229,6 @@ export interface StewardContext {
  */
 export function fixedAnswerHand(mail: Pick<StewardMail, 'to' | 'refs'>): boolean {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { fixedAnswerCauses } = require('../../loop-agent/v3/mail-queue-kind.js') as typeof import('../../loop-agent/v3/mail-queue-kind.js');
     const f = fixedAnswerCauses();
     if (!f.recipients.has(upper(mail.to))) return false;
     const refs = mail.refs ?? [];

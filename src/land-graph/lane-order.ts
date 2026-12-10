@@ -74,13 +74,14 @@ export function unblocksOf(prs: readonly PrInfo[]): Map<number, number> {
   }
   return out;
 }
-/** LAND-ORDER-NO-PR-NUMBER ③: the tick report's «order basis» line — the first `top` PRs of this tick's order and each key value. */
-export function orderBasis(ordered: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number, priority: RegExp | null = null, top = 3): string {
+/** LAND-ORDER-NO-PR-NUMBER ③: the tick report's «order basis» line — the first `top` PRs of this tick's order and each key value. The tick supplies current readiness; history supplies wait age. */
+export function orderBasis(ordered: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number, priority: RegExp | null = null, top = 3, ready?: ReadonlySet<number>): string {
   const since = readySinceMap(ordered, rows); const unblocks = unblocksOf(ordered); const churn = churnVictims(ordered, rows, nowMs);
   const items = ordered.filter(p => p.state === 'OPEN' && !p.draft).slice(0, top).map(p => {
-    const s = since.get(p.number);
+    const isReady = ready?.has(p.number) ?? since.has(p.number);
+    const s = isReady ? since.get(p.number) : undefined;
     const p0 = priority ? (isPriority(p, priority) ? 1 : 0) : '-';
-    return `#${p.number} p0=${p0} ready=${s === undefined ? 0 : 1} wait=${s === undefined ? '-' : `${Math.max(0, Math.round((nowMs - s) / 60_000))}m`} unblocks=${unblocks.get(p.number) ?? 0} churn=${churn.get(p.number) ?? 0}`;
+    return `#${p.number} p0=${p0} ready=${isReady ? 1 : 0} wait=${s === undefined ? '-' : `${Math.max(0, Math.round((nowMs - s) / 60_000))}m`} unblocks=${unblocks.get(p.number) ?? 0} churn=${churn.get(p.number) ?? 0}`;
   });
   return items.length ? `order basis: ${items.join(' · ')}` : 'order basis: no open PR';
 }

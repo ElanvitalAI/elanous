@@ -32,9 +32,13 @@ import { emptyQueueLedger, loadJudgeQueuePolicy, planJudgeQueue, queueReasonFor,
 import { BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel, type ButlerMemory, type ButlerState, type Case } from './memory.js';
 import { cardBody, decideStanding, disputeOf, loadJudgeStandards, strictRefusal, type EvidenceStandard, type JudgeStandardsPolicy, type StandardCase } from '../kit/judge-standards/index.js';
 import { restrictionsFor, type Restriction, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
-import { doorFingerprint, doorHolds, doorReasonOf, pruneDoor, type DoorReason } from '../kit/judge-door/index.js';
+import { doorFingerprint, doorHolds, doorReasonOf, pruneDoor, resolveFactsWithDoorPrecheck, type DoorReason } from '../kit/judge-door/index.js';
 import { resolveJudgeRefusalOwner, type WriterPick, type WriterRules } from '../kit/writer-seat/index.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
+import { adoptionCellGate, loadGraphAdoptionPolicy, type AdoptionObserved, type GraphAdoptionPolicy } from '../kit/ops-work/adoption.js';
+
+/** GRAPH-ADOPTION-CHOKEPOINT: the conversion-cell door policy (graphs/policies/graph-adoption.yaml · its ratchet test keeps it parseable). */
+const adoptionPolicy: GraphAdoptionPolicy | null = (() => { try { return loadGraphAdoptionPolicy(); } catch { return null; } })();
 
 /** JUD-LOOP-STANDARDS: the policy row the butler's veto HOLDs are added under (hold-ledger `policy`). */
 export const VETO_POLICY_ROW = 'graphs/policies/judge-standards.yaml#veto';
@@ -411,6 +415,9 @@ export interface ButlerPorts {
   /** JUDGE-MAIN-RED-NOT-BLOCKING ③: sim world summaries the PR's comments / body carry verbatim (simSummariesInText) — read only
    *  for a cell whose sim receipt is otherwise missing · absent = none. */
   prSimSummaries?(pr: number): readonly SimSummaryIn[];
+  /** GRAPH-ADOPTION-CHOKEPOINT: the newest adoption observation of a graph (graph-adoption.yaml detect.ledger) — absent = none
+   *  (a conversion cell then stays unsigned). */
+  adoptionObserved?(graphId: string): AdoptionObserved | null;
   /** JUDGE-MAIN-RED-NOT-BLOCKING ②: a scene red on main the same way (main baseline · not a registered xfail) goes to ONE «main
    *  빨강» cell (owner = the seat of the PR that last changed the scene · an existing cell is merged) — returns the cell id, null = not written. */
   openMainRed?(red: MainRedScene, fromCell: string): string | null;
@@ -781,12 +788,25 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   /** SAFETY (Terra r1): re-read the cell and re-judge on fresh receipt ⊕ PR facts (incl. security-4) immediately before signing. */
   const trySign = async (cellId: string, doneByHint: string | null, e4Tried = false): Promise<boolean> => {
     const fresh = ports.readCell(cellId);
-    const facts = fresh && fresh.status === 'yellow' ? ports.freshFacts(fresh) : new Map<number, PrFacts>();
-    // JUDGE-REJECT-TO-DOOR-GUARD: a cell refused before on the SAME inputs waits at the door — no judgment, no case
-    const doorFp = fresh && fresh.status === 'yellow' ? doorFingerprint({ ...fresh, facts: facts.entries(), build: view.build ?? null }) : null;
-    const held = doorFp ? state.door?.[cellId] : undefined;
-    if (doorFp && doorHolds(held, doorFp, now.getTime(), doorHoldMs)) {
-      r.signRefused.push({ cell: cellId, why: held.why }); r.doorHeld!.push({ cell: cellId, reason: held.reason });
+    // JUDGE-DOOR-BEFORE-FRESH & JUDGE-REJECT-TO-DOOR-GUARD: inspect door before calling expensive freshFacts(fresh).
+    const prechecked = fresh
+      ? resolveFactsWithDoorPrecheck(
+          {
+            cell: fresh,
+            viewPrFacts: view.prFacts,
+            held: state.door?.[cellId],
+            build: view.build ?? null,
+            nowMs: now.getTime(),
+            doorHoldMs,
+          },
+          ports.freshFacts,
+        )
+      : { facts: new Map<number, PrFacts>(), doorFp: null, doorHeld: null, freshCalled: false };
+    const facts = prechecked.facts;
+    const doorFp = prechecked.doorFp;
+    if (prechecked.doorHeld) {
+      r.signRefused.push({ cell: cellId, why: prechecked.doorHeld.why });
+      r.doorHeld!.push({ cell: cellId, reason: prechecked.doorHeld.reason });
       return false;
     }
     /** A refusal that will repeat on these inputs: close the door (one `door-block` case) · a transient one stays a sign-refused. */
@@ -828,6 +848,14 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const ownE4 = v.e4 && !evidence.length ? simEvidenceLine(fresh) : null;
     if (ownE4) evidence.push({ id: 'E4-OWN', text: `${ownE4} · synthetic event = live-equivalent evidence (judging.yaml sim_evidence.synthetic_as_live)` });
     if (!evidence.length) return refuse('doneCriterion 근거 없음');
+    // GRAPH-ADOPTION-CHOKEPOINT (대표 12-11): a script → graph/plugin conversion cell signs only on its four contract stages and a
+    // fresh live observation (real runs ⊕ old path quiet ⊕ effect after) · a done-when asking for handoff cells needs a handoff line —
+    // before the baseline and the LLM, so «same-head receipt + focused» (or an LLM outage) can never close it.
+    if (adoptionPolicy) {
+      const gate = adoptionCellGate(fresh, g => ports.adoptionObserved?.(g) ?? null, adoptionPolicy, now);
+      if (gate.need === 'missing') return refuse(gate.why, true);
+      if (gate.need === 'met') evidence.push({ id: 'ADOPTION', text: gate.note });
+    }
     // JUDGE-SIM-RECEIPT (대표 15:2x): the sim world / E4 receipt the criterion asks for, on this cell's own PRs (the kit's boundPrs)
     const mine = boundPrs(cellId, [...facts.values()].filter(f => f.merged).map(f => f.pr), pr => facts.get(pr)?.binding ?? null, GREEN_RULES.prBinding).bound;
     const simPrs = mine.map(pr => ({ pr, head: facts.get(pr)!.landedHead, scenes: facts.get(pr)!.scenes ?? [], diffScenes: facts.get(pr)!.diffScenes ?? [], ...(facts.get(pr)!.diffReadFailed ? { diffReadFailed: true } : {}), simTests: facts.get(pr)!.simTests ?? [] }));
@@ -1001,7 +1029,23 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           }
           signPassAt = now.toISOString(); state.lastSignPassAt = signPassAt;
           if (current?.status === 'yellow') {
-            const door = judgeCell(current, ports.freshFacts(current));
+            const pre = resolveFactsWithDoorPrecheck(
+              {
+                cell: current,
+                viewPrFacts: view.prFacts,
+                held: state.door?.[a.cell],
+                build: view.build ?? null,
+                nowMs: now.getTime(),
+                doorHoldMs,
+              },
+              ports.freshFacts,
+            );
+            if (pre.doorHeld) {
+              r.signRefused.push({ cell: a.cell, why: pre.doorHeld.why });
+              r.doorHeld!.push({ cell: a.cell, reason: pre.doorHeld.reason });
+              break;
+            }
+            const door = judgeCell(current, pre.facts);
             if (door.kind === 'missing') {
               r.notSigned.push({ cell: a.cell, why: door.why });
               break;

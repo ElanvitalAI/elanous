@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SIDECAR-RAIL-RESPAWN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "After flipping current in an isolated install prefix, one outerPass drains real old-version inner sidecars (finishing mid-duty sample without half-written lease), respawns them on current with 0 drift, and reports sidecar-stale-install incident."
+    }
+  }
+}

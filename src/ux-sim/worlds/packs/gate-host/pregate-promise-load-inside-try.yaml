@@ -1,0 +1,5 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: PREGATE-PROMISE-LOAD-INSIDE-TRY
+    module: src/ux-sim/sim-world/gate-host/pregate-promise-load-inside-try.ts

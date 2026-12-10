@@ -707,7 +707,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       const mergedChoices = [...baseChoices, ...diagExec];
       const diagOrgan: PlannedAction[] = [...(elanFacet?.organChoices ?? [])];
       for (const p of diagExec) {
-        if ((p.action === 'card-loop-owner' || p.action === 'retry-loop') && !diagOrgan.some(c => c.action === p.action && c.target === p.target)) {
+        if ((p.action === 'card-loop-owner' || p.action === 'retry-loop' || p.action === 'retry-other-host') && !diagOrgan.some(c => c.action === p.action && c.target === p.target)) {
           diagOrgan.push(p);
         }
       }
@@ -776,12 +776,21 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   };
   const observeSync = (ctx: BodyCtx): Observation => {
     const nowMs = ctx.now.getTime();
-    const reds = deps.redGates(ctx.now);
-    const greens = deps.greens(ctx.now);
-    const runs = deps.failedRuns(ctx.now);
-    const diagnosed = new Set(deps.diagnoses().map(d => d.id));
-    const retried = new Set(deps.retries().map(r => r.key));
+    let reds: RedGate[] | null = null;
+    let greens: Map<number, number> | null = null;
+    let runs: FailedRun[] | null = null;
+    let diagRows: DiagnosisRow[] = [];
+    let retryRows: RetryRow[] = [];
+    const readErrors: string[] = [];
+    try { reds = deps.redGates(ctx.now); } catch (e) { readErrors.push(`redGates: ${e instanceof Error ? e.message : String(e)}`); }
+    try { greens = deps.greens(ctx.now); } catch (e) { readErrors.push(`greens: ${e instanceof Error ? e.message : String(e)}`); }
+    try { runs = deps.failedRuns(ctx.now); } catch (e) { readErrors.push(`failedRuns: ${e instanceof Error ? e.message : String(e)}`); }
+    try { diagRows = deps.diagnoses(); } catch (e) { readErrors.push(`diagnoses: ${e instanceof Error ? e.message : String(e)}`); }
+    try { retryRows = deps.retries(); } catch (e) { readErrors.push(`retries: ${e instanceof Error ? e.message : String(e)}`); }
+    const diagnosed = new Set(diagRows.map(d => d.id));
+    const retried = new Set(retryRows.map(r => r.key));
     const subjects: Subject[] = []; const facts: string[] = []; const patterns: { key: string; lesson: string }[] = [];
+    if (readErrors.length) facts.push(`관측·설정 읽기 실패(${readErrors.join('; ').slice(0, 160)})`);
     let kpi: number | null = null;
     if (reds && greens) {
       // ratio: per PR, its first RED in the window, settled ≥ settle_min
@@ -866,16 +875,23 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     }
     // patterns: one per class per tick (the runtime counts ticks, not rows)
     const seen = new Set<string>();
-    return { kpi, subjects, facts, patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
+    return { kpi, subjects, facts, ...(readErrors.length ? { unreadable: readErrors.join('; ').slice(0, 200) } : {}), patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
   };
 
   const select = (obs: Observation, ctx: BodyCtx) => {
-    const diagnosed = new Set(deps.diagnoses().map(d => d.id));
-    const retried = new Set(deps.retries().map(r => r.key));
-    const reds = new Map((deps.redGates(ctx.now) ?? []).map(g => [`red:${g.id}`, g] as const));
+    let diagRows: DiagnosisRow[] = [];
+    let retryRows: RetryRow[] = [];
+    let redRows: RedGate[] = [];
+    let readWarn: string | undefined;
+    try { diagRows = deps.diagnoses(); } catch (e) { readWarn = `diagnoses read failed: ${String(e).slice(0, 80)}`; }
+    try { retryRows = deps.retries(); } catch (e) { readWarn = readWarn ?? `retries read failed: ${String(e).slice(0, 80)}`; }
+    try { redRows = deps.redGates(ctx.now) ?? []; } catch (e) { readWarn = readWarn ?? `redGates read failed: ${String(e).slice(0, 80)}`; }
+    const diagnosed = new Set(diagRows.map(d => d.id));
+    const retried = new Set(retryRows.map(r => r.key));
+    const reds = new Map(redRows.map(g => [`red:${g.id}`, g] as const));
     const registered = (action: string) => Object.hasOwn(actions, action) && ctx.card.rights.actions.includes(action);
     let hosts: readonly string[] | undefined;
-    let warning: string | undefined;
+    let warning: string | undefined = readWarn;
     const hasOrgan = (candidate: PlannedAction) => {
       if (candidate.action !== 'retry-other-host') return true;
       const gate = reds.get(candidate.target as `red:${string}`);
@@ -1167,20 +1183,34 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     diagnose: {
       describe: '실패 하나(RED pregate · 실패 런)에 진단 카드(분류 · 종류 · 처방)를 내 원장에 쓴다 · 실패 런은 DOCTOR-VISIT 에도 — 되돌림: 카드 행 삭제 표시',
       run(target, ctx): ActionResult {
-        if (deps.diagnoses().some(d => d.id === target)) return { ok: true, line: `${target}: 이미 진단함` };
+        try {
+          if (deps.diagnoses().some(d => d.id === target)) return { ok: true, line: `${target}: 이미 진단함` };
+        } catch (err) {
+          return { ok: false, line: `진단 원장 읽기 실패(${target}): ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}` };
+        }
         let d: Diagnosis | null = null; let subject = target;
-        if (target.startsWith('red:')) {
-          const g = deps.redGates(ctx.now)?.find(x => `red:${x.id}` === target);
-          if (g) { d = diagnoseRed(g); subject = `#${g.pr ?? '?'} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`; }
-        } else if (target.startsWith('run:')) {
-          const r = deps.failedRuns(ctx.now)?.find(x => `run:${x.runId}` === target);
-          if (r) { d = diagnoseRun(r); subject = `${r.graphId} ${r.runId}`; deps.recordRunVisit(r, d); }
-        } else if (target.startsWith('desk:')) {
-          const r = deps.deskRepeats?.(ctx.now)?.find(x => `desk:${createHash('sha256').update(x.why).digest('hex').slice(0, 12)}` === target);
-          if (r) { d = deskRepeatDiagnosis(r); subject = `GATE-DESK ${r.kinds.join('·')} ×${r.count}`; }
+        let runFound: FailedRun | undefined;
+        try {
+          if (target.startsWith('red:')) {
+            const g = deps.redGates(ctx.now)?.find(x => `red:${x.id}` === target);
+            if (g) { d = diagnoseRed(g); subject = `#${g.pr ?? '?'} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`; }
+          } else if (target.startsWith('run:')) {
+            const r = deps.failedRuns(ctx.now)?.find(x => `run:${x.runId}` === target);
+            if (r) { d = diagnoseRun(r); subject = `${r.graphId} ${r.runId}`; runFound = r; }
+          } else if (target.startsWith('desk:')) {
+            const r = deps.deskRepeats?.(ctx.now)?.find(x => `desk:${createHash('sha256').update(x.why).digest('hex').slice(0, 12)}` === target);
+            if (r) { d = deskRepeatDiagnosis(r); subject = `GATE-DESK ${r.kinds.join('·')} ×${r.count}`; }
+          }
+        } catch (err) {
+          return { ok: false, line: `진단 대상 읽기 실패(${target}): ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}` };
         }
         if (!d) return { ok: false, line: `${target}: 다시 읽으니 실패 대상이 없다` };
-        deps.writeDiagnosis({ id: target, at: ctx.now.toISOString(), subject, cls: d.cls, kind: d.kind, rx: d.rx });
+        try {
+          deps.writeDiagnosis({ id: target, at: ctx.now.toISOString(), subject, cls: d.cls, kind: d.kind, rx: d.rx });
+          if (runFound) deps.recordRunVisit(runFound, d);
+        } catch (err) {
+          return { ok: false, line: `진단 카드 쓰기 실패(${target}): ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}` };
+        }
         return { ok: true, line: `진단 ${target}: ${d.cls} (${d.kind}) — ${d.rx}`, ref: target, undo: `진단 카드 ${target} 삭제 표시(diagnoses.jsonl {id, removed:true})` };
       },
     },
@@ -1196,8 +1226,12 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const host = deps.hosts().find(h => h !== g.host);
         if (!host) return { ok: false, line: `${target}: ${g.host} 말고 허용 호스트가 없다` };
         const d = diagnoseRed(g);
-        if (!deps.diagnoses().some(x => x.id === target))
-          deps.writeDiagnosis({ id: target, at: ctx.now.toISOString(), subject: `#${g.pr ?? '?'} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`, cls: d.cls, kind: d.kind, rx: `${d.rx} → ${host} 재실행` });
+        try {
+          if (!deps.diagnoses().some(x => x.id === target))
+            deps.writeDiagnosis({ id: target, at: ctx.now.toISOString(), subject: `#${g.pr ?? '?'} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`, cls: d.cls, kind: d.kind, rx: `${d.rx} → ${host} 재실행` });
+        } catch (err) {
+          return { ok: false, line: `진단 카드 쓰기 실패(${target}): ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}` };
+        }
         const r = deps.retry(g, host);
         if (r.ok) deps.recordRetry({ key, at: ctx.now.toISOString(), host, ...(r.pid ? { pid: r.pid } : {}) });
         return { ok: r.ok, line: r.line, ref: target, ...(r.pid ? { undo: `pid ${r.pid} 명령줄 재확인 뒤 정확 PID 종료` } : {}) };

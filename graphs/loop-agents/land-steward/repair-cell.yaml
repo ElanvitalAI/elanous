@@ -27,3 +27,6 @@ classes:
   tsc: "typecheck fails on the merge result — merge origin/main, fix the type errors of the PR's files, push"
   baseline-failing-focused: "focused tests fail on the head and not on main — fix the failing tests the receipt names, push"
   isolation-gate: "the TA isolation gate refuses the head — fix the isolation finding the receipt names, push"
+  # CONFLICT-REWORK-CLS-GAPS: the land tick used to skip these with no cls, so no LAND-REPAIR cell was ever planned.
+  tsc-preflight: "standalone typecheck failed before the train (train-pretsc) — fix the type errors the repair lane names, push"
+  content-vanished: "merging main leaves this PR's own diff empty — close it, or push only the lines that must stay (the repair lane does not close the PR)"

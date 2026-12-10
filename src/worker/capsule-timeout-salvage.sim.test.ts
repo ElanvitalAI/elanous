@@ -30,7 +30,7 @@ test('T1 the timeout stop names itself · salvaged like a budget end · a superv
   expect(needsSalvagePush(blocked('stopped: batch stopped'), !isGoalTimeoutStop('batch stopped'))).toBe(false);
 });
 
-test('T2 the work is salvaged from the self-implement checkout that holds it · else the capsule worktree', () => {
+test('T2 unreadable worktrees are skipped; salvage uses the first readable self-implement checkout with work or the capsule worktree', () => {
   const state: Record<string, { dirty: string; ahead: string }> = {
     '/wt/c1.worktrees/self-impl-a': { dirty: '', ahead: '0\n' },
     '/wt/c1.worktrees/self-impl-b': { dirty: '', ahead: '3\n' },
@@ -52,20 +52,23 @@ test('T2 the work is salvaged from the self-implement checkout that holds it · 
   state['/wt/c1.worktrees/self-impl-a']!.dirty = ' M src/x.ts\n';
   expect(salvageCheckout('/wt/c1', ['/wt/c1.worktrees/self-impl-a'], 'base0', 'origin', git)).toBe('/wt/c1.worktrees/self-impl-a');
   expect(salvageCheckout('/wt/c1', [], 'base0', 'origin', git)).toBe('/wt/c1');
+  // If every self-implement checkout is unreadable, salvage falls back to the capsule checkout that owns the run.
+  expect(salvageCheckout('/wt/c1', ['/gone', '/wt/c1.worktrees/missing'], 'base0', 'origin', git)).toBe('/wt/c1');
 });
 
 /** A capsule child that works until it is killed (the goal timeout). */
-function hangingHost(pushed: string[], prUrl: string): ChildHarnessHost {
-  let dirty = true; let ahead = 0;
+function hangingHost(pushed: string[], prUrl: string, failPush = false): ChildHarnessHost {
+  // The capsule already has one commit; the dirty tree below is a separate uncommitted change to salvage.
+  let dirty = true; let ahead = 1;
   return {
     git: (_cwd, args) => {
       if (args[0] === 'worktree' && args[1] === 'add') { mkdirSync(args[4]!, { recursive: true }); return ''; }
       if (args[0] === 'worktree' && args[1] === 'remove') { rmSync(args.at(-1)!, { recursive: true, force: true }); return ''; }
       if (args[0] === 'rev-parse') return 'base0\n';
       if (args[0] === 'status') return dirty ? ' M src/x.ts\n' : '';
-      if (args.includes('commit')) { dirty = false; ahead = 1; return ''; }
+      if (args.includes('commit')) { dirty = false; ahead += 1; return ''; }
       if (args[0] === 'rev-list') return args[1] === '--count' ? `${ahead}\n` : '';
-      if (args[0] === 'push') { pushed.push(args.at(-1)!); return ''; }
+      if (args[0] === 'push') { pushed.push(args.at(-1)!); if (failPush) throw new Error('remote rejected'); return ''; }
       if (args[0] === 'symbolic-ref') return 'origin/main\n';
       return '';
     },
@@ -102,6 +105,16 @@ test('T3 real driver: a goal-timeout stop salvages the dirty tree to a draft PR 
     expect(d2.end(s2.ref)!.reason).toBe('stopped: batch stopped');
     expect(pushed2).toEqual([]);
     expect((await d2.collect(s2.ref, policy, 'failed')).result?.outputPr).toBeUndefined();
+
+    const pushed3: string[] = [];
+    const d3 = createChildHarnessFleetDriver(hangingHost(pushed3, 'https://github.com/o/r/pull/50005', true), { afterDone: null });
+    const s3 = await d3.spawn({ goal: 'finish the lane scene', owner: 'sim', params: { repo, runtime: 'eln' } }, policy, () => {});
+    await d3.stop(s3.ref, 'goal timeout: over 90 min');
+    const failed = d3.end(s3.ref)!;
+    expect(failed.state).toBe('blocked');
+    expect(failed.reason).toContain('salvage push failed: remote rejected');
+    expect(pushed3).toEqual([`HEAD:refs/heads/capsule/${s3.ref}`]);
+    expect((await d3.collect(s3.ref, policy, 'failed')).result?.outputPr).toBeUndefined();
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 

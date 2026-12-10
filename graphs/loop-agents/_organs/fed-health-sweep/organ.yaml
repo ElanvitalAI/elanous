@@ -1,0 +1,88 @@
+# Elan organ — Federation Health Sweep (FEDERATION-HEALTH-SWEEP-AUTONOMOUS · GUARDIAN captain · No shadow mode).
+# Every 30 min: GUARDIAN convenes collaborative residents (RUN-DOCTOR · TRAIN-MANAGER · JUDGE-BUTLER · FED-AUDITOR · BRD · DSP · COS)
+# to observe all 11 federation checklists (§Q), execute safe homeostatic recoveries under ELANOUS_ACTOR=GUARDIAN, route anomalies to
+# their liaison-map owner via signals, involve human (대표 tailnet console ONLY) exclusively for tailnet auth, verify, and record.
+apiVersion: elanous/elan-organ@1
+id: fed-health-sweep
+title: "연방 건강 점검 기관 — 수호자 캡틴이 30분마다 11단 관측 → 복구(ELANOUS_ACTOR=GUARDIAN) → 협업 엘란 signal → 검증·기록한다"
+goal: "멈춘 루프·만료 임대·스팟 유령 호스트·답변 가능 block·Grok 4h 미만·낡은 stage-clamp 를 30분 안에 복구 ⊕ 담당 엘란 signal ⊕ 원장 기록 (바퀴당 48+/24h · 대행 0)"
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: guardian, duty: "캡틴 · 11단 관측 · 안전 복구 집행(ELANOUS_ACTOR=GUARDIAN) · 원장 기록" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 손·루프 · els pane 불일치 복구 협력" }
+  - { role: landing, kind: resident, agent: train-manager, duty: "착지 슬롯 · 착지 거부 협력" }
+  - { role: judge, kind: resident, agent: judge-butler, duty: "판정국 지표 · 인프라 오류 협력" }
+  - { role: auditor, kind: resident, agent: fed-auditor, duty: "신호 누락 · 항상성 처방 검증 협력" }
+  - { role: supply, kind: resident, agent: brd, duty: "일감(칸·block) 공급 협력" }
+  - { role: assign, kind: resident, agent: dsp, duty: "배정 · block 해제 후 손 재배정 협력" }
+  - { role: capacity, kind: resident, agent: steward-mail, duty: "COS · 트리거/단계 용량 결정 · stage-clamp 복구 알림 협력" }
+  - { role: sweeper, kind: task, template: mission, isolation: none, max: $policies.sweepers_max, duty: "복합 점검·부검 위임 1건" }
+form:
+  source: fed-health-sweep
+  units_at_least: $policies.form_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: false
+  on_budget_exhausted: false
+  idle_min: $policies.idle_min
+budget:
+  elan_runs_max: $policies.runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, doctor, auditor, landing, judge, supply, assign, capacity, sweeper]
+verbs:
+  - { verb: collect }
+  - { verb: research }
+  - { verb: decide }
+  - { verb: execute }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair]
+signals:
+  topics:
+    - fed.health.sweep
+    - fed.health.loop-stalled
+    - fed.health.lease-expired
+    - fed.health.ghost-host
+    - fed.health.block-answerable
+    - fed.health.grok-expiring
+    - fed.health.external-gate
+    - fed.health.stage-clamp
+  subscribers: [convener, doctor, landing, judge, auditor, supply, assign, capacity]
+contract:
+  kpis:
+    - { name: sweep_unresolved, at_most: $policies.unresolved_max }
+    - { name: signal_route_missed, at_most: $policies.signal_missed_max }
+    - { name: sweep_ledger_rows_24h, at_least: $policies.ledger_rows_24h_min }
+  organs:
+    sweep_unresolved: [recover, signal]
+    signal_route_missed: [signal]
+    sweep_ledger_rows_24h: [record]
+policies:
+  priority: 1
+  sweepers_max: 2
+  form_min: 1
+  window_min: 30
+  idle_min: 1440
+  runs_max: 2
+  wall_min: 20
+  members_fresh_min: 30
+  arg_max_edits: 2
+  unresolved_max: 0
+  signal_missed_max: 0
+  ledger_rows_24h_min: 48
+  stalled_loop_max_lag_min: 45
+  grok_refresh_before_h: 4
+  lease_renew_before_h: 12
+  oauth_lease_ttl_h: 72
+  grok_lease_ttl_h: 24
+  stage_clamp_ttl_min: 60
+  block_answer_min: 45
+  spot_only_retire: 1

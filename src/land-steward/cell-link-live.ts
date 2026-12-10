@@ -14,8 +14,15 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
   const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   const repo = resolveLandRepo({ defaultRoot: join(homedir(), 'elanous-hq', 'repo.git') });
+  // CELL-LINK-SWEEP-BUDGET (12-10): ONE judge-butler context per sweep (a context = 144 s · 2.3 GB on 12-10) — it was built per
+  // attached cell, so a 100-merge window never finished inside the 45-min land tick. The cell's evidence is re-read fresh
+  // (listChecklist · ~30 ms) so the just-attached #PR counts in the verdict.
+  let ctx: ReturnType<typeof import('../judge-butler/live.js').liveContext> | null = null;
+  const budgetMs = (() => {
+    try { return (require('../land-graph/auto-cell.js') as typeof import('../land-graph/auto-cell.js')).loadSweepBudgetMs(); } catch { return null; } // eslint-disable-line @typescript-eslint/no-require-imports
+  })();
   return {
-    now: () => new Date(), stateRoot, ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: o.since } : {}),
+    now: () => new Date(), stateRoot, ...(budgetMs ? { budgetMs } : {}), ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: o.since } : {}),
     listMerged(since) {
       const inv = ghInvocation(['pr', 'list', '--state', 'merged', '--base', 'main', '--search', `merged:>=${since.slice(0, 19)}Z`, '--limit', '200',
         '--json', 'number,title,body,headRefName,headRefOid,mergedAt,files,author'], repo);
@@ -59,14 +66,14 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
       const { liveContext } = require('../judge-butler/live.js') as typeof import('../judge-butler/live.js');
       const { judgeCell } = require('../judge-butler/done-when.js') as typeof import('../judge-butler/done-when.js');
       /* eslint-enable @typescript-eslint/no-require-imports */
-      const ctx = liveContext();
-      try {
-        const c = ctx.view.cells.find(x => x.id === cell);
-        if (!c) return null;
-        const v = judgeCell(c, ctx.view.prFacts);
-        return v.kind === 'missing' ? { kind: 'missing', missing: v.missing } : { kind: v.kind };
-      } finally { ctx.close(); }
+      ctx ??= liveContext();
+      const c = ctx.view.cells.find(x => x.id === cell);
+      if (!c) return null;
+      const fresh = listChecklist(_version).items.find(i => i.id === cell);
+      const v = judgeCell(fresh ? { ...c, evidence: fresh.evidence ?? '', status: fresh.status } : c, ctx.view.prFacts);
+      return v.kind === 'missing' ? { kind: 'missing', missing: v.missing } : { kind: v.kind };
     },
+    close() { const c = ctx; ctx = null; c?.close(); },
     post(to, body) {
       // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml LAND-GRAPH per_day 0): «no cell» · auto-cell lines are records — the sweep's rows
       // ledger keeps them (eln land steward cell-link --json · eln release checklist) — no OP mail · another recipient as before

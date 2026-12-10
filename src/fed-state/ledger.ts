@@ -43,6 +43,8 @@ export interface Fact {
   runtime?: string;
   model?: string;
   costUsd?: number;
+  /** HAND-BUDGET-PER-PROVIDER-COST — hand/opened (source hand-pool): the provider the seat door launched the hand on. */
+  provider?: string;
   result?: string;
   ready?: number;
   waitMinutes?: readonly number[];

@@ -1,0 +1,107 @@
+# PIPELINE COUNCIL · 파이프라인 회의 (COS-PIPELINE-COUNCIL · 0.4.12 P0 · 대표 12-10 21:1x 승인) — COS chairs one meeting an hour.
+# S: 12-10 the whole-pipeline check (stage table · front red · owner · verify) was done by a Claude OP subagent by hand.
+# A: gather (stage table: doctor observation ⊕ fed kpi ⊕ job capacity ⊕ train ledger ⊕ judge door ⊕ HQ receipts — sources and signals in
+#    graphs/policies/pipeline-council.yaml) → review (last meeting's Rx re-measured: verified · hold · step up owner → COS → OP)
+#    → ladder (autopsy@1 for an Rx that climbed the whole ladder · one OP first-class card) → route (no red · one cause · a tie)
+#    → cause (LLM decision only on a tie — the second red signal of the same stage or the first · failure = the first) → prescribe
+#    (one Rx row ⊕ wake mail to the rnr A · folds into an open doctor episode) → capacity (cap-bound stage → the COS stage-capacity
+#    door kit/pipeline stageCapacityStep · GUARDIAN executes) → minutes (one row · last-tick).
+# Node kinds: observe (gather) · judge (review) · decision rule (ladder · route · cap) · decision llm (cause) · agent = code (prescribe ·
+# capacity) · subgraph (autopsy@1) · hitl (card — the OP step) · gate (minutes · done). Handlers = src/kit/pipeline-council/node.ts.
+# 세 얼굴: 관측 = <stateRoot>/cos/council/minutes.jsonl ⊕ last-tick.json · 판단 근거 = the policy signals ⊕ liaison-map rnr A ·
+#   수복과 인계 = rx.jsonl (elan-ledger Rx rows) ⊕ owner mail ⊕ ladder mail ⊕ OP card ⊕ stage-capacity desired row. No shadow mode.
+graph_id: pipeline-council
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+loop:
+  title: COS 파이프라인 회의 — 맨 앞 빨강 단계 처방 · 다음 회의 검증 · 주인 → COS → OP
+  managed_by: trigger-registry
+  description: "매시 COS 주재: 단계표(준비칸→claim→구현→PR→리뷰→pregate→판정→착지) → 맨 앞 빨강 1개 → rnr 주인에게 처방 원장 행 ⊕ 깨움 · 지난 처방 재측정(안 줄면 상향) · 상한 묶인 단계 = COS 단계 상한 문"
+  owner: COS
+  trigger:
+    cron: '7 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/cos/council/last-tick.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 2
+    backoff_sec: [120]
+entry_node: gather
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: gather, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: gather }, max_visits: 1 }
+  - { node_id: review, kind: judge, recipe: 'cmd:pipeline-council-node', input: { operation: review }, max_visits: 1 }
+  - node_id: ladder
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [autopsy, card, route]
+      rules:
+        - { when: 'autopsy_due >= 1', choice: autopsy, rationale: 'an Rx climbed the whole ladder without going down — classify before the OP card' }
+        - { when: 'op_step >= 1', choice: card, rationale: 'an Rx reached the OP step' }
+      default_choice: route
+  - node_id: autopsy
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: card, kind: hitl, recipe: 'cmd:pipeline-council-node', input: { operation: card }, max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [clear, cause, prescribe]
+      rules:
+        - { when: 'gather_red_stages == 0', choice: clear, rationale: 'no red stage — minutes only' }
+        - { when: 'gather_tie >= 1', choice: cause, rationale: 'two red signals in the front-most red stage — pick the cause' }
+      default_choice: prescribe
+  - node_id: cause
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: llm
+      choices: [front, alternate]
+      prompt: >-
+        COS chairs the hourly pipeline council. The front-most red stage has two or more red signals (gather.table · gather.verdicts:
+        id · values · depth = how far into red). front = prescribe the first declared red signal of that stage; alternate = the second.
+        Choose alternate only when the second signal is the upstream cause of the first (for example hands not getting work explains
+        idle hands; an upgrade stall explains empty trains). When unsure choose front.
+  - { node_id: prescribe, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: prescribe }, max_visits: 1 }
+  - node_id: cap
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [capacity, minutes]
+      rules:
+        - { when: 'capacity_bound == true', choice: capacity, rationale: 'the prescribed stage is cap-bound — COS decides the stage cap, GUARDIAN executes' }
+      default_choice: minutes
+  - { node_id: capacity, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: capacity }, max_visits: 1 }
+  - { node_id: minutes, kind: gate, recipe: 'cmd:pipeline-council-node', input: { operation: minutes }, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: gather, on: outcome, map: { ok: review, fail: failed, error: failed } }
+  - { from: review, on: outcome, map: { ok: ladder, fail: failed, error: failed } }
+  - { from: ladder, on: outcome, map: { autopsy: autopsy, card: card, route: route, failed: route, hitl: card } }
+  - from: autopsy
+    on: outcome
+    map: { recover: card, re-author: card, split: card, land-repair: card, needs-human: card, no-action: card }
+  - { from: card, on: outcome, map: { ok: route, error: route } }
+  - { from: route, on: outcome, map: { clear: minutes, cause: cause, prescribe: prescribe, failed: prescribe, hitl: prescribe } }
+  - { from: cause, on: outcome, map: { front: prescribe, alternate: prescribe, failed: prescribe, hitl: prescribe, fail: prescribe } }
+  - { from: prescribe, on: outcome, map: { ok: cap, fail: failed, error: failed } }
+  - { from: cap, on: outcome, map: { capacity: capacity, minutes: minutes, failed: minutes, hitl: minutes } }
+  - { from: capacity, on: outcome, map: { ok: minutes, error: minutes } }
+  - { from: minutes, on: outcome, map: { ok: done, fail: failed, error: failed } }

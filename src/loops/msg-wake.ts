@@ -59,7 +59,7 @@ export interface WakeResolution {
   /** pty id (pty-inject) or herdr pane id (herdr). */
   target?: string;
   /** Where the answer came from — `unresolved` means «모름», not a measured absence. */
-  source: 'loop-table' | 'seat-registry' | 'els' | 'pty-name' | 'pty.ref' | 'herdr.pane' | 'unresolved';
+  source: 'loop-table' | 'loop-agent' | 'seat-registry' | 'els' | 'pty-name' | 'pty.ref' | 'herdr.pane' | 'unresolved';
   /** Registered execution host; `local` uses the current process and any other value is an SSH alias. */
   host?: string;
   reason?: string;
@@ -91,6 +91,8 @@ export interface WakeDeps {
   stateRoot?: string;
   /** SUPER-ELAN-MAIL-WAKE: touch a loop agent's wake.signal (tests inject · default touchAgentWakeSignal). */
   touchWakeSignal?: (id: string, stateRoot: string, nowMs: number) => void;
+  /** GATE-DESK-MAIL-WAKE: the loop agent that owns an address (agent.yaml identity.address · default {@link loopAgentIdOf}). */
+  loopAgentOf?: (address: string) => string | null;
   now?: () => number;
   /** Real pty/herdr calls are allowed (default: prod universe or ELANOUS_MSG_WAKE_LIVE=1). */
   live?: boolean;
@@ -566,16 +568,26 @@ export function resolveWake(address: string, deps: WakeDeps = {}): WakeResolutio
     if (entry) return validateRegisteredHerdrPane(entry, census, snapshot.v2Seats !== undefined);
   }
   const seatName = name.replace(/^SEAT:/, '');
+  // GATE-DESK-MAIL-WAKE (OP 12-10 · GATE-DESK mail logged «wake=none · pane-census-unavailable» while the gate-desk loop agent ran):
+  // an address no table row, registry entry or live pane claims is read by the loop agent whose agent.yaml identity.address it is —
+  // its condition trigger watches wake.signal (agent-trigger.ts withTabWake · touched by wakeRecipient), so the next tick is the wake.
+  // The declaration is the ledger: no address list here. A live pane still wins (a seat tab that is also a loop address).
+  const viaLoopAgent = (fallback: WakeResolution): WakeResolution => {
+    if (fallback.wake !== 'none') return fallback;
+    let id: string | null = null;
+    try { id = (deps.loopAgentOf ?? loopAgentIdOf)(seatName); } catch { id = null; }
+    return id ? { wake: 'cron', target: id, source: 'loop-agent' } : fallback;
+  };
   const panes = census();
-  if (panes === null) return unresolved('pane-census-unavailable:candidates=unknown');
+  if (panes === null) return viaLoopAgent(unresolved('pane-census-unavailable:candidates=unknown'));
   const allMatches = panes.filter(row => seatsFromPane(row).includes(seatName));
   if (allMatches.some(row => paneSeatIdentity(row).ambiguous)) return unresolved(`ambiguous-seat:candidates=${allMatches.length}`);
-  if (panes.some(row => !paneSeatIdentity(row).complete)) return unresolved(`seat-address-fields-unknown:candidates=${panes.length}`);
-  return allMatches.length === 1 && paneLiveness(allMatches[0]!) === 'live'
+  if (panes.some(row => !paneSeatIdentity(row).complete)) return viaLoopAgent(unresolved(`seat-address-fields-unknown:candidates=${panes.length}`));
+  return viaLoopAgent(allMatches.length === 1 && paneLiveness(allMatches[0]!) === 'live'
     ? { wake: 'herdr', target: allMatches[0]!.paneId, source: 'herdr.pane', ...(allMatches[0]!.host ? { host: allMatches[0]!.host } : {}), optIn: paneOptIn(allMatches[0]!, deps) }
     : unresolved(allMatches.length > 1 ? `ambiguous-seat:candidates=${allMatches.length}`
       : allMatches.length === 1 ? `${paneLivenessReason(allMatches[0]!, 'pane')}:candidates=1`
-        : `${registry.status === 'absent' ? 'seat-registry-missing' : 'undeclared-address'}:candidates=${panes.length}`);
+        : `${registry.status === 'absent' ? 'seat-registry-missing' : 'undeclared-address'}:candidates=${panes.length}`));
 }
 
 export interface RegisterSeatPaneOptions {
@@ -922,7 +934,7 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
     // SUPER-ELAN-MAIL-WAKE (OP 12-09 20:5x · mail #346913 to TC «받는 쪽 패널이 자동 깨우기 대상이 아님 · 글만 저장»): an address a
     // loop agent owns (agent.yaml identity.address — TC · UX · MK since their seat tabs retired) raises that agent's needs-thought flag
     // (its wake.signal · the file its condition trigger watches) whatever a pane route says — one touch, never typed into a pane.
-    const owner = loopAgentIdOf(address);
+    const owner = (deps.loopAgentOf ?? loopAgentIdOf)(address.trim().toUpperCase().replace(/^SEAT:/, ''));
     if (owner && (deps.touchWakeSignal || isLive(deps))) {
       try { (deps.touchWakeSignal ?? touchAgentWakeSignal)(owner, deps.stateRoot ?? effectiveInstanceRoot(), now()); agentSignal = `wake-signal:${owner}`; }
       catch (e) { agentSignal = `wake-signal-failed:${owner}:${e instanceof Error ? e.message : String(e)}`; }

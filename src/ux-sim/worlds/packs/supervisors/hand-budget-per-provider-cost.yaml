@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HAND-BUDGET-PER-PROVIDER-COST
+    module: src/ux-sim/sim-world/supervisors/hand-budget-per-provider-cost.ts

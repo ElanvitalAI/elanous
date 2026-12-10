@@ -1,0 +1,72 @@
+# GUARDIAN-DAILY-GOLDEN-NO-REMNANTS — draft policy for TC to land at graphs/policies/guardian-daily-golden.yaml
+# 대표 12-05 14:10 «디스크 잔재는 없애고 하루 한 번 골든 이미지만 생성» · 14:11 retention ladder 3d disk → 7d snapshot → delete · 14:13 «aws도 확인»
+# Runner: guardian loop plugin duty (agent.yaml instance + shared executor kind) · NO per-agent TS · live by default (no shadow mode).
+schema: 1
+duty: daily-golden-no-remnants
+owner: guardian
+schedule: { cron: "10 5 * * *", tz: Asia/Seoul }   # once a day, after the 04:30–05:00 cut window; not inside the release window
+
+# The three windows (대표 14:11)
+retention:
+  disk_idle_days: 0   # 대표 14:28 정리된 머신 = 즉시 삭제 (사다리는 hq 예외만)          # unattached disk / disk of a stopped VM kept this long after last use (lastDetach | lastStop)
+  remnant_snapshot_days: 0   # 대표 14:28 잔재 스냅샷 남기지 않음   # the snapshot taken at day 3 lives this long, then is deleted (label delete_after)
+  golden_keep_last_n: 3      # daily golden images per role family; older ones deleted (only if not referenced)
+
+clouds:
+  gcp:
+    - { project: pearlplaygroud }
+    - { project: elanous-ops, account: joosung@elanvital.ai }
+    - { project: elanous-user-ops, account: joosung@elanvital.ai }
+  aws:
+    regions: discover          # aws ec2 describe-regions, then every region with any resource
+
+# Golden roles: one image per day from the RUNNING role VM. Never stop a role VM to bake.
+golden_roles:
+  - role: hq
+    family: elanous-hq-golden
+    source: { cloud: gcp, project: pearlplaygroud, vm_from: federation.yaml#hq }   # resolved from the world registry, not a fixed name
+    method: gcp-disk-image-guest-flush   # images create --source-disk --force + guest-flush snapshot; machine-image when guest agent absent
+    storage_location: asia
+    precheck: [secrets-zero-scan]        # image must not carry git creds (golden-daily.sh 12-01 hold)
+  - role: hand
+    family: golden-aws
+    source: { cloud: aws, region: ap-northeast-2, vm_from: federation.yaml#hand-image }
+    method: aws-create-image-no-reboot
+    precheck: [secrets-zero-scan]
+labels: { cell: guardian-daily-golden }
+
+# Sweep
+sweep:
+  targets: [unattached_disk, stopped_vm_disk, unassociated_eip, unused_static_ip, remnant_snapshot, golden_beyond_n]
+  never_touch:
+    - running instances (any cloud)
+    - resources referenced by an instance template / launch template / ASG / spot request
+    - images used as the boot image of any running instance (e.g. spot workers on golden-aws latest)
+    - static IPs / EIPs present in Cloud DNS zone elanous-ai or any Route53 zone
+    - elanous-user-ops update feed (desktop-updates-*)
+    - deletion-protected VMs/disks → report only (person decides)
+  stop_and_report_if: [attached_or_started_within_48h, template_ref, dns_ref, deletion_protection]
+  ladder:
+    - when: idle >= disk_idle_days
+      do: "snapshot(labels: cell, delete_after=today+remnant_snapshot_days, src_disk) → delete VM (--delete-disks=all) → delete disk"
+    - when: idle < disk_idle_days
+      do: label snapshot_at=last_use+disk_idle_days (GCP label / AWS tag) — no delete
+    - when: remnant snapshot past delete_after
+      do: delete snapshot
+    - when: golden family has > golden_keep_last_n images and image not referenced
+      do: delete oldest
+  eip: unassociated → release if not in DNS (bills hourly)
+
+receipt:
+  path: "{seatState}/RES/evidence/cloud-remnants-<MMDD>.md"   # deletion list · size · monthly saving · snapshots made · skipped+why
+  notify: GUARDIAN ledger row (shared state), not mail; mail OP only on stop_and_report
+
+# One-off: legacy cloud VM end-of-life (do not run before trigger)
+one_off:
+  - id: hq-cloud-eol
+    trigger: [hq_handback_done, release_0606_published]   # after the HQ handback and release
+    steps:
+      - delete VM elanous-burst-128 with --keep-disks=all   # disk kept day 0..3
+      - day 3: snapshot elanous-burst-128 → hq-cloud-final-1206 (labels cell, delete_after=+7d, storage asia)
+      - delete disk elanous-burst-128
+      - day 10: delete snapshot hq-cloud-final-1206

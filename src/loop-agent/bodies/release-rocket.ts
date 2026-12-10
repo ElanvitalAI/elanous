@@ -62,6 +62,8 @@ export interface ReleaseView {
   readonly cutDue?: CutDue | null;
   /** false = this version's cut-wake not sent yet · true = sent · absent = not measured (never acts). */
   readonly cutWoken?: boolean;
+  /** RELEASE-ROCKET-TICK-WATCHDOG: minutes since the countdown executor last wrote release-graph/last-tick.json (null = never · absent = not measured). */
+  readonly tickAgeMin?: number | null;
 }
 
 export interface ReleaseRocketDeps {
@@ -76,6 +78,14 @@ export interface ReleaseRocketDeps {
   startCutRun?(version: string, clock: Clock, now: Date): { ok: boolean; line: string; from?: string | null };
   /** One pass of the existing idle-with-work wake for `version`'s cut (marker first — never twice). */
   wakeAfterCut?(version: string, now: Date): { ok: boolean; line: string };
+  /** RELEASE-ROCKET-TICK-WATCHDOG: one countdown tick through the executor's own door (`release graph tick` · detached). */
+  kickTick?(version: string, now: Date): { ok: boolean; line: string };
+}
+
+/** RELEASE-ROCKET-TICK-WATCHDOG: an open run whose executor tick went quiet past tick_stale_min (0.4.10: 74 min · 2 h 15 min gaps). */
+function tickStalled(v: ReleaseView): boolean {
+  if (!v.run?.exists || v.run.done || v.tickAgeMin === undefined) return false;
+  return v.tickAgeMin === null || v.tickAgeMin >= pn('tick_stale_min');
 }
 
 export type MilestoneId = 'rehearsal' | 'cut' | 'publish';
@@ -138,6 +148,7 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
         facts.push(`컷 시각 지남 · ${due.version} (컷 ${due.clock.cutAt}) — release.graph.version ${due.graphVersion ?? '없음'}${due.hasRun ? '' : ' · 런 없음'}${due.handCut ? ` · 손 컷 있음(cut.sha ${due.handCut} — 그래프가 이어받음)` : ''}`);
         if (due.graphMode !== 'live') facts.push(`release.graph.mode=${due.graphMode ?? '없음'} — 컷 런 자동 시작 안 함(모드는 OP 손잡이)`);
       }
+      if (tickStalled(v)) facts.push(`발행 그래프 틱 정지 — 마지막 틱 ${v.tickAgeMin === null ? '없음' : `${Math.round(v.tickAgeMin!)}분 전`} (기준 ${pn('tick_stale_min')}분) · 열린 런 ${v.version}`);
       if (v.run?.exists && v.run.steps.cut === 'done') facts.push(`컷 끝 · 이월 ${v.run.rolledOver === true ? '됨' : v.run.rolledOver === false ? '아직' : '모름'} · 깨움 ${v.cutWoken === true ? '보냄' : v.cutWoken === false ? '아직' : '모름'}${v.run.createdBy ? ` · 런 주인 ${v.run.createdBy}` : ''}`);
       const subjects: Subject[] = ms.map(m => ({ id: `${v.version}:${m.id}`, kind: `milestone-${m.state}`, summary: `${m.id} ${m.dueAt} · ${m.why}`,
         ageMin: Math.max(0, (ctx.now.getTime() - Date.parse(m.dueAt)) / 60_000) }));
@@ -154,6 +165,8 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
       const due = last.cutDue ?? null;
       if (due && due.graphMode === 'live')
         out.push({ action: 'start-cut-run', target: due.version, why: `컷 시각 ${due.clock.cutAt} 지남 · release.graph.version ${due.graphVersion ?? '없음'}${due.hasRun ? '' : ' · 런 없음'}` });
+      if (tickStalled(last))
+        out.push({ action: 'kick-tick', target: last.version, why: `열린 런 ${last.version} · 마지막 틱 ${last.tickAgeMin === null ? '없음' : `${Math.round(last.tickAgeMin!)}분 전`} ≥ ${pn('tick_stale_min')}분 — 실행기 자기 문으로 한 틱` });
       if (!last.published && last.run?.exists && last.run.steps.cut === 'done' && last.run.rolledOver !== false && last.cutWoken === false)
         out.push({ action: 'wake-after-cut', target: last.version, why: `${last.version} 컷 끝 · 이월 ${last.run.rolledOver ? '됨' : '모름'} · 손 전원 다음 판으로 한 번 깨움` });
       if (!last.clock || (due && due.version !== last.version)) return out; // superseded view: nothing else for the old version
@@ -178,6 +191,15 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
           const from = r.from !== undefined ? r.from : due.graphVersion;
           return { ok: r.ok, line: r.line, ref: `release-graph:${target}`,
             ...(r.ok ? { undo: `release.graph.version ${from ?? '(없음)'} 으로 되돌림 · 런 보관(release-graph/${target} → .bak) — 컷 단계가 이미 돌았으면 그 작업트리는 손으로` } : {}) };
+        },
+      },
+      'kick-tick': {
+        describe: '열린 발행 런의 실행기 틱이 멈췄을 때(tick_stale_min) 실행기 자기 문(release graph tick)으로 한 틱 — 단계·완료 표시는 실행기가 정한다(되돌릴 것 없음)',
+        run(target, ctx): ActionResult {
+          if (!last || last.version !== target || !tickStalled(last)) return { ok: false, line: `${target}: 틱이 멈춘 열린 런이 아니다` };
+          if (!deps.kickTick) return { ok: false, line: `${target}: 틱 문이 배선되지 않음` };
+          const r = deps.kickTick(target, ctx.now);
+          return { ok: r.ok, line: r.line, ref: `release-graph:${target}`, undo: '틱 한 번 — 되돌릴 기록 없음(실행기 잠금이 겹친 틱을 막는다)' };
         },
       },
       'wake-after-cut': {
@@ -286,7 +308,9 @@ export function liveDeps(stateRoot: string, card?: AgentCard): ReleaseRocketDeps
             handCut: (v) => { try { return readFileSync(join(x.releaseHome(v), 'cut.sha'), 'utf8').trim().slice(0, 12) || null; } catch { return null; } } });
         } catch { cutDue = null; }
         const woken = (() => { try { return (require('node:fs') as typeof import('node:fs')).existsSync(cutWakeMarker(stateRoot, version)); } catch { return undefined; } })();
-        return { version, published: cur.published, clock, clockSource, run: runView(run, mode), rehearsal: runView(reh, mode), yellow, cutDue, ...(woken !== undefined ? { cutWoken: woken } : {}) };
+        // RELEASE-ROCKET-TICK-WATCHDOG: the executor's own heartbeat (rewritten by every tick · the trigger's goal file).
+        const tickAgeMin = (() => { try { return (now.getTime() - (require('node:fs') as typeof import('node:fs')).statSync(join(stateRoot, 'release-graph', 'last-tick.json')).mtimeMs) / 60_000; } catch { return null; } })();
+        return { version, published: cur.published, clock, clockSource, run: runView(run, mode), rehearsal: runView(reh, mode), yellow, cutDue, tickAgeMin, ...(woken !== undefined ? { cutWoken: woken } : {}) };
       } catch { return null; }
     },
     startRehearsal(version, clock, now) {
@@ -308,6 +332,14 @@ export function liveDeps(stateRoot: string, card?: AgentCard): ReleaseRocketDeps
         const r = knob.startCutRun({ stateRoot, version, clock, by: AGENT_ID, cause: `cut time ${clock.cutAt} (schedule) · RELEASE-CUT-TRIGGER-OWNER`, now });
         return { ok: true, from: r.from, line: `컷 런 ${version} ${r.created ? '열림' : '이미 있음'}(by ${r.createdBy ?? '?'} · quick-surgery) · release.graph.version ${r.knobChanged ? `${r.from ?? '없음'} → ${r.to}` : `${r.to} 그대로`} — 발행 그래프 틱(2분)이 컷 단계를 연다(손 컷이 있으면 이어받음)` };
       } catch (e) { return { ok: false, line: `컷 런 시작 실패 — ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` }; }
+    },
+    kickTick(version) {
+      try {
+        const { spawnElanous } = require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js');
+        const child = spawnElanous(['release', 'graph', 'tick', '--json'], { stateDir: stateRoot, detached: true, stdio: 'ignore' });
+        child.unref();
+        return { ok: true, line: `${version} 틱 정지 → eln release graph tick${child.pid ? ` (pid ${child.pid})` : ''} — 실행기가 다음 단계를 정한다` };
+      } catch (e) { return { ok: false, line: `틱 실행 실패 — ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` }; }
     },
     wakeAfterCut(version, now) {
       const { mkdirSync, writeFileSync } = require('node:fs') as typeof import('node:fs');

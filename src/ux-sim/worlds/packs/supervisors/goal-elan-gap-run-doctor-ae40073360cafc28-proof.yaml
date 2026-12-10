@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ELAN-GAP-RUN-DOCTOR-AE40073360CAFC28-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-elan-gap-run-doctor-ae40073360cafc28-proof.ts

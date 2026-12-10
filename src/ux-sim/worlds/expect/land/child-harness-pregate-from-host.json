@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHILD-HARNESS-PREGATE-FROM-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Host registration, per-host PR receipt rows, child-host local execution, SSH failure, and ledger-write failure are verified across three seeds."
+    }
+  }
+}

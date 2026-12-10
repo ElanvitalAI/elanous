@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GREEN-INTAKE-ORPHAN-SWEEP": {
+      "expect": "green",
+      "reason": "Old same-head GREEN cars board or receive a concrete departure action and status counts the orphans.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

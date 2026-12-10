@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readSeatBudgetUsage } from './seat-autowake-budget.js';
+import { readSeatBudgetUsage } from '../../tui-client/seat-autowake-budget.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

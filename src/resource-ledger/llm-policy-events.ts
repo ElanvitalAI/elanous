@@ -7,15 +7,18 @@
 // Pure: types + validation (resource-ledger.ts validates every line with this before it accepts or appends it).
 import { isLevelAction, isResourceId, LEVELS, type Level, type LevelAction } from '../kit/resource-facts/llm-accounts.js';
 
-export const OVERRIDE_ACTORS = ['CEO', 'OP', 'RES', 'GUARDIAN'] as const;
+export const OVERRIDE_ACTORS = ['CEO', 'OP', 'RES', 'GUARDIAN', 'TRAIN-MANAGER'] as const;
 export type OverrideActor = typeof OVERRIDE_ACTORS[number];
+
+export type LandDecideAction = `land-budget:${number}` | 'land-mode:inline' | 'land-mode:fanout';
+export const isLandDecideAction = (v: unknown): v is LandDecideAction => typeof v === 'string' && (/^land-mode:(inline|fanout)$/u.test(v) || (/^land-budget:[1-9][0-9]*$/u.test(v) && Number(v.slice(12)) <= 86400));
 
 export interface LlmOverrideSet {
   event: 'llm-override'; at: string; by: OverrideActor; op: 'set';
   id: string;
   /** `<provider>:<account>` · `<provider>:<account>:credits` · `<provider>` · `*`. */
   scope: string;
-  action: LevelAction;
+  action: LevelAction | LandDecideAction;
   why: string;
   /** ISO — always present (default = at + overrides.default_hours). */
   until: string;
@@ -26,7 +29,7 @@ export interface LlmOverrideSet {
 }
 export interface LlmOverrideClear { event: 'llm-override'; at: string; by: OverrideActor; op: 'clear'; id: string; why: string; ref?: string }
 /** Override rank by actor (= kit/resource-facts LAYER_RANK order): who may clear whose. */
-export const OVERRIDE_RANK: Readonly<Record<OverrideActor, number>> = { CEO: 3, OP: 2, RES: 2, GUARDIAN: 1 };
+export const OVERRIDE_RANK: Readonly<Record<OverrideActor, number>> = { CEO: 3, OP: 2, RES: 2, GUARDIAN: 1, 'TRAIN-MANAGER': 1 };
 export type LlmOverrideEvent = LlmOverrideSet | LlmOverrideClear;
 
 export interface LlmStateEvent {
@@ -59,9 +62,10 @@ export function validLlmPolicyEvent(row: Record<string, unknown>): boolean {
     if (!isOverrideActor(row.by) || !text(row.id, 80) || !text(row.why, 500)) return false;
     if (row.op === 'clear') return row.by !== 'CEO' || text(row.ref, 200); // a CEO clear carries its crown too
     if (row.op !== 'set') return false;
+    if (row.by === 'TRAIN-MANAGER' && row.scope !== 'land-decide') return false;
     // A CEO-rank override always carries its crown (the decision id) — also on a direct append.
     if (row.by === 'CEO' && !text(row.ref, 200)) return false;
-    return isOverrideScope(row.scope) && isLevelAction(row.action) && ts(row.until)
+    return isOverrideScope(row.scope) && ((isLandDecideAction(row.action) && row.scope === 'land-decide') || (isLevelAction(row.action) && row.scope !== 'land-decide')) && ts(row.until)
       && (row.untilEvent === undefined || isUntilEvent(row.untilEvent)) && (row.ref === undefined || text(row.ref, 200));
   }
   if (row.event === 'llm-state') {

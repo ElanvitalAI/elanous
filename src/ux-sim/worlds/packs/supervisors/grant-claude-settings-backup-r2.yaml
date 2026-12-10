@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GRANT-CLAUDE-SETTINGS-BACKUP-R2, module: src/ux-sim/sim-world/supervisors/grant-claude-settings-backup-r2.ts }

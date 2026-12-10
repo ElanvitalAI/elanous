@@ -26,6 +26,12 @@ export interface OpsWorkPolicy {
   readonly step: {
     readonly ledgerDir: string; readonly outputTailBytes: number; readonly defaultTimeoutMs: number;
     readonly lockDir: string; readonly lockStaleMin: number; readonly inputPatterns: Readonly<Record<string, RegExp>>;
+    /** DIRECT-LAND-GRAPH-UNIFY: a node's `lock: <name>` waits this long for a busy lock (polling every lockPollMs) before it fails. */
+    readonly lockWaitMs: number; readonly lockPollMs: number;
+    /** Run-scoped scratch directory root (OPS_RUN_DIR = <runDir>/<runId>) — a node hands a value to a later node of the same run. */
+    readonly runDir: string;
+    /** Process lane names → the liaison actor whose rights they carry (land-train → TRAIN-MANAGER) — rights are checked on the actor. */
+    readonly actorAliases: Readonly<Record<string, string>>;
   };
   readonly arg: { readonly changes: Readonly<Record<ArgChangeKind, ArgChangeRule>>; readonly paramKeys: readonly string[]; readonly effectWindowRuns: number; readonly ledger: string };
   readonly census: {
@@ -59,7 +65,10 @@ export function parseOpsWorkPolicy(text: string): OpsWorkPolicy {
   return {
     header: { required: strs(h.required), supervisorKinds: strs(h.supervisor_kinds) },
     step: { ledgerDir: String(s.ledger_dir), outputTailBytes: num(s.output_tail_bytes, 'step.output_tail_bytes'), defaultTimeoutMs: num(s.default_timeout_ms, 'step.default_timeout_ms'),
-      lockDir: String(s.lock_dir), lockStaleMin: num(s.lock_stale_min, 'step.lock_stale_min'), inputPatterns: patterns },
+      lockDir: String(s.lock_dir), lockStaleMin: num(s.lock_stale_min, 'step.lock_stale_min'), inputPatterns: patterns,
+      lockWaitMs: num(s.lock_wait_ms, 'step.lock_wait_ms'), lockPollMs: num(s.lock_poll_ms, 'step.lock_poll_ms'), runDir: String(s.run_dir),
+      actorAliases: Object.fromEntries(Object.entries(rec(s.actor_aliases)).filter((e): e is [string, string] => typeof e[1] === 'string')
+        .map(([k, v]) => [k.toUpperCase(), v.toUpperCase()])) },
     arg: { changes, paramKeys: strs(a.param_keys), effectWindowRuns: num(a.effect_window_runs, 'arg.effect_window_runs'), ledger: String(a.ledger) },
     census: { scriptPattern: new RegExp(String(c.script_pattern), 'gu'), extraRoots: strs(c.extra_roots), allow: strs(c.allow),
       incident: { keyPrefix: String(inc.key_prefix), owner: String(inc.owner), severity: String(inc.severity), maxPerTick: num(inc.max_per_tick, 'census.incident.max_per_tick') },

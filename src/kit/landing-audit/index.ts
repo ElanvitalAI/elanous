@@ -25,6 +25,9 @@ export interface ClassRule {
   readonly match: { readonly cls?: readonly string[]; readonly text?: readonly string[]; readonly shard_red?: boolean; readonly ownerless_card?: boolean };
   readonly owner: string;
   readonly acts: readonly string[];
+  /** REPAIR-LANE-STOP-AFTER-N: an «정리 대기» class (e.g. needs-rebuild — the author rebuilds or closes) is counted on the row's
+   *  `aside` list, never in the top N: a backlog of given-up heads must not rank first and hide the class that can still be healed. */
+  readonly aside?: boolean;
 }
 export interface Receiver { readonly agent: string; readonly tick_file: string; readonly fresh_min: number; readonly consumes_prescriptions?: boolean }
 export interface AuditPolicy {
@@ -170,7 +173,8 @@ export function classOf(row: RefusalRow, p: AuditPolicy): string {
 }
 
 export interface TopClass {
-  readonly id: string; readonly count: number; readonly prs: readonly number[];
+  /** count = distinct PR@head units (a row without a PR counts as itself) · rows = raw refusal rows behind them */
+  readonly id: string; readonly count: number; readonly rows?: number; readonly prs: readonly number[];
   /** red builds of this class: cars ⊕ culprit (or «unattributed») · `reds` = red shard rows of that commit in the window */
   readonly trains?: readonly (TrainAttribution & { readonly reds: number })[];
 }
@@ -189,6 +193,8 @@ export interface SuccessionRow { readonly class: string; readonly from: string; 
 export interface AuditRow {
   readonly at: string; readonly window_min: number; readonly total: number;
   readonly top: readonly TopClass[];
+  /** «정리 대기»: aside classes (ClassRule.aside) — counted here, out of the top N · no act · no succession. */
+  readonly aside?: readonly TopClass[];
   readonly first: { readonly class: string; readonly count: number; readonly owner: string | null; readonly step: number } | null;
   /** prev = the previous row's #1 · now = this row's #1 · reduced = now.count < prev.count (null without a previous row) ·
    *  prevClass/nowCount/cleared = the previous #1 class counted again now (the succession step). */
@@ -229,18 +235,26 @@ const fill = (argv: readonly string[], v: Readonly<Record<string, string>>): str
 /** The audit: pure — the caller runs `acts[].argv` / `succession[].argv` and records the rc on the same row. */
 export function auditLanding(i: AuditInput): AuditRow {
   const { policy: p, nowMs } = i;
-  const counts = new Map<string, { count: number; prs: Set<number>; rows: RefusalRow[] }>();
-  for (const r of i.rows) {
+  // REVIEW-HOLD-PARK-DEDUPE (12-10): one PR held on one head is ONE refusal, however often the train re-reads it — #44321 ·
+  // #44630 parked every hold backoff on the same review-fail head counted 4 «review-hold» for 2 PRs and ranked the class #1.
+  // A row with a PR counts once per class per PR@head · a row without a PR (a host-only shard red) counts as itself.
+  const counts = new Map<string, { count: number; units: Set<string>; prs: Set<number>; rows: RefusalRow[] }>();
+  i.rows.forEach((r, n) => {
     const id = classOf(r, p);
-    const c = counts.get(id) ?? { count: 0, prs: new Set<number>(), rows: [] };
-    c.count++; if (r.pr !== null) c.prs.add(r.pr); for (const car of r.train?.cars ?? []) c.prs.add(car); c.rows.push(r);
+    const c = counts.get(id) ?? { count: 0, units: new Set<string>(), prs: new Set<number>(), rows: [] };
+    const unit = r.pr !== null ? `${r.pr}@${(r.head ?? '').slice(0, 12)}` : `row:${n}`;
+    if (!c.units.has(unit)) { c.units.add(unit); c.count++; }
+    if (r.pr !== null) c.prs.add(r.pr); for (const car of r.train?.cars ?? []) c.prs.add(car); c.rows.push(r);
     counts.set(id, c);
-  }
-  const top = [...counts.entries()].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0])).slice(0, p.top_n)
+  });
+  const isAside = (id: string): boolean => !!p.classes.find(c => c.id === id)?.aside;
+  const aside = [...counts.entries()].filter(([id]) => isAside(id)).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    .map(([id, c]): TopClass => ({ id, count: c.count, rows: c.rows.length, prs: [...c.prs].sort((a, b) => a - b) }));
+  const top = [...counts.entries()].filter(([id]) => !isAside(id)).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0])).slice(0, p.top_n)
     .map(([id, c]): TopClass => {
       const trains = new Map<string, TrainAttribution & { reds: number }>();
       for (const r of c.rows) if (r.train) { const t = trains.get(r.train.commit); if (t) t.reds++; else trains.set(r.train.commit, { ...r.train, reds: 1 }); }
-      return { id, count: c.count, prs: [...c.prs].sort((a, b) => a - b), ...(trains.size ? { trains: [...trains.values()] } : {}) };
+      return { id, count: c.count, rows: c.rows.length, prs: [...c.prs].sort((a, b) => a - b), ...(trains.size ? { trains: [...trains.values()] } : {}) };
     });
 
   const receivers: Record<string, ReceiverState> = {};
@@ -362,7 +376,7 @@ export function auditLanding(i: AuditInput): AuditRow {
     (sRow as { argv: readonly string[] }).argv = fill(p.acts.succession!, { from: p.from, owner: sRow.to, class: sRow.class, body: sRow.why });
   }
   return {
-    at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length, top, first, verify, receivers,
+    at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length, top, ...(aside.length ? { aside } : {}), first, verify, receivers,
     ...(i.observed ? { observed: i.observed } : {}), consumed, notices, acts, succession, escalate,
   };
 }

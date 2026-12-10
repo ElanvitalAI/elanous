@@ -5,18 +5,20 @@ title: "같은 PR 이 낡은 head 로 매 틱 재배정"
 signals:
   - { source: log, match: "remote head mismatch" }
   - { source: log, match: "stale-head" }
-words: ["head", "재배정", "hotloop", "낡은"]
+  - { source: log, match: "train.green-intake-skip" }
+words: ["head", "재배정", "hotloop", "낡은", "green-intake", "낡은 영수"]
 check:
   - "eln land graph status"
 device:
   state: present
-  name: "land-graph finisher — stale-head 거절은 pregate 재실행으로 보냄 · 사건은 head 이동 때 닫힘"
+  name: "land-graph finisher — stale-head 거절은 pregate 재실행으로 보냄 · 사건은 head 이동 때 닫힘 · green-intake 는 PR 이 떠난 head 의 영수를 한 번만 보고 seen (GREEN-INTAKE-STALE-SEEN #45080 · src/land-graph/train/green-intake.ts)"
   evidence: "src/land-graph/finisher.ts"
 manual:
   - "큐 행을 실 head 로 고치지 말고 빼고, 주인이 새 head 로 다시 ready"
+  - "train 원장 green-intake-skip stale-head 가 같은 PR 로 반복되면 옛 영수를 seen 으로 — 새 head 는 자기 영수를 따로 받는다"
 owner: "작성자 · TRAIN-MANAGER"
 lesson: "ready 뒤 head 를 얼린다 — 움직인 head 는 새 줄"
 source:
   date: "2026-11-20"
-  refs: ["landing-20/2026-11-20-train-preflight-hotloop-stale-head.md"]
+  refs: ["landing-20/2026-11-20-train-preflight-hotloop-stale-head.md", "#45080"]
   absorbed: "landing-20 카드 · FEATURE-SHIP-ACCELERATION §7b «ready 요청 = head 동결»"

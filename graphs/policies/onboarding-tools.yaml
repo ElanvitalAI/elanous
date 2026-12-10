@@ -1,0 +1,149 @@
+# WIN-ONBOARD-DOCTOR-NATIVE-WSL (OP 12-10 · onboarding = a session where a person's own PC must run AI tools in minutes)
+# S: on a Windows PC each AI tool installs, signs in and finds its config differently, and differently again inside WSL. A real
+#    check on a Windows 11 test host (12-10): eln existed only inside WSL · native had Codex CLI without the desktop app · no Claude
+#    Desktop · no Antigravity · agy installed to ~/.local/bin which was not on PATH · nobody signed in.
+# C: nothing answered «what is missing on this side, and how is it fixed» in one run.
+# A: `eln doctor --onboarding` (alias `--classroom`) reads THIS list — one row per tool on the side it runs on (native ⊕ WSL) —
+#    and says installed · version · signed in · fix (a command `--fix --yes` runs) · human step (one line a person does).
+#    Adding a tool = one entry here (no code). Paths: `~` = home · `%NAME%` = that environment variable (Windows).
+# Sources: Codex install/login (learn.chatgpt.com/docs/codex/cli · windows-app) · Claude Code setup (code.claude.com/docs/en/setup) ·
+#    Claude Desktop config locations (claude.com/docs · MSIX package path) · Antigravity CLI install (antigravity.google/docs/install).
+schema: 1
+tools:
+  - id: codex-cli
+    label: Codex CLI
+    platforms: [win32, linux, darwin]
+    command: codex
+    version_args: [--version]
+    paths:
+      win32: ['%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe', '%APPDATA%\npm\codex.cmd']
+      posix: ['~/.local/bin/codex', '~/.local/share/elanous/bin/codex']
+    signed_in_files:
+      win32: ['%USERPROFILE%\.codex\auth.json']
+      posix: ['~/.codex/auth.json']
+    install:
+      win32: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://chatgpt.com/codex/install.ps1 | iex"'
+      posix: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh'
+      darwin: 'brew install --cask codex'
+    sign_in: 'codex login --device-auth'
+    notes:
+      win32: ['install from an interactive session — a remote (ssh) session can fail with «untrusted mount point» on the install junction']
+  - id: codex-desktop
+    label: Codex desktop (ChatGPT app)
+    platforms: [win32, darwin]
+    paths:
+      win32: ['%LOCALAPPDATA%\Microsoft\WindowsApps\ChatGPT.exe']
+      darwin: ['/Applications/ChatGPT.app', '/Applications/Codex.app']
+    install:
+      win32: 'winget install --id 9PLM9XGG6VKS -s msstore --accept-package-agreements --accept-source-agreements'
+    download: 'https://apps.microsoft.com/detail/9PLM9XGG6VKS'
+    human: 'open the app once and sign in with ChatGPT (macOS: `codex app` opens the Codex desktop from the Codex CLI)'
+  - id: claude-desktop
+    label: Claude Desktop
+    platforms: [win32, darwin]
+    paths:
+      win32: ['%LOCALAPPDATA%\AnthropicClaude\claude.exe', '%LOCALAPPDATA%\Microsoft\WindowsApps\Claude.exe']
+      darwin: ['/Applications/Claude.app']
+    signed_in_files:
+      win32: ['%APPDATA%\Claude\config.json']
+      darwin: ['~/Library/Application Support/Claude/config.json']
+    install:
+      win32: 'winget install --id Anthropic.Claude -e --accept-package-agreements --accept-source-agreements'
+      darwin: 'brew install --cask claude'
+    download: 'https://claude.ai/download'
+    human: 'open Claude Desktop once and sign in (or set the instructor gateway: Developer → Configure Third-Party Inference)'
+  - id: claude-code
+    label: Claude Code
+    platforms: [win32, linux, darwin]
+    command: claude
+    version_args: [--version]
+    paths:
+      win32: ['%USERPROFILE%\.local\bin\claude.exe']
+      posix: ['~/.local/bin/claude']
+    signed_in_files:
+      win32: ['%USERPROFILE%\.claude\.credentials.json']
+      posix: ['~/.claude/.credentials.json']
+    install:
+      win32: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex"'
+      posix: 'curl -fsSL https://claude.ai/install.sh | bash'
+    sign_in: 'claude   (then /login)'
+    notes:
+      win32: ['the Claude Code sandbox runs only under WSL2 — native Windows runs without it']
+  - id: antigravity-cli
+    label: Antigravity CLI (agy)
+    platforms: [win32, linux, darwin]
+    command: agy
+    version_args: [--version]
+    paths:
+      win32: ['%LOCALAPPDATA%\agy\bin\agy.exe', '%USERPROFILE%\.local\bin\agy.exe']
+      posix: ['~/.local/bin/agy']
+    install:
+      win32: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"'
+      posix: 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+    sign_in: 'agy   (open the printed URL · paste the code back)'
+    notes:
+      - 'sign in with a personal Google account — Workspace (school or company domain) accounts are not eligible'
+  - id: antigravity-app
+    label: Antigravity app
+    platforms: [win32, darwin]
+    paths:
+      win32: ['%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe']
+      darwin: ['/Applications/Antigravity.app']
+    download: 'https://antigravity.google/download'
+    human: 'download from antigravity.google/download · first run: accept the terms (optional data sharing off) · sign in with a personal Google account'
+  # PowerShell 7 (대표 12-10 22:3x · UAC-ZERO-RESEARCH-1210 §8): in the default onboarding, never an administrator step, never blocking.
+  # 1) winget → the MSIX (user scope · Windows updates it · Windows Terminal profile) 2) winget missing or failing → the ZIP of the
+  # latest release into %LOCALAPPDATA%\Programs\PowerShell\7 + the user PATH 3) both fail → Windows PowerShell 5.1 keeps working
+  # (Claude Code falls back to powershell.exe — code.claude.com/docs/en/tools-reference). 7.7 ships no MSI (Learn «Install PowerShell
+  # on Windows» 2026-09-21); latest stable 7.7.1 (github.com/PowerShell/PowerShell/releases/latest · 12-08).
+  - id: powershell-7
+    label: PowerShell 7
+    platforms: [win32]
+    command: pwsh
+    version_args: [--version]
+    optional: true
+    paths:
+      win32: ['%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe', '%LOCALAPPDATA%\Programs\PowerShell\7\pwsh.exe', '%ProgramFiles%\PowerShell\7\pwsh.exe']
+    install:
+      win32: 'winget install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements'
+    install_fallback:
+      win32: >-
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }; $r = Invoke-RestMethod https://api.github.com/repos/PowerShell/PowerShell/releases/latest; $u = ($r.assets | Where-Object { $_.name -like ('*-win-' + $arch + '.zip') } | Select-Object -First 1).browser_download_url; $d = Join-Path $env:LOCALAPPDATA 'Programs\PowerShell\7'; $z = Join-Path $env:TEMP 'pwsh7.zip'; Invoke-WebRequest $u -OutFile $z; Unblock-File $z; Expand-Archive $z $d -Force; Remove-Item $z; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($d + ';' + $p), 'User') }"
+    notes:
+      win32: ['optional — Windows PowerShell 5.1 keeps working if this does not install (Claude Code falls back to it)']
+  - id: elanous-cli
+    label: Elanous CLI (eln)
+    platforms: [win32, linux, darwin]
+    command: eln
+    version_args: [--version]
+    paths:
+      win32: ['%LOCALAPPDATA%\elanous\bin\elanous.cmd']
+      posix: ['~/.local/share/elanous/bin/eln']
+  - id: elanous-desktop
+    label: Elanous desktop
+    platforms: [win32, darwin]
+    paths:
+      win32: ['%LOCALAPPDATA%\Programs\Elanous\Elanous.exe']
+      darwin: ['/Applications/Elanous.app']
+    # Not installed → read the desktop update feed pointer (the same one the app updates from): a build for this platform on this
+    # channel → its download link · none (or a test-only pointer) → the row says so — never a made-up link.
+    feed:
+      pointer: 'https://updates.elanous.ai/feed/pointer.json'
+      channel: stable
+# Directories a tool installer puts on PATH — a row whose binary sits in one of these but the directory is off PATH gets a PATH fix.
+path_dirs:
+  posix: ['~/.local/bin', '~/.local/share/elanous/bin']
+# ONBOARD-WSL-PRECHECK-ADD-LATER · ONBOARD-ELEVATE-ONCE (OP 12-10 · 대표 21:1x WSL = default · 21:5x/22:0x add later · 22:1x build check)
+# WSL is part of the default onboarding. Turning it on needs one administrator approval — every line that needs one runs together in
+# ONE elevated run (the person approves once); everything else installs for the user. A missing precondition is not a failure: the
+# PC finishes natively and WSL is added later (src/cli/onboarding-wsl.ts reads this block).
+# Sources (12-10): `wsl --install` needs «Windows 10 version 2004 and higher (Build 19041 and higher) or Windows 11» and sets new
+#   distributions to WSL 2 by default — learn.microsoft.com/windows/wsl/install (updated 2026-06-02). WSL 2 by hand on older builds:
+#   x64 1903 / 18362.1049+, ARM64 2004 / 19041+ — learn.microsoft.com/windows/wsl/install-manual. Organisation switch: WSL.admx
+#   Software\Policies\WSL AllowWSL — github.com/microsoft/WSL/blob/master/intune/WSL.admx · learn.microsoft.com/windows/wsl/intune.
+wsl:
+  install_min_build: 19041
+  # our threshold: room for a distribution and its tools
+  min_free_gb: 10
+  update_uri: 'ms-settings:windowsupdate'
+  it_request: 'Please allow the Windows features «Windows Subsystem for Linux» and «Virtual Machine Platform» on this PC (for the Elanous developer tools).'

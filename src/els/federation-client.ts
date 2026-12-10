@@ -13,18 +13,27 @@ import { elsHostName, elsSocketPath } from './protocol.js';
 // 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request).
 const DO_TIMEOUT_MS = 8_000;
 
-export function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elanousStateRoot())), stateRoot = elanousStateRoot()) {
+/** This machine's HQ identity (`elanous hq host` — e.g. «mshq»), which federation.yaml uses for it. Never fails the list. */
+function selfAliases(): string[] {
+  try { return [(require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName()]; } catch { return []; }
+}
+
+export function federation(registry?: HostRegistry, stateRoot = elanousStateRoot()) {
   const localHost = elsHostName();
-  // eslint-disable-next-line prefer-rest-params
-  const hasExplicitRegistry = arguments.length > 0 && arguments[0] !== undefined;
+  const effectiveRegistry = registry ?? loadHostRegistry(elsHostsPath(stateRoot));
   const resolvedRegistry = deriveHostsFromWorldLedger({
     stateRoot,
     selfHost: localHost,
-    existing: hasExplicitRegistry || stateRoot === elanousStateRoot() ? registry : loadHostRegistry(elsHostsPath(stateRoot)),
+    selfAliases: selfAliases(),
+    existing: effectiveRegistry,
     syncFile: true,
   });
   // ELS-ONE-SPACE ④ — the herdr panes of this machine are one more host (`herdr:`) in the same list when herdr is here.
+  // Isolated custom stateRoots (sim/tests) must not probe the host's ambient herdr daemon even when HERDR_ENV=1.
+  const isAmbientState = stateRoot === elanousStateRoot();
+  const isolatedEnv: NodeJS.ProcessEnv = { ...process.env, HERDR_ENV: '' };
   const hosts = withHerdrHost({
+    env: isAmbientState ? process.env : isolatedEnv,
     registry: resolvedRegistry,
     fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicyForState(stateRoot).timeoutMs),
     postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),

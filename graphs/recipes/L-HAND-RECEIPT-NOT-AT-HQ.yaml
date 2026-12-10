@@ -1,0 +1,25 @@
+# L-HAND-RECEIPT-NOT-AT-HQ — 원격 손 호스트의 pregate PASS 영수가 HQ 에 안 와 손 PR 이 착지 줄에 안 보임
+schema: recipe/1
+id: L-HAND-RECEIPT-NOT-AT-HQ
+title: "손 pregate PASS 가 HQ 에 도착 0 — 손 착지 0"
+signals:
+  - { source: log, match: "receipt-not-delivered" }
+  - { source: log, match: "receipt-refused" }
+  - { source: log, match: "PREGATE_RECEIPT_KPI" }
+words: ["손 영수", "PASS", "도착률", "pregate receipt", "PREGATE-GREEN", "receipt sync"]
+check:
+  - "eln loop trigger fires pregate-receipt-collect"
+  - "eln work pregate-receipt --help"
+device:
+  state: present
+  name: "eln work pregate-receipt push ⊕ 3분 collect (검증 sha256·head·pr·host) → HQ PREGATE-GREEN (HAND-PREGATE-RECEIPT-HQ-SYNC)"
+  evidence: "src/kit/work-pull/pregate-receipt-deliver.ts"
+manual:
+  - "eln work pregate-receipt --collect 한 번 — 손 PASS HQ 도착률이 오르는지 본다"
+  - "receipt-refused 면 그 호스트 lane 을 다시 게이트하지 말고 거절 사유(head·sha 불일치)를 GATE-DESK 가 본다"
+owner: "GATE-DESK"
+lesson: "영수가 만들어진 곳과 읽는 곳이 다르면 그 사이 문이 하나 있어야 한다 — 호스트 로컬 PASS 는 착지에 0"
+source:
+  date: "2026-12-10"
+  refs: ["#45049"]
+related: [L-PREGATE-ROUTE]

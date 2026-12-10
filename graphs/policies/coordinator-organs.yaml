@@ -4,3 +4,12 @@
 # A: the board window = the current board and the next (uncut boards in cut order) · order = board → priority (P0 first) → wait.
 board_window: 2          # current..current+1 (OP 12-09 18:5x)
 priority_order: [P0, P1, P2]   # an unset or unknown priority sorts after these
+# SUPER-ELAN-MAIL-INTAKE (OP 12-09 20:5x · mail #346913 to TC stored only): each organ tick reads up to this many unacked mails to its
+# own address (TC · UX · MK), turns each into one Rx intake row (actor = the organ · door = the organ's next judgement · due 60 min)
+# and answers the sender with a receipt (kind reply — never a wake loop) · then acks the mail.
+mail_per_tick: 5          # Source: the loop voice bundles ≤ 12 replies per tick (own-inbox-pass); an organ intake row is cheaper — 5 keeps one tick short
+mail_due_min: 60          # Source: elan-ledger rx.freeze_due_min (one decision window · 60 min)
+# ORGAN-MAIL-STALE (OP 12-10 09:2x · TC had 467 unread from retired hand tabs): older than this = acked without a row or a reply ·
+# the backlog drains this many a tick (an ack is one row write). Source: one day = the oldest a sender still waits on an organ answer.
+mail_max_age_min: 1440
+mail_stale_ack_per_tick: 50

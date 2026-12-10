@@ -128,14 +128,16 @@ describe('round trip through the real hub: @loop:<id> in ws:supervisors → the 
 });
 
 describe('room', () => {
-  test('registers a voice per agent with a body and each introduces itself in ws:supervisors', async () => {
+  test('registers a voice for EVERY loop agent (body · no body · bespoke) and each introduces itself in ws:supervisors', async () => {
     const decls: Array<{ id: string; command: readonly string[] }> = []; const said: Array<Record<string, unknown>> = [];
     const other = parseCard(`runtime: v2\nid: no-body\nsupervisor: OP\nkpi: { name: k, at_most: 0 }\nrights: { actions: [x] }\n`);
-    const r = await openRoom({ cards: () => [CARD, other], hasBody: id => id === 'toy-watch', writeDecl: (id, command) => decls.push({ id, command }),
+    const r = await openRoom({ cards: () => [CARD, other], others: () => ['judge-butler', 'no-body', 'guardian'], hasBody: id => id === 'toy-watch', writeDecl: (id, command) => decls.push({ id, command }),
       ask: async (req) => { said.push(req); return { exitCode: 0 }; }, selfCommand: () => ['elanous'], kpiOf: () => 'missing 0 (목표 ≤ 0) 충족' });
-    expect(r).toEqual({ registered: ['toy-watch'], skipped: ['no-body'], spoken: ['toy-watch'], refused: [] });
-    expect(decls).toEqual([{ id: 'toy-watch', command: ['elanous', 'loop', 'agent', 'toy-watch', 'voice'] }]);
+    expect(r).toEqual({ registered: ['toy-watch', 'no-body', 'judge-butler', 'guardian'], skipped: [], spoken: ['toy-watch', 'no-body', 'judge-butler', 'guardian'], refused: [] });
+    expect(decls.map(d => d.command.join(' '))).toEqual(['elanous loop agent toy-watch voice', 'elanous loop agent no-body voice', 'elanous loop agent judge-butler voice', 'elanous loop agent guardian voice']);
     expect(said[0]).toMatchObject({ action: 'loop-say', channel: 'ws:supervisors', loop: 'toy-watch' });
+    expect(String(said[1]!.body)).toContain('몸 없음');
+    expect(String(said[2]!.body)).toContain('@judge-butler 정책:');
     expect(introLine(CARD, 'k')).toContain('@loop:toy-watch');
   });
 });

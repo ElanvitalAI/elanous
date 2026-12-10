@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
@@ -68,7 +68,7 @@ describe('dsp card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('dsp');
     expect(c).toMatchObject({ id: 'dsp', address: 'DSP', supervisor: 'OP', name: 'DSP (배정자)', kpi: { name: 'idle_hands_with_ready_cells', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'risk-report-answer']);
+    expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim', 'release-unhealthy-lease', 'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand', 'risk-report-answer']);
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/dsp/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'DSP').length).toBeGreaterThanOrEqual(3);
   });
@@ -366,12 +366,12 @@ describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
       ...h.deps,
       readHands: () => hands,
       readCells: () => ({ version: '0.4.10', cells }),
-      readStuck: () => ({
+      readStuck: () => stoppedSet.has('HAND-06') ? {
         line: '막힌 손 1(최장 HAND-06 62m)',
         fuel: [],
         tally: { count: 1, oldest: { seat: 'HAND-06', owner: 'OP', ageMs: 62 * 60_000, sources: ['hand'], why: 'blocked 62m' },
           owners: [['OP', 1]], unobserved: [], hands: [{ seat: 'HAND-06', owner: 'OP', ageMs: 62 * 60_000, sources: ['hand'], why: 'blocked 62m' }] },
-      }),
+      } : { line: '막힌 손 0', fuel: [], tally: { count: 0, oldest: null, owners: [], unobserved: [], hands: [] } },
       unclaim: (cell, seat) => {
         const c = cells.find(x => x.id === cell && x.owner === seat);
         if (!c) return false;
@@ -404,5 +404,171 @@ describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
     hands = woken.map(seat => ({ seat, state: 'working' as const }));
     const t3 = await tickAgent(h.card, body, h.ports, new Date(T0.getTime() + 120_000));
     expect(t3.kpi).toBe(0);
+    rmSync(h.root, { recursive: true, force: true });
+  });
+
+  test('respects unhealthy keep-waiting decisions and unhealthy_lease_release_min gate', async () => {
+    const h = harness(10);
+    const unclaimed: string[] = [];
+    const cells: Cell[] = [
+      { id: 'CELL-KEEP', title: 'Keep waiting cell', status: 'yellow', priority: 'P0', owner: 'HAND-KEEP', paths: [] },
+      { id: 'CELL-YOUNG', title: 'Young blocked cell', status: 'yellow', priority: 'P0', owner: 'HAND-YOUNG', paths: [] },
+      { id: 'CELL-READY', title: 'Ready cell', status: 'yellow', priority: 'P0', paths: [] },
+    ];
+    const hands: Hand[] = [
+      { seat: 'HAND-KEEP', state: 'working', cell: 'CELL-KEEP', since: T0.getTime() - 25 * 60_000 },
+      { seat: 'HAND-YOUNG', state: 'working', cell: 'CELL-YOUNG', since: T0.getTime() - 10 * 60_000 },
+    ];
+    const deps: DspDeps = {
+      ...h.deps,
+      readHands: () => hands,
+      readCells: () => ({ version: '0.4.11', cells }),
+      readStuck: () => ({
+        line: '막힌 손 2',
+        fuel: [],
+        tally: {
+          count: 2,
+          oldest: { seat: 'HAND-KEEP', owner: 'OP', ageMs: 25 * 60_000, sources: ['status'], why: 'waiting review' },
+          owners: [['OP', 2]],
+          unobserved: [],
+          hands: [
+            { seat: 'HAND-KEEP', owner: 'OP', ageMs: 25 * 60_000, sources: ['status'], why: 'waiting review' },
+            { seat: 'HAND-YOUNG', owner: 'OP', ageMs: 10 * 60_000, sources: ['hand'], why: 'blocked 10m' },
+          ],
+        },
+      }),
+      decide: async (input) => ({ site: input.site, choice: 'keep-waiting', path: 'jev', confidence: 0.9, why: 'review in flight', fenced: [] }),
+      unclaim: (cell, seat) => { unclaimed.push(`${cell}@${seat}`); return true; },
+    };
+    const body = createBody({ stateRoot: h.root, card: h.card }, deps);
+    const t = await tickAgent(h.card, body, h.ports, T0);
+    expect(t.acted.filter(a => a.startsWith('recover-stopped-hand:'))).toHaveLength(0);
+    expect(unclaimed).toEqual([]);
+    rmSync(h.root, { recursive: true, force: true });
+  });
+
+  test('aligns observe() stoppedChoices with plan() and avoids cell collision with requeue-stalled-hand', async () => {
+    const h = harness(11);
+    const policy = {
+      brains: [{ match: 'gpt', family: 'codex', billing: 'subscription' as const, pacedBy: 'own-window' as const }],
+      unknownBrain: { billing: 'metered' as const, pacedBy: 'active-pool' as const },
+      heartbeatStaleMin: 15,
+      assignable: [{ body: 'hand' as const, familyPrefix: null }],
+    };
+    const hands: Hand[] = [
+      { seat: 'HAND-IDLE', state: 'idle', since: T0.getTime() - 10 * 60_000 },
+      { seat: 'HAND-STUCK', state: 'working' },
+      { seat: 'STALL-FREE', state: 'working' },
+    ];
+    const cells: Cell[] = [
+      { id: 'READY-1', title: 'Ready 1', status: 'yellow', priority: 'P0', paths: [] },
+      { id: 'READY-2', title: 'Ready 2', status: 'yellow', priority: 'P1', paths: [] },
+      { id: 'READY-3', title: 'Ready 3', status: 'yellow', priority: 'P1', paths: [] },
+    ];
+    const hinted: Array<{ cell: string; seat: string }> = [];
+    const deps: DspDeps = {
+      ...h.deps,
+      readHands: () => hands,
+      readCells: () => ({ version: '0.4.11', cells }),
+      hint: (cell, seat) => hinted.push({ cell, seat }),
+      readStuck: () => ({
+        line: '막힌 손 1', fuel: [],
+        tally: {
+          count: 1,
+          oldest: { seat: 'HAND-STUCK', owner: 'OP', ageMs: 40 * 60_000, sources: ['hand'], why: 'blocked 40m' },
+          owners: [['OP', 1]], unobserved: [],
+          hands: [{ seat: 'HAND-STUCK', owner: 'OP', ageMs: 40 * 60_000, sources: ['hand'], why: 'blocked 40m' }],
+        },
+      }),
+      readCensus: () => buildWorkerCensus({
+        hands: [{ seat: 'STALL-FREE', home: 'OP', state: 'working', model: 'gpt-6.1-terra', stalled: true }],
+        discovery: null,
+        registry: [],
+        policy,
+        census: null,
+        now: T0.getTime(),
+      }),
+    };
+    const body = createBody({ stateRoot: h.root, card: h.card }, deps);
+    const obs = await withPolicies(h.card.policies, () => Promise.resolve(body.observe({ card: h.card, state: emptyAgentState(), now: T0, recall: null, level: 'L1' }))) as {
+      elan?: { organChoices?: Array<{ action: string; target: string }> };
+    };
+    const requeue = obs.elan?.organChoices?.filter(c => c.action === 'requeue-stalled-hand') ?? [];
+    const stopped = obs.elan?.organChoices?.filter(c => c.action === 'recover-stopped-hand') ?? [];
+    expect(requeue.map(c => c.target)).toEqual(['READY-1@STALL-FREE']);
+    expect(stopped.map(c => c.target)).toEqual(['READY-2@HAND-STUCK']);
+    const t = await tickAgent(h.card, body, h.ports, T0);
+    expect(t.acted).toContain('requeue-stalled-hand:READY-1@STALL-FREE');
+    expect(t.acted).toContain('recover-stopped-hand:READY-2@HAND-STUCK');
+    expect(hinted.slice(0, 2)).toEqual([
+      { cell: 'READY-1', seat: 'STALL-FREE' },
+      { cell: 'READY-2', seat: 'HAND-STUCK' },
+    ]);
+    rmSync(h.root, { recursive: true, force: true });
+  });
+
+  test('excludes judge and quarantined hands from stalled/stopped recovery and skips speculative hints on failed wake', async () => {
+    const h = harness(12);
+    const policy = {
+      brains: [{ match: 'gpt', family: 'codex', billing: 'subscription' as const, pacedBy: 'own-window' as const }],
+      unknownBrain: { billing: 'metered' as const, pacedBy: 'active-pool' as const },
+      heartbeatStaleMin: 15,
+      assignable: [{ body: 'hand' as const, familyPrefix: null }],
+    };
+    const hinted: Array<{ cell: string; seat: string }> = [];
+    const hands: Hand[] = [
+      { seat: 'JUD-B', state: 'no-pane', judge: true },
+      { seat: 'HAND-STALL-ALIVE', state: 'working' },
+    ];
+    const cells: Cell[] = [
+      { id: 'READY-SAFE', title: 'Ready safe', status: 'yellow', priority: 'P0', paths: [] },
+    ];
+    const deps: DspDeps = {
+      ...h.deps,
+      readHands: () => hands,
+      readCells: () => ({ version: '0.4.11', cells }),
+      hint: (cell, seat) => hinted.push({ cell, seat }),
+      readQuarantined: () => new Set(['HAND-ZOMBIE']),
+      readStalledHands: () => ['JUD-B', 'JUDGE-1', 'HAND-ZOMBIE', 'HAND-STALL-ALIVE'],
+      readCensus: () => buildWorkerCensus({
+        hands: [
+          { seat: 'JUD-B', home: 'JUD', state: 'working', model: 'gpt-6.1-terra', stalled: true },
+          { seat: 'HAND-ZOMBIE', home: 'OP', state: 'working', model: 'gpt-6.1-terra', stalled: true },
+          { seat: 'HAND-STALL-ALIVE', home: 'OP', state: 'working', model: 'gpt-6.1-terra', stalled: true },
+        ],
+        discovery: null,
+        registry: [],
+        policy,
+        census: null,
+        now: T0.getTime(),
+      }),
+      wake: () => 'wake failed (no-pane)',
+    };
+    const body = createBody({ stateRoot: h.root, card: h.card }, deps);
+    const obs = await withPolicies(h.card.policies, () => Promise.resolve(body.observe({ card: h.card, state: emptyAgentState(), now: T0, recall: null, level: 'L1' }))) as {
+      elan?: { organChoices?: Array<{ action: string; target: string }> };
+    };
+    const targets = (obs.elan?.organChoices ?? []).map(c => c.target);
+    expect(targets.some(t => t.includes('JUD-B') || t.includes('JUDGE-1') || t.includes('HAND-ZOMBIE'))).toBe(false);
+    // Test no-pane hint guard when wake fails on a stopped/stalled hand
+    const h2 = harness(13);
+    const hinted2: string[] = [];
+    const body2 = createBody({ stateRoot: h2.root, card: h2.card }, {
+      ...h2.deps,
+      readHands: () => [{ seat: 'HAND-NO-WAKE', state: 'working' }],
+      readCells: () => ({ version: '0.4.11', cells: [{ id: 'READY-NO-HOLD', title: 'Ready', status: 'yellow', priority: 'P0', paths: [] }] }),
+      readStuck: () => ({
+        line: '막힌 손 1', fuel: [],
+        tally: { count: 1, oldest: { seat: 'HAND-NO-WAKE', owner: 'OP', ageMs: 40 * 60_000, sources: ['hand'], why: 'no pane' },
+          owners: [['OP', 1]], unobserved: [], hands: [{ seat: 'HAND-NO-WAKE', owner: 'OP', ageMs: 40 * 60_000, sources: ['hand'], why: 'no pane' }] },
+      }),
+      hint: cell => hinted2.push(cell),
+      wake: () => 'wake failed (pane missing)',
+    });
+    const t2 = await tickAgent(h2.card, body2, h2.ports, T0);
+    expect(t2.acted).toContain('recover-stopped-hand:READY-NO-HOLD@HAND-NO-WAKE');
+    expect(hinted2).toEqual([]);
+    rmSync(h.root, { recursive: true, force: true });
+    rmSync(h2.root, { recursive: true, force: true });
   });
 });

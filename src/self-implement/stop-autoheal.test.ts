@@ -123,6 +123,7 @@ const EXPECTED: Record<RunStopClass, AutohealAction> = {
   'review-out-of-scope': 'needs-owner',
   'review-budget-exhausted': 'needs-owner',
   'scope-escape': 'needs-owner',
+  'scope-blocked': 'needs-owner',
   fabric: 'needs-owner',
   'launch-failed': 'needs-owner',
   'gate-failed': 'needs-owner',

@@ -189,7 +189,7 @@ export interface ReflexLane { max: number; runTimeoutSec: number }
 export type TriggerLane = 'reflex' | 'think';
 
 /** One open launch as admission sees it: only slot holders (a live runner or a PID-less reservation) are passed in. */
-export interface SlotHolder { graphId: string; live: boolean; lane?: TriggerLane }
+export interface SlotHolder { graphId: string; live: boolean; lane?: TriggerLane; /** TRIGGER-RETRY-NO-RESLOT: attempt > 1 holds an ordinary share, not the supervisor reserve. */ attempt?: number }
 
 /**
  * TWO-TIER-CLOCK-REFLEX-THINK admission: a reflex run counts reflex holders against `reflex.max`; a think run is judged by
@@ -197,15 +197,15 @@ export interface SlotHolder { graphId: string; live: boolean; lane?: TriggerLane
  * starve the sensors, and a burst of sensors cannot starve a supervisor). No reflex block = one pool, as before.
  */
 export function admitLaneLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve' | 'reflex'>, graphId: string, lane: TriggerLane,
-  holders: readonly SlotHolder[]): { ok: true } | { ok: false; why: string } {
-  if (!policy.reflex) return admitLaunch(policy, graphId, holders);
+  holders: readonly SlotHolder[], attempt = 1): { ok: true } | { ok: false; why: string } {
+  if (!policy.reflex) return admitLaunch(policy, graphId, holders, attempt);
   const reflexHolders = holders.filter(h => h.lane === 'reflex');
   if (lane === 'reflex') {
     if (reflexHolders.length < policy.reflex.max) return { ok: true };
     const live = reflexHolders.filter(h => h.live).length;
     return { ok: false, why: `run_concurrency.reflex_lane.max=${policy.reflex.max} reached (live=${live}, pending=${reflexHolders.length - live})` };
   }
-  return admitLaunch(policy, graphId, holders.filter(h => h.lane !== 'reflex'));
+  return admitLaunch(policy, graphId, holders.filter(h => h.lane !== 'reflex'), attempt);
 }
 
 /**
@@ -213,14 +213,18 @@ export function admitLaneLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserv
  * the reserve against hq_max. A supervisor run is admitted while the reserve has room, or while the shared cap has room.
  * Total open never exceeds hq_max + reserve.slots.
  */
-export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>, graphId: string, holders: readonly SlotHolder[]):
-  { ok: true } | { ok: false; why: string } {
+export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>, graphId: string, holders: readonly SlotHolder[],
+  attempt = 1): { ok: true } | { ok: false; why: string } {
   const reserved = new Set(policy.reserve?.graphs ?? []);
   const slots = policy.reserve?.slots ?? 0;
+  // TRIGGER-RETRY-NO-RESLOT: a retry of a reserved graph (attempt > 1) is an ordinary holder. The first attempt of the window
+  // still takes the reserve. A holder with no attempt recorded is a first attempt (existing callers and tests).
+  const holdsReserve = (h: SlotHolder): boolean => reserved.has(h.graphId) && (h.attempt ?? 1) <= 1;
+  const wantsReserve = reserved.has(graphId) && attempt <= 1;
   let live = 0; let pending = 0; let sup = 0;
   for (const h of holders) {
     if (h.live) live++; else pending++;
-    if (reserved.has(h.graphId)) sup++;
+    if (holdsReserve(h)) sup++;
   }
   const ordinary = holders.length - sup;
   if (policy.reserve && (policy.reserve.mode ?? 'carve') === 'carve') {
@@ -228,15 +232,16 @@ export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>,
     // takes any free slot (its own or an ordinary one nobody uses).
     const keep = Math.min(slots, policy.hqMax - 1);
     const total = holders.length;
-    if (reserved.has(graphId)) {
-      if (total < policy.hqMax) return { ok: true };
+    if (wantsReserve) {
+      // A retry of a reserved graph counts as ordinary, so a free reserve slot stays open even when the ordinary share is full.
+      if (sup < keep || total < policy.hqMax) return { ok: true };
       return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached · supervisor reserve ${sup}/${keep} carved inside (live=${live}, pending=${pending})` };
     }
     if (total < policy.hqMax && ordinary < policy.hqMax - keep) return { ok: true };
     return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} − supervisor reserve ${keep} reached for ordinary runs (live=${live}, pending=${pending})` };
   }
   const sharedUsed = ordinary + Math.max(0, sup - slots);
-  if (reserved.has(graphId)) {
+  if (wantsReserve) {
     if (sup < slots || sharedUsed < policy.hqMax) return { ok: true };
     return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached and supervisor reserve ${sup}/${slots} full (live=${live}, pending=${pending})` };
   }

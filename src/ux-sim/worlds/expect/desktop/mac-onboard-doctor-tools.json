@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MAC-ONBOARD-DOCTOR-TOOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-10 MAC-ONBOARD-DOCTOR-TOOLS",
+      "reason": "eln doctor --onboarding on synthetic macOS: brew present gives cask fix lines, brew absent gives download steps, apps in /Applications read installed."
+    }
+  }
+}

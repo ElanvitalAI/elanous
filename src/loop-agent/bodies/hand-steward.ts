@@ -47,6 +47,7 @@ import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.j
 import type { ElanDecision, ElanDecisionInput } from '../../kit/elan-resident/decide.js';
 import { LEASE_HOLDER_CHOICES, unhealthyLeases, type HolderHealth, type UnhealthyLease } from '../../kit/elan-resident/lease-health.js';
 import { pairingFacet } from '../../kit/elan-resident/pairing.js';
+import { isJudgeHand } from '../../seat/hand-pool.js';
 import { censusHandViews, censusWorkingHands, formatWorkingHandsLine, handsUnknown, type WorkerCensus, type WorkingHandsKpi } from '../../worker/census.js';
 
 export const AGENT_ID = 'dsp';
@@ -122,6 +123,8 @@ export interface DspDeps {
   /** HAND-POOL-LEDGER-SCALE — the demand signal (signal only): ready cells · idle hands · live hands, one fed-state row per
    *  observe. The guardian's hand-pool graph reads it and decides the scale. Absent = no signal. Fail-open. */
   recordDemand?(s: { ready: number; idle: number; hands: number; waitMinutes?: readonly number[] }): void;
+  /** Organ `spawn-hand`: open/request an additional hand when ready cells wait with 0 idle hands. */
+  spawnHand?(input: { ready: number; hands: number; backlog: number; target: string; now: Date }): Promise<{ ok: boolean; line: string; ref?: string }> | { ok: boolean; line: string; ref?: string };
   /** STUCK-HAND-DETECTION ⓐ — hands stuck on someone (open ✋ ⊕ work blocks ⊕ pane codes ⊕ screens, remote hosts included) and
    *  the fuel-exhausted providers seen on hand screens. Absent / throws = not measured (KPI blocked_hands «?»). */
   readStuck?(now: Date): Promise<StuckRead | null> | StuckRead | null;
@@ -142,8 +145,8 @@ export interface DspDeps {
   readHandHealth?(now: Date): Readonly<Record<string, HolderHealth>> | null;
   /** ELAN-GAP-DSP — seats the census calls stalled (with or without a cell). Absent = only readCensus (if present) or no stalled-hand reading in this world. */
   readStalledHands?(now: Date): Promise<readonly string[] | null> | readonly string[] | null;
-  /** ELAN-GAP-DSP-DA7ED0B0 — recover a stopped/stalled/blocked hand (unclaim held cell ⊕ wake/re-arm pane). Absent = unclaim + hint + wake. */
-  recoverStoppedHand?(seat: string, cell: string | null, now: Date): Promise<{ ok: boolean; line: string }> | { ok: boolean; line: string };
+  /** Quarantined zombie hands excluded from stalled/stopped recovery (wired from liveQuarantinedHands in liveDeps). */
+  readQuarantined?(now: Date): ReadonlySet<string> | readonly string[];
   /** ELAN-INTELLIGENCE-CONTRACT (b) — a decision point (kit/elan-resident/decide elanDecide: fences → Jev → rule fallback).
    *  Absent = the rule alone (recorded as rule-fallback · «no decide port»). */
   decide?(input: ElanDecisionInput): Promise<ElanDecision>;
@@ -251,7 +254,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   let lastRelease: Array<UnhealthyLease & { readonly decision: ElanDecision }> = [];
   let lastStalled: string[] = [];
   let lastRecover: Array<{ seat: string; cell: string; why: string }> = [];
-  let lastStopped: Array<{ seat: string; cell: string | null; why: string }> = [];
+  let lastStopped: Array<{ seat: string; cell: string | null; why: string; noPane: boolean }> = [];
   type DspThreadId = 'assign' | 'claim';
   const clock = (): number => deps.clock?.() ?? Date.now();
   const readPolicy = (key: string): number | null => {
@@ -267,8 +270,14 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   };
   let lastThreadOver: Record<string, number> = {};
   let tickTouched = new Set<string>(); // DSP-ASSIGN-PAIRING-FAIL: hands this tick's assign already took (one pairing per hand per tick)
+  // DSP-ASSIGN-OBSERVE-STARVE (12-10 11:30Z 실측: tick used 399 s of 45 · assign used 0.1 s of its 25 s · done 1 · «행동 1/7» every
+  // tick · idle_hands_with_ready_cells 9): the tick clock started at observe, so a slow observe (⊕ the elan brain turn) left the
+  // threads «budget spent» before they ran — only the progress-floor item got through. The threads' clock now starts when the act
+  // phase first asks for budget: observe time is reported (onTickEnd usedSec) but never charged to a thread.
+  let actStartMs: number | null = null;
   const budgetLeftMs = (threadId: DspThreadId): number => {
-    const tickLeft = tickBudgetSec !== null && tickBudgetSec > 0 ? tickBudgetSec * 1000 - (clock() - tickStartMs) : Number.POSITIVE_INFINITY;
+    if (actStartMs === null) actStartMs = clock();
+    const tickLeft = tickBudgetSec !== null && tickBudgetSec > 0 ? tickBudgetSec * 1000 - (clock() - actStartMs) : Number.POSITIVE_INFINITY;
     const threadSpecBudget = threadCounters[threadId].budgetSec;
     const threadLeft = threadSpecBudget > 0 ? threadSpecBudget * 1000 - threadCounters[threadId].usedMs : Number.POSITIVE_INFINITY;
     return Math.min(tickLeft, threadLeft);
@@ -278,6 +287,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
     // inside observe — a slow brain chain (84.5s > 45s) left every assign «budget spent» before its first item, which kept
     // acted-0 open, which called the brain again (a spiral). Progress floor: a thread's FIRST item of a tick always runs; the
     // budget only defers the items after it.
+    if (actStartMs === null) actStartMs = clock();
     if (threadCounters[threadId].done > 0 && budgetLeftMs(threadId) <= 0) {
       threadCounters[threadId].deferred += 1;
       return { ok: false, deferred: true, line: `${targetName}: ${threadId} 쓰레드/틱 예산 소진 — 다음 틱으로 미룸` };
@@ -308,6 +318,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   return {
     async observe(ctx): Promise<Observation> {
       tickStartMs = clock();
+      actStartMs = null;
       tickBudgetSec = ctx.state ? readPolicy('tick_budget_sec') : null;
       tickDecl = ctx.state
         ? (deps.threads ? deps.threads() : (() => { try { return readLoopThreads(env.card.id, cardsRoot()); } catch { return null; } })())
@@ -474,28 +485,45 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       // 1) Stopped (no-pane) & stuck/blocked hands route to recover-stopped-hand.
       // 2) Remaining no-cell stalled hands pair onto free ready cells via requeue-stalled-hand.
       // 3) Remaining stalled hands (holding a cell not already taken by release-unhealthy-lease, or no ready cell to requeue) recover via recover-stalled-hand.
-      const releaseSeats = new Set(lastRelease.map(u => u.seat.toUpperCase()));
       const unhealthySeats = new Set(unhealthy.map(u => u.seat.toUpperCase()));
-      const handBySeat = new Map(hands.filter(h => !h.judge).map(h => [h.seat.toUpperCase(), h] as const));
-      const stoppedMap = new Map<string, { seat: string; cell: string | null; why: string }>();
-      const addStopped = (seatRaw: string, cell: string | null, why: string) => {
-        const seat = seatRaw.toUpperCase();
-        if (!seat || releaseSeats.has(seat) || stoppedMap.has(seat)) return;
-        stoppedMap.set(seat, { seat, cell: cell ?? handBySeat.get(seat)?.cell ?? null, why });
+      const judgeSeats = new Set(hands.filter(h => h.judge).map(h => h.seat.toUpperCase()));
+      const quarantinedSeats = new Set([...(deps.readQuarantined?.(ctx.now) ?? [])].map(s => s.toUpperCase()));
+      const isExcludedStalledSeat = (seatRaw: string): boolean => {
+        const s = seatRaw.toUpperCase();
+        return !s || judgeSeats.has(s) || isJudgeHand(s) || quarantinedSeats.has(s);
       };
-      for (const h of hands) if (h.state === 'no-pane' && !h.judge && !h.unobserved && (Boolean(h.cell) || (idle.length === 0 && ready.length > 0))) addStopped(h.seat, h.cell ?? null, `${h.seat} stopped (no-pane)`);
-      for (const s of (lastStuck as StuckRead | null)?.tally.hands ?? []) addStopped(s.seat, null, `${s.seat} blocked ${Math.round(s.ageMs / 60_000)}m (${s.sources.join('·')})`);
+      const handBySeat = new Map(hands.filter(h => !h.judge).map(h => [h.seat.toUpperCase(), h] as const));
+      const stoppedMap = new Map<string, { seat: string; cell: string | null; why: string; noPane: boolean }>();
+      const addStopped = (seatRaw: string, cell: string | null, why: string, opts?: { noPane?: boolean; ageMin?: number | null }) => {
+        const seat = seatRaw.toUpperCase();
+        // Skip every seat governed by release-unhealthy-lease (including keep-waiting/ask-owner) plus judge/quarantined seats.
+        if (!seat || unhealthySeats.has(seat) || isExcludedStalledSeat(seat) || stoppedMap.has(seat)) return;
+        const known = handBySeat.get(seat);
+        const resolvedCell = cell ?? known?.cell ?? null;
+        const noPane = Boolean(opts?.noPane || known?.state === 'no-pane');
+        const ageMin = opts?.ageMin ?? (known?.since !== undefined ? (nowMs - known.since) / 60_000 : null);
+        if (!noPane && resolvedCell && policies && ageMin !== null && ageMin < policies.release) return;
+        stoppedMap.set(seat, { seat, cell: resolvedCell, why, noPane });
+      };
+      for (const h of hands) if (h.state === 'no-pane' && !h.judge && !isJudgeHand(h.seat) && !h.unobserved && (Boolean(h.cell) || (idle.length === 0 && ready.length > 0))) addStopped(h.seat, h.cell ?? null, `${h.seat} stopped (no-pane)`, { noPane: true });
+      for (const s of (lastStuck as StuckRead | null)?.tally.hands ?? []) addStopped(s.seat, null, `${s.seat} blocked ${Math.round(s.ageMs / 60_000)}m (${s.sources.join('·')})`, { ageMin: s.ageMs / 60_000 });
 
-      const stalledNamed = await (async () => { try { return (await deps.readStalledHands?.(ctx.now)) ?? null; } catch { return null; } })();
+      const rawStalledNamed = await (async () => { try { return (await deps.readStalledHands?.(ctx.now)) ?? null; } catch { return null; } })();
+      const stalledNamed = rawStalledNamed ? rawStalledNamed.filter(s => !isExcludedStalledSeat(s)) : null;
       const censusStalled = censusSnap
         ? censusSnap.profiles
             .filter(p => (p.body === 'hand' || (censusSnap.policy?.assignable.some(r => r.body === p.body) ?? false)) && (p.state === 'stalled' || p.stalled))
             .map(p => (p.seat ?? p.id).toUpperCase())
+            .filter(s => !isExcludedStalledSeat(s))
         : null;
-      const stoppedEmergency = Boolean(deps.recoverStoppedHand) || (idle.length === 0 && ready.length > 0 && (stoppedMap.size > 0 || Boolean(lastStuck)));
+      const stoppedEmergency = idle.length === 0 && ready.length > 0 && (stoppedMap.size > 0 || Boolean(lastStuck));
       if (stoppedEmergency) {
-        for (const p of censusSnap?.profiles ?? []) if (p.stalled && p.body === 'hand') addStopped((p.seat ?? p.id), p.cell, `${p.seat ?? p.id} stalled in census${p.cell ? ` holding ${p.cell}` : ''}`);
-        if (deps.recoverStoppedHand) for (const seat of stalledNamed ?? []) addStopped(seat, null, `${seat} stalled`);
+        for (const p of censusSnap?.profiles ?? []) {
+          if (p.stalled && (p.body === 'hand' || (censusSnap?.policy?.assignable.some(r => r.body === p.body) ?? false))) {
+            addStopped((p.seat ?? p.id), p.cell, `${p.seat ?? p.id} stalled in census${p.cell ? ` holding ${p.cell}` : ''}`);
+          }
+        }
+        for (const seat of stalledNamed ?? []) addStopped(seat, null, `${seat} stalled`);
       }
       const hasStalledSource = stalledNamed !== null || censusStalled !== null;
       const allStalled = hasStalledSource ? [...new Set([...(stalledNamed ?? []), ...(censusStalled ?? [])].map(s => s.toUpperCase()))].sort() : [];
@@ -529,6 +557,11 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       if (!lastStale.length) declined['claim-for'] = deps.claimFor ? `no hint untaken ≥ claim_after_hint_min` : 'no claim door in this world';
       if (!lastNoStart.length) declined.unclaim = 'no claimed-for cell without a turn';
       declined.unassign = 'brain-only (a hint the hand never took · closed table)';
+      if (idle.length > 0 || ready.length === 0) {
+        declined['spawn-hand'] = ready.length === 0 ? 'no ready cells waiting' : 'idle hands available for assignment';
+      } else {
+        declined['spawn-hand'] = 'brain-only (zero idle hands next to ready cells — in closed choice table)';
+      }
       // DSP-TO-ELAN — the resident Elan facet (kit/elan-resident pairing · ELAN.md §0i): idle hands ↔ ready cells without the rule gates
       // a bare observe without the agent's policies (replay harnesses) reports no facet — bodies hold no default
       const kpis: ContractKpi[] = [{ name: 'blocked_hands', dir: 'at_most', target: (() => { try { return pn('blocked_hands_max'); } catch { return 0; } })(),
@@ -536,18 +569,25 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         ...(deps.readCensus ? [{ name: 'working_hands_ratio', dir: 'at_least' as const, target: (() => { try { return pn('working_hands_ratio_min'); } catch { return 0; } })(),
           reading: working?.ratio !== null && working ? { kind: 'value' as const, value: working.ratio } : { kind: 'unobservable' as const, reason: working ? 'no hand working, idle with work or stalled (nothing to measure)' : 'worker census unreadable' } }] : [])];
       const elan = (() => { try { const f = pairingFacet({ idle, ready: ready.filter(c => !heldWhy(c)), hints, stale: lastStale.map(x => ({ item: x.cell, worker: x.hand })),
-        fits: (seat, c) => { const f = deps.seatFit?.(seat, c); return !f || f.ok; }, target, actions: { claim: 'claim-for', release: 'unassign', hint: 'assign' },
+        fits: (seat, c) => { const f = deps.seatFit?.(seat, c); return !f || f.ok; }, target, actions: { claim: 'claim-for', release: 'unassign', hint: 'assign', spawn: 'spawn-hand' },
         itemsMax: pn('brain_choice_cells_max'), workersPerItemMax: pn('brain_choice_hands_max') });
         const stalledChoices = lastStalled.flatMap((seat, i) => {
           const cell = stalledPool[i];
           return cell ? [{ action: 'requeue-stalled-hand', target: target(cell.id, seat), why: `${seat} stalled with no cell to unclaim` }] : [];
         });
         const recoverChoices = lastRecover.map(r => ({ action: 'recover-stalled-hand', target: target(r.cell, r.seat), why: r.why }));
-        let freePoolIdx = 0;
-        const stoppedChoices = lastStopped.map(s => {
-          const item = s.cell ?? stalledPool[freePoolIdx++]?.id ?? 'HAND-POOL';
-          return { action: 'recover-stopped-hand', target: target(item, s.seat), why: s.why };
-        });
+        const handledChoices = new Set([
+          ...unhealthy.map(u => u.seat.toUpperCase()),
+          ...stalledChoices.map(c => parseTarget(c.target)?.seat ?? ''),
+          ...lastRecover.map(r => r.seat.toUpperCase()),
+        ]);
+        let freePoolIdx = stalledChoices.length;
+        const stoppedChoices = lastStopped
+          .filter(s => !handledChoices.has(s.seat.toUpperCase()))
+          .map(s => {
+            const item = s.cell ?? stalledPool[freePoolIdx++]?.id ?? 'HAND-POOL';
+            return { action: 'recover-stopped-hand', target: target(item, s.seat), why: s.why };
+          });
         return { ...f, kpis, declined, organChoices: [...unhealthy.map(u => ({ action: 'release-unhealthy-lease', target: target(u.item, u.seat), why: u.why })), ...stalledChoices, ...recoverChoices, ...stoppedChoices] }; } catch { return null; } })();
       // ELAN-INTELLIGENCE-CONTRACT (coordinator 12-03 ③): the KPI IS the demand — idle hands next to ready cells without the rule
       // gates (a hint in cooldown is still an idle hand) · the rule-filtered count said 0 «met» while 2–5 workers idled
@@ -793,27 +833,22 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         },
       },
       'recover-stopped-hand': {
-        describe: '멈춤·막힘·종료(no-pane) 상태의 손을 회수·복구한다(쥔 칸이 있으면 unclaim 후 깨움, 빈 손이면 준비 칸 힌트·복구 깨움)',
+        describe: '멈춤·막힘·종료(no-pane) 상태의 손을 회수·복구한다(쥔 칸이 있으면 unclaim 후 깨움, 살아있는 빈 손은 깨움 성공 후 준비 칸 힌트)',
         async run(t, ctx): Promise<ActionResult> {
           const p = parseTarget(t);
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
           const entry = lastStopped.find(s => s.seat === p.seat);
           if (!entry) return { ok: false, line: `${p.seat}: 이번 틱의 멈춤·막힘 복구 대상이 아니다` };
           return runThreaded('claim', t, async (): Promise<ActionResult> => {
-            if (deps.recoverStoppedHand) {
-              const r = await deps.recoverStoppedHand(p.seat, entry.cell, ctx.now);
-              if (!r.ok) return { ok: false, line: `${t}: 복구 실패 — ${r.line}` };
-              lastStopped = lastStopped.filter(s => s.seat !== p.seat);
-              return { ok: true, line: r.line, ref: `seat:${p.seat}`, undo: `unassign ${t}`, before: entry.why, after: `recovered ${p.seat}` };
-            }
             const released = entry.cell && p.cell === entry.cell ? Boolean(deps.unclaim?.(p.cell, p.seat)) : false;
+            const id = deps.post(`dsp-recover-stopped:${p.cell}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
+              `[${ctx.card.address} · 복구] ${p.seat} (${entry.why})${released ? ` · ${p.cell} 임대 회수` : ''} — 지금 복구 후 eln work next · ${RECIPE_DOOR_LINE}`);
+            const woke = id !== null ? await deps.wake(p.seat, p.cell, id) : 'mail deduped · no wake';
+            const wakeOk = id !== null && !/^(?:wake failed|wake skipped)\b/i.test(woke) && !/\bno-pane\b/i.test(woke);
             const closed = new Set(lastCells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
             const cell = p.cell !== 'HAND-POOL' ? lastCells.find(c => c.id === p.cell) : undefined;
-            const hinted = !entry.cell && cell && isReady(cell, closed) && !lastHints[cell.id] && !heldWhy(cell);
+            const hinted = !entry.noPane && wakeOk && !entry.cell && cell && isReady(cell, closed) && !lastHints[cell.id] && !heldWhy(cell);
             if (hinted && cell) deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
-            const id = deps.post(`dsp-recover-stopped:${p.cell}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
-              `[${ctx.card.address} · 복구] ${p.seat} (${entry.why})${released ? ` · ${p.cell} 임대 회수` : ''}${hinted ? ` · ${p.cell} 준비 칸 배정` : ''} — 지금 복구 후 eln work next · ${RECIPE_DOOR_LINE}`);
-            const woke = id !== null ? await deps.wake(p.seat, p.cell, id) : 'mail deduped · no wake';
             lastStopped = lastStopped.filter(s => s.seat !== p.seat);
             return { ok: true, line: `${p.seat} 복구(${entry.why}${released ? ` · ${p.cell} unclaim` : ''}${hinted ? ` · ${p.cell} 힌트` : ''})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`,
               ref: released || hinted ? `cell:${p.cell}` : `seat:${p.seat}`, undo: released ? `claim-for ${t}` : `unassign ${t}`,
@@ -830,6 +865,26 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (h && h.seat.toUpperCase() !== p.seat) return { ok: false, line: `${p.cell}: 힌트 주인은 ${h.seat}` };
           if (!deps.unhint(p.cell)) return { ok: false, line: `${p.cell}: 힌트 없음(이미 잡았거나 만료)` };
           return { ok: true, line: `${p.cell} 힌트 거둠(${p.seat})`, ref: `cell:${p.cell}`, undo: `assign ${t}` };
+        },
+      },
+      'spawn-hand': {
+        describe: '준비 칸 대비 놀고 있는 손이 0개일 때 손 풀 증원 문(hand-pool)으로 새 일꾼을 띄우거나 수호자에게 증원을 요청한다 · 되돌림: observe-only',
+        async run(t, ctx): Promise<ActionResult> {
+          const closed = new Set(lastCells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
+          const ready = lastCells.filter(c => isReady(c, closed));
+          const backlog = ready.filter(c => !lastHints[c.id]).length;
+          if (lastEligible.length > 0) return { ok: false, line: `${t}: idle hands available (${lastEligible.length}) — use assign` };
+          if (!ready.length) return { ok: false, line: `${t}: no ready cells waiting` };
+          const activeHands = lastHands.filter(h => h.state !== 'no-pane' && !h.judge).length;
+          try { deps.recordDemand?.({ ready: ready.length, idle: 0, hands: activeHands }); } catch { /* fail-open */ }
+          if (deps.spawnHand) {
+            const r = await deps.spawnHand({ ready: ready.length, hands: activeHands, backlog, target: t, now: ctx.now });
+            return { ok: r.ok, line: r.line, ...(r.ref ? { ref: r.ref } : {}), undo: 'observe-only' };
+          }
+          const key = `dsp:spawn-hand:${ctx.now.toISOString().slice(0, 13)}`;
+          const id = deps.post(key, env.card?.supervisor ?? 'OP',
+            `[${ctx.card.address} · spawn-hand] 준비 칸 ${ready.length}개 · 쉬는 손 0개 — 새 일꾼 투입 요청`);
+          return { ok: true, line: `spawn-hand 요청 · 준비 ${ready.length}개 · 쉬는 손 0${id !== null ? ` · 우편 #${id}` : ''}`, ...(id !== null ? { ref: `msg:${id}` } : {}), undo: 'observe-only' };
         },
       },
     },
@@ -897,6 +952,17 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
       // ASSIGN-ONE-DOOR — a vacancy DSP did not refill within the SLA becomes a case for DSP's L0 (once per vacancy).
       try { (require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).escalateOverdueVacancies(); } catch { /* signal only */ }
     },
+    async spawnHand(input) {
+      const hp = await import('../../kit/hand-pool-scale/node.js');
+      const res = await hp.handPoolTick('live');
+      const actions = Array.isArray(res.actions) ? res.actions as string[] : [];
+      const opened = actions.some(a => /^늘림 \S+ \(/u.test(a));
+      const blocked = typeof res.blocked === 'string' && res.blocked ? res.blocked : '';
+      if (opened) return { ok: true, line: actions.join(' · '), ref: `hand-pool:${input.target}` };
+      const id = post(`dsp:spawn-hand:${input.now.toISOString().slice(0, 13)}`, GUARDIAN,
+        `[${AGENT_ID.toUpperCase()} · 손 증원 요청] 준비 칸 ${input.ready} · 쉬는 손 0 — 새 일꾼 투입 요청 (${blocked || actions.join(', ') || 'hand-pool'})`);
+      return { ok: !blocked || id !== null, line: blocked ? `증원 대기 (${blocked})` : `수호자 증원 요청${id !== null ? ` · 우편 #${id}` : ''}`, ref: id !== null ? `msg:${id}` : `hand-pool:${input.target}` };
+    },
     readActivePool() {
       // HANDS-POOL-DYNAMIC: the live pool GUARDIAN persisted under the state root (clamped to the hands.yaml limits) — an install
       // never resets it · no record yet → the limits.
@@ -911,20 +977,23 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
     // WORKER-UNIFY (one join · one idle definition): the hands are the census' hand rows — the same pane listing, discovery
     // fold, brain (observed, else the seat-model directive) and idle predicate GUARDIAN and RUN-DOCTOR read. One census per tick.
     readCensus: (now) => censusOnce(now),
+    readQuarantined: (now) => (require('../../kit/stall-elan/zombie-live.js') as typeof import('../../kit/stall-elan/zombie-live.js')).liveQuarantinedHands(now.getTime()),
     async readStalledHands(now) {
       try {
         const c = await censusOnce(now);
         if (!c) return null;
+        const { liveQuarantinedHands } = await import('../../kit/stall-elan/zombie-live.js');
+        const quarantined = liveQuarantinedHands(now.getTime());
         return c.profiles
           .filter(p => (p.body === 'hand' || (c.policy?.assignable.some(r => r.body === p.body) ?? false)) && (p.state === 'stalled' || p.stalled))
-          .map(p => (p.seat ?? p.id).toUpperCase());
+          .map(p => (p.seat ?? p.id).toUpperCase())
+          .filter(seat => !isJudgeHand(seat) && !quarantined.has(seat));
       } catch { return null; }
     },
     async readHands(now) {
       try {
         const c = await censusOnce(now);
         if (!c || handsUnknown(c)) return null;   // a hand source unreadable = unknown, never «no hands» (census.ts handsUnknown)
-        const { isJudgeHand } = require('../../seat/hand-pool.js') as typeof import('../../seat/hand-pool.js');
         const runtimeOf = (() => {
           const out = new Map<string, string>();
           try {
@@ -990,7 +1059,9 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
         }));
         // ASSIGN-ONE-DOOR — open vacancies of this board first.
         const vacant = (() => { try { return new Set((require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).liveOpenVacancies(nowMs).filter(v => v.version === version).map(v => v.cell)); } catch { return new Set<string>(); } })();
-        return { version, cells: (require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).withVacancyRank(cells, vacant) };
+        // RX-ACTOR-READS: open organ prescriptions addressed to DSP (TC · UX · MK super Elans' front-red rows) rank first, like a vacancy.
+        const owed = (() => { try { return (require('../../kit/elan-organ/rx-actor.js') as typeof import('../../kit/elan-organ/rx-actor.js')).liveOwedCells(stateRoot, 'DSP', version); } catch { return new Set<string>(); } })();
+        return { version, cells: (require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).withVacancyRank(cells, new Set([...vacant, ...owed])) };
       } catch { return null; }
     },
     readHints(now) {

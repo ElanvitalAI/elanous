@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import type { Lease } from './burst.js';
+import { loadLeases, mintLeaseId, receipt, saveLeases, type Lease } from './burst.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export function vmRosterPolicyPath(repo = resolve(HERE, '..', '..')): string { return join(repo, 'graphs', 'policies', 'vm-roster.yaml'); }
@@ -28,6 +28,8 @@ export interface VmRosterPolicy {
   cpuBusyRatio: number; workProcesses: string[];
   dailyCostCapUsd: number; protect: string[]; keepReasonPrefix: string;
   incident: { owner: string; coordinator: string; severity: string };
+  /** VM-MANUAL-START-LEASED: a hand-started VM (no lease ⊕ work) is adopted under a TTL lease and judged by job processes */
+  manualStart: { leaseTtlMin: number; renewBeforeMin: number; requester: string; reasonPrefix: string; jobProcesses: string[] };
 }
 
 function num(o: Record<string, unknown> | undefined, k: string, where: string): number {
@@ -54,6 +56,9 @@ export function parseVmRosterPolicy(raw: string): VmRosterPolicy {
     dailyCostCapUsd: num(d.cost, 'daily_cost_cap_usd', 'cost'), protect: strList(d.protect, 'protect'),
     keepReasonPrefix: str(d as Record<string, unknown>, 'keep_reason_prefix', 'root'),
     incident: { owner: str(d.incident, 'owner', 'incident'), coordinator: str(d.incident, 'coordinator', 'incident'), severity: str(d.incident, 'severity', 'incident') },
+    manualStart: { leaseTtlMin: num(d.manual_start, 'lease_ttl_min', 'manual_start'), renewBeforeMin: num(d.manual_start, 'renew_before_min', 'manual_start'),
+      requester: str(d.manual_start, 'requester', 'manual_start'), reasonPrefix: str(d.manual_start, 'reason_prefix', 'manual_start'),
+      jobProcesses: strList(d.manual_start?.job_processes, 'manual_start.job_processes') },
   };
 }
 export function loadVmRosterPolicy(path = vmRosterPolicyPath()): VmRosterPolicy { return parseVmRosterPolicy(readFileSync(path, 'utf8')); }
@@ -61,13 +66,17 @@ export function loadVmRosterPolicy(path = vmRosterPolicyPath()): VmRosterPolicy 
 export interface VmRow {
   host: string; provider: string; name: string; status: string; type: string;
   inMap: boolean; protect: boolean; hourlyUsd: number; busy?: boolean | null; signal?: string;
+  /** work by job processes or cpu only (resident daemons such as an els holder are not work) — VM-MANUAL-START-LEASED */
+  jobBusy?: boolean | null;
+  /** the cloud keep-off tag value on a running VM (res-actuator roster column 5) — reported as stale, never acted on */
+  keepOff?: string | null;
 }
 /** A provider lookup failed; mapped hosts have unknown cloud state for this run. */
 interface RosterProbeFailure {
   provider: string | null;
   affectedHosts: string[];
 }
-export interface Decision { host: string; act: 'stop' | 'warn' | 'wait' | 'none'; kind: string; why: string }
+export interface Decision { host: string; act: 'stop' | 'warn' | 'wait' | 'none' | 'lease'; kind: string; why: string }
 type HostState = { unownedSince?: string; idleSince?: string };
 
 export const LIVE_STATES = ['running', 'pending', 'staging', 'provisioning'] as const;
@@ -96,18 +105,28 @@ export function judgeRoster(vms: readonly VmRow[], leases: readonly Lease[], sta
     const h = v.host; live.add(h); const hs = (state[h] ??= {});
     if (!v.inMap) { out.push({ host: h, act: 'warn', kind: 'not-in-map', why: `표 밖 running VM (${v.provider} ${v.name} ${v.type}) — 자동 정지 대상 아님 · 수호자 확인` }); continue; }
     if (v.provider === 'azure') continue; // windows hosts: cost samples only (no ssh work signal)
+    // a running VM under a keep-off tag: the tag is stale or the hold was broken — say so every window, decide nothing by it
+    if (v.keepOff) out.push({ host: h, act: 'warn', kind: 'stale-keep-off', why: `running with cloud tag elanous-keep-off=${v.keepOff} — 낡은 태그(지우기) 또는 깨진 hold(끄기) · 사람이 정한다` });
     const l = L.get(h);
     if (!l) {
       const first = ts(hs.unownedSince) ?? now; hs.unownedSince = first.toISOString(); const age = minutes(now, first);
       const due = age >= pol.ownerlessMin;
-      if (v.busy === true) out.push({ host: h, act: due ? 'warn' : 'wait', kind: 'ownerless-busy', why: `임대 없음 ${Math.round(age)}분 · 일감 있음(${v.signal ?? '-'}) — eln res lease adopt ${h} --ends-at … 필요` });
+      // VM-MANUAL-START-LEASED: started by hand (cloud-vm.sh start · world host record) and working → a TTL lease now, never a warn forever
+      if (v.busy === true) out.push({ host: h, act: 'lease', kind: 'manual-start', why: `임대 없음 ${Math.round(age)}분 · 일감 있음(${v.signal ?? '-'}) → 임대 ${pol.manualStart.leaseTtlMin}분 (유휴 ${pol.idleMin}분 = 정지)` });
       else out.push({ host: h, act: due ? 'stop' : 'wait', kind: 'ownerless', why: `임대 없음·일감 0 ${Math.round(age)}/${pol.ownerlessMin}분` });
       continue;
     }
     delete hs.unownedSince;
     const end = ts(l.endsAt);
     if (l.state !== 'requested' && end && end < now) { out.push({ host: h, act: 'stop', kind: 'lease-expired', why: `임대 만료 ${l.endsAt} (${l.requester} · ${String(l.reason).slice(0, 40)})` }); continue; }
-    if (v.busy === true) { delete hs.idleSince; out.push({ host: h, act: 'none', kind: 'busy', why: v.signal ?? '' }); continue; }
+    // a lease this graph wrote for a hand start: resident daemons are not work, and only real work renews it
+    const manual = String(l.reason ?? '').startsWith(pol.manualStart.reasonPrefix);
+    const working = manual ? v.jobBusy === true || (v.jobBusy == null && v.busy === true) : v.busy === true;
+    if (working) {
+      delete hs.idleSince;
+      if (manual && end && minutes(end, now) <= pol.manualStart.renewBeforeMin) { out.push({ host: h, act: 'lease', kind: 'manual-renew', why: `일감 있음(${v.signal ?? '-'}) · 임대 ${l.id} ~${l.endsAt} → +${pol.manualStart.leaseTtlMin}분` }); continue; }
+      out.push({ host: h, act: 'none', kind: 'busy', why: v.signal ?? '' }); continue;
+    }
     if (String(l.reason ?? '').startsWith(pol.keepReasonPrefix) && end && end > now) { out.push({ host: h, act: 'none', kind: 'keep', why: `예외 keep ~${l.endsAt}` }); continue; }
     const first = ts(hs.idleSince) ?? now; hs.idleSince = first.toISOString(); const age = minutes(now, first);
     out.push({ host: h, act: age >= pol.idleMin ? 'stop' : 'wait', kind: 'idle', why: `일감 신호 0 ${Math.round(age)}/${pol.idleMin}분 (${v.signal ?? '-'})` });
@@ -117,17 +136,20 @@ export function judgeRoster(vms: readonly VmRow[], leases: readonly Lease[], sta
 }
 
 /** ssh work signal (actuator `signal` stdout: loadavg line · nproc · `uniq -c` of process names). null = unreadable. */
-export function parseWorkSignal(stdout: string, pol: VmRosterPolicy): { busy: boolean; signal: string } | null {
+export function parseWorkSignal(stdout: string, pol: VmRosterPolicy): { busy: boolean; jobBusy: boolean; signal: string } | null {
   const L = stdout.split('\n');
   const l5 = Number(L[0]?.split(/\s+/)[1]); const n = Number(L[1]);
   if (!Number.isFinite(l5) || !Number.isFinite(n)) return null;
-  const work: string[] = [];
+  const work: string[] = []; let jobs = 0;
+  const named = (list: readonly string[], p: string) => list.some(w => p === w || p.startsWith(w));
   for (const ln of L.slice(2)) {
     const m = ln.trim().match(/^(\d+)\s+(.+)$/);
-    if (m && pol.workProcesses.some(w => m[2].trim() === w || m[2].trim().startsWith(w))) work.push(`${m[2].trim()}:${m[1]}`);
+    if (m && named(pol.workProcesses, m[2].trim())) work.push(`${m[2].trim()}:${m[1]}`);
+    if (m && named(pol.manualStart.jobProcesses, m[2].trim())) jobs += 1;
   }
   const cpu = l5 / Math.max(n, 1);
-  return { busy: cpu > pol.cpuBusyRatio || work.length > 0, signal: `load5/cpu=${Math.round(cpu * 100)}% work=${work.sort().join(',') || 0}` };
+  return { busy: cpu > pol.cpuBusyRatio || work.length > 0, jobBusy: cpu > pol.cpuBusyRatio || jobs > 0,
+    signal: `load5/cpu=${Math.round(cpu * 100)}% work=${work.sort().join(',') || 0}` };
 }
 
 /** Cost line from the samples of one KST day. */
@@ -181,10 +203,11 @@ export function rosterCollect(d: RosterDeps): Out {
     if (!l.trim()) continue;
     const f = l.split('\t');
     if (f[0] === '#probe-failed') { failed.add(f[1] || '?'); continue; }
-    const [provider, name, status, type] = f;
+    const [provider, name, status, type, keepOffTag] = f;
     const t = table.get(`${provider}\t${name}`);
+    const keepOff = keepOffTag && keepOffTag !== 'None' ? keepOffTag : null;
     vms.push({ host: t?.host ?? name, provider, name, status, type, inMap: Boolean(t), protect: Boolean(t?.protect),
-      hourlyUsd: rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')) });
+      hourlyUsd: rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')), ...(keepOff ? { keepOff } : {}) });
   }
   const probeFailed = [...failed];
   const mapped = [...table.values()];
@@ -222,7 +245,7 @@ export function rosterCollect(d: RosterDeps): Out {
     if (isLive(v.status) && !prot && v.inMap && v.provider !== 'azure') {
       const s = d.actuate('signal', v.host, 'vm-roster');
       const p = s.status === 0 ? parseWorkSignal(s.stdout, d.policy) : null;
-      v.busy = p?.busy ?? null; v.signal = p?.signal ?? `ssh-unreachable(exit ${s.status})`;
+      v.busy = p?.busy ?? null; v.jobBusy = p?.jobBusy ?? null; v.signal = p?.signal ?? `ssh-unreachable(exit ${s.status})`;
     }
     if ((isLive(v.status) || v.status === 'stopped(billing)') && !prot) line(join(dir(d), 'samples.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: v.host, type: v.type, hourlyUsd: v.hourlyUsd }));
   }
@@ -237,7 +260,7 @@ export function rosterJudge(d: RosterDeps): Out {
   const decisions = judgeRoster(snap.vms, d.leases(), state, d.policy, d.now);
   wj(join(dir(d), 'watch-state.json'), state);
   wj(join(dir(d), 'decisions.json'), { ts: d.now.toISOString(), decisions });
-  return { outcome: decisions.some(x => x.act === 'stop' || x.act === 'warn') ? 'stop' : 'none', n: decisions.length };
+  return { outcome: decisions.some(x => x.act === 'stop' || x.act === 'warn' || x.act === 'lease') ? 'stop' : 'none', n: decisions.length };
 }
 
 export function rosterStop(d: RosterDeps): Out {
@@ -247,9 +270,15 @@ export function rosterStop(d: RosterDeps): Out {
   const results: Array<{ host: string; kind: string; result: string }> = [];
   const raise = (key: string, detail: string) => d.incident?.raise({ key, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator,
     severity: d.policy.incident.severity, detail, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
-  const actable = D.decisions.filter(x => x.act === 'stop' || x.act === 'warn');
+  const actable = D.decisions.filter(x => x.act === 'stop' || x.act === 'warn' || x.act === 'lease');
   if (!d.live) return d.shadow({ decisions: actable });
   for (const x of actable) {
+    if (x.act === 'lease') {
+      const result = manualLease(d, x);
+      line(join(dir(d), 'events.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: x.host, kind: x.kind, why: x.why, result }));
+      if (x.kind === 'manual-start') raise(`vm-roster-warn:${x.host}:manual-start`, `[CLOUD-VM-ROSTER] ${x.host} 손으로 켜짐(임대 없음) → ${result} · 유휴 ${d.policy.idleMin}분이면 정지 · 앞으로는 eln res lease start/adopt 로 켠다`);
+      results.push({ host: x.host, kind: x.kind, result }); continue;
+    }
     if (x.act === 'warn') { raise(`vm-roster-warn:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why}`); results.push({ host: x.host, kind: x.kind, result: 'warned' }); continue; }
     if (d.policy.protect.includes(x.host)) { results.push({ host: x.host, kind: x.kind, result: 'refused-protect' }); continue; }
     // OD-STOP-ONE-DOOR: the guardian step-down is the stop door for the on-demand workers it keeps — say so, never stop
@@ -257,12 +286,44 @@ export function rosterStop(d: RosterDeps): Out {
     if (held) { raise(`vm-roster-held:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why} → not stopped: ${held}`); results.push({ host: x.host, kind: x.kind, result: 'held-by-stepdown' }); continue; }
     const r = d.actuate('roster-stop', x.host, `vm-roster:${x.kind}`);
     const result = r.status === 0 ? 'stopped' : `stop-failed(exit ${r.status}) ${(r.stderr || r.stdout).trim().slice(-120)}`;
+    if (r.status === 0) closeManualLease(d, x.host);
     line(join(dir(d), 'BOARD.txt'), `${d.now.toISOString()} ☁️ 클라우드 자동 정지 ${x.host} — ${x.why} → ${result}`);
     raise(`vm-roster:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER 사건] ${x.host} ${x.kind}: ${x.why} → ${result} · 예외 = eln res lease adopt ${x.host} --ends-at <ISO> --reason "${d.policy.keepReasonPrefix} <사유>"`);
     line(join(dir(d), 'events.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: x.host, kind: x.kind, why: x.why, result }));
     results.push({ host: x.host, kind: x.kind, result });
   }
   return { outcome: results.some(r => r.result.startsWith('stop-failed')) ? 'fail' : 'ok', results };
+}
+
+/** VM-MANUAL-START-LEASED: write (manual-start) or extend (manual-renew) the TTL lease of a hand-started VM → its result word. */
+function manualLease(d: RosterDeps, x: Decision): string {
+  const m = d.policy.manualStart; const leases = loadLeases(d.root);
+  const live = leases.find(l => l.host === x.host && !l.local && ['requested', 'active', 'draining'].includes(l.state));
+  if (x.kind === 'manual-renew') {
+    if (!live || !String(live.reason ?? '').startsWith(m.reasonPrefix)) return 'renew-skipped(no manual lease)';
+    live.endsAt = new Date(Math.max(ts(live.endsAt)?.getTime() ?? d.now.getTime(), d.now.getTime()) + m.leaseTtlMin * 60_000).toISOString();
+    live.ttlMin = Math.round(minutes(new Date(live.endsAt), new Date(live.startedAt ?? live.requestedAt)));
+    saveLeases(d.root, leases);
+    receipt(d.root, { kind: 'lease-renewed', lease: live.id, host: live.host, endsAt: live.endsAt, reason: x.why }, d.now);
+    return `renewed ${live.id} ~${live.endsAt}`;
+  }
+  if (live) return `lease-exists ${live.id}`;
+  const endsAt = new Date(d.now.getTime() + m.leaseTtlMin * 60_000).toISOString();
+  const lease: Lease = { id: mintLeaseId(leases, 'L', x.host, d.now), host: x.host, ttlMin: m.leaseTtlMin, budgetUsd: null,
+    reason: `${m.reasonPrefix} ${x.why}`, requester: m.requester, state: 'active', requestedAt: d.now.toISOString(), startedAt: d.now.toISOString(),
+    endsAt, adopted: true };
+  saveLeases(d.root, [...leases, lease]);
+  receipt(d.root, { kind: 'lease-adopted', lease: lease.id, host: lease.host, endsAt, reason: lease.reason }, d.now);
+  return `leased ${lease.id} ~${endsAt}`;
+}
+
+/** The VM of a manual-start lease is stopped → requester done (res-burst-lease drains the row; no live lease left behind). */
+function closeManualLease(d: RosterDeps, host: string): void {
+  const leases = loadLeases(d.root);
+  const l = leases.find(x => x.host === host && x.state === 'active' && String(x.reason ?? '').startsWith(d.policy.manualStart.reasonPrefix));
+  if (!l) return;
+  l.requesterDone = true; saveLeases(d.root, leases);
+  receipt(d.root, { kind: 'lease-stop-requested', lease: l.id, host, by: 'graph:vm-roster' }, d.now);
 }
 
 export function rosterReport(d: RosterDeps): Out {

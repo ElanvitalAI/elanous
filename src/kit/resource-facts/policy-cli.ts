@@ -99,7 +99,7 @@ export function registerPolicyCommands(program: Command): void {
   const ov = policy.command('override').description('Interventions as ledger facts (CEO > safety > OP/RES > guardian auto) — each one expires');
   ov.command('set').description('Set an override (default until = pack overrides.default_hours)')
     .requiredOption('--scope <scope>', '<provider>:<account>[:credits] · <provider> · *')
-    .requiredOption('--action <action>', 'demote|skip|tier_down|credits_deny|credits_allow|fallback:<n>|mode:<phase>')
+    .requiredOption('--action <action>', 'demote|skip|tier_down|credits_deny|credits_allow|fallback:<n>|mode:<phase>|land-budget:<seconds>|land-mode:inline|land-mode:fanout (landing scope: land-decide)')
     .requiredOption('--why <text>').option('--until <time>', 'ISO time or <n>m|h|d').option('--until-event <event>', 'reset:<provider>:<account>[,…]')
     .option('--crown <decision-id>', 'carry out a CEO decision (decisions ledger id) answered with the option naming «<action> <scope>» (mode:/fallback: alone) — ranks CEO').option('--json')
     .action(async (o: { scope: string; action: string; why: string; until?: string; untilEvent?: string; crown?: string; json?: boolean }) => {

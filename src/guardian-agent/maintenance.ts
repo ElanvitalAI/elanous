@@ -240,6 +240,8 @@ export interface MaintPorts {
   run(host: string, cmd: string): { ok: boolean; out: string };
   /** exact-PID orphan reap on the host (the reaper · registry · probation caps) → one line */
   reap?(host: string): string;
+  /** reclaim idle, clean, merged worktrees (dry until policy.apply) → one summary line */
+  reclaimWorktrees?(host: string, apply: boolean): string;
   digest(line: string): void;
   complete?(rotation: MaintWindowRotation): void;
 }
@@ -265,6 +267,10 @@ export function runMaintenanceTick(ports: MaintPorts, now: Date): { actions: Mai
       if (ports.reap) {
         try { steps.push({ id: 'orphans', ok: true, out: ports.reap(a.host), dry: false }); }
         catch (error) { steps.push({ id: 'orphans', ok: false, out: String(error).slice(0, 80), dry: false }); }
+      }
+      if (ports.reclaimWorktrees) {
+        try { steps.push({ id: 'worktree-reclaim', ok: true, out: ports.reclaimWorktrees(a.host, p.apply), dry: !p.apply }); }
+        catch (error) { steps.push({ id: 'worktree-reclaim', ok: false, out: String(error).slice(0, 80), dry: !p.apply }); }
       }
       if (ports.complete && steps.every(step => step.ok)) ports.save(a.host, { ...a.next, workSucceeded: true }, at);
     }

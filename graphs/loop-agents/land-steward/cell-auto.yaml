@@ -25,3 +25,7 @@ owner:
   body_line_keys: [자리, seat, owner, 담당]
 digest:
   to: OP
+# CELL-LINK-SWEEP-BUDGET (12-10): the sweep runs inside the land tick after the body (45-min goal deadline). Past this wall-clock
+# budget it stops, keeps the cursor at the last finished PR, and the next wake takes the rest.
+sweep:
+  budget_sec: 180

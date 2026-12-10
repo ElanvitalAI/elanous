@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "desktop/DESIGN-LIVE-PREVIEW-EVENT": {
+      "expect": "green",
+      "reason": "DESIGN-LIVE-PREVIEW-OVERLAY-2: a synthetic apply event reaches handlePreviewEvent and changes the target document.",
+      "greenSince": "2026-12-10 DESIGN-LIVE-PREVIEW-OVERLAY-2"
+    },
     "desktop/DESIGN-LIVE-PREVIEW-TOGGLE": {
       "expect": "green",
       "reason": "DESIGN-LIVE-PREVIEW-OVERLAY-1: applied patches change computed styles, toggle restores the original, revert removes the overlay.",

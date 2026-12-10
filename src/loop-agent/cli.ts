@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
-import { applyPolicyChange, CARD_ID_RE, kpiLine, listCards, loadCard, policySeats, HQ_POLICY_SEATS, type AgentCard } from './card.js';
+import { applyPolicyChange, CARD_ID_RE, cardsRoot, kpiLine, listCards, loadCard, policySeats, HQ_POLICY_SEATS, type AgentCard } from './card.js';
 import { AGENT_LEVELS, addLesson, agentHome, decideLesson, fileAgentMemory, grepMemory, recall, type AgentLevel } from './memory.js';
 import { BESPOKE_AGENTS, hasBody, loadBody, VOICE_DOORS } from './registry.js';
 import { livePorts, liveStateRoot, refreshHome } from './live.js';
@@ -20,6 +20,39 @@ const byOf = (by?: string): string => { const who = (by ?? process.env.ELANOUS_T
 function cardOrNull(id: string): AgentCard | null { try { return loadCard(id); } catch { return null; } }
 function supervisorOf(id: string, card: AgentCard | null): string { return card?.supervisor ?? (id === 'judge-butler' ? 'JUD' : 'OP'); }
 function mayDecide(id: string, card: AgentCard | null, by: string): boolean { return card ? policySeats(card).has(by) : new Set([supervisorOf(id, null), ...HQ_POLICY_SEATS]).has(by); }
+
+/** ELS-LOOP-AGENT-CHAT: the live wiring of the chat layer (repo agent.yaml · the llm-accounts pack ⊕ live overlay). */
+function liveChatDeps(id: string, card: AgentCard | null, stateRoot: string, now: Date): import('./chat-intents.js').ChatDeps {
+  const root = cardsRoot(); const dir = join(root, id); const supervisor = supervisorOf(id, card);
+  const { packPath, overlayPath } = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
+  return {
+    agent: id, mem: fileAgentMemory(stateRoot, id, supervisor), supervisor, now,
+    approvers: card ? policySeats(card) : new Set([supervisor, ...HQ_POLICY_SEATS]),
+    agentDir: existsSync(join(dir, 'agent.yaml')) ? dir : null, triggersDir: join(root, '..', 'triggers'),
+    agentOverlay: (require('./v3/agent-overlay.js') as typeof import('./v3/agent-overlay.js')).agentOverlayPath(stateRoot, id),
+    packPath: packPath(), overlayPath: overlayPath(),
+    afterPolicyWrite: () => {
+      const { selfCommand } = require('../els/channel-cli.js') as typeof import('../els/channel-cli.js');
+      const [cmd, ...pre] = selfCommand();
+      const r = spawnSync(cmd!, [...pre, 'loop', 'trigger', 'register', '--update'], { encoding: 'utf8', timeout: 60_000 });
+      return { ok: r.status === 0, line: (r.status === 0 ? r.stdout : `${r.stderr || r.error?.message || `exit ${r.status}`}`).trim().split('\n').pop() ?? '' };
+    },
+  };
+}
+
+/** AGENT-POLICY-OVERLAY: every v3 policy of an agent with its layer (null = no agent.yaml). */
+function agentPolicyLayers(id: string): { overlay: string | null; rows: Array<{ key: string; value: number; shipped: number | null; layer: 'agent.yaml' | 'overlay' }>; warnings: string[] } | null {
+  const { lintAgentDir } = require('./v3/agent-yaml.js') as typeof import('./v3/agent-yaml.js');
+  const { readFileSync } = require('node:fs') as typeof import('node:fs');
+  const { shippedPolicy } = require('./v3/agent-overlay.js') as typeof import('./v3/agent-overlay.js');
+  const root = cardsRoot(); const dir = join(root, id);
+  if (!existsSync(join(dir, 'agent.yaml'))) return null;
+  const r = lintAgentDir(dir, { triggersDir: join(root, '..', 'triggers') });
+  const text = readFileSync(join(dir, 'agent.yaml'), 'utf8');
+  const keys = new Set(r.overlay?.keys ?? []);
+  return { overlay: r.overlay?.path ?? null, warnings: r.warnings.filter(w => w.startsWith('overlay')),
+    rows: Object.entries(r.compiled?.policies ?? {}).map(([key, value]) => ({ key, value, shipped: shippedPolicy(text, key), layer: keys.has(key) ? 'overlay' as const : 'agent.yaml' as const })) };
+}
 
 /** A bespoke agent's own voice door (judge-butler · guardian): the same one JSON line in, the last reply line out. */
 function voiceDoor(argv: readonly string[], input: import('./channel.js').LoopVoiceInput): { text: string; evidence: readonly string[]; actions: readonly string[] } {
@@ -70,8 +103,8 @@ function planLines(p: import('./v3/smart.js').ShellPlan): string[] {
 
 async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts): Promise<void> {
   if (!CARD_ID_RE.test(id)) throw new Error(`bad loop agent id ${id}`);
-  const card = cardOrNull(id);
   const stateRoot = liveStateRoot();
+  const card = cardOrNull(id);
   const mem = fileAgentMemory(stateRoot, id, supervisorOf(id, card));
   const now = new Date();
   const needCard = (): AgentCard => { if (!card) throw new Error(`${id}: no v2 card graphs/loop-agents/${id}/goal.yaml${BESPOKE_AGENTS[id] ? ` — bespoke agent: ${BESPOKE_AGENTS[id]}` : ''}`); return card; };
@@ -103,6 +136,29 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       return;
     }
     case 'tick': {
+      // RUN-DOCTOR-ACT-ZERO: one tick per agent home, including a v3-only agent. The listed door used to return
+      // before the lock, so a second tick ran while the first still held the home (state.json read before write,
+      // the same hand lease taken twice). The skip is the same literal the v2 door prints.
+      // The lock is taken before the timeout policy: a held tick must skip in this process, not wait on the
+      // registry walk that derives the stale bound (RUN-DOCTOR-ACT-ZERO-1).
+      const tickLock = await import('../kit/tick-lock/locked-tick.js');
+      const home = agentHome(stateRoot, id);
+      const probe = new (await import('bun:sqlite')).Database(join(home, 'tick-lock.sqlite'));
+      let busy = false;
+      try { probe.exec('BEGIN IMMEDIATE'); } catch (error) { busy = (error as { code?: string }).code === 'SQLITE_BUSY'; if (!busy) throw error; }
+      finally { probe.close(); }
+      if (busy) {
+        const tick = { skipped: 'tick-running' as const };
+        print(tick, o.json, `${id} tick skipped because a tick is already running.`);
+        return;
+      }
+      const staleSec = (() => {
+        try {
+          const p = (require('../loops/trigger-launch.js') as typeof import('../loops/trigger-launch.js')).loadRunTimeoutPolicy();
+          return p.perGraph[`${id}-agent`] ?? p.perGraph[id] ?? p.defaultSec;
+        } catch { return undefined; }
+      })();
+      const tick = await tickLock.runLockedTick(home, async () => {
       if (!card) {
         // JUDGE-BUTLER-V3-LISTED: the shared v3 door — agent.yaml body.entry_node kind → its runner (the bespoke door is an alias)
         const v3 = await listedOf(id, stateRoot);
@@ -114,9 +170,18 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           const { lintAgentDir } = await import('./v3/agent-yaml.js');
           const { cardsRoot } = await import('./card.js');
           const compiled = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
-          if (!compiled) { const r = await run({ stateRoot, agentId: id }); print(r.summary, o.json, r.text); return; }
+          if (!compiled) { const r = await run({ stateRoot, agentId: id }); print(r.summary, o.json, r.text); return { at: new Date().toISOString() }; }
           const startedMs = Date.now();
-          const walked = await runAgentBody({ agentId: id, stateRoot, body: compiled.body });
+          // Consume the resident's queued recovery pick through the same real graph walk as a normal tick.
+          // A queued pick is effective only when the graph writes a fresh organ receipt.
+          const dec = compiled.elan?.contract ? await import('../kit/elan-resident/declared.js') : null;
+          const queued = dec ? (await import('../kit/elan-resident/pulse.js')).takePulseElanPicks(stateRoot, id, startedMs, 60) : [];
+          const walk = () => runAgentBody({ agentId: id, stateRoot, body: compiled.body });
+          const recovery = dec ? await dec.runListedGraphRefresh({ picks: queued, agentId: id,
+            graphOrgans: compiled.elan!.contract!.graphOrgans,
+            home: agentHome(stateRoot, id), nowMs: startedMs,
+            maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, walk }) : null;
+          const walked = recovery ? recovery.walked : await walk();
           // TC-SUPER-AGENT-TICK: the walk leaves one tick record (goal file) unless a node already wrote it this tick
           try { (await import('./v3/kind-runners.js')).writeWalkTickFile({ home: agentHome(stateRoot, id), agentId: id, level: v3.level, kpi: compiled.kpis[0], startedMs, now: new Date(), runs: walked.runs, failed: walked.failed }); } catch { /* the tick result still prints · the registry's goal deadline reports a missing file */ }
           // ELAN-JUDGE-REVIEW (대표 12-06 13:3x): a listed body with agent.yaml `elan:` (judge-butler) is a resident Elan — one organ pass after
@@ -129,9 +194,23 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
               const { supervisorSeat } = await import('./v3/agent-yaml.js');
               const existence = [compiled.soul.purpose, ...compiled.soul.serves.map(x => `섬기는 이: ${x}`), `목표: ${compiled.goal}`].filter(Boolean).join('\n');
               const seat = supervisorSeat(compiled.supervisor, 'OP', {}, compiled.address);
+              const tickNow = new Date();
+              const tickEntry = walked.runs.find(x => x.node === compiled.body.entry);
+              const tickSummary = tickEntry?.summary && typeof tickEntry.summary === 'object'
+                ? tickEntry.summary as { signed?: unknown[]; proposed?: unknown[]; expired?: unknown[]; freed?: unknown[] }
+                : null;
+              const didSignOrHandle = tickEntry?.outcome === 'ok' && !!tickSummary && (
+                (tickSummary.signed?.length ?? 0) + (tickSummary.proposed?.length ?? 0)
+                + (tickSummary.expired?.length ?? 0) + (tickSummary.freed?.length ?? 0) > 0
+              );
+              const actionIds = compiled.actions.map(a => a.id);
+              const actedMap = didSignOrHandle && actionIds.includes('yellow-green-sign')
+                ? { 'yellow-green-sign:self': tickNow.toISOString() }
+                : undefined;
               elanPass = await dec.runListedElan({
-                agentId: id, address: compiled.address, supervisor: seat, stateRoot, home: agentHome(stateRoot, id), now: new Date(),
-                spec: compiled.elan, kpis: compiled.kpis, actions: compiled.actions.map(a => a.id), ran: walked.runs,
+                agentId: id, address: compiled.address, supervisor: seat, stateRoot, home: agentHome(stateRoot, id), now: tickNow,
+                spec: compiled.elan, kpis: compiled.kpis, actions: actionIds, ran: walked.runs,
+                ...(actedMap ? { acted: actedMap } : {}),
                 maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, // not-policy: fallback = guardian's elan_kpi_max_age_min
                 deps: liveElanOrganDeps(id, stateRoot, existence),
                 post: (key, to, body) => {
@@ -149,7 +228,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
             ...Object.fromEntries(others.map(x => [x.node, x.summary ?? { error: x.error }])), ...(elanPass ? { elanOrgans: elanPass } : {}) }, o.json,
             [entry?.text ?? (entry?.error ? `${id} ${entry.node} error: ${entry.error}` : ''), ...others.map(x => x.text ?? `${x.node} error: ${x.error}`)].filter(Boolean).join('\n'));
           if (walked.failed) throw walked.failed;
-          return;
+          return { at: new Date().toISOString() };
         }
       }
       const c = needCard();
@@ -208,13 +287,8 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       // lock and every trigger run skipped as `ok` for 40 min. A holder older than this agent's run timeout (trigger-registry
       // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
       // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
-      const staleSec = (() => {
-        try {
-          const p = (require('../loops/trigger-launch.js') as typeof import('../loops/trigger-launch.js')).loadRunTimeoutPolicy();
-          return p.perGraph[`${id}-agent`] ?? p.perGraph[id] ?? p.defaultSec;
-        } catch { return undefined; }
-      })();
-      const tick = await (await import('../kit/tick-lock/locked-tick.js')).runLockedTick(agentHome(stateRoot, id), run, () => new Date(), {
+      return await run();
+      }, () => new Date(), {
         ...(staleSec ? { staleSec } : {}),
         onStale: (h) => {
           const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
@@ -222,7 +296,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           const key = `tick-stale-holder:${id}:${h.pid}:${h.startedAt}`;
           const store = m.openMsgStore(m.defaultMsgStorePath());
           try {
-            appendOnce(store, key, () => ({ from: c.address, to: 'GUARDIAN', kind: 'request', intent: 'request', refs: [`loop:${id}`, key],
+            appendOnce(store, key, () => ({ from: card?.address ?? supervisorOf(id, card), to: 'GUARDIAN', kind: 'request', intent: 'request', refs: [`loop:${id}`, key],
               body: `[${id}] tick 잠금 주인 pid ${h.pid} 가 ${Math.round(h.ageSec / 60)}분째(실행 한도 ${Math.round((staleSec ?? 0) / 60)}분 초과) 틱을 끝내지 못함 — 그 사이 트리거 실행은 모두 건너뜀. 정확한 pid(시작 ${h.startedAt}) 확인 후 처치` }));
           } finally { store.close(); }
         },
@@ -232,6 +306,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         if (tick.stale) process.exitCode = 1;
         return;
       }
+      if (!('level' in tick)) return;
       const r = tick;
       print(tick, o.json, [`${id} ${r.level} · ${tick.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.acted.length ? ` (${r.acted.join(', ')})` : ''}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → L0' : ''}${r.candidates.length ? ` · 교훈 후보 ${r.candidates.join(',')}` : ''}${r.error ? ` · error ${r.error}` : ''}`,
           ...(r.plan ? planLines(r.plan) : []), ...(r.learned?.promoted.length ? [`  배움(노하우): ${r.learned.promoted.join(', ')}`] : []), ...(r.retro ? [`  ${r.retro}`] : [])].join('\n'));
@@ -251,15 +326,30 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           if (!line) throw new Error('nothing to answer — --text "<말>" or one JSON line on stdin {loop, from, channel, text, refs, messageId}');
           input = ch.parseLoopVoiceInput(line, id);
         }
-        // GUARDIAN-V3-SMART: a bespoke agent (guardian · judge-butler) answers through its own door — the same JSON line in/out
-        if (!card && VOICE_DOORS[id]) reply = voiceDoor(VOICE_DOORS[id]!, input);
-        else {
-          const c = needCard();
+        if (!card && !VOICE_DOORS[id] && !existsSync(agentHome(stateRoot, id)) && !existsSync(join(cardsRoot(), id))) throw new Error(`no loop agent ${id} (eln loop agent list)`);
+        // ELS-LOOP-AGENT-CHAT: 기억해 · 정책 · 팩 · 승인/거절 · 왜 실패 — the same deterministic layer for every loop agent.
+        const chat = await import('./chat-intents.js');
+        const handled = chat.handleChat(input, liveChatDeps(id, card, stateRoot, now));
+        if (handled) reply = handled;
+        else if (card && hasBody(id)) {
           const { voiceAgent } = await import('./runtime.js');
-          const ports = livePorts(c, { stateRoot });
-          const def = (await import('./v3/supervisor.js')).supervisorDef(c);
+          const ports = livePorts(card, { stateRoot });
+          const def = (await import('./v3/supervisor.js')).supervisorDef(card);
           try { reply = ch.toLoopVoiceReply(await voiceAgent({ card: def.card, body: await loadBody(id, { stateRoot, card: def.card }), ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, ch.toVoiceMessage(input, now))); }
           finally { ports.close(); }
+        } else if (VOICE_DOORS[id]) {
+          // the door's own voice does not read the correction journal — hand it today's brief as context (data, not an order)
+          const { journalBrief } = await import('./journal.js');
+          const brief = journalBrief(mem.root, id, now).text.slice(0, 1_500);
+          reply = voiceDoor(VOICE_DOORS[id]!, { ...input, text: `${input.text}\n\n[참고 · 오늘 교정 일지 — 사실 자료]\n${brief}` });
+        }
+        else {
+          // no body and no door (land-steward …): facts only — the card, today's journal, what it knows.
+          const { journalBrief } = await import('./journal.js');
+          const brief = journalBrief(mem.root, id, now).text;
+          const rc = recall(mem, input.text, now, { mark: false });
+          reply = { text: [`[${card?.name ?? id}] ${card?.goal ?? ''}`.trim(), brief, ...(rc.knowhow.length ? [`아는 것: ${rc.knowhow.slice(0, 2).map(k => k.split('\n')[0]!.replace(/^##\s+/u, '')).join(' · ')}`] : []),
+            `(몸 없는 루프 — 사실만 답한다 · 판단은 L0 ${supervisorOf(id, card)} · 바꾸려면 «정책:» «팩:» «기억해:»)`].join('\n'), evidence: [`journal:${id}`], actions: [] };
         }
       } catch (e) { reply = { text: `[${id}] 목소리 실패 — ${e instanceof Error ? e.message : String(e)} · L0 ${supervisorOf(id, card)} 에 직접`, evidence: [], actions: [] }; process.exitCode = 1; }
       process.stdout.write(`${JSON.stringify(reply)}\n`);
@@ -385,8 +475,14 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       mem.setLevel(to as AgentLevel, by, o.reason ?? 'cli', now); console.log(`${id} → ${to}`); return;
     }
     case 'policy': {
+      if (!args.length) {
+        // v2 conversation knobs ⊕ (AGENT-POLICY-OVERLAY) the v3 policies with their layer: [agent.yaml] shipped · [overlay] live
+        const v3 = agentPolicyLayers(id);
+        print({ ...mem.policy(), ...(v3 ? { agentYaml: v3 } : {}) }, o.json, [JSON.stringify(mem.policy()),
+          ...(v3 ? [`agent.yaml policies${v3.overlay ? ` ⊕ overlay ${v3.overlay}` : ''}:`, ...v3.rows.map(r => `  ${r.key} = ${r.value} [${r.layer}]${r.layer === 'overlay' ? ` (설치본 ${r.shipped})` : ''}`), ...v3.warnings.map(w => `  ⚠ ${w}`)] : [])].join('\n'));
+        return;
+      }
       const c = needCard();
-      if (!args.length) { print(mem.policy(), o.json, JSON.stringify(mem.policy())); return; }
       const by = byOf(o.by);
       if (!policySeats(c).has(by)) throw new Error(`${by} 는 ${id} 의 L0·HQ 가 아니다`);
       const raw = args.slice(1).join(' ');
@@ -396,6 +492,33 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       mem.writePolicy(r.policy);
       mem.appendCase({ at: now.toISOString(), kind: 'policy', subject: args[0]!, why: `${JSON.stringify(value)} · ${o.reason ?? 'cli'}`, decidedBy: by, supervisedBy: c.supervisor });
       console.log(`${id} policy ${args[0]} = ${JSON.stringify(value)}`); return;
+    }
+    case 'overlay': {
+      // AGENT-POLICY-OVERLAY: show (the file) · diff (shipped → live, what a repo PR would carry) · rm <key> (the undo)
+      const sub = args[0] ?? 'show';
+      const { agentOverlayPath, overlayTextWith, readAgentOverlay, writeAgentOverlay } = await import('./v3/agent-overlay.js');
+      const path = agentOverlayPath(stateRoot, id);
+      const v3 = agentPolicyLayers(id);
+      if (sub === 'show') { const { readFileSync } = await import('node:fs'); print({ path, overlay: readAgentOverlay(path) }, o.json, existsSync(path) ? `${path}\n${readFileSync(path, 'utf8')}` : `${path}\n(오버레이 없음 — 설치본 agent.yaml 만)`); return; }
+      if (sub === 'diff') {
+        const rows = (v3?.rows ?? []).filter(r => r.layer === 'overlay');
+        print(rows, o.json, rows.length ? [`graphs/loop-agents/${id}/agent.yaml policies — 설치본 → 라이브 오버레이 (${path})`, ...rows.map(r => `-  ${r.key}: ${r.shipped}\n+  ${r.key}: ${r.value}`)].join('\n') : '(차이 없음)');
+        return;
+      }
+      if (sub === 'rm') {
+        const key = String(args[1] ?? '');
+        const by = byOf(o.by);
+        if (!mayDecide(id, card, by)) throw new Error(`${by} 는 ${id} 의 L0·HQ 가 아니다`);
+        const cur = readAgentOverlay(path);
+        if (!(key in cur.policies)) throw new Error(`${key}: 오버레이에 없다`);
+        writeAgentOverlay(path, overlayTextWith(path, key, undefined));
+        const { appendJournal } = await import('./journal.js');
+        const row = v3?.rows.find(r => r.key === key);
+        appendJournal(mem.root, [{ v: 1, at: now.toISOString(), agent: id, status: 'acted', action: 'overlay-rm', target: `policies.${key}`, what: `오버레이에서 ${key} 제거 → 설치본 ${row?.shipped ?? '?'} [agent.yaml]`, why: o.reason ?? 'cli', before: String(cur.policies[key]), after: String(row?.shipped ?? ''), evidence: [`file:${path}`], undo: `정책: ${key} ${row?.shipped ?? '?'} → ${cur.policies[key]}`, source: 'voice', by }]);
+        mem.appendCase({ at: now.toISOString(), kind: 'policy', subject: `overlay-rm:${key}`, why: `${cur.policies[key]} → shipped · ${o.reason ?? 'cli'}`, decidedBy: by, supervisedBy: supervisorOf(id, card) });
+        console.log(`${id} overlay: ${key} 제거 → 설치본 ${row?.shipped ?? '?'} (eln loop trigger register --update 로 반영)`); return;
+      }
+      throw new Error('overlay show | diff | rm <key>');
     }
     case 'proposal': {
       const c = needCard();
@@ -469,7 +592,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       }
       throw new Error('proposal ls | measure | approve|edit|reply|ignore <EP-id>');
     }
-    default: throw new Error(`unknown verb ${verb} — card|status|tick|voice|memory|knowhow|lesson|level|policy|proposal`);
+    default: throw new Error(`unknown verb ${verb} — card|status|tick|voice|memory|knowhow|lesson|level|policy|overlay|proposal`);
   }
 }
 
@@ -518,7 +641,7 @@ export function registerAgentCommands(loop: Command): void {
       } catch (e) { console.error(`loop body: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   loop.command('agent <id> [verb] [args...]')
-    .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|inbox [undo <run>]|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]`')
+    .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|inbox [undo <run>]|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]|overlay show|diff|rm <key>|proposal ls|measure|approve|edit|reply|ignore`')
     .option('--json').option('--all').option('--today').option('--since <when>').option('--by <seat>').option('--grep <q>').option('--reason <text>')
     .option('--title <t>').option('--situation <t>').option('--prescription <t>').option('--measure <cmd>').option('--kind <k>').option('--text <t>').option('--dry-run')
     .action(async (id: string, verb: string | undefined, args: string[], o: AgentOpts) => {
@@ -536,8 +659,8 @@ export function registerAgentCommands(loop: Command): void {
           const { lintSupervisor } = await import('./v3/supervisor.js');
           const root = (await import('./card.js')).cardsRoot();
           const ids = verb ? [verb] : readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
-          const rows = ids.map(a => { const r = lintSupervisor(a, root, { parity: true }); return { id: a, present: r.present, ok: r.ok, errors: r.errors, warnings: r.warnings }; });
-          print(rows, o.json, rows.map(r => !r.present ? `${r.id}\t— no agent.yaml (v2 card only)` : [`${r.id}\t${r.ok ? 'ok' : 'REFUSED'}`, ...r.errors.map(e => `  ✘ ${e}`), ...r.warnings.map(w => `  ⚠ ${w}`)].join('\n')).join('\n') || 'no agent.yaml under graphs/loop-agents');
+          const rows = ids.map(a => { const r = lintSupervisor(a, root, { parity: true }); return { id: a, present: r.present, ok: r.ok, errors: r.errors, warnings: r.warnings, overlay: r.overlay ?? null }; });
+          print(rows, o.json, rows.map(r => !r.present ? `${r.id}\t— no agent.yaml (v2 card only)` : [`${r.id}\t${r.ok ? 'ok' : 'REFUSED'}${r.overlay ? ` [overlay ${r.overlay.keys.join(',')}]` : ''}`, ...r.errors.map(e => `  ✘ ${e}`), ...r.warnings.map(w => `  ⚠ ${w}`)].join('\n')).join('\n') || 'no agent.yaml under graphs/loop-agents');
           if (rows.some(r => r.present && !r.ok) || (verb && !rows[0]?.present)) process.exitCode = 1;
           return;
         }
@@ -549,7 +672,7 @@ export function registerAgentCommands(loop: Command): void {
           const root = (await import('./card.js')).cardsRoot();
           const ids = verb ? [verb] : readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
           const rows = ids.map(a => {
-            const r = lintAgentDir(join(root, a), { triggersDir: join(root, '..', 'triggers') });
+            const r = lintAgentDir(join(root, a), { triggersDir: join(root, '..', 'triggers'), overlayPath: false }); // goal.yaml = the shipped file
             if (!r.ok || !r.compiled) return { id: a, wrote: false, why: `agent.yaml refused: ${r.errors.slice(0, 2).join(' · ')}` };
             const text = genGoalYaml(r.compiled);
             if (text === null) return { id: a, wrote: false, why: 'no card: block (not a v2-shell supervisor)' };

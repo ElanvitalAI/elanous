@@ -225,13 +225,35 @@ export interface LoopVoiceInput { readonly loop: string; readonly from: ChannelM
 export interface LoopVoiceReply { readonly text: string; readonly evidence?: readonly string[]; readonly actions?: readonly string[] }
 export type LoopVoiceAdapter = (input: LoopVoiceInput, signal: AbortSignal) => Promise<LoopVoiceReply>;
 
-/** The loop agents a message is for: its `loop:<id>` channel, and every `loop:<id>` named in `to`. Never the loop itself. */
-export function loopTargets(message: Pick<ChannelMessage, 'channel' | 'to' | 'from' | 'type'>): string[] {
+/** ELS-LOOP-AGENT-CHAT: a loop agent's own workspace channel — `ws:agent-<id>` talks to that agent like `loop:<id>`. */
+export const AGENT_WS_PREFIX = 'agent-';
+const MENTION_RE = /(?:^|[\s(,;])@(loop:)?([A-Za-z0-9._-]{1,64})/gu;
+
+/** `@loop:<id>` (always) and `@<id>` (only when `isVoice(id)` — so `@OP` stays a seat) anywhere in a body. */
+export function mentionedLoops(body: string, isVoice: (id: string) => boolean = () => false): string[] {
+  const out = new Set<string>();
+  for (const m of body.matchAll(MENTION_RE)) {
+    const id = m[2]!.replace(/[.]+$/u, '');
+    if (!id || !LOOP_ID_RE.test(id)) continue;
+    if (m[1] || isVoice(id)) out.add(id);
+  }
+  return [...out];
+}
+
+/** The loop agents a message is for: its `loop:<id>` / `ws:agent-<id>` channel, every `loop:<id>` named in `to`, and
+ *  (ELS-LOOP-AGENT-CHAT · a person or a pane, never a loop) every `@loop:<id>` in the body ⊕ every bare `@<id>` / `to` id
+ *  that has a voice. Never the loop itself — no loop↔loop ping-pong. */
+export function loopTargets(message: Pick<ChannelMessage, 'channel' | 'to' | 'from' | 'type'> & { readonly body?: string }, isVoice: (id: string) => boolean = () => false): string[] {
   if (message.type === 'system' || message.from.role === 'server') return [];
   const out = new Set<string>();
   const ref = parseChannelId(message.channel);
   if (ref?.kind === 'loop') out.add(ref.loop);
-  for (const t of message.to ?? []) if (t.startsWith('loop:') && LOOP_ID_RE.test(t.slice(5))) out.add(t.slice(5));
+  if (ref?.kind === 'ws' && ref.ws.startsWith(AGENT_WS_PREFIX) && LOOP_ID_RE.test(ref.ws.slice(AGENT_WS_PREFIX.length))) out.add(ref.ws.slice(AGENT_WS_PREFIX.length));
+  for (const t of message.to ?? []) {
+    if (t.startsWith('loop:') && LOOP_ID_RE.test(t.slice(5))) out.add(t.slice(5));
+    else if (message.from.role !== 'loop' && LOOP_ID_RE.test(t) && isVoice(t)) out.add(t);
+  }
+  if (message.from.role !== 'loop' && typeof message.body === 'string') for (const id of mentionedLoops(message.body, isVoice)) out.add(id);
   if (message.from.role === 'loop' && message.from.seat?.startsWith('loop:')) out.delete(message.from.seat.slice(5));
   return [...out];
 }
@@ -257,6 +279,9 @@ export interface ChannelHubOptions {
 }
 
 export const LOOP_VOICE_TIMEOUT_MS = 120_000;
+/** ELS-LOOP-AGENT-CHAT: how many (loop, message) pairs the hub remembers as asked — a post asks its loops right away, so a
+ *  key older than this many posts is never asked again anyway (출처: this PR · the server's memory stays bounded). */
+const ASKED_MEMORY = 5_000;
 const NO_VOICE_NOTICE = (loop: string): string => `loop:${loop} has no voice yet — the message is kept in this channel for it`;
 
 export interface ChannelHub {
@@ -284,6 +309,7 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
   const waiters = new Set<Waiter>();
   const listeners = new Set<(m: ChannelMessage) => void>();
   const file = (id: string, ext: string): string => join(options.dir, `${channelStem(id)}${ext}`);
+  const isVoice = (loop: string): boolean => { try { return !!options.loopVoice?.(loop); } catch { return false; } };
   const ensureDir = (): void => { mkdirSync(options.dir, { recursive: true, mode: 0o700 }); };
   const readLines = <T>(path: string): T[] => {
     if (!existsSync(path)) return [];
@@ -397,7 +423,7 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
         }
         const message = append(id, state, { type: draft.type, from, body, ...(to ? { to } : {}), ...(request.replyTo ? { replyTo: request.replyTo } : {}),
           ...(request.turn ? { turn: request.turn } : {}), ...(refs ? { refs } : {}), ...(caller.human ? { human: true as const } : {}) });
-        for (const loop of loopTargets(message)) askLoop(loop, id, message);
+        for (const loop of loopTargets(message, isVoice)) askLoop(loop, id, message);
         return ok({ id: message.id, seq: message.seq });
       }
       case 'loop-say': {
@@ -431,6 +457,19 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
           ensureDir();
           appendFileSync(file(id, '.acks.jsonl'), `${JSON.stringify({ id: request.id, by, at: now() })}\n`, { mode: 0o600 });
           state.acks.set(request.id, [...(state.acks.get(request.id) ?? []), by]);
+          // ELS-LOOP-AGENT-CHAT: acking a loop's proposal card (refs proposal:P-…) approves it — one visible «승인 P-…» line from
+          // the acker (the audit trail in the channel), answered by that loop's voice. A loop never approves by ack.
+          if (caller.role !== 'loop') {
+            const card = state.recent.find((m) => m.id === request.id) ?? readLines<ChannelMessage>(file(id, '.jsonl')).find((m) => m.id === request.id);
+            const pid = card?.from.role === 'loop' ? card.refs?.find((r) => /^proposal:P-[0-9a-f]{6}$/.test(r))?.slice('proposal:'.length) : undefined;
+            const loop = card?.from.seat?.startsWith('loop:') ? card.from.seat.slice(5) : undefined;
+            if (pid && loop && LOOP_ID_RE.test(loop)) {
+              const from: ChannelMessage['from'] = { role: caller.role, ...(caller.pane ? { pane: caller.pane } : {}), ...(caller.seat ? { seat: caller.seat } : {}) };
+              const approval = append(id, state, { type: 'say', from, body: `승인 ${pid} (ack)`, replyTo: request.id, refs: [`proposal:${pid}`], ...(caller.human ? { human: true as const } : {}) });
+              askLoop(loop, id, approval);
+              return ok({ id: request.id, by, approval: approval.id });
+            }
+          }
         }
         return ok({ id: request.id, by });
       }
@@ -472,7 +511,13 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
   const silentNoticed = new Set<string>();
   const aborts = new Set<AbortController>();
   let disposed = false;
+  /** ELS-LOOP-AGENT-CHAT: one answer per (loop, message) — a mention plus a `to` naming the same loop is one voice call. */
+  const asked = new Set<string>();
   function askLoop(loop: string, channelId: string, message: ChannelMessage): void {
+    const askKey = `${loop}\u0000${message.id}`;
+    if (asked.has(askKey)) return;
+    asked.add(askKey);
+    if (asked.size > ASKED_MEMORY) asked.delete(asked.values().next().value!); // bounded: the oldest key leaves first
     const run = async (): Promise<void> => {
       if (disposed) return;
       const state = load(channelId);
@@ -508,7 +553,8 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
         append(channelId, state, { type: 'answer', from: loopFrom, body: text, replyTo: message.id, ...(refs.length ? { refs } : {}) });
       } catch (error) {
         if (disposed) return;
-        append(channelId, state, { type: 'system', from: { role: 'server' }, body: `loop:${loop} voice failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`, replyTo: message.id, refs: [`loop:${loop}`] });
+        // ELS-LOOP-AGENT-CHAT: the person sees «못 답함: <reason>» threaded under the message (timeout · crash · no reply line).
+        append(channelId, state, { type: 'system', from: { role: 'server' }, body: `loop:${loop} 못 답함: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`, replyTo: message.id, refs: [`loop:${loop}`] });
       } finally { clearTimer(timer); aborts.delete(abort); }
     };
     const next = (loopChains.get(loop) ?? Promise.resolve()).then(run, run);

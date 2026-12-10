@@ -78,34 +78,230 @@ const railBrowser = () => host.querySelector<HTMLButtonElement>('[data-elanous-r
 /** The desktop main answers over the cells wire (apps/desktop/src/cell-host.ts): the browser view is open and docked. */
 const mainReportsBrowserOpen = () => window.dispatchEvent(new CustomEvent('elanous:cells-native', { detail: { browser: { open: true, poppedOut: false, driving: false, title: 'Example' }, files: { open: false } } }));
 
-test('rail «Browser» on the chat page: Chat mode → Terminal mode, one «open browser» line, then the docked browser cell takes the focus; in Terminal mode it only focuses', async () => {
+const full = () => host.querySelector('[data-desktop-space]')?.getAttribute('data-desktop-full') ?? null;
+const back = () => host.querySelector<HTMLButtonElement>('[data-el="desktop.browser-full.back"]');
+const conversationHidden = () => host.querySelector('section[aria-label="Conversation"]')?.hasAttribute('hidden');
+const cellRole = (id: string) => host.querySelector(`[data-cell="${id}"]`)?.getAttribute('data-cell-role');
+const lastRects = () => { const r = [...lines].reverse().find((l) => l.startsWith('rects ')); return r ? JSON.parse(r.slice('rects '.length)) as { browser: unknown; files: unknown } : null; };
+const mainReports = (browser: { open: boolean; poppedOut?: boolean; title?: string }) => window.dispatchEvent(new CustomEvent('elanous:cells-native', {
+  detail: { browser: { open: browser.open, poppedOut: browser.poppedOut ?? false, driving: false, title: browser.title ?? '' }, files: { open: false } } }));
+
+// DESKTOP-BROWSER-FULL (polish goal · Figma 13:45 · 11:75) — the rail's 🌐 fills the window with the browser alone, over the mode.
+test('rail «Browser» in Chat mode: the browser alone fills the window (one «open browser» line), Back returns to Chat with the cells as they were', async () => {
   await mountChatPage();
   expect(mode()).toBe('chat');
+  expect(full()).toBeNull();
   expect(railBrowser()).not.toBeNull();
-  expect(lines.filter((line) => line === 'open browser')).toEqual([]);
 
-  // Chat mode: the real rail button.
   await act(async () => { railBrowser()!.click(); });
   expect(pushes).toEqual([]); // already on the cells page: no navigation
-  expect(mode()).toBe('terminal');
-  expect(lines.filter((line) => line === 'open browser')).toEqual(['open browser']);
-  expect(lines.filter((line) => line === 'hello' || line === 'open browser')).toEqual(['hello', 'open browser']); // main ignores «open» before the hello
+  expect(mode()).toBe('chat'); // the mode underneath is kept
+  expect(full()).toBe('browser');
+  expect(conversationHidden()).toBe(true);
+  expect(host.querySelector('[data-desktop-list]')).toBeNull(); // no side list while full
+  expect(lines.filter((line) => line === 'hello' || line === 'open browser')).toEqual(['hello', 'open browser']);
   expect(window.sessionStorage.getItem('elanous.cells.rail-browser')).toBeNull(); // the one-shot request is taken
 
-  await act(async () => { mainReportsBrowserOpen(); });
-  expect(browserCell()).not.toBeNull();
-  expect(focusedCell()).toBe('browser-main');
+  // Main answers: the browser is open — it is the only placed cell, the terminal stays mounted but has no slot.
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  expect(cellRole('browser-main')).toBe('focus');
+  expect(cellRole('term-cell')).toBe('absent');
+  expect(host.querySelector('[data-el="desktop.browser-full.title"]')?.textContent).toBe('Example');
+  expect(host.querySelector('[data-cell="browser-main"] [data-cell-native="browser"]')?.getAttribute('data-cell-native-placed')).toBe('true');
   expect(lines.filter((line) => line === 'open browser')).toEqual(['open browser']);
 
-  // Terminal mode, browser docked, the focus on the terminal: the same click only focuses the browser (no mode change, no line).
+  // Back: Chat mode as before, the browser view steps away (rects none) but stays open (its tabs are kept by main).
+  await act(async () => { back()!.click(); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('chat');
+  expect(conversationHidden()).toBe(false);
+  expect(lastRects()).toEqual({ browser: null, files: null });
+  expect(lines.filter((line) => line.startsWith('close') || line === 'popout')).toEqual([]);
+});
+
+test('rail «Browser» in Terminal mode: full view, then the rail-free Back returns to Terminal with the same focus; a second rail click reopens nothing', async () => {
+  await mountChatPage();
   await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
   expect(mode()).toBe('terminal');
   expect(focusedCell()).toBe('term-cell');
-  const before = lines.length;
 
   await act(async () => { railBrowser()!.click(); });
-  expect(mode()).toBe('terminal');
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  expect(full()).toBe('browser');
   expect(focusedCell()).toBe('browser-main');
-  expect(lines.slice(before).filter((line) => line === 'open browser')).toEqual([]);
-  expect(lines.filter((line) => line === 'open browser')).toEqual(['open browser']);
+  expect(back()?.textContent).toContain('Terminal');
+
+  await act(async () => { back()!.click(); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('terminal');
+  expect(focusedCell()).toBe('term-cell'); // the layout came back as it was (focus kept)
+  expect(browserCell()).not.toBeNull(); // the same browser, now a cell of the strip (tabs kept)
+
+  // Again: the browser is already a docked cell → full view with no new «open browser» line.
+  const opens = lines.filter((line) => line === 'open browser').length;
+  await act(async () => { railBrowser()!.click(); });
+  expect(full()).toBe('browser');
+  expect(lines.filter((line) => line === 'open browser').length).toBe(opens);
+  // The mode selector (Ctrl+` · the rail's Chat/Terminal) also ends the full view.
+  await act(async () => { window.dispatchEvent(new CustomEvent('elanous:select-desktop-mode', { detail: 'terminal' })); });
+  expect(full()).toBeNull();
+  expect(focusedCell()).toBe('term-cell');
+
+  // Re-entered with the browser docked, main sends no new «open» report: closing still ends it …
+  await act(async () => { railBrowser()!.click(); });
+  expect(full()).toBe('browser');
+  await act(async () => { mainReports({ open: false }); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('terminal');
+  expect(focusedCell()).toBe('term-cell');
+  // … and so does popping out (browser docked again first).
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  await act(async () => { railBrowser()!.click(); });
+  expect(full()).toBe('browser');
+  await act(async () => { mainReports({ open: true, poppedOut: true, title: 'Example' }); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('terminal');
+});
+
+test('edges: an empty browser fills the window as «New tab»; main\'s first «closed» answer does not end it; closing (⌘⇧B / ✕) or popping out after it showed returns to the mode', async () => {
+  await mountChatPage();
+  await act(async () => { railBrowser()!.click(); });
+  // Main's answer to the hello can still say «closed» while it opens the browser: stay full, show the empty tab.
+  await act(async () => { mainReports({ open: false }); });
+  expect(full()).toBe('browser');
+  expect(host.querySelector('[data-cell="browser-main"] [data-cell-native="browser"]')?.textContent).toBe('New tab');
+  expect(host.querySelector('[data-el="desktop.browser-full.title"]')?.textContent).toBe('New tab');
+  await act(async () => { mainReports({ open: true }); });
+  expect(full()).toBe('browser');
+  // ⌘⇧B closes the browser: nothing to fill the window with → back to Chat.
+  await act(async () => { mainReports({ open: false }); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('chat');
+
+  // Pop-out (⇧⌘O) after it showed: back to the mode as well.
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  expect(full()).toBe('browser');
+  await act(async () => { mainReports({ open: true, poppedOut: true, title: 'Example' }); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('chat');
+});
+
+test('edge: Back before the browser arrives — its late «open» answer joins the strip and never takes the focus of the mode returned to', async () => {
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  expect(focusedCell()).toBe('term-cell');
+  await act(async () => { railBrowser()!.click(); });
+  expect(full()).toBe('browser');
+  await act(async () => { back()!.click(); });
+  expect(full()).toBeNull();
+  expect(mode()).toBe('terminal');
+  // Main's answer to this request arrives late (a main that answers by id · an older main keeps no focus · r7).
+  const id = lines.filter((line) => line.startsWith('request ')).at(-1)!.slice('request '.length);
+  await act(async () => { window.dispatchEvent(new CustomEvent('elanous:cells-native', { detail: { browser: { open: true, poppedOut: false, driving: false, title: 'Example', answered: id }, files: { open: false } } })); });
+  expect(full()).toBeNull();
+  expect(focusedCell()).toBe('term-cell');
+  expect(browserCell()).not.toBeNull();
+  expect(cellRole('browser-main')).toMatch(/^strip-/);
+  // After that one answer the browser behaves as before: the cells' own Browser opening rules are unchanged.
+  await act(async () => { mainReports({ open: false }); });
+  expect(browserCell()).toBeNull();
+});
+
+test('edge: rail → Back → main says closed → the cells\' own Browser button opens it: the normal focus rule is back (the browser takes the focus)', async () => {
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { back()!.click(); });
+  await act(async () => { mainReports({ open: false }); });
+  expect(focusedCell()).toBe('term-cell');
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="Open the browser"]');
+  expect(button).not.toBeNull();
+  await act(async () => { button!.click(); });
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  expect(full()).toBeNull();
+  expect(focusedCell()).toBe('browser-main');
+});
+
+test('edge (older main · no request ids · Terra #44174 r7): no focus is kept for the request — a later open follows the normal focus rule', async () => {
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { back()!.click(); });
+  await act(async () => { mainReports({ open: false }); });
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  expect(focusedCell()).toBe('browser-main');
+});
+
+// Terra #44174 r5 — a main that numbers requests: the full view's request ends only with main's answer to IT.
+const mainReportsNumbered = (open: boolean, answered: string) => window.dispatchEvent(new CustomEvent('elanous:cells-native', {
+  detail: { browser: { open, poppedOut: false, driving: false, title: open ? 'Example' : '', answered }, files: { open: false } } }));
+
+test('edge (numbered main): rail → Back → two «closed» reports before the late «open» answer — the answer never takes the terminal focus', async () => {
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  expect(focusedCell()).toBe('term-cell');
+  await act(async () => { railBrowser()!.click(); });
+  // The request is numbered before «open browser».
+  const sent = lines.filter((line) => line.startsWith('request ') || line === 'open browser');
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toMatch(/^request [A-Za-z0-9-]+$/);
+  expect(sent[1]).toBe('open browser');
+  const id = sent[0]!.slice('request '.length);
+  await act(async () => { back()!.click(); });
+  await act(async () => { mainReportsNumbered(false, ''); });
+  await act(async () => { mainReportsNumbered(false, ''); });
+  await act(async () => { mainReportsNumbered(true, id); });
+  expect(full()).toBeNull();
+  expect(focusedCell()).toBe('term-cell');
+  expect(cellRole('browser-main')).toMatch(/^strip-/);
+});
+
+test('edge (numbered main): rail → Back → closed twice → a browser the person opens (⌘⇧B · not this request) follows the normal focus rule', async () => {
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { back()!.click(); });
+  await act(async () => { mainReportsNumbered(false, ''); });
+  await act(async () => { mainReportsNumbered(false, ''); });
+  await act(async () => { mainReportsNumbered(true, ''); });
+  expect(focusedCell()).toBe('browser-main');
+});
+
+test('edge (Terra #44174 r6 ② · #44220): a new page never takes the previous page\'s answer for its own request', async () => {
+  await mountChatPage();
+  await act(async () => { railBrowser()!.click(); });
+  const first = lines.filter((line) => line.startsWith('request ')).at(-1)!.slice('request '.length);
+  // The page goes away (route change · reload) with main's answer to its request on record.
+  await act(async () => { root.unmount(); });
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(host);
+  lines = [];
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  await act(async () => { railBrowser()!.click(); });
+  const second = lines.filter((line) => line.startsWith('request ')).at(-1)!.slice('request '.length);
+  expect(second).not.toBe(first);
+  await act(async () => { back()!.click(); });
+  // A report still carrying the old page's answer is not this request's answer: the request stays (the next answer is kept).
+  await act(async () => { mainReportsNumbered(false, first); });
+  await act(async () => { mainReportsNumbered(true, second); });
+  expect(focusedCell()).toBe('term-cell');
+});
+
+test('edge (Terra #44174 r8): a second rail request before the first answer gets its own id; both late answers keep the terminal focus', async () => {
+  await mountChatPage();
+  await act(async () => { window.dispatchEvent(new CustomEvent(FOCUS_CELL_EVENT, { detail: { sessionId: 'rail-term' } })); });
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { back()!.click(); });
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { back()!.click(); });
+  const ids = lines.filter((line) => line.startsWith('request ')).map((line) => line.slice('request '.length));
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  await act(async () => { mainReportsNumbered(true, ids[0]!); });
+  expect(focusedCell()).toBe('term-cell');
+  await act(async () => { mainReportsNumbered(false, ''); });
+  await act(async () => { mainReportsNumbered(true, ids[1]!); });
+  expect(focusedCell()).toBe('term-cell');
 });

@@ -45,7 +45,7 @@ wake:
     - 내 앞 새 우편·✋(초인종 {stateRoot}/msg/inbox/COS.bell · LOOP-TAB-PARITY — 탭이 물으면 다음 틱이 바로 읽고 답한다)
     - 5분마다 (max_wait)
   max_wait_min: 5
-heartbeat_every_min: 5
+heartbeat_every_min: 12
 voice:
   per_hour_max: 6
   role: coordinator
@@ -85,7 +85,7 @@ policies:
   stage_balance_breaches_max: 0
   cooldown_min: 2
   escalate_after_min: 30
-  heartbeat_every_min: 5
+  heartbeat_every_min: 12
   subject_lost_ticks: 3
   act_grace_min: 0
   lesson_repeat_min: 3

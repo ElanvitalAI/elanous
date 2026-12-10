@@ -858,9 +858,13 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
 
   // 설치본 전환 RFC 0b — 키는 launchd plist 가 아니라 키 캐시에서(캐시 우선 · 자식도 물려받는다). 값은 안 찍고 «이름만».
   if (!opts.detachForTesting) {
-    const { hydrateEnvFromKeyCache } = await import('../config.js');
-    const filled = hydrateEnvFromKeyCache();
-    debug.log('nexus.boot', 'env-keys-from-cache', { filled });
+    // DESKTOP-HUB-KEY-NOT-BRAIN ⊕ DESKTOP-CODE-BRAIN-PROVIDER — key cache, then the vault keys of «Connect your AI» ⊕ the brain
+    // route: the same judgment the CLI makes (boot-vault-keys.ts nexusBrainBoot → onboarding/brain-route.ts loadBrainKeys)
+    const { nexusBrainBoot } = await import('./boot-vault-keys.js');
+    const brain = await nexusBrainBoot(process.env);
+    debug.log('nexus.boot', 'env-keys-from-cache', { filled: brain.cache });
+    debug.log('nexus.boot', 'env-keys-from-vault', { filled: brain.vault });
+    debug.log('nexus.boot', 'brain-route', brain.healed ?? { changed: false });
   }
 
   const headless = resolveHeadlessMode({ ...(opts.headless !== undefined ? { headless: opts.headless } : {}) });

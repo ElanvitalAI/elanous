@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/GATE-DESK-LANES": { "expect": "green", "reason": "Docs use express capacity and borrow standard on host loss.", "greenSince": "GATE-DESK-LANES" }
+  }
+}

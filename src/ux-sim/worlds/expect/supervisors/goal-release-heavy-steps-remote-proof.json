@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-HEAVY-STEPS-REMOTE-PROOF": {
+      "expect": "green",
+      "reason": "RELEASE-HEAVY-STEPS-REMOTE: heavy steps pick a fresh-mirror ledger host, skip a stale mirror, fail over after infra, and alarm when HQ is the last resort.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

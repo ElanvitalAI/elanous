@@ -1,0 +1,26 @@
+# L-ORPHAN-SIM-CHILD — 시뮬 장면의 detached 자식이 러너 사망 뒤 고아로 남아 호스트 부하를 끌어올림
+schema: recipe/1
+id: L-ORPHAN-SIM-CHILD
+title: "고아 시뮬·worktree bun 수백 개 — 호스트 load 폭주"
+signals:
+  - { source: log, match: "orphan-sim-child" }
+  - { source: log, match: "host-census" }
+  - { source: log, match: "kernel.scene-children-reaped" }
+  - { source: log, match: "scene-respawn-sidecar" }
+  - { source: log, match: "hq lease status" }
+words: ["고아", "orphan", "사이드카", "sidecar", "host load", "부하", "bun 수", "census", "프로세스 그룹"]
+check:
+  - "eln loop guardian world"
+  - "eln logs --grep host-census --since 1h"
+device:
+  state: present
+  name: "수호자 T-killer orphan-sim-child 표적 ⊕ 호스트별 bun census 경보 (GUARDIAN-ORPHAN-SWEEP #45097) · 장면 자식 = 러너 프로세스 그룹 ⊕ detached lint (#45100) · 사이드카 자기 종료 ⊕ remote-hand holder TTL (#45091)"
+  evidence: "src/kit/immune/t-killer.ts"
+manual:
+  - "호스트 load 가 코어 수를 넘으면 bun/node 수를 센다 — ppid 1 ⊕ /tmp/simkit · worktree 경로 ⊕ 60분 초과면 정확 PID 로 TERM→KILL (이름 매칭 일괄 종료 금지)"
+  - "정리 뒤 load 가 내려왔는지 다시 잰다 — 그대로면 콜드 스타트 반복 호출(hq lease status 등)을 본다"
+owner: "GUARDIAN"
+lesson: "detached 자식의 정리를 장면 finally 에 맡기면 러너가 죽을 때 고아가 된다 — 그룹으로 등록하고 수호자가 센다"
+source:
+  date: "2026-12-10"
+  refs: ["#45091", "#45097", "#45100"]

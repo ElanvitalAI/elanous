@@ -13,6 +13,7 @@ kinds:
     dedupe: [pr, head]         # same PR at the same head = the same job (a new head opens a new one)
     lane: pregate              # guardian route purpose (kit/resource-facts ROUTE_PURPOSES · local first, HQ never)
     slots: 1
+    express: { slots: 1, paths: [docs/, src/ux-sim/worlds/, src/ux-sim/sim-world/] }
     timeout_min: 15            # remote light pregate cap (diff-check · focused · changed-tsc)
     priority: 2                # ahead of e4-evidence (3) and sim-scene (4) — unblocks both landing and judging
     min_share: 1
@@ -30,6 +31,17 @@ kinds:
     min_share: 4               # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09 22:5x · queue 140 · running 0–1): pregate (2) took every shared host slot
                                # past one pr-facts launch a pass — the judge lane starved with room 10. ~1-min runs · 4 a pass keeps the butler fed.
     retry_after_min: 60
+    max_attempts: 2
+    host_registry: true
+    infra_requeue: true
+  land-facts:                  # LAND-DECIDE-FANOUT: PR-level landing fact collection (fleet and HQ hosts excluded via land-train decide policy)
+    dedupe: [pr, head, fp]     # same PR at the same head and input fingerprint = one fact job
+    lane: test-run
+    slots: 1
+    timeout_min: 10
+    priority: 1.5              # runs ahead of evidence and scenes so landing decide reduces fast
+    min_share: 1
+    retry_after_min: 0         # failed fact job retries immediately on another healthy host
     max_attempts: 2
     host_registry: true
     infra_requeue: true
@@ -132,6 +144,10 @@ desk:
                                # Only kinds with infra_requeue: true (measuring runs) — land-run / land-finisher re-decide from the PR.
   infra_requeue_window_min: 60 # only infra outcomes that ended this recently (an old head's dead job is not revived on deploy).
                                # Source: 60 = 4 × the pregate-light timeout_min 15.
+  avoid_soft_after_min: 15     # GATE-DESK-AVOID-SOFT (OP 12-10 08:1x KST · 9 pregate-light «avoid-only-room» · room on avoided hosts only):
+                               # avoid_hosts is a preference — a job queued this long runs on an avoided host with room.
+                               # Source: 15 = the pregate-light timeout_min (one run's worth of waiting for a non-avoided slot).
+  avoid_hard_strikes: 2        # …but a host this job failed on this many times (params.avoid_log) stays out (대표-less OP rule «연속 실패 2회»).
 # VM-ROLES 12-02 (대표 «VM 은 평소 잘 안 켬 · 로컬 서버 내에서 소화»): default rooms are local (gate = minim5·msb1 · evidence/sim =
 # minih·mbp — resource-facts policy roles); a cloud VM joins a lane only as overflow through this scale contract.
 # GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6 · src/kit/gate-desk/capacity.ts) — the desk ⇄ guardian scale contract. The desk
@@ -142,6 +158,7 @@ capacity:
   target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ queued × est × slots / target) − room − running)
     pregate-light: 10
     pr-facts: 10
+    land-facts: 5
     e4-evidence: 15
     sim-scene: 20
     phase-dryrun: 20
@@ -149,6 +166,7 @@ capacity:
   est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
     pregate-light: 5
     pr-facts: 1
+    land-facts: 1
     e4-evidence: 5
     sim-scene: 10
     phase-dryrun: 10

@@ -23,22 +23,29 @@
  *       row's why (it pulls before its next push). Before: 18 rows · 3 PRs · 6 `transient` each on one head (12-01 ledger).
  *    ⑤ semantic conflict → one rework case to the writer seat (kit/incident · domain repair-lane) · no writer → DSP.
  *    ⑥ max_failures failed repairs on the same PR·head → «unrepairable»: the land graph skips that head (no slot, no re-record).
+ *    ⑦ REPAIR-LANE-STOP-AFTER-N (OP 12-10 15:3x · landing audit #1 «repair-lane-conflict» 22–33/h for hours: PRs 1000+ commits
+ *       behind main re-tried every time the engine hash moved, which re-opened their stale `rework` rows): needs_rebuild_after
+ *       attempts that ended rework / red / failed on one PR·head — counted across engine hashes — → «needs-rebuild»: off the
+ *       repair lane and the land line for good on that head · one PR comment (rebuild on a new branch or close · fleet XS8) ·
+ *       the hq-lane line parked `needs-rebuild` · a new head resets the count (the key is PR·head).
  * R&R: the land line's A = train-manager · the repair lane is its R (graphs/landing/landing-heal.yaml).
  * 세 얼굴: 관측 = <stateRoot>/land-graph/repair-lane.jsonl ⊕ the situation line «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» /
  * 판단 근거 = each row's result · why · resolved rules · receipt verdict / 수복과 인계 = the repair push (the land graph lands the new
  * head on its kept or focused receipt) · the rework case ladder (writer → coordinator → eln OP) · unrepairable = off the land line.
  */
 import { createHash } from 'node:crypto';
+import { debug } from '../../debug/log.js';
 import { checkConcurrentDefinitions, concurrentDefinitionCard } from './semantic-guard.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
-import { SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
+import { gitAt, SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
 import type { FileConflict, LadderResult } from './conflict-ladder.js';
 import { receiptDeltaFacts } from './delta.js';
 import { mergeValue } from './registry-merge.js';
 import { handBusy, refreshSync, type SmartMergeRequest } from './api.js';
+import { readRepairCellClaims, type FleetBatchLiveness, type RepairCellClaim } from '../../worker/assign.js';
 
 // ── policy (policy.yaml `repair_lane:`) ─────────────────────────────────────────────────────────────────────────────
 
@@ -49,6 +56,8 @@ export interface RepairPolicy {
    *  current head is enough (12-01 14:37: 43 of 48 merge-conflict refusals never entered the lane at refusals_min 2). */
   readonly refusalsMinByClass: Readonly<Record<string, number>>;
   readonly perTickMax: number; readonly maxFailures: number;
+  /** REPAIR-LANE-STOP-AFTER-N: attempts ending rework / red / failed on one PR·head (any engine hash) → needs-rebuild. */
+  readonly needsRebuildAfter?: number;
   readonly takeMain: readonly string[]; readonly mainDeletionWins: readonly string[];
   readonly mainWinsKeys: Readonly<Record<string, readonly string[]>>;
   readonly generators: readonly Generator[]; readonly fix: readonly (readonly string[])[];
@@ -97,6 +106,8 @@ export function smartMergeEngineHash(opts?: { policyPath?: string; policyText?: 
   if (isDefault) cachedEngineHash = digest;
   return digest;
 }
+/** policy.yaml `repair_lane.needs_rebuild_after` when the key is absent (an older policy file). */
+export const NEEDS_REBUILD_AFTER_DEFAULT = 3;
 const posInt = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
 const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every(x => typeof x === 'string' && x.length > 0) ? v as string[] : null);
 /** The `repair_lane:` section · null = missing / malformed (the lane then does nothing — fail-closed). */
@@ -120,12 +131,14 @@ export function parseRepairPolicy(text: string): RepairPolicy | null {
     }
     const fix: string[][] = [];
     for (const f of r.fix ?? []) { const a = strs(f); if (!a) return null; fix.push(a); }
+    const needsRebuildAfter = r.needs_rebuild_after === undefined ? NEEDS_REBUILD_AFTER_DEFAULT : posInt(r.needs_rebuild_after);
+    if (!needsRebuildAfter) return null;
     const refusalsMinByClass: Record<string, number> = {};
     for (const [cls, n] of Object.entries(r.refusals_min_by_class ?? {})) { const v = posInt(n); if (!v) return null; refusalsMinByClass[cls] = v; }
     const rf = doc?.registry_files;
     const registryPaths = Array.isArray(rf?.paths) ? rf.paths.map(String).filter(Boolean) : undefined;
     const registryListKeys = Array.isArray(rf?.list_keys) ? rf.list_keys.map(String).filter(Boolean) : undefined;
-    return { refusalsMin, refusalsMinByClass, windowH, staleBehind, perTickMax, maxFailures, takeMain, mainDeletionWins, mainWinsKeys, generators, fix,
+    return { refusalsMin, refusalsMinByClass, windowH, staleBehind, perTickMax, maxFailures, needsRebuildAfter, takeMain, mainDeletionWins, mainWinsKeys, generators, fix,
       parallel, landWaitAlarmPerCap, focusedRoute: r.focused_route.trim(),
       reworkOwnerFallback: typeof r.rework_owner_fallback === 'string' && r.rework_owner_fallback.trim() ? r.rework_owner_fallback.trim() : 'DSP',
       ...(registryPaths ? { registryPaths } : {}),
@@ -263,7 +276,8 @@ export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focus
 
 /** `vanished` = after a main merge the PR's own diff is empty or whitespace-only (its content already on main) — never repaired:
  *  one case to the writer (close recommended · the lane never closes a PR: irreversible). */
-export type RepairResultKind = 'repaired' | 'up-to-date' | 'rework' | 'red' | 'failed' | 'transient' | 'vanished';
+/** `needs-rebuild` = the lane's one-time notice row on a PR·head it gave up on (REPAIR-LANE-STOP-AFTER-N · never a repair outcome). */
+export type RepairResultKind = 'repaired' | 'up-to-date' | 'rework' | 'red' | 'failed' | 'transient' | 'vanished' | 'needs-rebuild';
 export interface RepairOutcome {
   pr: number; head: string; result: RepairResultKind; why: string;
   newHead?: string; receipt?: Receipt; resolved?: string[]; smart?: string;
@@ -276,8 +290,22 @@ export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | '
   // REPAIR-DIRTY-WORKTREE-ISOLATE: the hand's tree is only READ (named in the why) — the refresh below never waits on it.
   const hand = (() => { try { return (req.handBusyCheck ?? (() => handBusy(req.repo, req.branch, req.head.toLowerCase(), req.gitFor)))(); } catch { return null; } })();
   const isolated = hand ? ` · ${hand} — left untouched, repaired in an isolated worktree from the remote head (the hand pulls before its next push)` : '';
-  const r = refreshSync({ ...req, handBusyCheck: () => null, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
+  let timedOut: { operation: 'fetch' | 'worktree'; why: string } | undefined;
+  const gitFor = (cwd: string): GitRun => {
+    const run = (req.gitFor ?? gitAt)(cwd);
+    return (args, opts) => {
+      const result = run(args, opts);
+      const operation = args[0] === 'fetch' ? 'fetch' : args[0] === 'worktree' && args[1] === 'add' ? 'worktree' : undefined;
+      if (operation) timedOut = result.timedOut ? { operation, why: result.stderr } : undefined;
+      return result;
+    };
+  };
+  const r = refreshSync({ ...req, gitFor, handBusyCheck: () => null, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
   const base = { pr: req.pr, head: req.head, smart: r.result };
+  if (r.result === 'error' && timedOut && ((timedOut.operation === 'fetch' && r.why.startsWith('fetch failed:')) || (timedOut.operation === 'worktree' && r.why === 'worktree add failed'))) {
+    try { debug.log('repair-lane', 'transient', { pr: req.pr, operation: timedOut.operation, why: timedOut.why, next: 'retry next tick' }); } catch { /* logging must not change repair */ }
+    return { ...base, result: 'transient', why: timedOut.why };
+  }
   switch (r.result) {
     case 'merged': case 'rebuilt':
       return { ...base, result: 'repaired', why: `${r.method} main → ${r.newHead.slice(0, 12)}${out.receipt?.kept ? ' · receipt kept (own diff unchanged)' : out.receipt?.fast ? ' · fast lane (mechanical · re-pregate on land)' : ` · focused ${out.receipt?.focused.length ?? 0}${out.receipt?.host ? ` on ${out.receipt.host}` : ''}`}${isolated}`,
@@ -313,13 +341,27 @@ export function appendRepairRow(stateRoot: string, row: RepairRow): void {
 
 const FAILURES: readonly RepairResultKind[] = ['red', 'failed'];
 /** PR·head → why it is off the land line: a rework case (an author must decide) · max_failures failed repairs (unrepairable). */
-export type ExcludedState = 'rework' | 'unrepairable' | 'vanished';
+export type ExcludedState = 'rework' | 'unrepairable' | 'vanished' | 'needs-rebuild';
+/** REPAIR-LANE-STOP-AFTER-N: results that count as one spent repair attempt on a head (whatever the engine hash was). */
+const SPENT: readonly RepairResultKind[] = ['rework', 'red', 'failed'];
 export interface RepairExclusion { state: ExcludedState; why: string; detail: string; cause?: RepairRow['cause'] }
 /** `detail` = the deciding repair row's full why (LAND-AUTOFIX-ON-MERGE-CONFLICT reads its conflict file list). */
-export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures' | 'engineHash'>): Map<string, RepairExclusion> {
+export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures' | 'engineHash' | 'needsRebuildAfter'>): Map<string, RepairExclusion> {
   const fails = new Map<string, number>(); const out = new Map<string, RepairExclusion>();
+  const spent = new Map<string, number>(); const rebuildAfter = policy.needsRebuildAfter ?? NEEDS_REBUILD_AFTER_DEFAULT;
   for (const r of rows) {
     const k = `${r.pr}@${r.head}`;
+    // ⑦ needs-rebuild is final on this head (only «vanished» — close it — says more): no engine-hash invalidation re-opens it
+    if (out.get(k)?.state === 'needs-rebuild') continue;
+    // max_failures red/failed on one head stays «unrepairable» (⑥ · engine-independent already) — ⑦ covers the rest (rework mixes)
+    const unrepairableNow = out.get(k)?.state === 'unrepairable' || (FAILURES.includes(r.result) && (fails.get(k) ?? 0) + 1 >= policy.maxFailures);
+    if (r.result === 'needs-rebuild' || (SPENT.includes(r.result) && !unrepairableNow && out.get(k)?.state !== 'vanished')) {
+      const n = r.result === 'needs-rebuild' ? rebuildAfter : (spent.get(k) ?? 0) + 1; spent.set(k, n);
+      if (n >= rebuildAfter) {
+        out.set(k, { state: 'needs-rebuild', why: `repair lane: needs-rebuild — ${n} repair attempts failed on this head (rebuild on a new branch from main or close · ${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
+        continue;
+      }
+    }
     if (r.result === 'vanished') out.set(k, { state: 'vanished', why: `repair lane: content vanished — the PR's own diff is empty after a main merge (close recommended · ${r.why.split('\n')[0]!.slice(0, 160)})`, detail: r.why });
     if (r.result === 'rework' && r.cause === 'train-pretsc') {
       out.set(k, { state: 'rework', cause: r.cause, why: 'repair lane: the car failed its standalone typecheck', detail: r.why });
@@ -359,10 +401,17 @@ export interface Target {
   cls?: TargetClass; clsWhy?: string;
 }
 
+export interface FleetClaimedPr {
+  readonly pr: number;
+  readonly head: string;
+  readonly seat: string;
+  readonly why: string;
+}
+
 const CHURN = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
 /** ① who the lane repairs this tick (in order) and how many wait. ③ every waiting PR is pre-sorted first (`classify` · absent =
  *  all normal): vanished / semantic never take a repair slot · order = roster P0 → woken (event) → mechanical (fast) → the oldest
- *  wait → PR no. */
+ *  wait → PR no. Active fleet `LAND-REPAIR-<PR>` cell claims are skipped with `fleet-claimed <seat>`. */
 export function selectTargets(o: {
   prs: readonly TargetPr[]; landRows: readonly LandRow[]; triage: readonly TriageRow[]; repairRows: readonly RepairRow[];
   behind: (head: string) => number | null; policy: RepairPolicy; nowMs: number;
@@ -370,7 +419,33 @@ export function selectTargets(o: {
   /** ④ PR·heads the event entrance woke the lane for (`pr@head`) — right after roster P0. */
   woken?: ReadonlySet<string>;
   freshness?: ReadonlySet<string>;
-}): { targets: Target[]; waiting: number; vanished: Target[]; semantic: Target[]; byClass: Record<TargetClass, number> } {
+  /** Explicit active `LAND-REPAIR-<PR>` claims, or resolved automatically when `stateRoot`/`leasePath` is provided. */
+  claimedPrs?: ReadonlyMap<number, Pick<RepairCellClaim, 'seat'>>;
+  stateRoot?: string;
+  leasePath?: string;
+  leaseSilenceMin?: number;
+  batch?: FleetBatchLiveness;
+  onLeaseReadIssue?: (line: string) => void;
+}): {
+  targets: Target[]; waiting: number; vanished: Target[]; semantic: Target[];
+  byClass: Record<TargetClass, number>;
+  fleetClaimed: FleetClaimedPr[];
+  leaseReadNote?: string;
+} {
+  let claimed = o.claimedPrs;
+  let leaseReadNote: string | undefined;
+  if (!claimed && (o.stateRoot !== undefined || o.leasePath !== undefined)) {
+    const read = readRepairCellClaims({
+      ...(o.stateRoot !== undefined ? { stateRoot: o.stateRoot } : {}),
+      ...(o.leasePath !== undefined ? { leasePath: o.leasePath } : {}),
+      nowMs: o.nowMs,
+      ...(o.leaseSilenceMin !== undefined ? { silenceMin: o.leaseSilenceMin } : {}),
+      ...(o.batch ? { batch: o.batch } : {}),
+      ...(o.onLeaseReadIssue ? { warn: o.onLeaseReadIssue } : {}),
+    });
+    claimed = read.claims;
+    leaseReadNote = read.error;
+  }
   const since = o.nowMs - o.policy.windowH * 3_600_000;
   const ex = excludedHeads(o.repairRows, o.policy);
   // a repaired head was replaced by the push · an up-to-date head may fall behind again later (not remembered)
@@ -378,6 +453,7 @@ export function selectTargets(o: {
   // A main merge cannot fix a ratchet refusal on this exact head. A new head may be considered again.
   const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight' && !/STOP preflight rc=2\b/.test(r.why ?? '')).map(r => `${r.pr}@${r.head}`));
   const all: Target[] = [];
+  const fleetClaimed: FleetClaimedPr[] = [];
   for (const p of o.prs) {
     // only PRs onto main: a stacked / release-branch PR must never get a main merge pushed into it
     if (!p.branch || p.crossRepo || (p.base !== undefined && p.base !== 'main')) continue;
@@ -399,6 +475,11 @@ export function selectTargets(o: {
     const stale = behind !== null && behind >= o.policy.staleBehind;
     const freshness = o.freshness?.has(k);
     if (!refusedEnough && !triage && !stale && !freshness) continue;
+    const activeClaim = claimed?.get(p.number);
+    if (activeClaim) {
+      fleetClaimed.push({ pr: p.number, head: p.head, seat: activeClaim.seat, why: `fleet-claimed ${activeClaim.seat}` });
+      continue;
+    }
     const why = [freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
     const first = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
       .map(r => r.at).sort()[0];
@@ -416,7 +497,9 @@ export function selectTargets(o: {
   const repairable = all.filter(t => t.cls === 'mechanical' || t.cls === 'normal')
     .sort((a, b) => Number(!!b.p0) - Number(!!a.p0) || Number(!!o.woken?.has(`${b.pr}@${b.head}`)) - Number(!!o.woken?.has(`${a.pr}@${a.head}`)) || rank(a) - rank(b) || ms(a) - ms(b) || a.pr - b.pr);
   return { targets: repairable.slice(0, o.policy.perTickMax), waiting: repairable.length, byClass,
-    vanished: all.filter(t => t.cls === 'vanished'), semantic: all.filter(t => t.cls === 'semantic') };
+    vanished: all.filter(t => t.cls === 'vanished'), semantic: all.filter(t => t.cls === 'semantic'),
+    fleetClaimed,
+    ...(leaseReadNote ? { leaseReadNote } : {}) };
 }
 
 /** ③ The cheap pre-sort of one target: `git merge-tree --write-tree` (no worktree · no checkout) of main and the head.
@@ -466,16 +549,39 @@ export interface RepairBoard {
   at: string; waiting: number; repairedToday: number; unrepairable: number; rework: number;
   /** open PRs whose head the lane found content-vanished (close recommended to the writer). */
   vanished?: number;
+  /** ⑦ open PRs whose head the lane gave up on (needs-rebuild · rebuild on a new branch or close). */
+  needsRebuild?: number;
+  /** PRs skipped this tick because an active fleet-batch nexus lease holds `LAND-REPAIR-<PR>`. */
+  fleetClaimed?: readonly FleetClaimedPr[];
+  /** Fail-open observation when the nexus cell-writer lease ledger could not be read cleanly. */
+  leaseNote?: string;
   /** ⑤ downstream: repaired heads still open (waiting for a land slot) · the land slot cap in force (null = unknown). */
   landWait?: { repairedWaiting: number; landCap: number | null };
 }
 export const repairBoardPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-lane.json');
-export function boardOf(rows: readonly RepairRow[], openHeads: ReadonlyMap<number, string>, waiting: number, policy: Pick<RepairPolicy, 'maxFailures'>, now: Date): RepairBoard {
+export function boardOf(
+  rows: readonly RepairRow[],
+  openHeads: ReadonlyMap<number, string>,
+  waiting: number,
+  policy: Pick<RepairPolicy, 'maxFailures' | 'needsRebuildAfter'>,
+  now: Date,
+  extra?: { readonly fleetClaimed?: readonly FleetClaimedPr[]; readonly leaseNote?: string },
+): RepairBoard {
   const day = now.toISOString().slice(0, 10);
   const ex = excludedHeads(rows, policy);
-  let unrepairable = 0; let rework = 0; let vanished = 0;
-  for (const [pr, head] of openHeads) { const e = ex.get(`${pr}@${head}`); if (e?.state === 'unrepairable') unrepairable++; else if (e?.state === 'rework') rework++; else if (e?.state === 'vanished') vanished++; }
-  return { at: now.toISOString(), waiting, repairedToday: rows.filter(r => r.result === 'repaired' && r.at.startsWith(day)).length, unrepairable, rework, ...(vanished ? { vanished } : {}) };
+  let unrepairable = 0; let rework = 0; let vanished = 0; let needsRebuild = 0;
+  for (const [pr, head] of openHeads) { const e = ex.get(`${pr}@${head}`); if (e?.state === 'unrepairable') unrepairable++; else if (e?.state === 'rework') rework++; else if (e?.state === 'vanished') vanished++; else if (e?.state === 'needs-rebuild') needsRebuild++; }
+  return {
+    at: now.toISOString(),
+    waiting,
+    repairedToday: rows.filter(r => r.result === 'repaired' && r.at.startsWith(day)).length,
+    unrepairable,
+    rework,
+    ...(vanished ? { vanished } : {}),
+    ...(needsRebuild ? { needsRebuild } : {}),
+    ...(extra?.fleetClaimed?.length ? { fleetClaimed: extra.fleetClaimed } : {}),
+    ...(extra?.leaseNote ? { leaseNote: extra.leaseNote } : {}),
+  };
 }
 /** ⑤ repaired heads still open = the lane's output waiting for a land slot (the next bottleneck after the lane). */
 export function repairedWaiting(rows: readonly RepairRow[], openHeads: ReadonlyMap<number, string>): number {
@@ -493,7 +599,7 @@ export function readRepairBoard(stateRoot: string): RepairBoard | null {
   try { const b = JSON.parse(readFileSync(repairBoardPath(stateRoot), 'utf8')) as RepairBoard; return typeof b?.waiting === 'number' ? b : null; } catch { return null; }
 }
 export const repairLaneLine = (b: RepairBoard | null | undefined): string =>
-  b ? `수리 레인 대기 ${b.waiting} · 오늘 수리 ${b.repairedToday} · 수리 불가 ${b.unrepairable}${b.rework ? ` · 재작업 ${b.rework}` : ''}${b.vanished ? ` · 내용 소멸 ${b.vanished}` : ''}${b.landWait ? ` · 수리됨 → 착지 대기 ${b.landWait.repairedWaiting} · land slot cap ${b.landWait.landCap ?? '?'}` : ''}` : '';
+  b ? `수리 레인 대기 ${b.waiting} · 오늘 수리 ${b.repairedToday} · 수리 불가 ${b.unrepairable}${b.rework ? ` · 재작업 ${b.rework}` : ''}${b.vanished ? ` · 내용 소멸 ${b.vanished}` : ''}${b.needsRebuild ? ` · 재구성 대기 ${b.needsRebuild}` : ''}${b.fleetClaimed?.length ? ` · 함대 임대 ${b.fleetClaimed.length}` : ''}${b.landWait ? ` · 수리됨 → 착지 대기 ${b.landWait.repairedWaiting} · land slot cap ${b.landWait.landCap ?? '?'}` : ''}` : '';
 
 /** ④ The event entrance: the land graph writes the newest churn refusal here (one rewrite per new PR·head — a re-recorded row of
  *  the same head never rewrites it) · the landing-repair trigger (condition state-changed) fires on it · the run puts it first. */

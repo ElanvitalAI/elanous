@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/ELAN-VIEW-UX-1209-PROOF": {
+      "expect": "red",
+      "reason": "ELAN-VIEW-UX-1209-1: real loopViewSession overview, Ctrl+O details, U1 140x30 snapshot, and E1 narrow stacking pass; conversation coverage (C2/E2) pending ELAN-VIEW-UX-1209-2.",
+      "redReason": "baseline-red"
+    }
+  }
+}

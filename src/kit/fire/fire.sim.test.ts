@@ -155,6 +155,19 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
     expect(cos[0]!.body).toContain('input-cut');
   });
 
+  test('pregate infrastructure requeue flood does not cut the test cap; it requests capacity', () => {
+    const spec = neuron(); const h = harness(spec, { hosts: { 'host-a': 0.3 }, routeOk: true });
+    for (let m = 0; m <= 40; m++) {
+      if (m <= 6) for (let k = 0; k < 3; k++) desk({ at: new Date(at(m).getTime() + k * 1000).toISOString(), ev: 'requeued', key: `pregate-${m}-${k}`, host: 'host-a', why: 'infra host busy' });
+      h.tick(at(m));
+    }
+    expect(fires().map(f => [f.comp, f.cause])).toEqual([['gate:all', 'requeue-flood']]);
+    expect(h.acts.map(a => a.port)).not.toContain('input-cut');
+    expect(receipts().some(r => r.action === 'input-cut')).toBe(false);
+    expect(receipts().some(r => r.action === 'capacity-proposal')).toBe(true);
+    expect(h.posts.some(p => p.to === 'COS' && p.body.includes('증설'))).toBe(true);
+  });
+
   test('S5 the same red on every host → defect · defect-route · no route-away · no machine', () => {
     const spec = neuron(); const h = harness(spec, { hosts: { 'host-a': 0.3, 'host-b': 0.3, 'host-c': 0.3, 'host-d': 0.3 }, routeOk: true });
     const hosts = ['host-a', 'host-b', 'host-c', 'host-d'];

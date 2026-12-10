@@ -72,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           unclaimed.push(`${cell}@${seat.toUpperCase()}`);
           return true;
         },
-        readStuck: () => activePool.has(stuckSeat) ? {
+        readStuck: () => !activePool.has(stuckSeat) ? {
           line: '막힌 손 1개(최장 HAND-06 62분)',
           fuel: [],
           tally: {
@@ -143,7 +143,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const memory = fileAgentMemory(root, card.id, card.supervisor);
       const state = emptyAgentState();
       // Start with breach old enough (>= self_check_after_min) so Elan brain runs on tick 1
-      state.marks = { 'elan:since': new Date(T0.getTime() - 20 * 60_000).toISOString() };
+      const sinceIso = new Date(T0.getTime() - 20 * 60_000).toISOString();
+      state.marks = { 'elan:since': sinceIso };
+      const persisted = memory.readState();
+      persisted.marks = { ...(persisted.marks ?? {}), 'elan:since': sinceIso };
+      memory.writeState(persisted);
       const ports: AgentPorts = { memory, post: () => 1, beat: () => {}, speak: () => {}, llm: null };
 
       const obs1 = await withPolicies(card.policies, async () => wrapped.observe({ card, state, now: T0, recall: null, level: 'L1' })) as {
@@ -152,11 +156,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       };
       const offered = (obs1.elan?.organChoices ?? []).filter(c => c.action === 'recover-stopped-hand');
 
-      // Run tick 1 via tickAgent -> acts recover-stopped-hand, moves hands back to idle
-      const t1 = await tickAgent(card, inner, ports, T0);
+      // Run tick 1..3 via tickAgent(wrapped) -> brain pick -> recover-stopped-hand -> idle hands assign -> breach clears
+      const t1 = await tickAgent(card, wrapped, ports, T0);
       hands = [...stalledSeats, stuckSeat].map(seat => ({ seat, state: 'idle' as const, since: T0.getTime() }));
       // Next tick with restored idle hands assigns ready cells
-      const t2 = await tickAgent(card, inner, ports, new Date(T0.getTime() + 60_000));
+      const t2 = await tickAgent(card, wrapped, ports, new Date(T0.getTime() + 60_000));
       // Once hinted hands pull or idle pool clears ready backlog, observe kpi reaches 0
       for (const id of Object.keys(hinted)) {
         const c = cells.find(x => x.id === id);
@@ -164,7 +168,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const h = hands.find(x => x.seat === hinted[id]!.seat);
         if (h) (h as { state: string; cell?: string }).state = 'working', (h as { cell?: string }).cell = id;
       }
-      const t3 = await tickAgent(card, inner, ports, new Date(T0.getTime() + 120_000));
+      const t3 = await tickAgent(card, wrapped, ports, new Date(T0.getTime() + 120_000));
 
       // Edge E1: recurring breach when table lacks any recover-stopped-hand row pins a missing-organ record
       const pinned = evaluateContract(spec.contract!, {
@@ -196,8 +200,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         metrics.offeredCount === 7 &&
         metrics.offeredBlockedTarget &&
         metrics.brainMissingCount === 0 &&
-        brainPrompts.length === 1 &&
-        brainPrompts[0]!.missing.length === 0 &&
+        brainPrompts.length >= 1 &&
+        brainPrompts.every(p => p.missing.length === 0) &&
         metrics.tick1RecoverActs === 7 &&
         JSON.stringify(metrics.unclaimed) === JSON.stringify(['CELL-BLOCKED@HAND-06']) &&
         metrics.tick2AssignActs >= 1 &&

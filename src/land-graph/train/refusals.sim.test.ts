@@ -290,6 +290,35 @@ describe('LAND-REFUSAL-TOPN — the top 3 patterns each go to their own R · tsc
   });
 });
 
+describe('LANDING-REFUSAL-TABLE-GAPS — the four empty rows get a prescription with the right owner', () => {
+  const flood = (shape: Row) => rows(30, T0 - 60 * MIN, 60, 5, shape);
+  test('stale-head → GATE-DESK · decide-budget → JUDGE-BUTLER · owner-misassigned → TRAIN-MANAGER', () => {
+    expect(sup(flood({ event: 'decision', action: 'wait', cls: 'stale-head' }), [], T0).acts.map(a => [a.to, a.category, a.code]))
+      .toEqual([['GATE-DESK', 'receipt', 'stale-head']]);
+    expect(sup(flood({ event: 'decision', action: 'wait', cls: 'decide-budget' }), [], T0).acts.map(a => [a.to, a.category]))
+      .toEqual([['JUDGE-BUTLER', 'judge']]);
+    expect(sup(flood({ event: 'decision', action: 'wait', cls: 'owner-misassigned' }), [], T0).acts.map(a => [a.to, a.category, a.organ]))
+      .toEqual([['TRAIN-MANAGER', 'land', 'land-repair']]);
+  });
+  test('tsc memory-short → TC · ratchet-mismatch → GATE-DESK · main-baseline-red → TC', () => {
+    expect(codeOf({ event: 'refused', cls: 'tsc-timeout', why: 'STOP tsc-preflight rc=2 · reason=memory-short' }, T)!.code)
+      .toBe('tsc-timeout:memory-short');
+    expect(sup(flood({ event: 'refused', cls: 'tsc-timeout', why: 'reason=memory-short' }), [], T0).acts.map(a => [a.to, a.code]))
+      .toEqual([['TC', 'tsc-timeout:memory-short']]);
+    expect(sup(flood({ event: 'decision', action: 'wait', cls: 'ratchet-mismatch' }), [], T0).acts.map(a => [a.to, a.category]))
+      .toEqual([['GATE-DESK', 'receipt']]);
+    expect(sup(flood({ event: 'decision', action: 'wait', cls: 'main-baseline-red' }), [], T0).acts.map(a => [a.to, a.category]))
+      .toEqual([['TC', 'code']]);
+  });
+  test('an unknown code is an unclassified-refusal incident to TRAIN-MANAGER carrying the raw code', () => {
+    const s = sup(flood({ event: 'decision', action: 'wait', cls: 'brand-new-reason' }), [], T0);
+    expect(s.acts.map(a => [a.act, a.to, a.category, a.code])).toEqual([['repair', 'TRAIN-MANAGER', 'unclassified-refusal', 'brand-new-reason']]);
+    expect(s.acts[0]!.reason.startsWith('unclassified-refusal brand-new-reason')).toBe(true);
+    expect(s.acts[0]!.next?.owner).toBe('TRAIN-MANAGER');
+    expect(s.acts[0]!.next?.requiredChange).toContain('triage unclassified refusal brand-new-reason');
+  });
+});
+
 describe('LAND-REPAIR-42858-2 — refusal next names the blocker and required change', () => {
   test('repair · reroute · multi-host checker · unknown · hitl escalation all identify owner, blocker, and requiredChange', () => {
     const receiptLand = rows(25, T0 - 60 * MIN, 60, 4, { event: 'receipt.security-repair', why: 'Receipt source could not be verified' });

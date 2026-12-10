@@ -60,3 +60,48 @@ test.each(['board watch', 'hand timer', 'steward beacon'] as const)(
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+test('HUMAN_DECISION goes to the original restriction sender, not another role', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'owner-direct-'));
+  const store = new MsgStore(join(dir, 'mail.db'));
+  try {
+    const restriction = store.append({ from: 'OP', to: 'TEST-HAND', kind: 'request', body: 'Only one performer may proceed.' });
+    const lookup = (id: number) => {
+      const row = store.db.query('SELECT id, sender, recipient, kind, intent, reply_to, body FROM msg_messages WHERE id = ?').get(id) as {
+        id: number; sender: string; recipient: string; kind: string | null; intent: string | null; reply_to: number | null; body: string | null;
+      } | null;
+      return row ? { id: row.id, from: row.sender, to: row.recipient, kind: row.kind, intent: row.intent, replyTo: row.reply_to, body: row.body } : null;
+    };
+    const input = { from: 'TEST-HAND', to: 'TC', body: `Please lift the restriction in #${restriction.id}.`, refs: ['block:restriction', 'cell:SYNTHETIC', 'reason:HUMAN_DECISION'] };
+    const route = await routeHandMail(input, null, { cellOwnerOf: () => 'COS', messageById: lookup });
+    expect(route?.to).toBe('OP');
+    expect(route?.refs).toContain('hand-routed-from:TC');
+    const hand = store.append({ ...input, to: route!.to, refs: route!.refs, kind: 'request', intent: 'decision' });
+    expect(store.list('OP').map(mail => mail.id)).toContain(hand.id);
+    expect(store.list('COS')).toHaveLength(0);
+    expect(store.list('TC')).toHaveLength(0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('other-role replies and automated acknowledgements do not resolve an owner request', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'owner-ack-'));
+  const store = new MsgStore(join(dir, 'mail.db'));
+  try {
+    const hand = store.append({ from: 'TEST-HAND', to: 'OP', kind: 'request', intent: 'decision', body: 'Please lift the restriction.', refs: ['block:restriction', 'reason:HUMAN_DECISION', 'hand-routed-from:TC'] });
+    const ladder = buildFederationLadder({ hq: 'OP', spaces: [{ coordinator: 'COS', seats: ['TEST-HAND'] }] });
+    store.append({ from: 'COS', to: 'TEST-HAND', kind: 'reply', replyTo: hand.id, body: 'Acknowledged.' });
+    expect(handClosedOn(store, readHandMail(store, hand.id)!, ladder)).toBeNull();
+    store.append({ from: 'CLAUDE-OP', to: 'TEST-HAND', kind: 'reply', replyTo: hand.id, body: 'Acknowledged.' });
+    expect(handClosedOn(store, readHandMail(store, hand.id)!, ladder)).toBeNull();
+    store.ackMessage('OP', hand.id);
+    expect(handClosedOn(store, readHandMail(store, hand.id)!, ladder)).toBeNull();
+    store.append({ from: 'OP', to: 'TEST-HAND', kind: 'reply', replyTo: hand.id, body: 'The restriction is lifted.' });
+    expect(handClosedOn(store, readHandMail(store, hand.id)!, ladder)).toBe('replied');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

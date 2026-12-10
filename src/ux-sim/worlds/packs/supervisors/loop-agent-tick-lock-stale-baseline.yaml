@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LOOP-AGENT-TICK-LOCK-STALE-BASELINE
+    module: src/ux-sim/sim-world/supervisors/loop-agent-tick-lock-stale.ts

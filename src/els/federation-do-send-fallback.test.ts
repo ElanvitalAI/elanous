@@ -34,7 +34,7 @@ test('local do refused for an unprovable pane token → the same line is queued 
   expect(answer.exitCode, answer.message).toBe(0);
   expect(calls.map((r) => r.op)).toEqual(['do', 'send']);
   expect(calls[0]).toMatchObject({ pane: 'paneX', text: 'continue your cell ELS-REMOTE-TAB-CLOUD-VM' });
-  expect(calls[1]).toMatchObject({ op: 'send', pane: 'paneX', text: 'continue your cell ELS-REMOTE-TAB-CLOUD-VM' });
+  expect(calls[1]).toMatchObject({ op: 'send', pane: 'paneX', text: 'continue your cell ELS-REMOTE-TAB-CLOUD-VM', line: true });   // ELS-NO-ENTER-SENDS-ENTER: a whole line, said so
 });
 
 test('a bare pane ref (no address) takes the same fallback', async () => {

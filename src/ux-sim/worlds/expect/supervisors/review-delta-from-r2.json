@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-DELTA-FROM-R2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-11 REVIEW-DELTA-FROM-R2",
+      "reason": "#45073's seven saved full rounds of 12-10 (38 findings, 13 re-raised) replayed through the real assessDeltaReview from round 2: a repeat of the previous round's must is that prior's OPEN line, not a new finding; a new security-4 defect survives the delta filter marked or unmarked; delta_from_r2 false/absent is off."
+    }
+  }
+}

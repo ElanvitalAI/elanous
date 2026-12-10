@@ -53,3 +53,33 @@ describe('KNOB-LEDGER on stage-slots', () => {
     expect(gate(snap(1, 3, undefined), [], 0).rows).toEqual([]);
   });
 });
+
+// KNOB-FREEZE-TTL (OP 12-10 21:0x · impl cap frozen 12-09 18:30Z at 8 · 604 waiting · lane room 42 · no unfreeze door)
+//   THROUGHPUT  a stage row with `doneInWindow` → revert_if on throughput · inflow keeps the queue long but more units went through → kept
+//   TTL         a freeze older than elan-ledger.yaml knob.freeze_ttl_min lets the next up-step through (one re-test)
+//   REFREEZE    the re-test with no effect re-freezes at once (the last two closed rows are both reverted)
+describe('KNOB-FREEZE-TTL on stage-slots', () => {
+  const TTL = EP.knob.freezeTtlMin!;
+  const snapD = (prev: number, cap: number, queueDepth: number, doneInWindow: number): StageSlotsSnapshot => ({
+    at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap, delta: cap - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, queueDepth, doneInWindow, lastGoodCap: cap } } as never,
+  });
+  test('THROUGHPUT: queue grew with inflow but more units went through → kept (no freeze)', () => {
+    const ledger: KnobRow[] = [];
+    const tick = (s: StageSlotsSnapshot, min: number) => { const g = gate(s, ledger, min); ledger.push(...g.rows); return g; };
+    expect(tick(snapD(1, 3, 600, 0), 0).rows.map(r => r.revert_if)).toEqual(['test.done <= 0']);
+    expect(tick(snapD(3, 5, 640, 4), 10).rows.map(r => r.status)).toEqual(['kept', 'applied']);
+    expect(tick(snapD(5, 7, 700, 9), 20).rows.map(r => r.status)).toEqual(['kept', 'applied']);
+  });
+  test('TTL: a freeze past freeze_ttl_min lets one up-step through · a second no-effect re-freezes', () => {
+    expect(TTL).toBeGreaterThan(0);
+    const ledger: KnobRow[] = [];
+    const tick = (s: StageSlotsSnapshot, min: number) => { const g = gate(s, ledger, min); ledger.push(...g.rows); return g; };
+    tick(snap(1, 3, 6), 0); tick(snap(3, 5, 6), 10);
+    expect(tick(snap(5, 7, 7), 20).rows.map(r => r.status)).toEqual(['reverted', 'frozen']);
+    expect(cap(tick(snap(5, 7, 8), 20 + TTL - 1).snapshot)).toBe(5);              // still frozen inside the TTL
+    const retest = tick(snap(5, 7, 8), 20 + TTL);                                   // TTL passed → one re-test
+    expect([cap(retest.snapshot), retest.rows.map(r => [r.status, r.from, r.to])]).toEqual([7, [['applied', 5, 7]]]);
+    const again = tick(snap(7, 9, 9), 20 + TTL + 10);                                // no effect again → re-frozen, its own step held
+    expect([again.rows.map(r => r.status), cap(again.snapshot)]).toEqual([['reverted', 'frozen'], 7]);
+  });
+});

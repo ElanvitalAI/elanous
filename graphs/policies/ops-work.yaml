@@ -23,6 +23,15 @@ step:
   default_timeout_ms: 600000
   lock_dir: '{stateRoot}/ops-graphs/locks'
   lock_stale_min: 120            # 잠금 주인 pid 가 죽었거나 이보다 오래된 잠금은 넘겨받는다
+  # DIRECT-LAND-GRAPH-UNIFY (대표 12-11 00:1x «착지 실행은 그래프 러너로 · 스크립트와 합치고 얼라인»): 노드 선언 `lock: <name>` = 그 노드의 run 만
+  # 잠금 안에서 돈다(직권 착지 = merge 노드만 — 가드는 병렬). 바쁘면 lock_wait_ms 동안 lock_poll_ms 마다 다시 보고, 그래도 바쁘면 rc 75(HOLD · 거절 아님).
+  lock_wait_ms: 600000           # Source: train-manager land_merge_lock_wait_sec 600 — 16대 직렬 병합 ≈ 16 × (gap ⊕ fetch ⊕ merge)
+  lock_poll_ms: 1000
+  # 한 런 안의 노드 사이 값 전달(OPS_RUN_DIR) — 예: fetch-main 이 고정한 main sha 를 뒤 가드·merge 가 같은 값으로 읽는다.
+  run_dir: '{stateRoot}/ops-graphs/runs'
+  # 프로세스 차선 이름 → 권한을 지닌 연락 지도 행위자(ELANOUS_ACTOR 는 gh 한도 차선 이름이기도 하다 · 권한은 행위자로 본다).
+  # 열차(land-train)·land-graph 착지(op-land-chain) = 착지 몸 = TRAIN-MANAGER. 조율자 LLM 의 graph run 은 agent-rights 가 따로 막는다.
+  actor_aliases: { land-train: TRAIN-MANAGER, op-land-chain: TRAIN-MANAGER }
   # 그래프 input 값 꼴 — 셸에 넣지 않고 OPS_IN_<KEY> 환경 변수로만 넘긴다(인젝션 0).
   input_patterns:
     pr: '^[0-9]{1,7}$'

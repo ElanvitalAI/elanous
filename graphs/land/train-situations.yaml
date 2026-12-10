@@ -89,12 +89,13 @@ refusals:
     refine:
       tsc-timeout:
         runner: [stale]
-        reason: [slots-unmeasured, no-free-slot, no-reachable-host]
+        reason: [slots-unmeasured, no-free-slot, no-reachable-host, memory-short]
   categories:
     receipt:     # 영수 · pregate · 재게이트
       r: GATE-DESK
       act: repair
-      codes: [receipt.unmeasured, receipt.security-repair, receipt-security-repair, focused-unreadable, no-receipt, stale-head, train.hold]
+      # LANDING-REFUSAL-TABLE-GAPS: a ratchet that disagrees with the gate desk is the desk's row (ratchet-mismatch)
+      codes: [receipt.unmeasured, receipt.security-repair, receipt-security-repair, focused-unreadable, no-receipt, stale-head, train.hold, ratchet-mismatch]
     judge:       # 판정
       r: JUDGE-BUTLER
       act: repair
@@ -112,7 +113,9 @@ refusals:
       act: repair
       organ: land-repair   # 코드 결함 = 착지 수리 기관의 일(조각 = 그 PR 들 · refusals.ts supervisedUnits · 기관 source 배선 = organs-live 조각)
       # tsc-timeout 이 reason 없이 오거나 slots-unmeasured · runner-stale 이면 검사기·러너 결함(12-06 실측: 낡은 러너 트리 · 호스트 토큰 없음)
-      codes: [ratchet-preflight, tsc-preflight-red, train.shard:red, train.check:red, tsc-timeout, tsc-timeout:slots-unmeasured, tsc-timeout:runner-stale]
+      # LANDING-REFUSAL-TABLE-GAPS: a main-baseline red is TC's · tsc memory-short is the checker
+      # (reason=memory-short → tsc-timeout:memory-short), not a host to avoid
+      codes: [ratchet-preflight, tsc-preflight-red, train.shard:red, train.check:red, tsc-timeout, tsc-timeout:slots-unmeasured, tsc-timeout:runner-stale, tsc-timeout:memory-short, main-baseline-red]
     land:        # 착지 줄 자체(충돌 · 마무리) — A 자기 몫(핀 · smart-merge)
       r: TRAIN-MANAGER
       act: repair

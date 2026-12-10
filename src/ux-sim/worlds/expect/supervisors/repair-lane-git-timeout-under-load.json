@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-LANE-GIT-TIMEOUT-UNDER-LOAD": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Confirmed fetch and worktree timeouts remain transient and retry; non-timeout failures retain their classification."
+    }
+  }
+}

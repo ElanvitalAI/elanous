@@ -298,7 +298,7 @@ export function renderLensLines(f: LensFacts, now: Date, prev: { at: string; num
   const b = f.board;
   if (b) {
     L.push(`- Board ${b.version}: ${b.open} open / ${b.total} · by owner ${pairs(b.owners)} · stale(≥${p.staleHours}h) ${b.stale} · obsolete ${b.obsolete}${b.obsolete ? ` (${b.obsoleteIds.slice(0, 6).join(', ')}${b.obsoleteIds.length > 6 ? ', …' : ''})` : ''} [src: eln release checklist list --version ${b.version} --json]`);
-    if (b.opPool) L.push(`  OP pool: ${b.opPool} open cell(s) · pull eligibility depends on work-next rules [src: eln release checklist list --version ${b.version} --owner OP]`);
+    if (b.opPool) L.push(`  OP pool: ${b.opPool} open cell(s) · work-next rules determine pull eligibility. OP owns ${b.opPool} open cell(s). Eligible hands can claim work with eln work next, subject to work-next rules. [src: eln release checklist list --version ${b.version} --owner OP]`);
   } else L.push('- Board: ? [src: eln release checklist list --version <active> --json]');
   if (f.prevBoard && f.prevBoard.open) L.push(`- Leftovers ${f.prevBoard.version}: ${f.prevBoard.open} open / ${f.prevBoard.total} (${pairs(f.prevBoard.owners, 4)}) — NOT the active board; move what still matters, leave the rest [src: eln release checklist status --version ${f.prevBoard.version}]`);
   const l = f.land;

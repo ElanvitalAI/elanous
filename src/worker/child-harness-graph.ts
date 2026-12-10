@@ -258,6 +258,20 @@ export function prRefInReply(reply: string): string | null {
 /** Does a PR exist? true · false · null (cannot check — gh missing / offline). */
 export type PrExists = (ref: string) => boolean | null;
 
+/** Why a «done» reply is not a completion yet. null = PR, pushed SHA and receipt path are all named and the PR check returned true. */
+export function doneArtifactGap(reply: string, prExists: PrExists): string | null {
+  const pr = prRefInReply(reply);
+  const sha = reply.match(/\bsha\s+([0-9a-f]{7,40})\b/i)?.[1] ?? null;
+  const receipt = reply.match(/\breceipt\s+(\S+)/i)?.[1]?.replace(/[),.;]+$/, '') ?? null;
+  if (!pr) return 'done without artifact: no PR named';
+  if (!sha) return 'done without artifact: no pushed SHA';
+  if (!receipt) return 'done without artifact: no receipt path';
+  const seen = prExists(pr);
+  if (seen === false) return `done without artifact: PR ${pr} not found`;
+  if (seen !== true) return `done without artifact: PR ${pr} unverified`;
+  return null;
+}
+
 /** Pure: a «done» end whose required artifact is missing becomes blocked (the capsule then keeps its worktree for autopsy).
  *  Not done, or no artifact required → unchanged. PR named and exists → done. PR named but cannot be checked → done, reason
  *  says unverified. PR named and absent, or no PR named → blocked «done without artifact: …». */

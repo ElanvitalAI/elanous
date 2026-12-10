@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RECEIPT-DELTA-CARRY
+    module: src/ux-sim/sim-world/supervisors/receipt-delta-carry.ts

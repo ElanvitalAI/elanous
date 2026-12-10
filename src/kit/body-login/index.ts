@@ -37,6 +37,8 @@ export interface BodySpec {
 
 export interface BodyLoginPolicy {
   readonly remotePath: string;
+  /** AGY-HOSTS-EXPAND — DISPLAY exported for the sign-in on a host with no display (Linux VM · agy refuses «No browser» otherwise). */
+  readonly headlessDisplay?: string;
   readonly timeouts: { readonly reachSec: number; readonly launchSec: number; readonly installSec?: number; readonly urlSec: number; readonly browserSec: number; readonly finishSec: number; readonly probeSec: number };
   readonly account: { readonly source: string; readonly localAgyLogDir: string };
   readonly callbackHosts: readonly string[];
@@ -99,6 +101,7 @@ export function parseBodyLoginPolicy(source: string): BodyLoginPolicy {
   }
   return {
     remotePath: str(d.remote_path) ?? '$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin',
+    ...(str(d.headless_display) ? { headlessDisplay: str(d.headless_display) } : {}),
     timeouts: { reachSec: num(t.reach_sec, 10), launchSec: num(t.launch_sec, 15), installSec: typeof t.install_sec === 'number' && Number.isFinite(t.install_sec) && t.install_sec > 0 ? t.install_sec : undefined, urlSec: num(t.url_sec, 45), browserSec: num(t.browser_sec, 110), finishSec: num(t.finish_sec, 60), probeSec: num(t.probe_sec, 90) },
     account: { source: str(d.account?.source) ?? 'local-agy-log', localAgyLogDir: str(d.account?.local_agy_log_dir) ?? '~/.gemini/antigravity-cli/log' },
     callbackHosts: strs(d.callback_hosts).length ? strs(d.callback_hosts) : ['localhost', '127.0.0.1'],

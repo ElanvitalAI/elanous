@@ -115,6 +115,7 @@ export function renderWorldBlock(f: WorldFacts, now: Date, tzOffsetMin: number =
   }
   // OP-WORLD-LENS — the ledger-driven card rides after the coach lines (its own line cap stays inside the block cap).
   if (f.lens && f.lens.length) lines.push(...f.lens);
+  if (f.board?.opPool) lines.push(`  OP owns ${f.board.opPool} open cell(s). Eligible hands can claim work with eln work next, subject to work-next rules.`);
   return lines.slice(0, WORLD_MAX_LINES).join('\n');
 }
 

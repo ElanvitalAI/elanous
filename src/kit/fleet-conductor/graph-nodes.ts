@@ -30,6 +30,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../../self-implement/run-ledger.js';
+import { batchYield } from '../../self-implement/scaffold-pr-filter.js';
 import { captureCurrentUniverse, loadRemoteUniversePolicy } from '../../worker/remote-universe.js';
 import { fleetBatchScript, readFleetBatchExit } from './remote-fleet-batch.js';
 import { fileURLToPath } from 'node:url';
@@ -1004,6 +1005,7 @@ export function recordAskEnvelope(dir: string, goal: GoalRow, batch: string, hos
 
 export function nodeHarvest(d: ConductorDeps): Out {
   const l = readLedger(d);
+  const batchYields: Array<ReturnType<typeof batchYield>> = [];
   const harvested: string[] = []; const failures: string[] = []; const refused: string[] = []; const queued: number[] = [];
   // A carded goal whose stored summary already names the PR its graph opened (harvested before graphOpenedPrOf) is a result, not a card.
   for (const g of Object.values(l.goals).filter(x => x.status === 'carded' && x.summary)) {
@@ -1092,10 +1094,13 @@ export function nodeHarvest(d: ConductorDeps): Out {
     b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
     const rawEnvelopes: unknown[] = died === null ? JSON.parse((text as string).slice((text as string).indexOf('{'))).envelopes : [];
     const seen = new Set<string>();
+    const yieldRows: Array<{ pr: number | null; summary: string }> = [];
     for (const e of out.envelopes) {
       const g = l.goals[e.id];
       if (!g || g.batch !== b.id || !b.goals.includes(e.id) || seen.has(e.id)) continue;
       seen.add(e.id);
+      const yieldRow: { pr: number | null; summary: string } = { pr: null, summary: e.summary };
+      yieldRows.push(yieldRow);
       if (g.askRunId) {
         const raw = rawEnvelopes.find(x => x && typeof x === 'object' && (x as { id?: unknown }).id === e.id);
         recordAskEnvelope(runLedgerDir(dirname(dirname(d.dir))), g, b.id, b.host, (raw ?? e) as Record<string, unknown>);
@@ -1105,6 +1110,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
         ? missionResult(e.summary, b, g.id)
         : childResultOf(e.summary) ?? graphOpenedPrOf(e.summary, g, isCellGoal(d, g));
       const repairPr = repairPrOf(g.id, d.policy);
+      if (e.state === 'done' && cr?.pr) yieldRow.pr = cr.pr;
       if (e.state === 'done' && cr?.pr && (b.executionPath !== 'mission' || cr.id === g.id)) {
         const needsView = b.executionPath === 'mission' || !!repairPr;
         const actual = needsView ? d.ports.prView?.(cr.pr) : null;
@@ -1134,6 +1140,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
       const g = l.goals[id];
       if (seen.has(id) || !g || g.batch !== b.id || g.status !== 'placed') continue;
       g.summary = 'batch finished without an envelope for this goal';
+      yieldRows.push({ pr: null, summary: g.summary });
       g.status = 'autopsy';
       failures.push(id);
     }
@@ -1142,12 +1149,18 @@ export function nodeHarvest(d: ConductorDeps): Out {
     if (b.brain && d.ports.brainReport) for (const e of out.envelopes) {
       try { d.ports.brainReport(b.host, b.brain, e.state === 'done' ? { ok: true } : { ok: false, error: e.summary.slice(-300) }); } catch { /* the report never blocks harvest */ }
     }
-    event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: out.envelopes.length });
+    // FLEET-SCAFFOLD-PR-FILTER: the batch reports its yield — usable PRs / goals (scaffold-only = no PR · scaffold-partial draft = not usable)
+    const y = batchYield(yieldRows);
+    batchYields.push(y);
+    event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: out.envelopes.length,
+      goals: y.goals, usablePrs: y.usable, scaffold: y.scaffold, scaffoldPartial: y.partial, yield: y.ratio });
   }
   saveLedger(d, l);   // FLEET-SPOT-IDLE-LOST-BATCH: what was harvested is kept even if a ship below outruns the node's bound
   const shipped = shipPending(d, l, queued);
   saveLedger(d, l);
-  const out = { harvested, refused, failures, queued, ...(Object.keys(shipped).length ? { shipped } : {}) };
+  const yieldTotal = batchYields.reduce((a, y) => ({ goals: a.goals + y.goals, usable: a.usable + y.usable, scaffold: a.scaffold + y.scaffold, partial: a.partial + y.partial }), { goals: 0, usable: 0, scaffold: 0, partial: 0 });
+  const out = { harvested, refused, failures, queued, ...(Object.keys(shipped).length ? { shipped } : {}),
+    ...(yieldTotal.goals ? { yield: { ...yieldTotal, ratio: Math.round((yieldTotal.usable / yieldTotal.goals) * 1000) / 1000 } } : {}) };
   return failures.length ? { outcome: 'failures', ...out } : harvested.length || refused.length ? { outcome: 'ok', ...out } : { outcome: 'none', ...out };
 }
 

@@ -134,7 +134,7 @@ import { writeGoalRunRecordFragment } from './goal-execution-records.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { appendRunLedgerEntries, appendRunLedgerEntry, loadRunLedger, parseRunShardIdentity, pathSignatureOf, queryRunChain, runLedgerDir, type RunChainShardSibling, type RunLedgerBatchWriter, type RunLedgerEntry, type RunLedgerWriter, type RunOriginData, type RunShardIdentity } from './run-ledger.js'; import { unreviewedMergeReason } from '../self-dev/no-review-provider.js';
 import { classifyPodDiedCause, consumeImplementExitFacts, recordPodDiedStop, type PodDiedCause } from './pod-died-cause.js';
-import { buildRunStopTerminalEvidence, classifyMergeHoldStop, classifyTerminalHarnessFailure, forgetRunStop, isRunStopClass, readRunStopRecord, recordRunStop, runStopRecorded } from './run-stop.js';
+import { buildRunStopTerminalEvidence, classifyMergeHoldStop, classifyTerminalHarnessFailure, forgetRunStop, isRunStopClass, isZeroChangeScopeBlocked, readRunStopRecord, recordRunStop, runStopRecorded, scopeBlockedNextMove } from './run-stop.js';
 import { autohealFromStop, parseAutohealMode, pickAutohealAction, type AutohealActions, type AutohealResult } from './stop-autoheal.js';
 import { operationalAutohealActions } from './stop-autoheal-operational.js';
 import { recordParentNeedsOwnerVisit, runDoctorHandoff } from './doctor-visit.js';
@@ -228,7 +228,7 @@ async function draftFollowUpAfterBlocked(input: FollowUpBlockedInput, followUp: 
 import { plannedSelfImplBranch } from '../harness/worktree-branch-prefix.js';
 export { slugifyFeature } from '../harness/worktree-branch-prefix.js';
 import { AUTO_REVIEW_LABEL, resolveAutoReviewLabels } from './context-capsule.js';
-import { GOAL_TYPES, extractVerbatimOriginalAsk, leadingGoalMetadata, parseAskFile, parseGoalType, type GoalType } from './goal-author.js';
+import { GOAL_TYPES, detectScopeStopContradiction, extractVerbatimOriginalAsk, leadingGoalMetadata, parseAskFile, parseGoalType, type GoalType } from './goal-author.js';
 import { goalDocumentForReleaseNote, goalChecklistIds, prTitle } from './pr-title.js';
 export { goalChecklistIds, prTitle } from './pr-title.js';
 
@@ -333,6 +333,8 @@ import type { EscalateTier } from './rework-policy.js';
 import type { ClassifyShadowCallLLM } from './classify-shadow.js';
 import { hasModuleLoadFailure, type GateTestFailure } from './gate-baseline.js';
 import { commitWorktree, defaultBranchRef, preservationHasChanges } from './seams.js';
+import { CAPSULE_DONE_LABEL, SCAFFOLD_ONLY_TOKEN, checkWorktreeScaffold, decideScaffoldPr, type ScaffoldCheck } from './scaffold-pr-filter.js';
+import { RUN_NO_PROGRESS_CLASS } from '../kit/failure-class/run.js';
 import { detectUncommittedWork } from './uncommitted-work.js';
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -939,6 +941,10 @@ function parseDeclaredTargetPathsFromAsk(askText: string): { readable: boolean; 
   }
   return { readable: true, paths: [...new Set(paths.filter(Boolean))] };
 }
+
+/** A goal whose contract declares it proof-only (`mode: proof-only`) may end without changes — every other goal gets one retry. */
+const PROOF_ONLY_GOAL_RE = /(^|\n)\s*(?:mode|kind)\s*:\s*proof-only\b/i;
+const GOAL_CONTRACT_RE = /(^|\n)\s*contract\s*:\s*goal-contract@1\b/;
 
 // SCOPE-NEW-FILES-LINE — 칸 문면의 신설 경로도 선언 범위다.
 //   10-11 FLEX-SIGNALS run-95799887: 칸이 적은 신설 파일 둘을 «범위 밖»으로 세어 구현을 보류했다.
@@ -2974,7 +2980,7 @@ export function blockedDraftClassificationRecord(
   const stage = typeof stop.stage === 'string' && stop.stage.trim() ? stop.stage : 'unknown';
   const stopClass = stop.class ?? classifyTerminalHarnessFailure({
     stage,
-    ...(classification ? { abandonedClassification: classification.classification } : {}),
+    ...(classification ? { abandonedClassification: classification.classification, completionDisposition: classification.completionDisposition } : {}),
   });
   if (!classification) {
     return {
@@ -3750,6 +3756,7 @@ async function dispatchTerminalHarnessHeal(input: {
     cause: result.detail,
     mergeReason: result.mergeReason,
     abandonedClassification: result.abandonedClassification?.classification,
+    completionDisposition: result.abandonedClassification?.completionDisposition,
     providerErrorCategory: result.providerErrors?.category,
     supervisorVerdict: result.supervisorVerdict,
   });
@@ -4102,8 +4109,38 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
     ...opts,
     seams: {
       ...opts.seams,
-      openPr: async (args) => {
+      openPr: async (asked) => {
         openPrInvoked = true;
+        // FLEET-SCAFFOLD-PR-FILTER: a scene still «scene not implemented» never reaches a harvester as a usable PR.
+        let check: ScaffoldCheck | null = null;
+        try {
+          check = checkWorktreeScaffold(asked.cwd, asked.base ?? opts.base, (cwd, args) => runGitCommand(cwd, [...args], { encoding: 'utf8', timeout: 30_000 }));
+        } catch { check = null; /* unmeasured → the PR as asked (never a false scaffold verdict) */ }
+        const scaffold = decideScaffoldPr(asked, check);
+        if (scaffold.action === 'salvage') {
+          const salvageBranch = salvageBranchForRun(runId, asked.head);
+          let pushError: string | undefined;
+          try {
+            if (opts.seams.preserveBlockedBranch) {
+              if (!await opts.seams.preserveBlockedBranch({ cwd: asked.cwd, branch: salvageBranch, title: asked.title })) throw new Error('salvage push did not succeed');
+            } else {
+              const commit = commitWorktree(asked.cwd, asked.title);
+              if (!commit.ok && !/nothing to commit/.test(commit.out)) throw new Error(`local commit failed: ${commit.out}`);
+              const push = runGitCommand(asked.cwd, ['push', 'origin', `HEAD:refs/heads/${salvageBranch}`]);
+              if (push.status !== 0) throw new Error(push.stderr || push.stdout || 'git push failed');
+            }
+          } catch (error) { pushError = safeErrorDescription(error); }
+          try {
+            recordRunStop({ runId, ...(opts.goalId ? { goalId: opts.goalId } : {}), site: SCAFFOLD_ONLY_TOKEN, class: RUN_NO_PROGRESS_CLASS,
+              cause: scaffold.cause, evidenceRef: pushError ? `worktree:${asked.cwd}` : `branch:${salvageBranch}`,
+              nextMove: 'Implement the scaffold scene(s) run() on the salvage branch, then relaunch the cell (scaffold attempt = failed)',
+            }, opts.seams.writeRunLedger ?? appendRunLedgerEntry);
+          } catch { /* the stop row cannot change the no-PR decision */ }
+          observeOuter('scaffold-only', { scenes: scaffold.check.scaffoldScenes, salvageBranch, pushed: pushError === undefined, ...(pushError ? { pushError } : {}) }, { level: 'warn' });
+          throw new Error(`self-implement ${scaffold.cause} · salvage ${pushError ? `push failed (${pushError}) · worktree ${asked.cwd}` : salvageBranch}`);
+        }
+        if (check?.verdict === 'partial') observeOuter('scaffold-partial', { scenes: check.scaffoldScenes, realFiles: check.realFiles.length });
+        const args = scaffold.args;
         const pr = await opts.seams.openPr(args);
         if (pr.rebind) debug.log('self-implement.same-cell', 'rebind-result', pr.rebind);
         return pr;
@@ -4639,12 +4676,40 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
         : undefined;
       let stopEntry: RunLedgerEntry | undefined;
       try {
+        const goalText = aborted && opts.goalFile ? (() => { try { return readFileSync(opts.goalFile, 'utf8'); } catch { return undefined; } })() : undefined;
+        const scopeBlocked = aborted && !abortedTerminationCause && isZeroChangeScopeBlocked({
+          completionDisposition: addressedResult.completionDisposition,
+          worktreeClean: addressedResult.abandonedClassification?.worktreeClean,
+          outOfScopeCount: addressedResult.outsideCount,
+          detail: addressedResult.detail,
+          terminationReason: addressedResult.terminationReason,
+          goalText,
+        });
+        const missingTargets = scopeBlocked && goalText ? detectScopeStopContradiction(goalText).missingWiringTargets : [];
         const stopInput = { runId, ...(opts.goalId ? { goalId: opts.goalId } : {}), shardIdentity,
           site: envDeficitStop ? 'gate-env-deficit' : aborted ? 'implement-aborted' : 'merge-hold',
-          class: envDeficitStop ? 'env-unrelated' : aborted ? (abortedTerminationCause ? 'pod-died' : 'unclassified') : classifyMergeHoldStop(reason),
-          cause: envDeficitStop ? addressedResult.detail ?? 'gate environment deficit' : aborted ? (abortedTerminationCause ? `implement pod-died (${abortedTerminationCause.kind})` : 'implement aborted') : `merge held: ${reason}`,
+          class: envDeficitStop
+            ? 'env-unrelated'
+            : aborted
+              ? (abortedTerminationCause ? 'pod-died' : scopeBlocked ? 'scope-blocked' : 'unclassified')
+              : classifyMergeHoldStop(reason),
+          cause: envDeficitStop
+            ? addressedResult.detail ?? 'gate environment deficit'
+            : aborted
+              ? (abortedTerminationCause
+                ? `implement pod-died (${abortedTerminationCause.kind})`
+                : scopeBlocked
+                  ? (missingTargets.length
+                    ? `scope-blocked: stop-if-out-of-list conflicts with unlisted wiring target(s): ${missingTargets.join(', ')}`
+                    : 'scope-blocked: zero-change aborted under scope/stop-if-out-of-list constraint')
+                  : 'implement aborted')
+              : `merge held: ${reason}`,
           evidenceRef: addressedResult.prUrl ?? `run-ledger:${runId}:${aborted ? 'implemented' : 'merge-decision'}`,
-          nextMove: envDeficitStop ? 'Measure the preserved PR head in a clean checkout' : aborted ? 'Inspect preserved worktree and child summary' : 'Review merge decision and PR before landing',
+          nextMove: envDeficitStop
+            ? 'Measure the preserved PR head in a clean checkout'
+            : aborted
+              ? (scopeBlocked ? scopeBlockedNextMove(missingTargets) : 'Inspect preserved worktree and child summary')
+              : 'Review merge decision and PR before landing',
         };
         const write = opts.seams.writeRunLedger ?? appendRunLedgerEntry;
         stopEntry = abortedTerminationCause
@@ -4865,6 +4930,18 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
       }
     } catch (error) {
       logRunAwareFailSoft(runId, 'harvest-deferred-failed', { error: safeErrorDescription(error) });
+    }
+    // FLEET-SCAFFOLD-PR-FILTER: the capsule-done marker — harvesters touch only PRs whose run has ended (a running capsule re-drafts on push).
+    try {
+      const donePr = recordedPrNumber(terminalResult?.prNumber) ?? capturedPrNumber;
+      // a fleet capsule run (fleet-child-harness stamps ELANOUS_LOOP_NAME=fleet-capsule:<id> · a lease capsule ELANOUS_CAPSULE_ID)
+      const inCapsule = (process.env.ELANOUS_LOOP_NAME ?? '').startsWith('fleet-capsule:') || !!process.env.ELANOUS_CAPSULE_ID;
+      if (inCapsule && donePr !== undefined && opts.seams.addPrLabel) {
+        await opts.seams.addPrLabel({ number: donePr, label: CAPSULE_DONE_LABEL, cwd: worktreePath ?? process.cwd() });
+        observeOuter('capsule-done-marked', { prNumber: donePr, label: CAPSULE_DONE_LABEL, stage: terminalStage });
+      }
+    } catch (error) {
+      logRunAwareFailSoft(runId, 'capsule-done-mark-failed', { error: safeErrorDescription(error) });
     }
     try {
       const mappedStatus = mapStageToRunStatus(terminalStage)?.runStatus;
@@ -6573,6 +6650,7 @@ async function runSelfImplementInner(
     const stopClass = classifyTerminalHarnessFailure({
       stage,
       abandonedClassification: abandonedClassification.classification,
+      completionDisposition: abandonedClassification.completionDisposition,
       ...(verdict ? { supervisorVerdict: verdict } : {}),
     });
     const classificationRecord = blockedDraftClassificationRecord(abandonedClassification, { stage, class: stopClass });
@@ -8087,27 +8165,35 @@ async function runSelfImplementInner(
       try {
         goalDocument = readFileSync(opts.goalFile, 'utf8');
         const declared = declaredPathsFromGoalDocumentText(goalDocument);
-        if (declared.readable && declared.paths.length > 0) targets = declared.paths;
+        // FLEET-NO-CHANGE-IS-FAILURE: a goal without a «대상 경로:» head (fleet goals open with «[OP] <CELL> — …») still gets
+        // the one retry — any real path counts as its diff. Only a goal that declares itself proof-only keeps one turn.
+        targets = declared.readable && declared.paths.length > 0 ? declared.paths : [];
       } catch { /* unreadable scope is not grounds for an automatic retry */ }
+      const proofOnly = goalDocument !== undefined && PROOF_ONLY_GOAL_RE.test(goalDocument);
       let before: readonly string[] | undefined;
       try { before = (s.changedFilesForGateRoute ?? changedFiles)(wt.path); } catch { /* unknown diff */ }
-      if (targets && goalDocument && before !== undefined) {
+      const targetsDeclared = !!targets && targets.length > 0;
+      // without declared targets the retry needs a contracted goal (goal-contract@1 — every fleet goal carries one): its done
+      // boundary is the contract's, not the ask's head line.
+      const contracted = goalDocument !== undefined && GOAL_CONTRACT_RE.test(goalDocument);
+      if (targets && goalDocument && before !== undefined && !proofOnly && (targetsDeclared || contracted)) {
         const eligible = (files: readonly string[]): string[] => files.filter(path =>
           !harnessSeededPaths.includes(path) && !isHarnessTempArtifact(path)
-          && targets!.some(target => changedFileIsInsideDeclaredTarget(path, target)));
+          && (!targetsDeclared || targets!.some(target => changedFileIsInsideDeclaredTarget(path, target))));
         if (eligible(before).length === 0) {
           goalOnlyReworkUsed = true;
           const firstToolCalls = impl.toolCalls ?? null;
           const retryRound = round + 1;
           const retryNote = [
             '[구현 재작업 · completed-without-changes]',
-            `대상 경로: ${targets.join(' · ')}`,
+            targetsDeclared ? `대상 경로: ${targets.join(' · ')}` : '대상 경로: 골 문서에 선언된 대상 경로 없음 — 골이 말한 파일·장면 샤드',
             '원래 골의 완료 경계를 위 대상 경로에 구현하라. 해당 파일에 실제 변경을 남기고 바꾼 경로와 검증 결과를 RESULT: 한 줄에 적어라.',
             '직전 자식은 완료를 선언했지만 대상 변경이 0개였다. 원래 골의 요구와 완료 경계를 다시 읽고 그 구현에 집중하라.',
+            '변경 0 종료는 실패다. main 이 이미 완료 조건을 만족한다고 판단했으면 코드는 두고, 그 사실을 실제 진입점으로 증명하는 장면·시험 파일을 만들어 남겨라 — 그 증명이 칸의 초록 근거다.',
             '원래 골 문서(완료 경계 포함):',
             goalDocument,
           ].join('\n');
-          observe('implementation-goal-only-rework', { status: 'started', round: retryRound, targets, firstToolCalls, targetDiffCount: 0 });
+          observe('implementation-goal-only-rework', { status: 'started', round: retryRound, targets, targetsDeclared, firstToolCalls, targetDiffCount: 0 });
           progress('implementing', `대상 변경 0 — 구현 재작업 ${retryRound} 시작`);
           onNodeEntry(node('rework'), retryRound);
           onNodeEntry(node('implement'), retryRound);
@@ -8417,8 +8503,11 @@ async function runSelfImplementInner(
               });
               const staged = git(['add', '-A', '--', ...paths]);
               if (staged.status !== 0) return { ok: false, out: staged.stderr || staged.stdout || staged.error?.message || 'git add failed' };
-              // --only commits these paths even when unrelated edits were staged before the child finished.
-              const commit = git(['commit', '-m', title, '--only', '--', ...paths]);
+              // FINISHED-CHILD-MERGE-COMMIT (12-10 08:5x XS5: every LAND-REPAIR capsule died «cannot do a partial commit during a
+              // merge»): a merge in progress (the repair child ran `git merge origin/main`) is concluded with the whole index — git
+              // refuses a pathspec commit there. Otherwise --only commits these paths even when unrelated edits were staged before.
+              const merging = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
+              const commit = git(merging ? ['commit', '--no-edit', '-m', title] : ['commit', '-m', title, '--only', '--', ...paths]);
               return { ok: commit.status === 0, out: commit.stderr || commit.stdout || commit.error?.message || '' };
             }))(wt.path, eligible, message);
           } catch (error) {

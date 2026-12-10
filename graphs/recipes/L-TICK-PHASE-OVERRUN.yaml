@@ -1,0 +1,27 @@
+# L-TICK-PHASE-OVERRUN — 틱 본체는 끝나는데 뒷단계(항목별 비싼 읽기)가 예산을 다 먹어 틱이 상한에서 죽음
+schema: recipe/1
+id: L-TICK-PHASE-OVERRUN
+title: "틱이 상한에서 죽음 — 뒷단계가 항목마다 비싼 읽기를 반복"
+signals:
+  - { source: log, match: "timed out after 2700000 ms" }
+  - { source: log, match: "timed out after 1800000 ms" }
+  - { source: log, match: "reconcileReads" }
+  - { source: log, match: "cell-link-state" }
+  - { source: log, match: "feature-overlap.hot-split" }
+words: ["틱 상한", "tick budget", "finisher", "cell-link", "reconcile", "sweep", "커서", "symbol_heads_max", "train-manager tick"]
+check:
+  - "eln land graph status"
+  - "eln loop trigger fires train-manager"
+device:
+  state: present
+  name: "cell-link sweep 예산 ⊕ PR 마다 커서 저장 ⊕ judge-butler 맥락 1회 (#45069) · reconcile 는 틱의 열린 목록으로 답함 (#45044) · feature-overlap git 예산이 20분 안 (#45042)"
+  evidence: "src/land-graph/main-cell-link.ts"
+manual:
+  - "last-tick.json phases 로 어느 단계가 시간을 먹는지 잰다 — 항목 수 × 회당 초가 상한을 넘으면 그 단계에 예산·커서를 준다"
+  - "응급은 정책 값(예산 · 최대 항목 수)만 줄이는 YAML PR — 캐시가 틱을 건너 이어지면 커버리지는 수렴한다"
+owner: "TRAIN-MANAGER"
+lesson: "죽은 틱은 진행을 저장하지 않는다 — 뒷단계는 예산 안에서 멈추고 커서를 항목마다 남긴다"
+source:
+  date: "2026-12-10"
+  refs: ["#45044", "#45069", "#45042"]
+related: [L-LAND-TICK]

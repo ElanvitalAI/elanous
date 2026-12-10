@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-ONBOARD-CLAUDE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/win-onboard-claude-desktop.ts
+  - id: WIN-ONBOARD-CLAUDE-DESKTOP-2
+    module: src/ux-sim/sim-world/desktop/win-onboard-claude-desktop.ts

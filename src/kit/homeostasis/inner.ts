@@ -18,6 +18,10 @@ export interface InnerState { readonly seq: number; readonly startedAt: string; 
 export interface InnerPorts {
   now(): Date;
   readonly pid: number;
+  /** Install identity running in this sidecar process (undefined/null when not from a versioned install). */
+  readonly build?: string | null;
+  /** Optional upgrade check; when non-null after a completed sample, runInner drains and exits cleanly. */
+  upgradePending?(): { readonly from: string; readonly to: string } | null;
   fact(o: Observe): FactRead;
   inbox(): { depth: number | null; oldestMin: number | null };
   /** The turn that holds the tick lock now (null = no turn running). */
@@ -70,6 +74,7 @@ export function innerSample(spec: HomeostasisSpec, p: InnerPorts): Heartbeat {
   const restartsExhausted = heal.restarts >= spec.maxRestarts;
   const hb: Heartbeat = {
     schema: 'homeostasis.heartbeat/1', agent: spec.agent, at, pid: p.pid, seq: st.seq + 1, startedAt: st.startedAt,
+    ...(p.build ? { build: p.build } : {}),
     status: statusOf(duties, vitals, !!action), duties, vitals,
     healed: action ? { action, line, at } : { action: null, line: null, at: null }, restarts: heal.restarts, restartsExhausted,
   };
@@ -79,15 +84,30 @@ export function innerSample(spec: HomeostasisSpec, p: InnerPorts): Heartbeat {
   return hb;
 }
 
-/** The sidecar loop: sample every sample_sec until max_runtime_h (the outer pass respawns it) or `stop()`. */
-export async function runInner(spec: HomeostasisSpec, p: InnerPorts, o: { sleep?: (ms: number) => Promise<void>; stop?: () => boolean; maxSamples?: number } = {}): Promise<number> {
-  const sleep = o.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+const abortableSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const onAbort = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+};
+
+/** The sidecar loop: sample every sample_sec until max_runtime_h (the outer pass respawns it), `stop()`, or a pending upgrade drain.
+ *  A stop/drain request observed mid-sample never cuts the in-flight sample short: it completes state + heartbeat first, then exits. */
+export async function runInner(
+  spec: HomeostasisSpec,
+  p: InnerPorts,
+  o: { sleep?: (ms: number) => Promise<void>; stop?: () => boolean; signal?: AbortSignal; maxSamples?: number } = {},
+): Promise<number> {
+  const sleep = o.sleep ?? (ms => abortableSleep(ms, o.signal));
   const end = p.now().getTime() + spec.inner.maxRuntimeH * 3_600_000;
   let n = 0;
-  while (p.now().getTime() < end && !(o.stop?.()) && (o.maxSamples === undefined || n < o.maxSamples)) {
+  while (p.now().getTime() < end && !(o.stop?.()) && !o.signal?.aborted && !p.upgradePending?.() && (o.maxSamples === undefined || n < o.maxSamples)) {
     try { innerSample(spec, p); } catch { /* a sample never kills the watchdog */ }
     n++;
     if (o.maxSamples !== undefined && n >= o.maxSamples) break;
+    if (o.stop?.() || o.signal?.aborted || p.upgradePending?.()) break;
     await sleep(spec.inner.sampleSec * 1000);
   }
   return n;

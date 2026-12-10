@@ -14,9 +14,13 @@ export function replayThemeApplied(event: AppliedTheme) {
 }
 
 export function matchesExpectedTheme(state: ReturnType<typeof replayThemeApplied>): boolean {
-  return state.activeTheme === EXPECTED.theme
-    && state.scope.kind === EXPECTED.scope.kind
-    && state.scope.id === EXPECTED.scope.id;
+  const theme = typeof state.activeTheme === 'string' ? state.activeTheme.trim() : '';
+  const kind = typeof state.scope?.kind === 'string' ? state.scope.kind.trim() : '';
+  const id = typeof state.scope?.id === 'string' ? state.scope.id.trim() : '';
+  if (!theme || !kind || !id) return false;
+  return theme === EXPECTED.theme
+    && kind === EXPECTED.scope.kind
+    && id === EXPECTED.scope.id;
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

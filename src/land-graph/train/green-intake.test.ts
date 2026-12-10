@@ -248,3 +248,37 @@ test('SMART-RECEIPT-ONE: GREEN intake asks the identity door — main-merge head
     expect(noDoor.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// GREEN-INTAKE-STALE-SEEN scene — 12-10 08:26–09:26Z: #45066 / #45067 were reworked by the repair lane (new heads 4bf2750b / 6192e850)
+// while their old GREEN receipts stayed in the window → 33 «stale-head» skips each, every sweep a facts read. After: one skip row per
+// receipt, its PR leaves the facts read · the new head's own receipt is admitted as before.
+test('GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR left is skipped once, then not read again; the new head boards', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-stale-'));
+  try {
+    const dir = join(root, 'GREEN');
+    const queue = fileQueueStore(join(root, 'lane.queue'));
+    const oldHead = 'ca5ca40bdd9e'.padEnd(40, '0'), newHead = '4bf2750b77b2'.padEnd(40, '1');
+    const at = Date.UTC(2026, 11, 10, 8, 26);
+    const put = (head: string, t: number) => {
+      const name = `45066-${head.slice(0, 12)}-msb1`;
+      writePregateReceipt(join(dir, name), { pr: 45066, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      utimesSync(join(dir, name, 'receipt.json'), t / 1000, t / 1000);
+      return name;
+    };
+    put(oldHead, at);
+    const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    const limits = { cap: policy.intake.greenReadmitCap!, tickMs: policy.intake.idleSec * 1000, windowMs: policy.train.receiptMaxAgeMin * 60_000 };
+    const pr = { head: newHead, state: 'OPEN', draft: false, roundCap: false };
+    const rows: Record<string, unknown>[] = [];
+    const reads: number[][] = [];
+    let clock = at + 60_000;
+    const intake = createGreenIntake({ dir, queue, now: () => clock, ledger: row => rows.push(row), ledgerFile: join(root, 'train.jsonl'),
+      readCurrent: () => pr, facts: async (prs) => { reads.push([...prs]); return new Map([[45066, pr]]); } }, limits);
+    for (let i = 0; i < 5; i++) { await intake.sweep(); clock += 60_000; }
+    expect(rows.filter(r => r.event === 'train.green-intake-skip')).toEqual([{ event: 'train.green-intake-skip', pr: 45066, why: 'stale-head' }]);
+    expect(reads).toHaveLength(1);
+    const fresh = put(newHead, clock - 1000);
+    await intake.sweep();
+    expect(queue.snapshot()).toBe(`45066|p1 green-intake head=${newHead.slice(0, 12)} receipt=${fresh}\n`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

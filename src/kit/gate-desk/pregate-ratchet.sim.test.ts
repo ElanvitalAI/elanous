@@ -52,6 +52,7 @@ function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = t
 describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate script)', () => {
   test('the shipped policy names the train ratchet suite', () => {
     expect(SHIPPED?.timeoutSec).toBe(300);
+    expect(SHIPPED?.perTestTimeoutSec).toBe(60);
     expect(SHIPPED?.tests).toContain('scripts/ratchets/*.test.ts');
     expect(SHIPPED?.tests).toContain('test/rules-contract.test.ts');
   });
@@ -97,5 +98,26 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
     for (const bad of ['a.test.ts; rm -rf /', 'a>file.test.ts', '$(x).test.ts', 'a b.test.ts', '../up.test.ts', 'a|b.test.ts'])
       expect(() => parsePregateLightPolicy("schema: 1\nratchet: { timeout_sec: 300, tests: ['" + bad + "'] }\n")).toThrow('ratchet.tests');
     expect(parsePregateLightPolicy("schema: 1\nratchet: { timeout_sec: 300, tests: ['src/instance/*ratchet*.test.ts', 'apps/pwa/src/a-b_c.test.ts'] }\n").ratchet?.tests.length).toBe(2);
+    expect(parsePregateLightPolicy("schema: 1\nratchet: { timeout_sec: 300, tests: ['scripts/ratchets/*.test.ts'] }\n").ratchet?.perTestTimeoutSec).toBeUndefined();
+    expect(parsePregateLightPolicy("schema: 1\nratchet: { timeout_sec: 300, per_test_timeout_sec: 60, tests: ['scripts/ratchets/*.test.ts'] }\n").ratchet?.perTestTimeoutSec).toBe(60);
+    for (const bad of [0, -1, 1.5, "'60'"])
+      expect(() => parsePregateLightPolicy("schema: 1\nratchet: { timeout_sec: 300, per_test_timeout_sec: " + bad + ", tests: ['scripts/ratchets/*.test.ts'] }\n")).toThrow('ratchet.per_test_timeout_sec');
   });
+
+  test('⑥ PREGATE-RATCHET-PER-TEST-TIMEOUT: a slow (6s) ratchet is RED without per_test_timeout_sec and GREEN with shipped per_test_timeout_sec', () => {
+    const slowMs = 6000; // 출처: C1 완료 조건 (6s slow ratchet exceeding Bun default 5s timeout)
+    const slowProbe: [string, string] = ['scripts/ratchets/slow-ratchet.test.ts', [
+      "import { expect, test } from 'bun:test';",
+      `test('slow ratchet under host load', async () => { await Bun.sleep(${slowMs}); expect(true).toBe(true); });`,
+      '',
+    ].join('\n')];
+    const withoutPerTest: PregateRatchet = { tests: ONLY_RATCHETS.tests, timeoutSec: ONLY_RATCHETS.timeoutSec, onMissing: ONLY_RATCHETS.onMissing };
+    const withoutLimit = pregate('docs/notes.md', withoutPerTest, false, slowProbe);
+    const withLimit = pregate('docs/notes.md', ONLY_RATCHETS, false, slowProbe);
+    const rWithout = withoutLimit.steps.find((s) => s.name === 'ratchet');
+    const rWith = withLimit.steps.find((s) => s.name === 'ratchet');
+    console.log(`[pregate-ratchet ⑥] without per_test_timeout_sec: failure ${withoutLimit.failure} · exit ${rWithout?.exit} · ${rWithout?.sec}s | with ${ONLY_RATCHETS.perTestTimeoutSec}s: failure ${withLimit.failure} · exit ${rWith?.exit} · ${rWith?.sec}s`);
+    expect([withoutLimit.failure, rWithout?.exit !== 0]).toEqual(['ratchet', true]);
+    expect([withLimit.failure, withLimit.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['ratchet', 0]]]);
+  }, 30_000);
 });

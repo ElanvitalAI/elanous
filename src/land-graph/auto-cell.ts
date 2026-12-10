@@ -56,6 +56,14 @@ export function parseAutoCellPolicy(text: string): AutoCellPolicy {
   };
 }
 
+/** CELL-LINK-SWEEP-BUDGET (12-10): the post-merge sweep's wall-clock budget — cell-auto.yaml `sweep.budget_sec` (ms · null = none). */
+export function loadSweepBudgetMs(path = autoCellPolicyPath()): number | null {
+  if (!existsSync(path)) return null;
+  const y = (parse(readFileSync(path, 'utf8')) ?? {}) as { sweep?: { budget_sec?: unknown } };
+  const v = y.sweep?.budget_sec;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v * 1000 : null;
+}
+
 export function loadAutoCellPolicy(path = autoCellPolicyPath()): AutoCellPolicy {
   if (!existsSync(path)) throw new Error(`cell-auto policy missing: ${path}`);
   return parseAutoCellPolicy(readFileSync(path, 'utf8'));

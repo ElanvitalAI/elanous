@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
-import { authorSlotsFrom, carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
+import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
@@ -23,12 +23,16 @@ export function liveStageSlotsPolicy(path = stageSlotsPolicyPath()): StageSlotsP
 
 /** LAND-SLOTS-NO-FIXED-BOUNDS: the land lane's per-host room is measured under the guardian's scale_headroom
  *  (graphs/loop-agents/guardian/agent.yaml) · unreadable → null (each measured-less host then gives one slot). */
-export function withGuardianHeadroom(policy: StageSlotsPolicy, headroom: () => number = () => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp('scale_headroom')): StageSlotsPolicy {
+export function withGuardianHeadroom(policy: StageSlotsPolicy, headroom: () => number = () => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp('scale_headroom'),
+  // LAND-SLOTS-CAPACITY-ROOM: the guardian's overload line (host_load_per_cpu_max) bounds the capacity room basis · unreadable → null (free rule).
+  overloadLine: () => number = () => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp('host_load_per_cpu_max')): StageSlotsPolicy {
   const land = policy.stages.land;
   if (!land?.remoteLane || land.remoteLane.slotsPerHost !== null) return policy;
   let h: number | null = null;
   try { h = headroom(); } catch { h = null; }
-  return { ...policy, stages: { ...policy.stages, land: { ...land, remoteLane: { ...land.remoteLane, headroom: h } } } };
+  let o: number | null = null;
+  if (land.remoteLane.roomBasis === 'capacity') { try { o = overloadLine(); } catch { o = null; } }
+  return { ...policy, stages: { ...policy.stages, land: { ...land, remoteLane: { ...land.remoteLane, headroom: h, overloadLine: o } } } };
 }
 
 const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
@@ -200,12 +204,22 @@ export const OVERLOAD_RE = /overload|rate.?limit|too many requests|\b429\b|capac
 
 /** The review stage's measure since `sinceMs`: reads the ONE review stage ledger (`stage-ledger/review.jsonl` ·
  *  REVIEW-STAGE-ONE-LEDGER) when present; falls back to legacy review-acp-slots + review-results scan otherwise. */
-export function measureReviewActivity(sinceMs: number, opts: { slotRoot?: string; resultsDir?: string; stateRoot?: string; nowMs?: number; pidAlive?: (pid: number) => boolean } = {}): { inflight: number; done: number; overload: number; waiting?: number; waitMinutes?: readonly number[] } {
+export function measureReviewActivity(sinceMs: number, opts: { slotRoot?: string; resultsDir?: string; stateRoot?: string; nowMs?: number; pidAlive?: (pid: number) => boolean; splitMaxAgeMin?: number } = {}): { inflight: number; done: number; overload: number; waiting?: number; waitMinutes?: readonly number[]; blocked?: number; ledgerOnly?: number } {
   if (!opts.slotRoot && !opts.resultsDir) {
     try {
       const { readGuardianReviewActivityLive } = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');
-      const fromLedger = readGuardianReviewActivityLive(opts.stateRoot ?? elanousStateRoot(), sinceMs, opts.nowMs ?? Date.now(), { ...(opts.pidAlive ? { pidAlive: opts.pidAlive } : {}) });
-      if (fromLedger) return fromLedger;
+      const nowMs = opts.nowMs ?? Date.now();
+      const fromLedger = readGuardianReviewActivityLive(opts.stateRoot ?? elanousStateRoot(), sinceMs, nowMs, { ...(opts.pidAlive ? { pidAlive: opts.pidAlive } : {}) });
+      if (fromLedger) {
+        // REVIEW-WAIT-COUNT-MISMATCH: the split stays the source across the loop's tick gaps (12-10 08:27: a 14-min gap > the 12-min
+        // signal age fell back to the ledger's dead rows → «대기 39» again) — fresh = within the KPI window.
+        // REVIEW-WAIT-COUNT-MISMATCH: waiting = the review loop's own split (supply it can review · blocked it holds) — a `requested`
+        // ledger row outside it (closed/merged PR · superseded head · the land graph moved on) is named `ledgerOnly`, never waiting.
+        const split = reviewLoopSplit(opts.stateRoot ?? elanousStateRoot(), nowMs, opts.splitMaxAgeMin ?? liveStageSlotsPolicy().kpiWindowMin);
+        if (!split) return fromLedger;
+        return { ...fromLedger, waiting: split.supply, waitMinutes: split.supplySince.flatMap((at) => queueAgeMinutes(nowMs, at)),
+          blocked: split.blocked, ledgerOnly: Math.max(0, fromLedger.waiting - split.supply - split.blocked) };
+      }
     } catch { /* fall back to legacy scan */ }
   }
   let inflight = 0; let done = 0; let overload = 0;
@@ -222,6 +236,12 @@ export function measureReviewActivity(sinceMs: number, opts: { slotRoot?: string
     }
   } catch { /* no results dir: nothing saved */ }
   return { inflight, done, overload };
+}
+
+/** The review loop's fresh wait split (`loop-agents/review-loop/review-loop.json` kpi.split) · null = none within `maxAgeMin`. */
+function reviewLoopSplit(stateRoot: string, nowMs: number, maxAgeMin: number): ReturnType<typeof import('../review-loop/index.js').reviewWaitSplitOf> {
+  const { reviewWaitSplitOf } = require('../review-loop/index.js') as typeof import('../review-loop/index.js');
+  return reviewWaitSplitOf(readJson(join(stateRoot, 'loop-agents', 'review-loop', 'review-loop.json')), nowMs, maxAgeMin);
 }
 
 /** The review-mix halves not blocked now · null = the decision could not be read (the review cap holds). */
@@ -245,7 +265,7 @@ export function reviewRoomReviewers(order: readonly string[], mix: Readonly<Reco
 
 /** The allocator's own rows before it measures (live tick only): a carried land row while the land tick holds its lock and wrote
  *  nothing in the last minute · one review row (waiting from the land graph's newest row · slots · saved · overload). */
-export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; busy?: boolean } = {}): string[] {
+export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; busy?: boolean; queuePath?: string } = {}): string[] {
   const now = opts.now ?? new Date();
   const path = stageSignalsPath(opts.stateRoot);
   const rows = readStageSignals(path);
@@ -256,6 +276,18 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
     const c = carriedSignalOf(rows, 'land', now, 'land tick holds the lock');
     if (c && recordStageSignal(c, { path, keepRows: policy.signalsKeepRows })) out.push(`착지 신호 이어 씀(틱 진행 중 · 대기 ${String(c.waiting)})`);
   }
+  // LAND-SIGNAL-REFLEX (TWO-TIER-CLOCK slice 2c · 12-09 18:30Z·19:20Z·20:00Z land rows 26–32 min apart → «no-signal» hold): the land
+  // tick is a think-lane job that can wait to be dispatched — the allocator (reflex lane) then senses the land pressure itself from
+  // the train queue (unparked lines), once per signal period. Unreadable queue = no row («모름», never 0).
+  else if (policy.stages.land && (!lastLand || now.getTime() - lastLand.at >= policy.stages.land.sustainMin * 60_000)) {
+    const waiting = unparkedQueueLines(opts.queuePath ?? (require('../../land-graph/train/queue.js') as typeof import('../../land-graph/train/queue.js')).landTrainQueuePath(opts.stateRoot ?? elanousStateRoot()));
+    if (waiting !== null) {
+      const prevLand = (readJson(stageSlotsSnapshotPath(opts.stateRoot)) as { stages?: { land?: { cap?: unknown } } } | null)?.stages?.land?.cap;
+      const cap = typeof prevLand === 'number' ? prevLand : (lastLand?.cap ?? policy.stages.land.start);
+      if (recordStageSignal({ at: now.toISOString(), stage: 'land', waiting, cap, done: 0, refused: {}, sensed: 'queue' }, { path, keepRows: policy.signalsKeepRows }))
+        out.push(`착지 신호 감각(틱 대기 중 · 줄 ${waiting})`);
+    }
+  }
   if (policy.stages.review) {
     const lastReview = stageSignals(rows, 'review').at(-1);
     const since = lastReview?.at ?? now.getTime() - policy.stages.review.signalMaxAgeMin * 60_000;
@@ -264,8 +296,9 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
     const waiting = typeof a.waiting === 'number' ? a.waiting : (typeof landRow?.reviewWaiting === 'number' ? landRow.reviewWaiting : 0);
     const prevCap = (readJson(stageSlotsSnapshotPath(opts.stateRoot)) as { stages?: { review?: { cap?: unknown } } } | null)?.stages?.review?.cap;
     const cap = typeof prevCap === 'number' ? prevCap : policy.stages.review.start;
-    if (recordStageSignal(reviewSignalOf({ waiting, inflight: a.inflight, cap, done: a.done, overload: a.overload, waitMinutes: a.waitMinutes }, now), { path, keepRows: policy.signalsKeepRows }))
-      out.push(`리뷰 신호(대기 ${waiting} · 진행 ${a.inflight} · 끝 ${a.done} · 과부하 ${a.overload})`);
+    const split = { ...(typeof a.blocked === 'number' ? { blocked: a.blocked } : {}), ...(typeof a.ledgerOnly === 'number' ? { ledgerOnly: a.ledgerOnly } : {}) };
+    if (recordStageSignal({ ...reviewSignalOf({ waiting, inflight: a.inflight, cap, done: a.done, overload: a.overload, waitMinutes: a.waitMinutes }, now), ...split }, { path, keepRows: policy.signalsKeepRows }))
+      out.push(`리뷰 신호(대기 ${waiting} · 진행 ${a.inflight} · 끝 ${a.done} · 과부하 ${a.overload}${typeof a.blocked === 'number' ? ` · 루프 보류 ${a.blocked} · 원장 죽은 행 ${a.ledgerOnly ?? 0}` : ''})`);
   }
   return out;
 }
@@ -485,4 +518,11 @@ export function liveAuthorSlots(opts: { now?: number; stateRoot?: string } = {})
     const slots = authorSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), now, policy.snapshotMaxAgeMin);
     return slots ?? { cap: policy.stages.author.start, hostOrder: [], why: 'Author slot policy start' };
   } catch { return null; }
+}
+
+/** LAND-SIGNAL-REFLEX: lines in the land train queue that are not parked on the repair lane · null = the queue cannot be read. */
+export function unparkedQueueLines(path: string): number | null {
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch { return null; }
+  return text.split('\n').filter(l => /^\d+\|/u.test(l) && !(require('../../land-graph/train/queue.js') as typeof import('../../land-graph/train/queue.js')).isRepairParkedNote(l.slice(l.indexOf('|') + 1))).length;
 }

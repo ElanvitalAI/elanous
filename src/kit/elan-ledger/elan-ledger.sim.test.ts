@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   appendKnob, appendRx, appendRxOnce, knobChange, knobPath, loadElanLedgerPolicy, readKnobs, readRx, rxPath, rxRow, sweepKnobs, sweepRx,
-  sweepRxFile, unmeasuredRx,
+  sweepRxFile, unmeasuredRx, countKpiReceipts,
 } from './index.js';
 
 const P = loadElanLedgerPolicy();
@@ -144,6 +144,21 @@ describe('UNMEASURED', () => {
     expect(open().length).toBe(0);
     expect(sweepRxFile(file, at(60), reads({ lands_per_hour: 20 }), P).map(x => [x.row.kpi, x.to])).toEqual([['lands_per_hour', 'verified']]);
     expect(sweepRxFile(file, at(24 * 60 + 1), reads({}), P).map(x => [x.row.kpi, x.row.actor])).toEqual([['re_success_ratio', 'OP'], ['bottleneck_detect_to_prescription_min', 'DIRECTOR']]);
+  });
+});
+
+describe('KPI receipts', () => {
+  test('only declared kinds with nonempty proof count, never bulk re-green', () => {
+    const rows = [
+      { kind: 'PREGATE-GREEN', proof: 'receipt:1' },
+      { kind: 'LAND-COMMIT', proof: 'commit:2' },
+      { kind: 'PREGATE-GREEN', proof: null },
+      { kind: 'PREGATE-GREEN', proof: '  ' },
+      { kind: 'PREGATE-GREEN', proof: 'receipt:bulk', bulk: true },
+      { kind: 'UNKNOWN', proof: 'receipt:3' },
+    ];
+    expect(countKpiReceipts(rows, ['PREGATE-GREEN', 'LAND-COMMIT'])).toBe(2);
+    expect(countKpiReceipts(rows, ['RX-VERIFIED'])).toBe(0);
   });
 });
 

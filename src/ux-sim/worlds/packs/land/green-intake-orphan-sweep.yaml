@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GREEN-INTAKE-ORPHAN-SWEEP
+    module: src/ux-sim/sim-world/land/green-intake-orphan-sweep.ts

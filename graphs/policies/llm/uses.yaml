@@ -53,7 +53,7 @@ uses:
     reviewers:
       terra: { engine: terra, acp_backend: codex, channels: [native, acp] }
       claude-acp: { engine: claude-acp, acp_backend: claude, channels: [acp] }
-      gemini-acp: { engine: gemini-acp, acp_backend: agy, channels: [acp] }
+      gemini-acp: { engine: gemini-neon-acp, acp_backend: agy, channels: [acp] }   # 대표 12-10 08:5x review = agy neon medium (hands stay hydrogen)
       grok: { engine: grok, acp_backend: grok, channels: [native, acp] }
     # REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): each subscription is reached by every
     # sanctioned channel — native = our provider call on the subscription (terra: codex OAuth · grok: the CLI-session proxy) ·

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DETECTOR-ACTUATOR-PAIR-AUDIT": {
+      "expect": "red",
+      "reason": "DETECTOR-ACTUATOR-PAIR-AUDIT-1: exposes real detector pairing gaps (unowned detectors / hot-split / tick / stale-divert) on origin/main.",
+      "redReason": "baseline-red"
+    }
+  }
+}

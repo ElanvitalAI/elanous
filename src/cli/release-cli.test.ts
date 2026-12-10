@@ -24,7 +24,7 @@ import { codeRevision, setCodeRevisionRootForTesting } from '../version/code-rev
 import { enableLandingFreeze } from '../release-loop/landing-freeze.js';
 import { fileLeaseStore, serializeLease } from '../hq/lease.js';
 import type { HqDeps } from '../hq/hq.js';
-import { DEFAULT_VERIFY_RAIL_ACTOR, formatResumeGatePlan, GATE_SHARD_JSON_PAGE_MAX_BYTES, isPrerelease, isReleaseVersion, planPublish, prepareRelease, publishRelease, readVerifyDocsResult, registerReleaseCommands as registerReleaseCommandsImpl, runReleaseInstaller, tagRelease, verifyChecksums, verifyRelease, verifySelfUpdateEnv, releaseNotesPageUrl, type ReleaseManifest, type Runner } from './release-cli.js';
+import { DEFAULT_VERIFY_RAIL_ACTOR, formatResumeGatePlan, GATE_SHARD_JSON_PAGE_MAX_BYTES, isPrerelease, isReleaseVersion, planPublish, prepareRelease, PUBLIC_REPO_ABSENT, publishRelease, readVerifyDocsResult, registerReleaseCommands as registerReleaseCommandsImpl, runReleaseInstaller, tagRelease, verifyChecksums, verifyRelease, verifySelfUpdateEnv, releaseNotesPageUrl, type ReleaseManifest, type Runner } from './release-cli.js';
 import { liveRailDoor } from '../kit/stage-ledger/rail-live.js';
 import { readActiveForceReleaseRun } from './release-single-flight.js';
 import { appendGateShardLedger, gateShardLedgerPath, readGateShardLedger, type GateShardLedgerRow } from '../release-loop/gate-shard-ledger.js';
@@ -2561,7 +2561,7 @@ describe('release verify — 공개 주소로 끝까지', () => {
     let exportArgs: readonly string[] = [];
     const runner: Runner = (command, args) => {
       if (command === 'git') {
-        if (args[0] === 'clone') return { status: 1, stdout: '', stderr: 'offline fixture' };
+        if (args[0] === 'clone') return { status: 1, stdout: '', stderr: 'remote: Repository not found.' };
         if (args[0] === 'worktree' && args[1] === 'add') {
           mkdirSync(join(root, 'out', 'source'), { recursive: true });
           writeFileSync(join(root, 'out', 'source', 'package.json'), JSON.stringify({ version: '0.1.1' }));
@@ -2577,6 +2577,39 @@ describe('release verify — 공개 주소로 끝까지', () => {
     try {
       await expect(prepareRelease({ version: '0.1.1', source: 'HEAD', out: join(root, 'out'), repoRoot, log: () => {} }, runner)).rejects.toThrow(markers);
       expect(exportArgs).toContain('--all');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('RELEASE-PUBLIC-CLONE-STOP: a DNS failure on the public clone stops prepare — never a new public history', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-prepare-clone-dns-'));
+    const repoRoot = join(root, 'repo');
+    mkdirSync(join(repoRoot, 'node_modules'), { recursive: true });
+    writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ version: '0.1.1' }));
+    const calls: string[] = [];
+    const runner: Runner = (command, args) => {
+      calls.push(`${command} ${args.join(' ')}`);
+      if (command === 'git') {
+        if (args[0] === 'clone') return { status: 128, stdout: '', stderr: "fatal: unable to access 'https://github.com/ElanvitalAI/elanous.git/': Could not resolve host: github.com" };
+        if (args[0] === 'worktree' && args[1] === 'add') {
+          mkdirSync(join(root, 'out', 'source'), { recursive: true });
+          writeFileSync(join(root, 'out', 'source', 'package.json'), JSON.stringify({ version: '0.1.1' }));
+        }
+        return { status: 0, stdout: 'fixture\n', stderr: '' };
+      }
+      if (command === 'bun' && args[0] === 'scripts/public-export.ts') {
+        mkdirSync(String(args[args.indexOf('--out') + 1]), { recursive: true });
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    try {
+      await expect(prepareRelease({ version: '0.1.1', source: 'HEAD', out: join(root, 'out'), repoRoot, log: () => {} }, runner))
+        .rejects.toThrow('새 이력으로 시작하지 않는다');
+      expect(calls.some((c) => c.startsWith('git init'))).toBe(false);
+      expect(PUBLIC_REPO_ABSENT.test('remote: Repository not found.')).toBe(true);
+      expect(PUBLIC_REPO_ABSENT.test('Could not resolve host: github.com')).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -2598,7 +2631,7 @@ describe('release verify — 공개 주소로 끝까지', () => {
     const log: string[] = [];
     const runner: Runner = (command, args, cwd) => {
       if (command === 'git') {
-        if (args[0] === 'clone') return { status: 1, stdout: '', stderr: 'offline fixture' };
+        if (args[0] === 'clone') return { status: 1, stdout: '', stderr: 'remote: Repository not found.' };
         const result = spawnSync(command, [...args], { cwd, encoding: 'utf8' });
         return { status: result.status, stdout: result.stdout, stderr: result.stderr };
       }

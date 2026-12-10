@@ -231,6 +231,15 @@ async function runCatchUpLocked(options: SelfUpdateOptions, deps: CatchUpDeps): 
   const installedMatches = shaMatches(record.commit, desired);
   let daemonSha: string | undefined;
   if (installedMatches) { const h = await verify(desired).catch(() => ({ ok: false } as { ok: boolean; daemonSha?: string })); if (h.ok) daemonSha = h.daemonSha; }
+  // RAIL-RELIABILITY-1210: a stale DESIRED.json (12-08 pin while the rail kept installing newer main) made every OP update-all try to
+  // «catch up» to an OLDER sha — a downgrade attempt that died as «git diff failed» on the rail checkout. Desired behind the installed
+  // build is named for what it is and never installed: the fix is pinning desired on the rail, not moving this host backwards.
+  const aheadCheckout = options.from ?? record.source;
+  if (!installedMatches && aheadCheckout && !/^(?:https?:|file:)/.test(aheadCheckout) && existsSync(join(aheadCheckout, '.git'))) {
+    const g = deps.git ?? ((cwd: string, args: string[]) => { const r = Bun.spawnSync(['git', ...args], { cwd }); return { status: r.exitCode, stdout: String(r.stdout), stderr: String(r.stderr) }; });
+    if (g(aheadCheckout, ['merge-base', '--is-ancestor', desired, record.commit]).status === 0)
+      return refuse(1, `desired ${desired.slice(0, 12)} is behind installed ${record.commit.slice(0, 12)} (DESIRED.json stale — pin it on the rail: eln rail run --lock --pin-repo); no downgrade`);
+  }
   const plan = planCatchUp({ host, installedSha: record.commit, daemonSha, desiredSha: desired, seatIsOp: options.seat === 'OP', railAllowed: rail });
   // The only `open` writers: re-read desired right before writing and require installed record, running daemon and fresh desired to all agree.
   const openGate = (daemon: string | undefined): boolean => {
@@ -297,7 +306,16 @@ async function runCatchUpLocked(options: SelfUpdateOptions, deps: CatchUpDeps): 
     const git = deps.git ?? ((cwd: string, args: string[]) => { const r = Bun.spawnSync(['git', ...args], { cwd }); return { status: r.exitCode, stdout: String(r.stdout), stderr: String(r.stderr) }; });
     if (!checkout || /^(?:https?:|file:)/.test(checkout) || !existsSync(join(checkout, 'scripts', 'install.sh'))) return done(1, 'local checkout unknown — use --from');
     const gate = (why: string): SelfUpdateResult => done(1, `${why}; gate stays closed`);
-    for (const args of [['diff', '--quiet', 'HEAD', '--'], ['fetch', '--quiet', 'origin'], ['cat-file', '-e', `${desired}^{commit}`]]) if (git(checkout, args).status !== 0) return gate(`git ${args[0]} failed`);
+    // The real error, not just the verb: a dirty rail checkout names its files (an interrupted installer pack leaves package.json
+    // rewritten), a failed fetch carries git's own stderr tail (RAIL-RELIABILITY-1210 · 8 rails failed on a bare «git diff failed»).
+    for (const args of [['diff', '--quiet', 'HEAD', '--'], ['fetch', '--quiet', 'origin'], ['cat-file', '-e', `${desired}^{commit}`]]) {
+      const r = git(checkout, args);
+      if (r.status === 0) continue;
+      const detail = args[0] === 'diff'
+        ? `checkout ${checkout} has tracked changes: ${git(checkout, ['diff', '--name-only', 'HEAD', '--']).stdout.trim().split('\n').filter(Boolean).slice(0, 5).join(', ') || '(unlisted)'}`
+        : (r.stderr || r.stdout || '').trim().split('\n').slice(-2).join(' ').slice(0, 200);
+      return gate(`git ${args[0]} failed${detail ? ` — ${detail}` : ''}`);
+    }
     if (git(checkout, ['ls-files', '--others', '--exclude-standard']).stdout.trim()) return gate('checkout contains untracked files');
     // The install builds from this checkout, so it is moved to desired only for the install and put back afterwards (branch or detached HEAD as found).
     const branch = git(checkout, ['symbolic-ref', '-q', '--short', 'HEAD']);

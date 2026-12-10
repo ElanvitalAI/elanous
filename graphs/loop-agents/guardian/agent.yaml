@@ -286,6 +286,7 @@ elan:
     graph_organs:
       registry-reconcile: { graph: host-registry-reconcile, file: organs/registry-reconcile.json }
       vm-retire: { graph: host-registry-reconcile, file: organs/vm-retire.json }
+      fed-health-sweep: { graph: federation-health-sweep, file: organs/fed-health-sweep.json }
     silence_bus_every_min: $policies.elan_silence_bus_every_min
     activation: { grace_min: $policies.elan_activation_grace_min, repair_to: RUN-DOCTOR }
 # OP-PHASE-LEDGER (대표 12-01 21:0x «'가속해 주세요' … 국면이 바뀌어야 · OP 가 조율»): the guardian follows the OP phase
@@ -308,49 +309,49 @@ phase:
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: prescription_consume_p50_min, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: situation }
-  - { name: unnormalized_cases, tier: info, at_most: $policies.unnormalized_cases_max, unit: "건" }
-  - { name: host_load_per_cpu, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
-  - { name: orphans_over_2h, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
-  - { name: host_baseline_drift, tier: info, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
-  - { name: supply_lag_min, tier: info, at_most: $policies.supply_lag_max_min, unit: "분" }   # PIPELINE-RNR: 공급 지연(COS desired 상한 → stage-slots 관측 cap) · 측정 = 상황판 pipelineSupplyLagMaxMin
+  - { name: prescription_consume_p50_min, organ: body, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: situation }
+  - { name: unnormalized_cases, organ: body, consumer: GUARDIAN, tier: info, at_most: $policies.unnormalized_cases_max, unit: "건" }
+  - { name: host_load_per_cpu, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
+  - { name: orphans_over_2h, organ: hygiene, consumer: GUARDIAN, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
+  - { name: host_baseline_drift, organ: hygiene, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
+  - { name: supply_lag_min, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.supply_lag_max_min, unit: "분" }   # PIPELINE-RNR: 공급 지연(COS desired 상한 → stage-slots 관측 cap) · 측정 = 상황판 pipelineSupplyLagMaxMin
   # GUARDIAN-KPI-FROM: the one KPI `eln loop agent list|status` and the supervisor-auditor read (src/loop-agent/v3/listed.ts) — the
   # seven sub KPI rows the pulse rolls up into its own snapshot, counted where the sub missed its KPI (ok null = 모름, not counted)
-  - { name: subs_kpi_breached, tier: info, at_most: $policies.subs_kpi_breached_max, unit: "서브", from: { file: last-pulse.json, path: kpi, where: { ok: false } } }
+  - { name: subs_kpi_breached, organ: body, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.subs_kpi_breached_max, unit: "서브", from: { file: last-pulse.json, path: kpi, where: { ok: false } } }
   # HAND-POOL-LEDGER-SCALE — the hand pool graph's snapshot (src/kit/hand-pool-scale/live.ts writeHandPoolSnapshot)
-  - { name: hand_utilization, tier: info, at_least: $policies.hand_utilization_min, unit: "비율", from: { file: hand-pool.json, path: kpi.utilization } }
-  - { name: hand_ready_per_idle, tier: info, at_most: $policies.hand_ready_per_idle_max, unit: "칸/손", from: { file: hand-pool.json, path: kpi.readyPerIdleHand } }
-  - { name: hand_first_turn_fail_rate, tier: info, at_most: $policies.hand_first_turn_fail_max, unit: "비율", from: { file: hand-pool.json, path: kpi.firstTurnFailRate } }
+  - { name: hand_utilization, organ: capacity, consumer: DSP, tier: info, at_least: $policies.hand_utilization_min, unit: "비율", from: { file: hand-pool.json, path: kpi.utilization } }
+  - { name: hand_ready_per_idle, organ: capacity, consumer: DSP, tier: info, at_most: $policies.hand_ready_per_idle_max, unit: "칸/손", from: { file: hand-pool.json, path: kpi.readyPerIdleHand } }
+  - { name: hand_first_turn_fail_rate, organ: capacity, consumer: RUN-DOCTOR, tier: info, at_most: $policies.hand_first_turn_fail_max, unit: "비율", from: { file: hand-pool.json, path: kpi.firstTurnFailRate } }
   # STAGE-SLOTS-BY-PRESSURE — the stage slot graph's snapshot (src/kit/stage-slots/live.ts writeStageSlotsSnapshot · all 5 stages live)
-  - { name: land_slot_wait_p50, tier: info, at_most: $policies.land_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.land.kpi.waitP50 } }
-  - { name: test_slot_wait_p50, tier: info, at_most: $policies.test_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.test.kpi.waitP50 } }
-  - { name: impl_slot_wait_p50, tier: info, at_most: $policies.impl_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.impl.kpi.waitP50 } }
-  - { name: review_slot_wait_p50, tier: info, at_most: $policies.review_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.review.kpi.waitP50 } }
-  - { name: release_slot_wait_p50, tier: info, at_most: $policies.release_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.release.kpi.waitP50 } }
+  - { name: land_slot_wait_p50, organ: capacity, consumer: GUARDIAN, by_graph: stage-slots, tier: info, at_most: $policies.land_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.land.kpi.waitP50 } }
+  - { name: test_slot_wait_p50, organ: capacity, consumer: GUARDIAN, by_graph: stage-slots, tier: info, at_most: $policies.test_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.test.kpi.waitP50 } }
+  - { name: impl_slot_wait_p50, organ: capacity, consumer: GUARDIAN, by_graph: stage-slots, tier: info, at_most: $policies.impl_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.impl.kpi.waitP50 } }
+  - { name: review_slot_wait_p50, organ: capacity, consumer: GUARDIAN, tier: info, at_most: $policies.review_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.review.kpi.waitP50 } }
+  - { name: release_slot_wait_p50, organ: capacity, consumer: GUARDIAN, by_graph: stage-slots, tier: info, at_most: $policies.release_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.release.kpi.waitP50 } }
   # BURST-READY — the res-burst-lease snapshot (src/res-graphs/res-nodes.ts window-done · kpi_file) · a failed ready run = one incident (kit/incident)
-  - { name: burst_hosts_ready, tier: info, at_least: $policies.burst_hosts_ready_min, unit: "호스트", from: { file: burst-ready.json, path: ready } }
+  - { name: burst_hosts_ready, organ: supply, consumer: GUARDIAN, by_graph: res-burst-lease, tier: info, at_least: $policies.burst_hosts_ready_min, unit: "호스트", from: { file: burst-ready.json, path: ready } }
   # HAND-MODEL-ENFORCE — the hand-model-enforce tick snapshot (src/seat/hand-model-enforce-tick.ts)
-  - { name: out_of_policy_model_tabs, tier: info, at_most: $policies.out_of_policy_model_tabs_max, unit: "탭", from: { file: hand-model-enforce.json, path: outOfPolicy } }
+  - { name: out_of_policy_model_tabs, organ: capacity, consumer: GUARDIAN, by_graph: hand-model-enforce, tier: info, at_most: $policies.out_of_policy_model_tabs_max, unit: "탭", from: { file: hand-model-enforce.json, path: outOfPolicy } }
   # HAND-SPAWN-CLI PR2 — the hand-converge tick snapshot (src/kit/hand-spawn/converge-tick.ts)
-  - { name: lands_per_hour_deficit, tier: info, at_most: $policies.lands_per_hour_deficit_max, unit: "착지/h", from: { file: kpi-capacity.json, path: deficit.lands } }   # KPI-TARGET-CAPACITY-AUTOSCALE · 목표(throughput-targets) − 실측
-  - { name: hands_gap, tier: info, at_most: $policies.hands_gap_max, unit: "손", from: { file: hand-converge.json, path: gap } }
+  - { name: lands_per_hour_deficit, organ: capacity, consumer: TRAIN-MANAGER, tier: info, at_most: $policies.lands_per_hour_deficit_max, unit: "착지/h", from: { file: kpi-capacity.json, path: deficit.lands } }   # KPI-TARGET-CAPACITY-AUTOSCALE · 목표(throughput-targets) − 실측
+  - { name: hands_gap, organ: capacity, consumer: GUARDIAN, by_graph: hand-converge, tier: info, at_most: $policies.hands_gap_max, unit: "손", from: { file: hand-converge.json, path: gap } }
   # DATA-PLANE-KPI (HQ-CPU-BUDGET-KPI §9) — the data-plane ledger snapshot (src/kit/data-plane-kpi): the six numbers
   # computed from injected envelope + lease ledgers. No shadow mode: these rows read the same live ledger the pulse reads.
-  - { name: control_plane_cpu_share, tier: info, at_most: $policies.control_plane_cpu_share_max, unit: "비율", from: { file: data-plane-kpi.json, path: controlPlaneCpuShare } }
-  - { name: remote_ratio, tier: info, at_least: $policies.remote_ratio_min, unit: "비율", from: { file: data-plane-kpi.json, path: remoteRatio } }
-  - { name: envelope_hit, tier: info, at_least: $policies.envelope_hit_min, unit: "비율", from: { file: data-plane-kpi.json, path: envelopeHit } }
-  - { name: lease_expiry, tier: info, at_most: $policies.lease_expiry_max, unit: "비율", from: { file: data-plane-kpi.json, path: leaseExpiry } }
-  - { name: boarding_gap_sec, tier: info, at_most: $policies.boarding_gap_sec_max, unit: "초", from: { file: data-plane-kpi.json, path: boardingGapSec } }
-  - { name: envelope_no_reason, tier: info, at_most: $policies.envelope_no_reason_max, unit: "건", from: { file: data-plane-kpi.json, path: refusalNoReason } }
+  - { name: control_plane_cpu_share, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.control_plane_cpu_share_max, unit: "비율", from: { file: data-plane-kpi.json, path: controlPlaneCpuShare } }
+  - { name: remote_ratio, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_least: $policies.remote_ratio_min, unit: "비율", from: { file: data-plane-kpi.json, path: remoteRatio } }
+  - { name: envelope_hit, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_least: $policies.envelope_hit_min, unit: "비율", from: { file: data-plane-kpi.json, path: envelopeHit } }
+  - { name: lease_expiry, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.lease_expiry_max, unit: "비율", from: { file: data-plane-kpi.json, path: leaseExpiry } }
+  - { name: boarding_gap_sec, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.boarding_gap_sec_max, unit: "초", from: { file: data-plane-kpi.json, path: boardingGapSec } }
+  - { name: envelope_no_reason, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.envelope_no_reason_max, unit: "건", from: { file: data-plane-kpi.json, path: refusalNoReason } }
   # WORLD-GUIDE-VIA-NEXUS (대표 12-02 22:2x «넥서스를 통해서 수호자 누군가가 현재 세계에 대한 안내를») — the world-guide-refresh tick snapshot
   # (src/nexus/world/guide/live.ts writeGuideSnapshot · refresh failing = the last good version's age keeps growing)
-  - { name: world_guide_age_min, tier: info, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
+  - { name: world_guide_age_min, organ: world, consumer: GUARDIAN, by_graph: world-guide-refresh, tier: info, at_most: $policies.world_guide_age_max_min, unit: "분", from: { file: world-guide.json, path: ageMin } }
   # ELAN-INTELLIGENCE-CONTRACT — the contract's own per-tick file (kit/elan-resident writeContractFile · silence ⊕ blind, target 0)
-  - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }
+  - { name: elan_contract_defects, organ: body, consumer: FED-AUDITOR, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }
   # HOSTS-FROM-REGISTRY-TAGS — the host-registry-reconcile graph's KPI file (graphs/loop-agents/guardian/nodes/host-reconcile.ts writeOrgans)
-  - { name: host_registry_drift, tier: info, at_most: $policies.host_registry_drift_max, unit: "행", from: { file: host-registry.json, path: kpi.drift } }
-  - { name: remnant_cost_usd_per_day, tier: info, at_most: $policies.remnant_cost_usd_per_day_max, unit: "$/일", from: { file: host-registry.json, path: kpi.remnantCostUsdPerDay } }
-  - { name: healthy_hosts_ratio, tier: info, at_least: $policies.healthy_hosts_ratio_min, unit: "비율", source: pending, note: "인프라 위생 등급 건강 호스트 ÷ 전체 · 측정원 = COORD-PROBE-30M(#42822 FED-AUDITOR 등급표)" }
+  - { name: host_registry_drift, organ: world, consumer: GUARDIAN, tier: info, at_most: $policies.host_registry_drift_max, unit: "행", from: { file: host-registry.json, path: kpi.drift } }
+  - { name: remnant_cost_usd_per_day, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.remnant_cost_usd_per_day_max, unit: "$/일", from: { file: host-registry.json, path: kpi.remnantCostUsdPerDay } }
+  - { name: healthy_hosts_ratio, organ: hygiene, consumer: FED-AUDITOR, tier: info, at_least: $policies.healthy_hosts_ratio_min, unit: "비율", source: pending, note: "인프라 위생 등급 건강 호스트 ÷ 전체 · 측정원 = COORD-PROBE-30M(#42822 FED-AUDITOR 등급표)" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (supplied | denied).
@@ -403,7 +404,7 @@ supervises:
   - { graph: decision-bus, kpis: [unanswered_mail_past_sla] }        # 우체국(post) · 결정 → HQ 버스 포인터 · 미읽음 카드
   - { graph: rail-watch, kpis: [subs_kpi_breached] }                 # 우체국(post) sub absorbs: rail-watch (레일 회귀 즉시 카드)
   - { graph: gh-mirror, kpis: [subs_kpi_breached] }                  # 연료(fuel) · GitHub 예산 · 미러
-  - { graph: codex-mirror, kpis: [subs_kpi_breached] }               # 연료(fuel) · HOSTS-FROM-REGISTRY-TAGS — codex 접근 토큰 미러(대상 = 원장 태그 role:codex-mirror · 고정 목록 없음)
+  - { graph: codex-mirror, kpis: [subs_kpi_breached] }               # 연료(fuel) · HOSTS-FROM-REGISTRY-TAGS — codex 접근 토큰 미러(대상 = 원장 태그 role:codex-mirror | role:hand · 고정 목록 없음 · CODEX-MIRROR-HAND-HOSTS 12-10)
   - { graph: knowhow-harvest, kpis: [] }
   - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
   - { graph: host-change-react, kpis: [subs_kpi_breached] }          # 임대관(lease) · HOST-CHANGE-RECORD — 머신 변경 기록 → 수호자 인지 행 ⊕ 원장 health/retire ⊕ 미터 행(대표 12-06)
@@ -449,8 +450,10 @@ supervises:
   - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv
   - { graph: hq-unhealthy, kpis: [unnormalized_cases] }   # HQ-MAINT-EVENT-TRIGGER (hq.unhealthy · scope host · 감독 GUARDIAN)
   - { graph: gate-desk, kpis: [unnormalized_cases] }      # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 게이트 접수처 · 감독 GUARDIAN · D18 쌍)
+  - { graph: pregate-receipt-collect, kpis: [] }          # HAND-PREGATE-RECEIPT-HQ-SYNC — 손 호스트 PASS 영수 → 본부 정본(검증 후 · 주인 GATE-DESK)
   - { graph: guardian-survival, kpis: [] }                  # CORE-ELAN-DUTY-SLA-RECOVERY ③ 생존 의무(디스크 · 처방) — 두뇌 없이
   - { graph: homeostasis-outer-guardian, kpis: [] }         # 상호 감시: GUARDIAN 이 RUN-DOCTOR 의 의무 SLA 를 본다
+  - { graph: federation-health-sweep, kpis: [subs_kpi_breached] }   # FEDERATION-HEALTH-SWEEP-AUTONOMOUS — 30분 11단 관측·복구·협업 signal · 기록
 # LOOP-V4-WAVE2: RUN-DOCTOR watches the same completed pulse heartbeat as the homeostasis duty.
 stall_watch: { file: last-pulse.json, stall_after_min: 10, incident_owner: RUN-DOCTOR }
 wake:
@@ -516,6 +519,7 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: input-cut, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }      # stage clamp (GATE-DESK pregate · DSP hands) · kit/res-organs
   - { id: vm-burst, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }       # lease inside res-budget.yaml ⊕ per-day · child Elan vm-burst
   - { id: supply-proposal, channel: mail, target: receiver, serves: [hand_ready_per_idle], cost: $policies.cost_act }
+  - { id: capacity-proposal, channel: mail, target: receiver, serves: [test_slot_wait_p50], cost: $policies.cost_act }
   - { id: assign-proposal, channel: mail, target: receiver, serves: [hand_ready_per_idle], cost: $policies.cost_act }
   - { id: flap-hold, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }      # hold a flapping / start-failed host (expires)
   - { id: catalog-mark, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }   # absent-host overlay (cleared when listed again)
@@ -525,8 +529,9 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: defect-route, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: fire-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: baseline-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }   # only a denied change (money · security · irreversible) · no fix declared · fix failed
-subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FEDERATION-ORG §2 · GUARDIAN §2) — spawned by the body per event / cadence, never resident
+subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으면 KPI 가 흐려진다»): 10 서브 = 기관 3(observe · supply · hygiene) + 이관 2(patrol → RUN-DOCTOR · post → COS) — organ: · handover_to: (rnr-lint.test.ts) · 옛 머리: 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FEDERATION-ORG §2 · GUARDIAN §2) — spawned by the body per event / cadence, never resident
   - id: pulse
+    organ: observe   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 맥박
     duty: 관측·건강 · doctor
     absorbs: [watchers-check, resource-heartbeat-collect, seat-main-liveness]
@@ -593,6 +598,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
   # 보급 청구서(who·what·shape·how_many) → 몸⊕두뇌 쌍 영수 = `eln loop guardian requisition` (graphs/policies/supply-contracts.yaml) ·
   # 이 서브는 지금처럼 돈다(퇴역 아님 — 보급관 본체가 영수 문을 다 가져갈 때 absorbs 로 접힌다).
   - id: lease
+    organ: supply   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 임대관
     duty: 임대 장부 · 할당 · 부하 스위칭 · 호스트 라우팅 · 정비 창
     absorbs: [res-burst-lease, host-reservation-watch, release-traffic, guardian-placement, pregate-host-balance]
@@ -660,6 +666,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
   # 보급 청구서(who·what·shape·how_many) → 몸⊕두뇌 쌍 영수 = `eln loop guardian requisition` (graphs/policies/supply-contracts.yaml) ·
   # 이 서브는 지금처럼 돈다(퇴역 아님 — 보급관 본체가 영수 문을 다 가져갈 때 absorbs 로 접힌다).
   - id: fuel
+    organ: supply   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 연료관
     duty: LLM·외부 할당 · 잔량 · 우회 · 국면(llm-state)
     absorbs: [model-by-difficulty-budget-guard, codex-default-cap-watch, provider-burn, claude-burn]   # YAML-OPS-SCRIPTS-ABSORB: the RES launchd burn/cap scripts — caps live in graphs/policies/llm-accounts.yaml (levels L1–L3) · this sub moves the level
@@ -754,6 +761,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
   # 보급 청구서(who·what·shape·how_many) → 몸⊕두뇌 쌍 영수 = `eln loop guardian requisition` (graphs/policies/supply-contracts.yaml) ·
   # 이 서브는 지금처럼 돈다(퇴역 아님 — 보급관 본체가 영수 문을 다 가져갈 때 absorbs 로 접힌다).
   - id: keys
+    organ: supply   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 열쇠지기
     duty: 자격·비밀 (메타만 · 값 0) · 노출 차단
     absorbs: [secret-exposure, cred-push, relogin-watch]
@@ -901,6 +909,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         out_of_policy: "rotating a key is OP's decision (CEO report)"
         escalate: { to: OP, sla_min: $policies.key_alert_every_h }
   - id: macrophage
+    organ: hygiene   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 대식세포
     duty: 위생 · 고아 회수 · 잔재 · 정비 창의 무거운 정리
     absorbs: [machine-sanitize, harness-gc, orphan-test-universes, leftover-launchd-cron]
@@ -945,6 +954,8 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normalize: [hand-wt-age]
         escalate: { to: l0, sla_min: $policies.hand_disk_case_sla_min }
   - id: patrol
+    organ: patrol   # GUARDIAN-LOAD-REBALANCE: handover — the KPI and its actions belong to RUN-DOCTOR (liaison-map GUARDIAN.handover) · runs here until RUN-DOCTOR reads it
+    handover_to: RUN-DOCTOR
     name: 순찰대
     duty: 수명 순찰 ①카드 PR 없음 ②부모 없는 프로세스 ③임대 없는 부모 · 부검 감지
     absorbs: [run-supervisor, run-doctor, autopsy, stop-autoheal]
@@ -987,6 +998,8 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normalize: [classify]
         escalate: { to: owner }
   - id: post
+    organ: post   # GUARDIAN-LOAD-REBALANCE: handover — the KPI and its actions belong to COS (liaison-map GUARDIAN.handover) · runs here until COS reads it
+    handover_to: COS
     name: 우체국·레일지기
     duty: 우편 SLA · 잠든 수신처 재경로 · 운영 레일
     absorbs: [postoffice-sse, seat-inbox-idle-nudge, wake-ledger, kingdom-mail-relay, op-mail-bridge, silence-watch, rail-watch]
@@ -1024,6 +1037,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         normalize: [rail-revert-proposal]
         escalate: { to: l0 }
   - id: host-baseline
+    organ: hygiene   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 기준선관
     duty: 연방 전 호스트(본부 ⊕ els/hosts.json) 설정 기준선 — 환경 변수 · launchd · els 서버 · codex 미러 · 어긋나면 스스로 수렴
     absorbs: [manual-remote-host-sanitize]   # 12-01 원격 호스트 요청 3건(#255109·#255136·#255157)이 OP 로 올라가던 손 작업
@@ -1077,9 +1091,10 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
   # GUARDIAN-TO-ELAN (대표 12-03 05:1x «수호자는 엘란 변환 1순위») — 신경 기관: 신호 누적 → 문턱 → 판단(apex · 표 안에서 고르기만)
   # → 행동 사다리 → N분 뒤 회복 확인. 사다리 1단은 결정적(LLM 이 막혀도 돈다) · 우편은 COS 30분 묶음 · 일급(card)만 OP.
   - id: neuron
+    organ: observe   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 신경
     duty: 시간 초과 · 거절 급증 · load · 준비 칸 부족을 영역별로 쌓아 문턱에서 한 번 판단하고 사다리를 오른다
-    actions: [route-away, input-cut, vm-burst, supply-proposal, assign-proposal, defect-route, fire-card]
+    actions: [route-away, input-cut, vm-burst, supply-proposal, capacity-proposal, assign-proposal, defect-route, fire-card]
     policies: [fire_host_threshold, fire_gate_threshold, fire_supply_threshold, fire_half_life_min, fire_refractory_min, fire_recover_check_min, fire_brain_per_day_max, fire_input_cut_step, fire_input_cut_ttl_min, fire_vm_burst_ttl_min, fire_vm_burst_per_day_max]
     kpi: { text: "사다리 소진(오늘) 0 — 점화마다 회복 또는 주인", name: fire_exhausted, at_most: $policies.unnormalized_cases_max }
     every_min: $policies.fire_every_min
@@ -1098,22 +1113,25 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         - { id: red, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, key_from: host, weight: $policies.fire_w_red }
         - { id: red-all, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, key: all, weight: $policies.fire_w_red }
         - { id: refused, region: gate, jsonl: '{stateRoot}/land-graph/ledger.jsonl', where: { event: [refused] }, key: all, weight: $policies.fire_w_refused }
-        - { id: queue, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [busy, requeued] }, key: all, weight: $policies.fire_w_queue }
+        - { id: queue, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [busy] }, key: all, weight: $policies.fire_w_queue }
+        - { id: requeue, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [requeued] }, key: all, weight: $policies.fire_w_queue }
         # GUARDIAN-FULL-ELAN: the supply row counts the hands the live panes show (VM hosts included) — 12-03 the pool saw 5 idle of 23
         - { id: ready-short, region: supply, rows: supply, value: facts.readyPerIdle, below: $policies.fire_ready_per_idle_min, key: land, weight: $policies.fire_w_ready }
         - { id: idle-hand, region: supply, rows: hand, value: facts.idleMin, over: $policies.hand_idle_alarm_min, key: land, weight: $policies.fire_w_idle_hand }
-      causes: [host-overload, input-flood, under-supply, hands-idle, defect]
+      causes: [host-overload, input-flood, requeue-flood, under-supply, hands-idle, defect]
       classify:   # first match · the brain may re-pick from the same table
         - { cause: host-overload, has: [load] }
         - { cause: host-overload, has: [timeout] }
         - { cause: host-overload, has: [red] }   # reds concentrated on ONE host inside a half-life = that host · spread reds fire gate:all (defect)
         - { cause: input-flood, has: [queue] }
+        - { cause: requeue-flood, has: [requeue] }  # infra retry is not user input; never clamp pregate test
         - { cause: under-supply, has: [ready-short] }
         - { cause: hands-idle, has: [idle-hand] }
         - { cause: defect }   # reds / refusals with no load and no queue = the same failure everywhere — not a machine problem
       ladder:
         host-overload: [route-away, input-cut, vm-burst, fire-card]
         input-flood: [input-cut, vm-burst, fire-card]
+        requeue-flood: [capacity-proposal, fire-card]
         under-supply: [supply-proposal, fire-card]
         hands-idle: [assign-proposal, fire-card]
         defect: [defect-route, fire-card]
@@ -1122,6 +1140,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
         input-cut: { port: input-cut, args: { stages: [test, impl] }, undo: "stage-clamp.json 의 줄이 fire_input_cut_ttl_min 뒤 저절로 풀린다 · 지금 풀려면 그 줄을 지운다(소비자는 다음 읽기에 원래 값)" }
         vm-burst: { port: vm-burst, undo: "임대가 fire_vm_burst_ttl_min 에 끝난다(res-burst-lease 가 끈다) · 수호자 군집이 TTL+유예 뒤 반납 · 지금 끄려면 eln res lease done <임대>" }
         supply-proposal: { propose: "DSP: 준비 칸이 유휴 손보다 적다 — 다음 칸 당겨 오기 ({key})", undo: "제안만" }
+        capacity-proposal: { propose: "DSP · RES: pregate 인프라 재대기 홍수 — test 상한 유지하고 결함 호스트 격리 또는 실행 용량 증설 요청 ({key})", undo: "제안만" }
         assign-proposal: { propose: "DSP: 살아 있는 손이 hand_idle_alarm_min 넘게 논다(새 VM 손 포함) — 준비 칸을 이 손들에 배정 ({key})", undo: "제안만" }
         defect-route: { propose: "RUN-DOCTOR · TC: 여러 호스트에서 같은 거절 — 머신 문제가 아니라 결함으로 본다 · 스케일 0 ({key})", undo: "제안만" }
         fire-card: { card: "수호자 사다리 소진 — {key} {cause} · 정책 안 행동을 다 했다", undo: "카드 — OP 가 닫는다" }
@@ -1136,6 +1155,7 @@ subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FE
   # GUARDIAN-FULL-ELAN — VM 감각: the RES lease ledger ⊕ the cloud lists → hosts that flap / failed to start (and why) / are gone ·
   # draining leases that never closed · child Elans past their TTL. Every act has its undo; credentials/permission = security → OP.
   - id: vm
+    organ: supply   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: VM 감각
     duty: 임대 장부 위생 · 시작 실패 이유 · 준비 풀 깜빡임 · 낡은 draining · 클라우드 목록 대조 · 군집 회수
     absorbs: [res-ready-pool-flap-watch, host-catalog-reconcile, burst-lease-stale-drain]
@@ -1294,3 +1314,7 @@ homeostasis:
       max_lag_min: 15                # lag-ratio budget only — a queue fact is a deadline: late the moment it passes (#42826 must-fix 4)
       playbook: graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml
       recipe: K-GUARDIAN-DUTY-RX
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for — verbs × domains ×
+# doors it may use × KPIs it can move. A task force / prescription asks «who does role R» and gets a ranked answer from these lines.
+capabilities:
+  - { verbs: [scale, route-away, sanitize, cap-raise], domains: [hosts, slots, spot, brains], doors: [route-away, review-cap-raise, scale-proposal, register-graph], kpis: [host_load_per_cpu, review_slot_wait_p50, land_slot_wait_p50, hands_gap, lands_per_hour_deficit, healthy_hosts_ratio] }

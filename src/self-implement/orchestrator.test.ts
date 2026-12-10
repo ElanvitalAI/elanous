@@ -823,6 +823,55 @@ describe('goal-only implementation rework', () => {
     }
   });
 
+  // FLEET-NO-CHANGE-IS-FAILURE (12-09): fleet goal documents open with «[OP] <CELL> — …», not «대상 경로:» — the retry above never
+  // fired, and 40/40 supply-scale capsules ended «변경 없이 완료 검증» with no second turn. No declared targets = any real path
+  // counts; a goal whose contract says proof-only keeps the old single turn.
+  for (const proofOnly of [false, true]) test(proofOnly
+    ? 'a proof-only goal keeps a single completed-without-changes turn'
+    : 'retries one completed-without-changes child even when the ask declares no target paths', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'no-change-is-failure-'));
+    const goalFile = join(repo, 'GOAL.md');
+    const ask = ['[OP] FLEET-CELL — fix the thing (0.4.10 P1)', '', '## 완료 조건', '', 'the thing is fixed', '', '## CONTRACT', '', 'contract: goal-contract@1', ...(proofOnly ? ['mode: proof-only'] : [])];
+    writeFileSync(goalFile, ['## PROBLEM', 'Situation: GROUNDED — fixture.', '', 'Original ask (verbatim, unmodified):', '```', ...ask, '```', '', '## ACCEPTANCE CRITERIA', '- fixed.'].join('\n'));
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const original = debug.log;
+    let calls = 0;
+    const features: string[] = [];
+    (debug as { log: typeof debug.log }).log = ((_category, event, data) => {
+      events.push({ event, data: data as Record<string, unknown> });
+    }) as typeof debug.log;
+    try {
+      const result = await runSelfImplement({
+        feature: ask.join('\n'), goalFile, maxReworkRounds: 1,
+        seams: seams({
+          createWorktree: async () => ({ path: repo, branch: 'self-impl/no-change-is-failure' }),
+          implement: async (context) => {
+            calls += 1; features.push(context.feature);
+            return { ok: false, summary: '변경 없이 완료 검증', completionDisposition: 'completed-without-changes',
+              toolCalls: 19, terminalStatus: { reached: true, changed: false, toolCalls: 19, timedOut: false } };
+          },
+          changedFilesForGateRoute: () => [],
+          openPr: async () => { throw new Error('must not open PR'); },
+        }),
+      });
+      expect(result).toMatchObject({ ok: false, stage: 'aborted' });
+      if (proofOnly) {
+        expect(calls).toBe(1);
+        expect(events.some(entry => entry.event === 'implementation-goal-only-rework')).toBe(false);
+      } else {
+        expect(calls).toBe(2);
+        expect(features[1]).toContain('변경 0 종료는 실패');
+        expect(features[1]).toContain('증명');
+        expect(events.filter(entry => entry.event === 'implementation-goal-only-rework').map(entry => entry.data.status))
+          .toEqual(['started', 'exhausted']);
+        expect(events.find(entry => entry.event === 'implementation-goal-only-rework')?.data).toMatchObject({ targets: [], targetsDeclared: false });
+      }
+    } finally {
+      (debug as { log: typeof debug.log }).log = original;
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   // msb1 isolated runs take seconds; importer shards under Pod load can exceed Bun's default per-test limit.
   test('a completed retry with declared target diff reaches PR stage even without a RESULT line', async () => {
     const root = mkdtempSync(join(tmpdir(), 'goal-only-rework-no-result-'));

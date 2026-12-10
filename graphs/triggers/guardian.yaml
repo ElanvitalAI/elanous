@@ -10,6 +10,9 @@ entry_node: git-ref-hygiene
 terminal_nodes: [done, failed]
 nodes:
   - { node_id: git-ref-hygiene, kind: "kit:git-ref-hygiene", recipe: none, max_visits: 1 }
+  # GRAPH-ADOPTION-CHOKEPOINT d): once a day (graph-adoption.yaml detect.every_hours · stamp) — «declared but 0 real runs» ·
+  # «replaces an old path that still runs live» → an incident to the graph owner · observation rows the judge door reads.
+  - { node_id: graph-adoption, kind: agent, recipe: 'cmd:graph-adoption', max_visits: 1 }
 
   - node_id: tick
     kind: agent
@@ -18,6 +21,7 @@ nodes:
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: git-ref-hygiene, on: outcome, map: { ok: tick, fail: tick, error: tick } }
+  - { from: git-ref-hygiene, on: outcome, map: { ok: graph-adoption, fail: graph-adoption, error: graph-adoption } }
+  - { from: graph-adoption, on: outcome, map: { ok: tick, fail: tick, error: tick } }
 
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

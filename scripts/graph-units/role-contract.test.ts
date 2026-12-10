@@ -67,6 +67,73 @@ describe('graph role contract', () => {
     ]);
   });
 
+  test('accepts truthful observer roles on the author unit without masking observer gaps', () => {
+    const yaml = readFileSync(new URL('../../graphs/journey/units/author/author.yaml', import.meta.url), 'utf8');
+    const { graph: unitGraph, roles, readOnlyNodes } = readUnitRoleDeclarations(yaml);
+    const readOnlyKeys = Object.keys(readOnlyNodes);
+    expect(readOnlyKeys.includes('done')).toBe(true); // 출처: graphs/journey/units/author/author.yaml node done is read-only
+    expect(readOnlyNodes.done).toBe(true);
+    expect(Object.values(roles).every(role => role === 'observer')).toBe(true);
+    expect(validateUnitRoleDeclarations(yaml, ['done'], { observationOnly: true })).toEqual([]);
+    // Strict driver validation still surfaces that this unit lacks drivers rather than masking observer gaps.
+    const strictErrors = validateUnitRoleDeclarations(yaml, ['done']);
+    expect(strictErrors).toContain('Required deliverable done has a driver-free path');
+    const observerKeys = Object.keys(roles).filter(id => roles[id] === 'observer');
+    expect(observerKeys.includes('done')).toBe(true); // 출처: graphs/journey/units/author/author.yaml role: observer
+    for (const id of observerKeys) expect(strictErrors).toContain(`Observer ${id} has no upstream driver`);
+    for (const id of readOnlyKeys) {
+      expect(validateRoleContract({
+        graph: unitGraph,
+        roles: { ...roles, [id]: 'driver' },
+        requiredDeliverables: ['done'],
+        observationOnly: true,
+        readOnlyNodes,
+      })).toContain(`Read-only node ${id} cannot claim role driver`);
+    }
+  });
+
+  test('keeps author-dialogue driver and verifier instead of masking them as observers', () => {
+    const yaml = readFileSync(new URL('../../graphs/journey/units/author-dialogue/author-dialogue.yaml', import.meta.url), 'utf8');
+    const { graph: unitGraph, roles, readOnlyNodes } = readUnitRoleDeclarations(yaml);
+    expect(roles.author).toBe('driver');
+    expect(roles.judge).toBe('verifier');
+    expect(roles.implement).toBe('observer');
+    expect(readOnlyNodes.implement).toBe(true);
+    expect(readOnlyNodes.author).toBeUndefined();
+    // The elaboration driver is real: strict validation accepts it, and hiding it as an observer is a gap.
+    expect(validateUnitRoleDeclarations(yaml, ['done'])).toEqual([]);
+    const masked = validateRoleContract({
+      graph: unitGraph,
+      roles: { ...roles, author: 'observer' },
+      requiredDeliverables: ['done'],
+      readOnlyNodes,
+    });
+    expect(masked).toContain('Required deliverable done has a driver-free path');
+    expect(validateRoleContract({
+      graph: unitGraph,
+      roles: { ...roles, implement: 'driver' },
+      requiredDeliverables: ['done'],
+      readOnlyNodes,
+    })).toContain('Read-only node implement cannot claim role driver');
+  });
+
+  test('protects recipe: none and tools: none nodes from claiming role driver', () => {
+    const yaml = readFileSync(new URL('../../graphs/journey/units/author/author.yaml', import.meta.url), 'utf8');
+    const tampered = yaml.replace('{ node_id: done, role: observer, kind: gate, recipe: none, max_visits: 1 }', '{ node_id: done, role: driver, kind: gate, recipe: none, max_visits: 1 }');
+    expect(validateUnitRoleDeclarations(tampered, ['done'], { observationOnly: true })).toEqual([
+      'Read-only node done cannot claim role driver',
+    ]);
+    expect(validateUnitRoleDeclarations(tampered, ['done'])).toContain('Read-only node done cannot claim role driver');
+    // A node WITH an implementation recipe but `tools: none` is still read-only and cannot claim driver.
+    const toolsNone = yaml.replace(
+      "    role: observer\n    kind: agent\n    recipe: 'cmd:observe'\n    max_visits: 1\n    contract: { inputs: [ask, context, prior], tools: read-only,",
+      "    role: driver\n    kind: agent\n    recipe: 'cmd:observe'\n    max_visits: 1\n    contract: { inputs: [ask, context, prior], tools: none,",
+    );
+    expect(toolsNone).not.toBe(yaml);
+    expect(readUnitRoleDeclarations(toolsNone).readOnlyNodes.observe).toBe(true);
+    expect(validateUnitRoleDeclarations(toolsNone, ['done'])).toContain('Read-only node observe cannot claim role driver');
+  });
+
   test('accepts explicit non-driver roles on green and pr journey units while rejecting driver mislabeling', () => {
     for (const relPath of ['graphs/journey/units/green/green.yaml', 'graphs/journey/units/pr/pr.yaml'] as const) {
       const yaml = readFileSync(new URL(`../../${relPath}`, import.meta.url), 'utf8');

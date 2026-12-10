@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-DECIDE-OVERLAY-KNOB": {
+      "expect": "green",
+      "reason": "Real landing budget selection and tick defer counts return to baseline after override expiration.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

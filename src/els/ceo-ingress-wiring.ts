@@ -7,6 +7,12 @@
 //
 // els provisions a socket + a per-tab secret per destination (OP, RES) — the seat tab env carries
 // BOTH. Without the bot token the wiring is one observability line + inactive (never a crash).
+//
+// TG-409-ONE-POLLER (12-06): one bot token = one getUpdates poller. A CEO-channel token that the host's
+// telegram receiver already owns (telegram.botToken · reportChannel · channels[]) is refused — the two
+// pollers would 409 each other and the CEO-channel loop silently eats the receiver's callback_query
+// (decision-card buttons do nothing). The CEO channel also takes the same per-token poll lock the
+// receiver/nexus take, so a second poller on this host refuses and names the holder.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,6 +36,9 @@ import { openCeoMailDb, scanCeoMail, type CeoMailDb } from './ceo-channel-mail-w
 import { defaultMsgStorePath } from '../msg/msg-store.js';
 import { verifyCeoReplyProof } from './ceo-reply-proof.js';
 import { createCeoSideAlertWriter } from './ceo-side-alert.js';
+import { debug } from '../debug/log.js';
+import { telegramBotId, tryAcquireTelegramPollLock, type TelegramPollLockTry } from '../telegram-poll-lock.js';
+import type { UserConfig } from '../user-config/types.js';
 
 /** ① the bot token — absent → one observability line + inactive. */
 export const ENV_CEO_TELEGRAM_TOKEN = 'ELANOUS_CEO_TELEGRAM_TOKEN';
@@ -93,6 +102,26 @@ export interface CeoChannelWiringOpts {
   readonly clock?: CeoClock;
   /** The ELS owner state root that serves the side list. */
   readonly sideStateRoot?: string;
+  /** TG-409-ONE-POLLER — the tokens this host's telegram receiver polls (default: user config). */
+  readonly receiverTokens?: () => readonly string[];
+  /** TG-409-ONE-POLLER — the per-token poll lock (default: the lock nexus/telegram-run share). */
+  readonly pollLock?: (token: string) => TelegramPollLockTry;
+}
+
+/** Every bot token the telegram receiver of this host's config polls or sends with. */
+export function receiverBotTokens(cfg: Pick<UserConfig, 'telegram'> | undefined): string[] {
+  const tg = cfg?.telegram;
+  if (!tg) return [];
+  const out = [tg.botToken, tg.reportChannel?.botToken, ...(tg.channels ?? []).map((channel) => channel.botToken)];
+  return [...new Set(out.map((token) => token?.trim() ?? '').filter((token) => token.length > 0))];
+}
+
+function defaultReceiverTokens(): string[] {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getUserConfig } = require('../user-config.js') as typeof import('../user-config.js');
+    return receiverBotTokens(getUserConfig());
+  } catch { return []; }
 }
 
 export interface CeoChannelWiring {
@@ -114,6 +143,22 @@ export function startCeoChannelWiring(opts: CeoChannelWiringOpts): CeoChannelWir
     // ② no credential → one observability line + inactive: the CEO channel never half-boots.
     log('ceo-channel-inactive', { why: `${ENV_CEO_TELEGRAM_TOKEN} absent` });
     return undefined;
+  }
+  const refuse = (why: string, data: Record<string, unknown>): undefined => {
+    const line = { why, botId: telegramBotId(token), ...data };
+    log('ceo-channel-refused', line);
+    debug.log('ceo-telegram', 'refused', line, { level: 'warn' });
+    return undefined;
+  };
+  // TG-409-ONE-POLLER ① a token the telegram receiver owns is never polled a second time.
+  if ((opts.receiverTokens ?? defaultReceiverTokens)().includes(token))
+    return refuse('token owned by the telegram receiver — give the CEO channel its own bot', {});
+  // ② the per-token poll lock: a live poller of the same bot on this host refuses this one.
+  const lock = (opts.pollLock ?? ((t: string) => tryAcquireTelegramPollLock(t, 'els-ceo')))(token);
+  if (!lock.ok) {
+    return refuse('another poller holds this bot', {
+      holder: lock.holder ? { host: lock.holder.host, pid: lock.holder.pid, label: lock.holder.label } : null,
+    });
   }
   const destinations = provisionCeoIngressDestinations(opts.stateDir);
   const side = createCeoSideAlertWriter(opts.sideStateRoot ?? elanousStateRoot(), (error) => {
@@ -273,6 +318,7 @@ export function startCeoChannelWiring(opts: CeoChannelWiringOpts): CeoChannelWir
       });
     },
     stop: () => {
+      if (!stopped) { try { lock.release(); } catch { /* a lost lock file is the same as released */ } }
       stopped = true;
       if (mailTimer) clearInterval(mailTimer);
       if (replayTimer) clearInterval(replayTimer);

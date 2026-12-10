@@ -9,12 +9,14 @@
 // The key is read from `eln secret` on this machine per run (`keyFor`) and goes only to the provider adapter. No response,
 // audit row or error text carries it. Every redeem/run writes one audit row.
 import { holdMicros, normalizeShareCode, usd, type GrantPolicy } from './policy.js';
+import type { GrantFiles } from './files.js';
 import type { GrantProviderAdapter } from './providers.js';
 import { maskKey, sanitizeOutput } from './providers.js';
 import type { GrantRow, GrantStore, RefusalCode, SeatRow } from './store.js';
 import { issueSeatKey, llmSetup, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
+import { relayToolSetup, type makeLlmRelay } from './llm-relay.js';
 
-export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me' | 'release'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string }
+export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string }
 
 export interface GrantRelayDeps {
   store: GrantStore;
@@ -27,7 +29,11 @@ export interface GrantRelayDeps {
   /** class code v1 — the provisioning client for a key-issuing grant (OpenRouter), built from the management key on this
    *  machine · null = not stored. Only grants whose provider is a policy `llm_keys` entry use it. */
   llmKeysFor?(grant: GrantRow): Promise<LlmKeysClient | null>;
+  /** GRANT-CLASS-LLM-ALL-TOOLS — the class LLM relay (`/llm/…`): a `delivery: relay` grant's seats get a seat token, not a key */
+  llm?: ReturnType<typeof makeLlmRelay>;
   now?: () => number;
+  /** GRANT-MESHY-GLB-KEEP — result files copied to this machine after settle (files.ts) · absent = provider links as given */
+  files?: GrantFiles;
 }
 
 const STATUS: Record<RefusalCode, number> = {
@@ -106,12 +112,13 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
       const url = new URL(request.url);
       const policy = deps.policy();
       const peer = deps.peer(request);
+      if (url.pathname.startsWith('/llm/')) return (deps.llm ? await deps.llm.handle(request) : null) ?? json({ error: { code: 'not-found' } }, 404);
 
       const landing = /^\/g\/([A-Za-z0-9-]{8,20})\/?$/.exec(url.pathname);
       if (request.method === 'GET' && landing) {
         const code = normalizeShareCode(landing[1]!);
         if (!code) return new Response('Not a code', { status: 404 });
-        const deep = `elanous://grant/${code}?relay=${encodeURIComponent(url.origin)}`;
+        const deep = `elanous://grant/${code}?relay=${encodeURIComponent(deps.policy().relay.publicBase ?? url.origin)}`; // behind a TLS proxy url.origin is the loopback http one
         // kind: app — the same link, an app instead of credit (DESKTOP-APPS-FIND-RUN PR2).
         if (deps.store.appShare(code)) {
           const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Elanous app</title></head>`
@@ -167,6 +174,24 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         const r = deps.store.redeem(code, install, name, redeemKey);
         if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return refuse(r.refusal); }
         const spec = policy.llmKeys[grant.provider];
+        if (spec?.delivery === 'relay') {
+          // relay delivery: the seat key is minted now (budget / share refusals show at once) and stays in the relay's memory; the
+          // device's tools are pointed at the relay surfaces with the seat token as their credential — no provider key leaves here
+          const prepared = deps.llm ? await deps.llm.prepare(grant, r.seat) : { ok: false as const, code: 'unavailable' };
+          if (!prepared.ok) {
+            if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+            audit({ event, grant: grant.id, seat: r.seat.id, outcome: prepared.code === 'provider-error' || prepared.code === 'unavailable' ? 'error' : 'refused', code: prepared.code, peer });
+            if (prepared.code === 'provider-error') return json({ error: { code: 'key-issue-failed', message: 'Could not prepare your access right now — try again in a minute.' } }, 502);
+            if (prepared.code in STATUS) return refuse(prepared.code as RefusalCode);
+            return json({ error: { code: 'unavailable', message: 'The person who shared this credit has to reconnect it.' } }, 503);
+          }
+          const tools = relayToolSetup(policy.relay.publicBase ?? url.origin, spec);
+          audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: 'relay' });
+          return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat),
+            benefit: { kind: 'provider-credential', name: grant.label, until: grant.expires_at },
+            // `key` is the seat token: Codex reads it from its .env as before, and the base URL is the relay's Responses surface
+            llm: { ...llmSetup(spec), apiBase: tools.openai ?? spec.apiBase, key: r.token, limit: usd(grant.per_seat_micros), expiresAt: grant.expires_at, via: 'relay', tools } });
+        }
         if (spec) {
           // class code v1: one official key for this seat, limited to its share and ending with the class day. Shown once.
           let client: LlmKeysClient | null = null;
@@ -229,6 +254,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
           return json({ error: { code: 'release-incomplete', message: 'Your seat is stopped, but its key could not be switched off yet — try again in a minute.' } }, 503);
         }
         deps.store.releaseSeat(seat.id);
+        deps.llm?.forget(seat.id);
         audit({ event: 'release', grant: g.id, seat: seat.id, outcome: 'ok', peer });
         return json({ released: true });
       }
@@ -278,12 +304,17 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         const detail = result.detail ? maskKey(result.detail, key) : undefined;
         // allow-list ⊕ mask: only the job's declared fields, primitives only, the key masked in every string
         const output = sanitizeOutput(result.output, job!.outputFields, key);
+        // the provider's signed result link → a copy on this machine ⊕ a seat-scoped relay link (a failed copy never fails the run)
+        if (result.ok && deps.files) Object.assign(output, await deps.files.keep({ grant: grant.id, seat: seat.id, run: jobRef, job: jobId, output: result.output, base: policy.relay.publicBase ?? url.origin }, audit));
         audit({ event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: result.ok ? 'ok' : 'error', costMicros: s.settled, seconds: Math.round(result.seconds), ms: now() - started, peer, ...(detail ? { detail } : {}), ...(s.overrun ? { code: `overrun:${s.overrun}` } : {}) });
         key = null;
         const b = badge(deps.store, grant, seat);
         if (!result.ok) return json({ error: { code: 'run-failed', message: detail ?? 'The run did not finish.' }, cost: usd(s.settled), left: b.left }, 502);
         return json({ ok: true, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), left: b.left, badge: b });
       }
+
+      const file = /^\/v1\/grant\/files\/([A-Za-z0-9_]{1,64})$/.exec(url.pathname);
+      if (file && request.method === 'GET' && deps.files) { const t = bearer(request); return deps.files.serve(file[1]!, t ? deps.store.seatByToken(t)?.id ?? null : null); }
 
       return json({ error: { code: 'not-found' } }, 404);
     },

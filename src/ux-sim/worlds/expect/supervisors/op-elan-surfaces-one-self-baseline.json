@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-ELAN-SURFACES-ONE-SELF-BASELINE": {
+      "expect": "red",
+      "redReason": "baseline-red",
+      "reason": "origin/main baseline on OP-ELAN-SURFACES-ONE-SELF-1: three-surface crown input records 3 separate intake rows with 0 per-surface report targets and eln op lacks inbox/brief/prescribe/directive subcommands, while out-of-condition non-crown input and op purpose stay unchanged."
+    }
+  }
+}

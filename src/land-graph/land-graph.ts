@@ -76,7 +76,19 @@ import {
   type ReconcileMergedRepairCellsResult,
 } from '../../scripts/release-loop/repair-pr-landed.js';
 import { ownOnlyRevert, ownRevertAcrossHeads } from './refusal-heal.js';
-import { CHURN_REFUSALS, landOrder, orderBasis, readySinceMap } from './lane-order.js';
+import { CHURN_REFUSALS, isPriority, landOrder, orderBasis, readySinceMap } from './lane-order.js';
+import {
+  factsCacheKey,
+  factsInputFingerprint,
+  collectFactsAtHq,
+  orderDecideFanout,
+  readFactsCache,
+  toDecideFacts,
+  writeFactsCache,
+  type FactsDesk,
+  type FactsFanoutSummary,
+} from './decide-fanout.js';
+import type { LandDecidePolicy } from './train/plan.js';
 
 export { CHURN_REFUSALS, byWait, churnVictims, isChurnRow, isPriority, landOrder, orderBasis, readySinceMap, unblocksOf } from './lane-order.js';
 
@@ -142,7 +154,8 @@ export type RefusalClass =
   | 'no-receipt' | 'stale-head' | 'focused-unreadable' | 'baseline-failing-focused' | 'no-focused-stage'
   | 'isolation-gate' | 'test-interference' | 'ratchet-preflight' | 'tsc' | 'merge-conflict' | 'base-not-main' | 'waits-on-base' | 'review-disposition'
   | 'receipt-security-repair' | 'review-must-fix' | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
-  | 'needs-finisher' | 'tsc-timeout' | 'pregate-red' | 'ratchet-unmeasured';
+  | 'needs-finisher' | 'tsc-timeout' | 'pregate-red' | 'ratchet-unmeasured'
+  | 'tsc-preflight' | 'content-vanished';
 
 /** LAND-STACK-BASE-WAIT (0.4.3 P0): live state of the PR owning a stacked PR's non-main base branch. */
 export type BasePrInfo =
@@ -228,6 +241,17 @@ export async function orderedAfter(pr: PrInfo, get: (n: number) => Promise<PrInf
 }
 
 export type Action = 'land' | 'refuse' | 'wait' | 'hold' | 'skip';
+/**
+ * CONFLICT-REWORK-CLS-GAPS: the repair lane already names these two, but the land tick used to skip them with no cls,
+ * so repairCellPass never planned a cell. train-pretsc → tsc-preflight (fix the typecheck). vanished → content-vanished
+ * (close; the lane does not close the PR). Anything else returns null and the tick keeps the merge-conflict route.
+ */
+export function repairOffClassDecision(off: { cause?: 'train-pretsc'; state: string }): { cls: 'tsc-preflight' | 'content-vanished'; next: NextAction } | null {
+  if (off.cause === 'train-pretsc') return { cls: 'tsc-preflight', next: { owner: 'author', action: 'fix the standalone typecheck (repair lane case · LAND-REPAIR cell)' } };
+  if (off.state === 'vanished') return { cls: 'content-vanished', next: { owner: 'author', action: 'close the PR (its own diff is empty after merging main · repair lane does not close it)' } };
+  return null;
+}
+
 export interface Decision { action: Action; cls?: RefusalClass; why: string; lane?: 'L0-doc-only' | 'normal'; card?: Card;
   /** LAND-NO-SPIN (c): the land rides on focused failures that also fail on main — baseline debt (not the PR's fault). */
   debt?: { via: 'focused-baseline' | 'name-diff'; mine: number; /** null = the name-diff receipt does not count main's failures */ onMain: number | null } }
@@ -285,6 +309,8 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'ratchet-unmeasured': return { to: 'GUARDIAN', fix: `the ratchet preflight could not run on the lane host (unmeasured${extra ? ` · ${extra}` : ''}) — not a ratchet failure; the land graph retries on the lane, then waits ${ratchetUnmeasuredPolicy().backoffMin} min between tries. Free a gate host or fix the lane host (bundle copy / host allow list / ssh)` };
     case 'pregate-red': return { to: 'author', fix: `pregate RED at ${extra} — fix it, push, the graph re-pregates the new head` };
     case 'needs-finisher': return { to: 'author', fix: `the land graph could not finish this PR itself (${extra}) — resolve it by hand (merge origin/main, fix, push); the graph re-pregates the new head` };
+    case 'tsc-preflight': return { to: 'author', fix: `standalone typecheck failed${extra ? ` (${extra})` : ''} — fix the type errors, push, re-run pregate (repair lane case · LAND-REPAIR cell)` };
+    case 'content-vanished': return { to: 'author', fix: `the PR's own diff is empty after merging main${extra ? ` (${extra})` : ''} — close the PR (the repair lane does not close it)` };
   }
 }
 
@@ -692,6 +718,9 @@ export interface LandDeps {
   gateFixes?(): readonly GateFix[];
   mode: Mode;
   slots: number;
+  /** LAND-SLOTS-LIVE-READ (대표 12-07 10:0x): the slot cap in force NOW (the guardian's fresh snapshot) — a decide phase runs 25 min,
+   *  so `slots` read at tick start kept «slots 6 full» while the guardian already said 19–24 · absent/null = `slots`. */
+  slotsNow?(): number | null;
   cardSeat?: string;
   listPrs(): Promise<PrInfo[]>;
   prNow(pr: number): Promise<PrInfo | null>;
@@ -832,6 +861,10 @@ export interface LandDeps {
    *  finisher path is exhausted → one hand-pullable LAND-REPAIR-<PR> cell on the current board. `add` runs in live mode only;
    *  plan / shadow report would-add. Absent / null = no repair cells (tests · sims). */
   repairCell?: RepairCellDeps | null;
+  /** LAND-DECIDE-FANOUT: maps per-PR fact gathering onto GATE-DESK jobs (excluding fleet & HQ) while HQ tick does pure decide reduce + submit. */
+  factsDesk?: FactsDesk | null;
+  /** LAND-DECIDE-FANOUT: policy from graphs/policies/land-train.yaml `decide:`. */
+  decidePolicy?: LandDecidePolicy | null;
   /** WIP1-RELEASE-MERGED-LAND-REPAIR: close open `LAND-REPAIR-N` cells in the same tick that sees PR `#N` merged. */
   repairReconcile?: (Pick<ReconcileMergedRepairCellsDeps, 'board' | 'markDone'> & {
     readonly prStatus?: ReconcileMergedRepairCellsDeps['prStatus'];
@@ -846,7 +879,7 @@ export interface LandDeskJob {
   /** the decision text · refusal context · retry flag the job was submitted with (params). */
   readonly decWhy: string; readonly ctx: string; readonly retry: boolean;
 }
-export interface LandDeskSubmit { readonly pr: PrInfo; readonly why: string; readonly ctx: string; readonly retry: boolean; readonly n: number; readonly lane?: Decision['lane']; readonly tscAttempt: number; readonly ratchetAttempt: number }
+export interface LandDeskSubmit { readonly pr: PrInfo; readonly why: string; readonly ctx: string; readonly retry: boolean; readonly n: number; readonly lane?: Decision['lane']; readonly tscAttempt: number; readonly ratchetAttempt: number; readonly p0?: boolean }
 export interface LandDesk {
   /** submit (idempotent by launchKey = pr · head · n · retry) → the job key · reused = an open job of that key already existed. */
   submit(s: LandDeskSubmit): { key: string; reused: boolean; terminal: boolean };
@@ -941,10 +974,14 @@ export interface TickResult {
   budget?: { limitSec?: number; usedSec: number; deferredLands: number; decideLimitSec?: number; deferredDecides?: number };
   /** LAND-DECIDE-SLOW-OBS: the slowest PR decisions of this tick (wall ms) — where the decide phase spends its budget. */
   decideSlow?: Array<{ pr: number; ms: number; why: string }>;
+  /** LAND-DECIDE-FANOUT: distribute / collect / reduce counts when factsDesk fanout is enabled. */
+  factsDesk?: FactsFanoutSummary;
 }
 /** not-policy: observation width (how many slowest decisions last-tick.json shows). */
 const DECIDE_SLOW_TOP = 8;
-export interface TickPhases { decideMs: number; landMs: number; finisherMs: number; postMs: number; totalMs: number; longest: 'decide' | 'land' | 'finisher' | 'post' }
+export interface TickPhases { decideMs: number; landMs: number; finisherMs: number; postMs: number; totalMs: number; longest: 'decide' | 'land' | 'finisher' | 'post';
+  /** LAND-TICK-FINISHER-BUDGET: the merged-repair-cell reconcile inside the finisher phase · prNow reads it paid. */
+  reconcileMs?: number; reconcileReads?: number }
 /** The longest phase of a tick (ties → the earlier phase). */
 export function longestPhase(p: Omit<TickPhases, 'longest' | 'totalMs'>): TickPhases['longest'] {
   const all: Array<[TickPhases['longest'], number]> = [['decide', p.decideMs], ['land', p.landMs], ['finisher', p.finisherMs], ['post', p.postMs]];
@@ -1144,7 +1181,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
   const now = d.now(); const at = now.toISOString();
   // TEMP-HQ-SECURITY-ADVISORY: one read of the switch per tick · a throwing reader = blocking (the standing rule).
   const secRev: SecurityReviewState | null = d.securityReview ? (() => { try { return d.securityReview!(now); } catch { return null; } })() : null;
-  const startedAt = Date.now(); // LAND-TICK-CEILING phase clock (wall time, not the injectable d.now)
+  const wallClock = d.clock ?? Date.now;
+  const startedAt = wallClock(); // LAND-TICK-CEILING phase clock (wall time, or injectable test clock)
   const release = d.dry ? () => {} : acquireLock(d.stateRoot);
   const out: TickResult = { mode: d.mode, locked: false, decisions: [], landed: [] };
   if (!release) return { ...out, locked: true };
@@ -1435,6 +1473,14 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     let incSinglePrRedecided = 0;
     const incReasons: Partial<Record<DirtyReason, number>> = {};
     const touched = new Set<string>(); let used = 0;
+    // LAND-SLOTS-LIVE-READ: the guardian's cap re-read during the (long) decide phase · one read per minute (not-policy: a read
+    // cadence, the snapshot itself changes every 5 min) · unreadable/stale → the tick-start number.
+    let capAt = -Infinity; let capNow = d.slots;
+    const slotCap = (): number => {
+      const t = Date.now();
+      if (d.slotsNow && t - capAt >= 60_000) { capAt = t; try { const v = d.slotsNow(); capNow = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : d.slots; } catch { capNow = d.slots; } }
+      return capNow;
+    };
     const readyPrs = new Set<number>();
     const gateRefusedPrs = new Set<number>();
     // INCIDENT-ONE-OWNER-CLOCK: the refusals a seat must act on this tick (one case per PR · class) and the PRs not landable now.
@@ -1466,14 +1512,14 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     const closeCandidates: NonNullable<TickResult['closeCandidates']> = [];
     const landJobs: Array<{ pr: number; head: string; run: () => Promise<void> }> = [];
     // LAND-STACK-BASE-WAIT: open base PRs resolved from the already-loaded open PR list (0 extra GH calls).
-    const openByHeadRef = new Map<string, number>();
+    const openByHeadRef = new Map<string, PrInfo>();
     for (const p of prs) {
-      if (p.state === 'OPEN' && p.headRef && !p.crossRepo) openByHeadRef.set(p.headRef, p.number);
+      if (p.state === 'OPEN' && p.headRef && !p.crossRepo) openByHeadRef.set(p.headRef, p);
     }
     const baseStateCache = new Map<string, BasePrInfo>();
     const resolveBasePr = (pr: PrInfo): BasePrInfo => {
       const openParent = openByHeadRef.get(pr.base);
-      if (openParent !== undefined && openParent !== pr.number) return { state: 'OPEN', number: openParent };
+      if (openParent !== undefined && openParent.number !== pr.number) return { state: 'OPEN', number: openParent.number };
       const cached = baseStateCache.get(pr.base);
       if (cached) return cached;
       let resolved: BasePrInfo | null = null;
@@ -1675,14 +1721,43 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     // land slot, no finisher refresh, no churn re-record; the author's new head comes back on its own.
     const repairOff = (() => { try { return landExcludedDetail(d.stateRoot, prs.filter(p => p.state === 'OPEN')); } catch { return new Map<number, RepairExclusion>(); } })();
     const conflictPolicy = d.conflictRoute === undefined ? loadConflictRoutePolicy() : d.conflictRoute;
+    const decidePol = d.decidePolicy ?? null;
+    const useFactsFanout = !!d.factsDesk && !d.dry && decidePol?.mode !== 'inline';
+    const factsOut: FactsFanoutSummary = { collected: 0, submitted: 0, reused: 0, retried: 0, pending: 0, failed: 0, p0First: 0, reduced: 0 };
+    const factsCache = useFactsFanout ? readFactsCache(d.stateRoot) : null;
+    const factsFailedTerminal = new Map<string, string>();
+    const openFactKeys = new Set<string>();
+    if (useFactsFanout && factsCache) {
+      try {
+        const collectedJobs = d.factsDesk!.collect();
+        factsOut.collected = collectedJobs.length;
+        for (const j of collectedJobs) {
+          const k = factsCacheKey(j.pr, j.head, j.fp);
+          if (j.facts) factsCache.entries[k] = j.facts;
+          else if (j.status === 'failed') factsFailedTerminal.set(k, j.why ?? 'fact gathering failed');
+        }
+      } catch { /* fail-open: next tick collects */ }
+      try {
+        for (const o of d.factsDesk!.open()) openFactKeys.add(factsCacheKey(o.pr, o.head, o.fp));
+      } catch { /* fail-open */ }
+    }
+    const receiptFpMemo = new Map<string, string>();
+    const receiptFpOf = inc
+      ? (prNumber: number, head: string): string => {
+          const key = `${prNumber}:${head}`;
+          if (receiptFpMemo.has(key)) return receiptFpMemo.get(key)!;
+          const fp = (() => { try { return inc.receiptFingerprint(prNumber, head); } catch { return ''; } })();
+          receiptFpMemo.set(key, fp);
+          return fp;
+        }
+      : () => '';
     const ordered0 = (d.order ?? landOrder)(prs, rows, now.getTime());
-    out.orderBasis = orderBasis(ordered0, rows, now.getTime(), d.orderPriority ?? null);
     // LAND-DECIDE-BUDGET-MEMO: under a decide budget the PRs that will cost a re-measure go last, the most ready of them first —
     // ① a cache hit on the same head ⊕ receipt (O(1) reuse) · ② a same-head GREEN receipt on disk (it can land) · ③ the rest. Stable
     // within a rank (the land order holds), so the budget parks no-receipt re-measures, never a PR whose receipt just arrived.
-    const ordered = decideBudgetMs === null || !inc || !prevCache ? ordered0 : (() => {
+    const budgetOrdered = decideBudgetMs === null || !inc || !prevCache ? ordered0 : (() => {
       const rank = (pr: PrInfo): number => {
-        const fp = (() => { try { return inc.receiptFingerprint(pr.number, pr.head); } catch { return ''; } })();
+        const fp = receiptFpOf(pr.number, pr.head);
         const prev = prevCache.entries[String(pr.number)];
         if (prev && prev.head === pr.head && prev.receiptFp === fp) return 0;
         return fp.includes(`g:${pr.number}-${pr.head.slice(0, 12)}`) ? 1 : 2;
@@ -1698,6 +1773,13 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const ranked = ordered0.map((pr, i) => { const p = parkedSince(pr); return { pr, i, r: p === null ? rank(pr) : -1, p: p ?? 0 }; });
       return ranked.sort((a, b) => a.r - b.r || (a.r === -1 ? a.p - b.p : 0) || a.i - b.i).map(x => x.pr);
     })();
+    const p0Pattern = decidePol?.p0Pattern ?? d.orderPriority ?? null;
+    // LAND-DECIDE-P0-FIRST (12-10 21:3x KST P0 · #45113 the train-unblock fix decided «land» at 12:23Z, then «decide budget 180 s
+    // spent» at 12:37Z behind 300+ older budget parks): p0-first ordering ran in fanout mode only, and decide has been inline since
+    // LAND-DECIDE-INLINE-EMERGENCY (11:0x) — a p0 PR queued behind every budget park. p0 goes first in both modes (stable partition).
+    const ordered = p0Pattern ? orderDecideFanout(budgetOrdered, p0Pattern) : budgetOrdered;
+    if (useFactsFanout && p0Pattern) factsOut.p0First = ordered.filter(p => isPriority(p, p0Pattern)).length;
+    out.orderBasis = orderBasis(ordered, rows, now.getTime(), d.orderPriority ?? null);
     const decideMsByPr: Array<{ pr: number; ms: number; why: string }> = [];
     // LAND-DECIDE-HOLD-CHANGED-COST: the incident state is one file for the whole tick — read once (it was read per PR · a corrupt read
     // also recorded one incident.read-failed row per PR).
@@ -1710,18 +1792,15 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     const mainIndependent = d.decideMainIndependent?.length ? new Set(d.decideMainIndependent) : null;
     for (const pr0 of ordered) {
       beat();
-      const prStartedAt = Date.now();
+      const prStartedAt = budgetClock();
       let pr = pr0;
       const offRow = repairOff.get(pr.number);
       if (offRow && !d.synthetic) {
         const off = offRow.why;
         reasons.set(pr.number, off);
-        if (offRow.cause === 'train-pretsc') {
-          out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', why: off, next: { owner: 'author', action: 'fix the standalone typecheck (repair lane case)' } });
-          continue;
-        }
-        if (offRow.state === 'vanished') {
-          out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', why: off, next: { owner: 'author', action: 'rework the semantic conflict (repair lane case)' } });
+        const classified = repairOffClassDecision(offRow);
+        if (classified) {
+          out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', cls: classified.cls, why: off, next: classified.next });
           continue;
         }
         // LAND-AUTOFIX-ON-MERGE-CONFLICT: main is merged and real code conflicts are left → merge-conflict · a LAND-REPAIR cell with
@@ -1729,7 +1808,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         const route = routeConflict({ files: conflictFilesOf(offRow.detail), ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), nowMs: now.getTime() }, conflictPolicy);
         const why = `${off} · ${route.why}`.slice(0, 600);
         const next: NextAction = route.kind === 'close-proposal' ? { owner, action: CLOSE_PROPOSAL_ACTION }
-          : { owner: 'author', action: offRow.state === 'unrepairable' ? 'merge main by hand (the repair lane failed 3× on this head)' : 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)' };
+          : { owner: 'author', action: offRow.state === 'needs-rebuild' ? 'rebuild on a new branch from main or close (the repair lane gave up on this head · REPAIR-LANE-STOP-AFTER-N)'
+            : offRow.state === 'unrepairable' ? 'merge main by hand (the repair lane failed 3× on this head)' : 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)' };
         out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', cls: 'merge-conflict', why, next });
         const prevOff = lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
         if (!prevOff || prevOff.action !== 'skip' || prevOff.cls !== 'merge-conflict' || prevOff.next?.action !== next.action) {
@@ -1777,7 +1857,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
 
       const prevEntry = prevCache?.entries[String(pr.number)];
       const metaHash = inc ? prMetaHash(pr) : '';
-      const receiptFp = inc ? (() => { try { return inc.receiptFingerprint(pr.number, pr.head); } catch { return ''; } })() : '';
+      const receiptFp = receiptFpOf(pr.number, pr.head);
       const extHoldFp = inc?.holdFingerprint ? (() => { try { return inc.holdFingerprint!(pr.number, pr.head); } catch { return ''; } })() : '';
       // TEMP-HQ-SECURITY-ADVISORY: a security-4 PR re-decides when the switch flips (a cached review-required / land must not outlive it).
       const secFp = secRev && security4Hits(pr.files).length ? `secrev:${secRev.advisory ? 'advisory' : 'blocking'}` : '';
@@ -1785,7 +1865,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const rhFp = inc && d.reviewHoldFp ? (() => { try { return d.reviewHoldFp!(pr); } catch { return 'rh:error'; } })() : '';
       // LAND-DECIDE-BUDGET-STARVE (12-09 실측: 40 stacked PRs were «forced» every tick · 22 forced re-measures ate the 180 s budget
       // before 227 dirty PRs got a turn): a stacked PR re-decides when its base PR's state or head moves, not on every tick.
-      const baseFp = basePr ? `base:${JSON.stringify(basePr)}` : '';
+      const baseSha = pr.base === 'main' ? curMainSha : openByHeadRef.get(pr.base)?.head ?? null;
+      const baseFp = basePr ? `base:${JSON.stringify(basePr)}:${baseSha ?? 'unknown'}` : '';
       const combinedExtHoldFp = [extHoldFp, incidentFp, secFp, rhFp, baseFp].filter(Boolean).join('|');
       const holdFp = inc ? prHoldFingerprint(holds[String(pr.number)], combinedExtHoldFp) : '';
       const dirtyReason = inc
@@ -1796,7 +1877,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           receiptFp,
           holdFp,
           mainSha: curMainSha,
-          mainChangedFiles: mainChangedSince(prevEntry?.mainSha ?? null),
+          mainChangedFiles: () => mainChangedSince(prevEntry?.mainSha ?? null),
           finisherChanged: activeFinisherPrs.has(pr.number) || settledFinisherPrs.has(pr.number),
           forceDirty: (prevEntry?.cls === 'receipt-security-repair' && !isParkedRepairWhy(prevEntry.why)) || prevEntry?.cls === 'focused-unreadable' || (landedPrs.has(pr.number) && d.mode === 'live' && prevEntry?.action !== 'skip'),
           ...(mainIndependent ? { mainIndependent } : {}),
@@ -1815,6 +1896,20 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         const parked = flying ? 'land in flight' : overDecideBudget() ? `decide budget ${Math.round(decideBudgetMs! / 1000)} s spent · re-decide next tick` : null;
         if (parked) {
           if (!flying) deferredDecides++;
+          // LAND-SUPPLY-BUDGET-PARKED (12-10 13:5x KST 실측: 3 heads pushed 02:4xZ (#44739 · #44688 · #44714 — conflicts resolved,
+          // MERGEABLE) and #45002 parked «decide budget spent» tick after tick (168 deferred/tick · one tick per ~45 min) with NO
+          // same-head receipt: the LAND-30 supply below sits behind the decide, so nobody asked a pregate and the lane idled).
+          // A head already budget-parked by an earlier tick, OPEN · ready · base main, with no same-head receipt at all (GREEN or
+          // RED) gets its one pregate-light here — the same desk identity (pr ⊕ head · spent after it) and per-tick cap as the supply.
+          const prevPark = flying ? null : lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
+          const h12 = `${pr.number}-${pr.head.slice(0, 12)}-`;
+          if (rehome && prevPark && (prevPark.why ?? '').startsWith('decide budget ') && pr.state === 'OPEN' && !pr.draft
+            && pr.base === 'main' && !pr.crossRepo && receiptFp.startsWith('verified-receipts|')
+            && !receiptFp.includes(`g:${h12}`) && !receiptFp.includes(`r:${h12}`)) {
+            const rh = rehomeOne(rehome, pr.number, pr.head, rehomeOut.requested, undefined, 'receipt supply: no same-head receipt · decide budget parked');
+            rehomeOut.outcomes.push(rh);
+            if (rh.action === 'requested') rehomeOut.requested++;
+          }
           if (inc && prevEntry) nextCacheEntries[String(pr.number)] = prevEntry; // unchanged: the next tick still sees it dirty
           const next: NextAction = { owner: 'land-graph', action: 'retry next tick' };
           reasons.set(pr.number, `wait · ${parked}`);
@@ -1848,6 +1943,100 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         }
         decidedLand = dec.action === 'land';
         nextCacheEntries[String(pr.number)] = { ...prevEntry, mainSha: curMainSha };
+      } else if (useFactsFanout && factsCache && (pr.base === 'main' || baseSha !== null) && !(landedPrs.has(pr.number) && d.mode === 'live') && pr.state === 'OPEN' && !pr.draft) {
+        const fp = factsInputFingerprint({ pr, mainSha: curMainSha, baseSha, metaHash, receiptFp, holdFp });
+        const fKey = factsCacheKey(pr.number, pr.head, fp);
+        const cachedFacts = factsCache.entries[fKey];
+        if (!cachedFacts) {
+          const isP0 = p0Pattern ? isPriority(pr, p0Pattern) : false;
+          let parkWhy = 'facts gathering on gate-desk (fanout)';
+          if (!openFactKeys.has(fKey)) {
+            try {
+              const polForSubmit = decidePol ?? {
+                mode: 'fanout' as const,
+                jobKind: 'land-facts',
+                excludeHq: true,
+                excludeFleet: false,
+                excludeRoles: ['hq'],
+                p0Pattern: p0Pattern ?? /(?:^|\b)p0\b/iu,
+                priorityMode: 'p0-first' as const,
+                failRetries: 1,
+                budgetScope: 'distribute-and-collect' as const,
+              };
+              const sub = d.factsDesk!.submit({ pr, fp, mainSha: curMainSha, baseSha, p0: isP0, policy: polForSubmit });
+              if (sub.retryQueued) {
+                factsOut.retried++; factsOut.submitted++;
+                parkWhy = `facts gathering retry (${sub.key})`;
+              } else if (sub.terminal && sub.status === 'failed') {
+                factsOut.failed++;
+                parkWhy = `facts gathering failed (${factsFailedTerminal.get(fKey) ?? sub.key})`;
+              } else if (sub.reused) {
+                factsOut.reused++;
+              } else {
+                factsOut.submitted++;
+              }
+            } catch (e) {
+              factsOut.failed++;
+              parkWhy = `facts desk submit failed (${String(e).slice(0, 120)})`;
+            }
+          } else {
+            factsOut.reused++;
+          }
+          factsOut.pending++;
+          if (inc && prevEntry) nextCacheEntries[String(pr.number)] = prevEntry;
+          const next: NextAction = { owner: 'land-graph', action: 'retry next tick' };
+          reasons.set(pr.number, `wait · ${parkWhy}`);
+          out.decisions.push({ pr: pr.number, head: pr.head, action: 'wait', why: parkWhy, next });
+          decideMsByPr.push({ pr: pr.number, ms: Math.max(0, budgetClock() - prStartedAt), why: 'fanout · parked' });
+          continue;
+        }
+        const holdNow = vetoFor(d, holds, pr) ?? (cachedFacts.git ? null : cachedFacts.hold);
+        const localFacts = collectFactsAtHq(cachedFacts, pr, d, {
+          mainSha: curMainSha, fp, hold: holdNow, basePr, now,
+          reviewHoldOf: (p, r) => reviewHoldOf(d, p, r),
+        });
+        receipt = localFacts.receipt;
+        baselineDiff = localFacts.baselineDiff ?? null;
+        const pureDec = decide(toDecideFacts(localFacts, {
+          pr,
+          hold: holdNow,
+          basePr: basePr ?? cachedFacts.basePr ?? null,
+          ...(secRev ? { securityReview: secRev } : {}),
+          landedBefore: landedPrs.has(pr.number) && d.mode === 'live',
+          ...(d.cardSeat ? { cardSeat: d.cardSeat } : {}),
+          ...(d.org ? { org: d.org } : {}),
+        }));
+        dec = pureDec;
+        factsOut.reduced++;
+        refusalCtx = refusalContext(pr, receipt, baselineDiff);
+        if (inc) {
+          nextCacheEntries[String(pr.number)] = {
+            pr: pr.number,
+            head: pr.head,
+            base: pr.base,
+            draft: pr.draft,
+            state: pr.state,
+            metaHash,
+            receiptFp,
+            holdFp,
+            mainSha: curMainSha,
+            action: pureDec.action,
+            ...(pureDec.cls ? { cls: pureDec.cls } : {}),
+            why: pureDec.why,
+            ...(pureDec.lane ? { lane: pureDec.lane } : {}),
+            decidedLand: pureDec.action === 'land',
+            receipt,
+            baselineDiff,
+            refusalCtx,
+            ...(pureDec.card ? { card: pureDec.card } : {}),
+            decidedAt: at,
+          };
+        }
+        if (dec.action === 'land') {
+          const ordering = await orderedAfter(pr, d.prNow);
+          if (ordering) dec = ordering;
+        }
+        decidedLand = dec.action === 'land';
       } else {
         if (inc && dirtyReason) {
           incEvaluated++;
@@ -1924,7 +2113,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (decidedLand && !gateRefusal) readyPrs.add(pr.number);
       else if (decidedLand) gateRefusedPrs.add(pr.number);
       if (dec.action === 'land' && pr.files.some(f => touched.has(f))) dec = { action: 'wait', cls: 'main-moved-overlap', why: 'same files landed this tick' };
-      if (dec.action === 'land' && used >= d.slots) dec = { action: 'wait', why: `slots ${d.slots} full` };
+      if (dec.action === 'land' && used >= slotCap()) dec = { action: 'wait', why: `slots ${slotCap()} full` };
       // TRAIN-MANAGER v4: past the tick budget no new land is submitted (the next tick takes it · nothing is reserved).
       if (dec.action === 'land' && useDesk && overBudget()) { deferredLands++; dec = { action: 'wait', why: 'tick budget spent · next tick' }; }
       // TRAIN-DESK-NO-FALLBACK: the desk is refusing → the land waits (never runs here) · nothing reserved
@@ -1934,7 +2123,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         if (order) dec = { action: order.includes('cycle') ? 'refuse' : 'wait', why: order };
       }
       reasons.set(pr.number, `${dec.action}${dec.cls ? ` ${dec.cls}` : ''} · ${dec.why}`);
-      decideMsByPr.push({ pr: pr.number, ms: Date.now() - prStartedAt, why: `${dirtyReason ?? 'reused'} · ${dec.action}` });
+      decideMsByPr.push({ pr: pr.number, ms: Math.max(0, budgetClock() - prStartedAt), why: `${dirtyReason ?? 'reused'} · ${dec.action}` });
       if (dec.action === 'skip') continue;
       // LAND-OWNS-RECEIPT: the graph finishes mechanical last miles itself; the author card is only for what it cannot.
       const redSteps = dec.cls === 'pregate-red' && receipt?.red ? receipt.red.failed.map(s => s.name) : undefined;
@@ -2094,7 +2283,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (useDesk) {
         const nth = rowsOf(pr.number).filter(x => x.pr === pr.number && x.head === pr.head && x.event === 'landing').length; // this landing row is the nth
         try {
-          const s = d.desk!.submit({ pr, why: decWhy, ctx: ctxNow, retry: false, n: nth, ...(decLane ? { lane: decLane } : {}), tscAttempt: landCtx.tscAttempt, ratchetAttempt: landCtx.ratchetAttempt });
+          const isP0 = p0Pattern ? isPriority(pr, p0Pattern) : false;
+          const s = d.desk!.submit({ pr, why: decWhy, ctx: ctxNow, retry: false, n: nth, ...(decLane ? { lane: decLane } : {}), tscAttempt: landCtx.tscAttempt, ratchetAttempt: landCtx.ratchetAttempt, ...(isP0 ? { p0: true } : {}) });
           deskTried++; deskOut.submitted++; if (s.reused) deskOut.reused++;
           // the same reservation's job already ended and was collected (never re-run by the desk) → release it now, re-decided next tick
           if (s.terminal) row({ pr: pr.number, head: pr.head, event: 'refused', cls: 'land-error', why: `desk job ${s.key} already finished for this reservation · next tick re-decides` });
@@ -2109,7 +2299,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       }
       landJobs.push({ pr: pr.number, head: pr.head, run: async () => {
         const res = await d.land(pr, receipt!, decWhy, landCtx).catch(e => ({ rc: 99, text: String(e) }));
-        await afterLand(pr, decWhy, ctxNow, res, { again: () => d.land(pr, receipt!, `${decWhy} · retry`, landCtx).catch(e => ({ rc: 99, text: String(e) })) });
+        const outcome = await afterLand(pr, decWhy, ctxNow, res, { again: () => d.land(pr, receipt!, `${decWhy} · retry`, landCtx).catch(e => ({ rc: 99, text: String(e) })) });
+        if (outcome === 'refused' && stickyRefusal(rows, pr.number, pr.head, ctxNow, gateFixes).binding) {
+          readyPrs.delete(pr.number);
+          gateRefusedPrs.add(pr.number);
+        }
       } });
     }
     // TRAIN-DESK-NO-FALLBACK: settle the outage book — a try tick the desk refused outright (no submit taken) → streak + backoff
@@ -2145,7 +2339,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const ages = left.flatMap(n => { const t = since.get(n); return t === undefined ? [] : [Math.max(0, Math.round((now.getTime() - t) / 60_000))]; }).sort((a, b) => a - b); // not-policy: ms → min
       out.backlog = { count: left.length, ageP50Min: ages.length ? ages[Math.floor((ages.length - 1) / 2)]! : null, ageMaxMin: ages.length ? ages[ages.length - 1]! : null };
     }
-    const decidedAt = Date.now();
+    const decidedAt = wallClock();
     beat();
     // LAND-SIGNAL-AT-DECIDE (12-01 23:4x 실측: 200 PRs «slots 8 full» while the allocator read «대기 0» for 80 min — the tick's
     // lands hold the lock 20–40 min and the end-of-land row comes after them, so the allocator kept carrying an older tick's 0):
@@ -2154,7 +2348,9 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     // Parallel lands (disjoint files · ≤ slots), staggered starts. One failing land never stops the others.
     await Promise.all(landJobs.map((job, i) => new Promise<void>(res => setTimeout(res, i * Math.max(0, d.landStaggerMs ?? 0))).then(async () => { beat(); try { await job.run(); } finally { beat(); } })
       .catch(e => { try { row({ pr: job.pr, head: job.head, event: 'refused', cls: 'land-error', why: `land job threw: ${String(e).slice(0, 200)}` }); } catch { /* the resume path still resolves it next tick */ } })));
-    const landedAt = Date.now();
+    const landedAt = wallClock();
+    let reconcileMs: number | undefined;
+    let reconcileReadCount: number | undefined;
     beat();
     // LAND-STACK-BASE-WAIT: if a base PR landed in this tick, immediately retarget its stacked children to main + queue smart-merge rebuild.
     if (live && out.landed.length !== 0 && d.retargetToMain) {
@@ -2281,24 +2477,69 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     // WIP1-RELEASE-MERGED-LAND-REPAIR: close open LAND-REPAIR-N cells within the same tick that sees PR #N merged.
     if (d.repairReconcile) {
       const rr = d.repairReconcile;
+      // LAND-TICK-FINISHER-BUDGET (12-10 실측: finisher phase 1 921 s of a 2 198 s tick · 254 yellow LAND-REPAIR cells · live prNow
+      // 3–12 s each, serial): a PR this tick's own open list already holds is answered from it — only a PR the list no longer
+      // holds (merged · closed · unknown) pays the prNow read. 관측 = last-tick.json phases.reconcileMs / reconcileReads.
+      const reconcileStart = wallClock();
+      const cursorPath = join(landHome(d.stateRoot), 'repair-reconcile-cursor.json');
+      let startAfterPr: number | undefined;
+      const closedPrs = new Set<number>();
+      try {
+        const saved = JSON.parse(readFileSync(cursorPath, 'utf8')) as { lastPr?: number; closedPrs?: number[] };
+        if (Number.isSafeInteger(saved.lastPr)) startAfterPr = saved.lastPr;
+        for (const pr of Array.isArray(saved.closedPrs) ? saved.closedPrs : []) {
+          if (Number.isSafeInteger(pr)) closedPrs.add(pr);
+        }
+      } catch { /* no prior cursor: begin at the first cell */ }
+      let lastReadPr: number | undefined;
+      let cacheChanged = false;
+      let reconcileReads = 0;
       out.repairReconcile = await reconcileMergedLandRepairCells(
         {
           board: rr.board,
-          prStatus: async (pr) => (landedPrs.has(pr) ? { state: 'MERGED' } : await (rr.prStatus ? rr.prStatus(pr) : d.prNow(pr).catch(() => null))),
+          prStatus: async (pr) => {
+            if (landedPrs.has(pr) || out.landed.includes(pr)) return { state: 'MERGED' };
+            const listed = currentPrs.get(pr);
+            if (listed?.state === 'OPEN') {
+              if (closedPrs.delete(pr)) cacheChanged = true;
+              return { state: 'OPEN' };
+            }
+            if (closedPrs.has(pr)) return { state: 'CLOSED' };
+            if (reconcileReads >= 20 || wallClock() - reconcileStart >= 240_000) return null;
+            reconcileReads++;
+            lastReadPr = pr;
+            const status = await (rr.prStatus ? rr.prStatus(pr) : d.prNow(pr).catch(() => null));
+            if (status?.state?.trim().toUpperCase() === 'CLOSED') {
+              closedPrs.add(pr);
+              cacheChanged = true;
+            }
+            return status;
+          },
           markDone: rr.markDone,
         },
-        { live: d.mode === 'live' && !d.dry },
+        { live: d.mode === 'live' && !d.dry, startAfterPr },
       );
+      if ((lastReadPr !== undefined || cacheChanged) && d.mode === 'live' && !d.dry) {
+        try {
+          mkdirSync(landHome(d.stateRoot), { recursive: true });
+          const tmp = `${cursorPath}.${process.pid}.tmp`;
+          writeFileSync(tmp, JSON.stringify({ lastPr: lastReadPr ?? startAfterPr, closedPrs: [...closedPrs] }));
+          renameSync(tmp, cursorPath);
+        } catch { /* cursor persistence is best-effort; next tick can start from the first cell */ }
+      }
+      reconcileMs = wallClock() - reconcileStart;
+      reconcileReadCount = reconcileReads;
     }
     // SLOTS-SMART-MERGE-AWARE: the land-time overlaps' smart-merge outcomes (this pass) → the allocator's loss signal.
     if (!d.dry && !d.synthetic && d.stageSmartMergeSignal) { try { d.stageSmartMergeSignal(out, rows.slice(signalCut), rows); } catch { /* fail-open: the allocator keeps its last cap */ } }
-    const finishedAt = Date.now();
+    const finishedAt = wallClock();
     beat();
     out.finisher = finOut;
     out.cells = cells;
     if (closeCandidates.length !== 0) out.closeCandidates = closeCandidates;
     out.ready = readyPrs.size;
     out.gateRefused = gateRefusedPrs.size;
+    out.orderBasis = orderBasis(ordered, rows, now.getTime(), d.orderPriority ?? null, undefined, readyPrs);
     // INCIDENT-ONE-OWNER-CLOCK: open / resolve / climb the clock once per tick (live only — shadow and plan never mail).
     if (ip && d.mode === 'live') {
       out.incidents = reconcileIncidents({ stateRoot: d.stateRoot, policy: ip, now, refusals: refusals.filter(r => blocked.has(r.pr)),
@@ -2324,13 +2565,27 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     }
     if (d.prAging) out.aging = ageZombies(d, prs, rows, row, now.getTime(), live);
     if (useDesk) out.desk = deskOut;
+    if (useFactsFanout) {
+      out.factsDesk = factsOut;
+      if (factsCache && !d.dry && !d.synthetic) {
+        try {
+          const openHeads = new Map(prs.filter(p => p.state === 'OPEN').map(p => [p.number, p.head] as const));
+          const pruned: typeof factsCache.entries = {};
+          for (const [k, v] of Object.entries(factsCache.entries)) {
+            if (openHeads.get(v.pr) === v.head) pruned[k] = v;
+          }
+          writeFactsCache(d.stateRoot, { schema: 1, updatedAt: d.now().toISOString(), entries: pruned });
+        } catch { /* fail-open */ }
+      }
+    }
     if (rehome) out.rehome = rehomeOut;
     out.decideSlow = decideMsByPr.sort((a, b) => b.ms - a.ms).slice(0, DECIDE_SLOW_TOP);
     if (budgetMs !== null || decideBudgetMs !== null) out.budget = { ...(budgetMs !== null ? { limitSec: Math.round(budgetMs / 1000) } : {}), usedSec: Math.round((budgetClock() - budgetStart) / 1000), deferredLands,
       ...(decideBudgetMs !== null ? { decideLimitSec: Math.round(decideBudgetMs / 1000), deferredDecides } : {}) };
-    const endAt = Date.now();
+    const endAt = wallClock();
     const ph = { decideMs: decidedAt - startedAt, landMs: landedAt - decidedAt, finisherMs: finishedAt - landedAt, postMs: endAt - finishedAt };
-    out.phases = { ...ph, totalMs: endAt - startedAt, longest: longestPhase(ph) };
+    out.phases = { ...ph, totalMs: endAt - startedAt, longest: longestPhase(ph),
+      ...(reconcileMs !== undefined ? { reconcileMs, reconcileReads: reconcileReadCount ?? 0 } : {}) };
     if (inc) {
       out.incremental = {
         evaluated: incEvaluated,
@@ -2357,14 +2612,15 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     const agingBy = (a: AgingRow['action']) => (out.aging ?? []).filter(x => x.action === a).map(x => x.pr);
     // LAND-TICK-INFLIGHT-SERIAL-HOLD (#43850 review must-fix): budget-parked work rings the land trigger's own bell (a state-changed
     // part of graphs/triggers/land-graph.yaml) so the next tick fires after the 2-min cooldown — never the 10-min max_wait.
-    if (!d.dry && !d.synthetic && deferredDecides > 0) {
-      try { const bell = parkedBellPath(d.stateRoot); const rang = new Date(stampAt()); writeFileSync(bell, `${rang.toISOString()} ${deferredDecides}\n`); utimesSync(bell, rang, rang); } catch { /* fail-open: max_wait still fires */ }
+    if (!d.dry && !d.synthetic && (deferredDecides > 0 || factsOut.pending > 0)) {
+      try { const bell = parkedBellPath(d.stateRoot); const rang = new Date(stampAt()); writeFileSync(bell, `${rang.toISOString()} ${deferredDecides + factsOut.pending}\n`); utimesSync(bell, rang, rang); } catch { /* fail-open: max_wait still fires */ }
     }
     if (!d.dry && !d.synthetic) {
       try {
         writeFileSync(join(landHome(d.stateRoot), 'last-tick.json'), JSON.stringify({ at, mode: d.mode, decisions: out.decisions.length, landed: out.landed, slots: d.slots, phases: out.phases, decideSlow: out.decideSlow, orderBasis: out.orderBasis,
           ...(out.incremental ? { incremental: out.incremental } : {}),
           ...(out.desk ? { desk: { collected: out.desk.collected, submitted: out.desk.submitted, reused: out.desk.reused, inFlight: out.desk.inFlight, ...(out.desk.outage ? { outage: out.desk.outage } : {}) } } : {}),
+          ...(out.factsDesk ? { factsDesk: out.factsDesk } : {}),
           ...(out.finisherDesk ? { finisherDesk: out.finisherDesk } : {}),
           ...(out.budget ? { budget: out.budget } : {}),
           ...(out.repairCells ? { repairCells: { ...out.repairCells, outcomes: out.repairCells.outcomes.filter(o => o.action !== 'skip').slice(0, 40) } } : {}),

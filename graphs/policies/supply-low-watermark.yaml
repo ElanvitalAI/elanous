@@ -1,7 +1,9 @@
 version: 1
 owner: DSP
 queue_below: 30
+green_per_30m_below: 8
 active_batches_at_most: 0
-batch_cells: 3
+lookahead_boards: 2
+batch_cells: 20
 observation_max_age_min: 20
 exhaustion_to: BRD

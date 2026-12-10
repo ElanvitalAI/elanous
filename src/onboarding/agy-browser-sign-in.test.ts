@@ -39,3 +39,165 @@ read -r command
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('selects Accept when required consent defaults to No, disables optional data collection, and opens OAuth URL', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-consent-'));
+  const command = join(dir, 'agy');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=consent';
+  const opened: string[] = [];
+  const consents: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf 'Terms of Service (required)\\nDo you accept the terms?\\n> No\\n  Accept\\n'
+IFS= read -r req_choice
+[ "$req_choice" = "$(printf '\\033[B')" ] || exit 3
+printf 'Help improve Antigravity (optional data collection)\\n> Yes\\n  No\\n'
+IFS= read -r opt_choice
+[ "$opt_choice" = "$(printf '\\033[B')" ] || exit 4
+printf '> 1. Google OAuth\\n'
+IFS= read -r auth_choice
+[ -z "$auth_choice" ] || exit 5
+printf '%s\\n' '${url}'
+while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
+printf 'Signed in successfully\\n'
+IFS= read -r cmd
+[ "$cmd" = /exit ]
+`, { mode: 0o700 });
+    const marker = join(dir, 'opened');
+    const { ptyOutputSettleMs } = loadSubscriptionSignInPolicy().agy;
+    const status = await agyBrowserSignIn(
+      command,
+      { ...process.env, TEST_OPENED: marker },
+      2000,
+      ptyOutputSettleMs,
+      (value) => {
+        opened.push(value);
+        writeFileSync(marker, '');
+      },
+      (event) => consents.push(event.kind),
+    );
+    expect(consents).toEqual(['required-on', 'optional-data-collection-off']);
+    expect(opened).toEqual([url]);
+    expect(status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handles split press-enter required consent and optional data collection with No above Yes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-consent-order-'));
+  const command = join(dir, 'agy');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=split-order';
+  const opened: string[] = [];
+  const consents: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf 'Terms of Service (required)\\nPress Enter to confirm\\n'
+sleep 0.02
+printf '> No\\n  Accept\\n'
+IFS= read -r req_choice
+[ "$req_choice" = "$(printf '\\033[B')" ] || exit 3
+printf 'Help improve Antigravity (optional data collection)\\n  No\\n> Yes\\n'
+IFS= read -r opt_choice
+[ "$opt_choice" = "$(printf '\\033[A')" ] || exit 4
+printf '> 1. Google OAuth\\n'
+IFS= read -r auth_choice
+[ -z "$auth_choice" ] || exit 5
+printf '%s\\n' '${url}'
+while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
+printf 'Signed in successfully\\n'
+IFS= read -r cmd
+[ "$cmd" = /exit ]
+`, { mode: 0o700 });
+    const marker = join(dir, 'opened');
+    const { ptyOutputSettleMs } = loadSubscriptionSignInPolicy().agy;
+    const status = await agyBrowserSignIn(
+      command,
+      { ...process.env, TEST_OPENED: marker },
+      2000,
+      ptyOutputSettleMs,
+      (value) => {
+        opened.push(value);
+        writeFileSync(marker, '');
+      },
+      (event) => consents.push(event.kind),
+    );
+    expect(consents).toEqual(['required-on', 'optional-data-collection-off']);
+    expect(opened).toEqual([url]);
+    expect(status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('waits for Accept after settle timeout when Press Enter and > No arrive first', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-consent-delayed-'));
+  const command = join(dir, 'agy');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=delayed-consent';
+  const opened: string[] = [];
+  const consents: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf 'Terms of Service (required)\\nPress Enter to confirm\\n> No\\n'
+sleep 0.08
+printf '  Accept\\n'
+IFS= read -r req_choice
+[ "$req_choice" = "$(printf '\\033[B')" ] || exit 3
+printf '> 1. Google OAuth\\n'
+IFS= read -r auth_choice
+[ -z "$auth_choice" ] || exit 5
+printf '%s\\n' '${url}'
+while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
+printf 'Signed in successfully\\n'
+IFS= read -r cmd
+[ "$cmd" = /exit ]
+`, { mode: 0o700 });
+    const marker = join(dir, 'opened');
+    const status = await agyBrowserSignIn(
+      command,
+      { ...process.env, TEST_OPENED: marker },
+      2000,
+      25,
+      (value) => {
+        opened.push(value);
+        writeFileSync(marker, '');
+      },
+      (event) => consents.push(event.kind),
+    );
+    expect(consents).toEqual(['required-on']);
+    expect(opened).toEqual([url]);
+    expect(status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('opens the full OAuth URL when split across longer than ptyOutputSettleMs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-slow-split-url-'));
+  const command = join(dir, 'agy');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=slow-split';
+  const opened: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf '> 1. Google OAuth\\n'
+IFS= read -r selection
+[ -z "$selection" ] || exit 2
+printf 'https://accounts.google.com/o/oauth2/'
+sleep 0.08
+printf 'v2/auth?state=slow-split'
+while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
+printf '\\nSigned in successfully\\n'
+IFS= read -r cmd
+[ "$cmd" = /exit ]
+`, { mode: 0o700 });
+    const marker = join(dir, 'opened');
+    const status = await agyBrowserSignIn(command, { ...process.env, TEST_OPENED: marker }, 2000, 25, (value) => {
+      opened.push(value);
+      writeFileSync(marker, '');
+    });
+    expect(opened).toEqual([url]);
+    expect(status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

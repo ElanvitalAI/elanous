@@ -123,3 +123,6 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+# ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
+capabilities:
+  - { verbs: [gate, scale-request, reorder], domains: [pregate, gate-lanes, land.train], doors: [scale-request], kpis: [pregate_waiting, lanes_over_target, pending_requests, lands_per_hour] }

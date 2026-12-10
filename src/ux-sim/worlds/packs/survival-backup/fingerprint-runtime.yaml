@@ -1,0 +1,5 @@
+schema: 1
+world: survival-backup
+scenarios:
+  - id: FINGERPRINT-RUNTIME
+    module: src/ux-sim/sim-world/survival-backup/fingerprint-runtime.ts

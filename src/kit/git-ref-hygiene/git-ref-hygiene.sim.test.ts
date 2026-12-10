@@ -113,7 +113,9 @@ test('the Guardian heartbeat routes every hygiene outcome into its pulse', () =>
   const yaml = graph.template!;
   const node = yaml.nodes.find(node => node.nodeId === 'git-ref-hygiene')!;
   expect(yaml.entryNode).toBe(node.nodeId);
-  expect(yaml.edges.find(edge => edge.from === node.nodeId)).toMatchObject({ map: { ok: 'tick', fail: 'tick', error: 'tick' } });
+  // GRAPH-ADOPTION-CHOKEPOINT: hygiene → the daily adoption measure → the pulse — every outcome of both still reaches the tick
+  expect(yaml.edges.find(edge => edge.from === node.nodeId)).toMatchObject({ map: { ok: 'graph-adoption', fail: 'graph-adoption', error: 'graph-adoption' } });
+  expect(yaml.edges.find(edge => edge.from === 'graph-adoption')).toMatchObject({ map: { ok: 'tick', fail: 'tick', error: 'tick' } });
   expect(node.kind).toBe('kit:git-ref-hygiene');
   expect(getNodeKind('harness', node.kind)?.run).toEqual({ kit: { name: 'git-ref-hygiene' } });
 });

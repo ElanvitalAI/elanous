@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VAULT-DESKTOP-PANEL": {
+      "expect": "green",
+      "greenSince": "2026-12-10 VAULT-DESKTOP-PANEL (this PR)",
+      "reason": "Desktop Vault panel pure viewmodel (vaultRows, addKeyFlow state machine, guessPreset) projects inventory/catalog/health rows with status, statusText, last4, and missing catalog presets while never leaking the canary secret in viewmodel JSON, error strings, or sim records (5 seeds · legacy+graph)"
+    }
+  }
+}

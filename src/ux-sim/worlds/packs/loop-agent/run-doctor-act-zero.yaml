@@ -1,0 +1,4 @@
+schema: 1
+world: loop-agent
+scenarios:
+  - { id: RUN-DOCTOR-ACT-ZERO, module: src/ux-sim/sim-world/loop-agent/run-doctor-act-zero.ts }

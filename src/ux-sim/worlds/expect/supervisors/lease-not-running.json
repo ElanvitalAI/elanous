@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEASE-NOT-RUNNING": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "LEASE-NOT-RUNNING-1: real claimWithLease handler refuses non-expiring claims, enforces active lock inside leaseMs, and reclaims expired cross-host leases cleanly."
+    }
+  }
+}

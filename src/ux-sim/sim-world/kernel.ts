@@ -20,6 +20,7 @@ import { classifySimWorldOutcome, judgeSimWorldScenario, resolveSimWorldExpectat
 import { readSimWorldExpectTable } from './expect-load.js';
 import { checkSimWorldRatchet } from './ratchet.js';
 import { canonicalJson, createSimWorldRecorder, SIM_WORLD_RECORD_FILES, type SimWorldRecorderOptions } from './recorder.js';
+import { beginSceneChildren, reapSceneChildren } from './scene-children.js';
 import { discoverShardPackScenarios } from './shard-registry.js';
 import { type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable, type SimWorldPack,
   type SimWorldPackId, type SimWorldReservedId, type SimWorldScenario, type SimWorldSummary, type SimWorldVerdict, type SimWorldVerdictRecord } from './types.js';
@@ -188,6 +189,9 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         if (loaded instanceof Error) throw new Error(`module load failed: ${loaded.message}`);
         if (!scenario) throw new Error(`${row.module} does not export scenario ${row.id}`);
         mkdirSync(universeRoot, { recursive: true });
+        // ORPHAN-SIM-PROCESS-GROUP: groups left by a dead runner are reaped before the next scene starts.
+        const stale = beginSceneChildren(dirName);
+        if (stale.length > 0) recorder.event('kernel.scene-children-reaped', { when: 'dead-runner', groups: stale.length });
         setTestStateRoot(universeRoot);
         const deviceCtx = { world, scenarioId: row.id, seed, engine, universeRoot, recorder };
         for (const id of scenario.devices ?? []) {
@@ -224,7 +228,13 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
             try { await def.dispose?.(instance); }
             catch (error) { actual = 'infra-error'; diff = firstLine(`device ${def.id} dispose failed: ${error instanceof Error ? error.message : String(error)}`); }
           }
-        } finally { setTestStateRoot(prior ?? null); }
+        } finally {
+          setTestStateRoot(prior ?? null);
+          // ORPHAN-SIM-PROCESS-GROUP: every detached child the scene registered dies with the scene, whatever its outcome
+          // (the runner's leash covers the runner itself dying — no reliance on the scene's own finally).
+          const reaped = reapSceneChildren();
+          if (reaped.length > 0) recorder.event('kernel.scene-children-reaped', { when: 'scene-end', groups: reaped.length });
+        }
       }
       if (actual === 'infra-error') { recorder.event('kernel.infra-error', { detail: diff }); kernelEvent(events, 'scenario-infra-error', world, `${dirName}: ${diff}`); }
       const expectation = resolveSimWorldExpectation(head, base, world, row.id, engine);
