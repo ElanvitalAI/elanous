@@ -2,6 +2,7 @@ import { afterAll, describe, expect, mock, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { aggregateSupervisorMetrics } from '../agent-mission/supervisor-metrics.js';
 import { prodInstanceRoot } from '../instance/resolve.js';
 import { isInsideOpsRoot, setOpsRootsForTesting } from '../instance/test-write-guard.js';
 import { recordDoctorComparison } from './doctor-visit.js';
@@ -430,6 +431,27 @@ describe('ELAN-CANARY-MISSION-1 — 완주율 0은 주인·기한이 있는 사�
       expect(result.status).toBe('below-threshold');
       const bytes = readFileSync(runLedgerPath(CANARY_RUN_ID, dir), 'utf8');
       expect(bytes.trim()).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('no-missions의 미측정 완주율은 거부하고 기존 원장에 사고를 남기지 않는다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'canary-no-missions-'));
+    try {
+      seedEmptyLedger(dir, CANARY_RUN_ID);
+      const report = aggregateSupervisorMetrics([], { sinceMs: 0 });
+      const completion = report.metrics.find((metric) => metric.id === 'completion');
+      expect(report.status).toBe('no-missions');
+      expect(completion?.status).toBe('no-missions');
+      const completionRate = completion?.detail?.rate;
+      expect(completionRate).toBeUndefined();
+
+      // Exercise the runtime guard at the JavaScript boundary with an absent rate.
+      expect(() => Reflect.apply(doctorVisitModule.recordCanaryZeroRateIncident, undefined, [{
+        runId: CANARY_RUN_ID, window: WINDOW, completionRate, owner: OWNER, deadline: DEADLINE, dir,
+      }])).toThrow(/invalid-canary-rate/);
+      expect(readFileSync(runLedgerPath(CANARY_RUN_ID, dir), 'utf8')).toBe('');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

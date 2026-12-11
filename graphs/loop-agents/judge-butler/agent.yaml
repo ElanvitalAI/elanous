@@ -16,7 +16,7 @@ manifest:
   requires:
     executor: loop-agent@3.1
     kits: [kpi]
-    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow, loop-scale-out.ready, loop-scale-out.dispatch, risk-report.respond]
+    node_kinds: [judge-butler.tick, yellow-hold.observe, yellow-green.judge, gate, reflect, plan, learn-knowhow, loop-scale-out.ready, loop-scale-out.dispatch, risk-report.respond]
     facts: []
   provides:
     agent: judge-butler
@@ -137,11 +137,13 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
   contract:
     organs:
-      greens_per_hour: [yellow-green-sign, capsule-scale]
-      judge_queue_median_wait: [yellow-green-sign, capsule-scale]
+      greens_per_hour: [yellow-hold-observer, yellow-green-judge, yellow-green-sign, capsule-scale]
+      judge_queue_median_wait: [yellow-hold-observer, yellow-green-judge, yellow-green-sign, capsule-scale]
       judge_capsule_success_ratio: [capsule-scale]
     graph_organs:
+      yellow-hold-observer: { graph: judge-butler, file: organs/yellow-hold-observer.json }
       capsule-scale: { graph: judge-butler, file: organs/capsule-scale.json }
+      yellow-green-judge: { graph: judge-butler, file: organs/yellow-green-judge.json }
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 scale:
@@ -216,6 +218,8 @@ body:
   terminal_nodes: [done, failed]
   nodes:
     - { node_id: tick, kind: judge-butler.tick, max_visits: 1 }
+    - { node_id: yellow-green-judge, kind: yellow-green.judge, max_visits: 1 }   # ELAN-GAP-JUDGE-BUTLER-C8B2: record green-sign / unowned HOLD organ & brain table choices
+    - { node_id: yellow-hold-observe, kind: yellow-hold.observe, optional: true }
     - { node_id: reflect, kind: reflect, optional: true }        # did the HOLD owner act on my last proposals?
     - { node_id: plan, kind: plan, optional: true }              # mail the owner · go to the L0 at once · fold into the digest
     - { node_id: learn, kind: learn-knowhow, optional: true }
@@ -227,7 +231,8 @@ body:
     - { node_id: done, kind: gate }
     - { node_id: failed, kind: gate }
   edges:
-    - { from: tick, on: outcome, map: { ok: scale-ready, fail: scale-ready, error: scale-ready } }
+    - { from: tick, on: outcome, map: { ok: yellow-green-judge, fail: yellow-green-judge, error: yellow-green-judge } }
+    - { from: yellow-green-judge, on: outcome, map: { ok: scale-ready, fail: scale-ready, error: scale-ready } }
     - { from: scale-ready, on: outcome, map: { ok: scale, wait: risk-respond, error: failed } }
     - { from: scale, on: outcome, map: { ok: risk-respond, fail: failed, error: failed } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
@@ -246,9 +251,11 @@ actions:                            # for one HOLD-narrowing proposal (security-
   - { id: return-rework, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: dispose, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
   - { id: yellow-green-sign, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
+  - { id: yellow-green-judge, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait], cost: $policies.cost_rights_voice }
+  - { id: yellow-hold-observer, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
 execution_authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
-  executes: [sign-green, yellow-green-sign, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
-  undo: { sign-green: veto, yellow-green-sign: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
+  executes: [sign-green, yellow-green-sign, yellow-green-judge, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
+  undo: { sign-green: veto, yellow-green-sign: veto, yellow-green-judge: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
           hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }
   limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick, sign_every_min]
   respect_hold: true                # a registered HOLD naming the cell → not signed (JUD's)

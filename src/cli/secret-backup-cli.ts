@@ -1,6 +1,8 @@
 import type { Command } from 'commander';
 import { selectBackendFromConfig } from '../nexus/config/secrets/index.js';
-import { pushSecretBackup, restoreSecretBackup, statusSecretBackup,
+import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { requestSecretCloudScope } from '../secret/sync/generation.js';
+import { drillSecretBackup, readBackupDrillDigest, pushSecretBackup, restoreSecretBackup, statusSecretBackup,
   type SecretBackupDeps, type SecretBackupOptions } from './secret-backup-service.js';
 
 export interface SecretBackupCliDeps extends SecretBackupDeps {
@@ -67,6 +69,36 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
       } catch (error) {
         const { code, retry } = safeBackupFailure(error);
         io.error(`secret backup restore failed · reason=${code} · retry=${retry}`);
+        exit(1);
+      }
+    });
+  backup.command('request-org-scope').description('Request owner review of an organization cloud backup scope.')
+    .requiredOption('--bucket <name>', 'proposed cloud bucket')
+    .requiredOption('--names <names...>', 'secret names proposed for backup')
+    .allowExcessArguments(false)
+    .action((value: { bucket: string; names: string[] }) => {
+      try {
+        const card = requestSecretCloudScope(elanousStateRoot(), value.bucket, value.names);
+        io.log(`cloud-scope\t${card.status}\tdecision=${card.id}`);
+        exit(0);
+      } catch (error) {
+        const { code, retry } = safeBackupFailure(error);
+        io.error(`secret backup scope failed · reason=${code} · retry=${retry}`);
+        exit(1);
+      }
+    });
+  options(backup.command('drill').description('Verify a recovery without importing secrets.'))
+    .requiredOption('--digest-file <path>', 'private file containing the expected recovery digest')
+    .requiredOption('--ledger-file <path>', 'private recovery drill ledger')
+    .action(async (value: CliOptions & { digestFile: string; ledgerFile: string }) => {
+      try {
+        const result = await drillSecretBackup({ ...context(value), ledgerFile: value.ledgerFile,
+          expectedDigest: readBackupDrillDigest(value.digestFile) }, deps);
+        io.log(`drill\t${result.status}\tgeneration=${result.generation}`);
+        exit(0);
+      } catch (error) {
+        const { code, retry } = safeBackupFailure(error);
+        io.error(`secret backup drill failed · reason=${code} · retry=${retry}`);
         exit(1);
       }
     });

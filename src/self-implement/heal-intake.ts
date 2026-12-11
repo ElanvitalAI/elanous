@@ -25,7 +25,17 @@ export interface FailureEvent {
   goalId?: string;
   goalFile?: string;
   cellKey?: string;
+  /** Explicit failure reason, when the recorder has one (the summary is often just the mission text). */
+  reason?: string;
   at: string;
+}
+
+/** HEAL-LOOP-SKIP-ABORTED-RUNS — an aborted run, or a crashed run with no error reason, gives triage nothing to
+ *  classify: it always routes to failed («no-reason … outcome exhausted») and mails OP. Close it before triage. */
+export function healSkipReason(event: Pick<FailureEvent, 'kind' | 'reason'>): string | undefined {
+  if (event.kind === 'aborted') return 'aborted-run';
+  if (event.kind === 'crashed' && !event.reason?.trim()) return 'crashed-without-reason';
+  return undefined;
 }
 
 const FOLD_WINDOW_MS = 60 * 60 * 1_000;
@@ -79,7 +89,7 @@ function liveHealRuns(root: string): Set<string> {
 }
 
 /** A test process must never start the real heal loop — it spawns external grounding (10-05 load 150 incident). */
-export async function startHealLoop(file: string, options: HealLoopOptions, env: NodeJS.ProcessEnv = process.env,
+export async function startHealLoop(file: string, options: HealLoopOptions, env: Readonly<Record<string, string | undefined>> = process.env,
   run: StartHealLoop = async (graph, args) => (await import('../graph-runner/runner.js')).runGraph(graph, args),
   relaunch: HealRelaunch = runReauthoredGoal): Promise<unknown> {
   if (env.ELANOUS_POD_NAME) {
@@ -120,8 +130,19 @@ export async function startHealLoop(file: string, options: HealLoopOptions, env:
       debug.log('heal.intake', 'loop-start-deferred', { running: live.size, cap, runId: options.runId });
       return undefined;
     }
-    const next = readInbox(inboxPath(root)).find(event => !claimed.has(healRunId(event)) &&
+    const pending = readInbox(inboxPath(root)).filter(event => !claimed.has(healRunId(event)) &&
       !existsSync(join(root, 'graph-runs', 'heal-loop', `${healRunId(event)}.json`)));
+    let next: FailureEvent | undefined;
+    for (const event of pending) {
+      const skipped = healSkipReason(event);
+      if (!skipped) { next = event; break; }
+      // Closed as not-healable: a durable started claim so no later drain picks it up, and no triage run.
+      const runId = healRunId(event);
+      writeFileSync(join(claimDir, `${runId}.json`), JSON.stringify({ active: false, started: true, skipped,
+        ref: event.ref, kind: event.kind, closedAt: new Date().toISOString() }), { flag: 'wx' });
+      claimed.add(runId);
+      debug.log('heal.intake', 'loop-skipped-not-healable', { runId, ref: event.ref, kind: event.kind, reason: skipped });
+    }
     if (!next) {
       debug.log('heal.intake', 'loop-drained', { root, live: live.size, claimed: claimed.size });
       return undefined;

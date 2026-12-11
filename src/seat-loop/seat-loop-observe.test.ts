@@ -3,8 +3,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
-import { setUserConfigOverlay } from '../user-config.js';
-import { runSeatLoopTurn, seatLedgerPath, type SeatDeps } from './seat-loop.js';
+import { getUserConfig, setUserConfigOverlay } from '../user-config.js';
+import { runSeatLoopTurn, seatLedgerPath, seatRunConfig, type SeatDeps } from './seat-loop.js';
 
 const now = new Date('2026-10-02T23:20:00Z');
 const runId = 'run-12345678-1234-1234-1234-123456789abc';
@@ -84,15 +84,17 @@ test('delivered seat question emits one delegation exchange and retains asked ou
   } finally { log.mockRestore(); f.close(); }
 });
 
-test('budget delegation without injected config records the user-configured parent actually receiving it', async () => {
+test('budget delegation on the user config (named mode, as the CLI builds it) records the user-configured parent actually receiving it', async () => {
   const f = fixture();
   const log = spyOn(debug, 'log').mockImplementation(() => {});
   const delivered: string[] = [];
   setUserConfigOverlay((base) => ({ ...base, loops: { ...base.loops,
-    seat: { mode: 'on', seats: ['TC'], stall: { parents: { TC: 'UX' } } } } }));
+    seat: { seats: ['TC'], stall: { parents: { TC: 'UX' } } } } }));
   try {
     writeFileSync(join(f.root, 'seat-requests', 'requests.jsonl'), JSON.stringify({ key: 'one', seat: 'TC', text: '구현', status: 'pending', queuedAt: now.toISOString() }) + '\n');
-    const result = await runSeatLoopTurn('TC', { ...f.deps,
+    // NO-SHADOW-CLEANUP: config.json carries no seat-loop mode — the caller names it; an unnamed mode is off.
+    expect(seatRunConfig({}).mode).toBe('off');
+    const result = await runSeatLoopTurn('TC', { ...f.deps, config: { ...getUserConfig().loops?.seat, mode: 'on' },
       budgetConfig: { org: { budget: { TC: { dailyGoals: 0 } } } }, running: () => [],
       escalate: async (parent) => { delivered.push(parent); }, run: async () => '{"outcome":"proceed"}' });
     expect(result).toMatchObject({ status: 'skipped-budget', escalated: true });

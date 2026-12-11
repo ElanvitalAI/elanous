@@ -13,7 +13,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
-import { reconcileClouds, type ReconcileDeps, type ReconcileReport } from '../../../../src/resource-ledger/host-registry.js';
+import type { ReconcileDeps, ReconcileReport } from '../../../../src/resource-ledger/host-registry.js';
+import { reconcileCloudInventory, type CloudInventoryPrevious, type CloudInventoryResult } from '../../../../src/guardian/cloud-inventory-reconcile.js';
 import { writeGraphOrganFile } from '../../../../src/kit/elan-resident/contract.js';
 import { autopsyStep, graphOrganFiles } from './organs.js';
 
@@ -21,9 +22,20 @@ const GRAPH = 'host-registry-reconcile';
 
 const dir = (root: string) => join(root, 'host-registry', 'reconcile');
 
+function readInventoryPrevious(root: string): CloudInventoryPrevious | null {
+  try {
+    const prev = JSON.parse(readFileSync(join(dir(root), 'inventory.json'), 'utf8')) as Partial<CloudInventoryResult>;
+    return { deadlines: prev.deadlines ?? [], costReportAt: prev.costReportAt ?? null };
+  } catch { return null; }
+}
+
 export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<Record<string, unknown>> {
-  const rep: ReconcileReport = await reconcileClouds({ apply: true, ...deps });
+  // CLOUD-INVENTORY-RECONCILE: the same tick judges the full inventory (census-blind · cloud-only deadlines · daily VM cost table).
+  const inventory = await reconcileCloudInventory({ apply: true, ...deps, previous: readInventoryPrevious(root) });
+  const rep: ReconcileReport = inventory.report;
   mkdirSync(dir(root), { recursive: true });
+  writeFileSync(join(dir(root), 'inventory.json'), `${JSON.stringify({ at: inventory.at, status: inventory.status, incidents: inventory.incidents,
+    deadlines: inventory.deadlines, costReport: inventory.costReport, costReportAt: inventory.costReportAt })}\n`);
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify(rep)}\n`);
   appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length,
     power: rep.power ? { drift: rep.power.drift.map(d => `${d.origin}:${d.host}:${d.observed}`), recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failed: rep.power.reactions.filter(x => x.result === 'failed').map(x => `${x.host}:${x.change}`) } : null })}\n`);

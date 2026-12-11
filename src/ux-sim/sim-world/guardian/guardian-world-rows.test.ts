@@ -36,15 +36,9 @@ test('the live policy parses · every door is declared · forbidden words are re
   expect('refused' in doorArgv({ argv: ['eln', '{nope}'], timeoutSec: 1, detach: false }, {}, policy!.forbidArgv)).toBe(true);
 });
 
-test('spot-onboard asserts the leased account on the subscription path (a credit-path spot fails)', () => {
-  const { policy } = parseWorldRowsPolicy(readFileSync(join(import.meta.dir, '../../../../graphs/policies/guardian-world-rows.yaml'), 'utf8'), { hq: '/hq' });
-  const door = policy!.doors['spot-onboard']!;
-  const vars = { target: 'spot-a', account: 'acct-b', provider: 'codex', why: 'w', repo: '/r' };
-  const ok = runDoor(door, vars, policy!.forbidArgv, () => ({ status: 0, out: '{"account":"acct-b","verdict":"subscription"}' }));
-  expect(ok.ok).toBe(true);
-  const credit = runDoor(door, vars, policy!.forbidArgv, () => ({ status: 0, out: '{"account":"default","verdict":"credits-allowed"}' }));
-  expect(credit.ok).toBe(false);
-});
+// (deleted 12-11 · SPOT-ONBOARD-ONE-DEFINITION · RCA-1211 R4) «spot-onboard asserts the leased codex account on the subscription path»
+// pinned the old contradictory definition — a spot is a relay host (hq:<backend>), so no codex account is part of its onboarding.
+// The replacement scenes live in src/kit/onboard-done/onboard-done.sim.test.ts (S2 · S3).
 
 test('acts are judged after outcome_after_min: healed · no-effect · failed', () => {
   const now = Date.parse('2026-12-09T01:00:00Z');

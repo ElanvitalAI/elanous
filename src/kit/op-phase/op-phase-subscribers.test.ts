@@ -218,7 +218,7 @@ describe('RECOVERY → DSP stops · the butler holds · the desk holds → resol
     const launched: string[] = [];
     const deps = (nowMs: number): DeskDeps => {
       const phase = liveDeskPhase(root, nowMs);
-      return { nowMs, runnerHost: 'runner-a', alive: () => true, kill: () => undefined, room: () => [{ host: 'gate-a', free: 8 }],
+      return { nowMs, runnerHost: 'runner-a', alive: () => true, kill: () => undefined, room: () => [{ host: 'gate-a', free: 8, tags: ['capability:userns'] }],
         launch: (j) => { launched.push(j.params.cell ?? `${j.kind}:${j.params.pr}`); return ++pid; }, held: phase.held };
     };
     const r1 = dispatchOnce(store, kinds, deps(T0 + MIN));

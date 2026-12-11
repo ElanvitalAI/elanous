@@ -1,9 +1,13 @@
 // REMOTE-CHILD-TEST-UNIVERSE — the pure parts: policy · universe kind · argv swap · boot verdict · launcher shape · capture.
 // Literal expectations (규칙 11).
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   captureUniverse, loadRemoteUniversePolicy, parseRemoteUniversePolicy, remoteUniverseBootVerdict, remoteUniverseScript, sshConfigAliases,
-  treeArgv, universeKindOf, universeLines, universeTreeKey, type GitRun, type UniverseStamp,
+  treeArgv, UNIVERSE_DROP_STATE_FN, universeKindOf, universeLines, universeTreeKey, type GitRun, type UniverseStamp,
 } from './remote-universe.js';
 
 const STAMP: UniverseStamp = { kind: 'test', headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), patchHash: null, patchBytes: 0, configDirId: 'cfg123456789', stateRootName: 'rtu-test-cfg123456789' };
@@ -43,7 +47,8 @@ describe('launcher', () => {
     expect(s).toContain(`STATE="$STATES/"'rtu-test-cfg123456789-t_1'`);
     expect(s).toContain('ELANOUS_REMOTE_UNIVERSE=test');
     expect(s).toContain('ELANOUS_STATE_DIR_SOURCE=derived');
-    expect(s).toContain(`trap 'rm -rf "$STATE"' EXIT`);
+    expect(s).toContain(`trap 'drop_state "$STATE"' EXIT`);
+    expect(s).toContain(UNIVERSE_DROP_STATE_FN);
     expect(s).toContain(`'bun' "$TREE/bin/elanous.mjs" '--config-dir' "$STATE" 'agent' '--json' 'it'\\''s'`);
     expect(s).toContain('config sync-test --state-dir "$STATE"');
     expect(s).not.toContain('__ELANOUS_UNIVERSE_PATCH__');
@@ -103,4 +108,51 @@ describe('worker mesh', () => {
   test('the shipped probe timeout', () => {
     expect(loadRemoteUniversePolicy().meshProbeTimeoutS).toBe(8);
   });
+});
+
+test('the whole generated launcher removes read-only state roots — its own and stale ones (12-11 rtu-* roots never left)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rtu-drop-'));
+  const home = join(root, 'home');
+  const policy = loadRemoteUniversePolicy();
+  const abs = (p: string) => join(home, p.replace(/^~\//, ''));
+  const states = abs(policy.stateRootDir);
+  const readOnly = (dir: string) => {
+    const store = join(dir, 'worktree-deps', 'k', 'node_modules', 'pkg');
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, 'LICENSE'), 'x');
+    chmodSync(join(store, 'LICENSE'), 0o444);
+    for (const d of [store, join(dir, 'worktree-deps', 'k', 'node_modules'), join(dir, 'worktree-deps', 'k')]) chmodSync(d, 0o555);
+  };
+  const stale = join(states, 'rtu-test-old\nline');   // a newline in the name must not split the path
+  const fresh = join(states, 'rtu-test-fresh');
+  try {
+    // Only the external commands are stubbed: git answers the cached tree's commit, flock always locks.
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *rev-parse*) echo ${STAMP.baseSha};; esac\nexit 0\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'flock'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const tree = join(abs(policy.cacheDir), STAMP.baseSha);
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(join(tree, '.universe-ready'), `${STAMP.baseSha} \n`);
+    for (const d of [stale, fresh]) readOnly(d);
+    spawnSync('touch', ['-t', '202001010000', stale]);
+    // The run itself leaves a read-only store in its own state root (as worktree-deps does).
+    const plant = 'd="$ELANOUS_STATE_DIR/worktree-deps/k"; mkdir -p "$d" && touch "$d/f" && chmod 444 "$d/f" && chmod 555 "$d" && echo "$ELANOUS_STATE_DIR" > "$HOME/state-path"';
+    const script = remoteUniverseScript({ stamp: STAMP, patch: null, argv: ['bash', '-c', plant], child: 'command', runTag: 't', policy });
+    const r = spawnSync('bash', ['-s'], { input: script, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    const own = readFileSync(join(home, 'state-path'), 'utf8').trim();
+    expect(own.startsWith(states)).toBe(true);
+    expect(existsSync(own)).toBe(false);     // EXIT trap
+    expect(existsSync(stale)).toBe(false);   // stale sweep (older than stale_state_min)
+    expect(existsSync(fresh)).toBe(true);    // a fresh root another run may hold stays
+    // Whether a plain rm -rf would have left it depends on DAC bypass — probe it instead of guessing from the uid.
+    const probe = join(root, 'probe');
+    readOnly(probe);
+    const bypass = spawnSync('bash', ['-c', 'rm -rf "$1" 2>/dev/null; [ ! -e "$1" ]', '_', probe]).status === 0;
+    if (!bypass) expect(existsSync(join(probe, 'worktree-deps', 'k', 'node_modules', 'pkg', 'LICENSE'))).toBe(true);
+  } finally {
+    spawnSync('chmod', ['-R', 'u+w', root]);
+    rmSync(root, { recursive: true, force: true });
+  }
 });

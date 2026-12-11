@@ -94,7 +94,7 @@ describe('PWA staged repository inputs', () => {
     roots.push(root);
     const repo = join(root, 'checkout');
     const appDir = join(repo, 'apps', 'pwa');
-    const expected = ['scenarios', 'catalog', 'docs/profiles', 'plugins', 'graphs/policies', 'node_modules'];
+    const expected = ['scenarios', 'catalog', 'docs/profiles', 'plugins', 'graphs/policies', 'graphs/hands', 'node_modules'];
     for (const path of [...expected, 'src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog/models/openrouter', 'docs/profiles', 'plugins/graph-instance-view', 'graphs/policies', 'node_modules']) {
       mkdirSync(join(repo, path), { recursive: true });
     }
@@ -108,6 +108,7 @@ describe('PWA staged repository inputs', () => {
 
     // A page's policy-pack import (SplitPanes.tsx → graphs/policies/els-pane-split.yaml) resolves from the staged app.
     writeFileSync(join(repo, 'graphs/policies/pane-fixture.yaml'), 'version: 1\n');
+    writeFileSync(join(repo, 'graphs/hands/hand.schema.json'), '{"type":"object"}\n');
     const pageImport = '../../../../../graphs/policies/pane-fixture.yaml';
     const pageDir = 'src/components/terminal';
 
@@ -115,6 +116,7 @@ describe('PWA staged repository inputs', () => {
     await runStaticBuild(appDir, {
       runBuild: (_sourceApp, stagedRepo, stagedApp) => {
         expect(readFileSync(join(stagedApp, pageDir, pageImport), 'utf8')).toBe('version: 1\n');
+        expect(readFileSync(join(stagedRepo, 'src/kit/hand/../../../graphs/hands/hand.schema.json'), 'utf8')).toBe('{"type":"object"}\n');
         for (const path of expected) {
           const staged = join(stagedRepo, path);
           expect(lstatSync(staged).isSymbolicLink()).toBe(true);

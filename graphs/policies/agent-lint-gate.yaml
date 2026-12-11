@@ -1,0 +1,19 @@
+# AGENT-LINT-REFUSED-SILENT (0.4.12 P0 · OP 12-11) — a loop agent whose agent.yaml lint REFUSES must never be a silent stop.
+# S: 12-11 13:24 #44652 put a policy key the DSP agent.yaml does not declare into it and landed — DSP's v3 body was lint REFUSED
+#    for 3 h+ (the afternoon supply gap). The light pregate never linted graphs/ (grade L0 = diff-check only) and the runtime's
+#    only trace was one deduped L0 mail; the supervisor audit counted DSP as ticking.
+# C: one source for which paths wake the gate and who owns a runtime refusal · the gate judges NEW refusals only (main already
+#    carries refusals of its own — a PR is red for what it adds, not for what it inherits).
+# Q: which changed files make a PR lint every loop agent, and where does a runtime refusal go?
+# A: gate.watch (globs · `*` stays inside one path segment) → the always-ratchets test scripts/ratchets/agent-lint-refused.test.ts
+#    (light pregate · RES pregate · train ratchet shard all run it) lints every graphs/loop-agents/<id>/agent.yaml at head and at
+#    the merge base and fails on an error the base did not have. runtime.* → kit/incident row `agent-yaml-refused:<id>` on every
+#    refused tick (merged while open · resolved by the first clean tick) ⊕ the supervisor audit counts it as «틱 정지».
+schema: 1
+gate:
+  watch:
+    - graphs/policies/*.yaml
+    - graphs/loop-agents/*/*.yaml
+runtime:
+  incident_owner: TC            # a refused definition is a tech fault (the YAML or the lint) — the agent's L0 coordinates
+  incident_severity: P0         # a stopped supervisor body · kit/incident/policy.yaml clock_min key

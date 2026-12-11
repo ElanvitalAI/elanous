@@ -140,15 +140,15 @@ export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new
 }
 
 /** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */
-export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null }, now: Date = new Date()): boolean {
+export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[] }, now: Date = new Date()): boolean {
   const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
   return appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
     path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
-    meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}) } });
+    meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}) } });
 }
 
 /** request → work → result in one call. The work never runs when the request is refused. */
-export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome }>, now: () => Date = () => new Date()):
+export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[] }>, now: () => Date = () => new Date()):
   Promise<{ refused: true; reason: string; id: string; incidentKey: string | null } | { refused: false; id: string; value: T }> {
   const req = openRequest(io, input, now());
   if (!req.ok) return { refused: true, reason: req.reason, id: req.id, incidentKey: req.incidentKey };
@@ -170,6 +170,7 @@ export interface RailEntry {
   readonly actor: string | null; readonly why: string | null; readonly approval: string | null; readonly target: string | null;
   readonly requestedAt: string; readonly endedAt: string | null; readonly rc: number | null;
   readonly outcome: RailOutcome | 'open'; readonly detail: string | null;
+  readonly patchPaths?: readonly { host: string; patchPath: string }[];
 }
 export interface RailProjection {
   readonly entries: readonly RailEntry[];
@@ -188,7 +189,8 @@ export function projectRail(rows: readonly StageRow[], filter: { host?: string |
     return { id: l.id, kind: str(m.kind) ?? l.path, host: str(m.host) ?? l.subject, door: str(m.door) ?? '?',
       actor: l.actor === NO_ACTOR ? null : l.actor, why: l.reason === NO_REASON ? null : l.reason, approval: l.approval ?? null, target: str(m.target),
       requestedAt: l.at, endedAt: l.doneAt ?? null, rc: typeof m.rc === 'number' ? m.rc : null,
-      outcome: l.outcome === 'done' ? 'ok' : l.outcome === 'refused' ? 'refused' : l.outcome ? 'failed' : 'open', detail: str(m.detail) };
+      outcome: l.outcome === 'done' ? 'ok' : l.outcome === 'refused' ? 'refused' : l.outcome ? 'failed' : 'open', detail: str(m.detail),
+      ...(Array.isArray(m.patchPaths) ? { patchPaths: m.patchPaths.filter((p): p is { host: string; patchPath: string } => isObj(p) && typeof p.host === 'string' && typeof p.patchPath === 'string') } : {}) };
   }).filter(e => !filter.host || e.host === filter.host).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
   const lastByHost: Record<string, RailEntry> = {}; const lastByKind: Record<string, RailEntry> = {};
   for (const e of entries) { lastByHost[e.host] = e; lastByKind[e.kind] = e; }

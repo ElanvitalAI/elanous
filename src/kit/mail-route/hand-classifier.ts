@@ -30,6 +30,11 @@ export function handJevQuestion(table: HandRoutesTable = readHandRoutes()): JevQ
   };
 }
 
+/** A structured recipient is matched exactly; never infer a coordinator from message text. */
+export function isHandQuestionRecipient(to: string, recipients: readonly string[]): boolean {
+  return recipients.includes(to.trim().toUpperCase());
+}
+
 export interface HandPick { readonly root: HandRoot | null; readonly word: string | null; readonly p: number }
 
 /**

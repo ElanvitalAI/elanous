@@ -82,7 +82,7 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
     expect(synced.hosts.map((h) => h.name)).toEqual(['msb1', 'node-new']);
   });
 
-  test('RAIL-RELIABILITY-1210: federation.yaml naming this HQ (by its hq name) or hosts the world lost is not a registry error; a live world host without a URL still is', () => {
+  test('RAIL-RELIABILITY-1210: federation.yaml naming this HQ (by its hq name) or hosts the world lost is not a registry error; a live world els host without a URL still is', () => {
     const stateRoot = makeScratch();
     const ledgerPath = resourceLedgerPath(stateRoot);
     mkdirSync(join(stateRoot, 'els'), { recursive: true });
@@ -94,7 +94,8 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       '  stopped-vm: { ssh: stopped-vm }', '  live-nourl: { ssh: live-nourl }',
       'spaces:', '  OP: { coordinator: OP, seats: [OP] }', 'seats:', '  OP: { runtime: shell, host: local, cwd: /tmp, title: OP }', '',
     ].join('\n'));
-    for (const host of ['hq-self', 'msb1', 'stopped-vm', 'live-nourl']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world host' }, { ledgerPath });
+    for (const host of ['msb1', 'stopped-vm']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world host' }, { ledgerPath });
+    for (const host of ['hq-self', 'live-nourl']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world els host', addTags: ['role:els'] }, { ledgerPath });
     writeHost({ op: 'set', host: 'stopped-vm', by: 'GUARDIAN', reason: 'stopped', health: 'down' }, { ledgerPath });
 
     const derived = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'Studio-Mac', selfAliases: ['hq-self'] });
@@ -105,6 +106,27 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
     resetResourceFactsCache();
     const before = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'Studio-Mac' });
     expect(before.rejected.some((r) => r.startsWith('hq-self:'))).toBe(true);
+  });
+
+  test('ELS-UPDATE-ALL-LEDGER-ROLE: a live world host that is not an els peer (no role:els · no elsBaseUrl) is not a registry error — the 12-11 aws2 rail scene', () => {
+    const stateRoot = makeScratch();
+    const ledgerPath = resourceLedgerPath(stateRoot);
+    mkdirSync(join(stateRoot, 'els'), { recursive: true });
+    writeFileSync(elsHostsPath(stateRoot), JSON.stringify({ hosts: [{ name: 'msb1', baseUrl: 'http://127.0.0.1:8791' }] }));
+    // 12-11 rail log (relay-1151 · 12:00): «els update-all: els-host-registry-invalid» · `els ls --json` rejectedHosts =
+    // ['aws2: cannot derive tailnet baseUrl …'] · aws2 = codex mirror / gate / hand VM, els-refresh «no-service».
+    writeFileSync(join(stateRoot, 'federation.yaml'), [
+      'version: 1', 'hosts:', '  msb1: { ssh: msb1 }', '  aws2: { ssh: aws2 }', '  els-vm: { ssh: els-vm }',
+      'spaces:', '  OP: { coordinator: OP, seats: [OP] }', 'seats:', '  OP: { runtime: shell, host: local, cwd: /tmp, title: OP }', '',
+    ].join('\n'));
+    writeHost({ op: 'add', host: 'msb1', by: 'GUARDIAN', reason: 'world host' }, { ledgerPath });
+    writeHost({ op: 'add', host: 'aws2', by: 'GUARDIAN', reason: 'codex mirror', addTags: ['role:codex-mirror', 'cloud:aws'] }, { ledgerPath });
+    writeHost({ op: 'add', host: 'els-vm', by: 'GUARDIAN', reason: 'els peer', addTags: ['role:els'] }, { ledgerPath });
+
+    const derived = deriveHostsFromWorldLedger({ stateRoot, selfHost: 'Studio-Mac' });
+    expect(derived.hosts.map((h) => h.name)).toEqual(['msb1']);
+    // aws2 is dropped quietly; a declared els peer without a URL is still the operator's to fix
+    expect(derived.rejected).toEqual(['els-vm: cannot derive tailnet baseUrl (provide tailnetDomain or existing hosts.json entry)']);
   });
 
   test('C1/U1: fetchHostJson bounds total wait to timeoutMs and federation.list queries active hosts in parallel', async () => {

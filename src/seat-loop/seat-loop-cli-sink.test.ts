@@ -9,7 +9,7 @@ import { writePersonaTodos } from '../persona/persona-todo.js';
 
 const cli = resolve(import.meta.dir, '../../bin/elanous.mjs');
 
-test('seat loop CLI keeps its seat result while an opt-in shadows two personas; off writes none', () => {
+test('seat loop CLI keeps its seat result while an opt-in shadows two personas; persona off writes none', () => {
   const dir = mkdtempSync(join(tmpdir(), 'seat-persona-cli-'));
   try {
     const personas = join(dir, 'personas');
@@ -21,11 +21,12 @@ test('seat loop CLI keeps its seat result while an opt-in shadows two personas; 
     const { NODE_ENV: _testEnv, ...parentEnv } = process.env;
     const env = { ...parentEnv, ELANOUS_STATE_DIR: dir, ELANOUS_CONFIG_DIR: dir };
     const run = () => spawnSync('bun', [cli, `--test=${dir}`, 'seat', 'loop', '--seat', 'TC', '--once', '--json'], { encoding: 'utf8', env, timeout: 180_000 });
-    const config = (enabled: boolean) => writeFileSync(join(dir, 'config.json'), JSON.stringify({ loops: { seat: { mode: 'off' }, persona: { enabled } } }));
+    // NO-SHADOW-CLEANUP: the CLI turn is live-safe; TC outside loops.seat.seats (default MK) skips without reading inputs.
+    const config = (enabled: boolean) => writeFileSync(join(dir, 'config.json'), JSON.stringify({ loops: { persona: { enabled } } }));
     config(false);
     const off = run();
     expect(off.status).toBe(0);
-    expect(JSON.parse(off.stdout)).toEqual({ seat: 'TC', status: 'skipped-off' });
+    expect(JSON.parse(off.stdout)).toEqual({ seat: 'TC', status: 'skipped-off', modeDowngradeReason: '자리 목록에 없음 (loops.seat.seats)' });
     expect(existsSync(join(dir, 'persona-loop'))).toBe(false);
     config(true);
     const on = run();
@@ -45,21 +46,16 @@ test('seat loop CLI keeps its seat result while an opt-in shadows two personas; 
 test('seat loop --once writes seat.loop lines that `logs --category seat.loop` can read', () => {
   const dir = mkdtempSync(join(tmpdir(), 'seat-loop-sink-'));
   try {
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ loops: { seat: { mode: 'shadow', seats: ['TC'] } } }));
+    // NO-SHADOW-CLEANUP: the CLI turn is live-safe — a seat outside loops.seat.seats records its skip without reading inputs.
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ loops: { seat: { seats: ['MK'] } } }));
     // NODE_ENV=test (bun test) turns the log sink off — the child must run like cron does.
     const { NODE_ENV: _testEnv, ...parentEnv } = process.env;
     const env = { ...parentEnv, ELANOUS_STATE_DIR: dir, ELANOUS_CONFIG_DIR: dir };
     const run = spawnSync('bun', [cli, `--test=${dir}`, 'seat', 'loop', '--seat', 'TC', '--once', '--json'], { encoding: 'utf8', env, timeout: 180_000 });
     expect(run.status).toBe(0);
-    const logs = spawnSync('bun', [cli, `--test=${dir}`, 'logs', '--config-dir', dir, '--category', 'seat.loop', '--event', 'shadow', '--since', '1h', '--json'], { encoding: 'utf8', env, timeout: 120_000 });
+    expect(JSON.parse(run.stdout)).toMatchObject({ seat: 'TC', status: 'skipped-off' });
+    const logs = spawnSync('bun', [cli, `--test=${dir}`, 'logs', '--config-dir', dir, '--category', 'seat.loop', '--event', 'skipped-off', '--since', '1h', '--json'], { encoding: 'utf8', env, timeout: 120_000 });
     expect(logs.status).toBe(0);
     expect(logs.stdout).toContain('"category":"seat.loop"');
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ loops: { seat: { mode: 'shadow', seats: ['OP'] } } }));
-    const op = spawnSync('bun', [cli, `--test=${dir}`, 'seat', 'loop', '--seat', 'OP', '--once', '--json'], { encoding: 'utf8', env, timeout: 180_000 });
-    expect(op.status).toBe(0);
-    const judgments = spawnSync('bun', [cli, `--test=${dir}`, 'logs', '--config-dir', dir, '--category', 'seat.loop', '--event', 'op-judgment-shadow', '--since', '1h', '--json'], { encoding: 'utf8', env, timeout: 120_000 });
-    expect(judgments.status).toBe(0);
-    expect(judgments.stdout).toContain('"category":"seat.loop"');
-    expect(judgments.stdout).toContain('op-judgment-shadow');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 300_000);

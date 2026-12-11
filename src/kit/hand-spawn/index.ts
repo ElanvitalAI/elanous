@@ -316,6 +316,9 @@ export interface PreflightInput {
   readonly facts: ProbeFacts | null;
   readonly probeError?: string;
   readonly hands: readonly HostHand[];
+  /** SPOT-ONBOARD-ONE-DEFINITION: the host is a relay host by guardian-spot-workers.yaml onboard.done (why = the selector that matched) ·
+   *  absent = permanent. Codex is never part of a relay host's onboarding, so a codex hand there is refused without «install codex». */
+  readonly relayHost?: { readonly why: string };
 }
 
 export interface PreflightVerdict {
@@ -361,7 +364,10 @@ export function preflight(input: PreflightInput, policy: HandSpawnPolicy): Prefl
     }
     account = input.accounts[0] ?? 'default';
   }
-  if (plan.runtime === 'codex') {
+  if (plan.runtime === 'codex' && input.relayHost) {
+    // RCA-1211 R4: the «install the codex pin» prescription on a spot came from here — a relay host's brain is hq:<backend>
+    refusals.push(`host ${input.host} is a relay host (onboard.done · ${input.relayHost.why}) — codex is never part of its onboarding · run the hand with the HQ relay brain (eln runtime · hq:<backend>) or on a permanent host`);
+  } else if (plan.runtime === 'codex') {
     const c = facts.codex;
     if (!c?.bin) refusals.push(`codex pin ${policy.codex.pinVersion} missing on ${input.host} (${policy.codex.pinBin.replace('{version}', policy.codex.pinVersion)}) — CODEX-VERSION-PIN-ALL-HOSTS`);
     else if (!c.version || !c.version.includes(policy.codex.pinVersion)) refusals.push(`codex pin answers «${c.version ?? '?'}», not ${policy.codex.pinVersion} — reinstall the pin`);

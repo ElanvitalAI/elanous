@@ -3,3 +3,5 @@ world: ops
 scenarios:
   - id: NEXUS-SERVE-TAILNET-AUTH
     module: src/ux-sim/sim-world/ops/nexus-serve-tailnet-auth.ts
+  - id: NEXUS-TAILNET-LOOPBACK-GATE
+    module: src/ux-sim/sim-world/ops/nexus-serve-tailnet-auth.ts

@@ -1,0 +1,41 @@
+# SUP-AUDIT-KPI-REPLACE (0.4.12 P0 · 주인 OP) — the supervisor audit judges OUTCOME, not activity.
+# Reader: src/kit/fleet-audit/accountability.ts (one parser · every number and list here · a missing field = refused, never a default).
+#
+# S: 12-11 (seat-state/OP/COORDINATOR-ELAN-RCA-1211.md A3) — the audit verdict had two rules only («틱 정지» · «거짓 초록») and
+#    «보기만 함» needed ZERO acts. DSP (KPI breach 46h · 396 acts), REVIEW-LOOP (255h) and BRD (42h) were «정상 79~98점»; the six-axis
+#    score paid for lessons (sustain) and for any act (proactive) — GUARDIAN with 68 failures ⊕ 30 lessons scored 98.
+# C: the honest signals were all on disk and none reached the verdict: OP doing the owner's job («대행» mails) · how long the primary
+#    KPI has been red · whether an act changed anything (the same act on the same target again and again) · whether the trigger ran
+#    at all (stale-skipped windows) · OP's prescriptions past their deadline with no answer («미회신»).
+# A: five accountability facts per agent → two new verdicts: «아픔» (sick: KPI breach past primary_breach.sick_after_min whatever the
+#    activity · or OP proxied it ≥ op_proxy.sick_at) and «저하» (degraded: proxy ≥ degraded_at · effect ratio · tick run ratio ·
+#    overdue prescriptions). Lessons and act counts no longer score. An unreadable source is «모름» (null) — never a pass.
+version: 1
+
+op_proxy:
+  senders: [OP, CLAUDE-OP]   # who proxies (the OP seat and its Claude hand) — liaison-map OP rows
+  marker: '대행'              # Source: RCA S «오늘 OP 는 조율자 몫을 직접 대행했다» — OP's own proxy mails carry this word
+  window_h: 2                # Source: RCA A3 table «2h 에 ≥1 → 저하 · ≥3 → 아픔»
+  degraded_at: 1
+  sick_at: 3
+
+primary_breach:
+  sick_after_min: 120        # Source: RCA A3 table «> 2h → 아픔(활동과 무관)»
+
+action_effect:
+  repeat_same_pair: 3        # Source: RCA S3 «같은 (행동, 대상)이 효과 없이 3회» — the same act on the same target ≥3× in the window = no effect
+  min_acts: 3                # fewer acts in the window → ratio unknown (null), not judged
+  degraded_below_pct: 50     # Source: RCA A3 table «< 0.5 → 저하»
+
+tick_run:
+  ran_statuses: [done, running, dispatched, memo-skipped]   # graph_trigger_fires statuses that mean «it ran» (memo-skipped = ran, nothing changed)
+  min_windows: 3             # fewer due windows in the audit window → ratio unknown
+  degraded_below_pct: 90     # Source: RCA A3 table «< 0.9 → 저하»
+
+prescription_overdue:
+  degraded_at: 1             # Source: RCA A3 table «≥1 → 저하» — the COS «미회신» query (graphs/policies/prescription-mail.yaml overdue)
+
+outcome_raise_failure:
+  # RCA A3 ① — outcome-kpi-breach-unacted failed 12/12 «ledger busy» with no trace but the trigger row. A refused raise now writes
+  # one row here and mails the owner directly (src/loops/trigger-nodes.ts outcomeIncident) · the auditor counts the rows per window.
+  ledger: 'loops/outcome-raise-failures.jsonl'   # under the state root

@@ -352,6 +352,50 @@ function checkoutPackageVersion(checkout: string): string {
   return parsed.version.trim();
 }
 
+/** SELF-UPDATE-DEV-OVER-RELEASE — the env scripts/install.sh reads: the installed release version a dev build was proven to follow. */
+export const DEV_OVER_RELEASE_ENV = 'ELANOUS_INSTALL_DEV_OVER_RELEASE';
+const SEMVER_PARTS = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export type DevOverReleaseProof =
+  | { readonly ok: true; readonly releaseVersion: string; readonly via: 'installed-commit' | 'release-tag' }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * SELF-UPDATE-DEV-OVER-RELEASE (mbpo 12-06): a fresh host installs the public release 0.4.6, then the rail asks it to follow
+ * a dev build of the same line (0.4.6-dev.0 at desired SHA). Semver orders 0.4.6-dev.0 before 0.4.6, so install.sh refused it
+ * as a downgrade. A dev build is NOT a step back when it is the same x.y.z line and its commit comes after the release:
+ *  ① the installed commit is an ancestor of HEAD, or
+ *  ② the public release commit is not in this repository (public export), but the checkout's tag v<version> is, and HEAD
+ *     is not an ancestor of that tag (HEAD is past the release cut, not before it).
+ * Anything else — another line, a release-on-release, no proof — returns ok:false and the installer's refusal stands.
+ */
+export function proveDevOverRelease(
+  installed: InstallRecord | null,
+  packageVersion: string,
+  git: (args: string[]) => { status: number | null; stdout: string },
+): DevOverReleaseProof {
+  const installedVersion = installed?.version?.trim() ?? '';
+  const have = SEMVER_PARTS.exec(installedVersion);
+  const next = SEMVER_PARTS.exec(packageVersion.trim());
+  if (!have || !next) return { ok: false, reason: 'version not comparable' };
+  if (have[4] !== undefined) return { ok: false, reason: `installed ${installedVersion} is not a release` };
+  if (next[4] === undefined) return { ok: false, reason: `${packageVersion} is not a dev build` };
+  if (have[1] !== next[1] || have[2] !== next[2] || have[3] !== next[3]) return { ok: false, reason: `${packageVersion} is another line than ${installedVersion}` };
+  const commit = installed?.commit?.trim().toLowerCase() ?? '';
+  if (/^[0-9a-f]{7,40}$/.test(commit) && git(['merge-base', '--is-ancestor', commit, 'HEAD']).status === 0) {
+    return { ok: true, releaseVersion: installedVersion, via: 'installed-commit' };
+  }
+  const tag = `refs/tags/v${installedVersion}`;
+  const tagged = git(['rev-parse', '--verify', '--quiet', `${tag}^{commit}`]);
+  const tagCommit = tagged.status === 0 ? tagged.stdout.trim() : '';
+  if (!tagCommit) return { ok: false, reason: `installed commit not in this checkout and tag v${installedVersion} missing (git fetch --tags origin)` };
+  // HEAD an ancestor of the release tag = this dev build is from before the release cut: a real step back.
+  if (git(['merge-base', '--is-ancestor', 'HEAD', tagCommit]).status === 0) return { ok: false, reason: `HEAD is before release v${installedVersion}` };
+  // Some shared history is required — an unrelated history proves nothing.
+  if (git(['merge-base', 'HEAD', tagCommit]).status !== 0) return { ok: false, reason: `HEAD shares no history with v${installedVersion}` };
+  return { ok: true, releaseVersion: installedVersion, via: 'release-tag' };
+}
+
 /**
  * 판 사이 dev 빌드 — versions/<판>-dev.<sha12> 를 만들고 current 를 옮긴다.
  * install.json 에 channel:'dev' 와 이전 versionDir(previous) 를 남긴다. 실제 설치기·재시작은 부르지 않는다.
@@ -1469,6 +1513,17 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
         }
         stagedArtifact = staged.receipt;
       }
+      // SELF-UPDATE-DEV-OVER-RELEASE: a proven same-line dev build over its release is an upgrade, not a downgrade.
+      let overRelease: DevOverReleaseProof = { ok: false, reason: 'not checked' };
+      try {
+        const packageVersion = (deps.packageVersion ?? checkoutPackageVersion)(checkout);
+        overRelease = proveDevOverRelease(readInstallRecord(deps.installRoot ?? defaultInstallRoot()), packageVersion, (args) => git(checkout, args));
+        if (overRelease.ok) debug.log('self-update', 'dev-over-release', { releaseVersion: overRelease.releaseVersion, via: overRelease.via, packageVersion });
+      } catch { /* no proof — the installer's own downgrade check stands */ }
+      const installerEnv: Record<string, string> = {
+        ...(stagedArtifact ? stagedArtifact.env : {}),
+        ...(overRelease.ok ? { [DEV_OVER_RELEASE_ENV]: overRelease.releaseVersion } : {}),
+      };
       try {
         const installed = installDevBuild(checkout, head.stdout.trim(), {
           ...deps,
@@ -1477,7 +1532,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
             'bash',
             [join(checkout, 'scripts/install.sh'), '--no-modify-path', '--yes', ...(deps.installRoot ? ['--prefix', deps.installRoot] : [])],
             checkout,
-            stagedArtifact ? { env: { ...stagedArtifact.env } } : undefined,
+            Object.keys(installerEnv).length ? { env: installerEnv } : undefined,
           ),
         });
         stagedArtifact?.commit();

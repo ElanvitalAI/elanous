@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Car, LandTrainPolicy } from './plan.js';
 import { composeTrain } from './plan.js';
 import { STACK_PARENT_MARK, stackParentOf } from './stacks.js';
@@ -184,6 +184,28 @@ export interface QueueStore {
   requeue(lines: readonly QueueLine[]): void;
 }
 
+export const canonicalDoorCommand = 'land-enqueue.sh <PR> <tree> [--review <path>]';
+
+export function refuseLegacyQueueWrite(): { ok: false; reason: string } {
+  return { ok: false, reason: `land-queue.tsv is read-only; use ${canonicalDoorCommand}` };
+}
+
+/** Replace all rows for a PR while holding both train writer flocks. */
+export function enqueueCanonical(file: string, line: QueueLine): { ok: boolean; reason: string } {
+  const refusal = `canonical queue unavailable or locked; use ${canonicalDoorCommand}`;
+  if (basename(file) === 'land-queue.tsv') return refuseLegacyQueueWrite();
+  if (!Number.isSafeInteger(line.pr) || line.pr <= 0 || /[\r\n]/u.test(line.note)) return { ok: false, reason: refusal };
+  if (![file, `${file}.lk`, `${file}.lock`].every(existsSync)) return { ok: false, reason: refusal };
+  try {
+    const changed = fileQueueStore(file).transact(before => {
+      const rows = before.split('\n').filter(row => row !== '' && !new RegExp(`^${line.pr}(?:\\||$)`).test(row));
+      rows.push(`${line.pr}|${line.note}`);
+      return `${rows.join('\n')}\n`;
+    });
+    return changed ? { ok: true, reason: 'queued' } : { ok: false, reason: refusal };
+  } catch { return { ok: false, reason: refusal }; }
+}
+
 export function fileQueueStore(file: string, lock = `${file}.lk`) {
   const locked = (script: string, args: string[], input = ''): void => {
     const command = ['sh', '-c', script, 'land-train-queue', file, ...args];
@@ -272,6 +294,9 @@ export interface ServeDeps {
     update?(live: TrainReservations): void;
     intake(): void;
     composed(): void;
+    /** Snapshot recovery data before a synchronous intake can block the worker. */
+    scanStart?(back: readonly QueueLine[], repairing: readonly number[]): void;
+    scanEnd?(): void;
     wake: Promise<void>;
   };
   /** At a tick or pick boundary, a pending upgrade retires this scheduler.
@@ -279,6 +304,9 @@ export interface ServeDeps {
   upgrade?: { pending(): { from: string; to: string } | null; restart(extra?: Record<string, unknown>): void };
   /** TRAIN-SERVE-STALL-WATCHDOG: after the `train.serve-stall` row and the requeue · live (absent) = exit 75 (launchd KeepAlive restarts). */
   onStall?(row: Record<string, unknown>): void;
+  /** TRAIN-STALE-PR-EVICT: once per tick (the port throttles) — old PRs refused for the same cause N× leave the queue → BRD disposition.
+   *  `busy` = cars in flight / under repair (never evicted). Returns the evicted PRs · absent = the old retry loop. */
+  staleEvict?(busy: ReadonlySet<number>): Promise<readonly number[]> | readonly number[];
 }
 
 /** LAND-NO-SPIN (b): one strike for car `pr` · past repeat_n a `train.loop-backoff` row · the ONE card at repeat_n. Returns the
@@ -611,7 +639,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
   // KeepAlive). A refused requeue stays (exiting would lose those cars) and tries again on the next check.
   // 세 얼굴: 관측 = train.jsonl `train.serve-stall` (stage · quietSec) · 판단 근거 = beat age ⊕ intake.stall_sec ⊕ inFlight 0 ·
   //          수복과 인계 = requeue ⊕ exit 75 → a fresh serve re-reads the queue file · TRAIN-MANAGER reads the stage.
-  let beatAt = Date.now(); let stage = 'start'; let stalled = false;
+  let beatAt = Date.now(); let stage = 'start'; let stalled = false; let externalScan = false;
   const beat = (at: string) => { beatAt = Date.now(); stage = at; };
   const stallMs = (policy.intake.stallSec ?? 0) * 1000;
   // a one-shot timer re-armed per check (not a resident setInterval — SETINTERVAL-HIDDEN-SCHED-RATCHET) · unref'd · cleared on return
@@ -621,7 +649,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
   function check(): void {
     if (stalled) return;
     const quietMs = Date.now() - beatAt;
-    if (inFlight.size || quietMs < stallMs) { arm(); return; }
+    if (externalScan || inFlight.size || quietMs < stallMs) { arm(); return; }
     const back = [...parked].filter(([, p]) => !p.queued).map(([pr, p]) => ({ pr, note: retryNote(`requeued: serve stall-restart (was parked: ${p.why})`, p.stackParent, p.p0, p.memo) }));
     try { deps.queue.requeue(back); } catch (e) {
       deps.ledger({ event: 'train.serve-stall-requeue-error', stage, prs: back.map((b) => b.pr), error: String(e).slice(0, 300) });
@@ -635,6 +663,16 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     deps.ledger(row);
     (deps.onStall ?? (() => process.exit(75)))(row);
   }
+  const watchedIntake = async () => {
+    beat('intake');
+    if (!inFlight.size && stallMs > 0 && deps.greenIntake) {
+      const back = [...parked].filter(([, p]) => !p.queued).map(([pr, p]) => ({ pr, note: retryNote(`requeued: serve stall-restart (was parked: ${p.why})`, p.stackParent, p.p0, p.memo) }));
+      externalScan = !!deps.handoff?.scanStart;
+      deps.handoff?.scanStart?.(back, [...repairing]);
+    }
+    try { await intake(); } finally { deps.handoff?.scanEnd?.(); externalScan = false; }
+    if (!deps.handoff?.scanStart && stallMs > 0 && !stalled && !inFlight.size && Date.now() - beatAt >= stallMs) check();
+  };
   if (stallMs > 0) arm();
   let retirement: UpgradePending | null = null;
   try {
@@ -693,8 +731,14 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       continue;
     }
     deps.handoff?.intake();
-    beat('intake');
-    await intake();
+    await watchedIntake();
+    if (deps.staleEvict) {
+      beat('stale-evict');
+      try {
+        // an evicted car may sit parked in memory (a backoff hold): it leaves with its queue line
+        for (const pr of await deps.staleEvict(new Set([...busyPrs, ...repairing]))) parked.delete(pr);
+      } catch (e) { deps.ledger({ event: 'train.stale-evict-error', error: String(e).slice(0, 300) }); }
+    }
     try { deps.stacks?.(new Set(deps.handoff?.reserve().prs)); } catch (e) { deps.ledger({ event: 'train.stack-error', error: String(e).slice(0, 300) }); }
     beat('unpark');
     try { await unpark(); } catch (e) { deps.ledger({ event: 'train.unpark-error', error: String(e).slice(0, 300) }); }
@@ -710,8 +754,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       // upgrade was never asked. Between two picks is a tick boundary too (nothing boarding · no land is cut): ask here as well.
       try { upgradeSeen = (deps.upgrade?.pending() ?? null) !== null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
       if (upgradeSeen) break;
-      beat('intake');
-      await intake();
+      await watchedIntake();
       const priority = new Set<number>(); const memos = new Map<number, string>();
       const reserved = deps.handoff?.reserve();
       const files = reserved?.files.length ? new Set([...busyFiles, ...reserved.files]) : busyFiles;
@@ -753,4 +796,11 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     if (inFlight.size || wake.length) await Promise.race([...inFlight, ...wake]);
   }
   } finally { stalled = true; if (watchdog) clearTimeout(watchdog); }
+}
+
+if (import.meta.main) {
+  const [file, pr, ...note] = process.argv.slice(2);
+  const result = enqueueCanonical(file ?? '', { pr: Number(pr), note: note.join(' ') });
+  console.log(result.reason);
+  if (!result.ok) process.exitCode = 1;
 }

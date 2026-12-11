@@ -2,13 +2,17 @@
 // 🔗 내부 문서 `COMPUTE-GRANT` §5
 import type { Command } from 'commander';
 import { writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { constants as httpStatus } from 'node:http2';
 import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { debug } from '../../debug/log.js';
+import { getDefaultLogStore } from '../../mss/logging/log-store.js';
 import { installId } from '../../error-report/report.js';
 import { appendAuditSafe } from '../audit-ledger/index.js';
 import { GrantFiles } from './files.js';
-import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, type SeatEntry } from './client.js';
+import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, untilLocal, type SeatEntry } from './client.js';
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
 import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy } from './policy.js';
 import { applyClassLlm, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
@@ -180,7 +184,7 @@ export async function redeemOnDevice(input: string, opts: { relay?: string; name
   const parsedEarly = (() => { try { return parseShareInput(input); } catch { return null; } })();
   const held = parsedEarly ? readSeats(pathEarly).find((s) => s.code === parsedEarly.code) : undefined;
   if (held) {
-    opts.out(`This device already has a seat on this code — Credit by ${held.from} · until ${held.until.slice(0, 10)}`);
+    opts.out(`This device already has a seat on this code — Credit by ${held.from} · until ${untilLocal(held.until)}`);
     // its key is already in this side's vault (adopt / an earlier redeem): the brain route still follows it (DESKTOP-CODE-BRAIN-PROVIDER)
     const pointBrain = (opts.brain ?? liveBrainDeps(pathEarly)).pointBrain;
     if (held.llm && !isRelaySeat(held) && pointBrain) opts.out(await pointBrain(held.llm.provider).catch((e) => `brain provider not changed: ${String((e as Error)?.message ?? e)}`));
@@ -197,7 +201,7 @@ export async function redeemOnDevice(input: string, opts: { relay?: string; name
     onLlm: async (llm, ctx) => { given = llm; return (opts.codex ?? ((l, g) => applyClassLlm(l, localCodexDeps(), g)))(llm, ctx.grant); } });
   if (!r.ok) return { ok: false, message: r.message };
   const done = r as Extract<typeof r, { ok: true }>;
-  opts.out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${done.badge.until.slice(0, 10)}`);
+  opts.out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${untilLocal(done.badge.until)}`);
   const codex = !!done.llm?.applied;
   if (done.llm) opts.out(codex ? 'Codex is set up for this credit — restart Codex.' : `Codex setup: ${done.llm.detail}`);
   // DESKTOP-WIN-CODE-BRAIN-WSL — the Elanous brain on this device takes the code's key too (Mac · Linux · inside WSL alike)
@@ -254,10 +258,173 @@ async function secretPresent(id: string): Promise<boolean> {
   return !!(await getSecretAsync(id));
 }
 
+export interface GrantDeployInput { host: string; domain: string }
+export interface GrantDeployDeps {
+  run(host: string, script: string): Promise<string>;
+  probe(url: string, token: string, policy: ReturnType<typeof loadGrantPolicy>): Promise<number>;
+}
+export type GrantDeployResult = { ok: boolean; status: string; reason: string; next: string };
+
+/** Install the relay and Caddy on an SSH service host, then verify the authenticated public endpoint. */
+export async function deployGrantRelay(input: GrantDeployInput, deps: GrantDeployDeps, policy = loadGrantPolicy()): Promise<GrantDeployResult> {
+  if (!/^(?:[a-zA-Z_][a-zA-Z0-9_-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(input.host) ||
+      !/^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(input.domain) ||
+      policy.relay.bind !== '127.0.0.1') {
+    return { ok: false, status: 'refused', reason: 'invalid host, domain, or relay bind', next: 'Provide a service host, public DNS name and loopback relay policy.' };
+  }
+  const bootstrap = `
+cd "$HOME/.local/share/elanous/current/node_modules/elanous"
+bun_exec=$(command -v bun || printf '%s' "$HOME/.bun/bin/bun")
+env -u BUN_OPTIONS ELANOUS_STATE_DIR="$HOME/.elanous" "$bun_exec" -e '
+import { GrantStore } from "./src/kit/compute-grant/store.ts";
+import { loadGrantPolicy } from "./src/kit/compute-grant/policy.ts";
+import { join } from "node:path";
+const policy = loadGrantPolicy();
+const job = Object.values(policy.jobs)[0];
+const spec = Object.values(policy.llmKeys)[0];
+if (!job || !spec) throw new Error("grant policy lacks probe settings");
+const store = new GrantStore(join(process.env.ELANOUS_STATE_DIR, "compute-grant", "grants.db"));
+const grant = store.createGrant({label: "relay deploy verification", provider: job.provider, secretRef: spec.managementSecret,
+  budgetMicros: spec.maxPerSeatMicros, perSeatMicros: spec.maxPerSeatMicros,
+  expiresAt: new Date(Date.now() + job.maxSeconds * 1000).toISOString(), allow: [],
+  runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: policy.defaults.concurrentPerSeat});
+const code = store.share(grant.id, policy.defaults.concurrentPerSeat, null).code;
+const seat = store.redeem(code, grant.id, grant.label);
+if (!seat.ok) throw new Error("probe seat refused");
+process.stdout.write(seat.token);
+store.close();
+' >&3
+`;
+  const script = `set -euo pipefail
+exec 3>&1
+exec 1>&2
+case "$HOME" in *[!a-zA-Z0-9_./-]*|'') echo 'unsafe HOME' >&2; exit 1;; esac
+user=$(id -un)
+case "$user" in *[!a-zA-Z0-9_-]*|'') echo 'unsafe user' >&2; exit 1;; esac
+sudo apt-get update
+sudo apt-get install -y curl caddy
+curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash -s -- --prefix "$HOME/.local/share/elanous" --yes --no-setup --no-modify-path
+mkdir -p "$HOME/.config/elanous"
+cat > "$HOME/.config/elanous/grant-relay.yaml" <<'ELN_OVERLAY'
+relay:
+  bind: ${policy.relay.bind}
+  port: ${policy.relay.port}
+  public_base: https://${input.domain}
+  trusted_proxies: [${policy.relay.bind}]
+ELN_OVERLAY
+sudo tee /etc/systemd/system/elanous-grant-relay.service > /dev/null <<ELN_UNIT
+[Unit]
+Description=Elanous grant relay
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=$user
+Environment=HOME=$HOME
+Environment=ELANOUS_GRANT_RELAY_LOCAL=$HOME/.config/elanous/grant-relay.yaml
+ExecStart=$HOME/.local/share/elanous/bin/elanous grant serve
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+ELN_UNIT
+sudo mkdir -p /etc/caddy/elanous-sites
+sudo tee /etc/caddy/elanous-sites/grant-relay.caddy > /dev/null <<'ELN_CADDY'
+${input.domain} {
+  reverse_proxy ${policy.relay.bind}:${policy.relay.port}
+}
+ELN_CADDY
+if ! sudo grep -Fqx 'import /etc/caddy/elanous-sites/*.caddy' /etc/caddy/Caddyfile; then
+  printf '\\nimport /etc/caddy/elanous-sites/*.caddy\\n' | sudo tee -a /etc/caddy/Caddyfile > /dev/null
+fi
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl daemon-reload
+sudo systemctl enable --now elanous-grant-relay.service
+sudo systemctl restart elanous-grant-relay.service
+sudo systemctl enable --now caddy.service
+sudo systemctl reload caddy.service
+${bootstrap}`;
+  let token: string;
+  try { token = (await deps.run(input.host, script)).trim(); }
+  catch { return { ok: false, status: 'error', reason: 'service host installation failed', next: 'Inspect SSH and service host logs, then retry.' }; }
+  if (!/^egs_[A-Za-z0-9_-]{20,80}$/.test(token)) return { ok: false, status: 'error', reason: 'probe seat creation failed', next: 'Inspect the relay host and retry.' };
+  let result: GrantDeployResult;
+  try {
+    const status = await deps.probe(`https://${input.domain}/v1/grant/me`, token, policy);
+    result = status === 200
+      ? { ok: true, status: 'ready', reason: 'public relay answered HTTP 200', next: 'Share a grant link.' }
+      : { ok: false, status: 'error', reason: `public relay returned HTTP ${status}`, next: 'Check DNS, TLS, the relay service and the seat token, then retry.' };
+  } catch { result = { ok: false, status: 'error', reason: 'public relay unreachable', next: 'Check DNS, TLS and the relay service, then retry.' }; }
+  {
+    const cleanup = `set -euo pipefail
+cd "$HOME/.local/share/elanous/current/node_modules/elanous"
+bun_exec=$(command -v bun || printf '%s' "$HOME/.bun/bin/bun")
+env -u BUN_OPTIONS ELANOUS_STATE_DIR="$HOME/.elanous" ELN_DEPLOY_PROBE_TOKEN=${token} "$bun_exec" -e '
+import { GrantStore } from "./src/kit/compute-grant/store.ts";
+import { join } from "node:path";
+const store = new GrantStore(join(process.env.ELANOUS_STATE_DIR, "compute-grant", "grants.db"));
+const seat = store.seatByToken(process.env.ELN_DEPLOY_PROBE_TOKEN);
+if (!seat || !store.revokeGrant(seat.grant_id)) throw new Error("probe seat cleanup failed");
+store.close();
+'
+`;
+    try { await deps.run(input.host, cleanup); }
+    catch { return { ok: false, status: 'error', reason: 'probe seat cleanup failed', next: 'Revoke the temporary relay deploy verification grant on the service host.' }; }
+  }
+  return result;
+}
+
+export const liveGrantDeployDeps: GrantDeployDeps = {
+  run: (host, script) => new Promise((resolveRun, reject) => {
+    const child = spawn('ssh', ['--', host, 'bash', '-s'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolveRun(stdout) : reject(new Error('ssh failed')));
+    child.stdin.on('error', () => {});
+    child.stdin.end(script);
+  }),
+  // Reuse the existing network timeout and per-peer rate policy while Caddy obtains its certificate.
+  probe: async (url, token, policy) => {
+    const deadline = Date.now() + policy.files.timeoutMs;
+    const retryMs = Math.ceil(60_000 / policy.relay.redeemPerPeerPerMin);
+    let lastStatus: number | undefined;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        if (lastStatus !== undefined) return lastStatus;
+        throw new Error('public relay timed out');
+      }
+      try {
+        const response = await fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(remaining) });
+        if (response.status < httpStatus.HTTP_STATUS_INTERNAL_SERVER_ERROR) return response.status;
+        lastStatus = response.status;
+      } catch { /* Retry transient DNS and TLS failures until the deadline. */ }
+      const wait = Math.min(retryMs, deadline - Date.now());
+      if (wait > 0) await new Promise((resolveWait) => setTimeout(resolveWait, wait));
+    }
+  },
+};
+
 export function registerGrantCommands(program: Command): void {
   const g = program.command('grant').description('Share your compute credit (e.g. a RunPod key) without handing anyone the key — COMPUTE-GRANT');
 
   registerRunpodGpuCommands(g);
+
+  g.command('deploy')
+    .description('Install a public HTTPS grant relay on an SSH service host')
+    .requiredOption('--host <ssh>', 'SSH service host')
+    .requiredOption('--domain <name>', 'public DNS name pointing at the host')
+    .action(async (options: { host: string; domain: string }) => {
+      const result = await deployGrantRelay(options, liveGrantDeployDeps);
+      debug.log('grant.deploy', result.status, { reason: result.reason, next: result.next });
+      try {
+        getDefaultLogStore()?.insertBatch([{ rec: { ts: new Date().toISOString(), category: 'grant.deploy', event: result.status,
+          level: result.ok ? 'info' : 'warn', data: { reason: result.reason, next: result.next } }, surface: 'cli' }]);
+      } catch { /* the deploy result remains available on stdout */ }
+      out(`${result.status} · ${result.reason} · ${result.next}`);
+      if (!result.ok) process.exitCode = 1;
+    });
 
   g.command('create')
     .description('Create a grant from a key you stored with `eln secret set` (the key never leaves this machine)')
@@ -526,13 +693,16 @@ export function registerGrantCommands(program: Command): void {
   g.command('redeem <codeOrLink>').description('Accept a shared credit on this device (shows what you get first)')
     .option('--relay <url>', 'relay address when you only have the code').option('--name <name>', 'how the sharer sees you').option('--yes', 'accept without asking')
     .action(async (input: string, o) => {
-      const p = await previewCode(input, { relay: bareCodeRelay(o.relay) }); // bare code → policy relay
+      const p = await previewCode(input, { relay: bareCodeRelay(o.relay), seatsPath: seatsPath() }); // bare code → policy relay
       if (!p.ok) fail(p.message);
       const ok = p as Extract<typeof p, { ok: true }>;
-      out(`Use ${ok.offer.from} for ${ok.offer.jobs.join(', ')} · up to ${ok.offer.perSeat} · until ${ok.offer.until.slice(0, 10)}`);
+      out(ok.held ? `This device already has a seat on this code — Credit by ${ok.offer.from} · until ${untilLocal(ok.offer.until)}`
+        : `Use ${ok.offer.from} for ${ok.offer.jobs.join(', ')} · up to ${ok.offer.perSeat} · until ${untilLocal(ok.offer.until)}`);
       if (!o.yes) {
         process.stdout.write('Accept? [y/N] ');
-        const line = await new Promise<string>((r) => process.stdin.once('data', (d) => r(String(d))));
+        // stdin closed (a script, a pipe) = no answer = not accepted — never wait forever (CLASS-CODE-EDGES-1212)
+        const line = await new Promise<string>((r) => { process.stdin.once('data', (d) => r(String(d))); process.stdin.once('end', () => r('')); process.stdin.resume(); })
+          .finally(() => { process.stdin.removeAllListeners('data'); process.stdin.removeAllListeners('end'); process.stdin.pause(); });
         if (!/^y/i.test(line.trim())) { out('not accepted'); process.exit(0); }
       }
       let given: (ClassLlmSetup & { via?: string }) | null = null;
@@ -540,7 +710,7 @@ export function registerGrantCommands(program: Command): void {
         onLlm: (llm, ctx) => { given = llm; return applyClassLlm(llm, localCodexDeps(), ctx.grant); } });
       if (!r.ok) fail(r.message);
       const done = r as Extract<typeof r, { ok: true }>;
-      out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${done.badge.until.slice(0, 10)}`);
+      out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${untilLocal(done.badge.until)}`);
       if (done.llm) out(done.llm.applied ? 'Codex desktop is set up for this credit — restart Codex (sign in with your ChatGPT account as usual).' : `Codex setup: ${done.llm.detail}`);
       const llmGiven = given as (ClassLlmSetup & { via?: string }) | null;
       if (llmGiven && done.llm?.applied) {
@@ -612,7 +782,11 @@ export function registerGrantCommands(program: Command): void {
   g.command('me').description('Your seats on shared credits (badge)').action(async () => {
     for (const s of readSeats(seatsPath())) {
       const b = await seatBadge(s).catch((e) => ({ ok: false as const, code: 'unreachable', message: String((e as Error).message) }));
-      out(b.ok ? `Credit by ${b.badge.from} · ${b.badge.left} left · until ${String(b.badge.until).slice(0, 10)} · ${b.badge.jobs.join(',')}` : `${s.from}: ${b.message || b.code}`);
+      const ended = b.ok ? b.badge.ended : undefined;
+      // CLASS-CODE-EDGES-1212: a withdrawn / ended credit says so — and how to clear this device — instead of showing money left
+      out(!b.ok ? `${s.from}: ${b.message || b.code}`
+        : ended ? `Credit by ${b.badge.from} · ${b.badge.left} left · ${ended === 'withdrawn' ? 'withdrawn by the person who shared it' : `ended ${untilLocal(String(b.badge.until))}`} · clear this device: eln grant release`
+        : `Credit by ${b.badge.from} · ${b.badge.left} left · until ${untilLocal(String(b.badge.until))} · ${b.badge.jobs.join(',')}`);
     }
   });
 

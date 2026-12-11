@@ -110,18 +110,27 @@ export function registerFleetCommands(program: Command): void {
     .description('Run N goals in parallel as child-harness capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
     .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?, deliverable?, completion?, contract?} (pr = the open PR the goal repairs on its own branch · deliverable/completion = what the goal makes · none = code) or one goal per line («-» = stdin)')
     .option('--kind <driver>', 'Fleet driver', 'child-harness')
+    .option('--graph <path>', 'Graph declaration for a hand batch')
+    .option('--hand-backend <id>', 'Configured ACP backend for the shared hand node')
     .option('--repo <abs>', 'Repo the capsules branch from (absolute · default: current directory)')
     .option('--llm-slots <n>', 'LLM calls that may run at once (default: not limiting)')
     .option('--brain <id>', 'Preferred brain for every capsule (an LLM catalog route name, or an ACP model ref «agy:<model>» / «claude:<model>») — a goal\'s own «brain» wins · the launch needs a brain receipt (seed ⊕ one-tool ping) or it is refused')
     .option('--no-decompose', 'Launch every goal as one capsule — skip goal-decompose (a goal\'s own «indivisible: true» skips it for that goal)')
     .option('--dry-run', 'Print the plan (slots · lanes · placement) without spawning')
     .option('--json', 'Print the plan and the envelopes as JSON')
-    .action(async (opts: { goalsFile: string; kind: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
+    .action(async (opts: { goalsFile: string; kind: string; graph?: string; handBackend?: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
+      const { readFileSync } = await import('node:fs');
+      const { join, resolve } = await import('node:path');
       const entry = process.argv[1];
       const startVersionRoot = entry && ['elanous.mjs', 'els.mjs'].includes(basename(entry))
         ? dirname(dirname(realpathSync(entry)))
         : realpathSync(resolve(import.meta.dir, '../..'));
       const batch = await import('../worker/fleet-batch.js');
+      if (opts.kind === 'hand' ? !opts.graph || !opts.handBackend : opts.graph || opts.handBackend) {
+        console.error('eln fleet batch: --kind hand requires --graph and --hand-backend');
+        process.exitCode = 1;
+        return;
+      }
       const text = readFileSync(opts.goalsFile === '-' ? 0 : opts.goalsFile, 'utf8');
       let rawGoals: ReturnType<typeof parseGoalsText>;
       try { rawGoals = parseGoalsText(text); } catch (e) { console.error(`eln fleet batch: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; return; }
@@ -154,6 +163,12 @@ export function registerFleetCommands(program: Command): void {
         const { hostname } = await import('node:os');
         const contract = supply.loadSupplyContract();
         const port = liveBrainSupplyPort();
+        // FLEET-CHILD-RELAY-PIN-LOST: a batch the conductor placed with an HQ relay pin (hq:<backend> ⊕ URL ⊕ fallback in this env) keeps
+        // that pin as its brain receipt — the ladder (→ codex on a spot) must not replace it. No pin = the ladder as before.
+        const { liveInheritedRelayPin } = await import('../llm/brain-relay/body-door.js');
+        const inherited = liveInheritedRelayPin(['spot-capsule', 'fleet-capsule']);
+        const relayPin = inherited.env ? { env: inherited.env, backend: inherited.backend, why: inherited.why } : null;
+        if (!opts.json && process.env.ELANOUS_LLM_MODEL?.startsWith('hq:')) console.error(`[brain-supply] relay pin ${relayPin ? 'kept' : 'not used'} · ${inherited.why}`);
         const groups = new Map<string, typeof goals>();
         for (const g of goals) {
           const key = `${g.deliverable ? 'document' : 'code'}\0${g.brain ?? opts.brain ?? ''}`;
@@ -162,8 +177,8 @@ export function registerFleetCommands(program: Command): void {
         const supplied: typeof goals = [];
         for (const [key, group] of groups) {
           const [shape, brain] = key.split('\0') as [string, string];
-          const r = await supply.issueBrainReceipt({ who: `fleet-batch@${hostname().split('.')[0]}#${process.pid}`, what: group.map((g) => g.id).join(','), shape,
-            how_many: group.length, ...(brain ? { brain } : {}) }, contract, port);
+          const r = await supply.brainReceiptFor({ who: `fleet-batch@${hostname().split('.')[0]}#${process.pid}`, what: group.map((g) => g.id).join(','), shape,
+            how_many: group.length, ...(brain ? { brain } : {}) }, contract, port, relayPin);
           if (!r.ok) { for (const g of group) refused.push({ id: g.id, goal: g.goal, lane: 'launch', workerId: null, state: 'refused', summary: `brain supply: ${r.refused}`, left: [] }); continue; }
           if (!opts.json) console.error(`[brain-supply] ${r.receipt.id} · ${shape} · ${r.receipt.brain.model} · ${group.length} goal(s) · expires ${r.receipt.expiresAt}${r.receipt.attempts.length > 1 ? ` · after ${r.receipt.attempts.filter((a) => !a.ok).map((a) => `${a.model}: ${a.reason}`).join(' · ')}` : ''}`);
           for (const g of group) supplied.push(Object.assign({}, g, { brainEnv: r.receipt.env, brainReceipt: r.receipt.id }));
@@ -198,7 +213,7 @@ export function registerFleetCommands(program: Command): void {
       const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
         ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand')
         : undefined;
-      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo }, bodyKinds,
+      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
       let result;
       if (opts.dryRun) result = await batch.runFleetBatch({ ...common, dryRun: true, fleet: { spawn: async () => ({ ok: false, refused: 'dry run', selection: null }), collect: async () => ({ refused: 'dry run' }), stop: async () => ({ ok: false, refused: 'dry run' }) } });
@@ -212,7 +227,14 @@ export function registerFleetCommands(program: Command): void {
         const onSig = (): void => abort.abort();
         process.once('SIGINT', onSig);
         try {
-          const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver()] });
+          const drivers: import('../worker/fleet.js').FleetDriver[] = [createChildHarnessFleetDriver()];
+          if (opts.kind === 'hand' && opts.handBackend) {
+            const { createHandFleetDriver, elsSocketRequester } = await import('../worker/fleet-hand.js');
+            const { createFleetAcpHand } = await import('../worker/fleet-hand-acp.js');
+            const hand = createFleetAcpHand(opts.handBackend, repo, join(nexusRootDir(), 'hand-handoffs'));
+            drivers.push(createHandFleetDriver(elsSocketRequester(), { hand }));
+          }
+          const fleet = createWorkerFleet({ store, drivers });
           const { createRemoteBatchFleet } = await import('../worker/fleet-batch-remote.js');
           const remoteFleet = (host: string) => createRemoteBatchFleet(host, { timeoutMs: 2 * policy.goalTimeoutMin * 60_000 });
           // FLEET-BATCH-CELL-CLAIM-DEDUPE — goals naming a cell claim it through the one assignment door (nexus lease ledger);

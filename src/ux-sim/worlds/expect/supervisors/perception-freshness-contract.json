@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PERCEPTION-FRESHNESS-CONTRACT": {
+      "expect": "green",
+      "greenSince": "pending: contract target",
+      "reason": "Fresh observations continue; stale and missing observations are rejected with a refresh action."
+    }
+  }
+}

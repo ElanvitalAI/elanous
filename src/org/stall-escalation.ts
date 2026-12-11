@@ -40,7 +40,7 @@ function stallStart(item: ChecklistItem, history: Checklist['history'], reason: 
 }
 
 /** Pure checklist snapshot judgment. Age is measured in minutes against the injected clock. */
-export function findStalls(checklist: Checklist, config: SeatLoopConfig = { mode: 'off' }, now: Date = new Date()): StallEscalation[] {
+export function findStalls(checklist: Checklist, config: SeatLoopConfig = {}, now: Date = new Date()): StallEscalation[] {
   const nowMs = now.getTime();
   const parents = { ...DEFAULT_STALL_PARENTS, ...config.stall?.parents };
   const results: StallEscalation[] = [];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PLACEMENT-ADAPTERS": {
+      "expect": "green",
+      "reason": "Moving the live page between the side pane and pop-out keeps tab state without loading or reloading. A rejected attachment restores the previous placement.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

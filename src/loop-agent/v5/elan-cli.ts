@@ -232,7 +232,9 @@ async function runOne(template: string, opts: { goal: string; doneWhen: string[]
  *  lint the template · the minimal world ⊕ this universe's world guide · the one assignment door on its organs · its own ledger
  *  claim (lease) · its own memory · the workdir contract read from the world. `model` = the brain the organ chose (fleet
  *  params.model on the `eln-model` runtime · claude:/agy: = their ACP subscription) · null = the runtime default. */
-export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string; part?: GraphPart; approval?: import('./elan-life.js').ApprovalPort } = {}):
+export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string; part?: GraphPart; approval?: import('./elan-life.js').ApprovalPort;
+  /** WEAVE-ELAN-NODE: open exactly this template dir (the one a weave cell was checked against) instead of the id lookup. */
+  dir?: string } = {}):
   Promise<{ readonly handle: import('./elan-life.js').ElanHandle; close(): void } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }> {
   const { lintAgentDir } = await import('../v3/agent-yaml.js');
   const { liveStateRoot } = await import('../live.js');
@@ -242,7 +244,7 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
   const { WorkerRegistryStore } = await import('../../nexus/worker-registry/store.js');
   const { nexusRootDir } = await import('../../nexus/paths.js');
   const { createSqliteGraphMemoryPort } = await import('../../graph-runner/memory-scopes.js');
-  const dir = elanTemplateDir(template);
+  const dir = opts.dir ?? elanTemplateDir(template);
   const lint = lintAgentDir(dir, { triggersDir: join(REPO, 'graphs', 'triggers') });
   // permanent = no retry can change it (a missing or broken template · a code body outside a checkout): the organ asks its owner once
   // instead of spending runs on it (ELAN-BODY-NO-GIT-WORKDIR · DOOR-PERMANENT-REFUSAL)

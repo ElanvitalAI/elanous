@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-08",
       "reason": "Nexus behind Tailscale Serve denies missing, forged and ungranted identities on /hq/q and admin routes, and lets a granted login keep its permitted route and method."
+    },
+    "ops/NEXUS-TAILNET-LOOPBACK-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A loopback TCP Tailnet gate beside the main listener passes a granted Serve identity and denies missing, ungranted and unlisted requests, while the main listener keeps /hq/* closed and its admin routes bearer-only."
     }
   }
 }

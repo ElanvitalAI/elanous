@@ -53,6 +53,8 @@ export interface ReviewMixPolicy {
   /** LAND-CAPACITY-AUTOSCALE ⑤: a reviewer whose last `runs` results all failed (overload aside) is out for `blockMin` after the
    *  last one — its PRs go to the other half (absent = no rule). */
   readonly failureStreak?: { readonly runs: number; readonly blockMin: number };
+  /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER: failureReason substrings that indicate PR/delta issues, not reviewer health. */
+  readonly nonReviewerReasons?: readonly string[];
 }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
@@ -124,12 +126,18 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     if (typeof blockMin !== 'number' || !Number.isFinite(blockMin) || blockMin <= 0) bad('blocked.failure_streak.block_min');
     return { runs: runs as number, blockMin: blockMin as number };
   })();
+  const nonReviewerReasons = blocked.non_reviewer_reasons === undefined ? undefined : (() => {
+    const arr = blocked.non_reviewer_reasons;
+    if (!Array.isArray(arr) || !arr.every((x) => typeof x === 'string' && x.trim())) bad('blocked.non_reviewer_reasons');
+    return (arr as string[]).map((x) => x.trim());
+  })();
   const wb = v.when_blocked;
   if (!Array.isArray(wb) || !wb.every((r) => typeof r === 'string' && (REVIEWERS as readonly string[]).includes(r)) || new Set(wb).size !== wb.length) bad('when_blocked');
   return {
     mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
     whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
+    ...(nonReviewerReasons ? { nonReviewerReasons } : {}),
     channel: parseChannelPolicy(v.channel, bad),
   };
 }

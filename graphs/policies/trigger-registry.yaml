@@ -17,7 +17,11 @@ defaults:
   stale_after_min: 30
 run_concurrency:
   # Limit detached run-launch processes sharing this host registry. Full windows retry on the next tick.
-  hq_max: 12
+  # SUPERVISOR-RESERVE-RESHAPE (OP 12-11): 18 = reserve 10 ⊕ ordinary 8. Ordinary open runs measured mean 6.0 · p90 10 (12-10
+  # 07:50Z → 12-11 07:50Z, the non-reserve think graphs) → 8 · 18 open = the HQ host's 18 cores (one mostly LLM-waiting run per core,
+  # ~0.5 GB each = 9 GB of 128 GB) — boot CPU is bounded by start_rate below and its load shed, not by this. Replay: ordinary 6 →
+  # fleet-conductor deferred 4–8 ticks · 8 → 0. Was 12 (12-01 → 12-11).
+  hq_max: 18
   # TRIGGER-SUPERVISOR-RESERVED-SLOTS (12-09 08:2x KST): train-manager had no tick for 2 h while hq_max stayed full of ordinary
   # runs (185 deferred windows) and landing fell to 7–9/h. Supervisor loops admit into their own slots outside hq_max; a
   # supervisor window still deferred past lag_min sheds the newest ordinary live runs (exact pid ⊕ start · the run's own retry
@@ -40,24 +44,61 @@ run_concurrency:
     # ordinary runs». Every loop agent whose agent.yaml `authority:` is listed here joins by its wake.registered_as trigger; `graphs`
     # stays for the non-loop-agent bodies (land-graph · judge-butler · op-* organs · gate-desk ⊕ stage-slots moved to the reflex lane).
     derive_authority: [super, supervisor]
-    mode: carve
-    # RESERVE-SLOTS-8 (OP 12-09 20:0x KST): deriving the members took the reserve from 12 to ~20 graphs on 5 slots — 19:29 the
-    # train-manager fire sat «supervisor reserve 5/5 carved inside». 8 supervisors at once ⊕ 4 ordinary = hq_max 12 (unchanged);
-    # the reflex lane (#44733) takes the pure-read sensors outside hq_max.
-    slots: 8
-    graphs: [train-manager-agent, review-loop-agent, judge-butler, guardian, run-doctor-agent, gate-desk-agent, land-graph,
-      bottleneck-doctor, op-landing-auditor, op-ceo-tick,
-      # the outer homeostasis passes watch the supervisors (inner respawn · duty ladder) — 20:1x all three sat «reserve reached for ordinary runs»
-      homeostasis-outer-guardian, homeostasis-outer-run-doctor, homeostasis-outer-op,
-      # SPOT-ACTUATORS-RESERVE (OP 12-10 13:3x KST): the guardian's two capacity actuators were ordinary — guardian-spot-workers ran 5 of
-      # 60 windows (last 02:57Z · 03:07→04:17Z all «hq_max − supervisor reserve 8 reached for ordinary runs») and res-burst-lease (the
-      # lease starter) sat deferred too, while the gate desk's scale-ups were refused «빈 후보 호스트 없음» 01:38→02:30Z every 10 min
-      # and two preempted spot workers were never replaced. The on-demand pool is empty by policy (잔재 0) — the spot fleet IS the
-      # scale-up path, so its window and the lease graph are supervisor bodies.
-      guardian-spot-workers, res-burst-lease]
+    # SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · 대표 16:5x «감독 예약 몫 구성 — 알아서 정리» · seat-state/OP/COORDINATOR-ELAN-RCA-1211.md S1):
+    # the hand list below grew 10 times in 3 days (12-09 08:2x → 12-11 12:5x), each time «another supervisor input starved» — and the
+    # 29 members on 8 slots then took every slot (carve lets a member borrow the ordinary share: reserve open p90 12 · ordinary mean
+    # 1.2 on 12-11 02:54–03:38Z), so the ordinary floor hit 0 (41,036 «reached for ordinary runs» defers 12-10 07:50Z → 12-11 07:50Z).
+    # ONE rule now (src/loops/trigger-launch.ts deriveReserveMembers ⊕ classifyReserve):
+    #   member = a derive_authority agent's own tick ∪ a graph its `supervises:` names for one of its `tier: primary` KPIs
+    #            ∪ `graphs` (exceptions only — bodies no supervises edge names yet)
+    #   inputs = the graphs it supervises for its OTHER own KPIs (fleet-conductor · review-waiver · landing-heal …) → ordinary share,
+    #            first in line right after the reserve. Not members: with all 60 inputs in the reserve the 12-11 replay ran the
+    #            supervisor ticks 44–64 % — a reserve is only a reserve while it is small.
+    #   out    = `loop.lane: reflex` (its own lane) · a batch: run cap (per_graph or goal deadline) > batch_over_sec → the ordinary
+    #            share under that cap (first in line when it feeds a KPI), never the reserve, never a shed (res-burst-lease 120 min
+    #            held it 20–60 min and shed fleet-conductor 23×). Classed every tick from the REGISTERED declarations.
+    derive_kpi_inputs: primary
+    # 1800 s = the loop agents' own think-tick deadline (failure.goal_deadline_min 30 on dsp · run-doctor · train-manager · fleet-conductor):
+    # a think tick fits, a 45 min+ body (land-graph 2700 · guardian-spot-workers 45 · landing-heal/repair 70 · res-burst-lease 120) is a batch.
+    batch_over_sec: 1800
+    # `partition` = two fixed shares that never borrow (reserved first attempts ≤ slots · the rest ≤ hq_max − slots · the start gate
+    # splits the same way) — the reserve can no longer empty the ordinary floor, and no shed is needed (an ordinary run never holds a
+    # reserve slot).
+    mode: partition
+    # RESERVE-SLOTS-10 (SUPERVISOR-RESERVE-RESHAPE · replay src/loops/supervisor-reserve-reshape.sim.test.ts): the 25 members' open
+    # runs on the 24 h ledger 12-10 07:50Z → 12-11 07:50Z: mean 7.0 · p90 10 → 10. Replay of 12-11 02:54–03:38Z ⊕ 04:00–05:00Z:
+    # 9 slots → supervisor ticks 88 % · 10 → 97–98 %. Was 8 (carve · 29 members).
+    slots: 10
+    # exceptions (no supervises edge names them yet — the owner adds the edge to its agent.yaml, then the line goes · a batch here is
+    # still classed out: cron-latest-refresh-e8f2 declares 65 min → first in line in the ordinary share):
+    # supervisor-auditor-agent: judge-butler supervises it for watch_only_agents, a KPI its agent.yaml does not declare (12-11 ran 9 of 50).
+    graphs: [op-landing-auditor, op-ceo-tick, op-pulse, cron-latest-refresh-e8f2, homeostasis-outer-guardian, homeostasis-outer-run-doctor,
+      homeostasis-outer-op, supervisor-auditor-agent]
     lag_min: 20
     shed_max: 2
     card_to: GUARDIAN
+  # TRIGGER-LAUNCH-CAP (P0 · LAND-REPAIR-44359 · 대표 12-08 21:4x «본부 부하 외부로 추출»): hq_max bounds the runs OPEN at once, not the
+  # bun boots started — short runs refill their slots every tick. 12-11 08:59 KST mshq (18 cores · load1 52): 30 distinct trigger
+  # children started inside 60 s with ~16 open. `max` = launch rows started in the window on this registry, whoever ticks it
+  # (full pass · own-process `--only` passes · emit ticks — one shared count, checked inside the claim transaction) — 12 ≈ one hq_max
+  # refill per minute. Host load1 ÷ ncpu above `shed.load1_per_core` → `shed.max`. The rest defer to the next tick (attempt kept ·
+  # an older cap-deferred window coalesces); within a pass the reserve's graphs go first, then the oldest last launch.
+  start_rate:
+    window_sec: 60
+    # SUPERVISOR-RESERVE-RESHAPE (OP 12-11): 14 = reserve 8 ⊕ ordinary 6. The replay at 12 (ordinary 4) deferred fleet-conductor 4–8
+    # ticks; at 14 it is never pushed. +2 bun boots a minute ≈ +0.05 core (≈1.5 CPU-s a boot) — the load shed (load1/core > 3 → 6)
+    # stays the brake. Was 12 (TRIGGER-LAUNCH-CAP 12-11 08:59 · 30 starts/60 s at load1 52).
+    max: 14
+    # carved inside max for supervisor-reserve graphs (first attempt): ordinary starts stop at 12 − 4 = 8 a minute, so own-process
+    # children and emit ticks can never fill the minute a supervisor needs; total stays ≤ 12 (shed: ≤ 6, ordinary ≤ 2).
+    # SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · partition): the reserve's starts stop here too (12-10→11 the reserve-first pass took 8–11
+    # of 12 every tick → 15,317 ordinary «max − supervisor_max reached» defers). 8 = the 25 members' due windows p90 4.5/min × one
+    # full pass every ~2 min (12-11 02:54–03:38Z: launches in 24 of 44 minutes) → ~9 a pass; replay: 7 → 88 % · 8 → 97 %. Ordinary
+    # 14 − 8 = 6 a minute (shed 6: reserve 5 · ordinary 1). Was 4.
+    supervisor_max: 8
+    shed:
+      load1_per_core: 3
+      max: 6
   # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
   # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
   # notifier · the silence readback) sat in «hq_max − reserve reached» behind LLM turns of 45–600 s. A trigger that declares
@@ -72,6 +113,14 @@ run_concurrency:
     max: 7
     # 4 min < the 5-min cadence of the sensors (stage-slots · org-change-notify · silence-watch-agent) · a desk pass is ≤ 1 min (gate-desk).
     run_timeout_sec: 240
+    # GATE-DESK-DISPATCH-STARVED (OP 12-11 12:4x KST · P0): start_rate (#45212) admitted reflex runs in the ORDINARY share (12 − 4 = 8)
+    # and the pass starts the supervisor reserve first — its 28+ members took 8–10 starts every 2-min tick (03:10–03:40Z: 8,9,9,10,11,9,
+    # 8,8,8,9,10,8,10,8,8,10), so gate-desk sat 22 windows in a row «start_rate.max=12 − supervisor_max 4 reached (10 started)» →
+    # coalesced, 0 desk passes 02:56Z→03:40Z (test-run queue 40 · room 23 · 0 running; one manual `eln job dispatch` launched 23).
+    # stage-slots · hand-pool · org-change-notify · silence-watch-agent: last start 02:48–02:50Z, same cause. The reflex lane is
+    # already bounded (max open ⊕ run_timeout_sec · deterministic · LLM 0) — it does not also wait on the start gate. Its launch
+    # rows still count in the shared start ledger.
+    start_rate_exempt: true
 # TRIGGER-TICK-NONBLOCKING (대표 12-01): the tick launches each run as a detached process and never waits for it. A run still
 # going after its timeout is stopped (its exact process group, start time re-checked) and the window records an exception
 # card to the trigger owner. Source: 12-01 20:4x the land graph ran 9 min+ inside the tick and froze every other trigger.

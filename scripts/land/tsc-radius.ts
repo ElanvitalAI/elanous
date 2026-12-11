@@ -18,6 +18,7 @@ import { dirname, join, normalize } from 'node:path';
 import { buildOverlay } from './tsc-dts-overlay.js';
 import { ensureDts } from './tsc-dts-cache.js';
 import { compilerLabel, git, withFileLock, type Judge } from './tsc-radius-process.js';
+import { loadLandChecksPolicy, type LandChecksPolicy } from '../../src/land-graph/land-checks-remote.js';
 import { buildGraph, closureBits, naiveShards, planShards, rankChainCuts, reverseLayers, type ImportGraph } from '../../src/kit/tsc-radius/graph.js';
 import {
   baseCacheKey, newDiagnostics, normalizeDiagnostics, planRadius, radiusTsconfig, readBaseCache, writeBaseCacheOk,
@@ -29,6 +30,16 @@ import { reverseImportAffectedRoots, suppliesAmbientTypes } from '../../src/self
 import { changedPathPairs, readGitFile, requiredExportFieldsInChanges } from '../ci-typecheck-changed.js';
 
 const EX_TEMPFAIL = 75;
+
+/** Reserve remote execution time rather than waiting longer than the whole check for a base-cache lock. */
+export function baseLockWaitSeconds(policy: TscRadiusPolicy, remote: LandChecksPolicy): number {
+  const remoteBudget = Math.max(0, remote.timeoutSec.tsc - remote.sshConnectTimeoutSec);
+  return Math.min(policy.baseCache.lockWaitSec, remote.slots?.waitSec ?? remoteBudget, remoteBudget);
+}
+
+export function withBaseCacheLock<T>(path: string, policy: TscRadiusPolicy, remote: LandChecksPolicy, body: () => T): T | { lockTimeout: true } {
+  return withFileLock(path, baseLockWaitSeconds(policy, remote), body);
+}
 
 function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -162,7 +173,7 @@ function check(args: string[]): number {
     let baseCache = 'hit';
     let baseKeys = read();
     if (!baseKeys) {
-      const got = withFileLock(join(dir, `${key}.lock`), policy.baseCache.lockWaitSec, () => {
+      const got = withBaseCacheLock(join(dir, `${key}.lock`), policy, loadLandChecksPolicy(), () => {
         const again = read();
         if (again) return { keys: again, how: 'hit-after-wait' };
         const bt = join(dir, `base-wt-${main!.slice(0, 12)}-${process.pid}`);

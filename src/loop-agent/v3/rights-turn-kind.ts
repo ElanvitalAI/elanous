@@ -52,6 +52,25 @@ export interface RightsTurnSpec {
   readonly tab: string | null;
   /** BRD-SUPPLY-PULL-HONEST-KPI — the policy pull that runs before the LLM turn · absent = none */
   readonly pull?: RightsTurnPull;
+  /** BRD-RATE-VS-STOCK-CONFUSION — flow ⊕ stock as two labelled fields on the turn · absent = the bare KPI line */
+  readonly frame?: RightsTurnFrame;
+  /** BRD-RATE-VS-STOCK-CONFUSION — the answer contract while the flow KPI misses · absent = «no action» allowed */
+  readonly breach?: RightsTurnBreach;
+}
+
+export interface RightsTurnFrame {
+  /** what the control KPI (`measure`) counts — a rate, said in words on the turn */
+  readonly flowLabel: string;
+  /** the situation key counting the stock (now) · its label says it is NOT the flow */
+  readonly stock: string;
+  readonly stockLabel: string;
+}
+
+export interface RightsTurnBreach {
+  /** rights rows the turn should pick from while the flow misses · hint = why this row moves the flow (shown on the turn) */
+  readonly candidates: readonly { readonly row: string; readonly hint: string }[];
+  /** rights row run by policy (args cell · why) when the answer still carries fewer commands than breach_commands_min */
+  readonly fallback: string;
 }
 
 export interface RightsTurnPull {
@@ -96,7 +115,32 @@ export function parseRightsTurnSpec(raw: unknown): { spec: RightsTurnSpec | null
     else if (max < 1 || max > 100) errors.push('rights_turn.pull.max must be 1..100');
     else pull = { stock, action, then, priorities, max };
   }
-  return { spec: errors.length ? null : { rights, measure, context, tab, ...(pull ? { pull } : {}) }, errors };
+  const rowId = /^[a-z][a-z0-9-]{0,63}$/u;
+  const txt = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  let frame: RightsTurnFrame | undefined;
+  if (o.frame !== undefined && o.frame !== null) {
+    const f = typeof o.frame === 'object' && !Array.isArray(o.frame) ? o.frame as Record<string, unknown> : null;
+    const flowLabel = txt(f?.flow_label); const stock = txt(f?.stock); const stockLabel = txt(f?.stock_label);
+    if (!f) errors.push('rights_turn.frame must be an object { flow_label, stock, stock_label }');
+    else if (!flowLabel || !stockLabel) errors.push('rights_turn.frame.flow_label and stock_label are required (the turn must see which number is the flow)');
+    else if (!/^[a-zA-Z][a-zA-Z0-9]{0,63}$/u.test(stock)) errors.push('rights_turn.frame.stock must be a situation key (e.g. readyCells)');
+    else if (stock === measure) errors.push('rights_turn.frame.stock must differ from measure (stock ≠ flow)');
+    else frame = { flowLabel, stock, stockLabel };
+  }
+  let breach: RightsTurnBreach | undefined;
+  if (o.breach !== undefined && o.breach !== null) {
+    const b = typeof o.breach === 'object' && !Array.isArray(o.breach) ? o.breach as Record<string, unknown> : null;
+    const candidates = (Array.isArray(b?.candidates) ? b!.candidates : []).map(x => {
+      const c = x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {};
+      return { row: txt(c.row), hint: txt(c.hint) };
+    });
+    const fallback = txt(b?.fallback);
+    if (!b) errors.push('rights_turn.breach must be an object { candidates: [{ row, hint }], fallback }');
+    else if (!candidates.length || candidates.some(c => !rowId.test(c.row) || !c.hint)) errors.push('rights_turn.breach.candidates must be [{ row: <rights row id>, hint: <text> }]');
+    else if (!rowId.test(fallback) || !candidates.some(c => c.row === fallback)) errors.push('rights_turn.breach.fallback must be one of breach.candidates[].row');
+    else breach = { candidates, fallback };
+  }
+  return { spec: errors.length ? null : { rights, measure, context, tab, ...(pull ? { pull } : {}), ...(frame ? { frame } : {}), ...(breach ? { breach } : {}) }, errors };
 }
 
 /** The spec of agent `id` (graphs/loop-agents/<id>/agent.yaml `rights_turn:`) — throws when absent or refused. */
@@ -397,20 +441,58 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     }
     const cap = pv('context_chars_max', 4000);
     const ctxText = spec.context.map(argv => { const out = deps.context(argv); return `$ eln ${argv.join(' ')}\n${out === null ? '(실패)' : out.slice(0, cap)}`; }).join('\n\n');
+    // BRD-RATE-VS-STOCK-CONFUSION (12-11 20:50 «준비 칸 52개는 목표 50을 넘고 … 추가 조치는 없다» while the flow was 11/h < 50 for 42h):
+    // the turn saw one KPI line and the stock in the free-text situation, and read the stock against the flow target. Now the flow and
+    // the stock ride as two labelled fields, and while the flow misses the answer contract forbids «no action» (≥ breach_commands_min
+    // commands · one corrective retry · then the policy fallback row) — a met flow may still answer with no commands.
+    const glyph = card.kpi.dir === 'at_most' ? '≤' : '≥'; const miss = card.kpi.dir === 'at_most' ? '>' : '<';
+    const unit = card.kpi.unit ? ` ${card.kpi.unit}` : '';
+    const flowBreached = value !== null && !met(card.kpi.dir, value, card.kpi.target);
+    let stockValue: number | null = null;
+    if (spec.frame) { try { stockValue = deps.measure(spec.frame.stock); } catch { stockValue = null; } }
+    const breach = spec.breach && flowBreached ? spec.breach : null;
+    const candidates = breach ? breach.candidates.filter(c => table!.actions.some(a => a.id === c.row)) : [];
+    const candText = candidates.map(c => `${c.row} = ${c.hint}`).join(' · ');
+    const minCmds = breach ? Math.max(1, Math.floor(pv('breach_commands_min', 1))) : 0;
+    const maxCmds = pv('turn_commands_max', 6);
+    const kpiFields = spec.frame
+      ? [`흐름 KPI ${card.kpi.name} (${spec.frame.flowLabel}) = ${value ?? '?'}${unit} · 목표 ${glyph} ${card.kpi.target}${unit} · ${value === null ? '모름' : flowBreached ? '위반' : '충족'}`,
+        `재고 ${spec.frame.stock} (${spec.frame.stockLabel}) = ${stockValue ?? '?'} · 흐름 아님 — 목표 ${card.kpi.target} 와 비교하지 않는다`]
+      : [`KPI ${card.kpi.name} = ${value ?? '?'} (목표 ${glyph} ${card.kpi.target})`];
+    const readRule = spec.frame
+      ? `## KPI 읽는 법\n판정은 흐름 KPI ${card.kpi.name} 하나로 한다. 재고(${spec.frame.stock})는 지금 쌓인 수이고 흐름(시간당)이 아니다 — 재고가 목표 숫자보다 커도 흐름 위반은 그대로 위반이다. 재고가 넉넉한데 흐름이 낮으면 막힌 곳(배정 · 칸 크기 · 본문 경로 · 판 위치)을 바꾸는 명령을 고른다.`
+      : '';
+    const breachRule = breach
+      ? `지금 흐름 위반 — «조치 없음» 금지: commands 에 ${minCmds}~${maxCmds}개 필수(비우면 거부되고 정책 대체 행동이 실행된다). 후보: ${candText}.`
+      : '할 것이 없으면 commands 를 비우고 이유를 summary 에.';
     const system = [`# ${card.name} (주소 ${card.address} · L0 ${card.supervisor})`, card.role && `역할: ${card.role}`, card.values.length ? `가치: ${card.values.join(' · ')}` : '', card.soulText,
-      '## 행동권', rightsPrompt(table),
-      '## 답 형식', `오직 JSON 한 덩어리: {"summary":"<한국어 한 줄 · 무엇을 왜>","commands":[<위 명령 0~${pv('turn_commands_max', 6)}개>]}. KPI ${card.kpi.name} 를 목표로 되돌리는 명령만 · 겹침·중복이면 만들지 않는다(삭제>병합>유지>신규) · 할 것이 없으면 commands 를 비우고 이유를 summary 에.`].filter(Boolean).join('\n\n');
-    const user = [`## 지금 ${now.toISOString().slice(0, 16)}Z`, `KPI ${card.kpi.name} = ${value ?? '?'} (목표 ${card.kpi.dir === 'at_most' ? '≤' : '≥'} ${card.kpi.target})`,
+      '## 행동권', rightsPrompt(table), readRule,
+      '## 답 형식', `오직 JSON 한 덩어리: {"summary":"<한국어 한 줄 · 무엇을 왜>","commands":[<위 명령 0~${maxCmds}개>]}. KPI ${card.kpi.name} 를 목표로 되돌리는 명령만 · 겹침·중복이면 만들지 않는다(삭제>병합>유지>신규) · ${breachRule}`].filter(Boolean).join('\n\n');
+    const user = [`## 지금 ${now.toISOString().slice(0, 16)}Z`, kpiFields.join('\n'),
       pulled.ran ? `## 이번 턴 정책 당김(이미 실행 · 다시 하지 않는다)\n${pulled.lines.join('\n')}` : '', deps.situation(), ctxText].filter(Boolean).join('\n\n');
     let text: string;
     try { text = (await llm.complete(system, user)).text; } catch (e) { return { ok: false, line: `${target}: LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 80)}` }; }
-    const t = parseTurn(text);
+    let t = parseTurn(text);
     const lines: string[] = [...pulled.lines]; const refs: string[] = [...pulled.refs]; let done = pulled.done; let refused = pulled.refused; let denied = 0;
-    for (const c of t.commands.slice(0, pv('turn_commands_max', 6))) {
+    if (breach && t.commands.length < minCmds) {
+      // the contract: one corrective retry carrying the refusal, then the policy fallback row (never «no action» on a flow breach)
+      lines.push(`조치 없음 답 거부(흐름 ${value}${unit} ${miss} ${card.kpi.target} · 명령 ${t.commands.length} < ${minCmds}) — 다시 묻는다`);
+      const retryUser = `${user}\n\n## 직전 답 거부\n직전 답: ${t.summary || '(요약 없음)'} · 명령 ${t.commands.length}개.\n흐름 KPI 위반 중에는 «조치 없음» 이 허용되지 않는다 — 후보(${candText})에서 ${minCmds}개 이상 골라 같은 JSON 형식으로 다시 답하라.`;
+      try { t = parseTurn((await llm.complete(system, retryUser)).text); } catch { t = { summary: t.summary, commands: [] }; }
+    }
+    for (const c of t.commands.slice(0, maxCmds)) {
       const r = await run1(c, `${card.address}:turn`);
       if (!r) { refused += 1; lines.push(`${String(c.cmd).slice(0, 30)}: 표에 없는 명령 — 실행 안 함`); continue; }
       if (r.status === 'done') done += 1; else if (r.status === 'denied') denied += 1; else refused += 1;
       lines.push(r.line); refs.push(...r.refs);
+    }
+    if (breach && t.commands.length < minCmds) {
+      const cell = deps.readyOn && deps.boards ? (() => { const b = deps.boards!(); return b ? (deps.readyOn!(b.current)[0]?.id ?? 'SUPPLY') : 'SUPPLY'; })() : 'SUPPLY';
+      const why = `${breach.candidates.find(c => c.row === breach.fallback)!.hint} — 흐름 ${card.kpi.name} ${value}${unit} ${miss} ${card.kpi.target}${spec.frame ? ` · 재고 ${spec.frame.stock} ${stockValue ?? '?'}` : ''} · ${card.address} 두뇌가 조치 없음을 답해 정책 대체 행동`;
+      const r = await run1({ cmd: breach.fallback, cell, why }, `${card.address}:breach-fallback`);
+      if (r?.status === 'done') { done += 1; refs.push(...r.refs); } else refused += 1;
+      lines.push(`정책 대체 ${breach.fallback}: ${r ? r.line : '표에 없는 명령 — 실행 안 함'}`);
+      try { refs.push(deps.ports.record('rights', `no-action-refused ${card.kpi.name}`, why, refs)); } catch { /* the turn line still says it */ }
     }
     const st = readTurnState(home);
     st.lastTurnAt = now.toISOString(); st.turns.push({ at: now.toISOString(), done, refused, denied, lines: lines.map(l => l.slice(0, 240)), ...(pulled.stockSummary ? { pull: pulled.stockSummary } : {}) });

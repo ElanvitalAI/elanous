@@ -1022,6 +1022,12 @@ export function createElsCore(deps: ElsCoreDeps) {
         firstSeen.set(pane.id, now());
         commit(addPane(addTab(existing ? journal : upsertWorkspace(journal, ws), tab), pane));
         reportWorkerSpawnSafe(pane, ws);
+        if (workRoots && !workRoots.ensureError) {
+          try {
+            const { registerHostWorkspace } = require('../cli/host-cli.js') as typeof import('../cli/host-cli.js');
+            registerHostWorkspace({ path: workRoots.workRoot, owner: workRoots.seat, purpose: label, ttl: null });
+          } catch (error) { process.stderr.write(`els new: workspace registration failed: ${message(error)}\n`); }
+        }
       } catch (error) {
         // Nothing records this PTY: stop it rather than leave an unlisted process.
         try { pty.kill(); } catch { /* already gone */ }

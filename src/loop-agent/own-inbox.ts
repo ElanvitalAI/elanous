@@ -76,8 +76,9 @@ export interface OwnInboxDeps {
    *  here, before (and instead of) the voice · null = not a door mail (the voice answers). */
   door?(m: Message): Promise<DoorReply | null>;
 }
-/** A door's answer — a multi-line sheet (kept as lines, longer cap) with its refs. */
-export interface DoorReply { readonly reply: string; readonly refs: readonly string[] }
+/** A door's answer — a multi-line sheet (kept as lines, longer cap) with its refs. `retry` = the door could not finish (e.g. a fan-out
+ *  row failed): no reply, no seen — the mail stays pending and the next tick runs the door again (its writes are idempotent). */
+export interface DoorReply { readonly reply: string; readonly refs: readonly string[]; readonly retry?: boolean }
 /** A door sheet (status) is longer than a one-line voice answer. */
 export const OWN_INBOX_DOOR_REPLY_MAX = 3_000; // not-policy: a display bound
 export interface OwnInboxReport { read: number; answered: number; seen: number; bus: string[]; failed: number[]; withheld?: number[] }
@@ -175,6 +176,7 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
   receipt(d.store, m.id, d.address, 'delivered');
   let dr: DoorReply | null = null;
   try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
+  if (dr?.retry) { out.failed.push(m.id); return; }
   if (dr) {
     try {
       const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n${'근거'} msg:${m.id}`;
@@ -214,6 +216,7 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     receipt(d.store, m.id, d.address, 'delivered');
     let dr: DoorReply | null = null;
     try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
+    if (dr?.retry) { out.failed.push(m.id); continue; }
     if (!dr) { voiceMails.push(m); continue; }
     try {
       const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n${'근거'} msg:${m.id}`;

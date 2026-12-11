@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DESKTOP-DEBUG-BUNDLE
+    module: src/ux-sim/sim-world/supervisors/desktop-debug-bundle.ts

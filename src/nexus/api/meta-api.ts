@@ -18,6 +18,7 @@ import { reportPdfSurface } from './report-pdf.js';
 // without touching http-server.ts again.
 
 import { randomUUID } from 'node:crypto';
+import { classCreditTurnNotice } from '../../kit/compute-grant/class-ended.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 
@@ -1121,10 +1122,14 @@ export async function handlePromptStreamPost(
           provider = active.provider;
           model = active.model;
         } catch { /* fail-soft — 태깅 없으면 표시 생략 */ }
+        // CLASS-RELAY-REVOKE-FEEDBACK — a turn that ended on a switched-off class key answers in one plain sentence (the seat that
+        // ended is cleared from this device) instead of the provider's raw refusal
+        const classNotice = result.stopReason !== 'end_turn' && result.stopReason !== 'cancelled' && result.stopReason !== 'aborted'
+          ? await classCreditTurnNotice(`${result.stopReason} ${result.text ?? ''}`, req.headers.get('accept-language')) : null;
         write('turn-end', {
           sessionId: result.sessionId,
-          text: result.text,
-          stopReason: result.stopReason,
+          text: classNotice ?? result.text,
+          stopReason: classNotice ? 'end_turn' : result.stopReason,
           ...(result.sourceUsage ? { sourceUsage: result.sourceUsage } : {}),
           ...(result.providerFinishReason ? { providerFinishReason: result.providerFinishReason } : {}),
           ...(provider ? { provider } : {}),
@@ -1165,9 +1170,13 @@ export async function handlePromptStreamPost(
             signalKind: err.signalKind,
           });
         } else {
-          write('error', {
+          const failure = (err as Error).message ?? String(err);
+          // CLASS-RELAY-REVOKE-FEEDBACK — a provider refusal of a class key that ended → the plain notice as the answer
+          const classNotice = await classCreditTurnNotice(`${failure} ${String((err as { status?: unknown }).status ?? '')}`, req.headers.get('accept-language'));
+          if (classNotice) write('turn-end', { sessionId, text: classNotice, stopReason: 'end_turn' });
+          else write('error', {
             error: 'turn_failed',
-            message: (err as Error).message ?? String(err),
+            message: failure,
           });
         }
       } finally {

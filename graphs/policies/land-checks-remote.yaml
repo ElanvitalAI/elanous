@@ -12,7 +12,7 @@ schema: 1
 ssh_connect_timeout_sec: 10
 copy_timeout_sec: 60          # one bundle scp (head ⊕ main since their merge base)
 timeout_sec:
-  tsc: 900                    # same bound as the old enqueue-tsc-preflight.sh (LAND_TSC_TIMEOUT default)
+  tsc: 600                    # aligns the runner's wall with the train pre-tsc budget, including slot wait
   isolation: 900
 
 # Per-host heavy-check slots from RAM (src/land-graph/land-checks-remote.ts slotVerdict · one read-only ssh probe before each check).

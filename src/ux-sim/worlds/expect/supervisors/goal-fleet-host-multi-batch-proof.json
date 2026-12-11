@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-HOST-MULTI-BATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "FLEET-HOST-MULTI-BATCH (C1 · C2 · E1 · E2 · E3 · U1): 7 waiting goals on one free 32-core host place 5 missions in one tick (cap min(host_batches_max, ncpu ÷ host_cores_per_batch)) — the old one-batch rule places 1; harvest runs before place so a finished batch frees room the same tick; a hot host with a batch running and a held host take none."
+    }
+  }
+}

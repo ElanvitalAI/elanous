@@ -326,6 +326,10 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       return parts.length ? parts.join('\n\n') : null;
     },
     brief: (owner, duty, text) => { const p = join(homeoRoot(stateRoot), 'briefs', `${owner}.${duty}.md`); mkdirSync(join(homeoRoot(stateRoot), 'briefs'), { recursive: true }); writeFileSync(p, text); },
+    retiredHosts(now) {
+      const { readRetiredPlacementHosts } = require('../../resource-ledger/host-registry.js') as typeof import('../../resource-ledger/host-registry.js');
+      return readRetiredPlacementHosts(stateRoot, now);
+    },
     prescriptions() { const q = prescriptionQueue(); if (!q) return []; const r = readQueue(q, stateRoot, stateRoot, Date.now()); return r.why === 'ok' ? r.open : []; }, // unmeasured → act on nothing (the duty reads unmeasured)
     consume(row, r) { const q = prescriptionQueue(); if (q) appendJsonl(observePath(q.consumed, stateRoot, stateRoot), { [q.id]: row[q.id], host: row.host ?? row.target ?? null, agent: row.agent ?? null, action: row.action ?? row.hygiene_class ?? row.sign ?? null, executed: r.executed, by: r.by, trail: r.trail.slice(0, 20), at: r.at, ...(r.owner ? { owner: r.owner } : {}), ...(r.before !== undefined ? { before: r.before, after: r.after } : {}) }); },
   };

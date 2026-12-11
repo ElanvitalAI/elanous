@@ -50,33 +50,113 @@ export function hostPlacement<F extends { hosts: readonly { host: string }[] }>(
   return { onHq: hq.includes(host), why: hq.includes(host) ? `on HQ ${host}` : `on ${host} (HQ ${hq.join(',')})` };
 }
 
-/** The live answer for a body launched from this process. Never throws: any failure = {} (the body keeps its own brain). */
-export function liveRelayBodyEnv(kind: string, priorModel: string | null | undefined): Record<string, string> {
+/** RELAY-BODY-CHILD-HARNESS-DETACHED (pure): HQ identity is unknown here (a spot capsule's test universe carries no world facts —
+ *  body-door :46 «no hq row»), but the launcher already pinned this process to the relay: `ELANOUS_LLM_MODEL=hq:<backend>` ⊕
+ *  `ELANOUS_BRAIN_RELAY_URL` (the fleet conductor's relayPin — written only for a body it placed off HQ). That pin IS the placement:
+ *  remote. Without both halves the placement stays unknown (own brain — a `remote` policy never relays an HQ body by mistake). */
+export function placementWithInheritedPin(where: { onHq: boolean | null; why: string }, env: Readonly<Record<string, string | undefined>>): { onHq: boolean | null; why: string } {
+  if (where.onHq !== null) return where;
+  const pin = parseHqRelayRef(env.ELANOUS_LLM_MODEL?.trim());
+  const url = env.ELANOUS_BRAIN_RELAY_URL?.trim();
+  if (!pin || !url) return where;
+  return { onHq: false, why: `${where.why} · the launcher pinned hq:${pin.backend} via ${url} — a remote body` };
+}
+
+/** Pure: the body's own brain (the relay fallback) — the named prior model, or else the fallback its launcher already pinned
+ *  (a relayed parent's `ELANOUS_BRAIN_RELAY_FALLBACK_MODEL`; its `ELANOUS_LLM_MODEL` is the hq: ref, never a brain of its own). */
+export function ownBrainFor(priorModel: string | null | undefined, env: Readonly<Record<string, string | undefined>>): string | null {
+  const prior = priorModel?.trim();
+  if (prior && !parseHqRelayRef(prior)) return prior;
+  return env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL?.trim() || null;
+}
+
+/** FLEET-CHILD-RELAY-PIN-LOST (pure): the HQ relay pin this process was launched with, as the env a child body keeps — or null
+ *  with why. 12-11 spot: a fleet batch the conductor placed with `hq:<backend>` ⊕ `ELANOUS_BRAIN_RELAY_URL` ⊕ the fallback ran its
+ *  brain check (the supply ladder → codex) and overwrote the pin, so every capsule child thought with codex (`relayed:false`).
+ *  A pin counts only when it is whole (hq ref ⊕ URL ⊕ a fallback that is not itself an hq ref), the relay token is readable here,
+ *  and hq_relay.bodies names one of `kinds` as on for a body off HQ. No pin = null and the launcher keeps its old brain check. */
+export function inheritedRelayPin(env: Readonly<Record<string, string | undefined>>, policy: RelayPolicy, kinds: readonly string[], hasToken: boolean):
+  { env: Record<string, string>; backend: string; why: string } | { env: null; why: string } {
+  const pin = parseHqRelayRef(env.ELANOUS_LLM_MODEL?.trim());
+  if (!pin) return { env: null, why: 'no hq relay pin in this env' };
+  const url = env.ELANOUS_BRAIN_RELAY_URL?.trim();
+  if (!url) return { env: null, why: `hq:${pin.backend} pinned but no ELANOUS_BRAIN_RELAY_URL` };
+  const fallback = env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL?.trim();
+  if (!fallback || parseHqRelayRef(fallback)) return { env: null, why: `hq:${pin.backend} pinned but no fallback brain (ELANOUS_BRAIN_RELAY_FALLBACK_MODEL)` };
+  const on = kinds.map(k => ({ k, pick: relayBrainFor(policy, k, false) })).find(x => x.pick.model);
+  if (!on) return { env: null, why: `hq:${pin.backend} pinned but ${kinds.map(k => relayBrainFor(policy, k, false).why).join(' · ')}` };
+  if (!hasToken) return { env: null, why: `hq:${pin.backend} pinned but no brain-relay token here (eln secret lease brain-relay)` };
+  const provider = env.ELANOUS_LLM_PROVIDER?.trim();
+  return {
+    env: { ELANOUS_LLM_MODEL: `hq:${pin.backend}`, ELANOUS_BRAIN_RELAY_URL: url, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: fallback, ...(provider ? { ELANOUS_LLM_PROVIDER: provider } : {}) },
+    backend: pin.backend,
+    why: `launcher pinned hq:${pin.backend} via ${url} · ${on.pick.why} · fallback ${fallback}`,
+  };
+}
+
+/** The live answer of inheritedRelayPin for this process (mix.yaml hq_relay ⊕ process.env ⊕ the key cache). Never throws. */
+export function liveInheritedRelayPin(kinds: readonly string[], ports?: Pick<BodyDoorPorts, 'policy' | 'env' | 'hasToken'>): ReturnType<typeof inheritedRelayPin> {
   try {
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { liveRelayPolicy } = require('./policy.js') as typeof import('./policy.js');
-    const { hqHosts } = require('../../kit/resource-facts/route.js') as typeof import('../../kit/resource-facts/route.js');
-    const { resourceFacts } = require('../../kit/resource-facts/facts.js') as typeof import('../../kit/resource-facts/facts.js');
-    const { thisHost } = require('../../kit/brain-door/live.js') as typeof import('../../kit/brain-door/live.js');
-    const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
-    const facts = require('./serve-facts.js') as typeof import('./serve-facts.js');
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    const policy = liveRelayPolicy().policy;
-    // HQ identity unknown (no world facts · no HQ row) → own brain: a `remote` policy must never send an HQ body by mistake
-    const where = hostPlacement(() => resourceFacts(), hqHosts, thisHost);
-    if (where.onHq === null) {
-      debug.log('brain.relay', 'body-door', { kind, relayed: false, why: `${where.why} — own brain` }, { level: 'warn' });
-      return {};
-    }
-    const onHq = where.onHq;
-    let url = process.env.ELANOUS_BRAIN_RELAY_URL?.trim() || null;
-    if (!url) {
+    const p = ports ?? livePorts();
+    return inheritedRelayPin(p.env, p.policy(), kinds, p.hasToken());
+  } catch (e) {
+    return { env: null, why: `error: ${String((e as Error)?.message ?? e).slice(0, 160)}` };
+  }
+}
+
+/** The live ports of the brain door — injectable so a scene drives the real composition (placement ⊕ pin ⊕ own brain ⊕ log). */
+export interface BodyDoorPorts {
+  policy(): RelayPolicy;
+  placement(): { onHq: boolean | null; why: string };
+  env: Readonly<Record<string, string | undefined>>;
+  /** the advertised relay URL file on this host (used only when the env names none) */
+  advertisedUrl(): string | null;
+  hasToken(): boolean;
+}
+
+function livePorts(): BodyDoorPorts {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const { liveRelayPolicy } = require('./policy.js') as typeof import('./policy.js');
+  const { hqHosts } = require('../../kit/resource-facts/route.js') as typeof import('../../kit/resource-facts/route.js');
+  const { resourceFacts } = require('../../kit/resource-facts/facts.js') as typeof import('../../kit/resource-facts/facts.js');
+  const { thisHost } = require('../../kit/brain-door/live.js') as typeof import('../../kit/brain-door/live.js');
+  const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
+  const facts = require('./serve-facts.js') as typeof import('./serve-facts.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  return {
+    policy: () => liveRelayPolicy().policy,
+    placement: () => hostPlacement(() => resourceFacts(), hqHosts, thisHost),
+    env: process.env,
+    advertisedUrl: () => {
       let text: string | null = null;
       try { text = readFileSync(facts.relayUrlFile(), 'utf8'); } catch { text = null; }
-      url = facts.readRelayUrl(text, (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } }).url;
+      return facts.readRelayUrl(text, (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } }).url;
+    },
+    hasToken: () => !!keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'),
+  };
+}
+
+/** The live answer for a body launched from this process. Never throws: any failure = {} (the body keeps its own brain).
+ *  Known edge (review #45209): on HQ with world facts unreadable, a child of an HQ body launched with `bodies.<parent> = all`
+ *  inherits a full pin and is placed remote — it then relays through HQ's own relay (a relayed turn, not a lost one). */
+export function liveRelayBodyEnv(kind: string, priorModel: string | null | undefined, ports?: BodyDoorPorts): Record<string, string> {
+  try {
+    const p = ports ?? livePorts();
+    const policy = p.policy();
+    // HQ identity unknown (no world facts · no HQ row) and no launcher pin → own brain: a `remote` policy must never send an HQ body by mistake
+    const placed = p.placement();
+    const where = placementWithInheritedPin(placed, p.env);
+    if (where.onHq === null) {
+      debug.log('brain.relay', 'body-door', { kind, relayed: false, placement: where.why, why: `${where.why} — own brain` }, { level: 'warn' });
+      return {};
     }
-    const r = relayBodyEnv({ policy, kind, onHq, url, hasToken: !!keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'), priorModel: priorModel?.trim() || null });
-    debug.log('brain.relay', 'body-door', { kind, onHq, relayed: !!r.env.ELANOUS_LLM_MODEL, why: r.why }, { level: 'info' });
+    const url = p.env.ELANOUS_BRAIN_RELAY_URL?.trim() || p.advertisedUrl();
+    // FLEET-CHILD-RELAY-PIN-LOST: placed remote by the launcher's pin (HQ identity unknown here) → the launcher's fallback brain is the
+    // body's own brain, not a model this body's config names (a spot has no codex login — 12-11 the fallback must be the pin's)
+    const inherited = placed.onHq === null ? p.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL?.trim() : undefined;
+    const own = inherited && !parseHqRelayRef(inherited) ? inherited : ownBrainFor(priorModel, p.env);
+    const r = relayBodyEnv({ policy, kind, onHq: where.onHq, url, hasToken: p.hasToken(), priorModel: own });
+    debug.log('brain.relay', 'body-door', { kind, onHq: where.onHq, relayed: !!r.env.ELANOUS_LLM_MODEL, placement: where.why, why: r.why }, { level: 'info' });
     return r.env;
   } catch (e) {
     try { debug.log('brain.relay', 'body-door', { kind, relayed: false, why: `error: ${String((e as Error)?.message ?? e).slice(0, 160)}` }, { level: 'warn' }); } catch { /* never blocks */ }

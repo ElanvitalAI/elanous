@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRANT-REDEEM-IDEMPOTENT-DEVICE": {
+      "expect": "green",
+      "reason": "Same-device redemption retains the seat and retry key; another device consumes a seat and exhaustion is explicit.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

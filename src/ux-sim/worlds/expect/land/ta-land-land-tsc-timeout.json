@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TA-LAND-LAND-TSC-TIMEOUT": {
+      "expect": "green",
+      "reason": "Remote landing check retries a terminated process and preserves measured failures; this scene does not establish the cause of repeated timeouts.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

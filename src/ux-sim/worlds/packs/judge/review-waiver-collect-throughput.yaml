@@ -1,0 +1,9 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-WAIVER-COLLECT-THROUGHPUT
+    module: src/ux-sim/sim-world/judge/review-waiver-collect-throughput.ts
+  - id: REVIEW-WAIVER-PRIORITY-FAIRNESS
+    module: src/ux-sim/sim-world/judge/review-waiver-collect-throughput.ts
+  - id: REVIEW-WAIVER-PRIORITY-SLOT-WASTE
+    module: src/ux-sim/sim-world/judge/review-waiver-collect-throughput.ts

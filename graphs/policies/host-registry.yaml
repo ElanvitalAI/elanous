@@ -44,6 +44,8 @@ capacity_fields: [cores, memGb, memAvailGb, diskFreeGb, load1]
 
 # Tag axes: `<axis>:<value>`. A closed axis lists its values; an open axis gives a value pattern.
 axes:
+  capability:
+    values: [userns, no-userns] # declare userns only after the host's unprivileged network namespace probe succeeds
   role:
     values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser]
   cloud:
@@ -151,6 +153,15 @@ reconcile:
   # A retired row whose VM still runs bills until 대표 stops it: its estimated cost per day feeds GUARDIAN's remnant_cost_usd_per_day
   # KPI (organ vm-retire). Estimates: a small on-demand VM ⊕ its disk; `default` for a provider not listed.
   remnant_usd_per_day: { aws: 4, gcp: 4, default: 4 }
+  # CLOUD-INVENTORY-RECONCILE (0.4.12 · OP 12-11: «measured aws · gcp unavailable · drift []» while 4 GCP service VMs sat outside the
+  # registry). Read by src/guardian/cloud-inventory-reconcile.ts on every reconcile tick:
+  #   · every provider here not measured this tick is a census-blind incident (its registry rows were not judged),
+  #   · a cloud VM outside the registry is a cloud-only incident ⊕ a deadline row: registered or terminated within the deadline,
+  #   · the per-provider VM cost table (VMs × remnant_usd_per_day) is rendered once per cost_report_every_h.
+  inventory:
+    providers: [aws, gcp, azure, runpod]
+    cloud_only_deadline_min: 30
+    cost_report_every_h: 24
 
 # HOST-CHANGE-RECORD (대표 12-06 18:0x «aws2 를 멈춘 기록이 수호자를 통해 원장에 남지 않았을 텐데 · 기록을 업데이트하는 CLI» · 18:1x
 # «외부에서도 머신 변경사항을 기록하게끔» · 18:2x «저 경로를 통할 때에는 수호자도 해당 사실을 인지하게끔»).
@@ -199,3 +210,19 @@ changes:
   same_report_window_min: 10
   # the trigger event a record emits (graphs/triggers/host-change-react.yaml waits on it · the inline reaction already ran)
   wake_topic: host.changed
+
+# GUARDIAN-OP-ANSWER-NOT-APPLIED (0.4.12 · OP 12-11) — the proposal queue GUARDIAN answers.
+# 12-11: an OP «minih --health ready» proposal (maintenance 5/5 passed) sat unanswered 80 min — nothing read `world-host-proposal`
+# rows — while GUARDIAN's own health write for a seed-only host (not in the registry) was refused and re-appended 680 times.
+# Read by src/resource-ledger/host-proposals.ts (consume · dedupe) — the guardian pulse answers each tick, the write door folds repeats.
+proposals:
+  # oldest unanswered proposals answered per guardian tick (applied · refused · each one cognition row ⊕ one reply mail)
+  consume_per_tick: 5
+  # an unanswered proposal older than this is answered «expired» and never applied late (re-propose if it still holds)
+  max_age_hours: 24
+  # proposers whose proposal GUARDIAN applies after its own checks (as loop:guardian) — anyone else is answered «left for CROWN»
+  apply_from: [OP, CROWN, DIRECTOR, COS]
+  # a health→ready proposal is refused while the host's latest observation within this window failed (a dead host never comes back by a word)
+  ready_block_on_failed_observation_min: 30
+  # the same non-applied row (by · host · op · change · result · why) within this window appends nothing (it is folded)
+  dedupe_min: 60

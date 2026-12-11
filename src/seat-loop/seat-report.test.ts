@@ -32,7 +32,7 @@ test('report: launch, decision, skip in one paragraph; without --post no sending
       { seat: 'TC', at: now.toISOString(), status: 'skipped-budget', item: { source: 'request', id: 'a', title: 'wait', text: 'wait' } },
     ].map((v) => JSON.stringify(v)).join('\n') + '\n');
     const calls: unknown[] = [];
-    const deps = { root, now: () => now, runningRuns: () => ({ running: 0, unknown: 0 }), config: { mode: 'shadow' as const, reportPr: 16815 }, send: async (...args: unknown[]) => { calls.push(args); } };
+    const deps = { root, now: () => now, runningRuns: () => ({ running: 0, unknown: 0 }), config: { reportPr: 16815 }, send: async (...args: unknown[]) => { calls.push(args); } };
     const result = await seatReport('TC', deps);
     expect(result.body).toContain('발사 0.2.9 K1 build (run-12345678-1234-1234-1234-123456789abc)');
     expect(result.body).toContain('결정 상정 K2 게시');
@@ -42,7 +42,7 @@ test('report: launch, decision, skip in one paragraph; without --post no sending
     expect(calls).toHaveLength(0);
     expect((await seatReport('TC', { ...deps, post: true })).posted).toBe(true);
     expect(calls).toEqual([[result.body, 'TC', 16815]]);
-    expect((await seatReport('TC', { ...deps, config: { mode: 'shadow' }, post: true })).posted).toBe(false);
+    expect((await seatReport('TC', { ...deps, config: {}, post: true })).posted).toBe(false);
     expect(calls).toHaveLength(1);
     writeFileSync(path, JSON.stringify({ seat: 'TC', at: now.toISOString(), status: 'outcome-unknown',
       item: { source: 'request', id: 'b', title: 'verify', text: 'verify' } }) + '\n');
@@ -55,7 +55,7 @@ test('hourly OP report includes exactly one formatted land cover line, preserves
   try {
     const seen: string[] = [];
     const sent: string[] = [];
-    const result = await seatReport('OP', { root, now: () => now, config: { mode: 'shadow', reportPr: 16815 }, post: true,
+    const result = await seatReport('OP', { root, now: () => now, config: { reportPr: 16815 }, post: true,
       coverLogs: (query) => {
         seen.push(query.exactCategories![0]!);
         const payloads = query.events?.[0] === 'action'
@@ -78,7 +78,7 @@ test('hourly OP report includes exactly one formatted land cover line, preserves
 test('OP cover does not invent a denominator when one source fails or reaches its bound', async () => {
   const root = mkdtempSync(join(tmpdir(), 'seat-report-cover-'));
   try {
-    const base = { root, now: () => now, config: { mode: 'shadow' as const } };
+    const base = { root, now: () => now, config: {} };
     const unreadable = await seatReport('OP', { ...base, coverLogs: (query) => {
       if (query.exactCategories?.[0] === 'pr.land') throw Error('unavailable');
       return query.events?.[0] === 'action'
@@ -111,14 +111,14 @@ test('hourly OP report reaches draft census and preserves other seat formatting 
       calls.push(clock.toISOString());
       return { inventory: 3, oldestAgeHours: 49, needsOwner: 1, converted48h: 2, cohort48h: 4, conversion48h: 0.5 };
     };
-    const report = await seatReport('OP', { root, now: () => now, draftMetrics, config: { mode: 'shadow' } });
+    const report = await seatReport('OP', { root, now: () => now, draftMetrics, config: {} });
     expect(calls).toEqual([now.toISOString()]);
     expect(report.body).toContain('원장 기록 없음 · draft 재고 3 · 최장 나이 49.0h · needs-owner 1 · 48h 전환율 50.0% (2/4)');
     expect(existsSync(seatLedgerPath('OP', root, now))).toBe(false);
-    expect((await seatReport('TC', { root, now: () => now, draftMetrics, config: { mode: 'shadow' } })).body)
+    expect((await seatReport('TC', { root, now: () => now, draftMetrics, config: {} })).body)
       .not.toContain('draft 재고');
     expect(calls).toHaveLength(1);
-    const failed = await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' },
+    const failed = await seatReport('OP', { root, now: () => now, config: {},
       draftMetrics: async () => { throw Error('GitHub unavailable'); } });
     expect(failed.body).toContain('원장 기록 없음 · draft 지표 못 읽음');
     expect(failed.posted).toBe(false);
@@ -136,7 +136,7 @@ test('OVERLAP-METRIC: 중복 페이지를 접어 draft 지표와 겹침 표시�
   const log = spyOn(debug, 'log').mockImplementation(() => {});
   try {
     const body = (await seatReport('OP', { root,
-      now: () => now, config: { mode: 'shadow' },
+      now: () => now, config: {},
       draftMetrics: (clock) => collectDraftMetrics('owner/repo', {
         listDrafts: async (page) => page === 1 ? Array.from({ length: 100 }, (_, i) => i === 0 ? older : { ...older, number: 100 + i, branch: 'human/other', labels: [] })
           : page === 2 ? [newer] : [],
@@ -155,7 +155,7 @@ test('OVERLAP-METRIC: 중복 페이지를 접어 draft 지표와 겹침 표시�
 test('hourly OP report carries the overlap line next to the draft line; unmeasured never prints as 0', async () => {
   const root = mkdtempSync(join(tmpdir(), 'seat-report-'));
   try {
-    const base = { root, now: () => now, config: { mode: 'shadow' as const } };
+    const base = { root, now: () => now, config: {} };
     const measured = await seatReport('OP', { ...base, overlapMetrics: async (clock) => {
       expect(clock).toEqual(now);
       return { ...m, launches24h: 4, launched: 10, unmeasured: 0, linked: 3, autoLanded: 2, autoRate: 2 / 3, secondSiblingMedianHours: 3.5 };
@@ -206,7 +206,7 @@ test('OP report: four shadow judgments split into two card candidates and two OP
     ];
     writeFileSync(path, candidates.map((candidate) => JSON.stringify({ seat: 'OP', at: now.toISOString(), status: 'shadow', candidate })).join('\n') + '\n');
     const calls: unknown[] = [];
-    const report = await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' },
+    const report = await seatReport('OP', { root, now: () => now, config: {},
       send: (...args) => { calls.push(args); } });
     expect(report.body).toContain('결정 카드 후보: 결정 대리 D-money 결제 승인 (money) / 결정 대리 D-security 접근 보안 (security)');
     expect(report.body).toContain('OP 가 할 일: 판올림 준비 0.2.9 · not-ready · 빨강 R1 · 미결 없음 · 차단 없음 / 빈 칸 분배 0.2.9 U1 담당 빈 칸');
@@ -227,7 +227,7 @@ test('OP report keeps every unassigned cell distinct and a later none clears the
     append({ kind: 'unassigned-cell', version: '0.2.9', id: 'U1', title: '첫 칸', verdict: 'assign' });
     append({ kind: 'unassigned-cell', version: '0.2.9', id: 'U2', title: '둘째 칸', verdict: 'assign' });
     append({ kind: 'unassigned-cell', version: '0.2.10', id: 'U1', title: '다른 판', verdict: 'assign' });
-    const deps = { root, now: () => now, config: { mode: 'shadow' as const } };
+    const deps = { root, now: () => now, config: {} };
     const before = (await seatReport('OP', deps)).body;
     expect(before).toContain('빈 칸 분배 0.2.9 U1 첫 칸 / 빈 칸 분배 0.2.9 U2 둘째 칸 / 빈 칸 분배 0.2.10 U1 다른 판');
     append({ kind: 'unassigned-cell', version: null, id: null, verdict: 'none' });
@@ -245,7 +245,7 @@ test('OP loop ledger judgments reach the OP seat report without decisions raise'
       pendingDecisions: () => [{ id: 'D1', title: '결제 승인', category: 'money' }],
       run: async (args) => { calls.push(args); throw Error('shadow executed'); } });
     expect(result.status).toBe('shadow');
-    const body = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const body = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(body).toContain('결정 카드 후보: 결정 대리 D1 결제 승인 (money)');
     expect(body).toContain('OP 가 할 일: 판올림 준비 0.2.9');
     expect(body).toContain('빈 칸 분배 0.2.9 U1 담당 빈 칸');
@@ -265,11 +265,11 @@ test('OP loop D1 closes then D2 opens: the report removes the stale D1 card with
       schedules: () => [], checklistItems: () => [], pendingDecisions: () => pending,
       run: async (args: string[]) => { calls.push(args); throw Error('shadow executed'); } };
     await runSeatLoopOnce('OP', deps);
-    expect((await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body)
+    expect((await seatReport('OP', { root, now: () => now, config: {} })).body)
       .toContain('결정 카드 후보: 결정 대리 D1 결제 승인 (money)');
     pending = [{ id: 'D2', title: '접근 보안', category: 'security' }];
     await runSeatLoopOnce('OP', deps);
-    const body = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const body = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(body).toContain('결정 카드 후보: 결정 대리 D2 접근 보안 (security)');
     expect(body).not.toContain('D1 결제 승인');
     const candidates = readFileSync(seatLedgerPath('OP', root, now), 'utf8').trim().split('\n')
@@ -298,18 +298,18 @@ test('OP loop writes all unassigned cells for the report and none removes them w
       run: async (args: string[]) => { calls.push(args); throw Error('shadow executed'); } };
     await runSeatLoopOnce('OP', deps);
     const path = seatLedgerPath('OP', root, now);
-    const first = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const first = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(first).toContain('빈 칸 분배 0.2.9 U1 첫 칸 / 빈 칸 분배 0.2.9 U2 둘째 칸');
     await runSeatLoopOnce('OP', deps);
     expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(4);
     items = items.map((item) => item.id === 'U1' ? { ...item, owner: 'TC' } : item);
     await runSeatLoopOnce('OP', deps);
-    const partial = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const partial = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(partial).not.toContain('빈 칸 분배 0.2.9 U1 첫 칸');
     expect(partial).toContain('빈 칸 분배 0.2.9 U2 둘째 칸');
     items = items.map((item) => ({ ...item, owner: 'TC' }));
     await runSeatLoopOnce('OP', deps);
-    const second = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const second = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(second).not.toContain('빈 칸 분배');
     expect(readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line).candidate)
       .filter((candidate) => candidate.kind === 'unassigned-cell').map((candidate) => candidate.verdict)).toEqual(['assign', 'assign', 'none', 'none']);
@@ -332,7 +332,7 @@ test('OP report: decision category boundary and most recent changed judgment', a
       { kind: 'decision-delegation', id: 'D1', title: '범위 확인 완료', category: 'other', verdict: 'review-delegation' },
     ];
     writeFileSync(path, candidates.map((candidate) => JSON.stringify({ seat: 'OP', at: now.toISOString(), status: 'shadow', candidate })).join('\n') + '\n');
-    const body = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const body = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(body).toContain('결정 카드 후보: 결정 대리 D2 삭제 승인 (irreversible) / 결정 대리 D3 바깥 게시 (publish) / 결정 대리 D4 비밀 확인 (secret)');
     expect(body).toContain('OP 가 할 일: 결정 대리 D1 범위 확인 완료 (other)');
     expect(body).not.toContain('범위 확인 (scope)');
@@ -340,7 +340,7 @@ test('OP report: decision category boundary and most recent changed judgment', a
     expect(body).not.toContain('빈 칸 분배');
     writeFileSync(path, `${JSON.stringify({ seat: 'OP', at: now.toISOString(), status: 'shadow',
       candidate: { kind: 'decision-delegation', id: null, verdict: 'none' } })}\n`, { flag: 'a' });
-    const cleared = (await seatReport('OP', { root, now: () => now, config: { mode: 'shadow' } })).body;
+    const cleared = (await seatReport('OP', { root, now: () => now, config: {} })).body;
     expect(cleared).not.toContain('결정 카드 후보:');
     expect(cleared).not.toContain('결정 대리');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -358,7 +358,7 @@ test('report: one line per item, last state wins — attempting then launched is
       { seat: 'TC', at: now.toISOString(), status: 'launched', item: k1, runId: 'run-12345678-1234-1234-1234-123456789abc' },
       { seat: 'TC', at: now.toISOString(), status: 'attempting', item: k2 },
     ].map((v) => JSON.stringify(v)).join('\n') + '\n');
-    const body = (await seatReport('TC', { root, now: () => now, runningRuns: () => ({ running: 0, unknown: 0 }), config: { mode: 'on' } })).body;
+    const body = (await seatReport('TC', { root, now: () => now, runningRuns: () => ({ running: 0, unknown: 0 }), config: {} })).body;
     expect(body).toContain('발사 0.2.9 K1 build');
     expect(body).not.toContain('결과 확인 필요 attempting 0.2.9 K1');
     expect(body).toContain('결과 확인 필요 attempting 0.2.9 K2 ship');

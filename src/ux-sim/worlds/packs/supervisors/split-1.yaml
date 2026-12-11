@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPLIT-1
+    module: src/ux-sim/sim-world/supervisors/split-1.ts

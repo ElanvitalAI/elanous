@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: HETERO-M1-VERB-ON-HAND-TAB-5
+    module: src/ux-sim/sim-world/worker/fleet-hand-verb.ts

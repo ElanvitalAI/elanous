@@ -267,7 +267,8 @@ export const brainDoorScenarios: readonly SimWorldScenario[] = [
       const noToken = place(false, true, false);
       return verdict(ctx, [
         { reason: 'the permanent remote capsule did not receive the relay pin', ok: remote.account === null
-          && remote.env?.ELANOUS_LLM_MODEL === 'hq:claude' && remote.env.ELANOUS_BRAIN_RELAY_URL === url
+          // the first enabled backend of the live hq_relay.order (HQ-RELAY-SESSIONS-AGY-FIRST 12-11: agy, was claude) — read, not pinned
+          && remote.env?.ELANOUS_LLM_MODEL === `hq:${policy.order.find(id => policy.backends[id]?.enabled)}` && remote.env.ELANOUS_BRAIN_RELAY_URL === url
           && remote.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL === 'fixture/fallback' },
         { reason: 'the HQ capsule lost its existing draw', ok: hq.account === 'fixture-account' && !hq.env
           && hq.why.includes('this body runs on HQ') },

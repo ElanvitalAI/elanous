@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-RETURN-VISIBLE": {
+      "expect": "green",
+      "reason": "Returning from a terminal browser cell restores the same browser in the side panel without a click and preserves its tabs and history.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

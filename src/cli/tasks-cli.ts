@@ -396,8 +396,8 @@ async function tryRemoteParent(args: string[], cwd: string | undefined, context:
     const ownerLeaseHeld = deps.ownerCodexLeaseHolder?.() ?? hq.hqFenceDecision('ledger-cli').run;
     if (!ownerLeaseHeld) throw new NoEligibleOwnerCodexAccountError('HQ Codex 토큰 주인 임대가 없어 원격 미러 발사를 거부한다');
     const eligible = planOwnerCodexMirrorCandidates(candidates, {
-      accountOrder: ownerConfig?.accountOrder ?? config.llm?.codexAccountOrder ?? [],
-      thresholdPercentByAccount: ownerConfig?.thresholdPercentByAccount ?? config.llm?.codexAccountRotationThresholdPercentByAccount,
+      accountOrder: ownerConfig?.accountOrder ?? (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).decidedAccountOrder('openai-codex', 'owner-mirror') ?? config.llm?.codexAccountOrder ?? [],   // LLM-CONFIG-DRIFT: the pack first, the config key = no-pack fallback
+      thresholdPercentByAccount: ownerConfig?.thresholdPercentByAccount ?? (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).decidedRotationThresholds('owner-mirror') ?? config.llm?.codexAccountRotationThresholdPercentByAccount,
       creditsAllowed: ownerConfig?.creditsAllowed ?? codexPolicyAllowsCredits(codexQuotaPolicyFromConfig()),
       creditReserve: ownerConfig?.creditReserve ?? config.llm?.codexCreditReserve,
       creditAccounts: ownerConfig?.creditAccounts ?? (await import('../oauth/codex-credit-accounts.js')).readCodexCreditAccounts(() => config.llm).names,
@@ -412,7 +412,7 @@ async function tryRemoteParent(args: string[], cwd: string | undefined, context:
     for (const [index, candidate] of eligible.entries()) {
       const usedPercent = candidate.usedPercent;
       const thresholdPercent = podAccountThresholdPercent(candidate.name, {
-        thresholdPercentByAccount: ownerConfig?.thresholdPercentByAccount ?? config.llm?.codexAccountRotationThresholdPercentByAccount,
+        thresholdPercentByAccount: ownerConfig?.thresholdPercentByAccount ?? (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).decidedRotationThresholds('owner-mirror') ?? config.llm?.codexAccountRotationThresholdPercentByAccount,
       });
       // HQ is the sole refresh owner. Send every usable account as an access-only snapshot
       // so the remote Pod broker can rotate instead of pinning all jobs to one account.

@@ -84,14 +84,14 @@ elan:
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: block_resolve_p50_min, tier: primary, at_most: $policies.block_resolve_p50_max_min, unit: "분", source: situation }
-  - { name: re_success_ratio, tier: info, at_least: $policies.re_success_ratio_min, unit: "비율" }
-  - { name: hand_stall_p50_min, tier: info, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
-  - { name: stalled_hands_over_10m, tier: info, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
-  - { name: hands_stalled_min, tier: info, at_most: $policies.hands_stalled_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: handsStalledMin } }
-  - { name: stall_to_resolve_p50, tier: info, at_most: $policies.stall_to_resolve_p50_max, unit: "분", from: { file: hand-stall-kpi.json, path: stallToResolveP50 } }
-  - { name: hands_idle_with_work, tier: info, at_most: $policies.hands_idle_with_work_max, unit: "손", from: { file: hand-stall-kpi.json, path: handsIdleWithWork } }
-  - { name: deputy_takeover_min, tier: info, at_most: $policies.deputy_takeover_max_min, unit: "분", source: pending, note: "수호자 duty:late → RUN-DOCTOR 대리 인수까지 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY" }
+  - { name: block_resolve_p50_min, consumer: RUN-DOCTOR, tier: primary, at_most: $policies.block_resolve_p50_max_min, unit: "분", source: situation }
+  - { name: re_success_ratio, consumer: RUN-DOCTOR, definition: "재시도 성공 비율 — 같은 실패 서명 2회째는 재시도로 세지 않고 판정 갈래로 간다(칸 → BRD 되돌림 · 두뇌 바꾸기 · 몸 교체 → GUARDIAN) · 12-07 17:26 부터 0.34 방치 · 갈래 실행 = RUN-DOCTOR-SIGNATURE-BRANCH", tier: info, at_least: $policies.re_success_ratio_min, unit: "비율" }
+  - { name: hand_stall_p50_min, consumer: RUN-DOCTOR, tier: info, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
+  - { name: stalled_hands_over_10m, consumer: RUN-DOCTOR, tier: info, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
+  - { name: hands_stalled_min, consumer: RUN-DOCTOR, tier: info, at_most: $policies.hands_stalled_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: handsStalledMin } }
+  - { name: stall_to_resolve_p50, consumer: RUN-DOCTOR, tier: info, at_most: $policies.stall_to_resolve_p50_max, unit: "분", from: { file: hand-stall-kpi.json, path: stallToResolveP50 } }
+  - { name: hands_idle_with_work, consumer: DSP, tier: info, at_most: $policies.hands_idle_with_work_max, unit: "손", from: { file: hand-stall-kpi.json, path: handsIdleWithWork } }
+  - { name: deputy_takeover_min, consumer: RUN-DOCTOR, tier: info, at_most: $policies.deputy_takeover_max_min, unit: "분", source: pending, note: "수호자 duty:late → RUN-DOCTOR 대리 인수까지 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (health.judged).

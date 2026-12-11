@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-DELTA-FAIL-BLAMES-REVIEWER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 REVIEW-DELTA-FAIL-BLAMES-REVIEWER",
+      "reason": "3 consecutive delta-assessment-incomplete/invalid failures on one PR hold only that PR without triggering reviewer failure_streak, while other PRs keep the reviewer and genuine reviewer failures still block."
+    }
+  }
+}

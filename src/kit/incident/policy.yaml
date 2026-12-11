@@ -65,6 +65,27 @@ ownerless:
 # wait before a raise / tick / readback call gives up — the caller's next tick retries the same detection.
 lock:
   wait_ms: 3000
+  # A lock file with no readable pid (empty · garbage) older than this is a holder that died between open and write — taken
+  # over (INCIDENT-CASE-RESOLVE-VERB · 12-11: an empty incident.lock from 12-09 21:35 refused every raise/tick/resolve ~48 h).
+  stale_empty_ms: 10000
+
+# INCIDENT-CASE-RESOLVE-VERB (0.4.12 P0 · 12-11): close an open incident when its cause is gone. Each rule = a key regex with
+# the subject in group 1 → one fact kind (host-gone · kpi-ok · readback-met · readers in live.ts). Only a «gone» fact closes;
+# an unreadable fact keeps the incident open. Every live tick sweeps before it climbs (≤ max_per_sweep closes per sweep).
+auto_resolve:
+  max_per_sweep: 50
+  rules:
+    - id: host-gone
+      fact: host-gone
+      # the world ledger retired the host (explicit · an absent row stays open) · a cloud VM name may carry the fleet prefix
+      match: '^(?:vm-roster-warn|els-update-all-remote|land-lane-host-dropped):([A-Za-z0-9._-]+)'
+      strip_prefix: 'elanous-'
+    - id: kpi-recovered
+      fact: kpi-ok
+      match: '^elan-contradiction:([a-z][a-z0-9-]*):'
+    - id: readback-met
+      fact: readback-met
+      match: '^(?:readback|unmeasured):(.+)$'
 
 # INCIDENT-MAIL-KIND-EVENT (0.4.3 P0): incident notifications default to informational `event` (auto-consumed on delivery);
 # only incidents explicitly requiring owner action go as `request` (with deadline clock enforcement).

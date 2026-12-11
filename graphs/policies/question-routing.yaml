@@ -144,6 +144,22 @@ rules:
         - "cause:human-only"
         - "cause:human-decision"
 
+# HAND→TC: an already delegated missing prerequisite needs a door, not a coordinator decision.
+hand_coordinator_questions:
+  role: HAND
+  recipients: [TC]
+  rules:
+    - id: hand-coordinator-open-prerequisite
+      category: delegated_authority
+      rule: "Open a missing prerequisite or subcell using your delegated authority."
+      enforce_door: "eln release checklist add <id> <title>"
+      owner: HAND
+      match:
+        refs_any:
+          - "policy-shape:subcell-open-delegated"
+          - "cause:missing-subcell"
+          - "cause:missing-prereq-cell"
+
 # QA-UP-MAIL-QUESTION-HAND-HAND-5D85EA
 # Match the QA ledger's role family on both sides. Only structured hits use the existing audited batch.
 # Unmatched questions stay with their addressed peer, with no classifier call.

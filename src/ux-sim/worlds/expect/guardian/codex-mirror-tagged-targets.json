@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/CODEX-MIRROR-HQ-SKIPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "The real tagged-host target selector and targets node include both literal mirror targets and report the selected HQ host as skipped with reason hq."
+    }
+  }
+}

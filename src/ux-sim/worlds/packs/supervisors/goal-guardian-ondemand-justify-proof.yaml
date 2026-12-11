@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GUARDIAN-ONDEMAND-JUSTIFY-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-guardian-ondemand-justify-proof.ts

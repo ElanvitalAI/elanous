@@ -24,6 +24,9 @@ import type { ResourceView } from '../control-plane/ledger.js';
 import { debug } from '../debug/log.js';
 import type { UserConfig } from '../user-config/types.js';
 
+// SPOT-ONBOARD-ONE-DEFINITION: these hosts are permanent hosts (the onboard.done kind the CLI reads) — an unknown kind is unmeasured
+const PERMANENT = { kind: 'permanent' as const, tools: ['bun', 'codex'] };
+
 const PLATFORM_PROBES: Record<string, string> = {
   'uname -s': 'Linux',
   'cat /proc/version 2>/dev/null || true': 'Linux version 6.1.0 (gcc) #1 SMP',
@@ -84,7 +87,7 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
       ['registry.member', 'unmeasured'], ['parentHost.member', 'fail'],
     ]);
     expect(checks[1]?.expected).toContain('pool-minih@minih:6');
-    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom({ ...HEALTHY, 'uname -s': 'Darwin' }),
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom({ ...HEALTHY, 'uname -s': 'Darwin' }),
       expected: HQ, membership: { intent: ledger, machines: null, parentHosts } });
     expect(formatHostDoctorLines(report)).toContainEqual(expect.stringContaining('✗ parentHost.member'));
   });
@@ -99,7 +102,7 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
     const membership = { intent, machines: [liveMachine()], parentHosts };
     const checks = checkHostMembership('minih', 'linux', membership);
     expect(checks.map(({ id, status }) => [id, status])).toEqual([['registry.member', 'pass'], ['parentHost.member', 'pass']]);
-    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, membership });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, membership });
     expect(report.ok).toBe(true);
     expect(formatHostDoctorLines(report)).toContainEqual(expect.stringContaining('✓ registry.member'));
     expect(report.checks).toHaveLength(12);
@@ -138,7 +141,7 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
     const events: string[] = [];
     const log = spyOn(debug, 'log').mockImplementation((category, event) => { if (category === 'fleet.doctor') events.push(event); });
     try {
-      const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ,
+      const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ,
         membership: { intent, machines: [liveMachine({})], parentHosts } });
       expect(formatHostDoctorLines(report)).toContain('⚠ registry.member unmeasured: machine attrs.role unavailable');
       expect(events).toContain('membership-unmeasured');
@@ -171,7 +174,7 @@ describe('host doctor platform detection', async () => {
 
 describe('host doctor bundles', async () => {
   test('all three bundles pass with injected healthy remote and HQ expectations', async () => {
-    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
     expect(report.platform).toBe('linux');
     expect(report.checks.map((check) => check.id).sort()).toEqual([
       'docker.engine', 'image.arch', 'image.pin', 'install.version', 'k3d.cluster', 'node.present',
@@ -184,7 +187,7 @@ describe('host doctor bundles', async () => {
   test('failing probes produce fail lines and ok=false', async () => {
     const map: Record<string, string> = { ...HEALTHY, 'command -v node || echo none': 'none' };
     delete map["docker info --format '{{.ServerVersion}}' 2>/dev/null"];
-    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(map), expected: HQ });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom(map), expected: HQ });
     const byId = new Map(report.checks.map((check) => [check.id, check]));
     expect(byId.get('docker.engine')?.status).toBe('fail');
     expect(byId.get('node.present')?.status).toBe('fail');
@@ -195,7 +198,7 @@ describe('host doctor bundles', async () => {
   });
 
   test('install.version and image.pin are unmeasured when HQ expectations are not supplied', async () => {
-    const report = await runHostDoctor({ host: 'minih', remote: remoteFrom(HEALTHY) });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom(HEALTHY) });
     const byId = new Map(report.checks.map((check) => [check.id, check]));
     expect(byId.get('install.version')?.status).toBe('unmeasured');
     expect(byId.get('image.pin')?.status).toBe('unmeasured');
@@ -231,13 +234,13 @@ describe('WSL keepalive logon registration probe', async () => {
     expect(parseWslKeepaliveObservation('task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|False|00:10:00|False|False|PT0S|PT0S|2|wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity').status).toBe('fail');
     const map: Record<string, string> = { ...HEALTHY, 'uname -s': 'Linux', 'cat /proc/version 2>/dev/null || true': 'Linux version 6.1.0-microsoft-standard-WSL2' };
     map[probeOf('wsl.keepalive-logon-task')] = 'missing';
-    const report = await runHostDoctor({ host: 'elanainuc-wsl', remote: remoteFrom(map), expected: HQ });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'elanainuc-wsl', remote: remoteFrom(map), expected: HQ });
     const check = report.checks.find((entry) => entry.id === 'wsl.keepalive-logon-task');
     expect(report.platform).toBe('wsl');
     expect(check?.status).toBe('fail');
     expect(formatHostDoctorLines(report).find((entry) => entry.includes('wsl.keepalive-logon-task'))).toContain('수동 조치:');
     map[probeOf('wsl.keepalive-logon-task')] = 'task|ElanainucWslKeepalive|Ready|MSFT_TaskLogonTrigger|True|S-1-5-21-1000|S-1-5-21-1000|S-1-5-21-1000|InteractiveToken|True|00:10:00|False|False|PT0S|PT0S|1|wsl.exe|-d elanainuc-wsl --exec /usr/bin/sleep infinity';
-    const idleLimited = await runHostDoctor({ host: 'elanainuc-wsl', remote: remoteFrom(map), expected: HQ });
+    const idleLimited = await runHostDoctor({ onboard: PERMANENT, host: 'elanainuc-wsl', remote: remoteFrom(map), expected: HQ });
     const idleCheck = idleLimited.checks.find((entry) => entry.id === 'wsl.keepalive-logon-task');
     expect(idleCheck?.status).toBe('fail');
     expect(idleCheck?.observed).toContain('idleDuration=00:10:00');
@@ -257,7 +260,7 @@ describe('WSL keepalive logon registration probe', async () => {
       if (probe === probeOf('wsl.keepalive-logon-task')) wslProbeCalls += 1;
       return remoteFrom(HEALTHY)(host, probe);
     };
-    const report = await runHostDoctor({ host: 'minih', remote });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote });
     expect(report.platform).toBe('linux');
     expect(report.checks.some((entry) => entry.id === 'wsl.keepalive-logon-task')).toBe(false);
     expect(report.checks.map((entry) => entry.id)).toEqual(HOST_DOCTOR_CHECKS.filter((spec) => spec.roles.includes('worker') && spec.id !== 'wsl.keepalive-logon-task').map((spec) => spec.id));
@@ -268,7 +271,7 @@ describe('WSL keepalive logon registration probe', async () => {
 describe('host doctor remote failure', async () => {
   test('remote that never runs yields unmeasured everywhere and ok=false', async () => {
     const dead: HostDoctorRemote = () => null;
-    const report = await runHostDoctor({ host: 'down-host', remote: dead, now: () => new Date('2026-10-11T12:00:00Z') });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'down-host', remote: dead, now: () => new Date('2026-10-11T12:00:00Z') });
     expect(report.platform).toBeNull();
     expect(report.arch).toBeNull();
     expect(report.checks.every((check) => check.status === 'unmeasured')).toBe(true);
@@ -279,7 +282,7 @@ describe('host doctor remote failure', async () => {
 
 describe('host doctor setup-status shape', async () => {
   test('--json report carries setup-status {id, ok, missing[], fixHref} plus extension fields', async () => {
-    const report = await runHostDoctor({ host: 'minih', role: 'hq', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', role: 'hq', remote: remoteFrom(HEALTHY), expected: HQ, now: () => new Date('2026-10-11T12:00:00Z') });
     expect(report.id).toBe('minih');
     expect(report.missing).toEqual([]);
     expect(report.fixHref).toBeNull();
@@ -445,7 +448,7 @@ describe('host doctor remote failure is unmeasured, not fail (10-11 review must-
   test('an unreachable host yields every check unmeasured, ok false, missing = all ids, fixHref set', async () => {
     // the transport layer as it really behaves for an unreachable host: every shot comes back as exit 255
     const unreachable: HostDoctorRemote = () => hostDoctorRunFromSpawn({ status: 255, stdout: '', stderr: 'ssh: connect to host x port 22: Connection refused' }, true);
-    const report = await runHostDoctor({ host: 'down-host', remote: unreachable, expected: HQ });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'down-host', remote: unreachable, expected: HQ });
     expect(report.checks.every((check) => check.status === 'unmeasured')).toBe(true);
     expect(formatHostDoctorLines(report).some((line) => line.startsWith('✗'))).toBe(false);
     expect(report.ok).toBe(false);
@@ -462,7 +465,7 @@ describe('host doctor remote failure is unmeasured, not fail (10-11 review must-
 describe('host doctor unreachable host is short-circuited (review should-fix)', async () => {
   test('a host whose first shot does not run gets one shot, not twelve', async () => {
     let shots = 0;
-    const report = await runHostDoctor({ host: 'down', remote: () => { shots += 1; return null; }, expected: HQ });
+    const report = await runHostDoctor({ onboard: PERMANENT, host: 'down', remote: () => { shots += 1; return null; }, expected: HQ });
     expect(shots).toBe(1);
     expect(report.checks.every((check) => check.status === 'unmeasured')).toBe(true);
     expect(report.checks.every((check) => !check.expected.includes('2>/dev/null'))).toBe(true);

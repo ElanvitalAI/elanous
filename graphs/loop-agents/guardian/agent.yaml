@@ -52,7 +52,25 @@ supervisor:
 # its view tab (`els loop open guardian`) live there · absent = the space of the L0 seat. 감독 공간 SUP(loop-tabs.yaml 과 같은 공간) — L0 자리 GUARDIAN 은 루프 자리라 기본값이면 OP 로 올라간다.
 space: SUP
 goal: "호스트 load/ncpu ≤ 1.0 · 2시간 넘은 고아 0 · 미정상화 사건 0 — 자원이 늘 건강하게 있게"
+hq_cpu_budget:
+  other: other
+  rules:
+    - { category: review, pattern: 'self.?review|review-loop|reviewer', owner: REVIEW-LOOP }
+    - { category: polling, pattern: 'job status|world facts', owner: RUN-DOCTOR }
+    - { category: seat_tuis, pattern: '--provider', owner: DSP }
+    - { category: loop_runs, pattern: 'run-launch|loop.agent|graph.runner', owner: RUN-DOCTOR }
+    - { category: daemons, pattern: 'nexus|sidecar|land.train', owner: GUARDIAN }
+    - { category: git, pattern: '(^|/)git( |$)', owner: TC, inherit: true }
+    - { category: other, pattern: '(?!)', owner: TC }
 policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · change behaviour here, not in code)
+  hq_cpu_budget_seconds_per_hour: 3600 # provisional one-core default; 3600 CPU seconds = one core-hour
+  hq_cpu_budget_review: 3600
+  hq_cpu_budget_polling: 3600
+  hq_cpu_budget_seat_tuis: 3600
+  hq_cpu_budget_loop_runs: 3600
+  hq_cpu_budget_daemons: 3600
+  hq_cpu_budget_git: 3600
+  hq_cpu_budget_other: 3600
   # ── 본체 KPI ──
   # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «수호자 = 공급»): COS's desired stage ceiling → the stage-slots cap observed within this many
   # minutes (the pipeline board lagMin) · = graphs/contracts/pipeline.yaml balance.supply_lag_max_min (eln federation lint 대조)
@@ -125,6 +143,12 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   lease_every_min: 15
   lease_ttl_min: 10
   fuel_every_min: 30
+  # LLM-WINDOW-RESET-EVENT (대표 12-10 «codex 가 또 리셋됐다 · 감지되어 바로 반영»): wake this long after a known resetsAt
+  # (the pulse raises fuel-reset → refresh the snapshot · the fuel_every_min cadence stays the polling backup) and the used-%
+  # drop (points) that counts as a window reset when no reset time passed (a reset credit · a provider-side reset).
+  window_reset_wake_after_sec: 30
+  window_reset_recover_min_pct: 30
+  window_reset_retry_every_min: 2   # a refreshed snapshot that still names the passed reset (window not rolled) is known-wrong → refresh again once it is this old, until the provider rolls it
   fuel_ttl_min: 5
   keys_every_min: 60
   keys_ttl_min: 5
@@ -312,6 +336,7 @@ kpis:
   - { name: prescription_consume_p50_min, organ: body, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: situation }
   - { name: unnormalized_cases, organ: body, consumer: GUARDIAN, tier: info, at_most: $policies.unnormalized_cases_max, unit: "건" }
   - { name: host_load_per_cpu, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
+  - { name: hq_cpu_s_per_h, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.hq_cpu_budget_seconds_per_hour, unit: "CPU-s/h" }
   - { name: orphans_over_2h, organ: hygiene, consumer: GUARDIAN, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
   - { name: host_baseline_drift, organ: hygiene, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
   - { name: supply_lag_min, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.supply_lag_max_min, unit: "분" }   # PIPELINE-RNR: 공급 지연(COS desired 상한 → stage-slots 관측 cap) · 측정 = 상황판 pipelineSupplyLagMaxMin
@@ -675,7 +700,7 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
     kpi: { text: "소진 0 · 우회 지연 ≤ 5분", name: exhausted_accounts, at_most: $policies.exhausted_accounts_max }
     every_min: $policies.fuel_every_min
     ttl_min: $policies.fuel_ttl_min
-    events: [fuel-90, fuel-level]
+    events: [fuel-90, fuel-level, fuel-reset]   # fuel-reset = LLM-WINDOW-RESET-EVENT precise wake (a known resetsAt passed after the snapshot)
     node: pulse
     kind: resource-check
     resource_check:

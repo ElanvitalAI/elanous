@@ -69,3 +69,22 @@ test('every top-level KPI names one organ and one consumer, and a guardian-consu
   }
   expect(blurred).toEqual([]);
 });
+
+// THREE-ELAN-RNR (CEO 12-09 14:3x «DSP · BRD · 런 닥터 역할과 소통 분담»): BRD = «무엇» · DSP = «누가·언제» · RUN-DOCTOR = «막혔을 때» ·
+// the same «one owner · a consumer» rule as the guardian — a KPI name lives in exactly one of the four agent.yaml files, every row names a
+// consumer that is a liaison actor, and the liaison actor's own kpis are rows of its agent.yaml.
+const ELANS = { BRD: 'brd', DSP: 'dsp', 'RUN-DOCTOR': 'run-doctor', GUARDIAN: 'guardian' } as const;
+const elanKpis = (dir: string) => ((parse(readFileSync(resolve(repo, 'graphs/loop-agents', dir, 'agent.yaml'), 'utf8')) as Record<string, any>).kpis ?? []) as Record<string, any>[];
+
+test('BRD · DSP · RUN-DOCTOR · GUARDIAN — each KPI one owner, a consumer, and the liaison kpis are agent rows', () => {
+  const owner = new Map<string, string[]>();
+  for (const [addr, dir] of Object.entries(ELANS)) {
+    for (const k of elanKpis(dir)) {
+      if (k.name === 'elan_contract_defects') continue;   // the shared contract row every resident Elan carries (consumer FED-AUDITOR)
+      owner.set(k.name, [...(owner.get(k.name) ?? []), addr]);
+      expect(actors[k.consumer], `${addr} kpi ${k.name} consumer ${k.consumer}`).toBeDefined();
+    }
+    for (const n of Object.keys(actors[addr]?.kpis ?? {})) expect(elanKpis(dir).some(k => k.name === n), `${addr} liaison kpi ${n}`).toBe(true);
+  }
+  expect([...owner].filter(([, a]) => a.length > 1)).toEqual([]);
+});

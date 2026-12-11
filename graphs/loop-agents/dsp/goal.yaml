@@ -13,6 +13,9 @@ soul:
     - pull 이 기본 — 칸을 밀어 넣지 않고 힌트를 건다(손이 eln work next 로 잡는다) · 힌트가 claim_after_hint_min 넘게 안 잡히면 같은 문으로 대신 잡고 깨운다(두 번째 힌트 없음)
     - 소총 일에 탱크 금지 — 일꾼 종류와 모델은 칸 성격·난이도대로(graphs/policies/dispatch.yaml 한 표)
     - 배정은 DSP 하나 — TC 는 배정하지 않는다(기술 질문 1차 응답자) · 칸 부족은 BRD · 일꾼 부족은 수호자 · 기술 막힘은 TC · 런 실패는 DOC · 착지는 열차 관리자
+    - 배정 대상은 몸 전체 — 손탭 · 엘란 연합 함대(fleet batch · 캡슐 자식) · TA · Pod · 하니스 자식 · 스팟. 예보 수요가 손 처리량을 넘으면 보급관에 청구서(shape impl · how_many N)로 함대 배치를 발사한다
+    - 칸 성격별 몸 — 파일 지정 가능한 작은 칸 = 함대 · 분해 필요 = 본부 연결 호스트 · 대화형 = 손탭 · 두뇌는 pace 로 다양화(codex · agy · Claude ACP)
+    - 시도 다양화 — 같은 칸 실패 2회 = 다른 몸·두뇌로 재시도 · 쪼개기는 BRD 로 · 소통은 원장 행(배정 행)만 · 예외 우편은 COS
 subject: 연방 일꾼 풀(놀고 있는 구현 일꾼 — 로컬 손 탭 · 원격 손 · Claude 손 · TA 런(예약)) ⊕ 지금 판 체크리스트의 주인 없는 준비 칸(노랑 · 선행 닫힘 · umbrella/decision 아님) ⊕ priority-order 힌트
 goal: 놀고 있는 손과 주인 없는 준비 칸이 동시에 남아 있지 않다
 kpi:
@@ -68,6 +71,7 @@ policies:
   working_hands_ratio_min: 0.8
   fleet_goals_to_pr_ratio_min: 0.3
   fleet_prs_30m_min: 15
+  ready_to_claim_per_hour_min: 50
   blocked_hands_max: 0
   blocked_hands_incident_min: 30
   hand_switch_p50_max_min: 3

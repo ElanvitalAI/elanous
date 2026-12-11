@@ -41,7 +41,7 @@ export interface EnterpriseAppShareOrgPort {
 
 export interface EnterpriseAppShareApiOptions {
   readonly dbPath: string;
-  readonly memberStore: Pick<MemberStore, 'memberForSession' | 'activeForAuth'>;
+  readonly memberStore: Pick<MemberStore, 'memberForSession' | 'activeForAuth' | 'getOrg' | 'listOrgsForMember' | 'addOrgMember' | 'removeOrgMember'>;
   readonly orgPort?: EnterpriseAppShareOrgPort;
   readonly personalAppsForMember?: (memberId: string) => ReadonlyArray<{ readonly appSlug: string; readonly title: string; readonly appUrl: string }>;
   readonly now?: () => Date;
@@ -152,35 +152,36 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
   const nowIso = (): string => (options.now ? options.now() : new Date()).toISOString();
 
   function setOrgMembership(record: AppShareOrgMembership): void {
-    db.query(`
-      INSERT INTO org_app_memberships (org_id, member_id, role, status, updated_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(org_id, member_id) DO UPDATE SET
-        role = excluded.role,
-        status = excluded.status,
-        updated_at = excluded.updated_at
-    `).run(record.orgId, record.memberId, record.role, record.status, nowIso());
+    const org = options.memberStore.getOrg(record.orgId);
+    if (!org) throw new Error('Unknown organization');
+    if (record.status === 'revoked') {
+      options.memberStore.removeOrgMember(org.id, record.memberId);
+    } else {
+      options.memberStore.addOrgMember({ orgId: org.id, memberId: record.memberId, role: record.role });
+    }
+  }
+
+  function appShareStatus(status: 'active' | 'grace' | 'suspended'): AppShareOrgStatus {
+    return status === 'suspended' ? 'revoked' : status;
   }
 
   function resolveMembership(memberId: string, orgId: string): AppShareOrgMembership | null {
     if (options.orgPort) return options.orgPort.membershipForMember(memberId, orgId);
-    const row = db.query(`
-      SELECT org_id, member_id, role, status FROM org_app_memberships WHERE org_id = ? AND member_id = ?
-    `).get(orgId, memberId) as { org_id: string; member_id: string; role: AppShareOrgRole; status: AppShareOrgStatus } | null;
-    if (!row) return null;
-    return { orgId: row.org_id, memberId: row.member_id, role: row.role, status: row.status };
+    const org = options.memberStore.getOrg(orgId);
+    if (org) {
+      const membership = options.memberStore.listOrgsForMember(memberId).find(m => m.orgId === org.id);
+      return membership ? { orgId: org.id, memberId, role: membership.role, status: appShareStatus(org.status) } : null;
+    }
+    return null; // Legacy membership rows are not authority for application access.
   }
 
   function resolveActiveMemberships(memberId: string): AppShareOrgMembership[] {
     if (options.orgPort) {
       return options.orgPort.membershipsForMember(memberId).filter((m) => m.status !== 'revoked');
     }
-    const rows = db.query(`
-      SELECT org_id, member_id, role, status FROM org_app_memberships
-      WHERE member_id = ? AND status != 'revoked'
-      ORDER BY org_id ASC
-    `).all(memberId) as Array<{ org_id: string; member_id: string; role: AppShareOrgRole; status: AppShareOrgStatus }>;
-    return rows.map((r) => ({ orgId: r.org_id, memberId: r.member_id, role: r.role, status: r.status }));
+    return options.memberStore.listOrgsForMember(memberId).map(m => ({
+      orgId: m.orgId, memberId, role: m.role, status: appShareStatus(options.memberStore.getOrg(m.orgId)?.status ?? 'suspended'),
+    })).filter(m => m.status !== 'revoked');
   }
 
   function listSharedAppsForOrgs(orgIds: readonly string[]): SharedOrgAppRecord[] {
@@ -287,7 +288,7 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
         const membership = resolveMembership(member.id, orgIdParam);
         if (!membership) return json(401, { allowed: false, error: 'org-member-required' });
         if (membership.status === 'revoked') return json(401, { allowed: false, error: 'org-membership-revoked' });
-        const shared = getActiveSharedApp(orgIdParam, appSlug);
+        const shared = getActiveSharedApp(membership.orgId, appSlug);
         if (!shared) return json(401, { allowed: false, error: 'app-not-shared-with-org' });
         return json(200, {
           allowed: true,
@@ -323,7 +324,8 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
     const match = pathname.match(/^\/v1\/orgs\/([^/]+)\/apps\/([^/]+)\/(share|access)$/);
     if (!match) return undefined;
 
-    const orgId = match[1]!;
+    const orgRef = match[1]!;
+    const orgId = options.memberStore.getOrg(orgRef)?.id ?? orgRef;
     const appSlug = match[2]!.toLowerCase();
     const action = match[3]!;
     if (!ORG_ID_RE.test(orgId)) return json(400, { error: 'invalid-org-id' });
@@ -407,7 +409,7 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
 
 /** Lazily binds enterprise app sharing and `/space/apps` routes. */
 export function createEnterpriseAppShareRoute(options: {
-  readonly memberStore: Pick<MemberStore, 'memberForSession' | 'activeForAuth'>;
+  readonly memberStore: Pick<MemberStore, 'memberForSession' | 'activeForAuth' | 'getOrg' | 'listOrgsForMember' | 'addOrgMember' | 'removeOrgMember'>;
   readonly orgPort?: EnterpriseAppShareOrgPort;
   readonly personalAppsForMember?: (memberId: string) => ReadonlyArray<{ readonly appSlug: string; readonly title: string; readonly appUrl: string }>;
   readonly dbPath?: string;

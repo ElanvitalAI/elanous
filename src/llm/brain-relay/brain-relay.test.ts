@@ -17,11 +17,12 @@ function policy(over: Partial<RelayPolicy> = {}, max: Record<string, number> = {
 }
 
 describe('policy', () => {
-  test('the live mix.yaml block parses: claude → codex → agy → grok, every backend a catalog route', () => {
+  // HQ-RELAY-SESSIONS-AGY-FIRST (OP 12-11): agy first (Ultra · roomiest) · claude spared → order agy → codex → claude → grok
+  test('the live mix.yaml block parses: agy → codex → claude → grok, every backend a catalog route', () => {
     const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
     expect(r.errors).toEqual([]);
     expect(r.policy.enabled).toBe(true);
-    expect(r.policy.order).toEqual(['claude', 'codex', 'agy', 'grok']);
+    expect(r.policy.order).toEqual(['agy', 'codex', 'claude', 'grok']);
     expect(r.policy.fallbackProvider).toBe('openrouter');
     for (const b of Object.values(r.policy.backends)) expect(b.maxSessions).toBeGreaterThan(0);
   });
@@ -141,10 +142,10 @@ test('serve refuses a non-tailnet bind (0.0.0.0 · LAN) · loopback only when as
 });
 
 describe('BRAIN-DOOR — one brain door for every body (policy contract)', () => {
-  test('the live mix.yaml routes the five remote body kinds through the relay', () => {
+  test('the live mix.yaml routes the six remote body kinds through the relay', () => {
     const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
     expect(r.errors).toEqual([]);
-    expect(r.policy.bodies).toEqual({ 'spot-capsule': 'remote', 'fleet-capsule': 'remote', 'self-implement': 'remote', 'child-harness': 'remote', 'hand-mission': 'remote' });
+    expect(r.policy.bodies).toEqual({ 'spot-capsule': 'remote', 'fleet-capsule': 'remote', 'self-implement': 'remote', 'child-harness': 'remote', 'hand-mission': 'remote', review: 'remote' });
   });
   test('relayBrainFor: remote body → hq:<first backend> · on HQ only when `all` · off/unknown kind → its own brain', () => {
     const p = { ...policy({}, { claude: 1, codex: 1 }), bodies: { 'self-implement': 'remote', 'child-harness': 'all', 'hand-mission': 'off' } as const };

@@ -304,12 +304,21 @@ batch:
   capsule_rss_mb: 450        # child harness process (12-02 measured · WORKER-UNIFY §19-1)
   test_peak_mb: 3100         # one capsule's bun test peak on top of the process
   os_reserve_mb: 4096        # OS ⊕ the parent eln — never handed to capsules
+  # FLEET-BATCH-SLOT-WAIT-REMEASURE (0.4.12 · 12-11): measured 12-11 — one capsule loads ~6–7 cores (minim5: 6 capsules → load
+  # 41 on 18 cores · msb1 the same shape), so 1 under-counts a capsule's CPU. The value is not changed here: the local-room signal
+  # cell of the resource ladder owns it; this note is the evidence.
   cpu_per_capsule: 1
   # FLEET-GATE-RESERVE (대표 12-06 13:26 «msb1 게이트 슬롯 4 예약»): on a gate-class host (≥ min_cpus cores) these cores never go to
   # capsules — pregate · ratchet · tsc keep them. msb1 hit load 108–128/32 while 16 nested decompose batches each computed «cores −
   # load» before the load rose. A small single machine (< min_cpus) keeps every core.
   gate_reserve: { min_cpus: 16, cpus: 4 }
   poll_ms: 2000              # how often the batch collects a running capsule
+  # FLEET-BATCH-SLOT-WAIT-REMEASURE (0.4.12 P0 · 12-11 07:59 minim5 12 goals · 09:23 msb1 12 goals — all refused «no slot» because
+  # the batch measured once, right as the previous batch's capsules ended and load1 was still high): 0 slots at the start is a wait,
+  # not a refusal. The batch re-measures every remeasure_sec (≥ 60 = the load1 window, so a capsule it just started shows in the
+  # load) and starts as many lanes as the new room allows; lanes still waiting with nothing running after max_min are refused
+  # «slot-timeout». A batch whose first measure gave room keeps that count (unchanged). Absent = the old one-shot refusal.
+  slot_wait: { max_min: 20, remeasure_sec: 60 }
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
   # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep
   # organ). A body whose deliverable is a model's work (the work-graph runtime of deliverable_runtime) holds its own RSS, runs no test

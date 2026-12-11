@@ -8,6 +8,7 @@ import {
   TYPECHECK_GATE_CONFIG,
   classifyTypecheckErrors,
   diffTypecheckDiagnostics,
+  normalizeTypecheckPath,
   parseTypecheckErrors,
   readTestTypecheckBaseline,
   type TypecheckError,
@@ -1089,7 +1090,7 @@ export function formatOutsideChangedWarning(outsideChanged: readonly { file: str
   return `[tsc-gate] ⚠ 변경 파일 밖 진단 ${total}건이 파일 ${fileCount}개에서 버려짐: ${nameText}`;
 }
 
-function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: ReadonlyMap<string, number>, error: (message: string) => void, warn: (message: string) => void, wholeRepository = false, excludedPrefixes: readonly string[] = [], includedPrefixes: readonly string[] = [], promotionBaseline?: BaselineDiagnostics, excludeTests = false, requireAllDiagnostics = false): boolean {
+function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: ReadonlyMap<string, number>, error: (message: string) => void, warn: (message: string) => void, wholeRepository = false, excludedPrefixes: readonly string[] = [], includedPrefixes: readonly string[] = [], promotionBaseline?: BaselineDiagnostics, excludeTests = false, requireAllDiagnostics = false, touched: ReadonlySet<string> = changed): boolean {
   if (!tsc.ran) {
     error(`[tsc-gate] ⛔ 실행 판정 실패 — ${tsc.why}`);
     if (tsc.out.trim()) error(tsc.out.trim().slice(0, 2000));
@@ -1112,12 +1113,33 @@ function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: R
   if (wholeRepository && promotionBaseline && 'unavailable' in promotionBaseline) {
     warn(`[tsc-gate] ⚠ 기준 진단을 얻지 못했다 — ${promotionBaseline.unavailable} (관측만 · 비차단; 현재 진단은 면제하지 않는다).`);
   }
+  // A baseline-cache miss still measures the merge base (readMergeBaseDiagnostics). An
+  // untouched importer-neighbor test whose errors are already on that base — or a neighbor
+  // that is clean locally — is not a new RED, including when an exported-type change
+  // promoted the check to the whole repository. A touched file keeps the touch-clean rule:
+  // only its recorded baseline count is exempt, and a new error there still fails.
+  const neighborDiff = baselineDiagnostics ? diffTypecheckDiagnostics(diagnostics, baselineDiagnostics) : undefined;
   const promotionDiff = wholeRepository && baselineDiagnostics ? diffTypecheckDiagnostics(diagnostics, baselineDiagnostics) : undefined;
+  // The message-level diff misses a baseline row that only recorded file + code (the merge-base
+  // reader keeps the code). An untouched neighbor with that same code is still existing debt.
+  const debtKey = (diagnostic: TypecheckError) => `${normalizeTypecheckPath(diagnostic.file)}:${diagnostic.code ?? ''}`;
+  // `changed` here is the judged scope, which includes untouched importer tests. Debt is
+  // "untouched" only against the files the PR actually edited.
+  const untouched = (file: string) => !touched.has(normalizeTypecheckPath(file));
+  const baselineDebt = baselineDiagnostics
+    ? new Set(baselineDiagnostics.filter((diagnostic) => untouched(diagnostic.file)).map(debtKey))
+    : undefined;
+  const baseDebt = neighborDiff
+    ? new Set(diagnostics.filter((diagnostic) => untouched(diagnostic.file) && (neighborDiff.existing.some((existing) => existing.line === diagnostic.line) || baselineDebt?.has(debtKey(diagnostic)))).map((diagnostic) => diagnostic.line))
+    : undefined;
   // Without the target's declarations, even a diagnostic outside the changed files
   // may be caused by the missing installation. Do not call that measurement clean.
-  const classified = promotionDiff?.added ?? diagnostics;
+  const classified = (promotionDiff?.added ?? diagnostics).filter((diagnostic) => !baseDebt?.has(diagnostic.line));
   const result = classifyTypecheckErrors(classified, wholeRepository || requireAllDiagnostics
     ? new Set(classified.map((diagnostic) => diagnostic.file)) : changed, requireAllDiagnostics ? new Map() : baseline);
+  if (baseDebt && baseDebt.size > 0 && (!neighborDiff || neighborDiff.existing.length !== baseDebt.size || neighborDiff.existing.some((diagnostic) => !touched.has(normalizeTypecheckPath(diagnostic.file))))) {
+    warn(`[tsc-gate] ⚠ 기준 캐시 없음 — 손대지 않은 이웃의 기존 진단 ${baseDebt.size}건은 새 RED가 아니다 (기준을 다시 쟀다).`);
+  }
   if (promotionDiff?.existing.length) {
     const existingByFile = new Map<string, number>();
     for (const diagnostic of promotionDiff.existing) existingByFile.set(diagnostic.file, (existingByFile.get(diagnostic.file) ?? 0) + 1);
@@ -1432,20 +1454,23 @@ export function runGate(io: Partial<GateIo> = {}): void {
         return 'refused' in r ? { out: '', ran: false, why: `tsgo slot 없음 — ${r.refused}` } as TscRun : r;
       })();
       const fastBaseline = fast.ran ? promotion?.(tsgoBin) : undefined;
-      if (fast.ran && inspectTscResult(fast, scope, baseline, () => {}, () => {}, fullScope, excluded, included, fastBaseline, excludeTests, installedCompilerCanMeasure)) {
+      if (fast.ran && inspectTscResult(fast, scope, baseline, () => {}, () => {}, fullScope, excluded, included, fastBaseline, excludeTests, installedCompilerCanMeasure, changed)) {
         log(`[tsc-gate] 판정 = tsgo PASS (${config})`);
         return { ...fast, promotionBaseline: fastBaseline };
       }
       log(`[tsc-gate] tsgo ${fast.ran ? 'FAIL' : `못 잼(${fast.why ?? '?'})`} (${config}) → tsc 로 확정한다.`);
     }
     const promotionBaseline = promotion?.(tscBin);
-    return { ...checkedTscOnly(command, config, scope, excluded, included, fullScope, promotionBaseline, excludeTests), promotionBaseline };
+    const measured = checkedTscOnly(command, config, scope, excluded, included, fullScope, promotionBaseline, excludeTests);
+    // An injected runner returns before the caller can attach the baseline, so the verdict
+    // below would otherwise judge the head diagnostics with no merge-base comparison.
+    return { ...measured, promotionBaseline };
   };
   const checkedTscOnly = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], fullScope: boolean, promotionBaseline?: BaselineDiagnostics, excludeTests = false): TscRun => {
     if (!cacheEnabled) return slottedRun(config)(command);
     return runIncrementalCachedTsc({
       cwd, base, head, changed, config, command, cacheDir: cacheDir!, run: slottedRun(config), log,
-      decision: (result) => result.ran && inspectTscResult(result, scope, baseline, () => {}, () => {}, fullScope, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure),
+      decision: (result) => result.ran && inspectTscResult(result, scope, baseline, () => {}, () => {}, fullScope, excluded, included, promotionBaseline, excludeTests, installedCompilerCanMeasure, changed),
     });
   };
   const rootPromotion = lazyPromotion(rootCommand, wholeRepository);
@@ -1500,20 +1525,29 @@ export function runGate(io: Partial<GateIo> = {}): void {
   const inOverlay = (ov: { dir: string; config: string }) => `cd ${shellArg(ov.dir)} && ${tscBin} --noEmit -p ${ov.config}`;
   let rootTsc: TscRun & { promotionBaseline?: BaselineDiagnostics };
   const rootOverlay = rootPlan.mode === 'affected' ? overlayFor?.(rootPlan.roots, TYPECHECK_GATE_CONFIG, ['test/']) : undefined;
-  try { rootTsc = checkedTsc(rootOverlay ? inOverlay(rootOverlay) : rootsConfig ? `${tscBin} --noEmit -p ${rootsConfig}` : rootCommand,
-    rootOverlay ? 'tsconfig.overlay.json' : rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, rootExcludedPrefixes, [], rootPromotion); }
+  // A baseline-cache miss on an affected run still measures the merge base, with the same
+  // command the head check uses. An untouched importer-neighbor test the widened program
+  // pulls in is then not a new RED when those errors already exist on the base.
+  const rootCommandForHead = rootOverlay ? inOverlay(rootOverlay) : rootsConfig ? `${tscBin} --noEmit -p ${rootsConfig}` : rootCommand;
+  // The incremental config name is stable, so the merge-base command can be named before the
+  // head config exists. A one-shot config name includes the clock and must wait for rootsConfig.
+  const affectedBase = !wholeRepository && rootPlan.mode === 'affected'
+    ? lazyPromotion(cacheEnabled ? `${tscBin} --noEmit -p tsconfig.gate-roots.incremental.json` : rootCommandForHead, true)
+    : undefined;
+  try { rootTsc = checkedTsc(rootCommandForHead,
+    rootOverlay ? 'tsconfig.overlay.json' : rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, rootExcludedPrefixes, [], rootPromotion ?? affectedBase); }
   finally {
     if (rootsConfig) rmSync(join(cwd, rootsConfig), { force: true });
     if (rootOverlay) rmSync(rootOverlay.dir, { recursive: true, force: true });
   }
   let unmeasured = !rootTsc.ran;
-  let passed = inspectTscResult(rootTsc, rootScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], rootTsc.promotionBaseline, false, installedCompilerCanMeasure);
+  let passed = inspectTscResult(rootTsc, rootScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], rootTsc.promotionBaseline, false, installedCompilerCanMeasure, changed);
   if (runsPwa) {
     if (hasChangedRootExports) log('[tsc-gate] Checking all PWA diagnostics against base for changed root exports.');
     log(`[tsc-gate] PWA 변경 ${pwaChanged.size}개 관측 — apps/pwa/tsconfig.json 검사.`);
     const pwaTsc = checkedTsc(pwaCommand, 'apps/pwa/tsconfig.json', pwaScope, [], ['apps/pwa/'], pwaPromotion);
     unmeasured = unmeasured || !pwaTsc.ran;
-    passed = inspectTscResult(pwaTsc, pwaScope, baseline, error, warn, fullPwaScope, [], ['apps/pwa/'], pwaTsc.promotionBaseline, false, installedCompilerCanMeasure) && passed;
+    passed = inspectTscResult(pwaTsc, pwaScope, baseline, error, warn, fullPwaScope, [], ['apps/pwa/'], pwaTsc.promotionBaseline, false, installedCompilerCanMeasure, changed) && passed;
   }
   if (runsPwaEnv) {
     log(`[tsc-gate] PWA env 패스 — 루트 비시험 ${nonTestRootChanged.size}개 (Next ProcessEnv 선언 포함).`);
@@ -1538,7 +1572,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
       if (envOverlay) rmSync(envOverlay.dir, { recursive: true, force: true });
     }
     unmeasured = unmeasured || !pwaEnvTsc.ran;
-    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], pwaEnvTsc.promotionBaseline, true) && passed;
+    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], pwaEnvTsc.promotionBaseline, true, installedCompilerCanMeasure, changed) && passed;
   }
   if (passed && installedCompilerCanMeasure && missing.includes('apps/pwa/node_modules')) {
     const quotedCwd = `'${cwd.replaceAll("'", "'\\''")}'`;

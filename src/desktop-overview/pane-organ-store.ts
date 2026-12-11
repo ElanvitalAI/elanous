@@ -15,6 +15,7 @@ export function promoteDesktopPanes(store: OrganEventStore, terminalIds: readonl
     depts: { captain: { label: CAPTAIN, elan: CAPTAIN, captain: true }, ...depts },
   }]);
   if ('error' in result) throw new Error(result.error);
+  if (result.appended !== 1) throw new Error('Promotion was not written');
   return { id, title: TITLE, captain: CAPTAIN, terminalIds };
 }
 

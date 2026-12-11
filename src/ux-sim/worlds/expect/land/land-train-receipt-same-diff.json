@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TRAIN-RECEIPT-SAME-DIFF": {
+      "expect": "green",
+      "reason": "Serve carries measured GREEN, retains an affected head until remote pregate returns GREEN, and removes a closed stack child once.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { gateAssignableTestsAtCommit } from './gate-baseline-receipt.js';
 import { gitClosureTree, testsReachingChanged } from './gate-closure.js';
 import { changedFilesBetween } from './gate-partial.js';
 import { gateReceiptSelfKey, loadGateReceipts, type GateReceipt } from '../../src/self-implement/gate-receipt-registry.js';
+import { gitAt } from '../../src/git-fs/smart-run.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
@@ -125,4 +126,62 @@ export function planGateTrainReceiptCarry(input: {
 export function gateReceiptRegistryPath(repo: string): string | null {
   const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   return common ? join(common, 'elanous-host-regate', 'gate-receipts.json') : null;
+}
+
+/** Compare the two PR-owned patches against their respective main merge bases. */
+export function classifyTrainPregateCarry(input: {
+  repo: string; main: string; receiptHead: string; head: string; focused: readonly string[];
+}): { kind: 'same' | 'outside' | 'regate'; why: string } {
+  const { repo, main, receiptHead, head, focused } = input;
+  const unmeasured = { kind: 'regate', why: 'PR-owned diff or focused dependency closure unreadable' } as const;
+  if (![receiptHead, head].every(sha => SHA.test(sha))) return unmeasured;
+  const run = gitAt(repo);
+  const read = (args: string[]) => {
+    const result = run(args);
+    return result.status === 0 ? result.stdout : null;
+  };
+  const tip = read(['rev-parse', '--verify', main])?.trim();
+  if (!tip) return unmeasured;
+  const oldBase = read(['merge-base', tip, receiptHead])?.trim();
+  const base = read(['merge-base', tip, head])?.trim();
+  if (!oldBase || !base) return unmeasured;
+
+  const patches = (from: string, to: string) => {
+    const names = read(['diff', '--name-only', '--no-renames', '-z', from, to]);
+    if (names === null) return null;
+    const result = new Map<string, string>();
+    for (const file of names.split('\0').filter(Boolean)) {
+      const diff = read(['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color',
+        '--no-renames', '--binary', '--full-index', '--unified=0', from, to, '--', file]);
+      if (!diff) return null;
+      // Preserve binary identities and mode changes. Text line offsets can move when main is merged.
+      const isText = diff.includes('\n@@ ');
+      const text = isText ? diff.replace(/^index .*\n/mu, '') : diff;
+      result.set(file, isText && oldBase !== base
+        ? text.replace(/^@@ -\d+(,\d+)? \+\d+(,\d+)? @@.*$/gmu, '@@$1:$2@@') : text);
+    }
+    return result;
+  };
+
+  const old = patches(oldBase, receiptHead);
+  const current = patches(base, head);
+  if (!old || !current) return unmeasured;
+  const changed = [...new Set([...old.keys(), ...current.keys()])].filter(file => old.get(file) !== current.get(file));
+  if (!changed.length) return { kind: 'same', why: 'same PR-owned diff across main merge bases' };
+  // Include changes inherited from main when measuring the focused scope. Configuration, binaries
+  // and other inputs that the static import graph cannot reason about require a fresh pregate.
+  const treeDiff = read(['diff', '--name-only', '--no-renames', '-z', receiptHead, head]);
+  if (treeDiff === null) return unmeasured;
+  const inputs = [...new Set([...changed, ...treeDiff.split('\0').filter(Boolean)])];
+  if (!focused.length || inputs.some(file => !/\.(?:[cm]?[jt]sx?)$/u.test(file) && !INERT.test(file))) return unmeasured;
+  try {
+    for (const commit of [receiptHead, head]) {
+      const tree = gitClosureTree(repo, commit);
+      if (focused.some(file => !tree.files.includes(file))) return unmeasured;
+      const affected = testsReachingChanged(tree, inputs, focused);
+      if (!affected.ok) return unmeasured;
+      if (affected.tests.length) return { kind: 'regate', why: `changed inputs reach focused tests: ${affected.tests.join(', ')}` };
+    }
+  } catch { return unmeasured; }
+  return { kind: 'outside', why: `PR changes outside focused test dependencies: ${changed.join(', ')}` };
 }

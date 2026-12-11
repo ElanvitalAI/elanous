@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { createMemberStore } from './member-store.js';
 import { createEnterpriseAppShareApi, createEnterpriseAppShareRoute } from './enterprise-app-share.js';
 
@@ -53,9 +54,11 @@ function createWorld() {
     { appSlug: 'bob-notes', title: 'Bob Personal Notes', appUrl: 'https://bob-notes.example.test' },
   ]);
 
-  api.setOrgMembership({ orgId: 'org-alpha', memberId: alice.profile.id, role: 'org-admin', status: 'active' });
-  api.setOrgMembership({ orgId: 'org-alpha', memberId: bob.profile.id, role: 'member', status: 'active' });
-  api.setOrgMembership({ orgId: 'org-beta', memberId: carol.profile.id, role: 'org-admin', status: 'active' });
+  const alphaId = memberStore.createOrg({ slug: 'org-alpha', displayName: 'Alpha', createdBy: alice.profile.id }).id;
+  const betaId = memberStore.createOrg({ slug: 'org-beta', displayName: 'Beta', createdBy: carol.profile.id }).id;
+  memberStore.addOrgMember({ orgId: alphaId, memberId: alice.profile.id, role: 'org-admin' });
+  memberStore.addOrgMember({ orgId: alphaId, memberId: bob.profile.id });
+  memberStore.addOrgMember({ orgId: betaId, memberId: carol.profile.id, role: 'org-admin' });
 
   const call = (token: string | null, method: string, path: string, body?: unknown) =>
     api.handle(new Request(`https://apps.example.test${path}`, {
@@ -73,7 +76,7 @@ function createWorld() {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  return { dir, memberStore, api, alice, bob, carol, dave, call };
+  return { dir, memberStore, api, alice, bob, carol, dave, alphaId, betaId, call };
 }
 
 describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () => {
@@ -84,30 +87,30 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
     const shareRes = await w.call(
       w.alice.token,
       'POST',
-      '/v1/orgs/org-alpha/apps/sales-crm/share',
+      `/v1/orgs/${w.alphaId}/apps/sales-crm/share`,
       { title: 'Sales CRM', appUrl: 'https://sales-crm.example.test' },
     );
     expect(shareRes.status).toBe(200);
 
     // 1. Active org colleague (bob) -> 200 on both endpoints
-    const bobAccess = await w.call(w.bob.token, 'GET', '/v1/members/org-app-access?appSlug=sales-crm&orgId=org-alpha');
+    const bobAccess = await w.call(w.bob.token, 'GET', `/v1/members/org-app-access?appSlug=sales-crm&orgId=${w.alphaId}`);
     expect(bobAccess.status).toBe(200);
     expect(await bobAccess.json()).toMatchObject({
       allowed: true,
-      orgId: 'org-alpha',
+      orgId: w.alphaId,
       appSlug: 'sales-crm',
       memberId: w.bob.profile.id,
       accessKind: 'org-member',
     });
 
-    const bobDirect = await w.call(w.bob.token, 'GET', '/v1/orgs/org-alpha/apps/sales-crm/access');
+    const bobDirect = await w.call(w.bob.token, 'GET', `/v1/orgs/${w.alphaId}/apps/sales-crm/access`);
     expect(bobDirect.status).toBe(200);
 
     // 2. Unauthenticated -> 401
-    expect((await w.call(null, 'GET', '/v1/members/org-app-access?appSlug=sales-crm&orgId=org-alpha')).status).toBe(401);
+    expect((await w.call(null, 'GET', `/v1/members/org-app-access?appSlug=sales-crm&orgId=${w.alphaId}`)).status).toBe(401);
 
     // 3. Other-org member (carol in org-beta) -> 401
-    const carolAccess = await w.call(w.carol.token, 'GET', '/v1/members/org-app-access?appSlug=sales-crm&orgId=org-alpha');
+    const carolAccess = await w.call(w.carol.token, 'GET', `/v1/members/org-app-access?appSlug=sales-crm&orgId=${w.alphaId}`);
     expect(carolAccess.status).toBe(401);
     expect(await carolAccess.json()).toMatchObject({ allowed: false, error: 'org-member-required' });
 
@@ -115,16 +118,16 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
     expect((await w.call(w.dave.token, 'GET', '/v1/members/org-app-access?appSlug=sales-crm')).status).toBe(401);
 
     // 5. Offboarding (bob revoked) -> 401 immediately
-    w.api.setOrgMembership({ orgId: 'org-alpha', memberId: w.bob.profile.id, role: 'member', status: 'revoked' });
-    const revokedAccess = await w.call(w.bob.token, 'GET', '/v1/members/org-app-access?appSlug=sales-crm&orgId=org-alpha');
+    w.memberStore.removeOrgMember(w.alphaId, w.bob.profile.id);
+    const revokedAccess = await w.call(w.bob.token, 'GET', `/v1/members/org-app-access?appSlug=sales-crm&orgId=${w.alphaId}`);
     expect(revokedAccess.status).toBe(401);
-    expect(await revokedAccess.json()).toMatchObject({ allowed: false, error: 'org-membership-revoked' });
+    expect(await revokedAccess.json()).toMatchObject({ allowed: false, error: 'org-member-required' });
     expect((await w.call(w.bob.token, 'GET', '/v1/members/org-app-access?appSlug=sales-crm')).status).toBe(401);
 
     // 6. Unshare revokes org access even for remaining members
-    const unshareRes = await w.call(w.alice.token, 'DELETE', '/v1/orgs/org-alpha/apps/sales-crm/share');
+    const unshareRes = await w.call(w.alice.token, 'DELETE', `/v1/orgs/${w.alphaId}/apps/sales-crm/share`);
     expect(unshareRes.status).toBe(200);
-    expect((await w.call(w.alice.token, 'GET', '/v1/orgs/org-alpha/apps/sales-crm/access')).status).toBe(401);
+    expect((await w.call(w.alice.token, 'GET', `/v1/orgs/${w.alphaId}/apps/sales-crm/access`)).status).toBe(401);
   });
 
   test('/space/apps HTML and /v1/space/apps JSON show active org shared apps, escape XSS, and preserve personal apps on leave (R3)', async () => {
@@ -136,7 +139,7 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
     await w.call(
       w.alice.token,
       'POST',
-      '/v1/orgs/org-alpha/apps/edu-quiz/share',
+      `/v1/orgs/${w.alphaId}/apps/edu-quiz/share`,
       { title: 'Edu <script>alert(1)</script> Quiz', appUrl: 'https://edu-quiz.example.test' },
     );
 
@@ -148,7 +151,7 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
       orgSharedApps: Array<{ orgId: string; appSlug: string }>;
     };
     expect(bobJson.personalApps.map((a) => a.appSlug)).toEqual(['bob-notes']);
-    expect(bobJson.orgSharedApps.map((a) => `${a.orgId}:${a.appSlug}`)).toEqual(['org-alpha:edu-quiz']);
+    expect(bobJson.orgSharedApps.map((a) => `${a.orgId}:${a.appSlug}`)).toEqual([`${w.alphaId}:edu-quiz`]);
 
     const bobHtmlRes = await w.call(w.bob.token, 'GET', '/space/apps');
     expect(bobHtmlRes.status).toBe(200);
@@ -166,7 +169,7 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
     expect(carolJson.orgSharedApps).toEqual([]);
 
     // After bob leaves org-alpha, orgSharedApps becomes empty while personalApps remain preserved (R3)
-    w.api.setOrgMembership({ orgId: 'org-alpha', memberId: w.bob.profile.id, role: 'member', status: 'revoked' });
+    w.memberStore.removeOrgMember(w.alphaId, w.bob.profile.id);
     const afterLeave = await (await w.call(w.bob.token, 'GET', '/v1/space/apps')).json() as {
       personalApps: Array<{ appSlug: string }>;
       orgSharedApps: unknown[];
@@ -175,12 +178,71 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
     expect(afterLeave.orgSharedApps).toEqual([]);
   });
 
+  for (const migrated of [false, true]) {
+    test(`shared database uses canonical organization IDs (${migrated ? 'migrated' : 'fresh'})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'ent-app-shared-db-'));
+      const dbPath = join(dir, 'members.sqlite');
+      if (migrated) {
+        const legacy = new Database(dbPath);
+        legacy.exec(`
+          CREATE TABLE orgs (org_id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL,
+            created_by TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL);
+          INSERT INTO orgs VALUES ('org_migrated_alpha', 'alpha', 'Alpha', 'legacy', '2025-01-01', 'active');
+        `);
+        legacy.close();
+      }
+      const store = createMemberStore({ path: dbPath });
+      const api = createEnterpriseAppShareApi({ dbPath, memberStore: store, now: () => FIXED_NOW });
+      cleanups.push(() => { api.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+      const alice = store.register(
+        { sub: 'shared-alice', email: 'shared-alice@example.test', emailVerified: true, name: 'Alice' },
+        { consents: { privacy: 'v1', terms: 'v1' } },
+      );
+      const bob = store.register(
+        { sub: 'shared-bob', email: 'shared-bob@example.test', emailVerified: true, name: 'Bob' },
+        { consents: { privacy: 'v1', terms: 'v1' } },
+      );
+      const orgId = migrated ? 'org_migrated_alpha' : store.createOrg({ slug: 'alpha', displayName: 'Alpha', createdBy: alice.id }).id;
+      expect(store.getOrg(orgId)?.id).toBe(orgId);
+      const aliceToken = store.createSession(alice.id, FIXED_ISO).token;
+      const bobToken = store.createSession(bob.id, FIXED_ISO).token;
+      if (migrated) {
+        const legacy = new Database(dbPath);
+        legacy.query('INSERT INTO org_app_memberships VALUES (?, ?, ?, ?, ?)')
+          .run(orgId, bob.id, 'member', 'active', FIXED_ISO);
+        legacy.close();
+      }
+      api.setOrgMembership({ orgId, memberId: alice.id, role: 'org-admin', status: 'active' });
+      api.setOrgMembership({ orgId, memberId: bob.id, role: 'member', status: 'active' });
+      expect(store.listOrgsForMember(bob.id).map(m => m.orgId)).toContain(orgId);
+      const call = (token: string, method: string, path: string, body?: unknown) => api.handle(new Request(`https://apps.example.test${path}`, {
+        method, headers: { cookie: `__Host-elanous_member_session=${token}`, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })) as Promise<Response>;
+      expect((await call(aliceToken, 'POST', `/v1/orgs/${orgId}/apps/shared-app/share`,
+        { title: 'Shared App', appUrl: 'https://shared.example.test' })).status).toBe(200);
+      if (migrated) {
+        api.setOrgMembership({ orgId, memberId: bob.id, role: 'member', status: 'revoked' });
+        expect((await call(bobToken, 'GET', `/v1/orgs/${orgId}/apps/shared-app/access`)).status).toBe(401);
+      }
+      api.setOrgMembership({ orgId, memberId: bob.id, role: 'member', status: 'active' });
+      const access = await call(bobToken, 'GET', `/v1/orgs/${orgId}/apps/shared-app/access`);
+      expect(access.status).toBe(200);
+      expect(await access.json()).toMatchObject({ orgId, allowed: true });
+      const apps = await (await call(bobToken, 'GET', '/v1/space/apps')).json() as { orgSharedApps: Array<{ orgId: string }> };
+      expect(apps.orgSharedApps.map(app => app.orgId)).toEqual([orgId]);
+      api.setOrgMembership({ orgId, memberId: bob.id, role: 'member', status: 'revoked' });
+      expect(store.listOrgsForMember(bob.id)).toEqual([]);
+      expect((await call(bobToken, 'GET', `/v1/orgs/${orgId}/apps/shared-app/access`)).status).toBe(401);
+    });
+  }
+
   test('rejects invalid URLs/keys and lazy route wrapper ignores unrelated paths', async () => {
     const w = createWorld();
     const badUrl = await w.call(
       w.alice.token,
       'POST',
-      '/v1/orgs/org-alpha/apps/xss-app/share',
+      `/v1/orgs/${w.alphaId}/apps/xss-app/share`,
       { title: 'Bad URL', appUrl: 'javascript:alert(1)' },
     );
     expect(badUrl.status).toBe(400);

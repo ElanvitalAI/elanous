@@ -1,0 +1,9 @@
+# GUARDIAN-RES-SPOT-KNOWN (0.4.12 P0 · 대표 12-11 08:4x «수호자 스스로 띄웠는데 스스로 등록 방법을 모르면 큰 문제»).
+# 수호자가 띄운 VM 은 띄우는 순간 RES 의 «알려진 VM» 이고 일 예산에 잡힌다. 판단 근거 = VM 원장(cloud-meter) 한 줄 —
+# 마지막 확정 행이 start 이고 그 source(문)가 아래 owner_sources 중 하나면 수호자 소유. 역할(burst)·호스트 이름 패턴은 보지 않는다.
+# 읽는 곳 = src/res-policy/guardian-vms.ts (RES 순찰: unknown-vm 판정 · vmSpentTodayUsd).
+schema: res-guardian-vms/1
+# VM 원장 행의 source = 그 VM 을 띄운 문. 수호자의 문만 적는다(사람·out-of-band 시작은 여전히 unknown-vm 으로 OP 에 올라간다).
+owner_sources: [guardian-spot, res-graph, res-burst-lease, vm-roster-graph]
+# seat-state 아래 VM 원장 경로(spot-workers.ts meter · cloud-vm.sh 가 쓴다).
+meter_path: OP/cloud-meter.jsonl

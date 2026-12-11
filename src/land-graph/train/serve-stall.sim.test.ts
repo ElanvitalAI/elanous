@@ -3,7 +3,7 @@
 // intake.stall_sec with no train in flight → `train.serve-stall` row → exit hook (live: exit 75 → launchd) → a fresh serve over the
 // same queue file lands every car (0 lost). Healthy loops (slow waits · a long train in flight) never trip it.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyTrainResult } from './body.js';
@@ -145,4 +145,106 @@ test('real worker preserves its parked queue and exits 75 after an infinite awai
     expect(rows.filter(row => row.event === 'train.serve-stall')).toHaveLength(1);
     expect(rows.find(row => row.event === 'train.serve-stall').stage).toBe('unpark');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('synchronous green sweep exceeding stall exits 75 and preserves queue', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'train-scan-'));
+  try {
+    const queuePath = join(dir, 'queue');
+    const ledgerPath = join(dir, 'ledger');
+    const code = `
+      import { writeFileSync, appendFileSync } from 'node:fs';
+      import { serveQueue } from ${JSON.stringify(new URL('./queue.ts', import.meta.url).href)};
+      import { parseLandTrainPolicy } from ${JSON.stringify(new URL('./plan.ts', import.meta.url).href)};
+      const queuePath = ${JSON.stringify(queuePath)}, ledgerPath = ${JSON.stringify(ledgerPath)};
+      writeFileSync(queuePath, '91|memo\\n');
+      const policy = parseLandTrainPolicy(require('node:fs').readFileSync('graphs/policies/land-train.yaml', 'utf8'));
+      policy.intake.stallSec = 0.2;
+      const until = Date.now() + policy.intake.stallSec * 2000;
+      await serveQueue({ queue: { read: () => [{pr: 91, note:'memo'}], take: () => {}, requeue: () => {} },
+        ledger: row => appendFileSync(ledgerPath, JSON.stringify(row) + '\\n'),
+        greenIntake: async () => { while (Date.now() < until) {} },
+        resolve: async () => ({cars: [], skipped: []}), runTrain: async () => { throw Error('unexpected'); },
+        wait: async () => {}, stop: () => true }, policy);
+    `;
+    const child = Bun.spawnSync({ cmd: [process.execPath, '-e', code], timeout: 5000, stdout: 'pipe', stderr: 'pipe' });
+    expect(child.exitCode).toBe(75);
+    expect(readFileSync(queuePath, 'utf8')).toBe('91|memo\n');
+    expect(readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.event === 'train.serve-stall')).toHaveLength(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('watchdog interrupts a synchronous green sweep before it returns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'train-scan-live-'));
+  const ledgerPath = join(dir, 'ledger');
+  const queuePath = join(dir, 'queue');
+  const version = 'fixture';
+  const entryDir = join(dir, 'versions', version, 'node_modules', 'elanous', 'src', 'land-graph', 'train');
+  mkdirSync(entryDir, { recursive: true });
+  const entry = join(entryDir, 'upgrade-worker.ts');
+  writeFileSync(queuePath, '91|memo\n');
+  const code = `
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    import { serveQueue } from ${JSON.stringify(new URL('./queue.ts', import.meta.url).href)};
+    import { superviseTrainServe, trainWorker } from ${JSON.stringify(new URL('./upgrade-handoff.ts', import.meta.url).href)};
+    import { parseLandTrainPolicy } from ${JSON.stringify(new URL('./plan.ts', import.meta.url).href)};
+    const policy = parseLandTrainPolicy(readFileSync('graphs/policies/land-train.yaml', 'utf8'));
+    policy.intake.stallSec = ${fast.intake.stallSec};
+    const ledger = row => appendFileSync(${JSON.stringify(ledgerPath)}, JSON.stringify(row) + '\\n');
+    if (!process.send) {
+      process.exit(await superviseTrainServe({ lock: ${JSON.stringify(queuePath + '.serve.lk')},
+        versions: ${JSON.stringify(join(dir, 'versions'))}, runningDir: ${JSON.stringify(version)}, runningId: ${JSON.stringify(version)},
+        args: [], startupTimeoutMs: 5000, handoffTimeoutMs: 5000, preserveCleanExit: true, stallSec: policy.intake.stallSec,
+        requeueStalled: back => { if (back.length) writeFileSync(${JSON.stringify(queuePath)}, back.map(l => l.pr + '|' + l.note).join('\\n') + '\\n'); }, ledger }));
+    }
+    const handoff = trainWorker({ identity: ${JSON.stringify(version)}, installed: () => undefined, retryMs: 1000, ledger });
+    await handoff.ready;
+    let sweeps = 0;
+    const car = { pr: 91, head: 'abc123', files: ['a.ts'], changedLines: 1, priorRefusals: 0, receipt: 'GREEN', reviewCleared: true };
+    await serveQueue({ handoff,
+      queue: { read: () => readFileSync(${JSON.stringify(queuePath)}, 'utf8').trim() ? [{ pr: 91, note: 'memo' }] : [],
+        take: () => writeFileSync(${JSON.stringify(queuePath)}, ''),
+        requeue: back => { if (back.length) writeFileSync(${JSON.stringify(queuePath)}, back.map(l => l.pr + '|' + l.note).join('\\n') + '\\n'); } }, ledger,
+      greenIntake: async () => {
+        if (process.env.FIXTURE_FAST) { const end = Date.now() + policy.intake.stallSec * 500; while (Date.now() < end) {} return; }
+        if (++sweeps > (process.env.FIXTURE_SECOND ? 1 : 3)) { const end = Date.now() + policy.intake.stallSec * 10000; while (Date.now() < end) {} }
+      },
+      resolve: async () => ({ cars: [car], skipped: [] }),
+      runTrain: async () => ({ status: 'done', landed: [], culprits: [], refused: [], sentBack: [{ pr: 91, why: 'review', park: { head: car.head } }], rounds: 1, checks: [] }),
+      wait: async () => {}, stop: () => Boolean(process.env.FIXTURE_FAST),
+    }, policy);
+    if (process.env.FIXTURE_FAST) await new Promise(resolve => setTimeout(resolve, policy.intake.stallSec * 1500));
+    process.exit(0);
+  `;
+  writeFileSync(entry, code);
+  const healthy = Bun.spawn([process.execPath, entry], { env: { ...process.env, FIXTURE_FAST: '1' }, stdout: 'pipe', stderr: 'pipe' });
+  const healthyExit = await healthy.exited;
+  if (healthyExit !== 0) throw new Error(`healthy exit ${healthyExit}: ${await new Response(healthy.stderr).text()} ledger=${readFileSync(ledgerPath, 'utf8')}`);
+  expect(healthyExit).toBe(0);
+  expect(readFileSync(queuePath, 'utf8')).toBe('91|memo · parked: review\n');
+  expect(readFileSync(ledgerPath, 'utf8')).not.toContain('train.serve-stall');
+  writeFileSync(queuePath, '91|memo\n');
+  writeFileSync(ledgerPath, '');
+  const second = Bun.spawn([process.execPath, entry], { env: { ...process.env, FIXTURE_SECOND: '1' }, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    const secondExit = await Promise.race([second.exited, sleep(fast.intake.stallSec! * 5000).then(() => null)]);
+    expect(secondExit).toBe(75);
+    expect(readFileSync(queuePath, 'utf8')).toBe('91|memo\n');
+    expect(readFileSync(ledgerPath, 'utf8').split('\n').filter(line => line.includes('train.serve-stall'))).toHaveLength(1);
+  } finally { second.kill(); await second.exited; }
+  writeFileSync(ledgerPath, '');
+  const child = Bun.spawn([process.execPath, entry], { stdout: 'pipe', stderr: 'pipe' });
+  try {
+    const exit = await Promise.race([child.exited, sleep(fast.intake.stallSec! * 5000).then(() => null)]);
+    if (exit !== 75) throw new Error(`exit ${exit} · queue ${readFileSync(queuePath, 'utf8')} · ledger ${readFileSync(ledgerPath, 'utf8')}`);
+    expect(exit).toBe(75);
+    expect(readFileSync(queuePath, 'utf8')).toContain('91|memo');
+    const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.filter(row => row.event === 'train.serve-stall')).toHaveLength(1);
+    expect(rows.find(row => row.event === 'train.serve-stall').requeued).toEqual([]);
+  } finally {
+    child.kill();
+    await child.exited;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

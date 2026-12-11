@@ -145,3 +145,30 @@ describe('fleet infra failure — no attempt spent', () => {
     }
   });
 });
+
+// LAUNCH-REFUSED-REWRITE (12-12 02:3x KST): LAND-REPAIR-45409 was written 16:34Z without ## CONTRACT; the autopsy retried the SAME
+// stored text (status verified) 3× → the launch lint refused it 3× → carded. A refused text is rewritten (routed, goal dropped).
+describe('fleet autopsy — a launch-refused goal is rewritten, not re-launched', () => {
+  const refused = 'mission startup failed before receipt: PrinciplesRefusedError: principles-lint core-edge-proof @launch · mission run: Add one ## CONTRACT section with fenced YAML';
+  test('launch-contract-refused → routed · stored goal and brain dropped · attempt spent', () => {
+    const d = deps({ goals: { R: goal('LAND-REPAIR-45409', { id: 'LAND-REPAIR-45409', status: 'autopsy', attempts: 1, host: 'msb1', summary: refused, brain: 'llm' }) } }, T0);
+    // the ledger key is the goal id
+    const l0 = readLedger(d); l0.goals['LAND-REPAIR-45409'] = l0.goals.R!; delete l0.goals.R;
+    writeFileSync(join(d.dir, 'ledger.json'), JSON.stringify(l0));
+    expect(nodeAutopsy(d).decided).toEqual({ 'LAND-REPAIR-45409': 'launch-contract-refused→routed' });
+    const g = readLedger(d).goals['LAND-REPAIR-45409']!;
+    expect(g).toMatchObject({ status: 'routed', attempts: 2, cls: 'launch-contract-refused' });
+    expect(g.goal).toBeUndefined();
+    expect(g.brain).toBeUndefined();
+  });
+  test('edge: a retry class whose text was not refused keeps its text and goes straight back to verified', () => {
+    const d = deps({ goals: { A: goal('A', { status: 'autopsy', attempts: 1, host: 'aws2', summary: 'Error: agent exited with code 1: max turns' }) } }, T0);
+    expect(nodeAutopsy(d).decided).toEqual({ A: 'relay-max-turns→verified' });
+    expect(readLedger(d).goals.A).toMatchObject({ status: 'verified', attempts: 2, goal: 'goal A' });
+  });
+  test('edge: retries spent → still a card (the rewrite never bypasses retry_max)', () => {
+    const d = deps({ goals: { A: goal('A', { status: 'autopsy', attempts: policy.placement.retryMax, host: 'aws2', summary: refused }) } }, T0);
+    nodeAutopsy(d);
+    expect(readLedger(d).goals.A!.status).not.toBe('routed');
+  });
+});

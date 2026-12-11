@@ -16,16 +16,103 @@ import {
   readDesiredRecord,
   rollbackDesiredSha,
 } from '../kit/stage-ledger/rail-desired.js';
-import type { HostInstallCall, HostInstallOutcome } from '../kit/stage-ledger/rail-desired.js';
+import type { HostInstallCall } from '../kit/stage-ledger/rail-desired.js';
+import type { RailInstallOutcome } from '../kit/stage-ledger/rail-world-install.js';
 import type { ResourceFacts } from '../kit/resource-facts/types.js';
 import type { RailEnv, RailSeams } from '../kit/stage-ledger/rail-live.js';
 import { hostsByTag } from '../kit/resource-facts/route.js';
 import { tryHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { checkIncidentFreeze } from '../ops/incident-mode.js';
 
+/** Compare the merge commit to the active install record, which may name an abbreviated SHA. */
+export function installedRepairCommit(repo: string, mergeSha: string, installedSha: string | null): boolean {
+  if (!isValidCommitSha(mergeSha) || !installedSha || !/^[a-f0-9]{7,40}$/iu.test(installedSha)) return false;
+  const { runGitCommand } = require('../git-fs/runner.js') as typeof import('../git-fs/runner.js');
+  return runGitCommand(repo, ['merge-base', '--is-ancestor', normalizeCommitSha(mergeSha), installedSha.toLowerCase()]).status === 0;
+}
+
+interface RailLanding {
+  readonly title?: unknown;
+  readonly labels?: unknown;
+  readonly body?: unknown;
+  readonly baseRefName?: unknown;
+  readonly mergedAt?: unknown;
+  readonly mergeCommit?: unknown;
+}
+
+/** Called on an authoritative post-merge receipt, including when GitHub merged after a nonzero exit. */
+export async function pullRailForLanding(pr: number, receipt: RailLanding, cwd: string, deps: {
+  emit?: (args: readonly string[]) => boolean;
+  launch?: (args: readonly string[]) => Promise<void>;
+} = {}): Promise<boolean> {
+  const sha = (receipt.mergeCommit as { oid?: unknown } | null)?.oid;
+  if (receipt.baseRefName !== 'main' || typeof receipt.mergedAt !== 'string' ||
+      !Number.isFinite(Date.parse(receipt.mergedAt)) || typeof sha !== 'string' || !isValidCommitSha(sha)) return false;
+  const title = typeof receipt.title === 'string' ? receipt.title : '';
+  const labels = Array.isArray(receipt.labels) ? receipt.labels.flatMap(label =>
+    typeof label?.name === 'string' ? [label.name as string] : []) : [];
+  const repair = /^RLA-GATE-REPAIR [^ ]+ /u.test(title);
+  if (!repair) {
+    const { loadLandTrainPolicyFile } = await import('../land-graph/train/live.js');
+    const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
+    const priority = parseLandTrainPolicy(loadLandTrainPolicyFile()).decide?.p0Pattern;
+    if (!priority) return false;
+    if (![title, ...labels].some(text => priority.test(text))) {
+      const { readBoardPointer } = await import('../ops-dashboard/current-version.js');
+      const version = readBoardPointer();
+      if (!version) return false;
+      const { listChecklist } = await import('../release-loop/checklist.js');
+      const { cellRefs } = await import('../land-graph/cell-link.js');
+      const items = listChecklist(version).items;
+      const body = typeof receipt.body === 'string' ? receipt.body : '';
+      const { found } = cellRefs({ title, body }, items);
+      if (!items.some(item => item.priority && priority.test(item.priority) && found.some(cell => cell.id === item.id))) return false;
+    }
+  }
+  const why = `${repair ? 'release-loop repair' : 'P0 landing'} #${pr}`;
+  const mergeSha = normalizeCommitSha(sha);
+  const args = ['loop', 'trigger', 'emit', 'rail.now', '--data', `pr=${pr}`, `mergeSha=${mergeSha}`, `why=${why}`, '--json'];
+  const matchedLiveTrigger = deps.emit ? deps.emit(args) : await emitLandingRail(args, cwd);
+  if (!matchedLiveTrigger) {
+    // The regular rail can still be owned by the legacy schedule. Launch the same graph's on-demand
+    // door without registering another schedule or waiting for the graph's cutover.
+    const { findGraphFile } = await import('../graph-runner/graph-file-lookup.js');
+    const file = findGraphFile('rail');
+    if (!file) throw new Error('rail graph definition unavailable');
+    const argv = ['graph', 'run', file, '--launch-key', `rail-landing:${mergeSha}`,
+      '--input', JSON.stringify({ why, actor: 'pr.land', mergeSha })];
+    if (deps.launch) await deps.launch(argv);
+    else {
+      const { spawnElanous } = await import('../instance/spawn-elanous.js');
+      const child = spawnElanous(argv, { cwd, detached: true, stdio: 'ignore' });
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', () => { child.unref(); resolve(); });
+      });
+    }
+  }
+  return true;
+}
+
+async function emitLandingRail(args: readonly string[], cwd: string): Promise<boolean> {
+  const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+  const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
+  const { triggerRegistryPath } = await import('../loops/trigger-ledger-read.js');
+  const { Database } = await import('bun:sqlite');
+  const stateDir = effectiveInstanceRoot();
+  const result = spawnElanousSync(args, { cwd, stateDir, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(String(result.stderr || result.error || 'rail trigger emit failed').trim());
+  const emitted = JSON.parse(String(result.stdout)) as { ticked?: string[] };
+  if (!emitted.ticked?.includes('rail')) return false;
+  const db = new Database(triggerRegistryPath(stateDir), { readonly: true });
+  try {
+    return db.query("SELECT 1 FROM graph_trigger_registry WHERE graph_id = 'rail' AND stage = 'live'").get() !== null;
+  } finally { db.close(); }
+}
+
 export interface RailLedgerCliDeps extends RailSeams {
   readonly readWorldFacts?: () => ResourceFacts;
-  readonly installHost?: (call: HostInstallCall) => Promise<HostInstallOutcome>;
+  readonly installHost?: (call: HostInstallCall) => Promise<RailInstallOutcome>;
   readonly railAllowed?: () => boolean;
   readonly out?: (line: string) => void;
   readonly err?: (line: string) => void;
@@ -227,8 +314,13 @@ export async function railLedgerRun(
           worldInstall.install({ host, sha, env: installEnv })));
         const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
         let failed = 0;
+        const patches: { host: string; patchPath: string }[] = [];
         for (const [index, result] of results.entries()) {
           const host = worldInstall.hosts[index]!;
+          if (result.status === 'fulfilled' && result.value.patchPath) {
+            patches.push({ host, patchPath: result.value.patchPath });
+            out(`${host}: saved dirty checkout patch=${result.value.patchPath}`);
+          }
           if (result.status === 'fulfilled' && result.value.ok && result.value.installedSha === sha) {
             out(`${host}: installed=${sha}`);
           } else {
@@ -237,7 +329,7 @@ export async function railLedgerRun(
           }
         }
         const rc = failed ? 1 : 0;
-        return { value: rc, rc, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}` };
+        return { value: rc, rc, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}`, ...(patches.length ? { patchPaths: patches } : {}) };
       }
       const rc = spawn(argv, { ...childEnv, ELANOUS_STAGE_REQUEST: id });
       return { value: rc, rc, detail: argv.join(' ').slice(0, 300) };

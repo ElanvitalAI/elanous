@@ -34,7 +34,7 @@ test('test launcher fetches the tree and uses isolated host credentials', () => 
   expect(script).toContain('git -C "$REPO" fetch --quiet --no-tags');
   expect(script).toContain('STATE="$STATES/"\'rtu-test-2ff4f637ccfa-run-1\'');
   expect(script).toContain('config sync-test --state-dir "$STATE"');
-  expect(script).toContain("trap 'rm -rf \"$STATE\"' EXIT");
+  expect(script).toContain("trap 'drop_state \"$STATE\"' EXIT");
 });
 
 test('offline worker redispatches the same universe and records a fetch failure', async () => {

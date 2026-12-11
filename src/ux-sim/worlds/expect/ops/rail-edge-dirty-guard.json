@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-EDGE-DIRTY-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-11 RAIL-EDGE-DIRTY-GUARD",
+      "reason": "The rail device preserves tracked changes before installation and refuses hand work in the dedicated checkout."
+    }
+  }
+}

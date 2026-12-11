@@ -797,3 +797,76 @@ test('SPOT-OD-FALLBACK-ERROR-EMPTY-1: reproduces missing failure error on on-dem
     else process.env.ELANOUS_SPOT_ACTUATOR = prevActuator;
   }
 });
+
+test('SPOT-RETIRE-ALL-DUE: a retire decision ends every retire the guard allowed this tick · a busy spot and a manual host stay one', async () => {
+  const root = tmp(); const p = loadSpotPolicy(); const offerId = p.offers[0]!.id;
+  const row = (host: string) => ({ ...worker(host, 'ready', '2026-12-15T00:00:00Z'), offerId, instanceId: `i-${host}` });
+  saveFleet({ root, now: NOW }, { ...emptyFleet(), workers: [row('spot-a'), row('spot-b'), row('spot-c'), row('spot-busy')] });
+  const dir = join(root, 'spot-workers');
+  writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ ts: NOW.toISOString(), candidates: [
+    { action: 'retire', host: 'spot-a', allowed: true, why: 'idle 31/30분' }, { action: 'retire', host: 'spot-b', allowed: true, why: 'idle 31/30분' },
+    { action: 'retire', host: 'spot-c', allowed: true, why: 'idle 31/30분' }, { action: 'launch', host: null, allowed: false, deny: 'runaway', why: 'want 0' }] }));
+  writeFileSync(join(dir, 'decision.json'), JSON.stringify({ ts: NOW.toISOString(), choice: 'retire', host: 'spot-a', decidedBy: 'jev' }));
+  const terminated: string[] = [];
+  const deps = { root, now: NOW, policy: p, facts: { register() {}, retire() {} }, meter() {},
+    spot: (step: string, host: string) => { if (step === 'terminate') terminated.push(host); return { status: 0, stdout: '{}', stderr: '' }; } } as unknown as SpotDeps;
+  expect((await runSpotNode('retire', deps)).done).toEqual(expect.arrayContaining(['spot-a', 'spot-b', 'spot-c']));
+  expect(terminated.sort()).toEqual(['spot-a', 'spot-b', 'spot-c']);
+  expect(loadFleet(root).workers.map(w => `${w.host}:${w.state}`)).toEqual(['spot-a:retired', 'spot-b:retired', 'spot-c:retired', 'spot-busy:ready']);
+  // drill-retire <host> (a person's manual door) still ends only that host
+  const root2 = tmp(); saveFleet({ root: root2, now: NOW }, { ...emptyFleet(), workers: [row('spot-a'), row('spot-b')] });
+  mkdirSync(join(root2, 'spot-workers'), { recursive: true });
+  writeFileSync(join(root2, 'spot-workers', 'candidates.json'), JSON.stringify({ ts: NOW.toISOString(), candidates: [{ action: 'retire', host: 'spot-b', allowed: true, why: 'idle' }] }));
+  writeFileSync(join(root2, 'spot-workers', 'decision.json'), JSON.stringify({ ts: NOW.toISOString(), choice: 'retire', host: 'spot-b' }));
+  const { runDrill } = await import('./spot-workers');
+  terminated.length = 0;
+  await runDrill('drill-retire', { ...deps, root: root2 } as SpotDeps, 'spot-a');
+  expect(terminated).toEqual(['spot-a']);
+});
+
+test('SPOT-ZOMBIE-BUSY: a spot running a capsule is not a zombie — absent from the registry ⊕ placed batch or load keeps it · a quiet one still retires', () => {
+  const p = loadSpotPolicy();
+  expect(p.fleet.zombieBusyLoadPerCpu).toBeGreaterThan(0); expect(p.fleet.zombieRespectPlaced).toBe(true);
+  const fleet = () => ({ ...emptyFleet(), workers: [worker('spot-capsule', 'ready', '2026-12-15T00:00:00Z'), worker('spot-hot', 'ready', '2026-12-15T00:00:00Z'), worker('spot-quiet', 'ready', '2026-12-15T00:00:00Z')] });
+  // 12-11 22:49 live: load 15 on 8 vCPU failed the lease probes → registry reflex retire → «zombie» → terminated mid-capsule
+  const f = facts({ worldHosts: ['msb1'], load: { 'spot-capsule': 0.01, 'spot-hot': 1.9, 'spot-quiet': 0.01 }, placed: { 'spot-capsule': 1 } });
+  const c = guardSpot(fleet(), f as never, p, NOW).filter(x => x.action === 'retire');
+  expect(c.filter(x => x.allowed).map(x => x.host)).toEqual(['spot-quiet']);
+  expect(c.filter(x => !x.allowed).map(x => `${x.host}:${x.deny}`)).toEqual(['spot-capsule:zombie but busy (placed 1) — kept', 'spot-hot:zombie but busy (load/cpu 1.90) — kept']);
+  // Terra #45364 must-fix: quiet must be observed — an unread conductor ledger or load sample holds the kill
+  expect(guardSpot(fleet(), facts({ worldHosts: [], load: { 'spot-capsule': 0.01, 'spot-hot': 0.01 }, placed: null }) as never, p, NOW).filter(x => x.action === 'retire').map(x => `${x.host}:${x.allowed}:${x.deny ?? ''}`))
+    .toEqual(['spot-capsule:false:zombie but unobserved (conductor ledger unread) — kept', 'spot-hot:false:zombie but unobserved (conductor ledger unread) — kept', 'spot-quiet:false:zombie but unobserved (conductor ledger unread · load unread) — kept']);
+  expect(guardSpot(fleet(), facts({ worldHosts: [], load: {}, placed: {} }) as never, p, NOW).filter(x => x.action === 'retire' && x.allowed)).toEqual([]);
+  // the registry knows them all → no zombie call at all
+  expect(guardSpot(fleet(), facts({ worldHosts: ['spot-capsule', 'spot-hot', 'spot-quiet'], load: { 'spot-capsule': 0.5, 'spot-hot': 1.9, 'spot-quiet': 0.5 } }) as never, p, NOW).filter(x => x.action === 'retire')).toEqual([]);
+  // past max_life_h a busy zombie still ends (SPOT-LIFE-RETIRE-BUSY stands)
+  const oldFleet = { ...emptyFleet(), workers: [worker('spot-capsule', 'ready', '2026-12-14T00:00:00Z')] };
+  expect(guardSpot(oldFleet, facts({ worldHosts: [], load: { 'spot-capsule': 1.9 }, placed: { 'spot-capsule': 1 } }) as never, p, NOW).filter(x => x.action === 'retire' && x.allowed).map(x => x.host)).toEqual(['spot-capsule']);
+});
+
+test('SPOT-IDLE-NO-PLACEMENT: a spot with no batch and no desk job is idle whatever its housekeeping load · unread ledgers keep the load rule', () => {
+  const p = loadSpotPolicy();
+  expect(p.fleet.idleWhenUnplaced).toBe(true);
+  // 12-11 23:57 live: 7 spots launched 23:18 · 0 conductor batches ⊕ 0 desk jobs · rail self-update / bun install lifted every load to 1
+  const three = () => {
+    const f = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z'), worker('spot-c', 'ready', '2026-12-15T00:20:00Z')] };
+    f.workers.forEach(w => { (w as { idleSince?: string }).idleSince = '2026-12-14T23:00:00Z'; });
+    return f;
+  };
+  const busyLoad = { 'spot-a': 1, 'spot-b': 1, 'spot-c': 1 };
+  const retired = (over: Record<string, unknown>, pol = p) => guardSpot(three(), facts({ load: busyLoad, ...over }) as never, pol, NOW).filter(c => c.action === 'retire' && c.allowed).map(c => c.host);
+  // before: load 1 everywhere → nobody idle
+  expect(retired({}, { ...p, fleet: { ...p.fleet, idleWhenUnplaced: false } })).toEqual([]);
+  // after: both ledgers read and empty → the idle clock runs → one above the floor retires, the reason names it
+  expect(retired({ placed: {}, desk: {} })).toEqual(['spot-a']);
+  expect(guardSpot(three(), facts({ load: busyLoad, placed: {}, desk: {} }) as never, p, NOW).find(c => c.action === 'retire')?.why).toContain('no batch · no desk job');
+  // a placed batch or a running desk job keeps that spot — the next unplaced one goes
+  expect(retired({ placed: { 'spot-a': 1 }, desk: {} })).toEqual(['spot-b']);
+  expect(retired({ placed: {}, desk: { 'spot-a': 2, 'spot-b': 1 } })).toEqual(['spot-c']);
+  // fail closed: an unread conductor ledger or desk ledger leaves the load-only rule (load 1 = busy)
+  expect(retired({ placed: null, desk: {} })).toEqual([]);
+  expect(retired({ placed: {}, desk: null })).toEqual([]);
+  // a lease always keeps the spot
+  expect(guardSpot(three(), facts({ load: busyLoad, placed: {}, desk: {}, leases: ['spot-a', 'spot-b', 'spot-c'].map(h => ({ id: `L-${h}`, host: h, state: 'active', endsAt: '2026-12-16T00:00:00Z' })) }) as never, p, NOW)
+    .filter(c => c.action === 'retire' && c.allowed)).toEqual([]);
+});

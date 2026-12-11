@@ -1011,7 +1011,9 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
             storeGateDeps(store, deps.divertedRoot ?? divertedRootForStore(store.storePath)));
           if (gate.action !== 'post') return null;
           // CLAUDE-OP-PROXY-LANE — the gate owns the `lane:proxy` ref (stamped on a lane post · dropped from any other).
-          Object.assign(envelope, { kind: gate.envelope.kind, needsAck: gate.envelope.needsAck, refs: gate.envelope.refs });
+          Object.assign(envelope, { kind: gate.envelope.kind, needsAck: gate.envelope.needsAck, refs: gate.envelope.refs,
+            // PRESCRIPTION-TO-OWNER-KPI ②: the gate's reply duty may set the intent ⊕ a default deadline
+            ...(gate.envelope.intent !== undefined ? { intent: gate.envelope.intent } : {}), ...(gate.envelope.deadlineAt !== undefined ? { deadlineAt: gate.envelope.deadlineAt } : {}) });
           const laneCancel = gate.laneCancel;
           const laneCommit = gate.laneCommit;
           try { const row = store.post(envelope, { dedupe: opts.dedupe !== false, attemptToken }); laneCommit?.(); return row; }

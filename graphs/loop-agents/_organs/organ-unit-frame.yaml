@@ -1,0 +1,27 @@
+# Elan organ — the weave unit frame (WEAVE-ORGAN-NODE · 내부 문서 `WEAVE-DYNAMIC-ELAN` §3c · §6).
+# A weave node `kind: subgraph · call: organ:<id>@^<boundary_major>` resolves to this one-node component unit
+# (src/graph-runner/runner/organ-unit.ts resolveOrganUnit): the entry node runs the in-process handler that drives the live organ
+# over organ.yaml `boundary.inputs`, and its outcome (organ.yaml `boundary.exits`) routes to the terminal of the same name.
+# The resolver fills: graph_id (graph_id_prefix ⊕ organ id) · the entry node's `input` (organ id ⊕ organ.yaml path). Node names,
+# exits, the contract and the numbers live here — the TS reads these words, never names of its own.
+boundary_major: 1                # the organ boundary contract a weave may call (organ:<id>@1 · @^1)
+tick_every_ms: 15000             # the live organ tick period while its Elans run (= eln elan organs --run)
+graph_id_prefix: organ-unit-
+version: 1
+entry_node: organ
+terminal_nodes: [done, needs-human, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, needs-human, failed]
+nodes:
+  - node_id: organ
+    kind: agent
+    recipe: 'handler:organ-unit'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: organ, on: outcome, map: { done: done, needs-human: needs-human, failed: failed } }

@@ -164,6 +164,18 @@ intake:
   # only in memory go back to the queue file (the upgrade-restart requeue) · exit 75 → launchd KeepAlive restarts the serve. A healthy
   # tick beats at least every idle_sec (max quiet gap 12-09: 466 s) · 0 = off.
   stall_sec: 900
+  # TRAIN-STALE-PR-EVICT (12-11 OP 처분 규칙 · 근거 seat-state OP evidence 20261211/brd-triage-24.md: 옛 PR 42xxx~44xxx 가 같은 사유로
+  # 매시 거절 상위 · 같은 head 재게이트): one PR refused min_refusals× for ONE reason code inside window_h (land ledger decision/refuse ⊕
+  # train loop-backoff ⊕ non-hold park) whose head's last commit is min_age_days+ old leaves the queue (`train.stale-evict`) → one row in
+  # <stateRoot>/land-graph/<disposition_file> ⊕ one card to owner. The green intake never re-admits that PR@head; a new head re-enters.
+  # Unknown commit age = never evicted. Remove the block = off (the old retry loop).
+  stale_evict:
+    min_refusals: 3
+    min_age_days: 7
+    window_h: 24
+    every_min: 15
+    owner: BRD
+    disposition_file: brd-disposition.jsonl
 
 # LAND-LOCK-MERGE-ONLY ⊕ DIRECT-LAND-GRAPH-UNIFY (대표 12-10 23:4x «30 목표에 턱없이 부족» · 12-11 00:1x «착지 실행은 그래프 러너로»): the
 # single-writer lock wrapped the whole land command (name-diff ×2 · fetch · stale-base guard · squash message · merge) → every lane

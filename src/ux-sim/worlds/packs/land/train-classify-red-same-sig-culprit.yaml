@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-CLASSIFY-RED-SAME-SIG-CULPRIT
+    module: src/ux-sim/sim-world/land/train-classify-red-same-sig-culprit.ts
+fixture:
+  testTimeoutMs: 60000
+  seeds: [1, 2, 3]
+  pr: 7001
+  changedLines: 12
+  carFile: src/feature/new.ts
+  failingFile: test/rules-contract.test.ts
+  signature: 'RATCHET_TEST (fail) whole-tree contract'
+  retrySignature: 'RATCHET_TEST (fail) another whole-tree contract'
+  hosts: [sim-first, sim-next]

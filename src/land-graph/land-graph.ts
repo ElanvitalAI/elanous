@@ -2498,9 +2498,10 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         {
           board: rr.board,
           prStatus: async (pr) => {
-            if (landedPrs.has(pr) || out.landed.includes(pr)) return { state: 'MERGED' };
+            const landed = landedPrs.has(pr) || out.landed.includes(pr);
+            if (landed && !rr.prStatus) return { state: 'MERGED' };
             const listed = currentPrs.get(pr);
-            if (listed?.state === 'OPEN') {
+            if (!landed && listed?.state === 'OPEN') {
               if (closedPrs.delete(pr)) cacheChanged = true;
               return { state: 'OPEN' };
             }

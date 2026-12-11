@@ -42,6 +42,27 @@ test('GREEN intake uses the configured queue and creates exactly one line across
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('GREEN intake preserves an existing P0 car while admitting ordinary cars as P1', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-p0-'));
+  try {
+    const dir = join(root, 'GREEN');
+    const queue = fileQueueStore(join(root, 'lane.queue'));
+    const head = 'a'.repeat(40);
+    const at = Date.UTC(2026, 11, 7);
+    const facts = new Map([1, 2].map(pr => [pr, { head, state: 'OPEN', draft: false, roundCap: false }]));
+    queue.transact(() => `1|p0 head=${'b'.repeat(12)}\n`);
+    for (const pr of facts.keys()) {
+      const receipt = `${pr}-${head.slice(0, 12)}-fixture`;
+      writePregateReceipt(join(dir, receipt), { pr, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      utimesSync(join(dir, receipt, 'receipt.json'), at / 1000, at / 1000);
+    }
+    await createGreenIntake({ dir, queue, ledger: () => {}, ledgerFile: join(root, 'train.jsonl'), now: () => at,
+      facts: async () => facts, readCurrent: pr => facts.get(pr) }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 }).sweep();
+    expect(queue.snapshot()).toContain(`1|p0 green-intake head=${head.slice(0, 12)} receipt=1-${head.slice(0, 12)}-fixture`);
+    expect(queue.snapshot()).toContain(`2|p1 green-intake head=${head.slice(0, 12)} receipt=2-${head.slice(0, 12)}-fixture`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('GREEN intake retries provisional skips and rechecks the current PR outside the queue lock', async () => {
   const root = mkdtempSync(join(tmpdir(), 'green-intake-'));
   try {

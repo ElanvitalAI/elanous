@@ -1,13 +1,45 @@
 // ROOMS-SLACK-LIKE — reactions as events (and as agent feedback), edit/delete own line, topic, pins, @here, rev long-poll.
 // Expectations are literals (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRoomLedger, type RoomPrincipal } from './room-ledger.js';
 import { createRoomRouter, renderTurnPrompt, type RoomResponder } from './room-mention-route.js';
 import { readRoomsPolicy } from './room-policy.js';
 import { createRoomsApi } from './rooms-api.js';
+import * as slackChannel from '../slack/slack-channel.js';
+import { openTriggerRegistry, registerTrigger, triggerDeclDefaults } from '../loops/trigger-registry.js';
+import { listGraphRuns } from '../graph-runner/runner.js';
+
+test('Slack ingress dispatches a declared registered graph once', async () => {
+  const { dispatchSlackGraphEvent } = slackChannel;
+  expect(typeof dispatchSlackGraphEvent).toBe('function');
+  const root = mkdtempSync(join(tmpdir(), 'slack-trigger-'));
+  const file = join(root, 'graph.yaml');
+  writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+  writeFileSync(file, 'graph_id: slack-fixture\nversion: 1\nentry_node: done\nterminal_nodes: [done]\nnodes:\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges: []\nloop:\n  trigger:\n    events: [surface.slack.message]\n'); // graph schema: src/graph-runner/graph-events.test.ts
+  const db = openTriggerRegistry(root);
+  registerTrigger(db, { graphId: 'slack-fixture', file, owner: 'SIM', cron: '* * * * *', goal: { kind: 'ledger-line', path: '{stateRoot}/absent', contains: 'done' }, ...triggerDeclDefaults() });
+  db.close();
+  const msg = { teamId: 'team', channel: 'channel', user: 'user', text: 'hello', ts: '123.456', isDm: true, conversation: '' };
+  await dispatchSlackGraphEvent(msg, root);
+  await dispatchSlackGraphEvent(msg, root);
+  await dispatchSlackGraphEvent({ ...msg, text: ' ' }, root);
+  expect(listGraphRuns(root).runs.filter(run => run.graphId === 'slack-fixture')).toHaveLength(1);
+});
+
+test('Slack message becomes a stable graph trigger event', () => {
+  const { slackGraphEvent } = slackChannel;
+  expect(typeof slackGraphEvent).toBe('function');
+  expect(slackGraphEvent({ teamId: 'team', channel: 'channel', user: 'user', text: 'hello', ts: '123.456', isDm: true, conversation: '' }, '2026-12-11T00:00:00.000Z')).toEqual({
+    eventId: 'slack:team:channel:123.456',
+    dedupeKey: 'slack:team:channel:123.456',
+    type: 'surface.slack.message',
+    at: '2026-12-11T00:00:00.000Z',
+    payload: { teamId: 'team', channel: 'channel', user: 'user', text: 'hello', ts: '123.456', isDm: true, conversation: '' },
+  });
+});
 
 const policy = readRoomsPolicy();
 const alice: RoomPrincipal = { kind: 'human', address: 'human:alice', name: 'Alice', spaces: ['org:acme'] };

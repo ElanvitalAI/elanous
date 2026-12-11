@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-ONDEMAND-JUSTIFY-PROOF": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-ONDEMAND-JUSTIFY",
+      "reason": "The live guardian facts node records daily keep and drain proposals in the world ledger, exempts service VMs, and issues no cloud actions."
+    }
+  }
+}

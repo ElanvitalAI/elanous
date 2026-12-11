@@ -949,7 +949,6 @@ import {
   cleanupDashboardWorktreeSessions,
   createDashboardPlanModeHandoff,
 } from './plan-mode-runtime-boot.js';
-import { bootDashboardShellRunner } from '../surface/shell-runner-boot.js';
 import { bootDashboardWidgetInspector } from './widget-inspector-boot.js';
 import { bootDashboardWidgetTools } from './widget-tools-boot.js';
 import { bootDashboardViewTools } from './view-tools-boot.js';
@@ -3947,39 +3946,38 @@ Mode- and sync-specific instructions are injected per-turn when relevant — do 
     setBashRuntimeDeps({});
 
     // ShellRunner registry tracks handles; file capture runs inline/bg commands.
+    // CLASSIC-DEL-LEAF-2-3 — the surface boot shim is retired; this call site
+    // inlines the same registry, capture, and rollup wiring.
     {
       const { initShellRegistry } = await import('../shell-runner/registry.js');
       const { createFileCaptureEngine } = await import('../shell-runner/file-engine.js');
       const { setShellRunnerDeps } = await import('../shell-runner/dispatch.js');
       const { createBackgroundSurface } = await import('../shell-runner/background-surface.js');
-      // The boot seam types the registry as the opaque `ShellRegistryLike`
-      // stub (decoupling), while the real `wireShellRunnerSurface` takes a
-      // concrete `ShellRegistry`. At runtime `initShellRegistry` returns the
-      // real registry, so the stub → concrete bridge is sound; the cast just
-      // reconciles the deliberately-opaque DI boundary.
-      let wireShellRunnerSurface:
-        | ((deps: { shellRegistry: unknown }) => void)
-        | undefined;
-      try {
-        const shellWiringMod = await import('../surface/adapters/shell-runner-wiring.js');
-        wireShellRunnerSurface = shellWiringMod.wireShellRunnerSurface as (
-          deps: { shellRegistry: unknown },
-        ) => void;
-      } catch { /* never break boot */ }
-      bootDashboardShellRunner({
-        createBackgroundSurface,
-        initShellRegistry,
-        wireShellRunnerSurface,
-        createFileCaptureEngine,
-        setShellRunnerDeps,
-        setLatestShellRollup: (rollup) => {
-          latestShellRollup = rollup;
-          // 유휴 중 백그라운드가 끝나도 상태줄이 고쳐지도록 — 수가 바뀔 때만 다시 그린다.
-          if (backgroundJobsStatus.noteRollup(rollup)) {
+      const bgSurface = createBackgroundSurface({
+        onUpdate: (rollup) => {
+          latestShellRollup = {
+            running: rollup.running,
+            backgrounded: rollup.backgrounded,
+            background: rollup.background,
+          };
+          if (backgroundJobsStatus.noteRollup(latestShellRollup)) {
             try { draw(); } catch { /* TUI torn down */ }
           }
         },
       });
+      const registry = initShellRegistry({
+        onRegister: (handle) => {
+          try { bgSurface.track(handle); } catch { /* isolate */ }
+        },
+        onUnregister: (id) => {
+          try { bgSurface.forget(id); } catch { /* isolate */ }
+        },
+      });
+      try {
+        const shellWiringMod = await import('../surface/adapters/shell-runner-wiring.js');
+        shellWiringMod.wireShellRunnerSurface({ shellRegistry: registry });
+      } catch { /* never break boot */ }
+      setShellRunnerDeps({ registry, fileEngine: createFileCaptureEngine() });
     }
     const { setShellApprover } = await import('../shell-primitive/index.js');
     const { createShellApprover, createCodeEditApprover } = await import('./runtime/approvers.js');

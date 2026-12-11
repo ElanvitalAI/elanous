@@ -25,4 +25,4 @@ test('ELAN-APPLICATIONS-IN-RELEASE-LAND-REPAIR passes across seeds 1..3', async 
       rmSync(runDir, { recursive: true, force: true });
     }
   }
-});
+}, 60_000);

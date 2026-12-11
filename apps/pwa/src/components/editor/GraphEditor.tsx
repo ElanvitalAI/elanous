@@ -21,6 +21,7 @@ import { useWizardCanvas } from './use-wizard-canvas';
 import { addNode, emptyGraph, fromYaml, setTerminal, toYaml, validateGraph, type CanvasGraph } from './graph-canvas-model';
 import { addNode as addWorkflowNode } from '@/components/workflows/workflow-graph-mutations';
 import type { WorkflowDefinitionLike, NodeVariant } from '@/components/workflows/workflow-graph-layout';
+import { workflowText } from '../../../../../src/ui/workflow-brand';
 
 function PaletteContents({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; onAdd?: (entry: GraphKindEntry) => void }) {
   return <>
@@ -309,7 +310,7 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
     <header className="flex items-center gap-3 border-b border-border px-4 py-2">
       <h1 className="text-sm font-semibold">편집기</h1>
       <button type="button" aria-pressed={!showLibrary} onClick={() => { setShowLibrary(false); if (typeof window !== 'undefined') window.history?.replaceState(null, '', '/app/editor/'); }}>통합 캔버스</button>
-      <button type="button" aria-pressed={showLibrary && mode === 'workflow'} onClick={() => openLibrary('workflow')}>워크플로 목록</button>
+      <button type="button" aria-pressed={showLibrary && mode === 'workflow'} onClick={() => openLibrary('workflow')}>{workflowText('workflow.list')}</button>
       <button type="button" aria-pressed={showLibrary && mode === 'harness'} onClick={() => openLibrary('harness')}>실행 그래프 목록</button>
     </header>
     <div className={showLibrary ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}><SharedGraphCanvas groups={groups} client={client} /></div>

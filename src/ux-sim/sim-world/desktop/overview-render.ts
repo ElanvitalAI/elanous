@@ -51,7 +51,7 @@ export async function renderPwa(
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     requests.push({ path, method, ...(body !== undefined ? { body } : {}) });
-    const value = answer(path, method, body, init?.signal);
+    const value = await answer(path, method, body, init?.signal);
     if (value instanceof Error) throw value;
     return value;
   };

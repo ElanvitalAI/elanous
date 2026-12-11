@@ -12,7 +12,7 @@ import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
 import { sweepHandDisk, type HandWtAgeAnswer, type HandWtAgeReceipt } from '../kit/reap/hand-wt-age.js';
 
-const up = (host: string): HostProbe => ({ host, reachable: true, load1: 1, ncpu: 14 });
+const up = (host: string): HostProbe => ({ host, reachable: true, load1: 1, ncpu: 14, diskFreeMb: 31000 });
 const sweep = (hosts: string[], now: Date, path: string, ask: (h: string) => HandWtAgeAnswer | { error: string }) =>
   sweepHandDisk(hosts, { isLocal: () => false, actorOf: (h) => ({ id: `${isPaid(h) ? 'vm' : 'host'}:${h}`, kind: isPaid(h) ? 'vm' : 'host' }), now, path, ask });
 // only the scene's own hosts: the machine running the test may add its own configured hosts (aws2 adds msb1 · 12-05 pregate)
@@ -53,6 +53,16 @@ describe('HAND-WORKTREE-AGE-HYGIENE — the macrophage holds a full host out of 
     expect(meta(path, t2, 'host:minih').diskHold).toBeNull();
     writeHostFacts(probes, new Date(t2.getTime() + 60_000), path);
     expect(routed(path, new Date(t2.getTime() + 60_000))).toEqual(['mbp', 'minih', 'minim5']);
+  });
+
+  test('fleet-work recovery: a finished batch raises minih above 20GB and releases the hold', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'hand-fleet-disk-')), 'events.jsonl'); writeFileSync(path, '');
+    const t0 = new Date('2026-12-05T08:45:00.000Z'); const t1 = new Date('2026-12-05T10:15:00.000Z');
+    const held = sweep(['minih'], t0, path, () => answer(705, pass(705)))!;
+    expect(held.map(r => r.status)).toEqual(['held']);
+    const recovered = sweep(['minih'], t1, path, () => answer(31000, { ...pass(31000), removed: ['/home/minih/fleet-work/fc-finished'], salvaged: ['/home/minih/hand-receipts/fc-finished'] }))!;
+    expect(recovered.map(r => [r.status, r.change, r.facts.freeMbNow])).toEqual([['released', 'released', 31000]]);
+    expect(meta(path, t1, 'host:minih').diskHold).toBeNull();
   });
 
   test('an unreachable host keeps the hold it had (unknown never releases) · an unheld unreachable host is «unknown», not ok', () => {

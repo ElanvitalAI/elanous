@@ -1,0 +1,5 @@
+pwa_origin: https://member-relay.elanous.app
+daemon_origin: http://localhost
+member_email: member-relay@example.test
+telegram_user_id: 42
+telegram_bot_id: '123'

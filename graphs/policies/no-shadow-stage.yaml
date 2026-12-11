@@ -9,28 +9,22 @@
 #   타 작업 중 (another agent is turning it live in its own PR) · 설정 손잡이 (the stage lives in operator config, already live).
 schema: 1
 exceptions:
-  - { path: graphs/drafts/recipes.yaml, expires: 2026-12-13, reason: "삭제 — draft-cleanup live closes/converts harness draft PRs (mode input default shadow · graph never ran)" }
   - { path: graphs/ops/guardian.yaml, expires: 2026-12-13, reason: "live 미구현 — GUARD-ONE-a manual executor (guardian-cli throws on live · live would run every cron job instead of crontab) · the guardian loop agent is live · 삭제 후보" }
   - { path: graphs/ops/placement.yaml, expires: 2026-12-13, reason: "돈 — host placement judge (phase 1 shadow · extending it = cloudAction start/stop) · never ran" }
-  - { path: graphs/policies/steward-hq.yaml, expires: 2026-12-01, reason: "타 작업 중 — steward:hq is being turned live by another agent's PR (11-29 21:xx)" }
   - { path: graphs/release-rocket/release-rocket.yaml, expires: 2026-12-13, reason: "발행 — release.graph.mode/version decide execution (cutover_after held out of reach on purpose)" }
   - { path: graphs/triggers/land-graph.yaml, expires: 2026-12-13, reason: "설정 손잡이 — land.graph.mode is operator config (운영 live); the description documents the non-live mode" }
   - { path: graphs/triggers/release-traffic.yaml, expires: 2026-12-13, reason: "발행 — release traffic control (registry row already live; the declared cutover_after is moot)" }
   - { path: graphs/triggers/res-burst-lease.yaml, expires: 2026-12-13, reason: "돈 — VM burst lease (registry row already live; the declared cutover_after is moot)" }
-  - { path: graphs/triggers/steward-mail.yaml, expires: 2026-12-01, reason: "타 작업 중 — steward:mail is being turned live by another agent's PR (11-29 21:xx)" }
   - { path: src/cli/guardian-cli.ts, expires: 2026-12-13, reason: "삭제 — guardian orphanGc default shadow (live = SIGTERM stalled orphan CLIs) · no schedule" }
   - { path: src/cli/res-cli.ts, expires: 2026-12-13, reason: "돈 — display of the RES mode default (follows res-policy patrol default · 운영 res.mode live)" }
   - { path: src/harness/harness-cli-command.ts, expires: 2026-12-13, reason: "돈 — drafts sweep runTtl default shadow (needs-rebase labels ⊕ harness re-gate requests) · rides draft-cleanup (삭제)" }
-  - { path: src/harness/harness-queue.ts, expires: 2026-12-13, reason: "돈 — idleRequest / finishGate defaults (운영 config loops.orchestrator.* = shadow · seat requests ⊕ launch hold)" }
   - { path: src/harness/harness-salvage-cli.ts, expires: 2026-12-13, reason: "삭제 — salvage retention default shadow (later piece deletes salvage branches)" }
   - { path: src/intake-plane/requirement-funnel.ts, expires: 2026-12-13, reason: "live 경로 미배선 — live needs an `adopt` writer the briefing caller does not pass (live default would throw the 08:30 briefing) · wiring cell first" }
   - { path: src/loops/orchestrator/tick.ts, expires: 2026-12-13, reason: "돈 — orchestrator degradationSignal default (orchestrator live = launches · 운영 config shadow)" }
-  - { path: src/loops/orchestrator/traffic.ts, expires: 2026-12-13, reason: "돈 — orchestrator traffic default (orchestrator family · 운영 config shadow)" }
   - { path: src/ops/machine-heartbeat.ts, expires: 2026-12-13, reason: "삭제 — orphan CLI heartbeat default shadow (live = SIGTERM)" }
   - { path: src/res-policy/patrol-run.ts, expires: 2026-12-13, reason: "돈·삭제 — RES patrol fallback when res config is absent (운영 res.mode live · reap ⊕ VM start/stop)" }
-  - { path: src/seat-loop/seat-loop.ts, expires: 2026-12-13, reason: "돈 — seat loop questions / idle ladder defaults (live = launches · 운영 config loops.seat.* = shadow)" }
   - { path: src/steward/launch.ts, expires: 2026-12-13, reason: "돈 — loops.steward launch default (live = Linear triage → harness launches · 운영 off)" }
   - { path: src/steward/rescue.ts, expires: 2026-12-13, reason: "돈 — loops.steward rescue default (운영 off)" }
   - { path: src/steward/triage.ts, expires: 2026-12-13, reason: "돈 — loops.steward triage default (운영 off)" }
   - { path: src/task-agent/shadow.ts, expires: 2026-12-13, reason: "돈·삭제 — task-agent next move delivery default (relaunch harness · gh pr close drafts · 운영 taskAgent.liveMoves unset)" }
-  - { path: src/user-config/write.ts, expires: 2026-12-13, reason: "설정 손잡이 — config writer preserves the steward / seat defaults above (moves with them)" }
+  - { path: src/user-config/write.ts, expires: 2026-12-13, reason: "설정 손잡이 — config writer preserves the steward default above (moves with it)" }

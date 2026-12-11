@@ -42,3 +42,4 @@ scenarios:
   - { id: WORKER-HOST-SSH-MESH-4, module: src/ux-sim/sim-world/machine-infra/worker-mesh-policy.ts }
   - { id: RES-ONBOARD-AINUC, module: src/ux-sim/sim-world/machine-infra/ainuc-onboarding-scene.ts }
   - { id: NEXUS-SERVE-TAILNET-AUTH, module: src/ux-sim/sim-world/machine-infra/nexus-serve-tailnet-auth.ts }
+  - { id: NEXUS-TAILNET-LOOPBACK-GATE, module: src/ux-sim/sim-world/machine-infra/nexus-serve-tailnet-auth.ts }

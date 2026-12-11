@@ -44,6 +44,8 @@ export interface RemoteLanePolicy {
   /** LAND-LANE-ROOM-BY-CAPACITY: a host whose load is not measured now but whose core count is known gives ⌊ncpu × this⌋
    *  (at least 1) instead of a flat 1 · null = not declared (1). YAML remote_lane.unmeasured_cpu_share. */
   readonly unmeasuredCpuShare?: number | null;
+  /** Fixed fallback for an unmeasured host, when explicitly set by the stage policy. */
+  readonly unmeasuredSlotsPerHost?: number | null;
   /** LAND-SLOTS-CAPACITY-ROOM (대표 12-07 10:0x «슬롯 가득 → 스케일아웃 · 왜 자동 조정이 안 되나»): what a measured host gives.
    *  `free` = ⌊ncpu × headroom − load1⌋ (its free cores now · the old rule) · `capacity` = ⌊ncpu × headroom⌋ while the host is under
    *  the guardian's overload line (load1 ÷ ncpu ≤ overloadLine), 0 over it. The free rule was self-referential for the land lane:
@@ -142,6 +144,7 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
         routePurpose: str(lane, 'route_purpose', `${p}.remote_lane.route_purpose`),
         slotsPerHost: lane.slots_per_host === undefined ? null : num(lane, 'slots_per_host', `${p}.remote_lane.slots_per_host`, 1), headroom: null,
         unmeasuredCpuShare: lane.unmeasured_cpu_share === undefined ? null : num(lane, 'unmeasured_cpu_share', `${p}.remote_lane.unmeasured_cpu_share`, 0, 1),
+        ...(lane.unmeasured_slots_per_host === undefined ? {} : { unmeasuredSlotsPerHost: num(lane, 'unmeasured_slots_per_host', `${p}.remote_lane.unmeasured_slots_per_host`, 1) }),
         roomBasis: (() => { const b = lane.room_basis; if (b === undefined) return 'free' as const; if (b !== 'free' && b !== 'capacity') throw new Error(`stage-slots policy: invalid ${p}.remote_lane.room_basis`); return b; })(),
         overloadLine: null,
         minOpenHosts: num(lane, 'min_open_hosts', `${p}.remote_lane.min_open_hosts`, 0), incidentSeverity: str(lane, 'incident_severity', `${p}.remote_lane.incident_severity`),
@@ -399,12 +402,16 @@ export const measuredRoom = (h: LaneHost, headroom: number | null, unmeasuredSha
 };
 
 /** The land slots one host gives: min(slots_per_host — or the measured room when the policy has none —, free host-slot leases). */
-type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare' | 'roomBasis' | 'overloadLine'>>;
+type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare' | 'unmeasuredSlotsPerHost' | 'roomBasis' | 'overloadLine'>>;
 export const hostRoom = (h: LaneHost, p: LaneRoomPolicy): number => {
   if (!h.ok) return 0;
   const capacity = p.roomBasis === 'capacity' && typeof p.overloadLine === 'number' ? { overloadLine: p.overloadLine } : null;
-  const per = p.slotsPerHost ?? measuredRoom(h, p.headroom ?? null, p.unmeasuredCpuShare ?? null, capacity);
-  return Math.max(0, Math.min(per, h.capacity === null ? per : h.capacity - h.active));
+  const measured = measuredRoom(h, p.headroom ?? null, p.unmeasuredCpuShare ?? null, capacity);
+  const unmeasured = p.headroom == null || typeof h.ncpu !== 'number' || !Number.isFinite(h.ncpu) || h.ncpu <= 0
+    || typeof h.load1 !== 'number' || !Number.isFinite(h.load1);
+  const per = p.slotsPerHost ?? (unmeasured ? p.unmeasuredSlotsPerHost ?? measured : measured);
+  const overloadBound = capacity && typeof h.load1 === 'number' && typeof h.ncpu === 'number' && h.ncpu > 0 && h.load1 / h.ncpu > capacity.overloadLine ? 0 : per;
+  return Math.max(0, Math.min(per, overloadBound, h.capacity === null ? per : h.capacity - h.active));
 };
 
 /** Open the least busy hosts until their room covers `need` (at least min_open_hosts) · close the rest. Input order = registry priority (ties). */

@@ -5,7 +5,8 @@
  *   guardian-spot-workers (graphs/triggers/guardian-spot-workers.yaml · 10 min)
  *     facts   (code)      fleet ledger ⊕ vm-autoscale pressure/candidates ⊕ month VM spend ⊕ load of ready spot workers ⊕ leases
  *     guard   (code)      launch: sustained pressure ⊕ on-demand pool exhausted ⊕ fleet < max ⊕ cooldown ⊕ mass-preemption hold ⊕ budget
- *                         retire: idle ≥ idle_min · past max_life_h and idle · gone/drained · stuck in join/onboard
+ *                         retire: idle ≥ idle_min · past max_life_h and no lease (busy or idle) · ready but absent from the world
+ *                                 registry (zombie) · gone/drained · stuck in join/onboard
  *     decide  (decision)  Jev closed choice launch | retire | keep (kit/jev-decide site guardian.spot-workers) · Jev away → rule
  *     launch  (code)      offers in order: price (live spot price · spike vs on-demand) ⊕ budget → spot-actuator launch · exit 4 (no
  *                         stock) → next offer · spot out → on-demand offer within budget · meter row (cloud-meter.jsonl · source guardian-spot)
@@ -44,6 +45,9 @@ import { kitJevAsk, monthSpendUsd, type JevAsk } from './vm-autoscale.js';
 import { resolveGateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/read.js';
 import { kstDay, loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
+import { recordWorldEventsWith, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../resource-ledger/world-registry.js';
+import type { WorldOnDemandReviewEvent } from '../resource-ledger/world-ledger-events.js';
 
 export { meshPeersFromWorld } from './worker-mesh.js';
 
@@ -74,7 +78,7 @@ export interface SpotPolicy {
   stepdown: StepdownPlan | null;
   /** the 30-min status line to the coordinator (spot count · $/h vs on-demand · landed/h vs before) */
   report: { from: string; to: string; everyMin: number; landedBaselineH: number };
-  fleet: { minWorkers: number; floorDailyCapUsd: number; maxWorkers: number; idleLoadPerCpuMax: number; idleMin: number; maxLifeH: number; joinTimeoutMin: number };
+  fleet: { minWorkers: number; floorDailyCapUsd: number; maxWorkers: number; idleLoadPerCpuMax: number; idleMin: number; maxLifeH: number; joinTimeoutMin: number; zombieBusyLoadPerCpu: number; zombieRespectPlaced: boolean; idleWhenUnplaced: boolean };
   scaleUp: { stepMax: number; failureBackoffMin: number };
   massPreemption: { count: number; hostCount: number; windowMin: number; holdMin: number };
   price: { spikeRatio: number; onDemandFallback: boolean; zoneCooloffH: number };
@@ -116,6 +120,7 @@ function offerOf(v: unknown, w: string): SpotOffer {
 export function parseSpotPolicy(text: string): SpotPolicy {
   const d = rec(parseYaml(text), 'root');
   if (d.schema !== 1) fail('schema must be 1');
+  if (d.on_demand_requires_justification !== true) fail('on_demand_requires_justification must be true');
   const lw = rec(d.launch_when, 'launch_when'); const fl = rec(d.fleet, 'fleet'); const idle = rec(fl.idle, 'fleet.idle');
   const su = rec(d.scale_up, 'scale_up');
   const maxWorkers = Math.floor(num(fl, 'max_workers', 'fleet'));
@@ -148,7 +153,12 @@ export function parseSpotPolicy(text: string): SpotPolicy {
     watch: { concurrency, deadlineS, writeReserveS },
     launchWhen: { autoscaleDir: str(lw, 'autoscale_dir', 'launch_when'), requireOnDemandPoolExhausted: bool(lw, 'require_on_demand_pool_exhausted', 'launch_when'), maxFactAgeMin: num(lw, 'max_fact_age_min', 'launch_when', true) },
     fleet: { minWorkers: num(fl, 'min_workers', 'fleet'), floorDailyCapUsd: num(fl, 'floor_daily_cap_usd', 'fleet'), maxWorkers, idleLoadPerCpuMax: num(idle, 'load_per_cpu_max', 'fleet.idle'),
-      idleMin: num(idle, 'idle_min', 'fleet.idle', true), maxLifeH: num(fl, 'max_life_h', 'fleet', true), joinTimeoutMin: num(fl, 'join_timeout_min', 'fleet', true) },
+      idleMin: num(idle, 'idle_min', 'fleet.idle', true), maxLifeH: num(fl, 'max_life_h', 'fleet', true), joinTimeoutMin: num(fl, 'join_timeout_min', 'fleet', true),
+      // fleet.zombie absent (older fixture policies) = the idle line and placed batches respected — never a looser zombie kill
+      zombieBusyLoadPerCpu: fl.zombie === undefined ? num(idle, 'load_per_cpu_max', 'fleet.idle') : num(rec(fl.zombie, 'fleet.zombie'), 'busy_load_per_cpu', 'fleet.zombie'),
+      zombieRespectPlaced: fl.zombie === undefined ? true : bool(rec(fl.zombie, 'fleet.zombie'), 'respect_placed_batches', 'fleet.zombie'),
+      // SPOT-IDLE-NO-PLACEMENT: absent = false (older fixture policies keep the load-only idle clock)
+      idleWhenUnplaced: idle.when_unplaced === undefined ? false : bool(idle, 'when_unplaced', 'fleet.idle') },
     scaleUp: { stepMax: Math.min(maxWorkers, Math.max(1, Math.floor(num(su, 'step_max', 'scale_up', true)))), failureBackoffMin: num(su, 'failure_backoff_min', 'scale_up', true) },
     demand: { waitPerSlotTarget: num(dm, 'wait_per_slot_target', 'demand'), slotsPerWorker: num(dm, 'slots_per_worker', 'demand', true), drainTargetMin: num(dm, 'drain_target_min', 'demand', true),
       gateTime: { windowH: num(rec(dm.gate_time, 'demand.gate_time'), 'window_h', 'demand.gate_time', true), fallbackMin: num(rec(dm.gate_time, 'demand.gate_time'), 'fallback_min', 'demand.gate_time', true) }, stages,
@@ -294,6 +304,12 @@ export interface SpotFacts {
   phase?: SpotPhase | null;
   /** the step-down step in force (stepdown.json) · null = no plan running */
   step?: StepdownStep | null;
+  /** SPOT-LIFE-RETIRE-BUSY: the world registry's active hosts — a ready spot absent from it is a zombie · null/absent = unread (no zombie call) */
+  worldHosts?: string[] | null;
+  /** SPOT-ZOMBIE-BUSY: fleet-conductor batches in state placed per host · null/absent = unread (a zombie is then judged by load only) */
+  placed?: Record<string, number> | null;
+  /** SPOT-IDLE-NO-PLACEMENT: gate-desk jobs running per host · null/absent = unread (the idle clock then reads load only) */
+  desk?: Record<string, number> | null;
 }
 export interface SpotCandidate { action: 'launch' | 'retire'; host: string | null; allowed: boolean; deny?: string; why: string }
 
@@ -555,12 +571,43 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
       continue;
     }
     const lpc = facts.load[w.host];
-    const idle = lpc !== null && lpc !== undefined && lpc < pol.fleet.idleLoadPerCpuMax && !lease;
+    // SPOT-IDLE-NO-PLACEMENT (12-11 23:57 live: 7 spots launched 23:18 got 0 conductor batches ⊕ 0 desk jobs, yet every tick read them
+    // «busy» — rail self-update · nexus build · bun install · unattended-upgrade lift the work signal to load 1 — so the idle clock never
+    // started and they would have billed until max_life_h). With fleet.idle.when_unplaced, a spot with no lease, no placed batch and
+    // no running desk job is idle whatever its load. Both ledgers must be READ — an unread one leaves the load-only rule (fail closed).
+    const unplaced = pol.fleet.idleWhenUnplaced && !lease && facts.placed !== null && facts.placed !== undefined && facts.desk !== null && facts.desk !== undefined
+      && (facts.placed[w.host] ?? 0) === 0 && (facts.desk[w.host] ?? 0) === 0;
+    const idle = (lpc !== null && lpc !== undefined && lpc < pol.fleet.idleLoadPerCpuMax && !lease) || unplaced;
     const old = age >= pol.fleet.maxLifeH * 60;
+    // SPOT-LIFE-RETIRE-BUSY: max_life_h and the zombie rule wait only for the lease to end — load (desk jobs · a busy sample) never
+    // keeps a spot past its life (12-06: two spots billed 5 days busy) · never mid-lease
+    let zombie = Array.isArray(facts.worldHosts) && !facts.worldHosts.includes(w.host);
+    // SPOT-ZOMBIE-BUSY: absent from the registry but still working (load · desk jobs · a placed conductor batch) → not a zombie to kill;
+    // a guard-deny row names it (the registry fell behind — a transport-failure reflex under load), max_life_h still ends it
+    if (zombie && !old) {
+      // Terra #45364 must-fix: quiet must be OBSERVED — an unread load sample or an unread conductor ledger holds the kill (max_life_h still ends it)
+      const placedUnread = pol.fleet.zombieRespectPlaced && (facts.placed === null || facts.placed === undefined);
+      const loadUnread = lpc === null || lpc === undefined;
+      const placed = pol.fleet.zombieRespectPlaced ? facts.placed?.[w.host] ?? 0 : 0;
+      const busyLoad = !loadUnread && lpc >= pol.fleet.zombieBusyLoadPerCpu;
+      if (placed > 0 || busyLoad || placedUnread || loadUnread) {
+        zombie = false;
+        const why = [placed > 0 ? `placed ${placed}` : '', busyLoad ? `load/cpu ${lpc!.toFixed(2)}` : '', placedUnread ? 'conductor ledger unread' : '', loadUnread ? 'load unread' : ''].filter(Boolean).join(' · ');
+        out.push({ action: 'retire', host: w.host, allowed: false, deny: `zombie but ${placed > 0 || busyLoad ? 'busy' : 'unobserved'} (${why}) — kept`, why: 'absent from the world registry' });
+        delete w.idleSince;
+        continue;
+      }
+    }
+    if (!lease && (old || zombie)) {
+      delete w.idleSince; liveN -= 1;
+      out.push({ action: 'retire', host: w.host, allowed: true, why: zombie ? `zombie · ready in the fleet ledger · absent from the world registry · age ${Math.round(age / 60)}h`
+        : `life ${Math.round(age / 60)}h ≥ ${pol.fleet.maxLifeH}h · no lease${idle ? ' · idle' : ' · busy'}` });
+      continue;
+    }
     if (!idle) { delete w.idleSince; continue; }
     w.idleSince ??= now.toISOString();
     const idleFor = minutesBetween(now, parseTs(w.idleSince) ?? now);
-    if ((idleFor >= pol.fleet.idleMin && liveN > target) || old) { liveN -= 1; out.push({ action: 'retire', host: w.host, allowed: true, why: old ? `life ${Math.round(age / 60)}h ≥ ${pol.fleet.maxLifeH}h · idle` : `idle ${Math.round(idleFor)}/${pol.fleet.idleMin}분 · live ${count} > want ${target}` }); }
+    if (idleFor >= pol.fleet.idleMin && liveN > target) { liveN -= 1; out.push({ action: 'retire', host: w.host, allowed: true, why: `idle ${Math.round(idleFor)}/${pol.fleet.idleMin}분${unplaced && !(lpc !== null && lpc !== undefined && lpc < pol.fleet.idleLoadPerCpuMax) ? ' (no batch · no desk job)' : ''} · live ${count} > want ${target}` }); }
   }
   // Above the floor a new spot needs every ready one busy (대표 12-04 «idle →
   // don't add more»): an idle ready spot means the demand is not real work yet.
@@ -643,6 +690,7 @@ export function onDemandRates(ratesTsv: string, kind = 'vm'): Record<string, num
 type ActResult = { status: number | null; stdout: string; stderr: string };
 export interface SpotDeps {
   now: Date; root: string; seatState: string; policy: SpotPolicy;
+  worldLedgerPath?: string;
   /** scripts/res/spot-actuator.sh <step> <host> <offer-json> */
   spotAsync?(step: string, host: string, offer: Record<string, unknown> | null, signal?: AbortSignal): Promise<ActResult>;
   resAsync?(step: string, host: string, tag: string): Promise<ActResult>;
@@ -697,6 +745,10 @@ export interface SpotDeps {
   waitP50?(stages: string[]): number | null;
   /** the registry's HQ host: paid cloud VM? · null = no HQ row */
   hqPaid?(): boolean | null;
+  /** SPOT-LIFE-RETIRE-BUSY: the world registry's active host names · null = unreadable (no zombie call) */
+  worldHosts?(): string[] | null;
+  /** SPOT-ZOMBIE-BUSY: fleet-conductor batches in state placed per host (conductor ledger) · null = unreadable */
+  placedBatches?(): Record<string, number> | null;
   /** raise one 대표 decision card · true = raised */
   raiseCard?(card: DecisionCard): boolean;
   /** landed PRs on main in the last `hours` · null = unreadable */
@@ -820,8 +872,61 @@ function closeCost(w: SpotWorker, now: Date): void {
   w.costUsd = Math.round(w.hourlyUsd * Math.max(0, minutesBetween(now, parseTs(w.launchedAt) ?? now)) / 60 * 10000) / 10000;
 }
 
+function reviewOnDemand(d: SpotDeps, fleet: SpotFleet): number {
+  if (!d.worldLedgerPath) return 0;
+  const day = kstDay(d.now);
+  const at = d.now.toISOString();
+  const burstWorkers = new Set(fleet.workers.filter(live).map(w => w.host));
+  // Older fixed VM rows lack an explicit schedule. The fresh roster identifies running
+  // fixed machines by host table membership, including those temporarily under a manual-start lease.
+  const roster = readJson<{ ts: string; vms: OnDemandVm[] } | null>(join(d.root, 'vm-roster', 'snapshot.json'), null);
+  const observedAt = parseTs(roster?.ts);
+  const age = observedAt ? minutesBetween(d.now, observedAt) : Infinity;
+  const fixed = new Set(age >= 0 && age <= d.policy.launchWhen.maxFactAgeMin
+    ? (roster?.vms ?? []).filter(v => v.status === 'running' && v.inMap && !v.protect).map(v => v.host) : []);
+
+  return recordWorldEventsWith(d.worldLedgerPath, events => {
+    const reviewed = new Set(events.flatMap(e => e.event === 'world-on-demand-review' && e.day === day ? [e.host] : []));
+    const hosts = new Map<string, { meta: Rec; fixedVm: boolean; excluded: boolean }>();
+    for (const actor of foldWorld(events, d.now).actors) {
+      if (actor.kind !== 'host' && actor.kind !== 'vm') continue;
+      const host = actor.host ?? actor.id.replace(/^(host|vm):/u, '');
+      // The fixed VM declaration and its host observation may share a host key.
+      const fields = { ...actor.meta, ...(actor.wake === 'always' && actor.meta.alwaysOn === undefined ? { alwaysOn: true } : {}) };
+      const excluded = actor.declaredState === 'off' || ['retired', 'removed'].includes(String(actor.meta.registryState))
+        || actor.meta.kind === 'service' || actor.meta.preemptible === true || actor.meta.market === 'spot';
+      const prior = hosts.get(host);
+      hosts.set(host, {
+        meta: { ...prior?.meta, ...fields },
+        fixedVm: prior?.fixedVm === true || actor.kind === 'vm' || actor.meta.paid === true || fixed.has(host),
+        excluded: prior?.excluded === true || excluded,
+      });
+    }
+
+    const reviews: WorldOnDemandReviewEvent[] = [];
+    for (const [host, { meta, fixedVm, excluded }] of hosts) {
+      if (!host || !fixedVm || excluded || burstWorkers.has(host) || reviewed.has(host)) continue;
+      if (meta.alwaysOn !== true && (meta.alwaysOn === false || !fixed.has(host))) continue;
+      const evidence = meta.justification as Partial<NonNullable<WorldOnDemandReviewEvent['justification']>> | undefined;
+      const { workKind, spotUnfitReason, reviewDate } = evidence ?? {};
+      const parsed = typeof reviewDate === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(reviewDate) ? parseTs(reviewDate) : null;
+      const justification = typeof workKind === 'string' && workKind.trim()
+        && typeof spotUnfitReason === 'string' && spotUnfitReason.trim()
+        && parsed?.toISOString().slice(0, 10) === reviewDate && reviewDate
+        ? { workKind, spotUnfitReason, reviewDate } : null;
+      const keep = justification !== null && justification.reviewDate > day;
+      reviews.push({ event: 'world-on-demand-review', at, by: d.policy.report.from, host, day,
+        decision: keep ? 'keep' : 'drain-proposal', justification,
+        reason: keep ? 'Measured spot-unfit justification current'
+          : justification ? 'Justification review date due or expired; OP approval required' : 'Justification missing or incomplete; OP approval required' });
+    }
+    return reviews;
+  }).length;
+}
+
 export async function nodeFacts(d: SpotDeps): Promise<Out> {
   const fleet = loadFleet(d.root);
+  const onDemandReviews = reviewOnDemand(d, fleet);
   const cand = readJson<{ ts?: string; candidates?: Array<{ action: string; allowed: boolean }>; pressure?: { on: boolean; sustained: boolean; why: string } } | null>(
     join(d.root, d.policy.launchWhen.autoscaleDir, 'candidates.json'), null);
   const autoscale = cand?.ts && cand.pressure ? { at: cand.ts, pressureOn: cand.pressure.on, sustained: cand.pressure.sustained, why: cand.pressure.why,
@@ -837,7 +942,8 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
   }));
   // SPOT-IDLE-BY-DESK-JOBS: a ready spot running desk jobs is busy (load ≥ 1) — the idle rule must not read an I/O-bound job as idle
   let deskRunning: Record<string, number> = {};
-  try { deskRunning = d.deskRunning?.() ?? {}; } catch { deskRunning = {}; }
+  let deskRead: Record<string, number> | null = null;
+  try { deskRead = d.deskRunning ? d.deskRunning() : null; deskRunning = deskRead ?? {}; } catch { deskRunning = {}; deskRead = null; }
   for (const host of Object.keys(load)) if ((deskRunning[host] ?? 0) > 0 && load[host] !== null) load[host] = Math.max(load[host]!, 1);
   const slots = d.stageSlots?.() ?? null;
   if (slots?.at) {
@@ -850,9 +956,11 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
   const facts: SpotFacts = { at: d.now.toISOString(), autoscale, monthSpendUsd: monthSpendUsd(samples, d.rosterSampleMin(), d.now), load, leases: d.leases(),
     demand: withDeskAsk(withCapacityAsk(demandExtra(slots, d.policy, d.gateMinutes?.() ?? d.policy.demand.gateTime.fallbackMin), readSpotAsk(d.root, d.now)), deskAsk(d.deskRows?.() ?? [], d.now, d.policy)), runRateUsd: d.runRateUsd ? d.runRateUsd() : null, hoursLeft: paceHours(d.now, readBurstUntil(d.root, d.policy)), spotMonthUsd: spotMonthUsd(fleet, d.now),
     phase: (() => { const h = d.hqPaid?.(); return h === undefined || h === null ? null : h ? 'hq_on_cloud' : 'hq_local'; })(),
-    step: (() => { const l = readJson<StepdownLedger | null>(join(dirOf(d), 'stepdown.json'), null); return l && d.policy.stepdown ? d.policy.stepdown.steps.find(s => s.step === l.step) ?? null : null; })() };
+    step: (() => { const l = readJson<StepdownLedger | null>(join(dirOf(d), 'stepdown.json'), null); return l && d.policy.stepdown ? d.policy.stepdown.steps.find(s => s.step === l.step) ?? null : null; })(),
+    worldHosts: (() => { try { return d.worldHosts?.() ?? null; } catch { return null; } })(),
+    placed: (() => { try { return d.placedBatches?.() ?? null; } catch { return null; } })(), desk: deskRead };
   writeJson(join(dirOf(d), 'facts.json'), facts);
-  return { outcome: 'ok', workers: fleet.workers.filter(live).length, pressure: autoscale?.pressureOn ?? null };
+  return { outcome: 'ok', workers: fleet.workers.filter(live).length, pressure: autoscale?.pressureOn ?? null, onDemandReviews };
 }
 
 export function nodeGuard(d: SpotDeps): Out {
@@ -1228,6 +1336,13 @@ export async function nodeRetire(d: SpotDeps, hostArg?: string): Promise<Out> {
   const dec = readJson<{ host?: string | null; choice?: string } | null>(join(dirOf(d), 'decision.json'), null);
   const want = new Set<string>([hostArg ?? (dec?.choice === 'retire' ? dec.host ?? '' : '')].filter(Boolean));
   for (const w of fleet.workers) if (w.state === 'failed' && !w.endedAt) want.add(w.host);
+  // SPOT-RETIRE-ALL-DUE (12-11 · GUARDIAN-SPOT-FORECAST-OWNS-ALL): a retire decision ends EVERY retire the guard allowed this tick
+  // (idle ≥ idle_min above want · drained · stuck · life) — one per 10-min tick left 5 idle spots billing 50 min after their idle clock.
+  // The guard already counted each one against want (liveN), so the floor is never crossed. A manual host (drill-retire) stays one.
+  if (!hostArg && dec?.choice === 'retire') {
+    const c = readJson<{ candidates?: SpotCandidate[] } | null>(join(dirOf(d), 'candidates.json'), null);
+    for (const x of c?.candidates ?? []) if (x.action === 'retire' && x.allowed && x.host) want.add(x.host);
+  }
   const done: string[] = []; const failed: string[] = [];
   await Promise.all(fleet.workers.filter(w => want.has(w.host)).map(async w => {
     const offer = offerById(d.policy, w.offerId);
@@ -1479,7 +1594,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
   // 출처: spot-actuator.sh waits — launch ≤ 90 s API + 300 s running · join ≤ 5 min ssh + tailnet · terminate ≤ 60 s
   const t: Record<string, number> = { quota: 120_000, version: 900_000, price: 60_000, launch: 480_000, join: 900_000, notice: 20_000, cloud: 60_000, terminate: 450_000, simulate: 30_000, list: 60_000 };
   return {
-    now: new Date(), root, seatState, policy,
+    now: new Date(), root, seatState, policy, worldLedgerPath: resourceLedgerPath(stateRoot),
     gateMirror: () => resolveGateRemoteSettings(getUserConfig().gateRemote).mirror,   // throws → the catch-up step fails (no silent skip)
     hqSha: () => {
       // the installed eln of this HQ (~/.local/share/elanous/install.json commit) — the commit every spot worker catches up to
@@ -1560,6 +1675,15 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       } catch { return null; }
     },
     hqPaid: () => { try { const h = resourceFacts().hosts.find(x => x.hq); return h ? h.paid : null; } catch { return null; } },
+    worldHosts: () => { try { return resourceFacts().hosts.map(h => h.host); } catch { return null; } },
+    placedBatches: () => {
+      // SPOT-ZOMBIE-BUSY: the conductor's own ledger (pipeline-check reads the same file) — a batch placed on a spot is work in flight
+      const led = readJson<{ batches?: Record<string, { state?: string; host?: string }> } | null>(join(stateRoot, 'loop-agents', 'fleet-conductor', 'ledger.json'), null);
+      if (!led) return null;
+      const out: Record<string, number> = {};
+      for (const b of Object.values(led.batches ?? {})) if (b.state === 'placed' && b.host) out[b.host] = (out[b.host] ?? 0) + 1;
+      return out;
+    },
     raiseCard: (c) => spawnElanousSync(['decisions', 'raise', '--title', c.title, '--category', c.category, '--s', c.s, '--c', c.c, '--pending-question', c.pendingQuestion,
       ...c.options.flatMap(o => ['--option', o]), '--recommend', c.recommend, '--why', c.why, '--no-xcheck', 'guardian card from policy (phase hq_local)', '--agent', 'GUARDIAN'],
     { executable: 'eln', encoding: 'utf8', timeout: 60_000 }).status === 0,

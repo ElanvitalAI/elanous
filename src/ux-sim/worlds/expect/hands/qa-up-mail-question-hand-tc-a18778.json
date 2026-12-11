@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/QA-UP-MAIL-QUESTION-HAND-TC-A18778": {
+      "expect": "green",
+      "greenSince": "2026-12-11 QA-UP-MAIL-QUESTION-HAND-TC-A18778",
+      "reason": "The delegated prerequisite policy routes two questions to the documented door and the nonempty synthetic HAND to TC ledger sample is answered."
+    }
+  }
+}

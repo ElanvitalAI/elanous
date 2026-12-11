@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRANT-RELAY-DEPLOY": {
+      "expect": "green",
+      "reason": "The real deploy path and isolated tree CLI install a relay configuration and probe an authenticated relay response.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

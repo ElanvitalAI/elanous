@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/AGENT-LINT-REFUSED-SILENT": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "runAgentLintGate fails a PR whose agent.yaml names an undeclared policy (the #44652 shape) and passes unwatched, lint-clean and inherited-refusal changes; supervisorTick on a refused package leaves one merged incident agent-yaml-refused:<id>, the fleet audit counts it as 틱 정지 (lint REFUSED), and the first clean tick resolves both."
+    }
+  }
+}

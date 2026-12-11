@@ -272,17 +272,32 @@ export function offloadRun(input: OffloadRunInput): OffloadRunResult {
 export const SHIM_RULES_FILE = 'shim-rules.sh';
 export const SHIM_SOURCE_DIR = (root = repoRoot()): string => join(root, 'bin', 'offload-shim');
 /** Copy bin/offload-shim/shim.sh as each tool into paths.shim_dir and write <dir>/shim-rules.sh from the policy (the eln that answers = `eln` argv given). */
-export function installShims(o: { eln: readonly string[]; policy?: OffloadPolicy; home?: string; dir?: string; root?: string; self?: string; hqHosts?: readonly string[] }): { dir: string; rules: string; tools: string[] } {
+export function installShims(o: { eln: readonly string[]; policy?: OffloadPolicy; home?: string; dir?: string; root?: string; self?: string; hqHosts?: readonly string[]; readPolicyText?: (path: string) => string }): { dir: string; rules: string; tools: string[] } {
   const home = o.home ?? homedir();
   const root = o.root ?? repoRoot();
-  const policy = o.policy ?? loadOffloadPolicy(offloadPolicyPath(root));
+  const policyText = o.readPolicyText ? o.readPolicyText(offloadPolicyPath(root)) : readFileSync(offloadPolicyPath(root), 'utf8');
+  const policy = o.policy ?? parseOffloadPolicy(policyText);
   const dir = o.dir ?? expandHome(policy.paths.shimDir, home);
   const rules = join(dir, SHIM_RULES_FILE);
   mkdirSync(dir, { recursive: true });
   const tools = [...new Set(policy.classes.map((c) => c.tool))];
   const src = join(SHIM_SOURCE_DIR(root), 'shim.sh');
-  for (const t of tools) { const dst = join(dir, t); const tmp = `${dst}.${process.pid}.tmp`; copyFileSync(src, tmp); chmodSync(tmp, 0o755); renameSync(tmp, dst); }
-  const text = shimRules(policy, { eln: o.eln, hqHosts: o.hqHosts ?? factHqHosts(), self: o.self ?? selfHostName(), digest: policyDigest(readFileSync(offloadPolicyPath(root), 'utf8')) });
+  const template = readFileSync(src, 'utf8');
+  const sourceRule = '. "$rules" 2>/dev/null || exec "$real" "$@"';
+  const dispatchRule = '[ -n "$cls" ] || exec "$real" "$@"';
+  if (!template.includes(sourceRule) || !template.includes(dispatchRule)) throw new Error('offload shim template is incompatible');
+  const shim = template
+    .replace(sourceRule, `if ! sh -n "$rules" 2>/dev/null; then
+  echo "eln-offload-shim: invalid rules; reinstall shims — running $tool here" >&2
+  exec "$real" "$@"
+fi
+${sourceRule}`)
+    .replace(dispatchRule, `${dispatchRule}
+if [ "$cls" = bun-test ]; then
+  for arg do [ "$arg" = --watch ] && exec "$real" "$@"; done
+fi`);
+  for (const t of tools) { const dst = join(dir, t); const tmp = `${dst}.${process.pid}.tmp`; writeFileSync(tmp, shim); chmodSync(tmp, 0o755); renameSync(tmp, dst); }
+  const text = shimRules(policy, { eln: o.eln, hqHosts: o.hqHosts ?? factHqHosts(), self: o.self ?? selfHostName(), digest: policyDigest(policyText) });
   const tmp = `${rules}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, rules);
   return { dir, rules, tools };
 }

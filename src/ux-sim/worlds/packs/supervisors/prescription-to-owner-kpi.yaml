@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PRESCRIPTION-TO-OWNER-KPI, module: src/ux-sim/sim-world/supervisors/prescription-to-owner-kpi.ts }

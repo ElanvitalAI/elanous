@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/AUTOPSY-PR-REFUSED-THEN-CLOSED-PREGATE-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Repeated closed pregate refusals receive evidence-based investigation guidance; other refusal classes retain their existing cell text."
+    }
+  }
+}

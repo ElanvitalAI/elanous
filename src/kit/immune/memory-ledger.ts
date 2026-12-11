@@ -59,6 +59,57 @@ export function readMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
     .map(line => JSON.parse(line) as MemoryRow);
 }
 
+/** One affinity-maturation step of a B-memory antibody lineage. */
+export interface MaturationStep {
+  stage: number;
+  goalId: string;
+  previousGoalId: string;
+  at: string;
+  failureEvidence: ReadonlyArray<{ eventId: string; at: string; evidence: string }>;
+}
+
+const validAntibody = (row: MemoryRow) => typeof row.body.goalId === 'string' && !!row.body.goalId && Number.isFinite(Date.parse(row.at));
+
+/** Latest state per antibody goal; an open and a landed row at the same time resolve to open. */
+export function currentAntibodies(rows: readonly MemoryRow[]): MemoryRow[] {
+  const states = new Map<string, MemoryRow>();
+  for (const memory of rows) {
+    if (!validAntibody(memory)) throw new Error('Invalid antibody memory');
+    const goalId = memory.body.goalId as string;
+    const previous = states.get(goalId);
+    if (!previous || Date.parse(memory.at) > Date.parse(previous.at) || (Date.parse(memory.at) === Date.parse(previous.at) && memory.body.status === 'open')) states.set(goalId, memory);
+  }
+  return [...states.values()];
+}
+
+/**
+ * B-memory rows for a signature. Without an exact match, a mutated antigen (same zone and antigen,
+ * different cause) inherits the latest landed antibody of that antigen when no variant is still open.
+ */
+export function antibodyLineage(signature: AntigenSignature, rows: readonly MemoryRow[]): { current: MemoryRow[]; variantOf?: string } {
+  const key = signatureKey(signature);
+  const bRows = rows.filter(row => row.kind === 'b-memory');
+  const exact = bRows.filter(row => row.key === key);
+  if (exact.length) return { current: currentAntibodies(exact) };
+  const variants = bRows.filter(row => {
+    const stored = row.body.signature as Partial<AntigenSignature> | undefined;
+    return stored?.zone === signature.zone && stored.antigen === signature.antigen && validAntibody(row);
+  });
+  const current = currentAntibodies(variants);
+  if (current.some(row => row.body.status === 'open')) return { current: [] };
+  const landed = current.filter(row => row.body.status === 'landed').sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+  return landed ? { current: [landed], variantOf: landed.key } : { current: [] };
+}
+
+/** Row recorded when an antibody fleet goal lands. */
+export function landAntibody(row: MemoryRow, at: string): MemoryRow {
+  return { ...row, at, body: { ...row.body, status: 'landed' } };
+}
+
+export function maturationHistory(row: MemoryRow): MaturationStep[] {
+  return Array.isArray(row.body.history) ? row.body.history as MaturationStep[] : [];
+}
+
 export interface TreatmentOutcome {
   /** Stable treatment event ID. Replaying a receipt does not count it twice. */
   eventId: string;

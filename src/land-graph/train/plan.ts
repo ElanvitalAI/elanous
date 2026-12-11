@@ -2,6 +2,7 @@
 // car composition (the existing planTrain file-overlap planner ⊕ an adaptive size from Π p ≥ target), the red-train isolation
 // planner (eject the riskiest car first · halve after max_ejects) and the run KPIs. No IO — ports live in body.ts / live.ts.
 // Policy = graphs/policies/land-train.yaml · graph = graphs/land/train.yaml.
+import { parseStaleEvictPolicy, type StaleEvictPolicy } from './stale-evict.js';
 import { parse } from 'yaml';
 import { planTrain, type TrainCandidate } from '../../self-implement/merge-train.js';
 
@@ -70,7 +71,7 @@ export interface LandTrainPolicy {
    *  in-lock recheck · its loop nodes' max_visits must exceed it — test-pinned). The caller-side switches arrive with B1/B2. */
   land?: { reguardMax: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number };
+  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
   classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number; /** TRAIN-BATCH-COMPOSE: a scene-led train takes
    *  a normal car and becomes a normal train (normal cap · isolation on) instead of deferring it (`class`) · absent = false */ ridesWithNormal?: boolean };
@@ -204,7 +205,8 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       ...(d.intake?.green_orphan_per_sweep === undefined ? {} : { greenOrphanPerSweep: need(d.intake.green_orphan_per_sweep, 'intake.green_orphan_per_sweep', 1) }),
       repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0),
       repairBody: repairBody(d.intake?.repair_body),
-      ...(d.intake?.stall_sec === undefined || d.intake.stall_sec === 0 ? {} : { stallSec: need(d.intake.stall_sec, 'intake.stall_sec', 1) }) },
+      ...(d.intake?.stall_sec === undefined || d.intake.stall_sec === 0 ? {} : { stallSec: need(d.intake.stall_sec, 'intake.stall_sec', 1) }),
+      ...(d.intake?.stale_evict === undefined ? {} : { staleEvict: parseStaleEvictPolicy(d.intake.stale_evict) }) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
       shards: list(d.check?.shards, 'check.shards').map((k) => { if (!SHARD_KINDS.includes(k as ShardKind)) throw new Error(`land-train policy: check.shards: unknown shard ${k}`); return k as ShardKind; }),
       spotHosts: (typeof d.check?.spot_hosts === 'string' ? d.check.spot_hosts : '').split(/\s+/).filter(Boolean), avoidHosts: [],

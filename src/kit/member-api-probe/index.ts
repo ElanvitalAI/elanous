@@ -12,6 +12,7 @@ export interface MemberProbeObservation {
   readonly endpoint: string;
   readonly httpStatus: number;
   readonly authenticated: boolean;
+  readonly method?: 'GET' | 'POST';
   readonly retryHttpStatus?: number;
   readonly latencyMs: number;
   readonly observedAtIso: string;
@@ -78,7 +79,7 @@ export function classifyMemberProbeObservation(obs: MemberProbeObservation): Cla
   // Authenticity check for 401:
   // An unauthenticated probe hitting a member-protected endpoint (e.g. webchat-smoke without cookie)
   // MUST receive 401 — that proves auth enforcement is healthy, NOT a RED outage.
-  if (obs.httpStatus === 401 && !obs.authenticated) {
+  if (obs.httpStatus === 401 && !obs.authenticated && !(obs.source === 'member-api-watch' && obs.method === 'POST')) {
     return {
       source: obs.source,
       endpoint: obs.endpoint,

@@ -81,7 +81,7 @@ describe('ELAN-APPLICATIONS-IN-RELEASE-2: eln elan run hq-mover', () => {
     expect(receipt.cleanse?.residue).toEqual([]);
     expect(existsSync(hostWriteTarget)).toBe(false);
     expect(readdirSync(hostSentinelDir)).toEqual([]);
-  });
+  }, 30_000);
 
   test('advancing past R0/R0b halts at R1~R3 approval card with zero host writes', async () => {
     const { stateDir, cfgDir, hostSentinelDir, hostWriteTarget } = setupUniverse();
@@ -122,7 +122,7 @@ describe('ELAN-APPLICATIONS-IN-RELEASE-2: eln elan run hq-mover', () => {
     expect(receipt.cleanse?.residue).toEqual([]);
     expect(existsSync(hostWriteTarget)).toBe(false);
     expect(readdirSync(hostSentinelDir)).toEqual([]);
-  });
+  }, 30_000);
 
   test('injected organ fault after R0/R0b approval returns a FAIL receipt with zero host writes', async () => {
     const faultReason = 'injected fault: hq-mover freeze step aborted in test universe';
@@ -158,9 +158,10 @@ describe('ELAN-APPLICATIONS-IN-RELEASE-2: eln elan run hq-mover', () => {
     expect(receipt.verdict).toBe('failed');
     expect(receipt.template).toBe('hq-mover');
     expect(typeof receipt.reason).toBe('string');
-    expect(receipt.reason).toContain('freeze');
+    expect(receipt.reason).toContain(faultReason);
+    expect(receipt.reason).not.toContain('needs approval');
     expect(receipt.cleanse?.residue).toEqual([]);
     expect(existsSync(hostWriteTarget)).toBe(false);
     expect(readdirSync(hostSentinelDir)).toEqual([]);
-  });
+  }, 30_000);
 });

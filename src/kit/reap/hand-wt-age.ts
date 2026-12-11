@@ -36,7 +36,7 @@ export interface HandWtAgePolicy {
   readonly salvageMaxMb: number;
   readonly hostTimeoutSec: number;
   readonly runStaleMin: number;
-  readonly pressure: { readonly freeMbBelow: number; readonly maxAgeHours: number; readonly caches: readonly string[] };
+  readonly pressure: { readonly freeMbBelow: number; readonly maxAgeHours: number; readonly fleetBatchRoot: string; readonly caches: readonly string[] };
   readonly hold: { readonly freeMbBelow: number; readonly releaseFreeMbAtLeast: number };
 }
 
@@ -51,6 +51,8 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
   const pr = (raw.pressure ?? {}) as Record<string, unknown>;
   const hd = (raw.hold ?? {}) as Record<string, unknown>;
   const caches = strs(pr.caches, 'pressure.caches');
+  const fleetBatchRoot = typeof pr.fleet_batch_root === 'string' ? pr.fleet_batch_root : fail('pressure.fleet_batch_root must be a folder under ~/');
+  if (!fleetBatchRoot.startsWith('~/') || fleetBatchRoot.length <= 2 || fleetBatchRoot.split('/').includes('..')) fail('pressure.fleet_batch_root must be a folder under ~/');
   // only folders under the host user's home — a cache list never reaches outside it (and never `~` itself)
   for (const c of caches) if (!c.startsWith('~/') || c.length <= 2 || c.split('/').includes('..')) fail(`pressure.caches entry ${JSON.stringify(c)} must be a folder under ~/`);
   const salvageDir = typeof raw.salvage_dir === 'string' && /^[A-Za-z0-9_.-]+$/.test(raw.salvage_dir) ? raw.salvage_dir : fail('salvage_dir must be one folder name');
@@ -64,7 +66,7 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
     salvageMaxMb: pos(raw.salvage_max_mb, 'salvage_max_mb'),
     hostTimeoutSec: pos(raw.host_timeout_sec, 'host_timeout_sec'),
     runStaleMin: pos(raw.run_stale_min, 'run_stale_min'),
-    pressure: { freeMbBelow: pos(pr.free_mb_below, 'pressure.free_mb_below'), maxAgeHours: pos(pr.max_age_hours, 'pressure.max_age_hours'), caches },
+    pressure: { freeMbBelow: pos(pr.free_mb_below, 'pressure.free_mb_below'), maxAgeHours: pos(pr.max_age_hours, 'pressure.max_age_hours'), fleetBatchRoot, caches },
     hold: { freeMbBelow: pos(hd.free_mb_below, 'hold.free_mb_below'), releaseFreeMbAtLeast: pos(hd.release_free_mb_at_least, 'hold.release_free_mb_at_least') },
   };
   if (policy.hold.releaseFreeMbAtLeast < policy.hold.freeMbBelow) fail('hold.release_free_mb_at_least must be ≥ hold.free_mb_below');
@@ -289,6 +291,40 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   }
   if (mode === 'pressure') {
     const home = input.homeDir ?? homedir();
+    // Fleet-conductor keeps batch checkouts under ~/fleet-work/fc-*, not under the hand root.
+    // Keep the small batch receipts outside the checkout before reclaiming a finished batch.
+    const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
+    if (fleet && lstatSync(fleet, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const entry of readdirSync(fleet, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^fc-[a-zA-Z0-9_-]+$/.test(entry.name)) continue;
+        const batch = join(fleet, entry.name);
+        const goals = join(batch, 'goals.json');
+        const rc = join(batch, 'batch.rc');
+        if (!statSync(goals, { throwIfNoEntry: false })?.isFile() || !statSync(rc, { throwIfNoEntry: false })?.isFile()) continue;
+        if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); continue; }
+        const recent = hasRecentChange(batch, cutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);
+        if (recent !== false) { bump(recent === null ? 'mtime-unreadable' : 'recent'); continue; }
+        const pidFile = join(batch, 'batch.pid');
+        if (existsSync(pidFile) && pidAlive(Number(readFileSync(pidFile, 'utf8').trim()))) { bump('busy'); continue; }
+        // A completed batch may still contain a checkout with uncommitted work. Never reap it.
+        const checkout = [batch, join(batch, 'repo'), join(batch, 'source')].find((d) => existsSync(join(d, '.git')));
+        if (checkout) {
+          const status = deps.git(['--no-optional-locks', 'status', '--porcelain'], checkout);
+          if (status.status !== 0 || status.stdout.trim()) { bump('fleet-checkout-dirty'); continue; }
+        }
+        // Fail closed on oversized or unreadable receipts rather than deleting evidence.
+        try {
+          if (statSync(goals).size > MIB || statSync(rc).size > MIB) { bump('fleet-receipt-oversized'); continue; }
+          if (input.apply) {
+            mkdirSync(salvageDest, { recursive: true });
+            writeFileSync(join(salvageDest, `fleet__${entry.name}.goals.json`), readFileSync(goals), { flag: 'wx' });
+            writeFileSync(join(salvageDest, `fleet__${entry.name}.batch.rc`), readFileSync(rc), { flag: 'wx' });
+            if (!deps.removeDir(batch)) { bump('remove-failed'); continue; }
+          }
+          removed.push(batch);
+        } catch { bump('fleet-salvage-failed'); }
+      }
+    }
     for (const entry of p.pressure.caches) {
       const abs = cachePathUnderHome(entry, home);
       if (!abs || !isDir(abs)) continue;

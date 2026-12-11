@@ -1,0 +1,21 @@
+# LLM-CONFIG-DRIFT (대표 12-10 «codex 리셋이 바로 반영되게» · 정책 인테그리티 12-05 «정본 하나 · 쓰는 문 하나 · 손 패치는 응급만»).
+# S: 12-10 msb1·minih — a hand patch from the exhaustion (llm.codexAccountRotationThresholdPercentByAccount default 1 % ·
+#    llm.codexAccountOrder without default) outlived the 16:38 codex reset; aws2 had llm.codexAccountRotation false. The
+#    llm-accounts pack said L0 everywhere, yet hands that read the config keys could not use the reset account.
+# C: the per-host config keys are a second writer of the account policy with no expiry.
+# Q: which config keys may not carry account policy, and where does an emergency patch go instead?
+# A: the keys below are drift whenever the llm-accounts pack is usable (the pack is the one source). `eln policy drift` lists
+#    them (`drift=<key>` lines) · `--converge` removes them through `eln config unset` (backup ⊕ config audit row ⊕ ledger line)
+#    · the guardian baseline (host-baseline.yaml llm-config-drift) runs it on every host. An emergency patch = an override
+#    that expires: `eln policy override set --scope <provider>:<account> --action skip --why … --until 6h | --until-event
+#    reset:<provider>:<account>` (it ends at its time or at the window reset). `eln config set` on these keys warns.
+version: 1
+# config keys (dotted) that duplicate the llm-accounts pack — canonical value = absent
+legacy_keys:
+  - llm.codexAccountRotation
+  - llm.codexAccountRotationThresholdPercentByAccount
+  - llm.codexAccountOrder
+# not yet: llm.codexAccountRotationThresholdPercent · llm.codexCreditAccounts · llm.codexQuotaPolicy — some consumers still read
+# them from the config with no pack-first path (FU LLM-CONFIG-DRIFT-2: route them through llm-decide first, then list them here).
+# what a writer is told instead
+emergency_door: "eln policy override set --scope <provider>:<account> --action <skip|demote|credits_deny> --why <text> --until <6h> | --until-event reset:<provider>:<account>"

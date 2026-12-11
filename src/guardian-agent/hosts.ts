@@ -149,8 +149,17 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const disk = diskHoldOf(meta);
     const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, recovered && prev ? { ...prev, unreachableSince: null } : prev, policy);
     const next = disk && !inWindow(meta) ? { ...base, healthNote: `disk pressure — ${disk.why}`.slice(0, 160) } : base;
-    if (!factsChanged(prev, next)) return [];
-    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
+    const observed = p.reachable && typeof p.ncpu === 'number' && Number.isFinite(p.ncpu) && p.ncpu > 0
+      && typeof p.load1 === 'number' && Number.isFinite(p.load1) && p.load1 >= 0
+      && typeof p.memAvailGb === 'number' && Number.isFinite(p.memAvailGb) && p.memAvailGb >= 0 && validDiskFreeMb(p.diskFreeMb);
+    const capacity = observed ? {
+      ...(meta?.capacity && typeof meta.capacity === 'object' ? meta.capacity : {}),
+      cores: p.ncpu, load1: p.load1,
+      ...(typeof p.memAvailGb === 'number' ? { memAvailGb: p.memAvailGb } : {}),
+      ...(validDiskFreeMb(p.diskFreeMb) ? { diskFreeGb: p.diskFreeMb / 1024 } : {}),
+    } : null;
+    if (!factsChanged(prev, next) && !observed) return [];
+    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}), ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
   });
 }
 

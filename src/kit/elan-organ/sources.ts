@@ -9,6 +9,7 @@ import { elanContractPath } from '../elan-resident/contract.js';
 import { stageSignals } from '../stage-slots/index.js';
 import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
 import type { OrganSpec } from './spec.js';
+import { weaveDoneUnits } from './weave-done.js';
 import type { MemberStatus, OrganFacts } from './tick.js';
 
 type Pending = NonNullable<OrganFacts['pending']>;
@@ -229,6 +230,8 @@ const SOURCES: Readonly<Record<string, (stateRoot: string, now: Date) => Promise
 /** Parameterised families (`<family>:<arg>`) — the argument is the organ's own scope (a seat address). */
 const SOURCE_FAMILIES: Readonly<Record<string, (arg: string) => (stateRoot: string, now: Date) => Promise<SourceResult>>> = {
   'seat-cells': (seat) => async (stateRoot, now) => seatCellRows(stateRoot, seat, now),
+  // WEAVE-ORGAN-SIGNAL-TRIGGER: `weave:<id>.done` — one unit per announced done run of weave <id> (kit/elan-organ/weave-done.ts)
+  weave: (arg) => async (stateRoot) => (arg.endsWith('.done') ? weaveDoneUnits(stateRoot, arg.slice(0, -'.done'.length)) : `weave source needs <id>.done (got ${arg})`),
 };
 export const organSourceNames = (): string[] => [...Object.keys(SOURCES), ...Object.keys(SOURCE_FAMILIES).map(f => `${f}:<arg>`)];
 function sourceFor(name: string): ((stateRoot: string, now: Date) => Promise<SourceResult>) | null {

@@ -38,8 +38,15 @@ export interface HostTagSchema {
     /** host-name prefix → provider for registry rows with no `cloud:` tag (spot rows) — judged «missing» only against that provider. */
     readonly providerHostPrefixes: Readonly<Record<string, string>>;
     /** a still-billing retired VM's estimated cost per day by provider (`default` for the rest) — the remnant_cost KPI. */
-    readonly remnantUsdPerDay: Readonly<Record<string, number>> };
+    readonly remnantUsdPerDay: Readonly<Record<string, number>>;
+    /** CLOUD-INVENTORY-RECONCILE: every provider the full census must measure · the cloud-only deadline · the cost table cadence. */
+    readonly inventory?: { readonly providers: readonly string[]; readonly cloudOnlyDeadlineMin: number; readonly costReportEveryH: number } };
 }
+
+const positive = (v: unknown, key: string): number => {
+  if (typeof v !== 'number' || !(v > 0)) throw new Error(`host-registry policy: ${key} must be a number > 0`);
+  return v;
+};
 
 export const hostRegistryPolicyPath = (repo = resolve(import.meta.dir, '../../..')): string => join(repo, 'graphs', 'policies', 'host-registry.yaml');
 
@@ -101,6 +108,14 @@ export function parseHostTagSchema(text: string): HostTagSchema {
         if (typeof v !== 'number' || !(v >= 0)) throw new Error(`host-registry policy: reconcile.remnant_usd_per_day.${k} must be a number ≥ 0`);
         return [k, v];
       })),
+      ...(r.inventory === undefined ? {} : (() => {
+        const inv = rec(r.inventory, 'reconcile.inventory');
+        return { inventory: {
+          providers: strs(inv.providers, 'reconcile.inventory.providers'),
+          cloudOnlyDeadlineMin: positive(inv.cloud_only_deadline_min, 'reconcile.inventory.cloud_only_deadline_min'),
+          costReportEveryH: positive(inv.cost_report_every_h, 'reconcile.inventory.cost_report_every_h'),
+        } };
+      })()),
     },
   };
 }

@@ -15,9 +15,10 @@
  * nothing (null: cwd and TMPDIR untouched · no folder made). A folder that cannot be made never fails a launch: the child keeps
  * its own existing cwd or drops to the OS temp folder, and `ensureError` says why.
  */
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+import { RAIL_EDGE_CHECKOUT } from '../kit/stage-ledger/rail-world-install.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { ensureHandWorkspace, handWorkspacePaths, loadHandWorkspacePolicy, type HandKind } from '../kit/hand-workspace/index.js';
 
@@ -193,6 +194,14 @@ export interface HandWorkRoots {
   };
 }
 
+function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  try { return realpathSync(absolute); } catch {
+    const parent = dirname(absolute);
+    return parent === absolute ? absolute : join(canonicalPath(parent), absolute.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+  }
+}
+
 /**
  * Resolve worktree root, scratch root, effective cwd, and injected env for a hand tab or harness child.
  * Returns `null` when no seat identity is known, or the seat declares no hand folder (WORKSPACE-BY-NEED: loops · coordinators ·
@@ -205,6 +214,14 @@ export function resolveHandWorkRoots(opts: ResolveHandWorkRootsOpts): HandWorkRo
   if (!(opts.needsWorkspace ?? seatNeedsHandWorkspace)(seat)) return null;
 
   const homeDir = opts.homeDir ?? homedir();
+  const protectedCheckout = canonicalPath(join(homeDir, RAIL_EDGE_CHECKOUT));
+  const assertSafeCwd = (cwd: string) => {
+    const actual = canonicalPath(cwd);
+    if (actual === protectedCheckout || actual.startsWith(protectedCheckout + sep)) {
+      throw new Error(`hand cwd refused: ${actual} is inside rail checkout ${protectedCheckout}; choose a hand worktree`);
+    }
+  };
+  assertSafeCwd(opts.cwd ?? process.cwd());
   const hqRoot = opts.hqRoot ?? inferHqRoot(opts.cwd, homeDir);
   const paths = handWorkspacePaths(seat, { hqRoot, homeDir });
   const defaultWork = paths.workDir;
@@ -227,6 +244,7 @@ export function resolveHandWorkRoots(opts: ResolveHandWorkRootsOpts): HandWorkRo
   // The folders are made through the kit. A refusal (disk-low · not-writable …) never fails the launch (WORKSPACE-BY-NEED ③):
   // a child whose cwd was moved into the hand folder keeps its own existing cwd, else drops to the OS temp folder — and so does
   // its TMPDIR — with the reason in `ensureError`.
+  assertSafeCwd(effectiveCwd);
   let ensureError: string | undefined;
   if (opts.ensureDirs) {
     try { ensureHandWorkspace({ seat, kind: opts.kind ?? 'job', hqRoot, homeDir }); }
@@ -237,6 +255,7 @@ export function resolveHandWorkRoots(opts: ResolveHandWorkRootsOpts): HandWorkRo
     }
   }
 
+  assertSafeCwd(effectiveCwd);
   return {
     seat,
     hqRoot,

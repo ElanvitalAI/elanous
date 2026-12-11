@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-AUDIT-KPI-REPLACE, module: src/ux-sim/sim-world/supervisors/sup-audit-kpi-replace.ts }

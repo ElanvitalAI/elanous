@@ -1,0 +1,25 @@
+# Elan — the weave unit frame (WEAVE-ELAN-NODE · 내부 문서 `WEAVE-DYNAMIC-ELAN` §1 ⓑ · §6).
+# A weave node `kind: subgraph · call: elan:<template>@^<boundary_major>` resolves to this one-node component unit
+# (src/graph-runner/runner/elan-unit.ts resolveElanUnit): the entry node runs the in-process handler that starts ONE task Elan
+# (startElan through the template door) with the node's goal, waits for its end, and returns its artifact envelopes.
+# done = the Elan ended done · failed = it ended failed, died, or the door refused it. The resolver fills graph_id
+# (graph_id_prefix ⊕ template id) and the entry node's `input` (template id ⊕ template dir). Names and numbers live here.
+boundary_major: 1                # the contract major a weave may call (elan:<id>@1 · @^1)
+graph_id_prefix: elan-unit-
+version: 1
+entry_node: elan
+terminal_nodes: [done, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, failed]
+nodes:
+  - node_id: elan
+    kind: agent
+    recipe: 'handler:elan-unit'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: elan, on: outcome, map: { done: done, failed: failed } }

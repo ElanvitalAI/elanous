@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-SLOT-WAIT-REMEASURE": {
+      "expect": "green",
+      "reason": "12-11 07:59 minim5 replay: 0 slots at start waits, re-measures to 3, runs all 12 with 3 at once; the old one-shot refuses 12 no-slot; a host that never frees room ends slot-timeout.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

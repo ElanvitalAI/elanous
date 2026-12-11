@@ -1527,7 +1527,15 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           membership = { intent, machines, parentHosts, intentError, machinesError, parentHostsError };
         }
       }
-      const report = await runHostDoctor({ host, role: opts.role, remote: deps.hostDoctorRemote, expected: deps.hostDoctorExpected, membership });
+      // SPOT-ONBOARD-ONE-DEFINITION: the host's onboarding kind (relay | permanent) from the one definition · unreadable = permanent default
+      const onboard = (() => {
+        try {
+          const od = require('../kit/onboard-done/index.js') as typeof import('../kit/onboard-done/index.js');
+          const d = od.loadOnboardDone(); const k = od.liveOnboardKind(host, d);
+          return { kind: k.kind, tools: od.onboardSpec(k.kind, d).tools };
+        } catch { return undefined; }
+      })();
+      const report = await runHostDoctor({ host, role: opts.role, remote: deps.hostDoctorRemote, expected: deps.hostDoctorExpected, membership, ...(onboard ? { onboard } : {}) });
       await out.log(json ? JSON.stringify(report, null, 2) : formatHostDoctorLines(report).join('\n'));
       if (!report.ok) setExitCode(1);
     });

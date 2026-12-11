@@ -26,7 +26,7 @@ describe('findStalls', () => {
       item('finished', 'done', 'MK', 120),
       item('root', 'red', 'OP', 120),
     ]);
-    expect(findStalls(cells, { mode: 'on' }, now).map(({ item, from, to, reason, stalledMin }) =>
+    expect(findStalls(cells, {}, now).map(({ item, from, to, reason, stalledMin }) =>
       ({ id: item.id, from, to, reason, stalledMin }))).toEqual([
       { id: 'red', from: 'MK', to: 'OP', reason: 'red', stalledMin: 30 },
       { id: 'blocked', from: 'UX', to: 'OP', reason: 'blocked', stalledMin: 60 },
@@ -59,9 +59,9 @@ describe('findStalls', () => {
       event('blocked', 'evidence', null, 'new evidence', 1),
       event('new-block', 'disposition', null, 'block', 2),
     ]);
-    expect(findStalls(cells, { mode: 'shadow' }, now).map(({ item, stalledMin, startedAt }) => ({ id: item.id, stalledMin, startedAt })))
+    expect(findStalls(cells, {}, now).map(({ item, stalledMin, startedAt }) => ({ id: item.id, stalledMin, startedAt })))
       .toEqual([{ id: 'red', stalledMin: 40, startedAt: at(40) }, { id: 'blocked', stalledMin: 70, startedAt: at(70) }]);
-    expect(findStalls(cells, { mode: 'shadow' }, new Date(now.getTime() + 30_000)).map(({ startedAt }) => startedAt))
+    expect(findStalls(cells, {}, new Date(now.getTime() + 30_000)).map(({ startedAt }) => startedAt))
       .toEqual([at(40), at(70)]);
   });
 
@@ -71,7 +71,7 @@ describe('findStalls', () => {
       event('twice', 'status', 'red', 'green', 40),
       event('twice', 'status', 'green', 'red', 10),
     ]);
-    expect(findStalls(cells, { mode: 'on' }, now)).toEqual([]);
+    expect(findStalls(cells, {}, now)).toEqual([]);
   });
 
   test('skips unknown owner, missing timestamp and future timestamp', () => {
@@ -79,6 +79,6 @@ describe('findStalls', () => {
       item('unassigned', 'red', '', 200), item('future', 'red', 'MK', -1),
       { ...item('invalid', 'red', 'MK', 200), updatedAt: 'invalid' },
     ]);
-    expect(findStalls(cells, { mode: 'on' }, now)).toEqual([]);
+    expect(findStalls(cells, {}, now)).toEqual([]);
   });
 });

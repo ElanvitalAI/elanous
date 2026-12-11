@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WorkflowDefinitionLike } from '../workflow-graph-layout';
 import { TriggerEditorBase, TriggerField } from './TriggerEditorBase';
 import { CRON_PRESETS, previewCron } from './cron-preview';
+import { automationCron, automationMonthlyEstimate, automationNextRuns, automationSelectionFromCron, writePayload, type SchedulePayload } from './automations-picker';
 
 const AUTO_SAVE_DEBOUNCE_MS = 500;
 
@@ -22,16 +23,8 @@ interface ScheduleTriggerEditorProps {
   definition: WorkflowDefinitionLike;
   nodeId: string;
   onChange: (next: WorkflowDefinitionLike) => void;
-}
-
-interface SchedulePayload {
-  type: 'cron' | 'interval';
-  cron?: string;
-  interval?: number;
-  timezone?: string;
-  jitter_seconds?: number;
-  max_runs?: number;
-  enabled?: boolean;
+  /** Known cost of one run (USD) — e.g. the node cost-badge total; absent = unknown, shown as «—». */
+  costPerRunUsd?: number | null;
 }
 
 function readPayload(node: Record<string, unknown> | undefined): SchedulePayload {
@@ -47,30 +40,11 @@ function readPayload(node: Record<string, unknown> | undefined): SchedulePayload
     jitter_seconds: typeof p['jitter_seconds'] === 'number' ? (p['jitter_seconds'] as number) : undefined,
     max_runs: typeof p['max_runs'] === 'number' ? (p['max_runs'] as number) : undefined,
     enabled: typeof p['enabled'] === 'boolean' ? (p['enabled'] as boolean) : undefined,
+    automation: p['automation'] === true,
   };
 }
 
-function writePayload(
-  def: WorkflowDefinitionLike,
-  nodeId: string,
-  payload: SchedulePayload,
-): WorkflowDefinitionLike {
-  const compact: Record<string, unknown> = { type: payload.type };
-  if (payload.type === 'cron' && payload.cron) compact['cron'] = payload.cron;
-  if (payload.type === 'interval' && typeof payload.interval === 'number') {
-    compact['interval'] = payload.interval;
-  }
-  if (payload.timezone) compact['timezone'] = payload.timezone;
-  if (typeof payload.jitter_seconds === 'number') compact['jitter_seconds'] = payload.jitter_seconds;
-  if (typeof payload.max_runs === 'number') compact['max_runs'] = payload.max_runs;
-  if (typeof payload.enabled === 'boolean') compact['enabled'] = payload.enabled;
-  const nodes = (def.nodes ?? []).map((n) =>
-    n.id === nodeId ? ({ ...n, scheduleTrigger: compact } as typeof n) : n,
-  );
-  return { ...def, nodes };
-}
-
-export function ScheduleTriggerEditor({ definition, nodeId, onChange }: ScheduleTriggerEditorProps) {
+export function ScheduleTriggerEditor({ definition, nodeId, onChange, costPerRunUsd }: ScheduleTriggerEditorProps) {
   const node = (definition.nodes ?? []).find((n) => n.id === nodeId);
   const initial = readPayload(node);
   const [type, setType] = useState<'cron' | 'interval'>(initial.type);
@@ -80,6 +54,26 @@ export function ScheduleTriggerEditor({ definition, nodeId, onChange }: Schedule
   const [jitter, setJitter] = useState<string>(String(initial.jitter_seconds ?? ''));
   const [maxRuns, setMaxRuns] = useState<string>(String(initial.max_runs ?? ''));
   const [enabled, setEnabled] = useState<boolean>(initial.enabled !== false);
+  const [automation, setAutomation] = useState(initial.automation === true);
+  const [days, setDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [time, setTime] = useState('09:00');
+  const [minutes, setMinutes] = useState('60');
+  const [pickerError, setPickerError] = useState(false);
+  // Derived from the current cron, so a reopened Automation shows its next runs and monthly estimate again.
+  const automationSelection = type === 'cron' && timezone === 'Asia/Seoul' && enabled ? automationSelectionFromCron(cron) : null;
+  const automationPreview = automationSelection
+    ? { dates: automationNextRuns(automationSelection, new Date(), 3), monthly: automationMonthlyEstimate(automationSelection, costPerRunUsd)! }
+    : null;
+  const applyPicker = (kind: 'daily' | 'interval') => {
+    const selection = kind === 'daily' ? { kind, days, time } : { kind, minutes: Number(minutes) };
+    const expression = automationCron(selection);
+    setPickerError(!expression);
+    if (!expression) return;
+    setCron(expression);
+    setTimezone('Asia/Seoul');
+    setType('cron');
+    setAutomation(true);
+  };
 
   // Rehydrate when node changes (e.g. user clicks a different node).
   useEffect(() => {
@@ -91,6 +85,7 @@ export function ScheduleTriggerEditor({ definition, nodeId, onChange }: Schedule
     setJitter(typeof p.jitter_seconds === 'number' ? String(p.jitter_seconds) : '');
     setMaxRuns(typeof p.max_runs === 'number' ? String(p.max_runs) : '');
     setEnabled(p.enabled !== false);
+    setAutomation(p.automation === true);
   }, [nodeId, node]);
 
   const buildPayload = useCallback((): SchedulePayload => {
@@ -105,8 +100,9 @@ export function ScheduleTriggerEditor({ definition, nodeId, onChange }: Schedule
       jitter_seconds: Number.isFinite(jitterParsed) ? jitterParsed : undefined,
       max_runs: Number.isFinite(maxRunsParsed) ? maxRunsParsed : undefined,
       enabled,
+      automation,
     };
-  }, [type, cron, intervalMs, timezone, jitter, maxRuns, enabled]);
+  }, [type, cron, intervalMs, timezone, jitter, maxRuns, enabled, automation]);
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -139,10 +135,24 @@ export function ScheduleTriggerEditor({ definition, nodeId, onChange }: Schedule
 
   return (
     <TriggerEditorBase
-      variantLabel="Schedule"
+      variantLabel="Automations"
       validationStatus={validationStatus}
       validationMessage={validationMessage}
     >
+      <fieldset className="md:col-span-2 flex flex-wrap gap-2 text-xs">
+        <legend>Daily</legend>
+        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((label, day) => (
+          <label key={label}><input type="checkbox" checked={days.includes(day)} onChange={(e) => setDays(e.target.checked ? [...days, day] : days.filter(d => d !== day))} /> {label}</label>
+        ))}
+        <label>Time <input type="time" value={time} onChange={e => setTime(e.target.value)} /></label>
+        <button type="button" onClick={() => applyPicker('daily')}>Use daily</button>
+      </fieldset>
+      <TriggerField label="Interval (minutes)">
+        <input type="number" min="1" value={minutes} onChange={e => setMinutes(e.target.value)} />
+        <button type="button" onClick={() => applyPicker('interval')}>Use interval</button>
+      </TriggerField>
+      {pickerError && <p role="alert">Choose days and a valid time, or an interval that divides an hour or day.</p>}
+      {automationPreview && <div className="md:col-span-2 text-xs"><p>Next runs (Asia/Seoul)</p><ol>{automationPreview.dates.map(run => <li key={run.toISOString()}>{new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short' }).format(run)}</li>)}</ol><p>{automationPreview.monthly.usd === null ? `About ${automationPreview.monthly.runsPerMonth} runs a month · monthly cost —` : `About ${automationPreview.monthly.runsPerMonth} runs a month · about $${automationPreview.monthly.usd.toFixed(2)} a month`}</p></div>}
       <TriggerField label="type">
         <select
           value={type}

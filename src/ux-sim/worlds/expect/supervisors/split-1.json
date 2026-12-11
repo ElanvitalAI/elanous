@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPLIT-1": {
+      "expect": "green",
+      "reason": "A child returns its final JSON result, a failing child is isolated, and an over-budget child is killed without stopping a peer.",
+      "greenSince": "2026-12-11 SPLIT-1"
+    }
+  }
+}

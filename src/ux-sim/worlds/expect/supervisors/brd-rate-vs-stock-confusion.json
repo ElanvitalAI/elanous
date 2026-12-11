@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-RATE-VS-STOCK-CONFUSION": {
+      "expect": "green",
+      "greenSince": "2026-12-11 BRD-RATE-VS-STOCK-CONFUSION (this PR)",
+      "reason": "shipped brd card ⊕ rights_turn frame/breach ⊕ brd.yaml#rights: flow 11/h · stock 52 → OLD spec = no action (0 run) · NEW = turn carries labelled 흐름 KPI and 재고 (흐름 아님) · «no action» refused · 1 retry · fallback ask-dsp (DSP supply-refill 사다리) ran · no-action-refused recorded · flow 55 met → empty answer allowed"
+    }
+  }
+}

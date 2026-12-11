@@ -9,6 +9,7 @@
 //    when the floor itself (glm / OpenRouter) is gone — then no tier is left to step down to.
 import type { WorldEntry } from './world.js';
 import { capOf } from '../kit/resource-facts/index.js';
+import { resetWakeDue, type WindowResetPolicy } from '../kit/resource-facts/llm-window-reset.js';
 
 export interface UsageAccount { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly leftUsd?: number; readonly resetsIn?: string; readonly resetsAt?: number; readonly status: 'ok' | 'error' | 'unknown' }
 export interface UsageSnapshot { readonly ts: number; readonly accounts: readonly UsageAccount[]; readonly error?: string }
@@ -28,9 +29,10 @@ export function usedShare(a: UsageAccount): number | null {
 }
 
 /** Pure: snapshot → world account rows. A stale snapshot keeps its numbers and says so. */
-export function accountEntries(snap: UsageSnapshot | null, nowMs: number): WorldEntry[] {
+export function accountEntries(snap: UsageSnapshot | null, nowMs: number, resetWake: Pick<WindowResetPolicy, 'wakeAfterMs' | 'retryMs'> | null = null): WorldEntry[] {
   if (!snap) return [];
-  const stale = nowMs - snap.ts > FUEL_STALE_MS;
+  // LLM-WINDOW-RESET-EVENT: a snapshot that no longer tells the truth about a passed reset is stale too (usage-stale refreshes it).
+  const stale = nowMs - snap.ts > FUEL_STALE_MS || (resetWake !== null && resetWakeDue(snap, nowMs, resetWake).length > 0);
   const seen = new Date(snap.ts).toISOString();
   return snap.accounts.map(a => {
     const used = usedShare(a);

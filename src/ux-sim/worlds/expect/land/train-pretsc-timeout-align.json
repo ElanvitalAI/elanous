@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-PRETSC-TIMEOUT-ALIGN": {
+      "expect": "green",
+      "reason": "Slot wait consumes the aligned tsc budget, isolation keeps its budget, and the real process group times out.",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

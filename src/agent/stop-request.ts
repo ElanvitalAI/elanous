@@ -172,25 +172,37 @@ export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
         import('../nexus/worker-registry/agent-worker.js'), import('../worker/stall-door.js')]);
       // Holders of this process: what it registered (els serve's own registry …) ⊕ the active agent bridge (its subagents and the
       // registry it was built with). The row is read from the first of their stores that has it, else the shared store:
-      // ended → alreadyEnded · a live row no holder here owns → not-owner · none → not-found.
+      // ended → alreadyEnded · a live row no holder here owns → not-owner + pending remote stop · none → not-found.
       const bridge = getActiveAgentWorkerBridge();
       const registered = processWorkerHolders();
       const bridgeRegistry = bridge?.heldRegistry() ?? null;
       const holders = [...registered.map((r) => r.holder), ...(bridgeRegistry ? [registryHolder(bridgeRegistry)] : []), ...(bridge ? [bridgeHolder(bridge)] : [])];
       const stores = [...(bridge ? [bridge.store] : []), ...registered.map((r) => r.store)];
-      const local = stores.find((store) => store.getWorker(id));
-      if (local) return workerStopDoor(holders, local)(id, req);
+      type StoreWithQueue = (typeof stores)[number] & {
+        enqueueRemoteStop?: (id: string, who: string, reason: string) => { readonly state: 'pending' | 'stopped' } | null;
+      };
+      const tryForeignStop = async (store: StoreWithQueue): Promise<StopOutcome> => {
+        try {
+          const verdict = await workerStopDoor(holders, store)(id, req);
+          if (verdict.stopped || verdict.alreadyEnded || verdict.refused !== 'not-owner' || holders.some((h) => h.owns(id))) {
+            return verdict;
+          }
+          const row = store.getWorker(id);
+          // Respect session ownership: a `not-owner` refusal from `req.requester !== row.owner` must never bypass into remote stop.
+          const requesterAllowed = !row?.owner || (req.requester !== undefined && req.requester === row.owner);
+          if (!requesterAllowed) return verdict;
+          const queued = typeof store.enqueueRemoteStop === 'function' ? store.enqueueRemoteStop(id, req.who, req.reason) : null;
+          return queued?.state === 'pending' ? { ...verdict, reason: 'pending' } : verdict;
+        } catch (error) {
+          try { debug.log('stop.request', 'remote-stop-store-failed', { id, error: String(error).slice(0, 160) }, { level: 'warn' }); } catch { /* fail-open */ }
+          return { kind: 'worker', id, stopped: false, alreadyEnded: false, refused: 'not-owner', ...(req.reason ? { reason: req.reason } : {}) };
+        }
+      };
+      const local = stores.find((store) => { try { return store.getWorker(id); } catch { return undefined; } });
+      if (local) return tryForeignStop(local);
       const shared = openSharedWorkerStore();
-      if (!shared) return stores[0] ? workerStopDoor(holders, stores[0])(id, req) : { kind: 'worker', id, stopped: false, alreadyEnded: false, refused: 'not-found', ...(req.reason ? { reason: req.reason } : {}) };
-      try {
-        const local = workerStopDoor(holders, shared)(id, req);
-        const verdict = await local;
-        if (verdict.stopped || verdict.alreadyEnded || verdict.refused !== 'not-owner') return verdict;
-        const queued = shared.enqueueRemoteStop(id, req.who, req.reason);
-        return queued?.state === 'pending'
-          ? { kind: 'worker', id, stopped: false, alreadyEnded: false, reason: 'pending' }
-          : verdict;
-      } finally { try { shared.close(); } catch { /* closed */ } }
+      if (!shared) return stores[0] ? tryForeignStop(stores[0]) : { kind: 'worker', id, stopped: false, alreadyEnded: false, refused: 'not-found', ...(req.reason ? { reason: req.reason } : {}) };
+      try { return await tryForeignStop(shared); } finally { try { shared.close(); } catch { /* closed */ } }
     },
   };
 }

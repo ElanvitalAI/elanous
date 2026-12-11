@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "member-relay/ELANOUS-BROWSER-EXT-ACCOUNT-3": {
+      "expect": "green",
+      "reason": "Member PWA and Telegram turns each relay one saved sign-in request without forwarding cookie or password literals.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

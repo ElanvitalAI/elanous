@@ -6,7 +6,7 @@
 // Scope: RightPanel is driven with fake Electron objects (no display); the app's bounds are the ones RightPanel sets.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { defaultProjectPanels, panelsGeometry, panelsLayoutPolicy } from '../../../../apps/desktop/src/panels-layout.js';
+import { checkRenderedLayout, defaultProjectPanels, panelsGeometry, panelsLayoutPolicy } from '../../../../apps/desktop/src/panels-layout.js';
 import { RightPanel, type RightPanelBrowser, type RightPanelElectron, type RightPanelWindow } from '../../../../apps/desktop/src/right-panel.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -83,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: closed.mode === 'hidden' && closed.app.width === 1440, reason: `with the panel closed the app is ${closed.app.width} px of a 1440 window` },
       { ok: policy.right.widthRatio <= 0.35 && at1440 >= 1440 * 0.6, reason: `the panel opens wider than an aside: app ${at1440} px of 1440 (ratio ${policy.right.widthRatio})` },
       { ok: policy.right.minAppWidthPx >= PAGE_DESKTOP_BREAKPOINT_PX, reason: `min_app_width_px ${policy.right.minAppWidthPx} is below the page's desktop breakpoint ${PAGE_DESKTOP_BREAKPOINT_PX}` },
-      { ok: at1440 >= PAGE_DESKTOP_BREAKPOINT_PX, reason: `a 1440 window with the browser open leaves the app ${at1440} px — the page folds into its phone layout` },
+      { ok: checkRenderedLayout({ visible: ['app'], hidden: [], minWidth: { app: PAGE_DESKTOP_BREAKPOINT_PX } }, { app: { visible: at1440 > 0, width: at1440 } }).length === 0, reason: `a 1440 window with the browser open leaves the app ${at1440} px — the page folds into its phone layout` },
       { ok: at1200 >= PAGE_DESKTOP_BREAKPOINT_PX, reason: `a 1200 window with the browser open leaves the app ${at1200} px` },
       { ok: draggedApp < at1440 && draggedRightApp > at1440, reason: `the divider events did not move the edge (before ${at1440} px · dragged left ${draggedApp} · right ${draggedRightApp})` },
       { ok: draggedApp >= PAGE_DESKTOP_BREAKPOINT_PX && draggedRightApp >= PAGE_DESKTOP_BREAKPOINT_PX && draggedRightApp <= 1440 - policy.right.minWidthPx,

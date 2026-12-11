@@ -62,6 +62,7 @@ hand_wt_age:
   pressure:
     free_mb_below: 20480
     max_age_hours: 12
+    fleet_batch_root: '~/fleet-work'       # finished fc-* capsule workdirs; preserve goals.json + batch.rc in salvage
     # regenerable build caches only (whole folder) — never a personal app cache. `~/` = the host user's home.
     caches: ['~/.cache/elanous-tsc-dts', '~/.cache/res-pregate-bun-cache', '~/.bun/install/cache']
   hold:

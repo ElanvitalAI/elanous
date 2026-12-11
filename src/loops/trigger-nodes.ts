@@ -149,7 +149,26 @@ export function outcomeIncidentIo(io: import('../kit/incident/index.js').Inciden
   } };
 }
 
-export function outcomeIncident(ctx: NodeContext, deps: { raise?: (key: string, owner: string, by: string, severity: string | undefined, detail: string) => { outcome: string; error?: string } } = {}): Record<string, unknown> {
+export interface RaiseFailureRow { readonly at: string; readonly window: string; readonly graphId: string | null; readonly runId: string | null; readonly incident: string; readonly to: string; readonly by: string; readonly error: string; readonly detail: string }
+/** The live fallback of a refused outcome raise: one ledger row (sup-audit-kpi.yaml outcome_raise_failure.ledger) ⊕ one direct owner
+ *  mail (deduped per incident key · not through the incident ledger). Returns what happened, fail-soft. */
+export function liveRaiseFailed(stateRoot: string, row: RaiseFailureRow, mailPort?: (from: string) => (key: string, to: string, body: string) => number | null): { row: boolean; mail: string } {
+  let wrote = false;
+  try {
+    const { readAcctPolicy } = require('../kit/fleet-audit/accountability.js') as typeof import('../kit/fleet-audit/accountability.js');
+    const { policy } = readAcctPolicy();
+    if (policy) { const file = join(stateRoot, policy.outcomeRaiseFailure.ledger); mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `${JSON.stringify(row)}\n`); wrote = true; }
+  } catch { wrote = false; }
+  let mail = 'failed';
+  try {
+    const port = mailPort ?? (require('../kit/incident/live.js') as typeof import('../kit/incident/live.js')).msgStoreMail;
+    const id = port(row.by)(`outcome-raise-failed:${row.incident}`, row.to, `[${row.by} · 사건 올리기 실패] ${row.incident} — 사건 원장이 거절(${row.error}) · 감지 내용: ${row.detail.slice(0, 400)} · 원장 복구 전까지 이 우편이 사건이다`);
+    mail = id === null ? 'dup' : `#${id}`;
+  } catch { mail = 'failed'; }
+  return { row: wrote, mail };
+}
+
+export function outcomeIncident(ctx: NodeContext, deps: { raise?: (key: string, owner: string, by: string, severity: string | undefined, detail: string) => { outcome: string; error?: string }; raiseFailed?: (stateRoot: string, row: RaiseFailureRow) => { row: boolean; mail: string }; now?: () => Date } = {}): Record<string, unknown> {
   const input = ctx.input ?? {}; const node = ctx.nodeInput ?? {};
   const owner = str(node.owner, 'owner'); const by = str(node.by, 'by'); const detail = str(node.detail, 'detail');
   const severity = typeof node.severity === 'string' && node.severity.trim() ? node.severity.trim() : undefined;
@@ -171,7 +190,14 @@ export function outcomeIncident(ctx: NodeContext, deps: { raise?: (key: string, 
     const x = raise(outcomeIncidentIo(io, node.notify_also), { key, owner, by, ...(severity ? { severity } : {}), detail: `${detail}${why}`, refs: [`graph:${ctx.graphId ?? '?'}`, `run:${ctx.runId ?? '?'}`] }, new Date());
     return { outcome: x.outcome, ...(x.error ? { error: x.error } : {}) };
   })();
-  if (r.outcome === 'refused') return { outcome: 'fail', error: `incident ${key}: ${r.error ?? 'refused'}` };
+  if (r.outcome === 'refused') {
+    // SUP-AUDIT-KPI-REPLACE (RCA A3 ①): a refused raise (ledger busy · write failed) was silent 12/12 — now it is a fact twice:
+    // one row in the raise-failure ledger (the supervisor audit counts it · graphs/policies/sup-audit-kpi.yaml) ⊕ one mail straight
+    // to the owner that does not go through the busy incident ledger. Both fail-soft; the node still fails (the registry retries).
+    const error = r.error ?? 'refused';
+    const fallback = (deps.raiseFailed ?? liveRaiseFailed)(vars(input).stateRoot, { at: (deps.now?.() ?? new Date()).toISOString(), window, graphId: ctx.graphId ?? null, runId: ctx.runId ?? null, incident: key, to: owner, by, error, detail: `${detail}${why}` });
+    return { outcome: 'fail', error: `incident ${key}: ${error}`, raiseFailure: fallback };
+  }
   note(r.outcome);
   return { outcome: 'ok', incident: key, raised: r.outcome, owner };
 }

@@ -20,6 +20,8 @@ export interface GraphPublishPolicy {
   readonly snapshotsSubdir: string;
   readonly maxHistoryEntries: number;
   readonly requireLoweringClean: boolean;
+  /** CANVAS-EDIT-DIFF: append-only canvas apply history (who · what · why · rollback) beside the publish ledger. */
+  readonly applyHistoryFile?: string;
 }
 
 export interface GraphVersionSnapshotMeta {
@@ -102,6 +104,7 @@ export function parseGraphPublishPolicy(raw: unknown): GraphPublishPolicy {
     snapshotsSubdir,
     maxHistoryEntries,
     requireLoweringClean: raw.require_lowering_clean,
+    ...(raw.apply_history_file === undefined ? {} : { applyHistoryFile: asNonEmptyString(raw.apply_history_file, 'apply_history_file') }),
   });
 }
 
@@ -358,6 +361,14 @@ export function rollbackGraphVersion(opts: {
   };
   appendLedgerEntry(opts.root, policy, entry);
   return { ok: true, entry, active: nextActive };
+}
+
+/** Every graph's active record (CANVAS-EDIT-DIFF: the canvas lists the stored v2 graphs it can reopen). */
+export function listActiveGraphVersions(
+  root?: string,
+  policy: GraphPublishPolicy = loadGraphPublishPolicy(),
+): Record<string, GraphActiveRecord> {
+  return readAllActive(root, policy);
 }
 
 export function getActiveGraphVersion(

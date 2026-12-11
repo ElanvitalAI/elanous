@@ -65,6 +65,7 @@ card:
     - close
     - crown-draft
     - reopen
+    - unanswered   # PRESCRIPTION-TO-OWNER-KPI ②: an ask with a reply duty past its deadline, no answer → one «미회신» row to its writer (graphs/policies/prescription-mail.yaml)
   wake_events:
     - OP 앞 새 우편(초인종 {stateRoot}/msg/inbox/OP.bell)
     - 내 앞 새 우편·✋(초인종 {stateRoot}/msg/inbox/COS.bell · LOOP-TAB-PARITY — 탭이 물으면 다음 틱이 바로 읽고 답한다)
@@ -230,9 +231,10 @@ actions:   # v3 plan: the card rights as plan choices
   - { id: close, channel: self, target: self, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
   - { id: crown-draft, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }
   - { id: reopen, channel: self, target: self, serves: [op_queue_depth], cost: $policies.cost_act }
+  - { id: unanswered, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }   # PRESCRIPTION-TO-OWNER-KPI ②
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
-  executes: [answer, delegate, brief, fold, close, crown-draft]
-  undo: { answer: reopen, delegate: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only }
+  executes: [answer, delegate, brief, fold, close, crown-draft, unanswered]
+  undo: { answer: reopen, delegate: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only, unanswered: observe-only }
   limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, bundle_guarantee_min, brief_window_min, brief_overdue_min, fold_guarantee_min, tick_budget_sec, heavy_floor_sec, items_per_tick_max, info_consume_after_min, thread_classify_budget_sec, thread_delegate_budget_sec, thread_delegate_items_max, thread_backlog_ticks, cos_stall_after_min]
   respect_hold: true
 voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router · coordinator) · facts = the queue lines

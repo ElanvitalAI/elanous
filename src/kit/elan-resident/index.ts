@@ -90,8 +90,19 @@ export interface ElanOrganDeps {
   };
   /** the running build vs the deployed one (null = unknown). */
   build?(): BuildFacts | null;
+  /** PRESCRIPTION-TO-OWNER-KPI ①: the stage lines this Elan owns in graphs/policies/pipeline-check.yaml, read against the check's last
+   *  reading (kit/pipeline-check/owner-contract) — null / absent = it owns no stage. Breached lines are the brain's causes. */
+  stageContract?(now: Date): StageContractPort | null;
   /** the activation repair card (idempotent by key) — the id, or null when it could not be written. */
   repair?(key: string, to: string, body: string): number | string | null;
+}
+
+/** The owner contract as the organs read it (kit/pipeline-check/owner-contract OwnerContract — structural, no import). */
+export interface StageContractPort {
+  readonly rows: ReadonlyArray<{ readonly kpi: ContractKpi; readonly breached: boolean | null }>;
+  /** «contract-breach: 계약 위반 — …» per broken line. */
+  readonly breaches: readonly string[];
+  readonly line: string;
 }
 
 const MARK_SINCE = 'elan:since';
@@ -166,10 +177,14 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       const obs = organization ? { ...observed, facts: [organization, ...observed.facts] } : observed;
       const f = obs.elan;
       if (!ctx.state || (!f && !spec.contract)) return obs;
-      if (f && (f.kpi ? f.kpi.value : obs.kpi) === null && !spec.contract) return obs;
+      // PRESCRIPTION-TO-OWNER-KPI ①: the stage contract this Elan owns (pipeline-check.yaml) — read every tick, never copied into agent.yaml
+      let stage: StageContractPort | null = null;
+      try { stage = deps.stageContract?.(ctx.now) ?? null; } catch { stage = null; }
+      if (f && (f.kpi ? f.kpi.value : obs.kpi) === null && !spec.contract && !stage?.breaches.length) return obs;
       const marks = (ctx.state.marks ??= {});
       const nowMs = ctx.now.getTime(); const at = ctx.now.toISOString();
       const facts = [...obs.facts]; const incidents = [...(obs.incidents ?? [])];
+      if (stage) facts.push(stage.line);
       let kpi = obs.kpi;
       const missingRows: MissingOrganRow[] = [];
       const brainSpec = spec.brain;
@@ -226,6 +241,8 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         causes.push(f.contradiction);
         breachOpen = true;
       }
+      // a broken stage line is a breach of this Elan's own contract — the brain takes a breach turn (never «periodic · no breach»)
+      if (stage?.breaches.length) { causes.push(...stage.breaches); breachOpen = true; }
       // ── ③ brain — on a breach, or periodically (budgeted · closed table · fail-safe) ──
       // the periodic clock starts at the first tick (no turn then) · a breach turn also resets it
       if (brainSpec?.periodicEveryMin && !marks[MARK_BRAIN_AT]) marks[MARK_BRAIN_AT] = at;
@@ -301,6 +318,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         const kpis: ContractKpi[] = [
           { name: ctx.card.kpi.name, dir: ctx.card.kpi.dir, target: ctx.card.kpi.target, reading: obs.kpi !== null ? valueReading(obs.kpi) : obs.unobservable ? unobservable(obs.unobservable) : null },
           ...(f?.kpis ?? []),
+          ...(stage?.rows.map(r => r.kpi) ?? []),
           { name: ELAN_BUILD_KPI, dir: 'at_most', target: c.activationGraceMin, reading: act.state === 'unknown' ? unobservable(act.line) : valueReading(act.state === 'stale' ? Math.round(act.ageMin) : 0) },
         ];
         const organs = { ...c.organs, [ELAN_BUILD_KPI]: [ELAN_ACTIVATION_ORGAN] };

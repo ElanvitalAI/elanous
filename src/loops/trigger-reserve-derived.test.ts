@@ -31,18 +31,19 @@ describe('SUPERVISOR-RESERVE-DERIVED', () => {
   });
 });
 
-test('RESERVE-SLOTS-8 · the shipped pack: 8 supervisors at once ⊕ 4 ordinary = hq_max 12 · the 9th supervisor and 5th ordinary wait · outer homeostasis is reserved', () => {
+test('RESERVE-SLOTS-10 (SUPERVISOR-RESERVE-RESHAPE · partition) · 10 supervisors ⊕ 8 ordinary = hq_max 18 · the 11th supervisor and 9th ordinary wait · neither borrows', () => {
   const p = loadRunTimeoutPolicy();
-  expect(p.hqMax).toBe(12); expect(p.reserve!.slots).toBe(8); expect(p.reserve!.mode).toBe('carve');
+  expect(p.hqMax).toBe(18); expect(p.reserve!.slots).toBe(10); expect(p.reserve!.mode).toBe('partition');
   expect(p.reserve!.graphs).toContain('homeostasis-outer-op');
-  // SPOT-ACTUATORS-RESERVE (12-10): the spot fleet window and the lease starter are the scale-up path — never ordinary
-  expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['guardian-spot-workers', 'res-burst-lease']));
-  const sups = p.reserve!.graphs.slice(0, 9); expect(sups.length).toBe(9);
+  // SPOT-ACTUATORS-RESERVE (12-10) → reshape: the spot window and the lease starter feed guardian's host_load_per_cpu (info) — inputs,
+  // first in line in the ordinary share; res-burst-lease's 120-min run cap would be a batch anyway
+  expect(p.reserve!.inputs).toEqual(expect.arrayContaining(['guardian-spot-workers', 'res-burst-lease']));
+  const sups = p.reserve!.graphs.slice(0, 11); expect(sups.length).toBe(11);
   const holders: SlotHolder[] = []; const deferred: string[] = [];
   const offer = (g: string) => { if (admitLaunch(p, g, holders).ok) holders.push({ graphId: g, live: true }); else deferred.push(g); };
-  for (let i = 0; i < 5; i++) offer(`cron-short-${i}`);
+  for (let i = 0; i < 9; i++) offer(`cron-short-${i}`);
   for (const g of sups) offer(g);
-  expect(holders.filter(h => h.graphId.startsWith('cron-')).length).toBe(4);
-  expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(8);
-  expect(deferred).toEqual(['cron-short-4', sups[8]]);
+  expect(holders.filter(h => h.graphId.startsWith('cron-short-')).length).toBe(8);
+  expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(10);
+  expect(deferred).toEqual(['cron-short-8', sups[10]]);
 });

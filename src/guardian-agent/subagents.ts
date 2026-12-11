@@ -24,7 +24,7 @@ export interface SubAgentSpec {
   readonly events: readonly WorldEventKind[];
   readonly ttlMin: number;
 }
-export type WorldEventKind = 'host-overload' | 'host-unreachable' | 'supervisor-dead' | 'supervisor-bad' | 'fuel-90' | 'fuel-level' | 'credential-expiring' | 'owner-credential-refreshed' | 'orphans';
+export type WorldEventKind = 'host-overload' | 'host-unreachable' | 'supervisor-dead' | 'supervisor-bad' | 'fuel-90' | 'fuel-level' | 'fuel-reset' | 'credential-expiring' | 'owner-credential-refreshed' | 'orphans';
 
 /** The seven — GUARDIAN-SUBS: defined ONLY in graphs/loop-agents/guardian/agent.yaml `subs:` (duty · rights · KPI · cadence ·
  *  TTL · events · detectors · src/guardian-agent/def.ts). This is a live view of that table for callers that iterate it. */
@@ -36,7 +36,7 @@ export interface SubAgentResult { readonly kpi: { readonly value: string; readon
 export type SubAgentRunner = () => SubAgentResult;
 
 /** Pure: world events from the aggregate. */
-export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: number; fuelLevel?: boolean; ownerRefreshed?: boolean } = {}): Set<WorldEventKind> {
+export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: number; fuelLevel?: boolean; ownerRefreshed?: boolean; fuelReset?: boolean } = {}): Set<WorldEventKind> {
   const ev = new Set<WorldEventKind>();
   for (const e of world) {
     if (e.kind === 'host' && e.status === 'overloaded') ev.add('host-overload');
@@ -50,6 +50,8 @@ export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: num
   if ((extra.orphans ?? 0) > 0) ev.add('orphans');
   // LLM-PHASE-BY-GUARDIAN: a level / phase / floor override would change (the body's LLM-0 probe) → the 연료관 now.
   if (extra.fuelLevel) ev.add('fuel-level');
+  // LLM-WINDOW-RESET-EVENT: a known window reset time passed after the usage snapshot → the 연료관 now (refresh ⊕ re-level)
+  if (extra.fuelReset) ev.add('fuel-reset');
   // REMOTE-CRED-MIRROR-FRESH: an owner codex home refreshed since the last pulse → the 열쇠지기 now (push the new access token)
   if (extra.ownerRefreshed) ev.add('owner-credential-refreshed');
   return ev;
@@ -130,5 +132,8 @@ export function runSubAgents(input: { due: Array<{ spec: SubAgentSpec; why: stri
 
 export function renderKpiTable(rows: readonly KpiRow[]): string {
   const byId = new Map(rows.map(r => [r.agent, r] as const));
-  return guardianSubs().map(s => { const r = byId.get(s.id); return `${okMark(r?.ok)} ${s.name}(${s.id}) — ${s.kpi}: ${r ? `${r.value} · ${r.lastSpawn?.slice(11, 16)}Z (${r.why})` : '아직 spawn 없음'}`; }).join('\n');
+  const lines = guardianSubs().map(s => { const r = byId.get(s.id); return `${okMark(r?.ok)} ${s.name}(${s.id}) — ${s.kpi}: ${r ? `${r.value} · ${r.lastSpawn?.slice(11, 16)}Z (${r.why})` : '아직 spawn 없음'}`; });
+  const cpu = byId.get('hq-cpu-budget');
+  if (cpu) lines.push(`${okMark(cpu.ok)} ${cpu.name} — ${cpu.value} · ${cpu.lastSpawn?.slice(11, 16)}Z (${cpu.why})`);
+  return lines.join('\n');
 }

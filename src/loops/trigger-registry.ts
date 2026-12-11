@@ -40,7 +40,7 @@ import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { isNowInQuietWindow, isQuietWindowExempt, type ReleaseWindowQuietPolicy } from './release-window-quiet.js';
 import { applyRegistryPragmas } from './trigger-tick-guard.js';
 import { readIsolation, recordChild, recordInProcessDurations, recordIsolatedRun, type RowIsolatePolicy } from './trigger-row-isolate.js';
-import { admitLaneLaunch, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
+import { admitLaneLaunch, classifyReserve, recentLaunchStarts, recentReservedStarts, startRateGate, type StartRateGate, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
   type LaunchedProcess, type LaunchRow, type RunTimeoutPolicy, type SlotHolder, type TriggerLane } from './trigger-launch.js';
 
 export type TriggerStage = 'shadow' | 'live' | 'retired';
@@ -178,6 +178,8 @@ export interface TriggerLauncher {
   stopActiveNode?(graphId: string, runId: string): string | null;
   /** Fallback when the runner is gone without reporting: the graph run ledger's final status (null = none). */
   ledgerStatus?(graphId: string, runId: string): string | null;
+  /** TRIGGER-LAUNCH-CAP: this host's load now (load1 null = unknown → no shed). Absent = no shed. */
+  load?(): { load1: number | null; ncpu: number };
 }
 
 export interface TriggerTickDeps {
@@ -217,6 +219,8 @@ export interface TriggerTickDeps {
   writeFire?: (graphId: string, window: string, fields: FireUpdateFields, at: string, guard?: { status: FireStatus; attempt: number }) => boolean;
   /** TRIGGER-TICK-NONBLOCKING: detached launches (the CLI tick's default). Absent = `runGraph` is awaited in the tick. */
   launcher?: TriggerLauncher;
+  /** TRIGGER-LAUNCH-CAP: this tick's start-rate gate (set by tickTriggers from timeouts.startRate · absent = unbounded). */
+  launchBudget?: StartRateGate;
   /** TRIGGER-ROW-ISOLATE: per-trigger process boundary for rows that keep holding the tick. Absent = every row in-process. */
   isolate?: RowIsolateDeps;
 }
@@ -254,7 +258,7 @@ export interface TickEvent {
   event: 'fired' | 'deduped' | 'stale-skipped' | 'memo-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
     | 'expired' | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm'
     | 'skipped-in-flight' | 'stale-in-flight' | 'hq-fenced' | 'quiet-window-skipped' | 'retry-read-error' | 'retry-write-error'
-    | 'launched' | 'deferred' | 'run-timeout' | 'run-lost' | 'shed' | 'supervisor-starved'
+    | 'launched' | 'deferred' | 'run-timeout' | 'run-lost' | 'shed' | 'supervisor-starved' | 'launch-cap'
     | 'row-slow' | 'row-isolated' | 'row-released' | 'row-isolate-launched' | 'row-isolate-timeout' | 'row-isolate-error';
   detail?: string;
 }
@@ -963,8 +967,10 @@ function supervisorStarvation(db: Database, rows: readonly TriggerRow[], deps: T
   }
   if (!starved.length) return null;
   const at = deps.now().toISOString();
-  // a reflex run holds no think slot, so shedding it frees nothing for the starved supervisor (TWO-TIER-CLOCK-REFLEX-THINK)
-  const ordinary = slotHolders(db, launcher).filter(h => h.live && h.lane !== 'reflex' && !supervisors.has(h.graphId))
+  // a reflex run holds no think slot, so shedding it frees nothing for the starved supervisor (TWO-TIER-CLOCK-REFLEX-THINK) ·
+  // SUPERVISOR-RESERVE-RESHAPE: under `partition` an ordinary run never holds a reserve slot either — the card stays, the shed goes
+  // (12-11 fleet-conductor was killed 23× «shed: supervisor starvation (res-burst-lease 60m > 20m)» for a slot it did not hold).
+  const ordinary = reserve.mode === 'partition' ? [] : slotHolders(db, launcher).filter(h => h.live && h.lane !== 'reflex' && !supervisors.has(h.graphId))
     .sort((a, b) => Date.parse(b.row.startedAt) - Date.parse(a.row.startedAt));
   const shed: string[] = [];
   for (const h of ordinary.slice(0, reserve.shedMax)) {
@@ -1013,6 +1019,15 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   const atCapacity = (): boolean => {
     // TRIGGER-SUPERVISOR-RESERVED-SLOTS: a supervisor graph (run_concurrency.supervisor_reserve) admits into its own slots.
     // TWO-TIER-CLOCK-REFLEX-THINK: a reflex trigger admits in its own lane; a think trigger counts think holders only.
+    // TRIGGER-LAUNCH-CAP: the host already started start_rate.max runs in the window → defer to the next tick (attempt kept).
+    // A supervisor-reserve graph's first attempt admits against the whole max; everything else (ordinary rows · own-process
+    // `--only` children · emit ticks) stops at max − supervisor_max — total ≤ max and nobody can fill a supervisor's share.
+    const supervisor = attempt <= 1 && (launcher.timeouts.reserve?.graphs.includes(row.graphId) ?? false);
+    // GATE-DESK-DISPATCH-STARVED: a reflex run (bounded by reflex_lane.max ⊕ its run cap) skips the start gate when the pack says so —
+    // in the ordinary share it sat behind every reserve start of the pass (gate-desk 0 passes 02:56Z→03:40Z 12-11).
+    const startExempt = lane === 'reflex' && !!launcher.timeouts.reflex?.startRateExempt;
+    const capped = startExempt ? null : deps.launchBudget?.admit(supervisor) ?? null;
+    if (capped) { defer(capped, at); return true; }
     const verdict = admitLaneLaunch(launcher.timeouts, row.graphId, lane, slotHolders(db, launcher), attempt);
     if (verdict.ok) return false;
     defer(verdict.why, at);
@@ -1026,8 +1041,10 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   // Recheck and reserve under one write lock, including slots whose spawn hasn't reported a PID yet.
   const claimed = db.transaction(() => {
     if (atCapacity()) return null;
-    return claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey, graphPath,
+    const ok = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey, graphPath,
       startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
+    if (ok) deps.launchBudget?.take();
+    return ok;
   }).immediate();
   if (claimed === null) return;
   if (!claimed) {
@@ -1469,6 +1486,13 @@ async function hqShareAllowed(rows: readonly TriggerRow[], deps: TriggerTickDeps
 
 /** TRIGGER-TICK-NONBLOCKING: a run with a launch row is alive while that row is open and its runner is the recorded process —
  *  read before the run's own ledger exists (the child may not have written it yet), so the in-flight hold never misses it. */
+/** TRIGGER-LAUNCH-CAP: last launch start per trigger — the per-tick budget's fairness order. */
+function lastLaunchStarts(db: Database): Map<string, string> {
+  ensureLaunchTable(db);
+  const rows = db.query('SELECT graph_id, MAX(started_at) AS m FROM graph_trigger_launches GROUP BY graph_id').all() as Array<{ graph_id: string; m: string }>;
+  return new Map(rows.map(r => [r.graph_id, r.m]));
+}
+
 function launchAwareDeps(db: Database, deps: TriggerTickDeps): TriggerTickDeps {
   const launcher = deps.launcher;
   if (!launcher) return deps;
@@ -1564,12 +1588,42 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   // Independent graphs must not wait for another graph's runner or card I/O. Each row still
   // processes its own windows in order; allSettled keeps the DB alive even on an unexpected error.
   const candidates = listTriggers(db).filter(row => row.stage !== 'retired' && (!options.only || options.only === row.graphId));
+  // SUPERVISOR-RESERVE-RESHAPE: the reserve's candidates are classed from the registered declarations once per tick — a reflex-lane
+  // trigger keeps its own lane, a batch (run cap > supervisor_reserve.batch_over_sec) runs in the ordinary share under its cap.
+  // Classed over EVERY registered trigger (not the `--only` subset) so an isolated child counts the shares exactly like the full pass.
+  if (deps.launcher?.timeouts.reserve) {
+    deps.launcher = { ...deps.launcher, timeouts: classifyReserve(deps.launcher.timeouts, listTriggers(db).filter(row => row.stage !== 'retired')) };
+    const out = deps.launcher.timeouts.reserve?.excluded;
+    if (out && !options.only) debug.log('loops.trigger-registry', 'reserve-classed', { members: deps.launcher.timeouts.reserve!.graphs.length, inputs: deps.launcher.timeouts.reserve!.inputs?.length ?? 0, excluded: out });
+  }
   // No await unless a gate is asked: callers rely on the first claim happening synchronously (overlapping ticks dedupe).
   const hqAllowed = !deps.hqGate || !candidates.some(row => triggerScope(row) === 'hq') ? true : await hqShareAllowed(candidates, deps, events);
   const allowed = candidates.filter(row => hqAllowed || triggerScope(row) === 'host');
+  // TRIGGER-LAUNCH-CAP: the start-rate gate counts launch rows of the last minute in this registry — every process that ticks it
+  // (full pass · `--only` own-process passes · emit ticks) reads the same rows inside its claim transaction, so together they stay
+  // under start_rate.max and only real launches count.
+  const startRate = deps.launcher?.timeouts.startRate;
+  if (startRate) {
+    let load: { load1: number | null; ncpu: number } = { load1: null, ncpu: 1 };
+    try { load = deps.launcher!.load?.() ?? load; } catch { /* unknown load = no shed */ }
+    const reservedSet = new Set(deps.launcher!.timeouts.reserve?.graphs ?? []);
+    deps.launchBudget = startRateGate(startRate, load, () => recentLaunchStarts(db, deps.now().getTime(), startRate.windowSec),
+      () => recentReservedStarts(db, deps.now().getTime(), startRate.windowSec, reservedSet));
+  }
   // TRIGGER-ROW-ISOLATE: a full pass hands isolated rows to their own `--only` child instead of running them here.
   const isolated = deps.isolate && !options.only ? await handOffIsolated(db, allowed, deps, events) : new Set<string>();
   const rows = allowed.filter(row => !isolated.has(row.graphId));
+  // TRIGGER-LAUNCH-CAP: with the budget on, supervisor-reserve graphs go first, then the longest-waiting (oldest last launch) — a
+  // trigger deferred by the budget is first in line next tick, so no fixed order starves.
+  if (deps.launchBudget) {
+    const reserved = new Set(deps.launcher!.timeouts.reserve?.graphs ?? []);
+    // SUPERVISOR-RESERVE-RESHAPE: then the supervisors' other KPI inputs (supervisor_reserve inputs — ordinary share, first in line)
+    const inputs = new Set(deps.launcher!.timeouts.reserve?.inputs ?? []);
+    const last = lastLaunchStarts(db);
+    rows.sort((a, b) => Number(reserved.has(b.graphId)) - Number(reserved.has(a.graphId))
+      || Number(inputs.has(b.graphId)) - Number(inputs.has(a.graphId))
+      || (last.get(a.graphId) ?? '').localeCompare(last.get(b.graphId) ?? ''));
+  }
   const starvationCards = options.only ? null : supervisorStarvation(db, rows, deps, events);
   const durations = new Map<string, number>();
   const passStarted = Date.now();
@@ -1749,6 +1803,14 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     }
   }
   if (starvationCards) await starvationCards();
+  if (deps.launchBudget) {
+    const b = deps.launchBudget.summary();
+    {
+      const detail = `started ${b.started} · window ${b.recent}/${b.max} · deferred ${b.deferred}${b.shedding ? ` · shed (load1 ${b.load1?.toFixed(1)} on ${b.ncpu} cores)` : ''}`;
+      events.push({ graphId: options.only ?? 'launch-cap', event: 'launch-cap', detail });
+      debug.log('loops.trigger-registry', 'launch-cap', { ...b, only: options.only ?? null }, { level: b.shedding ? 'warn' : 'info' });
+    }
+  }
   if (rejected) throw rejected.reason;
   debug.log('loops.trigger-registry', 'tick', { events: events.length, kinds: events.map(e => e.event) });
   return events;

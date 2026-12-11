@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-APPLICATIONS-IN-RELEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "ELAN-APPLICATIONS-IN-RELEASE: real simCli verification for land-repair-task, hq-mover, and mission plus out-of-bounds refusal and 16GB budget policy."
+    }
+  }
+}

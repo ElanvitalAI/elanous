@@ -14,7 +14,7 @@
 // 세 얼굴: 관측 = the homes and the registry (fail open: an unreadable fleet = KPI «모름», never 0) / 판단 근거 = the agent.yaml
 //          policies through pn() (kit fleetPolicy) / 수복과 인계 = the ladder (each rung once per episode · rung_wait_min apart)
 //          ⊕ red → OP ⊕ telegram once · every door is a port (sims inject them · live = the existing doors below).
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
@@ -29,6 +29,7 @@ import {
   appendSupAgenda, readSupAgenda, readSupReportPolicy, renderSupPage, supCard, supFailedBy, supOverlaps, supPaths, supProposals, supRows, supSlot, type SupReportPolicy,
 } from '../../kit/fleet-audit/sup-report.js';
 import { recordKingdomsAuditTick } from '../../kit/fleet-audit/kingdoms-stability.js';
+import { effectRatio, opProxyCount, raiseFailures, readAcctPolicy, tickRunRatio, type AccountabilityFacts, type AcctPolicy } from '../../kit/fleet-audit/accountability.js';
 
 /** The seat-state root (the SUP page dir is under it) — the one resolver the wake doors use. */
 const seatStateRoot = (): string => (require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js')).resolveSeatStateRoot();
@@ -58,6 +59,13 @@ export interface FleetAuditDeps {
    *  deadline → retry → incident owned by the issuer (2nd → coordinator) · unreadable → «미측정» — and return the fact line.
    *  Absent = not wired (sims that do not exercise it). */
   outcomes?(now: Date): Promise<string> | string;
+  /** SUP-AUDIT-KPI-REPLACE: the five accountability facts per member (OP proxy · effect · tick run · overdue prescriptions) —
+   *  one read per tick for the whole fleet · a member missing from the map = «모름». Absent = not wired (old verdict). */
+  accountability?(members: readonly FleetMember[], now: Date, policy: AcctPolicy, windowMin: number): ReadonlyMap<string, AccountabilityFacts>;
+  /** SUP-AUDIT-KPI-REPLACE: the acct policy (graphs/policies/sup-audit-kpi.yaml) — absent = the shipped file. */
+  acctPolicy?(): { policy: AcctPolicy | null; error: string | null };
+  /** RCA A3 ①: refused outcome-incident raises in the window (kit/fleet-audit/accountability raiseFailures) · null = unreadable. */
+  raiseFailures?(now: Date, policy: AcctPolicy, windowMin: number): { n: number; last: string | null } | null;
   /** AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): the «SUP 한 장» doors (graphs/policies/sup-report.yaml · kit/fleet-audit/sup-report) —
    *  absent = not wired (sims that do not exercise it · the page is off). */
   sup?: SupDeps;
@@ -88,23 +96,30 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
   let mem: AuditMemory = readAuditMemory(home); let policy: FleetPolicy | null = null;
 
   const observe = (ctx: { now: Date }): Observation => {
-    const p = policy = fleetPolicy(pn);
+    // SUP-AUDIT-KPI-REPLACE: the outcome verdict is on whenever the acct policy reads (graphs/policies/sup-audit-kpi.yaml)
+    const ap = deps.acctPolicy ? deps.acctPolicy() : deps.accountability ? readAcctPolicy() : { policy: null, error: null };
+    const p = policy = { ...fleetPolicy(pn), acct: ap.policy };
     mem = readAuditMemory(home);
     const members = deps.members();
     if (members === null) { verdicts = []; steps = []; return { kpi: null, subjects: [], facts: ['루프 에이전트 정의·레지스트리 읽기 실패 → 모름'] }; }
+    let acct: ReadonlyMap<string, AccountabilityFacts> | null = null; let acctErr: string | null = ap.error;
+    if (ap.policy && deps.accountability) { try { acct = deps.accountability(members, ctx.now, ap.policy, p.windowMin); } catch (e) { acctErr = e instanceof Error ? e.message.slice(0, 120) : String(e); } }
     const readings: FleetReading[] = []; const unread: string[] = [];
-    for (const m of members) { const r = deps.reading(m, ctx.now, p.windowMin); if (r) readings.push(r); else unread.push(m.id); }
+    for (const m of members) { const r = deps.reading(m, ctx.now, p.windowMin); if (r) readings.push(acct?.has(m.id) ? { ...r, acct: acct.get(m.id)! } : r); else unread.push(m.id); }
     verdicts = judgeFleet(readings, p, ctx.now);
     rollScores(mem, verdicts, ctx.now);
     steps = healPlan(verdicts, mem, p, ctx.now);
-    const watchOnly = verdicts.filter(v => v.flags.includes('watch-only')).length;
+    // the KPI counts the sick (watch-only ⊂ sick): with the acct policy on, a busy agent with a long red KPI is not «healthy»
+    const watchOnly = ap.policy ? verdicts.filter(v => v.health === 'sick').length : verdicts.filter(v => v.flags.includes('watch-only')).length;
     red = redStep(mem, watchOnly, p, ctx.now);
+    let rf = '';
+    if (ap.policy && deps.raiseFailures) { const x = (() => { try { return deps.raiseFailures!(ctx.now, ap.policy!, p.windowMin); } catch { return null; } })(); rf = x === null ? ' · 사건 올리기 실패 모름' : x.n ? ` · 사건 올리기 실패 ${x.n} (최근 ${x.last?.slice(0, 80)})` : ''; }
     writeAuditMemory(home, mem);
     const subjects: Subject[] = verdicts.filter(v => v.flags.length).map(v => ({ id: v.id, kind: v.flags[0]!, summary: `${v.flags.map(flagKo).join(' · ')} · ${whyLine(v)}`.slice(0, 240), ...(v.tickAgeMin !== null ? { ageMin: v.tickAgeMin } : {}) }));
     const auditAge = mem.lastAuditAt ? Math.round((ctx.now.getTime() - Date.parse(mem.lastAuditAt)) / 60_000) : null;
     const n = (f: FleetFlag) => verdicts.filter(v => v.flags.includes(f)).length;
     const facts = [
-      `루프 에이전트 ${members.length} · 읽음 ${readings.length}${unread.length ? ` · 못 읽음 ${unread.join(',')}` : ''} · 보기만 함 ${watchOnly} · 거짓 초록 ${n('false-green')} · 틱 정지 ${n('tick-stale')} · KPI 없음 ${n('kpi-missing')}`,
+      `루프 에이전트 ${members.length} · 읽음 ${readings.length}${unread.length ? ` · 못 읽음 ${unread.join(',')}` : ''} · 보기만 함 ${n('watch-only')}${ap.policy ? ` · 아픔 ${verdicts.filter(v => v.health === 'sick').length} · 저하 ${verdicts.filter(v => v.health === 'degraded').length}${acct ? '' : ` (책임 지표 모름${acctErr ? `: ${acctErr}` : ''})`}` : ` · 결과 판정 꺼짐(${acctErr ?? '정책 없음'})`}${rf} · 거짓 초록 ${n('false-green')} · 틱 정지 ${n('tick-stale')} · KPI 없음 ${n('kpi-missing')}`,
       ...(deps.owners ? [(() => { try { return `책임 배선: ${deps.owners!(ctx.now, pn('owners_window_h'))}`; } catch (e) { return `책임 배선 모름 — ${e instanceof Error ? e.message.slice(0, 120) : String(e)}`; } })()] : []),
       `audit_age_min ${auditAge ?? '?'} · 빨강 ${red.red ? `예(${Math.round(red.sinceMin ?? 0)}분)` : '아님'} · 사다리 ${steps.map(s => `${s.action}:${s.target}`).join(', ') || '없음'}`,
     ];
@@ -115,7 +130,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
   const plan: AgentBody['plan'] = (_obs, ctx): PlannedAction[] => {
     const out: PlannedAction[] = steps.map(s => ({ action: s.action, target: s.target, why: s.why || s.episode }));
     out.push({ action: 'report', target: ctx.now.toISOString().slice(0, 16), why: '감사 원장 ⊕ HQ 상태 줄 ⊕ 매시 요약' });
-    if (red.due && mem.redSince) out.push({ action: 'notify-red', target: mem.redSince, why: `보기만 함 ${verdicts.filter(v => v.flags.includes('watch-only')).length} · ${Math.round(red.sinceMin ?? 0)}분` });
+    if (red.due && mem.redSince) out.push({ action: 'notify-red', target: mem.redSince, why: `보기만 함·아픔 ${verdicts.filter(v => v.flags.includes('watch-only') || (v.outcomeJudged && v.health === 'sick')).length} · ${Math.round(red.sinceMin ?? 0)}분` });
     return out;
   };
 
@@ -226,8 +241,8 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
       async run(target): Promise<ActionResult> {
         mem = readAuditMemory(home);
         if (mem.redSince !== target) return { ok: false, line: `notify-red:${target}: 지금 빨강 사건이 아니다` };
-        const watch = verdicts.filter(v => v.flags.includes('watch-only'));
-        const line = `🔴 [${env.card.address} · notify-red] 보기만 함 ${watch.length} 이 ${Math.round(red.sinceMin ?? 0)}분 지속 — ${watch.slice(0, 4).map(v => v.id).join(', ')} · 주인 카드·✋ 사다리 진행 중 · 확인: eln loop agent ${env.card.id} status`;
+        const watch = verdicts.filter(v => v.flags.includes('watch-only') || (v.outcomeJudged && v.health === 'sick')); // SUP-AUDIT-KPI-REPLACE: red counts the sick
+        const line = `🔴 [${env.card.address} · notify-red] 보기만 함·아픔 ${watch.length} 이 ${Math.round(red.sinceMin ?? 0)}분 지속 — ${watch.slice(0, 4).map(v => v.id).join(', ')} · 주인 카드·✋ 사다리 진행 중 · 확인: eln loop agent ${env.card.id} status`;
         const id = deps.post(`fleet-audit:red:${target}`, env.card.supervisor, line, 'request');
         let tg = false;
         try { tg = await deps.notify(line, `fleet-audit:red:${target}`); } catch { tg = false; }
@@ -256,12 +271,24 @@ export function withSupAgenda(mail: (key: string, to: string, body: string) => n
 // ── live doors (the existing ones — no CLI spawn, no logs.db) ───────────────────────────────────────────────────────
 export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
   const stateRoot = env.stateRoot;
+  let refusalCache: { at: number; map: Map<string, { since: string; detail: string }> } | null = null;
+  const lintRefusalsAt = (now: Date): Map<string, { since: string; detail: string }> => {
+    if (refusalCache?.at === now.getTime()) return refusalCache.map;
+    let map = new Map<string, { since: string; detail: string }>();
+    try {
+      const { policy } = (require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js')).loadIncidentPolicy();
+      if (policy) map = (require('./agent-lint-gate.js') as typeof import('./agent-lint-gate.js')).openLintRefusals({ stateRoot, policy, domain: policy.domain });
+    } catch { /* unreadable ledger = nothing known */ }
+    refusalCache = { at: now.getTime(), map };
+    return map;
+  };
   const registry = <T>(fn: (reg: typeof import('../../loops/trigger-registry.js'), db: ReturnType<typeof import('../../loops/trigger-registry.js').openTriggerRegistry>) => T): T => {
     const reg = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
     const db = reg.openTriggerRegistry(stateRoot);
     try { return fn(reg, db); } finally { db.close(); }
   };
   let listedOf: (id: string) => import('./agent-yaml.js').CompiledAgent | null = () => null;
+  let addressOf: (id: string) => string = id => id.toUpperCase();
   return {
     members() {
       try {
@@ -269,7 +296,7 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
         const { lintSupervisor } = require('./supervisor.js') as typeof import('./supervisor.js');
         const { supervisorSeat } = require('./agent-yaml.js') as typeof import('./agent-yaml.js');
         const root = cardsRoot();
-        const defs = new Map<string, { l0: string | null; trigger: string | null; cadence: number | null; v3: import('./agent-yaml.js').CompiledAgent | null }>();
+        const defs = new Map<string, { l0: string | null; trigger: string | null; cadence: number | null; v3: import('./agent-yaml.js').CompiledAgent | null; address?: string | null }>();
         const def = (id: string) => {
           if (defs.has(id)) return defs.get(id)!;
           let card: import('../card.js').AgentCard | null = null; try { card = loadCard(id, root); } catch { card = null; }
@@ -278,11 +305,12 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
           const d = r.ok && r.compiled
             ? { l0: supervisorSeat(r.compiled.supervisor, card?.supervisor ?? env.card.supervisor, {}, r.compiled.address), trigger: r.compiled.wake.registeredAs, cadence: typeof hb === 'number' ? hb : card?.heartbeatEveryMin ?? null, v3: card ? null : r.compiled }
             : { l0: card?.supervisor ?? null, trigger: null, cadence: card?.heartbeatEveryMin ?? null, v3: null };
-          defs.set(id, d); return d;
+          defs.set(id, { ...d, address: r.compiled?.address ?? null }); return defs.get(id)!;
         };
         let live: Set<string> | null = null; let retired: Set<string> | null = null;
         try { registry((reg, db) => { live = new Set(reg.listLiveTriggers(db).map(r => r.graphId)); retired = reg.retiredTriggerIds(db); }); } catch { live = null; retired = null; }
         listedOf = id => defs.get(id)?.v3 ?? null;
+        addressOf = id => defs.get(id)?.address ?? id.toUpperCase();
         return (require('../../kit/fleet-audit/index.js') as typeof import('../../kit/fleet-audit/index.js')).fleetMembers({
           defsRoot: root, stateRoot, self: env.card.id, fallbackL0: env.card.supervisor,
           l0Of: id => def(id).l0, triggerOf: id => def(id).trigger, cadenceOf: id => def(id).cadence, liveTriggers: live, retiredTriggers: retired,
@@ -290,13 +318,61 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
       } catch { return null; }
     },
     reading(m, now, windowMin) {
-      const r = readFleetReading(stateRoot, m, now, windowMin);
+      const r0 = readFleetReading(stateRoot, m, now, windowMin);
+      // AGENT-LINT-REFUSED-SILENT: an open `agent-yaml-refused:<id>` incident = the declared body is not running → «틱 정지»
+      const refusal = r0 ? lintRefusalsAt(now).get(m.id) : undefined;
+      const r = r0 && refusal ? { ...r0, lintRefused: refusal.detail } : r0;
       const v3 = listedOf(m.id);
       if (!r || !v3) return r;
       try {
         const l = (require('./listed.js') as typeof import('./listed.js')).listedRow(v3, stateRoot, env.card.supervisor);
         return withListed(r, { lastTickAt: l.lastTickAt, kpiOk: l.kpiOk, kpisRead: l.kpis.length });
       } catch { return r; }
+    },
+    // SUP-AUDIT-KPI-REPLACE: one read per source per tick (msg store · journals · trigger fires) — a source that fails is «모름»
+    accountability(members, now, ap, windowMin) {
+      const out = new Map<string, AccountabilityFacts>();
+      const nowMs = now.getTime();
+      let mail: { sender: string; recipient: string; body: string }[] | null = null; let overdueBy: Map<string, number> | null = null;
+      try {
+        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), { now: () => now });
+        try {
+          const senders = ap.opProxy.senders;
+          mail = store.db.query(`SELECT sender, recipient, body FROM msg_messages WHERE sender IN (${senders.map(() => '?').join(',')}) AND created_at >= ? AND created_at < ? AND body LIKE ?`)
+            .all(...senders, new Date(nowMs - ap.opProxy.windowH * 3_600_000).toISOString(), now.toISOString(), `%${ap.opProxy.marker}%`) as { sender: string; recipient: string; body: string }[];
+          const pm = require('../../kit/mail-door/prescription-mail.js') as typeof import('../../kit/mail-door/prescription-mail.js');
+          const rx = pm.readPrescriptionMailPolicy();
+          if (rx) {
+            overdueBy = new Map();
+            for (const a of pm.overdueAsks(store.db, { ...rx, overdue: { ...rx.overdue, rowsPerTickMax: 100_000 } }, now)) overdueBy.set(a.to.toUpperCase(), (overdueBy.get(a.to.toUpperCase()) ?? 0) + 1);
+          }
+        } finally { store.close(); }
+      } catch { /* mail unreadable → proxy · overdue «모름» */ }
+      const fires = new Map<string, string[]>(); let firesOk = false;
+      try {
+        registry((_reg, db) => {
+          const q = db.query('SELECT status FROM graph_trigger_fires WHERE graph_id = ? AND window >= ? AND window < ?');
+          for (const m of members) if (m.trigger) fires.set(m.trigger, (q.all(m.trigger, new Date(nowMs - windowMin * 60_000).toISOString(), now.toISOString()) as { status: string }[]).map(r => r.status));
+        });
+        firesOk = true;
+      } catch { /* registry unreadable → tick run «모름» */ }
+      for (const m of members) {
+        const addr = addressOf(m.id);
+        let eff: number | null = null;
+        try { eff = effectRatio(readJournal(agentHome(stateRoot, m.id), nowMs - windowMin * 60_000, nowMs), ap); } catch { eff = null; }
+        out.set(m.id, {
+          opProxy: mail ? opProxyCount(mail, addr, ap) : null,
+          effectRatio: eff,
+          tickRun: firesOk && m.trigger ? tickRunRatio(fires.get(m.trigger) ?? [], ap) : null,
+          overdue: overdueBy ? overdueBy.get(addr) ?? 0 : null,
+        });
+      }
+      return out;
+    },
+    raiseFailures(now, ap, windowMin) {
+      try { return raiseFailures(readFileSync(join(stateRoot, ap.outcomeRaiseFailure.ledger), 'utf8'), now.getTime() - windowMin * 60_000, now.getTime() + 1); }
+      catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { n: 0, last: null } : null; }
     },
     refire(trigger, reason, now) {
       try {

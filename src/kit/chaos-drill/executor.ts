@@ -4,7 +4,7 @@
 // (MTTR change ⊕ memory update) → drill ledger rows (inject · detect · heal · rollback · verdict, each with who and class).
 // 세 얼굴: 관측 = drill ledger <state>/chaos/drills.jsonl · 판단 근거 = catalogue expect ⊕ MTTR budget · 수복과 인계 = rollback ⊕
 // the gap list (door none / red reason) for the owner named in expect.heal_by.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { healerClassOf, type ChaosCatalog, type ChaosMonkey, type ChaosUniverse, type HealerClass } from './catalog.js';
@@ -53,15 +53,23 @@ export function liveGuard(catalog: ChaosCatalog, monkey: ChaosMonkey, universe: 
   return null;
 }
 
-const fingerprint = (files: readonly string[]): string =>
-  createHash('sha1').update(files.map(f => (existsSync(f) ? `${f}:${statSync(f).size}:${readFileSync(f, 'utf8').length}` : `${f}:-`)).join('|')).digest('hex');
+/** The drill measures changed memory content, including rewrites that preserve byte length. */
+export function memoryFingerprint(files: readonly string[]): string {
+  const hash = createHash('sha256');
+  for (const file of files) {
+    hash.update(JSON.stringify(file));
+    if (existsSync(file)) hash.update('present:').update(readFileSync(file));
+    else hash.update('missing');
+  }
+  return hash.digest('hex');
+}
 
 async function onePass(catalog: ChaosCatalog, monkey: ChaosMonkey, inject: Readonly<Record<string, unknown>>, root: string, t0: Date,
   row: (phase: string, at: Date, extra: Record<string, unknown>) => void): Promise<DrillPass> {
   const { tickMin, maxTicks } = catalog.policy;
   row('inject', t0, { door: monkey.door, inject });
   const door = await DOORS[monkey.door](root, inject, t0);
-  const memBefore = fingerprint(door.memoryFiles);
+  const memBefore = memoryFingerprint(door.memoryFiles);
   let detectNote: string | null = null; let detectTick: number | null = null; let healTick: number | null = null; let detectedBy: string | null = null; let healedBy: string | null = null;
   const notes: string[] = [];
   try {
@@ -77,7 +85,7 @@ async function onePass(catalog: ChaosCatalog, monkey: ChaosMonkey, inject: Reado
     door.rollback();
     row('rollback', new Date(t0.getTime() + (healTick ?? maxTicks) * tickMin * 60_000), { undo: monkey.live.undo ?? 'door rollback' });
   }
-  return { detectTick, healTick, detectedBy, healedBy, mttrMin: healTick === null ? null : healTick * tickMin, memoryUpdated: fingerprint(door.memoryFiles) !== memBefore, notes, detectNote };
+  return { detectTick, healTick, detectedBy, healedBy, mttrMin: healTick === null ? null : healTick * tickMin, memoryUpdated: memoryFingerprint(door.memoryFiles) !== memBefore, notes, detectNote };
 }
 
 function judge(monkey: ChaosMonkey, p: DrillPass): RedReason | null {

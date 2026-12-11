@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/ELAN-MEMORY-B": {
+      "expect": "green",
+      "greenSince": "2026-12-11 ELAN-MEMORY-B (this PR)",
+      "reason": "Mutated antigen recurrence after a landed antibody yields a maturation goal with the previous recipe and failure evidence, b-memory history reaches stages [1,2], and recurrence at maturity_max yields a HITL bundle"
+    }
+  }
+}

@@ -6020,13 +6020,20 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           if (pendingRoute?.id === 'model') {
             // SEAT-MODEL-SURVIVES-MIGRATION: a tier choice (`/model deep` · also via els send / msg-wake paste) applies now —
             // it only changes the next turn, so queueing it lost it (live 11-27 11:1x: Queue 0 · still terra).
-            const { applyNextTuiModelTier, busyModelCommand } = await import('./slash/model.js');
+            const { applyNextTuiModelTier, busyModelCommand, writeBusySeatModel } = await import('./slash/model.js');
             const tierNow = busyModelCommand(pending.submitted);
             if (tierNow && id) {
               applyNextTuiModelTier(id, tierNow.tier, tierNow.choice);
               refreshHandTitle('model');
               status = `모델: ${tierNow.label} · 다음 턴부터 적용`;
               debug.log('tui.next', 'model-tier-applied-while-busy', { tier: tierNow.tier, choice: tierNow.choice });
+              render();
+              continue;
+            }
+            const desired = writeBusySeatModel(pending.submitted);
+            if (desired) {
+              status = desired.ok ? `모델: ${desired.model} · 다음 턴부터 적용` : `모델 설정 실패: ${safeStatusText(desired.message)}`;
+              debug.log('tui.next', 'model-desired-while-busy', desired);
               render();
               continue;
             }

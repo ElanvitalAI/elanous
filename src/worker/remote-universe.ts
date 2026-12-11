@@ -8,6 +8,7 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { CODEX_OWNER_MIRROR_RELATIVE_PATH } from '../oauth/codex-owner-mirror.js';
 import policyDoc from '../../graphs/policies/remote-universe.yaml';
+import { resolveHostRef, type HostLayout } from './host-layout.js';
 
 export type UniverseKind = 'prod' | 'test' | 'sim';
 
@@ -50,15 +51,16 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const str = (v: unknown, at: string): string => { if (typeof v !== 'string' || !v.trim()) throw new Error(`remote-universe.yaml: ${at} must be a non-empty string`); return v.trim(); };
 const pos = (v: unknown, at: string): number => { if (typeof v !== 'number' || !(v > 0)) throw new Error(`remote-universe.yaml: ${at} must be a positive number`); return v; };
 
-export function parseRemoteUniversePolicy(doc: unknown): RemoteUniversePolicy {
+/** `layout` = the host layout `{host: kind}` paths resolve through (graphs/policies/elan-workdir.yaml · HOST-LAYOUT-YAML). */
+export function parseRemoteUniversePolicy(doc: unknown, layout?: HostLayout): RemoteUniversePolicy {
   if (!isObj(doc)) throw new Error('remote-universe.yaml: not a mapping');
   const cache = isObj(doc.cache) ? doc.cache : {};
   const patch = isObj(doc.patch) ? doc.patch : {};
   const t = isObj(doc.timeouts) ? doc.timeouts : {};
   const x = isObj(doc.exit_codes) ? doc.exit_codes : {};
   return {
-    repoUrl: str(doc.repo_url, 'repo_url'), repoDir: str(doc.repo_dir, 'repo_dir'), cacheDir: str(doc.cache_dir, 'cache_dir'),
-    stateRootDir: str(doc.state_root_dir, 'state_root_dir'),
+    repoUrl: str(doc.repo_url, 'repo_url'), repoDir: resolveHostRef(doc.repo_dir, 'remote-universe.yaml: repo_dir', layout), cacheDir: resolveHostRef(doc.cache_dir, 'remote-universe.yaml: cache_dir', layout),
+    stateRootDir: resolveHostRef(doc.state_root_dir, 'remote-universe.yaml: state_root_dir', layout),
     cacheMaxEntries: pos(cache.max_entries, 'cache.max_entries'), cacheMaxMb: pos(cache.max_mb, 'cache.max_mb'),
     patchMaxMb: pos(patch.max_mb, 'patch.max_mb'),
     fetchTimeoutS: pos(t.fetch_s, 'timeouts.fetch_s'), installTimeoutS: pos(t.install_s, 'timeouts.install_s'),
@@ -228,6 +230,14 @@ export interface LauncherInput {
   readonly policy: RemoteUniversePolicy;
 }
 
+/**
+ * A universe state root holds the shared worktree-deps store, which src/git-fs/worktree.ts makes read-only (files 0444 · dirs
+ * without w). A bare `rm -rf` then fails on every file — silently, under 2>/dev/null — so neither the EXIT trap nor the stale
+ * sweep ever removed a state root (12-11 host maint: minim5 9 GB · aws2 25 GB of rtu-* roots days past stale_state_min). Give the
+ * owner write back first, then remove.
+ */
+export const UNIVERSE_DROP_STATE_FN = 'drop_state() { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }';
+
 /** Pure: the bash script a remote child runs on the worker. Materialize the tree (lock per key · fetch when the commit is
  *  missing · patch hash checked · deps linked or installed) → run in a fresh state root (removed on exit) → LRU the cache. */
 export function remoteUniverseScript(i: LauncherInput): string {
@@ -297,7 +307,8 @@ export function remoteUniverseScript(i: LauncherInput): string {
     'touch "$TREE/.universe-ready"',
     // Hold the exclusive lock through execution. BSD flock lock conversions can release the lock.
     'mkdir "$STATE" || { say "state-write-failed"; exit 1; }',
-    'trap \'rm -rf "$STATE"\' EXIT',
+    UNIVERSE_DROP_STATE_FN,
+    'trap \'drop_state "$STATE"\' EXIT',
     "trap 'exit 143' TERM INT HUP",
     `export ELANOUS_STATE_DIR="$STATE" ELANOUS_STATE_DIR_SOURCE=derived ELANOUS_REMOTE_UNIVERSE=${s.kind} ELANOUS_SUBAGENT_DEPTH=1`,
     `export ELANOUS_UNIVERSE_HEAD_SHA="$HEAD_SHA" ELANOUS_UNIVERSE_BASE_SHA="$BASE" ELANOUS_UNIVERSE_PATCH_HASH="$PHASH" ELANOUS_UNIVERSE_CONFIG_ID=${shq(s.configDirId)}`,
@@ -313,7 +324,7 @@ export function remoteUniverseScript(i: LauncherInput): string {
     `${run}`,
     'RC=$?',
     // LRU — newest first; past max_entries or max_mb the older trees go (never this key · never a tree another run holds)
-    `find "$STATES" -mindepth 1 -maxdepth 1 -type d -mmin +${p.staleStateMin} -exec rm -rf {} + 2>/dev/null`,
+    `find "$STATES" -mindepth 1 -maxdepth 1 -type d -mmin +${p.staleStateMin} -print0 2>/dev/null | while IFS= read -r -d '' d; do drop_state "$d"; done`,
     'N=0; MB=0',
     'for d in "$CACHE"/*/; do [ -f "$d.universe-ready" ] && printf "%s %s\\n" "$(stat -c %Y "$d.universe-ready" 2>/dev/null || stat -f %m "$d.universe-ready")" "${d%/}"; done | sort -rn | while read -r _ts dir; do',
     '  N=$((N+1)); MB=$((MB + $(du -sm "$dir" 2>/dev/null | cut -f1)))',

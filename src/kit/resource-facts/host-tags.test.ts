@@ -1,6 +1,8 @@
 // HOSTS-FROM-REGISTRY-TAGS — the tag schema (graphs/policies/host-registry.yaml), selectors, and facts carrying tags/state.
 import { describe, expect, test } from 'bun:test';
-import { effectiveTags, loadHostTagSchema, matchesSelector, parseSelector, selectFrom, tagError } from './host-tags.js';
+import { readFileSync } from 'node:fs';
+import { parse, stringify } from 'yaml';
+import { effectiveTags, hostRegistryPolicyPath, loadHostTagSchema, matchesSelector, parseHostTagSchema, parseSelector, selectFrom, tagError } from './host-tags.js';
 import { resolveFacts } from './facts.js';
 import { hostsByTag, hostsFor } from './route.js';
 
@@ -14,6 +16,21 @@ describe('host tag schema', () => {
     expect(schema.health).toEqual(['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired']);
     expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror | role:hand');
     expect(schema.purposeTags.tsc).toBe('role:test-shard');
+  });
+  test('host-registry.yaml inventory covers every census provider with its deadline and cost cadence', () => {
+    const policy = readFileSync(hostRegistryPolicyPath(), 'utf8');
+    expect(parseHostTagSchema(policy).reconcile.inventory).toEqual({
+      providers: ['aws', 'gcp', 'azure', 'runpod'],
+      cloudOnlyDeadlineMin: 30, // CONTRACT C1 · graphs/policies/host-registry.yaml reconcile.inventory
+      costReportEveryH: 24, // graphs/policies/host-registry.yaml reconcile.inventory
+    });
+  });
+  test('inventory policy rejects a non-positive deadline or cadence rather than silently disabling the census', () => {
+    for (const field of ['cloud_only_deadline_min', 'cost_report_every_h']) {
+      const policy = parse(readFileSync(hostRegistryPolicyPath(), 'utf8'));
+      policy.reconcile.inventory[field] = 0;
+      expect(() => parseHostTagSchema(stringify(policy))).toThrow(`${field} must be a number > 0`);
+    }
   });
   test('tags validate against the axes', () => {
     expect(tagError('role:codex-mirror', schema)).toBeNull();

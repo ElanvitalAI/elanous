@@ -157,7 +157,7 @@ placement:
     # brain door says that brain can think (a host without the key is held there after its first auth failure · no key is copied).
     # Nothing picked → the codex pin. Spot hosts keep `preemptible` (the HQ relay brain · OpenRouter by secret lease as its fallback). Review / authoring never come here.
     mix: { use: hand-medium, payers: [openai-codex, zai], provider_env: ELANOUS_LLM_PROVIDER, model_env: ELANOUS_LLM_MODEL, brain_role: hand-medium }
-  remote_repo: '~/fleet-repo'               # fleet checkout outside the HQ work tree (HINTS 01:5x — the HQ heavy-typecheck refusal)
+  remote_repo: { host: repo }               # HOST-LAYOUT-YAML: the path is elan-workdir.yaml host_layout's · fleet checkout outside the HQ work tree (HINTS 01:5x — the HQ heavy-typecheck refusal)
   # a host without the checkout gets one on its first launch: a worktree of its HQ bare repo (the `eln hq seat` layout ·
   # resource-facts DEFAULT_HQ_REPO_SEGMENTS) when it has one, else a clone of repo_url (12-04 a hand host had no ~/fleet-repo —
   # every launch there died «cd: no such file or directory» and ended the placement).
@@ -166,7 +166,14 @@ placement:
   # FLEET-GATE-ROOM (12-06 12:5x: msb1 at load 37–42 on 32 cores with fleet batches — pregate's full-scan ratchet overran its 5 s/30 s
   # bound and went RED twice on #42935). A free host at/above this 1-min load per core takes no new batch; overflow waits for spot.
   host_load_per_cpu_max: 0.8
-  remote_work: '~/fleet-work'
+  # FLEET-HOST-MULTI-BATCH (OP 12-11 21:5x: 11 free slots · 7 goals waiting · the 32-core hand host took one goal per 20 min —
+  # a host with any placed batch read «busy», and a mission placement stopped at one goal). Busy = no batch room left, not «any
+  # placed batch»: a host runs up to min(host_batches_max, floor(ncpu / host_cores_per_batch)) placed batches at once (≥ 1 · ncpu is
+  # the host's resource fact — never a host name here). 12-11 measured: 32 cores → 5 · 14 → 2 · 16 (spot) → 2 · the M5 hand ≈ 3.
+  # A host with a batch already placed takes another only while its load/cpu stays under host_load_per_cpu_max (gate room).
+  host_batches_max: 5
+  host_cores_per_batch: 6
+  remote_work: { host: work, owner: fleet }  # HOST-LAYOUT-YAML: elan-workdir.yaml host_layout decides the path
   ssh_argv: [ssh, -n, -o, ConnectTimeout=15, -o, BatchMode=yes]
   scp_argv: [scp, -q, -o, ConnectTimeout=15, -o, BatchMode=yes]
   launch_timeout_sec: 300
@@ -247,6 +254,21 @@ autopsy:
     #   no-commit = a repair capsule ended with the PR branch where it started (12-04 minih batch 614 · 6/6: Codex owner mirror
     #              missing-file #42745 · PWA gate EACCES on a stale sealed deps store #42752). Host faults, both fixed — retried.
     - { class: no-commit, match: 'repair: no commit reached', action: retry }
+    # FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11 00:4x KST: 27 hand missions carded «mission startup failed before receipt» — the
+    # launch.log said the launch lint refused the goal (no ## CONTRACT · the write node now embeds the cell's contract and the
+    # verify node refuses a goal without one) or two missions on one host raced on the fleet checkout's origin/main ref
+    # (FLEET-HOST-MULTI-BATCH). Neither is a person's decision — retried (≤ placement.retry_max); the rewrite carries the contract.
+    - { class: launch-contract-refused, match: 'principles-lint core-edge-proof @launch|PrinciplesRefusedError', action: retry }
+    # 12-12 02:3x: LAND-REPAIR-45416 «fatal: invalid reference: FETCH_HEAD» — two repair missions on msb1 fetched PR heads into the
+    # one fleet checkout at once (the shared FETCH_HEAD was the other's) · the same race, retried
+    - { class: checkout-race, match: 'cannot lock ref|fleet checkout: \S+ could not move to|invalid reference: FETCH_HEAD', action: retry }
+    - { class: mission-startup-failed, match: 'mission startup failed before receipt', action: retry }
+    # RELAY-MISSION-BACKEND-FAILOVER (12-12 02:2x KST: 36 relay hand missions carded «unclassified» — 25 «no tool ran on this host»
+    # (agy answered turn 1 with no tool call) · 7 «max turns» (claude at the old 48-turn bound) · 4 «HQ relay returned no final
+    # answer»). Brain/turn-bound faults, not a person's decision — retried (≤ placement.retry_max); the worker now fails over backends.
+    - { class: relay-no-tool, match: 'no tool ran on this host', action: retry }
+    - { class: relay-max-turns, match: 'agent exited with code 1: max turns', action: retry }
+    - { class: relay-no-answer, match: 'HQ relay returned no final answer', action: retry }
     # FLEET-UNCLASSIFIED-RECLASSIFY (12-06 대표 «스팟에 개발 미션을 왜 안 주나»: 138 of 160 carded goals were «unclassified» — machine
     # failures no class named, so the default sent each to a person and nobody ever placed them again). Read from the 138 summaries:
     #   repair-target-gone   = the PR the repair names is already MERGED / CLOSED (20) — nothing to do: dropped, never a card.
@@ -287,6 +309,11 @@ autopsy:
   # … and these classes take that split placement at once (the child itself said the cell is too big) — the placement then carries
   # at least placement.retry_max as the fleet failures, so the host's size node routes it to decompose
   split_now: [child-needs-decompose]
+  # LAUNCH-REFUSED-REWRITE (12-12 02:3x KST: LAND-REPAIR-45409·45371·45390·45384 written 16:34Z without ## CONTRACT, before #45413
+  # put the contract in the goal — each retry re-launched the SAME stored text, was refused by the launch lint 3× and carded). A retry
+  # of these classes goes back to `routed` with the stored goal dropped, so the write node writes it again from the current
+  # template ⊕ the cell's contract (the recard path already does this; the autopsy retry kept the refused text).
+  rewrite_on_retry: [launch-contract-refused]
 
 # ── infra failure (a host fault is not a goal fault) ────────────────────────────────────────────────────────────────
 # FLEET-INFRA-FAILURE-NO-ATTEMPT (12-05: 157 goals carded · 72 «No space left on device» · 11 «child-harness spawn: Command

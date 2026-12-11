@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RELEASE-DESKTOP-ASSETS-IN-GRAPH
+    module: src/ux-sim/sim-world/desktop/release-desktop-assets-in-graph.ts

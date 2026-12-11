@@ -155,7 +155,7 @@ export async function agyBrowserSignIn(
             // Keep the tail for the next read and inspect after output settles.
             pendingInspection = setTimeout(() => {
               inspect(pending, terminal, true);
-            }, ptyOutputSettleMs);
+            }, googleOAuthUrl(pending) ? Math.max(ptyOutputSettleMs, 250) : ptyOutputSettleMs);
           }
         },
       },

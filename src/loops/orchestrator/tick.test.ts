@@ -706,17 +706,16 @@ describe('orchestrator degradation and per-tick cap', () => {
 });
 
 describe('orchestrator graph command nodes', () => {
-  test('configuration defaults to shadow and accepts only explicit live/off', async () => fixture(async (root) => {
+  test('NO-SHADOW-CLEANUP: retired orchestrator keys in an old config.json are ignored, never an error', async () => fixture(async (root) => {
     const path = join(root, 'config.json');
-    expect(buildUserConfig(path).loops?.orchestrator?.mode).toBe('shadow');
-    for (const [configured, expected] of [['live', 'live'], ['off', 'off'], ['invalid', 'shadow']] as const) {
-      writeFileSync(path, JSON.stringify({ loops: { orchestrator: { mode: configured } } }));
-      expect(buildUserConfig(path).loops?.orchestrator?.mode).toBe(expected);
-    }
+    writeFileSync(path, JSON.stringify({ loops: { orchestrator: { mode: 'live', trafficMode: 'live', idleRequest: 'live', finishGate: 'on', seatCaps: { TC: 3 } } } }));
+    const parsed = buildUserConfig(path).loops?.orchestrator as Record<string, unknown> | undefined;
+    for (const key of ['mode', 'trafficMode', 'idleRequest', 'finishGate']) expect(parsed).not.toHaveProperty(key);
+    expect((parsed?.seatCaps as Record<string, number>).TC).toBe(3);
   }));
   test('shadow without adapters picks only the unsplit wish, records both absences and does not touch the request journal', async () => fixture(async (root, id, logged) => {
     const before = readFileSync(join(root, 'task-cards', `${id}.jsonl`), 'utf8');
-    const state = await invoke(root, 'shadow08', '08', { loadAdapter: async (path, name) =>
+    const state = await invoke(root, 'shadow08', '08', { mode: 'shadow', loadAdapter: async (path, name) =>
       path === '../../flow-loop/split.js' && name === 'splitCard' ? splitCard : undefined }, logged);
     expect(state.cards.map(card => card.id)).toEqual([id]);
     expect(state.cells).toEqual([{ cardId: id, id, title: '새 카드', origin: 'flow1a' }]);
@@ -737,7 +736,7 @@ describe('orchestrator graph command nodes', () => {
     writeFileSync(placementPath, 'existing placement ledger');
     const placementBefore = readFileSync(placementPath);
     const shadowFlags: Array<boolean | undefined> = [];
-    const state = await invoke(root, 'shadow-assigned', '08', {
+    const state = await invoke(root, 'shadow-assigned', '08', { mode: 'shadow',
       cards: () => { writeFileSync(cardPath, 'mutated'); return []; },
       // A FLOW1a splitter writes only outside shadow; the loop must pass the flag.
       split: (_card, opts) => { shadowFlags.push(opts?.shadow); if (!opts?.shadow) writeFileSync(cardPath, 'mutated'); return [{ id: 'C1', title: '첫 칸', seat: 'MK' }]; },
@@ -810,7 +809,9 @@ describe('orchestrator graph command nodes', () => {
     expect(existsSync(join(root, 'seat-requests', 'requests.jsonl'))).toBe(false);
   }));
 
-  test('changed graph YAML and recipes execute a shadow tick across subprocesses without a seat session', async () => fixture(async (root, id) => {
+  // NO-SHADOW-CLEANUP (대표 12-06): `loops.orchestrator.mode` is retired, so the graph/CLI entry runs with mode off — every
+  // recipe still exits 0 and walks the graph, but no node acts (the cron was never registered; deleting the graph is a follow-up).
+  test('graph YAML and recipes walk the graph across subprocesses with the retired config mode off: every node skipped, nothing written', async () => fixture(async (root) => {
     const context = join(root, 'graph-context.json');
     writeFileSync(context, JSON.stringify({ graphId: 'orchestrator', runId: 'cli08' }));
     const graphDir = resolve(import.meta.dir, '../../../graphs/orchestrator');
@@ -832,10 +833,9 @@ describe('orchestrator graph command nodes', () => {
     }
     expect(next).toBe('done');
     const state = JSON.parse(readFileSync(join(root, 'loop', 'orchestrator', 'cli08.json'), 'utf8'));
-    expect(state.cards.map((card: { id: string }) => card.id)).toEqual([id]);
-    expect(state.nodes).toEqual({ intake: 'ok', split: 'ok', place: 'ok', delegate: 'ok', launch: 'ok', reconcile: 'skipped', report: 'ok' });
-    expect(state.steps.map((step: { node: Node }) => step.node)).toContain('split');
-    expect(state.steps.map((step: { node: Node }) => step.node)).toContain('place');
+    expect(state.mode).toBe('off');
+    expect(state.cards).toEqual([]);
+    expect(Object.values(state.nodes).every(value => value === 'skipped')).toBe(true);
     expect(existsSync(join(root, 'seat-requests', 'requests.jsonl'))).toBe(false);
   }), 60_000);
 
@@ -851,7 +851,7 @@ describe('orchestrator graph command nodes', () => {
     }
     const state = JSON.parse(readFileSync(join(root, 'loop', 'orchestrator', 'env08.json'), 'utf8'));
     expect(state.window).toBe('08');
-    expect(state.nodes).toMatchObject({ intake: 'ok', split: 'ok' });
+    expect(state.nodes).toMatchObject({ intake: 'skipped', split: 'skipped' }); // mode off since NO-SHADOW-CLEANUP
     const bad = spawnSync('bash', ['-c', recipes['orchestrator-intake'].command], { env: { ...env, ELANOUS_ORCH_WINDOW: '09' }, encoding: 'utf8' });
     expect(bad.status).toBe(2);
     expect(bad.stderr).toContain('ELANOUS_ORCH_WINDOW');
@@ -1974,7 +1974,7 @@ describe('COORD-ENTRANCE-FOLD · 셸 디스패처 은퇴 결정 카드', () => {
       const files = readdirSync(join(stateRoot, 'loop', 'orchestrator')).filter(name => name.endsWith('-08.json'));
       expect(files.length).toBe(1);
       const state = JSON.parse(readFileSync(join(stateRoot, 'loop', 'orchestrator', files[0]!), 'utf8'));
-      expect(state.nodes.intake).toBe('ok');
+      expect(state.nodes.intake).toBe('skipped'); // the node ran (mode off since NO-SHADOW-CLEANUP) despite the rejected shadow tick
     } finally {
       if (previousStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = previousStateDir;

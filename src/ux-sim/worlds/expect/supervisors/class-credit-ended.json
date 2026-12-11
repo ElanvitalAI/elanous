@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASS-CREDIT-ENDED": {
+      "expect": "green",
+      "reason": "A class key that was withdrawn, expired or used up answers the student in one plain sentence and the seat is cleared from the device; running and unreachable seats are left as they are.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

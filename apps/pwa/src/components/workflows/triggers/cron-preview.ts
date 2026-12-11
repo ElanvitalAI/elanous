@@ -16,6 +16,7 @@ const HOUR = /^0 \*\/(\d+) \* \* \*$/;
 const DAILY = /^(\d+) (\d+) \* \* \*$/;
 const WEEKDAYS = /^(\d+) (\d+) \* \* 1-5$/;
 const WEEKLY = /^(\d+) (\d+) \* \* ([0-6])$/;
+const SELECTED_DAYS = /^(\d+) (\d+) \* \* ([0-6](?:,[0-6])+)$/;
 const MONTHLY = /^(\d+) (\d+) (\d+) \* \*$/;
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -50,6 +51,11 @@ export function previewCron(expr: string): CronPreview {
   const m5 = trimmed.match(DAILY);
   if (m5) {
     return { text: `Every day at ${pad2(Number(m5[2]))}:${pad2(Number(m5[1]))}`, matched: true };
+  }
+  const selected = trimmed.match(SELECTED_DAYS);
+  if (selected && Number(selected[1]) < 60 && Number(selected[2]) < 24) {
+    const days = selected[3]!.split(',').map(day => DAY_NAMES[Number(day)]).join(', ');
+    return { text: `${days} at ${pad2(Number(selected[2]))}:${pad2(Number(selected[1]))}`, matched: true };
   }
   const m6 = trimmed.match(MONTHLY);
   if (m6) {

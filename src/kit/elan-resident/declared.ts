@@ -22,7 +22,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import type { AgentBody, BodyCtx, Observation, PlannedAction } from '../../loop-agent/runtime.js';
 import type { AgentKpi } from '../../loop-agent/v3/agent-yaml.js';
-import { readGraphOrgans, unobservable, type ContractKpi, type ElanContractSpec, type GraphOrganFile } from './contract.js';
+import type { ContractKpi, ElanContractSpec, GraphOrganChoice, GraphOrganFile } from './contract.js';
+import { readGraphOrgans, unobservable } from './contract.js';
 import type { ElanFacet, ElanObservation, ElanOrganDeps, ElanResidentSpec } from './index.js';
 
 /** The organ id and file the shared scale-out dispatch writes (agent.yaml `elan.contract.graph_organs.<id>.file` names it). */
@@ -86,6 +87,12 @@ export interface DeclaredFacet {
   readonly acted: Readonly<Record<string, string>>;
   readonly declined: Readonly<Record<string, string>>;
   readonly facts: readonly string[];
+  /** Observation lines surfaced by fresh graph organs (carried into the brain prompt). */
+  readonly organFacts?: readonly string[];
+  /** Closed choice table rows surfaced by fresh graph organs. */
+  readonly choices?: readonly GraphOrganChoice[];
+  /** Outcomes of brain picks executed by fresh graph organs on this run. */
+  readonly pickResults?: Readonly<Record<string, { readonly ok: boolean; readonly line: string }>>;
   /** the seen map to commit once the contract pass returned (commitSeen) */
   readonly seen: Readonly<Record<string, string>>;
 }
@@ -110,7 +117,7 @@ export function declaredFacet(o: { readonly contract: ElanContractSpec; readonly
     if (before[organ] && before[organ] === g.seen[organ]) g.declined[organ] = `마지막 런 ${before[organ]} 은 이미 보고됨 — 다음 런 대기`;
   }
   const facts = Object.entries(g.declined).map(([organ, why]) => `엘란 기관 ${organ} 못 함 — ${why}`.slice(0, 400));
-  return { kpis, acted: g.acted, declined: g.declined, facts, seen: g.seen };
+  return { kpis, acted: g.acted, declined: g.declined, facts, organFacts: g.facts, choices: g.choices, pickResults: g.pickResults, seen: g.seen };
 }
 
 /** supervisorTick bodies (review-loop …): fill the body's facet from the declared contract — the body's own readings win. Graph organs
@@ -136,8 +143,16 @@ export function withDeclaredOrgans(inner: AgentBody, spec: ElanResidentSpec, o: 
       pending = d.seen;
       if (ctx.state) for (const k of Object.keys(d.acted)) ctx.state.acted[k] = ctx.now.toISOString();
       const f: ElanFacet = obs.elan ?? { demand: obs.kpi ?? 0, demandLine: `${ctx.card.kpi.name} ${obs.kpi ?? '?'}`, choices: inner.plan(obs, ctx) };
-      const facet: ElanFacet = { ...f, kpis: [...(f.kpis ?? []), ...d.kpis], declined: { ...d.declined, ...(f.declined ?? {}) } };
-      return { ...obs, facts: [...obs.facts, ...d.facts], elan: facet } as ElanObservation;
+      const dChoices = d.choices ?? [];
+      const dPickResults = d.pickResults ?? {};
+      const facet: ElanFacet = {
+        ...f,
+        kpis: [...(f.kpis ?? []), ...d.kpis],
+        declined: { ...d.declined, ...(f.declined ?? {}) },
+        ...(dChoices.length ? { organChoices: [...(f.organChoices ?? []), ...dChoices] } : {}),
+        ...(Object.keys(dPickResults).length ? { pickResults: { ...dPickResults, ...(f.pickResults ?? {}) } } : {}),
+      };
+      return { ...obs, facts: [...obs.facts, ...d.facts, ...(d.organFacts ?? [])], elan: facet } as ElanObservation;
     },
   };
 }
@@ -176,15 +191,29 @@ export async function runListedElan(o: {
   if (!c || !primary) return null;
   const { contractKpiReadings } = require('../../loop-agent/v3/listed.js') as typeof import('../../loop-agent/v3/listed.js');
   const nowMs = o.now.getTime(); const at = o.now.toISOString();
+  const yellowObsSpec = c.graphOrgans?.['yellow-hold-observer'];
+  if (yellowObsSpec) {
+    try {
+      const obsPath = join(o.home, yellowObsSpec.file);
+      const existing = existsSync(obsPath) ? JSON.parse(readFileSync(obsPath, 'utf8')) as { at?: string } : null;
+      if (existing?.at !== at) {
+        const { observeYellowHold } = await import('../../loop-agent/v3/yellow-hold-observe.js');
+        await observeYellowHold({ agentId: o.agentId, graph: yellowObsSpec.graph, supervisor: o.supervisor, stateRoot: o.stateRoot, home: o.home, now: o.now, maxAgeMin: o.maxAgeMin });
+      }
+    } catch { /* fail-open: missing file still records a declined organ rather than silence */ }
+  }
   const p = contractKpiReadings([primary], o.home, nowMs, o.maxAgeMin)[0]!;
   const value = p.reading?.kind === 'value' ? p.reading.value : null;
   const d = declaredFacet({ contract: c, kpis: o.kpis, home: o.home, nowMs, maxAgeMin: o.maxAgeMin, skip: new Set([primary.name]) });
+  const dChoices = d.choices ?? [];
+  const dPickResults = d.pickResults ?? {};
+  const pickActed = Object.fromEntries(Object.entries(dPickResults).filter(([, r]) => r.ok).map(([k]) => [k, at]));
   // A stale graph receipt cannot be repaired by selecting a graph organ: those run only inside the graph.
   // Offer the graph's tick itself, and only while its receipt is older than the contract window.
   const refresh = Object.values(d.declined).some(why => /graph judge-butler last ran .* > .*m/.test(why))
     ? { action: 'judge-butler-graph-refresh', target: o.agentId, why: '오래된 judge-butler 그래프를 다시 실행하여 기관 영수를 갱신한다' }
     : null;
-  const acted: Record<string, string> = { ...Object.fromEntries(Object.keys(d.acted).map(k => [k, at])), ...(o.acted ?? {}) };
+  const acted: Record<string, string> = { ...Object.fromEntries(Object.keys(d.acted).map(k => [k, at])), ...(o.acted ?? {}), ...pickActed };
   const declined: Record<string, string> = { ...d.declined };
   for (const r of o.ran) if (r.outcome === 'error') declined[r.node] = `노드 ${r.node} 오류 — ${(r.error ?? '').slice(0, 160)}`;
   const walkFacts = o.ran
@@ -200,6 +229,7 @@ export async function runListedElan(o: {
     seenChoice.add(key);
     organChoices.push(choice);
   };
+  for (const choice of dChoices) addChoice(choice);
   for (const choice of o.choices ?? []) addChoice(choice);
   const graphOrganIds = new Set(Object.keys(c.graphOrgans ?? {}));
   for (const [kpiName, organs] of Object.entries(c.organs)) {
@@ -209,11 +239,18 @@ export async function runListedElan(o: {
     }
   }
   const { runPulseElan } = await import('./pulse.js');
+  const combinedFacts = [...new Set([...(d.organFacts ?? []), ...facts])];
+  const mergedChoices = refresh ? [refresh, ...organChoices] : organChoices;
   const res = await runPulseElan(o.spec, o.deps, {
     agentId: o.agentId, address: o.address, supervisor: o.supervisor, now: o.now,
     kpi: { name: primary.name, target: primary.target, dir: primary.dir, unit: primary.unit },
     value, ...(p.reading?.kind === 'unobservable' ? { unobservable: p.reading.reason } : {}),
-    facts, facet: { demand: value ?? 0, demandLine: `${primary.name} ${value ?? '?'}`, choices: refresh ? [refresh, ...organChoices] : organChoices, organChoices, kpis: d.kpis, declined }, acted,
+    facts: combinedFacts,
+    facet: {
+      demand: value ?? 0, demandLine: `${primary.name} ${value ?? '?'}`, choices: mergedChoices, organChoices, kpis: d.kpis, declined,
+      ...(Object.keys(dPickResults).length ? { pickResults: dPickResults } : {}),
+    },
+    acted,
     actions: [...new Set([...o.actions, ...Object.keys(c.graphOrgans ?? {}), ...(refresh ? [refresh.action] : [])])],
   }, o.stateRoot);
   try { commitSeen(o.home, d.seen); } catch { /* the same run is reported again next pass */ }

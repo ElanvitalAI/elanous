@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BROWSER-PLACEMENT-ADAPTERS
+    module: src/ux-sim/sim-world/desktop/browser-placement-adapters.ts

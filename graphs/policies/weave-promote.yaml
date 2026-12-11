@@ -1,0 +1,18 @@
+# WEAVE-PROMOTE-TO-ELAN (0.4.13 P2 · 내부 문서 `WEAVE-DYNAMIC-ELAN` §1 ⓔ · §9-4) — when «엘란으로 만들기» lights up.
+# ONE reader: src/loop-agent/v3/weave-promote.ts.
+#
+# S: a weave that keeps running the same way is an Elan waiting to be named (its KPI ⊕ memory ⊕ voice).
+# C: promoting on the first run makes templates out of experiments; never promoting leaves people re-running weaves by hand.
+# Q: what evidence turns the button on, and who may activate the draft?
+# A: the numbers below (same signature = same weave id ⊕ same semantic version hash) · personal space = the owner alone ·
+#    company space = a space admin; anyone else gets a saved draft, not an active template (대표 §9-4 recommendation (a)
+#    ⊕ the simulation receipt always attached, never a blocker).
+version: 1
+# Finished runs of one weave signature before the button is enabled.
+min_same_signature_runs: 3
+# Of those runs, the share that ended `done`.
+min_done_ratio: 0.66
+# How many recent runs the gate reads (newest first).
+window_runs: 20
+# The task template the draft starts from (graphs/loop-agents/_templates/<name>).
+base_template: mission

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CONTRADICTION-AUTO-OVERSTRICT": {
+      "expect": "green",
+      "greenSince": "2026-12-11 REVIEW-CONTRADICTION-AUTO-OVERSTRICT",
+      "reason": "Saved PR review rounds are read and judged by the real inter-round triage; an explicit opposite config-key claim delegates and security4 remains binding."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-JUDGE-BUTLER-C8B2B885CB7C59B0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 ELAN-GAP-JUDGE-BUTLER-C8B2B885CB7C59B0 (this PR)",
+      "reason": "judge-butler declares yellow-green-judge via yellow-green.judge node kind + agent.yaml + declared.ts choices propagation; when acted-0 117m + greens_per_hour=0 + review_waiting=17 breach occurs, the table offers yellow-green-judge, executing it moves greens_per_hour, and brain stops naming yellow-green-judge (C1, E1, U1 across seeds 1..5)"
+    }
+  }
+}

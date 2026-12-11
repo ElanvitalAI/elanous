@@ -37,6 +37,7 @@ export interface GhGovernorPolicy {
   readonly localGitLatest: {
     readonly refreshIntervalSec: number; readonly staleMaxSec: number;
     readonly fetchTimeoutSec: number; readonly prRefPrefix: string;
+    readonly retryBatchSize: number; readonly retryTimeoutSec: number;
   };
   /** Reserved lanes: an actor listed here is metered against its lane only — never the seat ceiling or the actor cap. */
   readonly lanes: readonly GhBudgetLane[];
@@ -93,6 +94,17 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
     }
     return raw;
   };
+  const localGitLatest = (): GhGovernorPolicy['localGitLatest'] => {
+    const refreshIntervalSec = num('local_git_latest', 'refresh_interval_sec');
+    const staleMaxSec = num('local_git_latest', 'stale_max_sec');
+    const fetchTimeoutSec = num('local_git_latest', 'fetch_timeout_sec');
+    const retryBatchSize = num('local_git_latest', 'retry_batch_size');
+    const retryTimeoutSec = num('local_git_latest', 'retry_timeout_sec');
+    if (!Number.isSafeInteger(retryBatchSize) || retryTimeoutSec <= fetchTimeoutSec) {
+      throw new Error('gh-governor policy: retry_batch_size must be an integer and retry_timeout_sec must exceed fetch_timeout_sec');
+    }
+    return { refreshIntervalSec, staleMaxSec, fetchTimeoutSec, retryBatchSize, retryTimeoutSec, prRefPrefix: prRefPrefix() };
+  };
   return {
     snapshot: {
       ttlSec: num('open_pr_snapshot', 'ttl_sec'), staleMaxSec: num('open_pr_snapshot', 'stale_max_sec'),
@@ -109,12 +121,7 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       graphqlGlobalPerHour: num('budget', 'graphql_global_per_hour', 0),
       ...(v?.budget?.land_lane_reserve_per_hour !== undefined ? { landLaneReservePerHour: num('budget', 'land_lane_reserve_per_hour', 0) } : {}),
     },
-    localGitLatest: {
-      refreshIntervalSec: num('local_git_latest', 'refresh_interval_sec'),
-      staleMaxSec: num('local_git_latest', 'stale_max_sec'),
-      fetchTimeoutSec: num('local_git_latest', 'fetch_timeout_sec'),
-      prRefPrefix: prRefPrefix(),
-    },
+    localGitLatest: localGitLatest(),
     lanes,
     ...(v?.rate_window ? { rateWindow: {
       refreshSec: num('rate_window', 'refresh_sec'), restReadFloor: num('rate_window', 'rest_read_floor', 0),

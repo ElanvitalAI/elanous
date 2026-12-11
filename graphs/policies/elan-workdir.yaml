@@ -84,3 +84,39 @@ cleanup:
   on_failed: keep
   # A kept autopsy worktree older than this is removed by the next spawn's sweep (its salvage stays).
   autopsy_max_age_h: 72
+
+# HOST-LAYOUT-YAML (0.4.12 P0 · 대표 12-11 09:0x «본부 제외 호스트 디렉토리 편제 · 손탭·함대가 중구난방으로 디렉토리를 만들지 않게 ·
+# 정책·로직으로 강제»). The ONE place that decides where Elanous work lives in a non-HQ host's home. Read by src/worker/host-layout.ts
+# (hostPath) — producers name a kind (`{host: repo}` in their YAML · hostPath('hq', {id: 'state'}) in code), never a home literal.
+# State (config · db · ledgers) stays in the instance root (~/.elanous); this section is work output only.
+host_layout:
+  # the single visible root for Elanous work on a host
+  root: ~/elanous
+  # kind → path under root · <owner> = seat / hand id (OP · TF · HAND-11 · fleet) · <id> = cell / PR / batch id. A missing trailing
+  # placeholder resolves to its parent directory; a missing middle one is refused.
+  dirs:
+    repo: repo
+    universes: universes
+    work: work/<owner>/<id>
+    worktrees: worktrees/<owner>/<id>
+    evidence: evidence/<owner>/<id>
+    outbox: outbox
+    cache: cache/<id>
+    hq: hq/<id>
+    tmp: tmp/<owner>
+    quarantine: _quarantine/<id>
+  # Home top-level names that are NOT Elanous work litter: tool / runtime dot dirs (the instance root ~/.elanous among them) and the
+  # federation root a seat host carries. scripts/ratchets/host-path-literals.ts allows `join(homedir(), '<name>', …)` for these and
+  # for `root` — any other new home top-level literal is red. 12-11 host maint: without this list every new
+  # `join(homedir(), '.elanous', …)` (216 existing lines) was red, which invites a bypass instead of hostPath.
+  tool_dotdirs: [.elanous, .claude, .codex, .grok, .gemini, .local, .cache, .config, .bun, .npm, .nvm, .pyenv, .ssh, .aws, .docker, .orbstack]
+  federation_roots: [elanous-hq]
+  # Sub-trees that still live at their pre-layout place until HOST-LAYOUT-MIGRATE moves them in a maintenance window (one host at a
+  # time · old names kept as links). Key = the path under root it stands for (longest prefix wins); delete a row = that sub-tree moves.
+  current:
+    repo: ~/fleet-repo
+    work/fleet: ~/fleet-work
+    universes: ~/.elanous-remote-universes
+    hq/state: ~/.elanous-hqstate
+    hq/holder: ~/.elanous-hq-holder
+    outbox: ~/outbox

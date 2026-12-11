@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "train-manager/NO-PROGRESS-20M-DEADLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Inherited-fd deadlock emits one incident at simulated minute 20 with evidence"
+    }
+  }
+}

@@ -11,6 +11,7 @@ import { simWorldScenarios as yieldScenarios } from '../../ux-sim/sim-world/flee
 import { simWorldScenarios as poolGateRoomScenarios } from '../../ux-sim/sim-world/fleet/pool-gate-room.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import {
   capacityAskOf, featureWant, mergeCapacityAsk, mixBatch, roomWhy,
   branchOf, childResultOf, graphOpenedPrOf, classifyEnvelope, fleetCheckoutScript, evidenceDone, nextPregateHost, parseBatchOut, pickCandidates, pregateVerdict, routeCandidate, verifyGoal, writeGoal,
@@ -59,7 +60,7 @@ describe('fleet conductor verbs', () => {
   });
 
   test('write ⊕ verify: a filled template passes the contract · a broken goal names what is missing', () => {
-    const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops' };
+    const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops', contract: simCellContract('OP-Y') };
     const goal = writeGoal(cand, 'Make it so.', policy);
     expect(branchOf(cand)).toBe('fleet/sim-scene-op-y');
     expect(goal).toContain('git checkout -B fleet/sim-scene-op-y origin/main');
@@ -68,6 +69,7 @@ describe('fleet conductor verbs', () => {
     expect(verifyGoal('OP-Y', 'just do it {{brief}}', policy)).toEqual([
       'missing «CHILD_RESULT OP-Y pr=»', 'missing «Co-authored-by: fleet-batch»', 'missing «Run FOCUSED tests only»',
       'missing «do not hand it to background subagents»', 'unfilled {{brief}}',
+      'contract: Add one ## CONTRACT section with fenced YAML — the cell has no complete goal-contract@1 on the board',
     ]);
   });
 

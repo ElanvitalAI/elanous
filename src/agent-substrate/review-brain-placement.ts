@@ -17,6 +17,49 @@ export interface PlacedReviewBrain {
   readonly fallback?: string;
   readonly expectedHead?: string;
   readonly decision?: Pick<ReviewDecision, 'primary' | 'fingerprint'>;
+  /** REVIEW-ON-SPOT-VIA-RELAY: a body with no login of its own (a spot) thinks through the HQ relay — `hq:<backend>` at `url`.
+   *  The account is then the relay's (RELAY_REVIEW_ACCOUNT), never a login on the body. */
+  readonly relay?: { readonly backend: string; readonly url: string };
+}
+
+// REVIEW-ON-SPOT-VIA-RELAY (0.4.12 P0 · 대표 12-11 21:5x «스팟 VM 은 다용도(리뷰·구현·착지) · 두뇌는 ACP 릴레이»). 🔗 WORKER-UNIFY §20.
+// S: gate and land shards already run on spots; reviews did not — the brain door resolves a login on the execution host, and a spot
+//    has none, so every spot read «no <reviewer> account» and stayed out of review placement.
+// A: a credential-less remote body (onboard-done `relay` kind) on a review route purpose gets the reviewer's brain through the HQ
+//    relay: reviewer → hq_relay backend (review-host-caps.yaml placement.relay.backends · a reviewer with none is not relayed — grok
+//    while it has no relay backend) ⊕ mix.yaml hq_relay.bodies.review. The verdict, ledger rows and PR comment are the same; a relay
+//    refusal or a cut relay is «retry wait» (EX_TEMPFAIL), never a reviewer failure. GLM stays forbidden (the relay never routes to it).
+export const RELAY_REVIEW_ACCOUNT = 'hq-relay';
+/** The refusal class a relayed review whose relay refused / dropped the turn carries (not a reviewer failure · the caller retries). */
+export const RELAY_REVIEW_REFUSAL = 'review-relay-unavailable';
+/** The relay client's failure text (`brain relay <code>: …` · src/llm/brain-relay/client.ts RelayFailure). */
+const RELAY_FAILURE_RE = /\bbrain relay ([a-z][a-z0-9-]*)\b/u;
+/** Pure: the relay code a failed review's reason names, or null. */
+export function relayFailureCode(reason: unknown): string | null {
+  return typeof reason === 'string' ? RELAY_FAILURE_RE.exec(reason)?.[1] ?? null : null;
+}
+/** Pure: the model a relayed review thinks with. */
+export const relayReviewModel = (relay: { backend: string }): string => `hq:${relay.backend}`;
+
+/** Pure: may this host's review of `reviewer` think through the relay — the backend and URL, or why not. */
+export function relayReviewChoice(i: {
+  reviewer: Reviewer;
+  host: string;
+  /** onboard-done kind of the host (relay = no login of its own) */
+  hostKind: { kind: 'relay' | 'permanent'; why: string };
+  /** review-host-caps placement.relay.backends */
+  backends: Readonly<Partial<Record<Reviewer, string>>>;
+  /** hq_relay: is the backend declared and enabled */
+  backendEnabled: (backend: string) => boolean;
+  /** the relay pin for a `review` body on that host (url ⊕ token lease ⊕ hq_relay.bodies.review) */
+  pin: { url: string | null; why: string };
+}): { backend: string; url: string } | { refused: string } {
+  if (i.hostKind.kind !== 'relay') return { refused: `${i.host} is a permanent host (${i.hostKind.why}) — own login only` };
+  const backend = i.backends[i.reviewer];
+  if (!backend) return { refused: `${i.reviewer} has no relay backend (review-host-caps placement.relay.backends)` };
+  if (!i.backendEnabled(backend)) return { refused: `hq_relay backend ${backend} is off or undeclared` };
+  if (!i.pin.url) return { refused: `relay: ${i.pin.why}` };
+  return { backend, url: i.pin.url };
 }
 
 export function placedReviewBrain(env: NodeJS.ProcessEnv): PlacedReviewBrain | undefined {
@@ -24,6 +67,10 @@ export function placedReviewBrain(env: NodeJS.ProcessEnv): PlacedReviewBrain | u
   const value = JSON.parse(env[REVIEW_BRAIN_ENV]) as PlacedReviewBrain;
   if (!['terra', 'claude-acp', 'gemini-acp', 'grok'].includes(value.reviewer) || !/^[\w.-]+$/u.test(value.account)) {
     throw new Error('invalid placed review brain');
+  }
+  if (value.relay !== undefined && (typeof value.relay !== 'object' || value.relay === null
+    || !/^[a-z][a-z0-9-]{0,31}$/u.test(String(value.relay.backend)) || !/^https?:\/\/[A-Za-z0-9.:[\]-]+\/?$/u.test(String(value.relay.url)))) {
+    throw new Error('invalid placed review brain relay');
   }
   return value;
 }
@@ -71,14 +118,20 @@ export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boo
 export async function withPlacedBrainAccount<T>(brain: PlacedReviewBrain | undefined, run: () => Promise<T>): Promise<T> {
   if (!brain) return run();
   const patch: Record<string, string | undefined> = {};
+  // REVIEW-ON-SPOT-VIA-RELAY: the relay is the brain — no login on this body is looked up, and no fallback brain is set (a refused
+  //   turn must surface as «relay unavailable» → retry wait, never a review by another engine).
+  if (brain.relay) {
+    patch.ELANOUS_BRAIN_RELAY_URL = brain.relay.url;
+    patch.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL = undefined;
+  }
   // The default home is the CLI's own (no CLAUDE_CONFIG_DIR): naming it explicitly makes the CLI look for a different login (macOS
   // keychain entry per config dir) — 12-09 every claude-acp review on mshq ended «Authentication required» in 8 s → 3 in a row → out.
   // The placed account is a direct login — never the teamclaude proxy pool (resolveTeamclaudeReviewRoute reads this pin).
-  if (brain.reviewer === 'claude-acp') {
+  if (brain.reviewer === 'claude-acp' && !brain.relay) {
     patch.CLAUDE_CONFIG_DIR = brain.account === 'default' ? undefined : accountHome(brain.account, loadClaudeHandsPolicy());
     patch[CLAUDE_ACCOUNT_PIN_ENV] = brain.account;
   }
-  if (brain.reviewer === 'terra') {
+  if (brain.reviewer === 'terra' && !brain.relay) {
     patch.ELANOUS_CODEX_ACCOUNT = brain.account;
     patch.ELANOUS_CODEX_ACCOUNT_HOME = undefined;
   }
@@ -95,6 +148,8 @@ export async function withPlacedBrainAccount<T>(brain: PlacedReviewBrain | undef
 
 // Pin the legacy CLI flags as well, so a host still running the previous release cannot reselect Claude for a Terra placement.
 export function placedReviewArgv(pr: string, options: readonly string[], neutralOptions: readonly string[], brain: PlacedReviewBrain, defaultAcpBackend: boolean): string[] {
+  // REVIEW-ON-SPOT-VIA-RELAY: the placed brain names the relay — no reviewer flag travels (the body maps it to hq:<backend>).
+  if (brain.relay) return [pr, ...neutralOptions];
   const policy = loadReviewMixPolicy();
   const cfg = policy.reviewers[brain.reviewer];
   if (!brain.decision && !brain.fallback) {

@@ -74,6 +74,7 @@ import { recordRoutedLinkAbsorbed } from './intake-plane/link-ledger.js';
 import { classifyFrontInput, telegramAbsorbUrls } from './intake-plane/front-classifier.js';
 import { createNexusScrapsRouteOptions } from './nexus/api/scraps-web-digest.js';
 import { nexusRootDir } from './nexus/paths.js';
+import { relayTelegramMemberChat, type TelegramMemberChatRelayDeps } from './telegram-member-chat-relay.js';
 import type { ScrapsRouteOptions } from './nexus/api/scraps.js';
 import { activeTelegramMember, consumeTelegramMemberCode, markTelegramCompletionSent, markTelegramReceiptSent,
   pendingTelegramCompletion, pendingTelegramReceipts,
@@ -2862,6 +2863,8 @@ export interface BotFromConfigOpts {
   systemPrompt?: string;
   /** Test seam — override the session-chat turn executor. */
   runTurnImpl?: typeof runTurn;
+  /** Transport override for an isolated member chat relay. */
+  memberChatRelayDeps?: TelegramMemberChatRelayDeps;
   /** Maximum attachments processed per incoming message. Defensive cap
    *  against a flood of ~100 forwarded photos. Default 8 — Telegram's
    *  media-group limit is 10. */
@@ -2946,6 +2949,25 @@ export function botFromConfig(opts: BotFromConfigOpts): TelegramBot {
     // which the runTurnImpl attaches to directly. Falls through to
     // the legacy TUI session flow when no binding exists.
     const daemonSessionId = opts.daemonBridge?.resolveDaemonSessionForChat(ctx.chatId, ctx.threadId) ?? null;
+
+    // The bot owner gate has already verified the sender. An active member
+    // binding selects the daemon turn and a separate session for this DM.
+    if (!daemonSessionId && ctx.isDm && ctx.text.trim() && ctx.attachments.length === 0
+      && botRef.isOwnerAllowed(ctx.userId)) {
+      const root = opts.telegramBotOpts?.scrapRouteOptions?.instanceRoot ?? nexusRootDir();
+      const identity = { botId: botRef.botId, userId: ctx.userId, chatId: ctx.chatId };
+      const memberId = verifiedTelegramMember(root, identity);
+      const isActive = opts.telegramBotOpts?.scrapRouteOptions?.memberActive ?? ((id: string) => activeTelegramMember(root, id));
+      if (memberId && isActive(memberId)) {
+        const turn = beginCancelableTurn(ctx.chatId, ctx.threadId);
+        try {
+          return await relayTelegramMemberChat({ identity, memberId, text: ctx.text, signal: turn.signal }, opts.memberChatRelayDeps);
+        } finally {
+          endCancelableTurn(ctx.chatId, ctx.threadId, turn);
+        }
+      }
+    }
+
     let chosenSessionId: string;
     let metaForSkillContext: ReturnType<typeof findSessionByTelegramChat> | null = null;
     if (daemonSessionId) {

@@ -910,7 +910,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     superseded: pr => supersededInMain(repoCwd, pr, { prefetched }),
     ...cellLinkDeps(),
     ...repairCellDeps(),
-    ...repairReconcileDeps(),
+    ...repairReconcileDeps(target, repoCwd),
     closePr(pr, comment) {
       const out = ghRun(['pr', 'close', String(pr.number), '--comment', comment], target);
       if (out.ok) invalidateOpenPrSnapshot(this.stateRoot, { slug: target.slug });
@@ -1257,17 +1257,32 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
   };
 }
 
-/** WIP1-RELEASE-MERGED-LAND-REPAIR: close open LAND-REPAIR-N cells in the same land-graph tick that sees #N merged. */
-export function repairReconcileDeps(): Pick<LandDeps, 'repairReconcile'> {
+/** Close an open main-branch repair cell after its merge commit reaches the active install. */
+export function repairReconcileDeps(target: LandRepo, repoCwd: string, deps: {
+  readPr?: (pr: number) => unknown;
+  installedSha?: () => string | null;
+} = {}): Pick<LandDeps, 'repairReconcile'> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
   const { listChecklist, setItem } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
+  const { installedRepairCommit } = require('./rail-ledger-cli.js') as typeof import('./rail-ledger-cli.js');
+  const { installJsonCommit } = require('../land-graph/rail-watch.js') as typeof import('../land-graph/rail-watch.js');
+  const { defaultInstallRoot } = require('./self-update.js') as typeof import('./self-update.js');
+  const readPr = deps.readPr ?? ((pr: number) => ghJson(['pr', 'view', String(pr), '--json', 'state,baseRefName,mergeCommit'], target));
+  const installedSha = deps.installedSha ?? (() => installJsonCommit(defaultInstallRoot()));
   return {
     repairReconcile: {
       board() {
         const version = readBoardPointer();
         return version ? { version, items: listChecklist(version).items } : null;
+      },
+      prStatus(pr) {
+        const receipt = readPr(pr) as { state?: string; baseRefName?: string; mergeCommit?: { oid?: string } } | null;
+        if (!receipt?.state || (receipt.state === 'MERGED' && !receipt.baseRefName)) return null;
+        if (receipt.state === 'MERGED' && receipt.baseRefName === 'main' &&
+            !installedRepairCommit(repoCwd, receipt.mergeCommit?.oid ?? '', installedSha())) return null;
+        return { state: receipt.state };
       },
       markDone(version, id, evidence) {
         const prev = process.env.ELANOUS_TRACK;
@@ -1880,6 +1895,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   (require('./land-overlap-cli.js') as typeof import('./land-overlap-cli.js')).registerLandOverlapCommand(land); // FEATURE-OVERLAP-MAP
   (require('./land-writers-cli.js') as typeof import('./land-writers-cli.js')).registerLandWritersCommand(land, deps); // LAND-WRITERS-ONE
   (require('./land-train-cli.js') as typeof import('./land-train-cli.js')).registerLandTrainCommand(land); // LAND-TRAIN-BUNDLE
+  (require('./land-direct-cli.js') as typeof import('./land-direct-cli.js')).registerLandDirectCommand(land); // LAND-DIRECT-FOLLOWS-LEASE
   const graph = land.command('graph').description('Land graph status · plan · tick · replay · synth');
   graph.command('security-fu').description('List open post-land security follow-ups by descending score').option('--json')
     .action((o: { json?: boolean }) => handle(async () => {
@@ -2101,9 +2117,18 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         sweepStaleSmartDirs({ lockDir: smartMergeLockDir(), repo: g, nowMs: now.getTime() });
         const behindCache = cachedBehindByMain(d.stateRoot, main, head => { const c = g(['rev-list', '--count', `${head}..origin/main`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; });
         const hosts = repairFocusedHosts(policy.focusedRoute);
+        // SMART-MERGE-REMOTE ①: the whole repair runs on a room host whose installed eln answers `land repair one --here`
+        // (probed once per run · `hq` policy or none capable → the HQ rule) — the HQ only waits on ssh and records the outcome.
+        const { loadLandChecksPolicy } = require('../land-graph/land-checks-remote.js') as typeof import('../land-graph/land-checks-remote.js');
+        const remoteDir = (() => { try { return loadLandChecksPolicy().sourceDirs?.[0] ?? null; } catch { return null; } })();
+        const capable = policy.mergeOn === 'remote' && remoteDir ? hosts.filter((h) => {
+          const probe = spawnSync('ssh', rl.remoteRepairArgv(h, remoteDir, seat, ['land', 'repair', 'one', '--help'], 10), { encoding: 'utf8', timeout: 30_000 });
+          return probe.status === 0 && /--here\b/u.test(probe.stdout ?? '');
+        }) : [];
+        const place = rl.repairPlacement(policy, capable);
         let r: Awaited<ReturnType<typeof repairRun>>;
         try {
-          r = await repairRun({ stateRoot: d.stateRoot, now, prs: await d.listPrs(), policy, incident: d.incident ?? null,
+          r = await repairRun({ stateRoot: d.stateRoot, now, prs: await d.listPrs(), policy: { ...policy, parallel: place.parallel }, incident: d.incident ?? null,
             behind: behindCache.behind,
             classify: (t, semanticOnHead) => {
               // the head must be local for merge-tree — the land graph's prefetch usually has it; fetch only a missing one
@@ -2114,6 +2139,25 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
             landCap: () => stageSlots.liveLandSlots()?.cap ?? null,
             resolveMissingBranch: prInfo => resolvePrViaLsRemote(repo, prInfo.number, { hintHead: prInfo.head }),
             repair: async (t, i) => {
+              if (place.where === 'remote' && remoteDir) {
+                const host = place.host(i);
+                const argv = rl.remoteRepairArgv(host, remoteDir, seat, ['land', 'repair', 'one', String(t.pr), '--head', t.head, '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', '-', '--here'], 10);
+                const out = await spawnLand(argv[0]!, argv.slice(1), { cwd: repo, env: process.env, timeoutMs: 20 * 60_000 }); // Source: remote worktree merge ⊕ local focused ≤ the HQ child's 15 min ⊕ ssh
+                let res: import('../kit/smart-merge/repair-lane.js').RepairOutcome;
+                try { res = JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as import('../kit/smart-merge/repair-lane.js').RepairOutcome; }
+                catch { return { pr: t.pr, head: t.head, result: 'transient', why: `remote repair @${host} rc ${out.status}: ${(out.stderr || out.stdout).trim().slice(-300)}` }; }
+                if (res.result === 'repaired' && res.newHead) {
+                  // the HQ re-decides the PR on its new head (the room host never touches HQ state)
+                  try {
+                    invalidateOpenPrSnapshot(d.stateRoot, { slug: target.slug });
+                    const cur = resolveLandPrNow(t.pr, { repo: target, stateRoot: d.stateRoot });
+                    const prInfo: PrInfo = cur ? { ...cur, head: res.newHead }
+                      : { number: t.pr, head: res.newHead, base: 'main', draft: false, state: 'OPEN', title: `#${t.pr}`, author: '', files: [], headRef: t.branch };
+                    redecideSinglePr(deps(), prInfo, { trigger: 'repair-push' });
+                  } catch { /* fail-open: the next tick picks up the new head */ }
+                }
+                return { ...res, why: `${res.why} · @${host}` };
+              }
               const { elanousInvocation } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
               const inv = elanousInvocation(['land', 'repair', 'one', String(t.pr), '--head', t.head, '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', rl.hostOrderFor(hosts, i).join(',') || '-'], { cwd: repo });
               const out = await spawnLand(inv.command, inv.args, { cwd: repo, env: inv.env, timeoutMs: 15 * 60_000 }); // Source: worktree merge ⊕ remote focused ≤ ~10 min (gate-remote slot wait 600 s)
@@ -2131,7 +2175,8 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   // One repair in its own process (the run's parallel worker) — prints one RepairOutcome JSON line. The HQ host merges and pushes;
   // the focused tests go to --hosts in order (busy / down → the next · none → transient, never a local run).
   repair.command('one <pr>').requiredOption('--head <sha>').requiredOption('--branch <name>').requiredOption('--class <cls>').requiredOption('--hosts <list>')
-    .action((pr: string, o: { head: string; branch: string; class: string; hosts: string }) => handle(async () => {
+    .option('--here', 'SMART-MERGE-REMOTE: this host is the room host — focused tests run here, the HQ re-decides from the outcome line')
+    .action((pr: string, o: { head: string; branch: string; class: string; hosts: string; here?: boolean }) => handle(async () => {
       const seat = process.env.ELANOUS_TRACK ?? landingOwner();
       if (!mayRunLandOps(seat)) throw new Error(`seat ${seat} may not run land ops (the repair lane pushes to PR branches)`);
       const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
@@ -2144,7 +2189,9 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       };
       const gr = require('../self-implement/gate-remote.js') as typeof import('../self-implement/gate-remote.js');
       const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
-      const focused = rl.remoteFocused(o.hosts === '-' ? [] : o.hosts.split(',').filter(Boolean), (host, wt, head, files) => {
+      const focused: import('../kit/smart-merge/repair-lane.js').Focused = o.here
+        ? (wt, files) => { const r = exec(['bun', 'test', ...files], wt); return { ok: r.ok, why: r.out.slice(-600), host: 'here' }; }
+        : rl.remoteFocused(o.hosts === '-' ? [] : o.hosts.split(',').filter(Boolean), (host, wt, head, files) => {
         const r = gr.runOnRemote({ repo: wt, host, mirror: settings.mirror, commit: head, argv: ['bun', 'test', ...files], hostCap: gr.gateRemoteHostCap(settings, host), timeoutMs: 10 * 60_000 });
         return r.kind === 'ran' ? { kind: 'ran', ok: r.rc === 0, out: `${r.stdout.toString('utf8')}${r.stderr.toString('utf8')}` } : { kind: r.kind, why: r.kind === 'busy' ? `busy ${r.occupied ?? '?'}` : r.reason };
       });
@@ -2157,7 +2204,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         }) },
         policy, { exec, focused }, o.class === 'mechanical');
       // LAND-DECIDE-INCREMENTAL: immediately re-decide this PR after a repair push so graph status reflects the new head right away.
-      if (out.result === 'repaired' && out.newHead) {
+      if (out.result === 'repaired' && out.newHead && !o.here) {
         try {
           const stateRoot = effectiveInstanceRoot();
           invalidateOpenPrSnapshot(stateRoot, { slug: target.slug });
@@ -2471,6 +2518,9 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
     // REVIEW-WAIVER-BUDGET: what the admission reads besides the receipt (head ⊕ reviews ⊕ waivers fingerprint) — the cache key.
     admissionKey: (pr) => `${pr.head}|${hold().fp(pr)}`,
     hasFail: (pr) => { const fails = loadReviewHoldPolicy().failVerdicts; return reviewIndex(pr).some(r => fails.includes(r.verdict.toLowerCase())); },
+    // REVIEW-WAIVER-COLLECT-THROUGHPUT: the land lane queue (the same file the train intake reads) and the newest FAIL of the review index.
+    laneLines: () => readFileSync(join(landHome(d.stateRoot), 'train', 'hq-lane.queue'), 'utf8').split('\n'),
+    lastFailAt: (pr) => { const fails = loadReviewHoldPolicy().failVerdicts; return reviewIndex(pr).filter(r => fails.includes(r.verdict.toLowerCase())).map(r => r.at).filter(a => Number.isFinite(Date.parse(a))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null; },
     pregate(pr) {
       const r = d.receipt(pr.number, pr.head);
       if (!r) return null;

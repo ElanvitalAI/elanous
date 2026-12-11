@@ -95,6 +95,24 @@ function stableJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(',')}}`;
 }
 
+/**
+ * WEAVE-SWARM-MAP — which child run serves an item when the map node is entered again (a retry edge back to it · a resume):
+ * a child that ended well is reused as is; a child that failed is NOT reused — the item gets the next attempt id
+ * (`<base>-retry<n>`), so only the failed shards run again and every earlier attempt stays on disk as evidence.
+ */
+export function pickMapChildAttempt<T extends { readonly status: string; readonly path: readonly string[] }>(
+  baseRunId: string,
+  read: (runId: string) => T | undefined,
+): { readonly childRunId: string; readonly existing?: T; readonly attempt: number } {
+  for (let attempt = 1; ; attempt += 1) {
+    const childRunId = attempt === 1 ? baseRunId : `${baseRunId}-retry${attempt}`;
+    const prior = read(childRunId);
+    if (!prior) return { childRunId, attempt };
+    const failed = prior.status === 'failed' || (prior.status === 'done' && prior.path.at(-1) === 'failed');
+    if (!failed) return { childRunId, existing: prior, attempt };
+  }
+}
+
 /** Extract lowered dynamic-N child-run map metadata from `node.input`, if present. */
 export function parseMapChildRunsSpec(nodeInput: unknown): GraphV2MapChildRunsSpec | undefined {
   const rec = asRecord(nodeInput);

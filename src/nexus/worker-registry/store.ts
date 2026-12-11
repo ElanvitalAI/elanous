@@ -593,6 +593,31 @@ export class WorkerRegistryStore {
     return this.emitter.subscribe(listener);
   }
 
+  /** Replay committed events after the cursor before delivering live events. */
+  subscribeSince(cursor: number, listener: WatchListener): () => void {
+    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('invalid watch cursor');
+    let draining = false;
+    const drain = () => {
+      if (draining) return;
+      draining = true;
+      try {
+        let event: WorkerWatchEvent | undefined;
+        while ((event = this.watchNext(cursor))) {
+          cursor = event.seq;
+          listener(event);
+        }
+      } finally { draining = false; }
+    };
+    const unsubscribe = this.subscribe(drain);
+    try {
+      drain();
+      return unsubscribe;
+    } catch (error) {
+      unsubscribe();
+      throw error;
+    }
+  }
+
   // ----- 직렬화 -----
 
   private toWorkerRow(row: Record<string, unknown>): WorkerRow {

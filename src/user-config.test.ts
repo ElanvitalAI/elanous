@@ -279,7 +279,8 @@ test('orchestrator dispatch defaults, validation and save/reload preserve other 
   expect(buildUserConfig(configPath).loops?.orchestrator?.dispatch).toEqual({ podTarget: 18, localLane: 1 });
   writeConfig({ loops: { orchestrator: { maxDelegatePerTick: 2, trafficMode: 'live', dispatch: { podTarget: 9, localLane: 0 } } } });
   const configured = buildUserConfig(configPath);
-  expect(configured.loops?.orchestrator).toMatchObject({ maxDelegatePerTick: 2, trafficMode: 'live', dispatch: { podTarget: 9, localLane: 0 } });
+  expect(configured.loops?.orchestrator).toMatchObject({ maxDelegatePerTick: 2, dispatch: { podTarget: 9, localLane: 0 } });
+  expect(configured.loops?.orchestrator).not.toHaveProperty('trafficMode'); // retired (NO-SHADOW-CLEANUP)
   saveUserConfig(configured, configPath);
   expect(buildUserConfig(configPath).loops?.orchestrator).toEqual(configured.loops?.orchestrator);
   for (const bad of [-1, 1.2, '2', null, Number.MAX_SAFE_INTEGER + 1]) {

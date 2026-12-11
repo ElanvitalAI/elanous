@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-PATH-LITERALS-RATCHET": {
+      "expect": "green",
+      "reason": "The host path ratchet rejects a new literal while preserving baseline and hostPath use.",
+      "greenSince": "2026-12-11 HOST-PATH-LITERALS-RATCHET"
+    }
+  }
+}

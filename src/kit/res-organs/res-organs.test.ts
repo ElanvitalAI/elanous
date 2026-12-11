@@ -16,7 +16,7 @@ import { buildWorkerCensus, type CensusHand } from '../../worker/census.js';
 import { loadWorkerProfilePolicy, type RegistryFacts } from '../../worker/profile.js';
 import { guardianBlockedHosts, readyPick, startFailureReason } from '../../res-graphs/res-nodes.js';
 import { loadCatalog } from '../../res-graphs/capacity.js';
-import { withGuardianClamp } from '../stage-slots/live.js';
+import { liveStageSlotsPolicy, withGuardianClamp } from '../stage-slots/live.js';
 import { voiceDoorRoute, withVoiceDoor } from '../mail-door/voice-door.js';
 import { guardianDef, resetGuardianDef } from '../../guardian-agent/def.js';
 
@@ -200,8 +200,11 @@ describe('ladder ② input cut — a clamp the consumers read (expires = undo)',
     expect(writeClamp(root, { stage: 'test', current: 4, step: 1, untilMs: now + 60 * 60_000, why: 'f2', at: at(1) }, now).cap).toBe(2);
     expect(writeClamp(root, { stage: 'impl', current: 1, step: 1, untilMs: now + 60 * 60_000, why: 'f3', at: at(1) }, now).cap).toBe(1);
     expect(activeClamps(root, now + 5 * 60_000)).toEqual({ test: 2, impl: 1 });
-    expect(withGuardianClamp('test', { cap: 6, hostOrder: [], why: 'p' }, { stateRoot: root, now: now + 5 * 60_000 })).toEqual({ cap: 2, hostOrder: [], why: 'p · 수호자 입력 줄이기 6→2' });
-    expect(withGuardianClamp('test', { cap: 6, hostOrder: [], why: 'p' }, { stateRoot: root, now: now + 61 * 60_000 })!.cap).toBe(6);
+    // the reader returns the lower cap on a floor-1 stage (impl) · the clamp never cuts below the stage floor (test floor = stage-slots.yaml
+    // LAND-30-RECEIPT-SUPPLY 12-09 · floor 6 — the old «test 6→2» line pinned the pre-12-09 floor 1)
+    expect(withGuardianClamp('impl', { cap: 6, hostOrder: [], why: 'p' }, { stateRoot: root, now: now + 5 * 60_000 })).toEqual({ cap: 1, hostOrder: [], why: 'p · 수호자 입력 줄이기 6→1' });
+    expect(withGuardianClamp('test', { cap: 12, hostOrder: [], why: 'p' }, { stateRoot: root, now: now + 5 * 60_000 })!.cap).toBe(liveStageSlotsPolicy().stages.test!.floor);
+    expect(withGuardianClamp('impl', { cap: 6, hostOrder: [], why: 'p' }, { stateRoot: root, now: now + 61 * 60_000 })!.cap).toBe(6);
     expect(clampCeilings({ test: 8, review: 4 }, { test: 3 })).toEqual({ test: 3, review: 4 });
   });
 });

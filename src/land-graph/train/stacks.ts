@@ -92,10 +92,9 @@ export function releaseStacks(d: StackDeps): { released: number[]; waiting: numb
     const parentReleased = released.includes(p.base);
     // LAND-NO-SPIN (b): a child that is already merged / closed has nothing left to release — drop the pair (12-05: 190×
     // `stack-retarget-failed 42560→42555` every ~30 s for a merged child).
-    // Check the child once its base landed, was released in this pass, or the child is already waiting for repair.
-    if (!p.needsMerge && !parentReleased && d.baseLanded(p.base) !== true) { keep.push(p); continue; }
     const cs = sp && d.childState ? d.childState(p.child) : null;
     if (sp && cs && sp.dropWhenChild.includes(cs.state.toUpperCase())) { unstack(p, `child #${p.child} is ${cs.state}`, false); continue; }
+    if (!p.needsMerge && !parentReleased && d.baseLanded(p.base) !== true) { keep.push(p); continue; }
     if (!p.needsMerge) {
       const subject = `stack:${p.base}:${p.child}`;
       if (d.breaker?.blockedUntil(subject, now)) { keep.push(p); continue; } // backoff: no retarget, no row

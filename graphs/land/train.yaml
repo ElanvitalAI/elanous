@@ -1,7 +1,9 @@
 # LAND-TRAIN v2 (0.4.5 P0 · 대표 12-04 05:57 «빠르게 묶음 착지로» · 06:43 «열차 그래프 v2 도 바로 시작» — every node kind ⊕ an adaptive layer)
-# The official landing route's train: GREEN PRs (same-head pregate receipt = admission ticket) ride one combined check and land
+# The official landing route's train: GREEN PRs (current or carried pregate receipt) ride one combined check and land
 # back to back. One run = the given queue, until every car has landed, been isolated as a culprit, or been sent back.
 #
+#   serve intake: PR-owned patch proof or focused dependency proof carries GREEN; an affected or unreadable patch
+#   stays queued while the remote pregate-light desk measures its current head.
 #   intake → adapt (train manager: run-ledger signals → policy knobs · graphs/land/train-situations.yaml)
 #     → review (security-4 cars without a clear review: `eln self review` · PASS / FAIL without a security-4 defect board ·
 #               a real security-4 defect → stacked-fix request · HOLD · no verdict → the human list)

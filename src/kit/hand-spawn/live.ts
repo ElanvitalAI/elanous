@@ -31,6 +31,8 @@ export interface SpawnDeps {
   readonly elsBin: string;
   /** The installed eln (absolute) — `eln secret supply` runs on HQ. */
   readonly elnBin: string;
+  /** Optional external policy and inventory readers for an isolated host probe. */
+  readonly offload?: { loadPolicy(): import('../heavy-offload/index.js').OffloadPolicy; hqHosts(): readonly string[] };
   /** The HQ ssh name the wrapper falls back to when the arbiter is unreachable. */
   hqSsh(): string;
   /** HQ-QUERY-GATE domain for the wrapper (undefined = ssh only). */
@@ -303,6 +305,10 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   const verdict: PreflightVerdict = preflight({
     seat, host: opts.host, plan, accounts, hostDeclared: federationHosts(fedText).has(opts.host), taken,
     facts, ...(facts ? {} : { probeError: short(probe.stderr || probe.stdout || `exit ${probe.status}`, 100) }), hands: onHost,
+    ...((): { relayHost?: { why: string } } => {
+      // SPOT-ONBOARD-ONE-DEFINITION: one onboarding definition (src/kit/onboard-done) · unreadable = permanent (today's checks)
+      try { const od = require('../onboard-done/index.js') as typeof import('../onboard-done/index.js'); const k = od.liveOnboardKind(opts.host); return k.kind === 'relay' ? { relayHost: { why: k.why } } : {}; } catch { return {}; }
+    })(),
   }, policy);
   notes.push(...verdict.notes);
   const account = verdict.account ?? (plan.runtime === 'claude' ? requested : undefined); // eln: set only when pinned (preflight)
@@ -315,7 +321,18 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   const f = facts!;
   const dir = `${f.home}/${hqDirName()}/seats/${seat}`;
   const hqRoot = `${f.home}/${hqDirName()}`;
-  const offloadShimDir = hqOffloadShimDir(opts.host, f.home);
+  const offload = hqOffloadShimDir(opts.host, f.home, deps.offload);
+  let offloadShimDir = offload.dir;
+  if (offload.note) { notes.push(offload.note); deps.log(`hand spawn: ${offload.note}`); }
+  if (offloadShimDir) {
+    const probeShim = deps.run([...SSH, opts.host, 'test', '-d', shq(offloadShimDir)]);
+    if (probeShim.status !== 0) {
+      const note = probeShim.status === 1
+        ? `offload shim missing at ${offloadShimDir} (heavy-offload.yaml paths.shim_dir); install shims on ${opts.host}`
+        : `offload shim check failed on ${opts.host} (heavy-offload.yaml paths.shim_dir); check ssh and retry`;
+      notes.push(note); deps.log(`hand spawn: ${note}`); offloadShimDir = undefined;
+    }
+  }
   const launchInput = { seat, host: opts.host, dir, home: f.home, platform: f.platform, plan, ...(account ? { account } : {}), ...(hands.claude ? { claude: hands.claude } : {}), ...(f.agy?.path ? { agyBin: f.agy.path } : {}), ...(offloadShimDir ? { offloadShimDir } : {}) };
   const launch = plan.runtime === 'agy'
     ? launchScript(launchInput, { ...policy, prompt: '' }).replace(" -i ''", '')
@@ -619,12 +636,14 @@ export async function spawnLive(opts: SpawnOptions & { readonly hq?: string }): 
 }
 
 /** HEAVY-OFFLOAD: a hand opened ON the HQ gets the offload shim dir (heavy-offload.yaml paths.shim_dir) · any other host none. */
-function hqOffloadShimDir(host: string, home: string): string | undefined {
+function hqOffloadShimDir(host: string, home: string, readers?: SpawnDeps['offload']): { dir?: string; note?: string } {
   try {
     const ho = require('../heavy-offload/index.js') as typeof import('../heavy-offload/index.js');
-    const policy = (require('../heavy-offload/live.js') as typeof import('../heavy-offload/live.js')).loadOffloadPolicy();
-    const { hqHosts } = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js');
-    if (!policy.enabled || !ho.isHq(policy, { [policy.hq.roleEnv]: undefined }, host, hqHosts())) return undefined;
-    return ho.expandHome(policy.paths.shimDir, home);
-  } catch { return undefined; }
+    const policy = readers ? readers.loadPolicy() : (require('../heavy-offload/live.js') as typeof import('../heavy-offload/live.js')).loadOffloadPolicy();
+    const hosts = readers ? readers.hqHosts() : (require('../resource-facts/route.js') as typeof import('../resource-facts/route.js')).hqHosts();
+    if (!policy.enabled || !ho.isHq(policy, { [policy.hq.roleEnv]: undefined }, host, hosts)) return {};
+    return { dir: ho.expandHome(policy.paths.shimDir, home) };
+  } catch {
+    return { note: `offload policy load failed for ${host} (heavy-offload.yaml); check policy and retry` };
+  }
 }

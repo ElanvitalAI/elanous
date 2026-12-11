@@ -23,3 +23,9 @@ export function nextAttention(items: readonly CommandItem[], current: string): C
   const index = decisions.findIndex(item => item.href === current);
   return decisions[(index + 1) % decisions.length] ?? null;
 }
+
+/** The palette key as this computer shows it: «⌘K» on a Mac · «Ctrl+K» elsewhere (Windows · Linux) — from navigator.platform
+ *  (or the user agent when the platform is empty). 12-12 Windows onboarding run: «Search ⌘K» on a Windows PC. */
+export function paletteKeyLabel(platform: string): string {
+  return /mac|iphone|ipad/i.test(platform) ? '⌘K' : 'Ctrl+K';
+}

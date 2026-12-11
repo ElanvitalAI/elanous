@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CLASS-CODE-EDGES, module: src/ux-sim/sim-world/supervisors/class-code-edges.ts }

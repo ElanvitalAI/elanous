@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-WARN-REVIEW-BLOCK": {
+      "expect": "green",
+      "reason": "Same-head WARN proof refusal re-judges after the advisory class changes, then the updated decision is reused.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

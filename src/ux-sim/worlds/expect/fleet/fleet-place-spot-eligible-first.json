@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-PLACE-SPOT-ELIGIBLE-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "nodePlace offers spot-eligible cell goals to idle preemptible hosts before local hosts so local batch room stays available for land-repair goals in the same tick, and falls back to local hosts in route order when no idle spot exists."
+    }
+  }
+}

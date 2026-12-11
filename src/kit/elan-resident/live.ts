@@ -60,9 +60,12 @@ export function liveBuildFacts(): BuildFacts | null {
   } catch { return null; }
 }
 
-export function liveElanOrganDeps(agentId: string, stateRoot: string, existence: string): ElanOrganDeps {
+/** `address` = the Elan's mail address (agent.yaml identity.address) — the owner name pipeline-check.yaml stages[] use · absent = the id. */
+export function liveElanOrganDeps(agentId: string, stateRoot: string, existence: string, address: string = agentId.toUpperCase()): ElanOrganDeps {
   return {
     agentId, existence, organization: now => organizationSummary(stateRoot, now), brain: (model, timeoutMs) => liveElanBrain(agentId, model, timeoutMs), receipt: fileReceipt(stateRoot, agentId),
+    // PRESCRIPTION-TO-OWNER-KPI ①: the stage lines this address owns (pipeline-check.yaml) ⊕ the check's last reading
+    stageContract: now => (require('../pipeline-check/owner-contract.js') as typeof import('../pipeline-check/owner-contract.js')).liveOwnerContract(stateRoot, address, now),
     contract: {
       write: (f) => writeContractFile(stateRoot, f),
       missing: (row) => appendJsonl(missingOrgansPath(stateRoot), row),

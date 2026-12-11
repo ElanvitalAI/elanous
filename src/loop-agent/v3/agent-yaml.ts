@@ -39,6 +39,7 @@ import { fleetDriverIds, parseAgentMode, parseTaskBlock, type AgentMode, type Ta
 import { parseWorkersTarget, type WorkersTarget } from './worker-watch-kind.js';
 import { parseAgentScale, type AgentScalePolicy } from './agent-yaml-scale.js';
 import { isObj, str, strs } from './agent-yaml-values.js';
+import { parseAgentAllow, parseAgentPorts } from './agent-ports.js';
 
 export { SCALE_SHARD_KEYS, type AgentScalePolicy, type ScaleShardBy } from './agent-yaml-scale.js';
 
@@ -314,6 +315,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'capabilities',
   // ELAN-V2: `v2` contract block carrying `memory.write_hook` (read by src/kit/elan-memory)
   'v2',
+  // CANVAS-HIRE-ELAN: `ports` (body role · brain · browser session — absent = Auto) ⊕ `allow` (skills) · src/loop-agent/v3/agent-ports.ts
+  'ports', 'allow',
 ]);
 
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
@@ -325,6 +328,8 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   // ELAN-V5 S8.e: a top-level key nobody reads (a typo · a field not built yet) used to pass silently — now one warning each.
   for (const k of Object.keys(j)) if (!AGENT_TOP_KEYS.has(k)) warnings.push(`${k}: unknown top-level key — nothing reads it (typo, or a field that is not built)`);
   if (j.capabilities !== undefined) errors.push(...parseCapabilities(j.capabilities).errors);
+  parseAgentPorts(j.ports, errors);
+  parseAgentAllow(j.allow, errors);
   const v2Parsed = parseElanV2Spec(j.v2);
   if (v2Parsed.errors.length) errors.push(...v2Parsed.errors);
 

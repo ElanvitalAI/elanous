@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-STALL-WATCHDOG-SCAN": {
+      "expect": "green",
+      "reason": "A stalled synchronous GREEN scan exits with its queue intact and one stall record.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

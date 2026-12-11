@@ -39,3 +39,24 @@ describe('REPAIR-PARKED-HEAD-READS-PARK', () => {
     expect(repairParkedHead(`head=${MEMO} receipt=43723-old`)).toBe(MEMO);
   });
 });
+
+test('QUEUE-ONE-DOOR: one canonical row, replacement, and legacy refusal', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { enqueueCanonical, refuseLegacyQueueWrite } = await import('./queue.js');
+  const dir = mkdtempSync(join(tmpdir(), 'queue-door-'));
+  try {
+    const queue = join(dir, 'hq-lane.queue');
+    const legacy = join(dir, 'land-queue.tsv');
+    writeFileSync(queue, '');
+    writeFileSync(`${queue}.lk`, '');
+    writeFileSync(`${queue}.lock`, '');
+    writeFileSync(legacy, '');
+    expect(enqueueCanonical(queue, { pr: 43780, note: 'OP CELL · receipt · review head=old' }).ok).toBe(true);
+    expect(enqueueCanonical(queue, { pr: 43780, note: 'OP CELL · receipt · review head=new' }).ok).toBe(true);
+    expect(readFileSync(queue, 'utf8')).toBe('43780|OP CELL · receipt · review head=new\n');
+    expect(readFileSync(legacy, 'utf8')).toBe('');
+    expect(refuseLegacyQueueWrite().ok).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

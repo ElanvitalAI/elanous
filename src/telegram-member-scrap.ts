@@ -85,11 +85,15 @@ export function consumeTelegramMemberCode(root: string, identity: TelegramMember
 
 export function verifiedTelegramMember(root: string, identity: TelegramMemberIdentity): string | null {
   if (!identity.botId || identity.userId !== identity.chatId) return null;
-  const db = open(root);
+  const path = join(root, 'intake', 'telegram-member.sqlite');
+  if (!existsSync(path)) return null;
+  let db: Database;
+  try { db = new Database(path, { readonly: true }); } catch { return null; }
   try {
     return (db.query('SELECT member_id FROM binding WHERE bot_id = ? AND user_id = ? AND chat_id = ?')
       .get(...bindingKey(identity)) as { member_id: string } | null)?.member_id ?? null;
-  } finally { db.close(); }
+  } catch { return null; }
+  finally { db.close(); }
 }
 
 /** Public member ID for a currently authenticated Telegram binding. Never return the internal ID or a connection code. */

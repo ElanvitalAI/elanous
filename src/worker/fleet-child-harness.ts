@@ -35,6 +35,7 @@ import {
   endAfterSalvage, isGoalTimeoutStop, loadSalvagePushPolicy, needsSalvagePush, salvageCheckout, salvagePush, type SalvagePushPolicy,
 } from './capsule-salvage-push.js';
 import { endAfterShip, isShipMode, loadShipToHqPolicy, shipLocal, type ShipToHqPolicy } from './capsule-ship-to-hq.js';
+import { liveCapsuleSnapshot, loadSpotCheckpointPolicy, pollInterruption, spotCheckpointPolicyPath, startCapsuleCheckpointer, type InterruptionNotice, type SpotCheckpointPolicy } from './spot-checkpoint.js';
 import { capsuleRulesGate, endAfterRulesGate, liveRulesGateOps, loadRulesGatePolicy, type RulesGateOps, type RulesGatePolicy } from './capsule-rules-gate.js';
 import {
   endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairNote, repairPushBack, repairTargetOf,
@@ -69,6 +70,11 @@ import {
 } from './workdir-contract.js';
 
 import { capsuleCheckouts, handbackArtifacts, nestedWorktrees, prBranchCheckout, salvageAndRemoveCapsuleWorktree } from './fleet-child-harness-worktree.js';
+import { parseHqRelayRef } from '../llm/brain-relay/policy.js';
+
+/** The brain names a batch brain receipt sets on a capsule child (workdir env.keep) · the HQ relay pin's two more (WORKER-UNIFY §20). */
+const BRAIN_NAMES = ['ELANOUS_LLM_MODEL', 'ELANOUS_LLM_PROVIDER'] as const;
+const RELAY_PIN_NAMES = ['ELANOUS_BRAIN_RELAY_URL', 'ELANOUS_BRAIN_RELAY_FALLBACK_MODEL'] as const;
 
 export { capsuleCheckouts, handbackArtifacts, nestedWorktrees, prBranchCheckout } from './fleet-child-harness-worktree.js';
 
@@ -205,6 +211,10 @@ export interface ChildHarnessDriverOptions {
   readonly workGraphFallback?: (completion: string) => string | null;
   /** SPOT-SHIP-VIA-HQ policy — default: read from graphs/policies/worker-fleet.yaml · null = never ship mode. */
   readonly shipToHqPolicy?: ShipToHqPolicy | null;
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: the checkpoint policy of a ship-mode capsule — default: graphs/policies/spot-checkpoint.yaml · null = off */
+  readonly spotCheckpointPolicy?: SpotCheckpointPolicy | null;
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: the interruption-notice read — default: EC2 IMDSv2 spot/instance-action */
+  readonly interruptionPoll?: () => Promise<InterruptionNotice | null>;
   /** the env ship mode is read from — default: this process's (the conductor launched `eln fleet batch` with it) */
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
@@ -344,7 +354,12 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       // one-tool ping (only the two brain names the workdir allowlist keeps · never a credential)
       const brainEnv = params.brainEnv && typeof params.brainEnv === 'object' ? params.brainEnv as Record<string, unknown> : null;
       if (brainEnv) {
-        for (const k of ['ELANOUS_LLM_MODEL', 'ELANOUS_LLM_PROVIDER'] as const) {
+        // FLEET-CHILD-RELAY-PIN-LOST: a receipt that IS the HQ relay pin (hq:<backend>) carries its relay URL and fallback brain down
+        // whole (workdir env.keep names · an address and a model id, never a credential — the token is the key-cache lease) · any
+        // other receipt keeps the two brain names only, as before (a relay URL the body inherited is left as it was).
+        const relayed = typeof brainEnv.ELANOUS_LLM_MODEL === 'string' && parseHqRelayRef(brainEnv.ELANOUS_LLM_MODEL.trim()) !== null;
+        const names = relayed ? [...BRAIN_NAMES, ...RELAY_PIN_NAMES] : BRAIN_NAMES;
+        for (const k of names) {
           const v = brainEnv[k];
           if (typeof v === 'string' && v.trim()) env[k] = v; else delete env[k];
         }
@@ -362,6 +377,24 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       // the base is the caller's (a cell's head) · a repair's is the PR head · git's own default is the repo's HEAD
       const baseSha = repo ? host.git(repo, ['rev-parse', '--verify', `${repair ? repair.head : baseRef}^{commit}`]).trim() : '';
       if (repo) host.git(repo, ['worktree', 'add', '--detach', '-q', worktree, baseSha]);
+      // SPOT-WORK-CHECKPOINT-TO-HQ: a ship-mode capsule names its in-flight work as a local ref every capsule.every_min and at once on
+      // the interruption notice — HQ pulls it (no push · no credential here). Off when the policy is missing (named on one line).
+      let checkpointer: { stop(): void } | null = null;
+      if (ship && repo && !plain) {
+        let ck: SpotCheckpointPolicy | null = null;
+        try { ck = options.spotCheckpointPolicy !== undefined ? options.spotCheckpointPolicy : loadSpotCheckpointPolicy(spotCheckpointPolicyPath(codeRoot)); }
+        catch (error) { emit({ kind: 'output', stream: 'stdout', text: `child harness checkpoint off: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}\n` }); }
+        if (ck) {
+          const policyCk = ck;
+          const goalIdCk = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;
+          const snap = liveCapsuleSnapshot({ goalId: goalIdCk, baseSha, refPrefix: policyCk.capsule.refPrefix,
+            checkout: () => salvageCheckout(worktree, capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), baseSha, 'origin', (cwd, args) => host.git(cwd, args)) });
+          const loop = startCapsuleCheckpointer({ policy: policyCk.capsule, snapshot: snap.snapshot,
+            poll: options.interruptionPoll ?? (() => pollInterruption(policyCk.capsule.interruption)),
+            emit: (line) => emit({ kind: 'output', stream: 'stdout', text: `child harness ${line}\n` }) });
+          checkpointer = { stop: () => { loop.stop(); snap.dispose(); } };
+        }
+      }
 
       let firstStart!: { resolve: () => void; reject: (error: Error) => void };
       const started = new Promise<void>((resolve, reject) => { firstStart = { resolve, reject }; });
@@ -502,6 +535,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         const supervisorStop = capsule.stopReason !== null && !isGoalTimeoutStop(capsule.stopReason);
         // SPOT-SHIP-VIA-HQ: a ship-mode capsule never pushes — its work goes on a local branch HQ fetches (a supervisor's stop is not kept)
         if (ship) {
+          checkpointer?.stop();
           if (supervisorStop) return end;
           const at = salvageCheckout(worktree, capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), baseSha, salvagePolicy?.remote ?? 'origin', (cwd, args) => host.git(cwd, args));
           const goalId = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;

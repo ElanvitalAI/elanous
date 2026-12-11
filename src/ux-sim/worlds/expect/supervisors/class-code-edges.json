@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASS-CODE-EDGES": {
+      "expect": "green",
+      "reason": "Every special-code edge a student meets answers in one plain line; the same device on a full code keeps its seat; a withdrawn or ended credit never shows money left.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

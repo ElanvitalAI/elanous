@@ -7,7 +7,9 @@ import { recordPassedSelfGateReceipt, runTrainGateWithReceipts } from './train-g
 import { gateEnvFingerprint, gateLockfileHash, loadGateReceipts } from './gate-receipt-registry.js';
 import { GATE_REMOTE_DEFAULTS, type GateRemoteRunner } from './gate-remote.js';
 import { runTrainGateOnHost } from './train-gate-remote.js';
-import { planGateTrainReceiptCarry } from '../../scripts/release-loop/gate-train-receipts.js';
+import { classifyTrainPregateCarry, planGateTrainReceiptCarry } from '../../scripts/release-loop/gate-train-receipts.js';
+import { livePaths, trainReceipt } from '../land-graph/train/live.js';
+import { writePregateReceipt } from '../kit/receipt/index.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -232,4 +234,45 @@ test('deleted test paths remain in PWA radius but are never passed to the test r
   expect(testStep).toContain("'src/new.test.ts'");
   expect(testStep).not.toContain('gone.test.ts');
   expect(script).toContain("--changed-files 'src/gone.test.ts' 'src/new.test.ts'");
+});
+
+test('train intake keeps a GREEN receipt across a main-only merge without a recorded base', () => {
+  const { cwd, commit } = repository();
+  git(cwd, 'checkout', '-qb', 'feature');
+  writeFileSync(join(cwd, 'src/a.ts'), 'export const a = 2;\n');
+  git(cwd, 'commit', '-qam', 'PR change');
+  const oldHead = git(cwd, 'rev-parse', 'HEAD');
+  git(cwd, 'checkout', '-q', 'main');
+  writeFileSync(join(cwd, 'src/b.ts'), 'export const b = 2;\n');
+  git(cwd, 'commit', '-qam', 'main change');
+  git(cwd, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(cwd, 'checkout', '-q', 'feature');
+  git(cwd, 'merge', '-q', '--no-edit', 'main');
+  const head = git(cwd, 'rev-parse', 'HEAD');
+  expect(git(cwd, 'merge-base', 'origin/main', oldHead)).toBe(commit);
+  const greenDir = join(cwd, 'RES', 'evidence', 'PREGATE-GREEN');
+  const paths = { ...livePaths({ LAND_TRAIN_REPO: cwd }), seatState: cwd, stateRoot: cwd, greenDir };
+  const dir = join(greenDir, `7-${oldHead.slice(0, 12)}-fixture`);
+  writePregateReceipt(dir, { pr: 7, head: oldHead, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+  expect(trainReceipt({ stateRoot: cwd, receipt: () => null }, 7, head, paths)?.dir).toBe(dir);
+});
+
+test('carry measures focused imports on both heads and retains whitespace changes', () => {
+  const { cwd } = repository();
+  writeFileSync(join(cwd, 'src/a.test.ts'), "import { a } from './a';\nvoid a;\n");
+  git(cwd, 'add', '.');
+  git(cwd, 'commit', '-qm', 'focused test');
+  git(cwd, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(cwd, 'checkout', '-qb', 'feature');
+  writeFileSync(join(cwd, 'src/b.ts'), 'export const b = 2;\n');
+  git(cwd, 'commit', '-qam', 'unrelated');
+  const receiptHead = git(cwd, 'rev-parse', 'HEAD');
+  writeFileSync(join(cwd, 'src/b.ts'), 'export const b = 3;\n');
+  git(cwd, 'commit', '-qam', 'still unrelated');
+  const classify = () => classifyTrainPregateCarry({ repo: cwd, main: 'origin/main', receiptHead,
+    head: git(cwd, 'rev-parse', 'HEAD'), focused: ['src/a.test.ts'] });
+  expect(classify()).toMatchObject({ kind: 'outside', why: expect.stringContaining('src/b.ts') });
+  writeFileSync(join(cwd, 'src/a.ts'), 'export const a  = 1;\n');
+  git(cwd, 'commit', '-qam', 'focused dependency changed');
+  expect(classify()).toMatchObject({ kind: 'regate', why: expect.stringContaining('src/a.test.ts') });
 });

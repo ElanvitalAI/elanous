@@ -135,6 +135,9 @@ export interface FuelPhaseInput {
    *  as its observation time to rebuild the day's balance history (a pre-day history never judges today's trend).
    *  Absent = plan from the current snapshot alone (the first pass of a day has no trend yet — L0). */
   readonly history?: readonly LlmStateEvent[];
+  /** LLM-WINDOW-RESET-EVENT: level ids whose window reset this pass (window-reset.ts detectWindowResets) — re-levelled fresh
+   *  from the new remaining (no dwell · no hysteresis: a reset is a fact, like exhaustion). Absent = none. */
+  readonly resets?: ReadonlySet<string>;
 }
 export interface Transition { readonly kind: 'level' | 'phase' | 'pending'; readonly target: string; readonly from: string; readonly to: string; readonly why: string }
 export interface FuelPhasePlan {
@@ -179,7 +182,8 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
       } else {
         // No usage fact for a subscription account → the level holds its last known value and the pass warns.
         if (used === null) noFact.push(id);
-        levels[id] = nextLevel(prev?.levels[id], used === null ? null : ap.capPercent - used, input.reached?.has(id) ?? false, pack.levels.watermarks, dwellMs, now);
+        const fresh = used !== null && !!input.resets?.has(id);
+        levels[id] = nextLevel(fresh ? undefined : prev?.levels[id], used === null ? null : ap.capPercent - used, input.reached?.has(id) ?? false, pack.levels.watermarks, dwellMs, now);
       }
       if (!ap.credits && ap.dailyCreditBudget === null && ap.creditFloor === null) continue;
       const cid = `${id}:credits`;
@@ -229,7 +233,8 @@ export function planFuelPhase(input: FuelPhaseInput): FuelPhasePlan {
       const id = `${brain}:${r.key}`;
       seen.add(id);
       if (r.usedPercent === null) noFact.push(id);
-      levels[id] = nextLevel(prev?.levels[id], r.usedPercent === null ? null : aw.capPercent - r.usedPercent, input.reached?.has(id) ?? false, pack.levels.watermarks, dwellMs, now);
+      const fresh = r.usedPercent !== null && !!input.resets?.has(id);
+      levels[id] = nextLevel(fresh ? undefined : prev?.levels[id], r.usedPercent === null ? null : aw.capPercent - r.usedPercent, input.reached?.has(id) ?? false, pack.levels.watermarks, dwellMs, now);
     }
     for (const [id, row] of Object.entries(prev?.levels ?? {})) {
       if (id.startsWith(`${brain}:`) && !id.includes(':credits') && !seen.has(id)) { levels[id] = row; noFact.push(id); }

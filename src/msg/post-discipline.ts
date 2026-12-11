@@ -172,6 +172,12 @@ export function isUrgentPost(input: PostShapeInput & { cls?: MsgPostKind; needsR
   return false;
 }
 
+/** Pulse beats must remain in the mailbox queried by pulse verify, including under backpressure. */
+export function isPulseBeat(input: { from: string; to: string; kind: string; body: string }): boolean {
+  return input.from.toUpperCase() === 'OP' && input.to !== 'ALL' && !input.to.startsWith('group:')
+    && input.kind === 'beat' && /\[pulse [^\]\s]+\]/.test(input.body);
+}
+
 export type PostDestination = 'mailbox' | 'self-wake' | 'coach-note';
 
 /**

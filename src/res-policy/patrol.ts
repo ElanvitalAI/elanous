@@ -36,7 +36,13 @@ export interface PatrolCredential {
 }
 
 /** host = policy cloud host name, or the provider instance name for a VM the policy does not list. */
-export interface PatrolVm { readonly host: string; readonly state: 'running' | 'stopped' | 'unknown'; readonly protected?: boolean }
+export interface PatrolVm {
+  readonly host: string;
+  readonly state: 'running' | 'stopped' | 'unknown';
+  readonly protected?: boolean;
+  /** GUARDIAN-RES-SPOT-KNOWN: the guardian started it (VM ledger) — known, charged, its lifecycle owned by the door that started it. */
+  readonly guardian?: boolean;
+}
 
 export interface PatrolSnapshot {
   readonly hosts: readonly PatrolHost[];
@@ -231,7 +237,7 @@ export function evaluatePatrol(snapshot: PatrolSnapshot, policy: ResPolicy, prev
     if (decision.verdict === 'allow') vm.push({ action, decision });
   }
   for (const machine of running) {
-    if (machine.protected || policy.cloudHosts.includes(machine.host)) continue;
+    if (machine.protected || machine.guardian || policy.cloudHosts.includes(machine.host)) continue;
     // Unknown VM: no stop rule applies, so the patrol never stops it — OP decides (RES has no reader).
     findings.push({ key: `unknown-vm-running:${machine.host}`, rule: 'unknown-vm', subject: machine.host, severity: 'warn',
       detail: 'running cloud VM not in the RES policy — exception (no auto-stop)' });

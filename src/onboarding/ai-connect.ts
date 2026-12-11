@@ -12,6 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { untilLocal } from '../kit/compute-grant/client.js';
 
 export type LoginState = 'signed-in' | 'api-key' | 'out' | 'unknown' | 'not-installed';
 
@@ -193,13 +194,13 @@ export async function detectConnections(deps: AiConnectDeps, policy: AiConnectPo
     for (const id of policy.specialCode.gives[c.via] ?? []) {
       const row = providers.find((p) => p.id === id);
       if (!row) continue;
-      row.sources.push({ kind: 'code', where: c.via === 'relay' ? `via code · ${c.from} · for your AI tools only (not Elanous AI yet)` : `via code · ${c.from} · until ${c.until.slice(0, 10)}` });
+      row.sources.push({ kind: 'code', where: c.via === 'relay' ? `via code · ${c.from} · for your AI tools only (not Elanous AI yet)` : `via code · ${c.from} · until ${untilLocal(c.until)}` });
       if (c.via !== 'relay') row.connected = true;
     }
   }
   const code: ProviderConnection = {
     id: 'code', label: policy.specialCode.label, connected: seats.some((c) => c.via !== 'relay'),
-    sources: seats.map((c) => ({ kind: 'code' as const, where: c.via === 'relay' ? `${c.from} · for your AI tools only (not Elanous AI yet)` : `${c.from} · until ${c.until.slice(0, 10)}` })), actions: ['code'], keyUrl: '',
+    sources: seats.map((c) => ({ kind: 'code' as const, where: c.via === 'relay' ? `${c.from} · for your AI tools only (not Elanous AI yet)` : `${c.from} · until ${untilLocal(c.until)}` })), actions: ['code'], keyUrl: '',
   };
   return { providers, connected: providers.filter((p) => p.connected).map((p) => p.id), device: deps.platform === 'darwin' ? 'Mac' : 'PC', code,
     plan: planConnect(providers, policy, deps.totalMemoryGb()) };

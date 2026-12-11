@@ -16,6 +16,11 @@
 #    Live by default (대표 12-04 01:30 «그림자 모드 만들지 말라») — safety = guards ⊕ budget ⊕ owner mark ⊕ a one-line revert PR.
 schema: 1
 
+# Spot first. Always-on on-demand/fixed compute requires a world host justification row:
+# meta.justification = { workKind, spotUnfitReason (measured), reviewDate (YYYY-MM-DD KST, review due) }.
+# Missing, incomplete or due rows yield a daily drain proposal for OP review. Service VMs (meta.kind: service) are exempt.
+on_demand_requires_justification: true
+
 # STANDING DUTY (대표 12-04 06:39 «수호자와 OP 가 이 맥락을 알고 스팟 VM 을 적극 활용·자동화» · 06:41 «비용 절약 + 아웃풋 더»):
 # interruptible work (pregate · train checks · focused tests · sims · fleet children) runs on spot by default; spot is the first
 # answer to «work waits for host room», before starting an on-demand VM. Never on spot: the landing writer, HQ, resident loops,
@@ -138,8 +143,19 @@ fleet:
   idle:
     load_per_cpu_max: 0.10
     idle_min: 30                     # a ready spot worker idle this long (no lease, no load) is retired
-  max_life_h: 12                     # retired at the first idle window after this, busy or not never mid-lease
+    # SPOT-IDLE-NO-PLACEMENT (12-11 23:57: 7 spots with 0 batch ⊕ 0 desk job read «busy» from housekeeping load — rail self-update ·
+    # bun install · unattended-upgrade — and never started the idle clock). true = no lease ⊕ no placed conductor batch ⊕ no running
+    # desk job is idle whatever the load (both ledgers must be read · unread = load-only rule).
+    when_unplaced: true
+  max_life_h: 12                     # retired at the first window with no lease after this, busy or idle (SPOT-LIFE-RETIRE-BUSY) · never mid-lease
   join_timeout_min: 30               # launching/joining/onboarding longer than this → retire (failed)
+  # SPOT-ZOMBIE-BUSY (12-11 22:49: a spot running capsule fc-202612111305-61158 at load 15 failed its lease probes → registry reflex
+  # retire → «zombie» → terminated mid-capsule). A ready spot absent from the world registry is retired only when it is ALSO quiet:
+  # load/cpu below this (desk jobs and work processes already lift load to ≥ 1) and no fleet-conductor batch placed on it.
+  # A busy zombie is a guard-deny row (observable) · max_life_h still ends it.
+  zombie:
+    busy_load_per_cpu: 0.10
+    respect_placed_batches: true
 
 scale_up:
   step_max: 7                       # 12-07 demand jump from 5 to 12 in one tick within budget and quota
@@ -274,6 +290,14 @@ onboard:
     # HQ-ACP-RELAY (WORKER-UNIFY §20): the relay token too — best effort (a failed lease never holds the hand role; the capsule falls
     # back to the OpenRouter brain above and its turn rows say «no brain-relay token»). A relay token, never a vendor login.
     relay_leases: [brain-relay]
+  # SPOT-ONBOARD-ONE-DEFINITION (0.4.12 P0 · RESOURCE-LADDER-RCA-1211 R4): the ONE «onboarded» definition. The guardian's world rows
+  # (spot-onboard door · guardian-world-rows.yaml), host-doctor (path.noninteractive) and hand-spawn read this section only
+  # (src/kit/onboard-done). A relay host runs its brain through the HQ relay (hq:<backend> · HQ-ACP-RELAY · SPOT-SHIP-VIA-HQ) —
+  # a codex binary · gh auth · a codex login copy are never asked of it. A permanent host keeps bun ⊕ codex.
+  done:
+    relay_host_when: { preemptible: true, tags_any: ['billing:spot'], name_prefix: spot- }
+    relay: { tools: [bun], never: [codex, gh-auth, codex-login-mirror] }
+    permanent: { tools: [bun, codex], never: [] }
 
 # The live drill's three small tasks (one focused test list each) — run on the drill worker after onboarding.
 drill_tasks:

@@ -3,6 +3,34 @@ import { join } from 'node:path';
 import { detectPhase, loadRhythm, parseRhythm, pulseDue, pulseGaps, renderPulseBrief, rhythmRow, type PulseMeasure } from './op-pulse.js';
 import { parseUrgency, urgencyOf, urgentCeoLines } from './op-pulse-urgency.js';
 import { resolvePostShape } from '../msg/post-discipline.js';
+import { gatePost } from '../msg/post-gate.js';
+
+test('a marked leader beat remains verifiable under receiver backpressure', () => {
+  const result = gatePost({ entrance: 'cli', envelope: { from: 'OP', to: 'TC', kind: 'beat', intent: 'info', body: '[pulse SYN-test] beat' } }, {
+    pendingPassive: () => 1000, turnsLastHour: () => 0, append: () => {},
+  });
+  expect(result.action).toBe('post');
+  const looping = gatePost({ entrance: 'cli', envelope: { from: 'OP', to: 'TC', kind: 'beat', body: '[pulse SYN-test] beat' } }, {
+    pendingPassive: () => 0, turnsLastHour: () => 0, pairLoop: () => true, append: () => {},
+  });
+  expect(looping.action).toBe('post');
+  const ordinary = gatePost({ entrance: 'cli', envelope: { from: 'OP', to: 'OP', kind: 'info', body: '[pulse SYN-test] reminder' } }, {
+    pendingPassive: () => 0, turnsLastHour: () => 0, append: () => {},
+  });
+  expect(ordinary).toMatchObject({ action: 'divert', ledger: 'self-wake' });
+  const unmarkedBeat = gatePost({ entrance: 'cli', envelope: { from: 'OP', to: 'OP', kind: 'beat', body: 'ordinary self reminder' } }, {
+    pendingPassive: () => 0, turnsLastHour: () => 0, append: () => {},
+  });
+  expect(unmarkedBeat).toMatchObject({ action: 'divert', ledger: 'self-wake' });
+  const other = gatePost({ entrance: 'cli', envelope: { from: 'OP', to: 'TC', kind: 'info', body: '[pulse SYN-test] reminder' } }, {
+    pendingPassive: () => 1000, turnsLastHour: () => 0, append: () => {},
+  });
+  expect(other).toMatchObject({ action: 'divert', ledger: 'folded' });
+  const otherSender = gatePost({ entrance: 'cli', envelope: { from: 'UX', to: 'TC', kind: 'beat', body: '[pulse SYN-test] beat' } }, {
+    pendingPassive: () => 1000, turnsLastHour: () => 0, append: () => {},
+  });
+  expect(otherSender).toMatchObject({ action: 'divert', ledger: 'folded' });
+});
 
 const RHYTHM = join(import.meta.dir, '../../graphs/triggers/op-pulse.rhythm.yaml');
 const MIN_YAML = `

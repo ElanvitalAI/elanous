@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-CONTRADICTION-AUTO-OVERSTRICT, module: src/ux-sim/sim-world/supervisors/review-contradiction-auto-overstrict.ts }

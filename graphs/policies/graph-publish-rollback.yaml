@@ -7,3 +7,6 @@ active_file: active.json
 snapshots_subdir: snapshots
 max_history_entries: 500
 require_lowering_clean: true
+# CANVAS-EDIT-DIFF (src/graph-v2/author/apply-history.ts): canvas apply history — who · what (v2 diff) · why · rollback.
+# Execution meaning 0; versions are published into the same snapshot store under version = semantic hash.
+apply_history_file: canvas-apply.jsonl

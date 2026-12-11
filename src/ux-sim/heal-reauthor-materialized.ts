@@ -50,7 +50,9 @@ export async function simHealReauthorMaterialized(
   try {
     // Pass the isolated state root through the intake env argument. Mutating
     // process.env here races with other async work in this process.
-    const env = { ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) };
+    // A sealed sim universe env (no NODE_ENV on purpose, so the test-process guard does not skip the loop) —
+    // not spread from process.env; startHealLoop takes a plain string map, so no ProcessEnv cast is needed.
+    const env: Readonly<Record<string, string | undefined>> = { ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) };
     const goalId = `sim-cell-${randomUUID()}`;
     const goalText = '목표: 실패한 구현을 실체 근거에 맞춰 재작성한다\n대상 경로: src/expected.ts\n검증 무대: 지정 시험';
     const event: FailureEvent = {

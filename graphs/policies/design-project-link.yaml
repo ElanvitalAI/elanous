@@ -1,0 +1,26 @@
+# DESIGN-PROJECT-LINK (ELANOUS-DESIGN §8 «기존 프로젝트와의 연계»). Every host, limit, scope and path of the Design ↔ project
+# link lives here. Read by apps/desktop/src/design/project-link.ts through Bun's YAML import. A malformed file throws at load.
+version: 1
+files:
+  # Project data folder (프로젝트 데이터 · 버킷 동기) — all paths below are inside it.
+  dir: .elanous/design
+  link: link.json
+  # Layer ↔ source map (file · component · line · content digest) of every imported screen.
+  source_map: source-map.json
+  screens_dir: screens
+  boards_dir: boards
+  # Received shares from other projects land here as <from-project>.json.
+  shared_dir: shared
+dev_server:
+  # A running screen is imported only from the project's own dev server on this machine.
+  protocols: [http, https]
+  hosts: [localhost, 127.0.0.1, '[::1]']
+capture:
+  # A captured screen with more layers / deeper nesting than this is refused (not truncated).
+  max_layers: 2000
+  max_depth: 64
+  # Hash for «바뀐 화면» detection.
+  digest: sha256
+share:
+  scopes: [user, org]
+  kinds: [tokens, components, flows]

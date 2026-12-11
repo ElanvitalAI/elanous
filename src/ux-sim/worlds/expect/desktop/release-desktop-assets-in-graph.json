@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RELEASE-DESKTOP-ASSETS-IN-GRAPH": {
+      "expect": "green",
+      "reason": "A verified release stages both installers, verifies their public digests, and advances the signed dev pointer through the real release handlers. A failed CLI verification and a stale release cannot write external state.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

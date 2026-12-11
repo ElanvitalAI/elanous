@@ -1,0 +1,25 @@
+# The Mac build needs a macOS release runner. Electron Builder cross-builds the x64 NSIS installer there.
+desktop_dir: apps/desktop
+checkout_dir: checkout
+assets_dir: assets
+staged_feed_dir: feed
+dependencies_dir: node_modules
+builder_output: release
+cli_dir: dist
+cli_package: elanous.tgz
+release_manifest: release.json
+notice_file: Desktop-installation.txt
+notice: |
+  Windows: the installer has no Authenticode signature and Windows may show a SmartScreen warning.
+  macOS: the app is ad-hoc signed. The disk image has no Developer ID signature or Apple notarization.
+  Install only the assets downloaded from this official release. Device policy may prevent installation.
+install_timeout_ms: 600000
+build_timeout_ms: 2400000
+command_timeout_ms: 180000
+upload_timeout_ms: 600000
+feed_target: mac-arm64
+feed_manifest: dev-mac.yml
+feed_channel: dev
+# Provision the trusted updater Ed25519 PEM key separately from OS code-signing credentials.
+feed_signing_key_env: ELANOUS_DESKTOP_FEED_SIGNING_KEY
+feed_signing_kid_env: ELANOUS_DESKTOP_FEED_SIGNING_KID

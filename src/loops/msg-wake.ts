@@ -1098,6 +1098,10 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
   } finally { clearTimeout(timer); }
   attempt.catch(() => { /* a late failure after timeout is already reported as timeout */ });
   try {
+    // TC identity is declared in graphs/loop-agents/tc-super-agent/agent.yaml.
+    if (address.trim().toUpperCase().replace(/^SEAT:/, '') === 'TC' && outcome.reason === 'human-pane-no-opt-in' && outcome.agentSignal?.startsWith('wake-signal-failed:')) {
+      (deps.warn ?? (line => console.error(line)))(`깨움 미전달 · ${outcome.agentSignal} · 저장된 우편 직접 확인: eln msg list --to ${address}`);
+    }
     if (outcome.reason?.startsWith('pane-status-unknown') || outcome.reason === 'agent_status=unknown') {
       (deps.warn ?? (line => console.error(line)))(`깨움 보류 · 상태 unknown · 자동 재시도 없음(보낸 이가 직접 확인) (${address} · ${outcome.reason ?? 'pane-status-unknown'})`);
     } else if (outcome.result === 'no-wake') {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-OP-ANSWER-NOT-APPLIED": {
+      "expect": "green",
+      "greenSince": "2026-12-11 GUARDIAN-OP-ANSWER-NOT-APPLIED",
+      "reason": "The guardian answers host registry proposals oldest-first each pass: an OP ready proposal is applied as loop:guardian on the next pass with one cognition row and one reply to OP, a ready proposal for a host whose latest probe failed is refused, a stale one expires, a non-apply_from proposer is left for CROWN, and a ghost host's repeated refusal folds into one ledger row"
+    }
+  }
+}

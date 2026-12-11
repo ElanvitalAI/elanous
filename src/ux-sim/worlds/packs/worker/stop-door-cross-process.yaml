@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: STOP-DOOR-CROSS-PROCESS
+    module: src/ux-sim/sim-world/worker/stop-door-cross-process.ts

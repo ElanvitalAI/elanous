@@ -127,7 +127,9 @@ export function liveIncidentIo(
         }
       } catch { /* fail-soft */ }
     },
-    fanout(e) { liaisonBusFanout(stateRoot, e); } };
+    fanout(e) { liaisonBusFanout(stateRoot, e); },
+    // INCIDENT-CASE-RESOLVE-VERB: every live tick sweeps closed causes before it climbs (policy.auto_resolve · absent = off)
+    ...(policy.autoResolve ? { facts: liveAutoResolveFacts(stateRoot) } : {}) };
 }
 
 /** LIAISON-MAP (B): one context-bus line per subscriber of the incident's kind (graphs/policies/liaison-map.yaml events) — into
@@ -150,4 +152,46 @@ export function liaisonBusFanout(stateRoot: string, e: import('./index.js').Inci
     for (const l of lines) { try { post(l.to, l); } catch { /* one subscriber's line fails alone */ } }
     return lines.length;
   } catch { return 0; }
+}
+
+/** INCIDENT-CASE-RESOLVE-VERB — the live fact readers of the auto-resolve sweep (kit/incident/auto-resolve). Each reader is read
+ *  once per io (memo) and every failure is «unknown» (null), never «gone»: an unreadable registry must not close incidents. */
+export function liveAutoResolveFacts(stateRoot: string): import('./auto-resolve.js').AutoResolveFacts {
+  let retired: ReadonlySet<string> | undefined;
+  const retiredHosts = (): ReadonlySet<string> => {
+    if (retired !== undefined) return retired;
+    try {
+      const { readRetiredPlacementHosts } = require('../../resource-ledger/host-registry.js') as typeof import('../../resource-ledger/host-registry.js');
+      retired = new Set([...readRetiredPlacementHosts(stateRoot, new Date())].map(h => h.toLowerCase()));
+    } catch { retired = new Set(); }
+    return retired;
+  };
+  let rbs: import('./index.js').Readback[] | null | undefined;
+  const readbacks = (): import('./index.js').Readback[] | null => {
+    if (rbs !== undefined) return rbs;
+    try { rbs = (require('./index.js') as typeof import('./index.js')).readReadbacks(stateRoot); } catch { rbs = null; }
+    return rbs;
+  };
+  return {
+    // explicit retirement only (world ledger registryState retired · declared off): an absent or unreadable row is not «gone»
+    hostGone(host) { return retiredHosts().has(host.toLowerCase()) ? true : null; },
+    kpiOk(agent) {
+      try {
+        const { agentHome } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
+        const { existsSync, readFileSync } = require('node:fs') as typeof import('node:fs');
+        const { join } = require('node:path') as typeof import('node:path');
+        const p = join(agentHome(stateRoot, agent), 'state.json');
+        if (!existsSync(p)) return null;
+        const st = JSON.parse(readFileSync(p, 'utf8')) as { kpiOk?: unknown };
+        return st.kpiOk === true ? true : st.kpiOk === false ? false : null;
+      } catch { return null; }
+    },
+    readbackMet(id) {
+      const all = readbacks(); if (!all) return null;
+      const orig = all.find(r => r.id === id);
+      if (!orig) return null;
+      const since = Date.parse(orig.issuedAt);
+      return all.some(r => r.state === 'met' && r.action === orig.action && r.target === orig.target && Date.parse(r.issuedAt) >= since);
+    },
+  };
 }

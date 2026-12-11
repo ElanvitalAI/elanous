@@ -31,7 +31,7 @@ export interface LandChecksPolicy {
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
-  copy(host: string, local: string, remote: string, timeoutMs: number): boolean;
+  copy(host: string, local: string, remote: string, timeoutMs: number): boolean | 'timeout';
   ssh(host: string, args: string[], stdinFile: string, timeoutMs: number): { status: number | null; stdout: string; stderr: string };
   removeLocal(path: string): void;
   now(): number;
@@ -206,7 +206,8 @@ export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
       }
     },
     copy(host, local, remote, timeoutMs) {
-      return spawnSync('scp', ['-q', '-o', 'BatchMode=yes', '-o', connect, local, `${host}:${remote}`], { timeout: timeoutMs }).status === 0;
+      const result = spawnSync('scp', ['-q', '-o', 'BatchMode=yes', '-o', connect, local, `${host}:${remote}`], { timeout: timeoutMs });
+      return (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : result.status === 0;
     },
     ssh(host, args, stdinFile, timeoutMs) {
       try {
@@ -246,13 +247,18 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
   const waitMs = (policy.slots?.waitSec ?? 0) * 1000; const pollMs = (policy.slots?.pollSec ?? 15) * 1000;
   const run = (host: string): boolean => {
     const remote = `/tmp/land-check-${kind}-${input.pr}-${input.head.slice(0, 12)}-${process.pid}.bundle`;
-    const copied = bundle !== null && io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000);
-    const result = io.ssh(host, [input.pr, input.head, input.main, copied ? remote : '-', (policy.sourceDirs ?? []).join(':')], scriptPath(kind), policy.timeoutSec[kind] * 1000);
+    const copyBudget = kind === 'tsc' ? Math.max(0, policy.timeoutSec.tsc * 1000 - (io.now() - started)) : policy.copyTimeoutSec * 1000;
+    const copied = bundle !== null && copyBudget > 0 && io.copy(host, bundle, remote, Math.min(policy.copyTimeoutSec * 1000, copyBudget));
+    const timeoutMs = kind === 'tsc' ? Math.max(0, policy.timeoutSec.tsc * 1000 - (io.now() - started)) : policy.timeoutSec[kind] * 1000;
+    const result = timeoutMs > 0 && !(kind === 'tsc' && copied === 'timeout')
+      ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':')], scriptPath(kind), timeoutMs)
+      : { status: 124, stdout: '', stderr: '' };
     const parsed = parseCheckOutput(kind, result.stdout);
-    const fail = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
-    const status = result.status === 255 || result.status === 124 ? 'unmeasured' : parsed.status;
+    const fail = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : result.status === null ? 'process-terminated' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
+    const status = result.status === 255 || result.status === 124 || result.status === null ? 'unmeasured' : parsed.status;
     tried.push(fail ? { host, status, why: fail } : { host, status });
-    last = finish(host, status, parsed.line, parsed.errors);
+    last = finish(host, status, result.status === null || result.status === 124 || result.status === 255
+      ? `${prefix}_PREFLIGHT result=unmeasured reason=${fail}` : parsed.line, parsed.errors);
     return status !== 'unmeasured';
   };
   try {

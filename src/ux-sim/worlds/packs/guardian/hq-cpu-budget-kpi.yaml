@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HQ-CPU-BUDGET-KPI
+    module: src/ux-sim/sim-world/guardian/hq-cpu-budget-kpi.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-INQUIRY-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-11 STAGE-INQUIRY-CARD (this PR)",
+      "reason": "synthetic inquiry organ run (goal.received inquiry · artifact.produced PDF · human.needed) -> card «New inquiry · <company> · <task>» without contact fields, Work shelf PDF first-page preview, Approve & send closes as approved (send_mode draft) and Request changes turns the sentence into a signal.sent steer to the owning department; QC-failed run (no PDF) refuses approve; non-inquiry run yields no card (3 seeds · legacy+graph)"
+    }
+  }
+}

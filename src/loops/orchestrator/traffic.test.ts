@@ -14,6 +14,12 @@ import { setElanousConfigDir, resetElanousConfigDir } from '../../elanous-config
 const roots: string[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'orch-traffic-')); roots.push(root); return root; }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+/** NO-SHADOW-CLEANUP: traffic only measures — the seats it reports idle with a next cell (formerly its live seat requests). */
+function idleWithCell(result: Parameters<typeof applyTraffic>[0]): number {
+  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+  applyTraffic(result, { root: temp(), log: (_category, event, data) => events.push({ event, data }) });
+  return events.filter(row => row.event === 'idle-seat' && row.data.nextCell).length;
+}
 
 test('traffic dispatch records supply and capacity without changing request rows', () => {
   const root = temp();
@@ -25,7 +31,7 @@ test('traffic dispatch records supply and capacity without changing request rows
   expect(isLaunchEligible({ ...row, launchCap: 0 })).toBe(false);
   expect(isLaunchEligible(row, 'cap-deferred')).toBe(false);
   const input = { now: at, processes: [] as TrafficProcess[], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
-    openCells: [cell], mode: 'shadow' as const, applyDeps: { root, log: () => {} },
+    openCells: [cell], applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
   };
@@ -46,7 +52,7 @@ test('a corrupt dispatch shadow ledger cannot change traffic decisions, queue co
   writeFileSync(path, '{broken\n');
   const now = new Date('2026-10-05T00:00:00Z');
   const input = { now, processes: [] as TrafficProcess[], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
-    openCells: [] as Array<{ id: string; title: string; owner: string; status: 'yellow' }>, mode: 'shadow' as const,
+    openCells: [] as Array<{ id: string; title: string; owner: string; status: 'yellow' }>,
     applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
@@ -56,11 +62,10 @@ test('a corrupt dispatch shadow ledger cannot change traffic decisions, queue co
     const exitCode = process.exitCode;
     const broken = runTrafficTick(input);
     expect(process.exitCode).toBe(exitCode);
-    expect(broken.queued).toBe(0);
     expect(broken.authorShadow?.status).toBe('complete');
     const rows = readFileSync(path, 'utf8').trim().split('\n');
     expect(rows[0]).toBe('{broken');
-    expect(JSON.parse(rows[1]!)).toMatchObject({ source: 'traffic', mode: 'shadow', runId: expect.any(String) });
+    expect(JSON.parse(rows[1]!)).toMatchObject({ source: 'traffic', mode: 'observe', runId: expect.any(String) });
     runTrafficTick(input);
     expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(2); // valid runId is not appended twice
     expect(existsSync(join(root, 'seat-requests', 'requests.jsonl'))).toBe(false);
@@ -69,7 +74,6 @@ test('a corrupt dispatch shadow ledger cannot change traffic decisions, queue co
     const healthyRoot = temp();
     const healthy = runTrafficTick({ ...input, applyDeps: { root: healthyRoot, log: () => {} } });
     expect(broken.result).toEqual(healthy.result);
-    expect(broken.queued).toBe(healthy.queued);
   } finally { logs.mockRestore(); }
 });
 
@@ -79,7 +83,7 @@ test('torn final dispatch row is separated, valid rows deduplicate, and later cy
   mkdirSync(join(root, 'orchestrator'));
   writeFileSync(path, '{torn');
   const input = { now: new Date('2026-10-05T00:00:00Z'), processes: [] as TrafficProcess[],
-    caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: [], mode: 'shadow' as const,
+    caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: [],
     applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
@@ -93,7 +97,7 @@ test('torn final dispatch row is separated, valid rows deduplicate, and later cy
   expect(new Set(lines.slice(1).map(line => JSON.parse(line).runId)).size).toBe(2);
 });
 
-test('live idle seat with a next cell retains its request even when its borrowed-out launch cap is zero', () => {
+test('an idle seat with a next cell is reported even when its borrowed-out launch cap is zero — and no request is written', () => {
   const root = temp();
   const now = new Date('2026-10-05T00:00:00Z');
   const cell = { id: 'OP-1', title: 'one', owner: 'OP', status: 'yellow' as const };
@@ -102,10 +106,9 @@ test('live idle seat with a next cell retains its request even when its borrowed
   const borrowedOut = { ...result, seats: [{ ...op, idle: true, nextCell: cell, running: 0, launchCap: 0, lent: op.cap }] };
   expect(isLaunchEligible(borrowedOut.seats[0]!)).toBe(false);
   const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-  expect(applyTraffic(borrowedOut, { mode: 'live', root, log: (_category, event, data) => events.push({ event, data }) })).toBe(1);
-  expect(JSON.parse(readFileSync(join(root, 'seat-requests', 'requests.jsonl'), 'utf8')))
-    .toMatchObject({ key: 'orch-traffic:OP:2026-10-05T00', receiptId: 'orch-traffic:OP:2026-10-05T00', source: 'orchestrator-traffic' });
-  expect(events.find(row => row.event === 'exchange')?.data.outcome).toBe('queued');
+  applyTraffic(borrowedOut, { root, log: (_category, event, data) => events.push({ event, data }) });
+  expect(events.find(row => row.event === 'idle-seat')?.data).toMatchObject({ seat: 'OP', nextCell: cell });
+  expect(existsSync(join(root, 'seat-requests'))).toBe(false);
 });
 
 test('traffic resolves one implicit root for its request and dispatch journals', () => {
@@ -113,14 +116,13 @@ test('traffic resolves one implicit root for its request and dispatch journals',
   setElanousConfigDir(root);
   try {
     const now = new Date('2026-10-05T00:00:00Z');
-    const { queued } = runTrafficTick({ now, processes: [], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
-      openCells: [{ id: 'MK-1', title: 'one', owner: 'MK', status: 'yellow' }], mode: 'shadow',
+    runTrafficTick({ now, processes: [], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
+      openCells: [{ id: 'MK-1', title: 'one', owner: 'MK', status: 'yellow' }],
       finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
       collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
       applyDeps: { log: () => {} } });
-    expect(queued).toBe(0);
     expect(JSON.parse(readFileSync(join(root, 'orchestrator', 'dispatch-ledger.jsonl'), 'utf8')))
-      .toMatchObject({ source: 'traffic', supply: 1, mode: 'shadow' });
+      .toMatchObject({ source: 'traffic', supply: 1, mode: 'observe' });
     expect(existsSync(join(root, 'seat-requests', 'requests.jsonl'))).toBe(false);
   } finally { resetElanousConfigDir(); }
 });
@@ -140,9 +142,8 @@ test('marker walks up to git root, overrides configured trees, and unknown trees
   expect(seatOfTree(nested, cfg)).toBeNull();
 });
 
-test('TC full, MK 2/6 idle for 40 minutes, UX unknown and OP unassigned; live hourly idempotency and shadow no writes', () => {
+test('TC full, MK 2/6 idle for 40 minutes, UX unknown and OP unassigned; traffic logs the idle seat and writes no request', () => {
   const root = temp();
-  const shadowRoot = temp();
   const now = new Date('2026-10-04T15:05:00.000Z');
   const launch = (seat: TrafficProcess['seat'], seconds: number): TrafficProcess => ({
     seat, elapsedSeconds: seconds, cwd: '/example', command: 'bun bin/elanous.mjs harness ask goal.md',
@@ -166,21 +167,13 @@ test('TC full, MK 2/6 idle for 40 minutes, UX unknown and OP unassigned; live ho
   expect(op).toMatchObject({ idleFor: null, idle: false });
   expect(trafficTick({ processes: [], now, caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: cells,
     lastLaunchAt: { UX: new Date('2026-10-04T12:00:00Z') } }).seats[3]?.idle).toBe(false);
-  expect(trafficLine(result, 'shadow')).toBe('traffic OP 0/4 · TC 8/8 · MK 2/6 · UX 0/6 · idle=MK · mode=shadow');
+  expect(trafficLine(result)).toBe('traffic OP 0/4 · TC 8/8 · MK 2/6 · UX 0/6 · idle=MK');
   const log: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
   const record = (category: string, event: string, data: Record<string, unknown>) => log.push({ category, event, data });
-  expect(applyTraffic(result, { mode: 'live', root, log: record })).toBe(1);
-  expect(applyTraffic(result, { mode: 'live', root, log: record })).toBe(0);
-  const journal = join(root, 'seat-requests', 'requests.jsonl');
-  const lines = readFileSync(journal, 'utf8').trim().split('\n');
-  expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0]!)).toEqual({ key: 'orch-traffic:MK:2026-10-04T15', receiptId: 'orch-traffic:MK:2026-10-04T15', seat: 'MK',
-    text: '다음 칸 쏘라: MK-1 first cell (지금 2/6 · 40분 놂)', status: 'queued',
-    queuedAt: now.toISOString(), source: 'orchestrator-traffic' });
-  expect(applyTraffic(result, { root: shadowRoot, log: record })).toBe(0);
-  expect(existsSync(join(shadowRoot, 'seat-requests'))).toBe(false);
-  expect(log.filter(row => row.event === 'would-nudge' && row.category === 'loop.orchestrator')).toHaveLength(1);
-  expect(log.filter(row => row.event === 'exchange').map(row => row.data.outcome)).toEqual(['queued', 'duplicate']);
+  applyTraffic(result, { root, log: record });
+  expect(existsSync(join(root, 'seat-requests'))).toBe(false);
+  expect(log.filter(row => row.event === 'idle-seat' && row.category === 'loop.orchestrator').map(row => row.data))
+    .toEqual([{ seat: 'MK', running: mk!.running, cap: mk!.cap, idleMinutes: mk!.idleFor, nextCell: cells[0] }]);
 });
 
 test('exact 30 minutes does not nudge; a later launch resets the clock, without a cell no request is queued', () => {
@@ -192,11 +185,12 @@ test('exact 30 minutes does not nudge; a later launch resets the clock, without 
   const result = tick([mk(2400)]);
   expect(result.seats[2]).toMatchObject({ idle: true, nextCell: null });
   const root = temp();
-  expect(applyTraffic(result, { mode: 'live', root, log: () => {} })).toBe(0);
+  expect(idleWithCell(result)).toBe(0);
+  applyTraffic(result, { root, log: () => {} });
   expect(existsSync(join(root, 'seat-requests'))).toBe(false);
 });
 
-test('live only appends to an existing journal; shadow leaves its bytes unchanged', () => {
+test('traffic never writes the seat request journal — an existing journal keeps its bytes', () => {
   const root = temp();
   const dir = join(root, 'seat-requests'); mkdirSync(dir);
   const path = join(dir, 'requests.jsonl');
@@ -205,28 +199,25 @@ test('live only appends to an existing journal; shadow leaves its bytes unchange
   const now = new Date('2026-10-04T15:05:00Z');
   const result = trafficTick({ processes: [{ seat: 'MK', command: 'bun bin/elanous.mjs harness ask goal.md', elapsedSeconds: 2400 }],
     now, caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: [{ id: 'MK-1', title: 'one', status: 'yellow', owner: 'MK' }] });
-  expect(applyTraffic(result, { root, log: () => {} })).toBe(0);
+  applyTraffic(result, { root, log: () => {} });
+  applyTraffic(result, { root, log: () => {} });
   expect(readFileSync(path, 'utf8')).toBe(existing);
-  expect(applyTraffic(result, { root, mode: 'live', log: () => {} })).toBe(1);
-  expect(readFileSync(path, 'utf8').startsWith(existing)).toBe(true);
-  expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(2);
+  expect(idleWithCell(result)).toBe(1);
 });
 
-test('config defaults and explicit seat trees, caps, mode survive parsing and saving', () => {
+test('config defaults and explicit seat trees and caps survive parsing and saving; retired mode keys are ignored', () => {
   const root = temp(); const path = join(root, 'config.json');
   expect(buildUserConfig(path).loops?.orchestrator).toEqual(ORCHESTRATOR_DEFAULTS);
   writeFileSync(path, JSON.stringify({ loops: { orchestrator: { seatTrees: { MK: ['/tmp/mk', 42], UX: ['relative'] }, seatCaps: { TC: 4, MK: 3, UX: -1 }, trafficMode: 'live' } } }));
   const cfg = buildUserConfig(path);
-  expect(cfg.loops?.orchestrator).toEqual({ mode: 'shadow', seatTrees: { MK: ['/tmp/mk'], UX: [] }, seatCaps: { TC: 4, MK: 3, UX: 6, OP: 4 }, dispatch: ORCHESTRATOR_DEFAULTS.dispatch, trafficMode: 'live', idleRequest: 'shadow', finishGate: 'shadow' });
+  expect(cfg.loops?.orchestrator).toEqual({ seatTrees: { MK: ['/tmp/mk'], UX: [] }, seatCaps: { TC: 4, MK: 3, UX: 6, OP: 4 }, dispatch: ORCHESTRATOR_DEFAULTS.dispatch });
   saveUserConfig(cfg, path);
   expect(buildUserConfig(path).loops?.orchestrator).toEqual(cfg.loops?.orchestrator);
-  writeFileSync(path, JSON.stringify({ loops: { orchestrator: { idleRequest: 'off' } } }));
-  expect(buildUserConfig(path).loops?.orchestrator?.idleRequest).toBe('off');
-  writeFileSync(path, JSON.stringify({ loops: { orchestrator: { idleRequest: 'live' } } }));
-  expect(buildUserConfig(path).loops?.orchestrator?.idleRequest).toBe('live');
+  writeFileSync(path, JSON.stringify({ loops: { orchestrator: { mode: 'live', idleRequest: 'live', finishGate: 'on' } } }));
+  expect(buildUserConfig(path).loops?.orchestrator).toEqual(ORCHESTRATOR_DEFAULTS);
 });
 
-test('fake collectors append finish advice without changing seat decisions, and both modes only log rebalance', () => {
+test('fake collectors append finish advice without changing seat decisions, and traffic only logs the advice', () => {
   const now = new Date('2026-10-04T16:00:00Z');
   const original = trafficTick({ processes: [{ seat: 'MK', command: 'bun bin/elanous.mjs harness ask goal.md', elapsedSeconds: 2400 }],
     now, caps: { ...ORCHESTRATOR_DEFAULTS.seatCaps, TC: 4 }, openCells: [{ id: 'MK-1', title: 'one', status: 'yellow', owner: 'MK' }] });
@@ -240,15 +231,13 @@ test('fake collectors append finish advice without changing seat decisions, and 
   });
   expect(result.seats).toEqual(original.seats);
   expect(result.unassigned).toBe(original.unassigned);
-  expect(trafficLine(result, 'shadow')).toBe('traffic OP 0/4 · TC 0/4 · MK 1/6 · UX 0/6 · idle=MK · mode=shadow · finish rate=0.30 stale=25 conflict=0.75 → finish=6/20');
+  expect(trafficLine(result)).toBe('traffic OP 0/4 · TC 0/4 · MK 1/6 · UX 0/6 · idle=MK · finish rate=0.30 stale=25 conflict=0.75 → finish=6/20');
   expect(JSON.parse(JSON.stringify(result)).finish).toMatchObject({ metrics: { unknownMergeable: 10 }, advice: { state: 'backlogged', finishSlots: 6, launchSlots: 14 } });
   const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-  for (const mode of ['shadow', 'live'] as const) {
-    applyTraffic(result, { mode, root: temp(), log: (_category, event, data) => { events.push({ event, data }); } });
-  }
-  expect(events.filter(row => row.event === 'would-rebalance').map(row => row.data)).toEqual(Array(2).fill({ finishSlots: 6, launchSlots: 14, state: 'backlogged', reasons: ['landingRate below threshold', 'staleDrafts above threshold', 'conflictRatio above threshold'] }));
+  applyTraffic(result, { root: temp(), log: (_category, event, data) => { events.push({ event, data }); } });
+  expect(events.filter(row => row.event === 'finish-advice').map(row => row.data)).toEqual(Array(1).fill({ finishSlots: 6, launchSlots: 14, state: 'backlogged', reasons: ['landingRate below threshold', 'staleDrafts above threshold', 'conflictRatio above threshold'] }));
   const unavailable = withFinishAdvice(original, { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => { throw new Error('gh offline'); } });
-  expect(trafficLine(unavailable, 'shadow')).toEndWith('finish rate=? stale=? conflict=? → finish=6/20');
+  expect(trafficLine(unavailable)).toEndWith('finish rate=? stale=? conflict=? → finish=6/20');
   expect(unavailable.finish?.advice.state).toBe('unknown');
 });
 
@@ -266,7 +255,7 @@ test('traffic entry runs one author shadow after traffic; directed and human cel
   let calls = 0;
   try {
     const tick = runTrafficTick({ now, processes: [{ seat: 'MK', command: 'bun bin/elanous.mjs harness ask goal.md', elapsedSeconds: 2400 }],
-      caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: cells, mode: 'shadow',
+      caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: cells,
       finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
       applyDeps: { root, log: (_category, event) => { if (event === 'tick') order.push('traffic'); } },
       authorDeps: { seats: ['MK'], versions: () => ['0.2.16', '0.2.17'], queued: () => [],
@@ -276,7 +265,6 @@ test('traffic entry runs one author shadow after traffic; directed and human cel
     });
     expect(calls).toBe(1);
     expect(order).toEqual(['traffic', 'author']);
-    expect(tick.queued).toBe(0);
     expect(tick.authorShadow).toEqual({ cells: 2, held: 1, queuedForAuthor: 1, status: 'complete', receiptFailures: 0 });
     expect(JSON.parse(JSON.stringify({ ...tick.result, authorShadow: tick.authorShadow })).authorShadow)
       .toEqual({ cells: 2, held: 1, queuedForAuthor: 1, status: 'complete', receiptFailures: 0 });
@@ -299,7 +287,7 @@ test('one failed ledger request marks JSON author shadow incomplete but preserve
   const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
   const enqueue = spyOn(harnessQueue, 'addHarnessQueue');
   const opts = { now, processes: [] as TrafficProcess[], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
-    openCells: cells, mode: 'shadow' as const,
+    openCells: cells,
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     applyDeps: { root, log: () => {} },
     authorDeps: { seats: ['MK'] as const, versions: () => ['0.2.16', '0.2.17'] as const,
@@ -314,11 +302,10 @@ test('one failed ledger request marks JSON author shadow incomplete but preserve
     const healthy = runTrafficTick({ ...opts, authorDeps: { ...opts.authorDeps, ledger } });
     const broken = runTrafficTick(opts);
     expect(process.exitCode).toBe(exitCode);
-    const json = JSON.parse(JSON.stringify({ ...broken.result, mode: opts.mode, queued: broken.queued, authorShadow: broken.authorShadow }));
+    const json = JSON.parse(JSON.stringify({ ...broken.result, authorShadow: broken.authorShadow }));
     expect(json.authorShadow).toEqual({ cells: 2, held: 1, queuedForAuthor: 0, status: 'incomplete', receiptFailures: 1 });
     expect(healthy.authorShadow).toEqual({ cells: 2, held: 1, queuedForAuthor: 1, status: 'complete', receiptFailures: 0 });
     expect(broken.result).toEqual(healthy.result);
-    expect(broken.queued).toBe(healthy.queued);
     expect(events).toEqual([{ category: 'loops.author-depth', event: 'shadow-failed',
       data: { unreadable: [{ source: 'author-ledger', reason: '0.2.16 B-HUMAN: ledger offline' }] } }]);
     expect(enqueue).toHaveBeenCalledTimes(0);
@@ -331,14 +318,13 @@ test('throwing author shadow does not alter traffic output, queue count or exit 
   const now = new Date('2026-10-05T00:00:00Z');
   const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
   const opts = { now, processes: [] as TrafficProcess[], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
-    openCells: [], mode: 'shadow' as const,
+    openCells: [],
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     applyDeps: { root, log: () => {} },
     log: (category: string, event: string, data: Record<string, unknown>) => { events.push({ category, event, data }); } };
   const healthy = runTrafficTick({ ...opts, collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }) });
   const broken = runTrafficTick({ ...opts, collectAuthor: () => { throw new Error('shadow offline'); } });
   expect(broken.result).toEqual(healthy.result);
-  expect(broken.queued).toBe(healthy.queued);
   expect(broken.authorShadow).toBeNull();
   expect(events).toEqual([{ category: 'loops.author-depth', event: 'shadow-failed', data: { reason: 'shadow offline' } }]);
 });
@@ -347,7 +333,7 @@ test('runTrafficTick uses the finish-adjusted launch budget for seat base shares
   const cells = [{ id: 'MK-1', title: 'one', owner: 'MK', status: 'yellow' as const }];
   const now = new Date('2026-10-05T00:00:00Z');
   const caps = { OP: 2, TC: 4, MK: 4, UX: 2 };
-  const { result } = runTrafficTick({ processes: [], now, caps, openCells: cells, nextRound: [], mode: 'shadow',
+  const { result } = runTrafficTick({ processes: [], now, caps, openCells: cells, nextRound: [],
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     applyDeps: { log: () => {} },
     collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
@@ -382,17 +368,13 @@ test('traffic records weighted base shares and lends idle capacity to queued sea
   ]);
   const root = temp();
   const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-  applyTraffic(first, { mode: 'shadow', root, log: (_category, event, data) => events.push({ event, data }) });
+  applyTraffic(first, { root, log: (_category, event, data) => events.push({ event, data }) });
   expect(events.find(row => row.event === 'tick')?.data.seats).toEqual(first.seats.map(row => ({
     seat: row.seat, running: row.running, cap: row.cap, baseShare: row.baseShare,
     borrowed: row.borrowed, lent: row.lent, launchCap: row.launchCap, idleFor: row.idleFor, idle: row.idle,
   })));
   expect(existsSync(join(root, 'seat-requests'))).toBe(false);
-  const rootLive = temp();
-  const live = trafficTick({ now, caps, totalSlots: 8, openCells, nextRound,
-    processes: [launch('OP', 2400), launch('TC', 2400), launch('MK', 2400)] });
-  expect(applyTraffic(live, { mode: 'live', root: rootLive, log: () => {} })).toBe(2);
-  expect(readFileSync(join(rootLive, 'seat-requests', 'requests.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2);
+  expect(idleWithCell(first)).toBe(2);
   const atBorrowedLimit = trafficTick({ now, caps, totalSlots: 8, openCells, nextRound,
     processes: [launch('OP', 2400), launch('TC', 2400), launch('MK', 2400), launch('MK', 2400), launch('MK', 2400)] });
   expect(atBorrowedLimit.seats[0]).toMatchObject({ lent: 1, launchCap: 1 });
@@ -446,13 +428,14 @@ test('outstanding loan blocks a returning lender until the borrowed run finishes
   expect(occupied.seats[0]).toMatchObject({ baseShare: 2, running: 1, lent: 1, launchCap: 1, idle: false });
   expect(occupied.seats[2]).toMatchObject({ baseShare: 2, running: 3, borrowed: 1, launchCap: 3 });
   const root = temp();
-  expect(applyTraffic(occupied, { mode: 'live', root, log: () => {} })).toBe(0);
+  expect(idleWithCell(occupied)).toBe(0);
+  applyTraffic(occupied, { root, log: () => {} });
   expect(existsSync(join(root, 'seat-requests'))).toBe(false);
   const released = trafficTick({ now, caps, totalSlots: 8, openCells: cells, nextRound,
     processes: processes.slice(0, -1) });
   expect(released.seats[0]).toMatchObject({ lent: 0, launchCap: 2, idle: true, nextCell: cells[0] });
   expect(released.seats[2]).toMatchObject({ borrowed: 0, running: 2 });
-  expect(applyTraffic(released, { mode: 'live', root, log: () => {} })).toBe(1);
+  expect(idleWithCell(released)).toBe(1);
 });
 
 test('unknown next round is not logged as a definitive base share', () => {
@@ -489,12 +472,11 @@ test('non-yellow unfinished cell is queued work and cannot lend its seat share',
   const result = trafficTick({ now, caps, totalSlots: 8, openCells, nextRound, processes });
   expect(result.seats[0]).toMatchObject({ baseShare: 2, lent: 0, launchCap: 2, idle: true, nextCell: openCells[0] });
   expect(result.seats[2]).toMatchObject({ running: 2, borrowed: 0 });
-  const root = temp();
-  expect(applyTraffic(result, { mode: 'live', root, log: () => {} })).toBe(1);
-  expect(JSON.parse(readFileSync(join(root, 'seat-requests', 'requests.jsonl'), 'utf8')).seat).toBe('OP');
+  expect(idleWithCell(result)).toBe(1);
+  expect(result.seats.filter(row => row.idle && row.nextCell).map(row => row.seat)).toEqual(['OP']);
 });
 
-test('seat requests never exceed the global remaining slots when multiple seats are ready', () => {
+test('idle seats reported with work never exceed the global remaining slots when multiple seats are ready', () => {
   const now = new Date('2026-10-05T00:00:00Z');
   const caps = { OP: 2, TC: 4, MK: 4, UX: 2 };
   const processes: TrafficProcess[] = [
@@ -513,8 +495,7 @@ test('seat requests never exceed the global remaining slots when multiple seats 
   const result = trafficTick({ now, caps, totalSlots: 7, openCells, nextRound, processes });
   expect(result.seats.map(row => row.baseShare)).toEqual([0, 4, 3, 0]);
   expect(result.seats.filter(row => row.idle && row.nextCell).map(row => row.seat)).toEqual(['TC']);
-  const root = temp();
-  expect(applyTraffic(result, { mode: 'live', root, log: () => {} })).toBe(1);
+  expect(idleWithCell(result)).toBe(1);
 });
 
 test('seat trees match by real path — a /private/var cwd matches a configured /var/folders tree (macOS)', () => {
@@ -589,7 +570,7 @@ test('runTrafficTick records a 24h sample of its seat rows for the metrics journ
   const now = new Date('2026-10-18T03:00:00Z');
   runTrafficTick({
     now, processes: [] as TrafficProcess[], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
-    openCells: [], mode: 'shadow',
+    openCells: [],
     applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),

@@ -1,11 +1,12 @@
 // DESKTOP-ZERO-SETUP-DAEMON: `elanous onboarding sign-in --events` — the same sign-in as JSON questions; pages go to the app.
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { eventDeps, runSignInEvents, sanitizeLine, stdinAnswers, watchUrlSink, writeOpenShims, type SignInEvent } from './subscription-sign-in-events.js';
+import { loadSubscriptionSignInPolicy, runSubscriptionSignIn } from './subscription-sign-in.js';
 
 test('a brain already set and no service asked → done at once, the sign-in never runs', async () => {
   const events: SignInEvent[] = [];
@@ -107,6 +108,39 @@ test('a page opened while subscriptions are only being detected is not shown; af
   expect(events.some((e) => e.t === 'line' && e.text.includes('https://accounts.google.com/o/oauth2/auth?…'))).toBe(true);
 });
 
+test('agy sign-in events open the OAuth page once then finish without person-typed /exit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-events-'));
+  const command = join(dir, 'agy');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=events';
+  const events: SignInEvent[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf '> 1. Google OAuth\\n'
+IFS= read -r selection
+[ -z "$selection" ] || exit 2
+printf '%s\\n%s\\n' '${url}' '${url}'
+printf 'Signed in successfully\\n'
+IFS= read -r exit_command
+[ "$exit_command" = /exit ]
+`, { mode: 0o700 });
+    await runSignInEvents('agy', {
+      env: { ...process.env }, emit: (event) => events.push(event), answer: async () => null, usable: async () => false,
+      run: async (_service, deps) => {
+        const status = await deps.agyBrowserSignIn!(command, deps.env!, 2000, 25);
+        return status === 0
+          ? { ok: true, brain: { vendor: 'agy', provider: 'auto', model: 'agy:test' }, states: [] }
+          : { ok: false, reason: 'sign-in-failed', states: [] };
+      },
+    });
+    expect(events.filter((event) => event.t === 'open-url' || event.t === 'done')).toEqual([
+      { t: 'open-url', url },
+      { t: 'done', ok: true, vendor: 'agy', model: 'agy:test' },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('lines are sanitized: OAuth queries and token-like runs never pass', () => {
   expect(sanitizeLine('Visit https://auth.openai.com/oauth/authorize?code_challenge=abc&state=s')).toBe('Visit https://auth.openai.com/oauth/authorize?…');
   expect(sanitizeLine('key sk-ant-api03-abcdefghij done')).toBe('key [redacted] done');
@@ -131,4 +165,45 @@ test('the sign-in runs as «browser in the app» (also inside WSL: no Windows br
   expect(ran).toBe(true);
   expect(events.at(-1)).toEqual({ t: 'done', ok: true, vendor: 'codex', model: 'gpt' });
   expect(env).toEqual({ PATH: '/usr/bin', WSL_DISTRO_NAME: 'Ubuntu' });
+});
+
+test('agy sign-in --events opens OAuth once then finishes without person-typed /exit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-sign-in-events-'));
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=events';
+  const marker = join(dir, 'opened');
+  const command = join(dir, 'agy');
+  const events: SignInEvent[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf '> 1. Google OAuth\\n'
+IFS= read -r selection
+[ -z "$selection" ] || exit 2
+printf '%s\\n' '${url}'
+while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
+printf 'Signed in successfully\\n'
+IFS= read -r closing
+[ "$closing" = /exit ]
+`, { mode: 0o700 });
+    const env = { ...process.env, TEST_OPENED: marker };
+    await runSignInEvents('agy', {
+      env,
+      emit: (event) => {
+        events.push(event);
+        if (event.t === 'open-url') writeFileSync(marker, '');
+      },
+      run: (_vendor, deps) => runSubscriptionSignIn({ vendor: 'agy', codexModel: 'o3', refs: { claude: '', agy: 'agy-test' } }, {
+        ...deps,
+        policy: { ...loadSubscriptionSignInPolicy(), order: ['agy'] },
+        binary: () => command,
+        capture: async () => ({ status: existsSync(marker) ? 0 : 1, stdout: existsSync(marker) ? 'Limit Remaining: 100' : '' }),
+        verify: async () => ({ ok: true }),
+        save: () => {},
+      }),
+    });
+    expect(events.filter((event) => event.t === 'open-url')).toEqual([{ t: 'open-url', url }]);
+    expect(events.at(-1)).toEqual({ t: 'done', ok: true, vendor: 'agy', model: 'agy-test' });
+    expect(events.findIndex((event) => event.t === 'open-url')).toBeLessThan(events.findIndex((event) => event.t === 'done'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/LOCAL-ROOM-ONE-SIGNAL": {
+      "expect": "red",
+      "reason": "The measured registry and lane are exercised, but all ten consumers have not been verified.",
+      "redReason": "ten consumer integrations are not yet verified"
+    }
+  }
+}

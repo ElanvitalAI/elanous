@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { loadFleetConductorPolicy, readLedger, walkConductorGraph, type BatchGoalRow, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import type { BoardItem } from '../../../kit/fleet-conductor/index.js';
 import type { SimWorldScenario } from '../types.js';
+import { simCellContract } from './cell-contract.js';
 
 const A = 'GRAPH-KIND-USAGE-KPI';
 const B = 'HAND-LOOP-DETECT';
@@ -51,23 +52,24 @@ export async function runConductorScene(root: string): Promise<ConductorSceneRes
   // another conductor run holds the lock (5 min old)
   writeFileSync(join(dir, 'conductor.lock'), JSON.stringify({ run: 'other', at: new Date(t0 - 5 * 60_000).toISOString() }));
   const board: BoardItem[] = [
-    { id: A, title: 'Graph kind usage KPI', status: 'yellow', priority: 'P0', doneCriterion: '' },
-    { id: B, title: 'Hand loop detect', status: 'yellow', priority: 'P0', doneCriterion: 'A looping hand is stopped' },
-    { id: C, title: 'Judge butler stall', status: 'yellow', priority: 'P0', doneCriterion: 'Stall is noticed within ten minutes' },
-    { id: D, title: 'Organ live start', status: 'yellow', priority: 'P0', doneCriterion: '' },
-    { id: E, title: 'Pick the RFC for the inbox', status: 'yellow', priority: 'P1', doneCriterion: '' },
-    { id: 'DOCS-REFRESH', title: 'Docs', status: 'yellow', priority: 'P0', doneCriterion: '' },
-    { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY' },
+    { id: A, title: 'Graph kind usage KPI', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract(A) },
+    { id: B, title: 'Hand loop detect', status: 'yellow', priority: 'P0', doneCriterion: 'A looping hand is stopped', contract: simCellContract(B) },
+    { id: C, title: 'Judge butler stall', status: 'yellow', priority: 'P0', doneCriterion: 'Stall is noticed within ten minutes', contract: simCellContract(C) },
+    { id: D, title: 'Organ live start', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract(D) },
+    { id: E, title: 'Pick the RFC for the inbox', status: 'yellow', priority: 'P1', doneCriterion: '', contract: simCellContract(E) },
+    { id: 'DOCS-REFRESH', title: 'Docs', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract('DOCS-REFRESH') },
+    { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY', contract: simCellContract('MEMORY-COHERENCE-DIRECTORY') },
     { id: 'GREEN-ONE', title: 'Already green', status: 'green', priority: 'P0', doneCriterion: '' },
   ];
+  // harvest runs before place (CONDUCTOR-HARVEST-BEFORE-PLACE): a batch is first read on the tick after it was placed
   const batchReplies: Array<Array<string | null>> = [
-    [null, batchOut(0, [A, B, C].map(id => ({ id, state: 'refused', summary: 'no slots on this host' })))],
+    [batchOut(0, [A, B, C].map(id => ({ id, state: 'refused', summary: 'no slots on this host' })))],
     [batchOut(3, [
       { id: A, state: 'done', summary: `scene green\nCHILD_RESULT ${A} pr=50001 head=aaaaaaaaaaaa expect=green evidence=eln sim run graph/${A} --cell ${A} ok` },
       { id: B, state: 'failed', summary: 'CHILD_HARNESS_END blocked · tool budget exhausted at turn 1' },
       { id: C, state: 'done', summary: `CHILD_RESULT ${C} pr=50002 head=111111111111 expect=green evidence=eln sim run judge/${C} --cell ${C} ok` },
     ])],
-    [null, batchOut(2, [{ id: B, state: 'done', summary: `CHILD_RESULT ${B} pr=50003 head=333333333333 expect=red evidence=eln sim run hands/${B} --cell ${B} red` }])],
+    [batchOut(2, [{ id: B, state: 'done', summary: `CHILD_RESULT ${B} pr=50003 head=333333333333 expect=red evidence=eln sim run hands/${B} --cell ${B} red` }])],
   ];
   const pollReplies: Record<number, Array<{ rc: number; lastLine: string }>> = {
     50001: [{ rc: 0, lastLine: pass(HEAD_A) }],
@@ -134,7 +136,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tail = ['cards', 'pregate', 'pass'];
     const checks = [
       { ok: eq(r.paths[0], ['read', 'done']) && r.events.includes('lock-takeover:other'), reason: 'a held conductor lock did not make the second run busy' },
-      { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'execution', 'place', 'harvest', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → execution → place' },
+      { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'harvest', 'execution', 'place', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → harvest → execution → place' },
       { ok: eq(r.launches.map(x => x.ids), [[A, B, C], [A, B, C], [B]]), reason: 'goals were launched for cells other than the small ones' },
       { ok: eq(r.launches.map(x => x.host), ['hand-a', 'hand-b', 'hand-b']), reason: 'the refused batch was not placed again on the next host' },
       { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },

@@ -6,7 +6,10 @@
 //          수복과 인계 = written/strengthened criterion · one PR comment (리젝 사유 / same-PR fix) · one evidence line — never a cell
 //          (NO-AUTO-PAPER-CELLS · 대표 11-29); any port failure is a ledger row, never a stop.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { cellCheckRefusal, contractSceneGaps, loadCellDoorPolicy, sceneRegistry } from '../cell-door/index.js';
+import { parseGoalContract } from '../goal-contract/index.js';
 import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
@@ -77,10 +80,47 @@ export function judgeRouteAuthor(): ((prompt: string) => Promise<string>) | unde
 }
 
 /** Run one review unit (the same YAML the TA journey calls) on the handler set. */
-export async function runReviewUnit(unit: 'cell-review' | 'pre-impl' | 'post-impl', input: Record<string, unknown>, deps: Parameters<typeof createDevReviewHandlers>[0] & { root?: string; runId?: string }): Promise<{ status: string; exit: string | undefined; result: unknown }> {
+export async function runReviewUnit(unit: 'cell-review' | 'pre-impl' | 'post-impl', input: Record<string, unknown>, deps: Parameters<typeof createDevReviewHandlers>[0] & { root?: string; runId?: string; repo?: string }): Promise<{ status: string; exit: string | undefined; result: unknown }> {
   const { runGraph } = await import('../../graph-runner/runner.js');
   let last: unknown;
-  const handlers = createDevReviewHandlers({ ...deps, ports: { ...deps.ports, record: (row) => { last = row; deps.ports.record(row); } } });
+  let retryCellCheck = false;
+  const handlers = { ...createDevReviewHandlers({ ...deps, ports: { ...deps.ports, record: (row) => {
+    const recorded = retryCellCheck && row.unit === 'post-impl' ? { ...row, incomplete: true } : row;
+    last = recorded;
+    deps.ports.record(recorded);
+  } } }) };
+  if (unit === 'post-impl' && input.contract && typeof input.cell === 'string' && typeof input.head === 'string' && typeof input.pr === 'number') {
+    const cell = input.cell, head = input.head, pr = input.pr;
+    let refusal: string | null;
+    try {
+      const parsed = parseGoalContract(input.contract);
+      if (!('value' in parsed)) throw new Error(`contract unreadable: ${parsed.error}`);
+      const policy = loadCellDoorPolicy();
+      const inspect = (root: string) => cellCheckRefusal(cell, contractSceneGaps(parsed.value, sceneRegistry(root, policy), policy), input.e4Missing === true);
+      if (typeof input.sceneRoot === 'string') refusal = inspect(input.sceneRoot);
+      else {
+        const root = mkdtempSync(join(tmpdir(), 'cell-door-head-'));
+        try {
+          const archive = join(root, 'head.tar');
+          const git = spawnSync('git', ['archive', `--output=${archive}`, head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world'], { cwd: deps.repo ?? HQ_REPO_DIR });
+          if (git.status !== 0) throw new Error('PR head scene registry unavailable');
+          const tar = spawnSync('tar', ['-xf', archive, '-C', root]);
+          if (tar.status !== 0) throw new Error('PR head scene registry extraction failed');
+          refusal = inspect(root);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      }
+    } catch (error) {
+      retryCellCheck = true;
+      refusal = `cell check unavailable: ${error instanceof Error ? error.message : String(error)} · retry on PR head`;
+    }
+    if (refusal) {
+      const why = refusal;
+      handlers['dev-review-post-check'] = () => ({ ok: true, outcome: 'rejected', result: {
+        outcome: 'rejected', cell, pr, head, predicted: 'refuse', why,
+        comment: `[post-impl@1 · PR ${pr}@${head.slice(0, 12)}] ${why}`, line: '',
+      } });
+    }
+  }
   const state = await runGraph(reviewUnitPath(unit), { input, quiet: true, ...(deps.runId ? { runId: deps.runId } : {}), deps: { ...(deps.root ? { root: deps.root } : {}), inProcessHandlers: handlers } });
   const exit = state.reason ?? state.path[state.path.length - 1];
   // the last handler node's envelope (`{ result, outcome }` serialized by the runner) — terminal gates carry none
@@ -181,7 +221,8 @@ export async function runPostImplCli(pr: number, opts: { version?: string; dryRu
   const cell = items.find(i => i.id === cellId)!;
   // the judge's evidence shape for an open PR: its files, its body (receipt lines, AUTHOR-PRECHECK), and the first receipt
   const facts = { merged: false, head: view.head, files: view.files, body: view.body.slice(0, 4000), ...(opts.receipt ? { receipt: opts.receipt } : {}) };
-  const r = await runReviewUnit('post-impl', { cell: cellId, criterion: cell.doneCriterion ?? '', pr, head: view.head, facts }, { ports, policy });
+  const r = await runReviewUnit('post-impl', { cell: cellId, criterion: cell.doneCriterion ?? '', pr, head: view.head, facts,
+    ...(cell.contract ? { contract: cell.contract, e4Missing: !cell.doneProof?.command?.trim() } : {}) }, { ports, policy });
   const res = resultOf<PostImplResult>(r);
   if (opts.json) console.log(JSON.stringify({ pr, cell: cellId, exit: r.exit, why: res?.why, comment: res?.comment ?? null }));
   else console.log(`work review post #${pr} (${cellId}): ${r.exit}${res?.why ? ` — ${res.why}` : ''}`);

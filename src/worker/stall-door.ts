@@ -130,15 +130,31 @@ export async function ackPendingRemoteStops(input: {
   readonly store: Pick<WorkerRegistryStore, 'getWorker' | 'pendingRemoteStops' | 'ackRemoteStop'>;
   readonly ledgerPath?: string;
 }): Promise<readonly StopRequestResult[]> {
+  let pendingRows: readonly { readonly workerId: string; readonly who: string; readonly reason: string }[];
+  try {
+    pendingRows = input.store.pendingRemoteStops();
+  } catch (error) {
+    try { debug.log('worker.stall-door', 'remote-stop-read-failed', { error: String(error).slice(0, 160) }, { level: 'warn' }); } catch { /* fail-open */ }
+    return [];
+  }
   const acked: StopRequestResult[] = [];
-  for (const pending of input.store.pendingRemoteStops()) {
-    if (!input.holders.some((holder) => holder.owns(pending.workerId))) continue;
+  for (const pending of pendingRows) {
+    const row = input.store.getWorker(pending.workerId);
+    const ownedHere = input.holders.some((holder) => holder.owns(pending.workerId));
+    const alreadyEnded = Boolean(row && TERMINAL.has(row.actualState));
+    if (!ownedHere && !alreadyEnded) continue;
     const result = await requestStop(
       { who: pending.who, target: `worker:${pending.workerId}`, reason: pending.reason },
       { worker: workerStopDoor(input.holders, input.store, { sweep: true }) },
       { ...(input.ledgerPath ? { ledgerPath: input.ledgerPath } : {}) },
     );
-    if (result.outcome.stopped && input.store.ackRemoteStop(pending.workerId)) acked.push(result);
+    if (result.outcome.stopped || result.outcome.alreadyEnded) {
+      try {
+        if (input.store.ackRemoteStop(pending.workerId)) acked.push(result);
+      } catch (error) {
+        try { debug.log('worker.stall-door', 'remote-stop-ack-failed', { workerId: pending.workerId, error: String(error).slice(0, 160) }, { level: 'warn' }); } catch { /* fail-open */ }
+      }
+    }
   }
   return acked;
 }

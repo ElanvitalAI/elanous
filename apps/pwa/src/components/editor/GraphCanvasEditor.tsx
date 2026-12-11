@@ -13,10 +13,11 @@ import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { nodeStatusClass } from '@/components/workflows/node-status-class';
 import {
   CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
-  setGraphId, setTerminal, terminalNodes, toYaml, updateEdge, updateNode, validateGraph,
+  setCanvasNodeBodyBrain, setGraphId, setTerminal, terminalNodes, toYaml, updateEdge, updateNode, validateGraph,
   type CanvasFlow, type CanvasGraph, type CanvasIssue,
 } from './graph-canvas-model';
 import { saveCanvasGraph } from './graph-canvas-save';
+import { NodeBodyBrainFold, type NodeBodyBrainContext } from '@/components/workflows/NodeBodyBrainFold';
 import { hoverFocus, mergeParallelEdges, routeEdges, WIRING_STYLE, wiringEdgeStyle } from '@/lib/graph-edge-route';
 import { TIDY_EDGE_TYPES, type TidyEdgeData } from '@/components/workflows/TidyEdge';
 import { aggregateGroupState, groupBoxes, groupNames, groupOf, isGroupNodeId, GROUP_NODE_PREFIX, type GroupState } from './graph-groups';
@@ -152,6 +153,7 @@ export function GraphCanvasEditor({
   wizardSteps,
   installedPacks,
   onKnowledgePackChange,
+  bodyBrain,
 }: {
   palette: GraphKindEntry[];
   client: NexusClient | null;
@@ -178,6 +180,8 @@ export function GraphCanvasEditor({
   wizardSteps?: GraphWizardSteps;
   installedPacks?: Array<{ id: string; title: string }>;
   onKnowledgePackChange?: (packId: string) => void;
+  /** CANVAS-NODE-BODY-BRAIN — inheritance sources ⊕ choices for the node panel's «몸·두뇌» fold. */
+  bodyBrain?: NodeBodyBrainContext;
 }) {
   const [graph, setGraph] = useState<CanvasGraph>(() => initialGraph ?? emptyGraph(''));
   const [packOverrides, setPackOverrides] = useState<Record<string, string>>({});
@@ -682,7 +686,8 @@ export function GraphCanvasEditor({
               onEdit={edit}
               onRenamed={(id) => setSelection({ type: 'node', id })}
               onRemoved={() => setSelection(null)} installedPacks={installedPacks} effectiveSteps={effectiveSteps}
-              onKnowledgePackChange={(packId) => { setPackOverrides((current) => ({ ...current, [selectedNode.id]: packId })); onKnowledgePackChange?.(packId); }} />
+              onKnowledgePackChange={(packId) => { setPackOverrides((current) => ({ ...current, [selectedNode.id]: packId })); onKnowledgePackChange?.(packId); }}
+              bodyBrain={bodyBrain} />
           ) : selectedEdge && selection?.type === 'edge' ? (
             <div className="flex flex-col gap-2">
               <h2 className="text-sm font-semibold">간선 <span className="font-mono">{selectedEdge.from} → {selectedEdge.to}</span></h2>
@@ -721,7 +726,7 @@ export function GraphCanvasEditor({
 
 function NodePanel({
   graph, nodeId, palette, issues, linkTarget, linkOutcome, setLinkTarget, setLinkOutcome, onEdit, onRenamed, onRemoved,
-  installedPacks, effectiveSteps, onKnowledgePackChange,
+  installedPacks, effectiveSteps, onKnowledgePackChange, bodyBrain,
 }: {
   graph: CanvasGraph;
   nodeId: string;
@@ -737,6 +742,8 @@ function NodePanel({
   installedPacks?: Array<{ id: string; title: string }>;
   effectiveSteps?: GraphWizardSteps;
   onKnowledgePackChange?: (packId: string) => void;
+  /** CANVAS-NODE-BODY-BRAIN — inheritance sources ⊕ choices for the node panel's «몸·두뇌» fold. */
+  bodyBrain?: NodeBodyBrainContext;
 }) {
   const node = graph.nodes.find((entry) => entry.id === nodeId)!;
   const [draftId, setDraftId] = useState(node.id);
@@ -809,6 +816,8 @@ function NodePanel({
         <button type="button" onClick={() => { onEdit((current) => removeNode(current, nodeId)); onRemoved(); }}
           className="rounded border border-red-500 px-2 py-1 text-red-500">노드 삭제</button>
       </div>
+      <NodeBodyBrainFold node={node.extra ?? {}} context={bodyBrain}
+        onPick={(choice) => onEdit((current) => setCanvasNodeBodyBrain(current, nodeId, choice))} />
       <label className="flex flex-col gap-1 border-t border-border pt-2 text-muted-foreground">실패 시 다음 노드
         <select aria-label="실패 시 다음 노드" value={failTarget(graph, nodeId) ?? ''}
           onChange={(event) => onEdit((current) => setFailTarget(current, nodeId, event.target.value || null))}

@@ -82,6 +82,12 @@ doctor:
   train_tail_bytes: 4000000   # the train ledger tail read for main_red_not_car (a 60-min window ≈ 1 MB on the HQ · 12-09)
   # a check metric the doctor cannot observe is an observation defect of its own: one notice per metric per day to its source owner
   unobserved_owner: COS
+  # BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR (12-11 03:46·04:20 KST: «clear · cause null» at lands 10/h — the throughput row was 4 h stale so
+  # lands/greens read null, and the in-flight stamp carried the previous «clear»): a tick with a required KPI null is «unmeasured»
+  # with the missing names · each observation source is one probe row (ms · ok · error) and a probe past slow_probe_ms is named.
+  measure:
+    required: [lands_per_hour, greens_per_hour]   # the KPI-tree roots (throughput-targets.yaml) — no reading, no «clear»
+    slow_probe_ms: 10000    # Source: 1/6 of the recipe timeout budget (brain_budget_ms 60000) — one source eating that much starves the tick
   # BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT: the land stage beside the upstream. GREEN intake per hour (distinct PRs with a train.green-intake
   # row in window_min) at ≥ upstream_supplied_ratio × the lands target means every stage before the land door delivered — then a red land
   # stage is the binding one and the listed upstream stages are skipped in `order` (their reds stay in the metrics). main is never skipped.

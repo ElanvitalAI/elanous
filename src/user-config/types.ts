@@ -1675,13 +1675,11 @@ export type SeatLoopMode = 'off' | 'shadow' | 'on' | 'live-safe';
 
 export interface PersonaLoopConfig { enabled: boolean }
 
+/** `loops.seat` in config.json. NO-SHADOW-CLEANUP (대표 12-06): the retired `mode` and `questions` keys are no longer read —
+ *  the caller names the seat-loop mode at run time (orchestrator tick · `elanous seat loop` = live-safe · hook wake = off). */
 export interface SeatLoopConfig {
-  /** Shadow observes by default; live-safe acts only through the shared rescue policy, while legacy on retains its behavior. */
-  mode: SeatLoopMode;
   /** Validated loop-agent neighbor entries keyed by the observing seat. */
   neighbors?: Partial<Record<'OP' | 'TC' | 'MK' | 'UX', import('../loops/neighbors.js').Neighbor[]>>;
-  /** Seat-to-seat and human questions default to shadow even when the checklist loop is on. */
-  questions?: 'shadow' | 'on';
   seats?: string[];
   podPool?: string;
   reportPr?: number;

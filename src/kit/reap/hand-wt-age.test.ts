@@ -44,7 +44,7 @@ const deps = (o: { freeMb: number[]; busy?: string[]; busyThrows?: boolean }): H
 describe('HAND-WORKTREE-AGE-HYGIENE — policy (graphs/policies/macrophage-hygiene.yaml hand_wt_age)', () => {
   test('the shipped values: 2 days · pressure under 20480MB = 12 h ⊕ three build caches · held under 20480MB, released at 30720MB', () => {
     expect(P.maxAgeDays).toBe(2);
-    expect(P.pressure).toEqual({ freeMbBelow: 20480, maxAgeHours: 12, caches: ['~/.cache/elanous-tsc-dts', '~/.cache/res-pregate-bun-cache', '~/.bun/install/cache'] });
+    expect(P.pressure).toEqual({ freeMbBelow: 20480, maxAgeHours: 12, fleetBatchRoot: '~/fleet-work', caches: ['~/.cache/elanous-tsc-dts', '~/.cache/res-pregate-bun-cache', '~/.bun/install/cache'] });
     expect(P.hold).toEqual({ freeMbBelow: 20480, releaseFreeMbAtLeast: 30720 });
     expect(P.salvageDir).toBe('_salvage');
     expect(P.treeDirs).toEqual(['worktrees', 'work']);
@@ -146,6 +146,26 @@ describe('HAND-WORKTREE-AGE-HYGIENE — scenes on a real hand root (real git)', 
     expect(existsSync(join(home, '.cache/google-chrome/Default'))).toBe(true);
     expect(r.freeMbAfter).toBe(9000);
     expect(r.freedBytes).toBe((9000 - 116) * 1024 * 1024);
+  });
+
+  test('pressure reaps only old finished fc-* fleet batches and preserves their receipts', () => {
+    const h = handRoot();
+    const home = tmp('fleet-work-home-');
+    const fleet = join(home, 'fleet-work');
+    for (const name of ['fc-finished', 'fc-running', 'fc-recent', 'not-fleet']) {
+      mkdirSync(join(fleet, name), { recursive: true });
+      writeFileSync(join(fleet, name, 'goals.json'), '{}');
+      writeFileSync(join(fleet, name, 'large-artifact'), 'large');
+      if (name !== 'fc-running') writeFileSync(join(fleet, name, 'batch.rc'), '0\n');
+      if (name !== 'fc-recent') age(join(fleet, name), new Date('2026-12-01T00:00:00.000Z'));
+    }
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P, homeDir: home }, deps({ freeMb: [705, 24000] }));
+    expect(r.removed).toEqual([join(fleet, 'fc-finished')]);
+    expect(existsSync(join(fleet, 'fc-finished'))).toBe(false);
+    for (const name of ['fc-running', 'fc-recent', 'not-fleet']) expect(existsSync(join(fleet, name))).toBe(true);
+    const saved = join(h.root, '_salvage', '20261205');
+    expect(readFileSync(join(saved, 'fleet__fc-finished.goals.json'), 'utf8')).toBe('{}');
+    expect(readFileSync(join(saved, 'fleet__fc-finished.batch.rc'), 'utf8')).toBe('0\n');
   });
 
   test('the same 13-hour-old tree stays in normal mode · a dry run removes nothing', () => {

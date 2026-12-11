@@ -29,6 +29,8 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.i
 export interface LlmPackRaw { readonly accounts: Obj; readonly uses: Obj; readonly hands: Obj; readonly roles?: Obj }
 /** The optional fourth file. */
 export const LLM_PACK_ROLES_FILE = 'roles';
+const REVIEW_POLICY_FILE = 'review.yaml';
+const packPolicyFiles = [...LLM_PACK_FILES.map(f => `${f}.yaml`), `${LLM_PACK_ROLES_FILE}.yaml`, REVIEW_POLICY_FILE];
 
 const REPO = resolve(import.meta.dir, '../../..');
 /** The pack directory. Env LLM_POLICY_PACK_DIR overrides it (tests and sims point it at a scratch copy). */
@@ -49,7 +51,23 @@ function readOne(path: string): { present: boolean; raw: Obj | null; error: stri
   } catch (e) { return { present: true, raw: null, error: `${path}: ${String(e).slice(0, 200)}` }; }
 }
 
-/** Read the three files. present false = no pack at all (every file missing) · errors = a file missing, unreadable or not YAML. */
+function readReviewUse(uses: Obj, dir: string, errors: string[]): Obj {
+  const rows = uses.uses;
+  if (!isObj(rows) || !isObj(rows.review) || !('policy_file' in rows.review)) return uses;
+  const path = join(dir, REVIEW_POLICY_FILE);
+  if (rows.review.policy_file !== REVIEW_POLICY_FILE || Object.keys(rows.review).length !== 1) {
+    errors.push(`${llmPackFile('uses', dir)}: uses.review must reference only ${REVIEW_POLICY_FILE}`);
+    return uses;
+  }
+  const file = readOne(path);
+  if (file.raw?.version !== 1 || !isObj(file.raw.review)) {
+    errors.push(file.error ?? (file.present ? `${path}: expected version 1 and a review mapping` : `${path} missing`));
+    return uses;
+  }
+  return { ...uses, uses: { ...rows, review: file.raw.review } };
+}
+
+/** Read the base files and resolve any referenced policy. present false = no pack at all (every file missing) · errors = a file missing, unreadable or not YAML. */
 export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: LlmPackRaw | null; errors: string[] } {
   const got = LLM_PACK_FILES.map(f => [f, readOne(llmPackFile(f, dir))] as const);
   if (got.every(([, r]) => !r.present)) return { present: false, raw: null, errors: [`llm policy pack missing (${dir})`] };
@@ -64,9 +82,10 @@ export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: Llm
   else if (roles.present && roles.raw?.version !== 1) errors.push(`${join(dir, `${LLM_PACK_ROLES_FILE}.yaml`)}: version must be 1`);
   if (errors.length) return { present: true, raw: null, errors };
   const by = Object.fromEntries(got.map(([f, r]) => [f, r.raw!])) as Record<string, Obj>;
+  const uses = readReviewUse(by.uses!, dir, errors);
   const hands = expandCatalogRoutes(by.hands!, llmPackFile('hands', dir), () => loadLlmCatalog(packCatalogFile(dir)), errors);
   if (errors.length) return { present: true, raw: null, errors };
-  return { present: true, raw: { accounts: by.accounts!, uses: by.uses!, hands, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
+  return { present: true, raw: { accounts: by.accounts!, uses, hands, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
 }
 
 /** The catalog the pack resolves through: env LLM_CATALOG_FILE · else a catalog.yaml beside the pack (a scratch copy) · else the repo's. */
@@ -105,7 +124,7 @@ export function expandCatalogRoutes(hands: Obj, file: string, catalog: () => Llm
 
 const statSig = (p: string): string => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
 /** The stat signature of the pack's files (a cache key: an edit is seen on the next read). */
-export const llmPackSig = (dir = llmPackDir()): string => [...[...LLM_PACK_FILES, LLM_PACK_ROLES_FILE].map(f => join(dir, `${f}.yaml`)),
+export const llmPackSig = (dir = llmPackDir()): string => [...packPolicyFiles.map(f => join(dir, f)),
   packCatalogFile(dir) ?? llmCatalogFile()].map(statSig).join('|');   // the catalog the hands rows resolve through (LLM-CATALOG-ONE)
 /** The views' cache key: the files ⊕ the live phase (LLM-POLICY-PHASE-HAND-ORDER — a phase change is a new view on the next read,
  *  like a file edit). Consumers that cache a view by signature use this, not llmPackSig. */
@@ -114,7 +133,7 @@ export const llmPackViewSig = (dir = llmPackDir()): string => {
   return `${llmPackSig(dir)}|${raw?.roles ? currentSubscriptionPhase(raw).phase : '-'}`;
 };
 /** Latest mtime of the pack's files (0 = none). */
-export const llmPackMtime = (dir = llmPackDir()): number => Math.max(0, ...[...LLM_PACK_FILES, LLM_PACK_ROLES_FILE].map(f => { try { return statSync(join(dir, `${f}.yaml`)).mtimeMs; } catch { return 0; } }));
+export const llmPackMtime = (dir = llmPackDir()): number => Math.max(0, ...packPolicyFiles.map(f => { try { return statSync(join(dir, f)).mtimeMs; } catch { return 0; } }));
 
 // ── views (pure) ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -483,7 +502,10 @@ export function readPolicyDoc(path: string, view: LlmPackView): unknown {
   if (r.error || !r.raw) throw new Error(r.error ?? `${path}: not a mapping`);
   // a file of the pack itself (graphs/policies/llm/uses.yaml …) = the pack view, never the raw file
   const dirOf = resolve(path, '..');
-  if (LLM_PACK_FILES.some(f => resolve(llmPackFile(f, dirOf)) === resolve(path)) && readLlmPackRaw(dirOf).raw) return llmPackView(view, dirOf);
+  const useRows = r.raw.uses;
+  const splitUses = isObj(useRows) && isObj(useRows.review) && 'policy_file' in useRows.review;
+  if (LLM_PACK_FILES.some(f => resolve(llmPackFile(f, dirOf)) === resolve(path)) &&
+      (splitUses || readLlmPackRaw(dirOf).raw)) return llmPackView(view, dirOf);
   if (typeof r.raw.alias_of !== 'string') return r.raw;
   const target = r.raw.alias_of.trim();
   const dir = resolve(isAbsolute(target) ? target : join(path, '..', target), '..');

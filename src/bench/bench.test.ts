@@ -287,7 +287,7 @@ describe('BENCH-ISOLATED-ARMS harness ask --bench (CLI 배선)', () => {
     const goal = join(dir, 'goal.md');
     writeFileSync(goal, '대상 경로: src/x.ts\n');
     const queue: HarnessQueueDeps = {
-      root: dir, authorShadow: () => {}, idleRequest: () => {},
+      root: dir, authorShadow: () => {},
       processes: () => [{ pid: 900, seat: 'TC' }], cap: () => 1,
       pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }),
       launch: async () => { throw new Error('queue must wait'); }, log: () => {},

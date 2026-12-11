@@ -48,16 +48,15 @@ doors:
     steps:
       - { argv: [eln, secret, oauth-lease, codex, --account, '{account}', --to, '{target}', --ttl, 24h], timeout_sec: 120 }
       - { argv: [eln, agent-mission, mirror, push, '{target}'], timeout_sec: 180 }
-  # Spot full onboarding (OP 09:3x: new spots had «hq seen never» · no gh · codex on the default account's credit path). Every check
-  # must pass — the last one asserts the account a real child would run on IS the leased account on the subscription path.
+  # Spot onboarding check (SPOT-ONBOARD-ONE-DEFINITION · RCA-1211 R4): the definition is guardian-spot-workers.yaml onboard.done —
+  # a spot is a relay host (brain = hq:<backend>), so no codex login copy · no gh auth · no codex account (12-09~11: those steps failed
+  # 3,927 times on every spot). The door checks what the definition asks: the HQ sees the host ⊕ the relay tools on the login PATH.
   spot-onboard:
-    undo: "편입 검사만 · 실패면 다음 맥박 host-quarantine 후보"
+    undo: "편입 검사만 · 같은 대상 learn.demote_after 회 실패면 반사 강등 → host-quarantine → 퇴역 · 사건(OP)"
     steps:
-      - { argv: [eln, agent-mission, mirror, push, '{target}'], timeout_sec: 180 }
       - { argv: [ssh, '{target}', 'bash -lc "eln hq heartbeat --json >/dev/null 2>&1; eln hq seen"'], timeout_sec: 60 }
-      - { argv: [ssh, '{target}', 'bash -lc "gh auth status"'], timeout_sec: 30 }
-      - { argv: [ssh, '{target}', 'bash -lc "eln llm pick --use implement --provider {provider} --json"'], expect: '"account":"{account}"', timeout_sec: 60 }
-      - { argv: [ssh, '{target}', 'bash -lc "eln llm pick --use implement --provider {provider} --json"'], expect: '"verdict":"subscription"', timeout_sec: 60 }
+      # {onboard_check} = onboard.done relay tools (the pulse fills it from guardian-spot-workers.yaml — no tool is named here)
+      - { argv: [ssh, '{target}', 'bash -lc "{onboard_check}"'], timeout_sec: 30 }
   worktree-reclaim:
     undo: "git worktree add <경로> <가지> — 가지와 커밋은 남는다 (병합된 깨끗한 트리만 돌려준다)"
     steps:
@@ -146,4 +145,12 @@ body_receipt:
 # (spot-launch · account-lease) stay brain picks.
 learn:
   promote_after: 1                  # one healed outcome on a reversible act is enough — the reinjected incident heals a pulse earlier
+  # WORLD-REFLEX-DEMOTE (RCA-1211 R4 d · 12-06 spots: 524 reflex tries each · 0 quarantine · 0 incident): a reflex has an end.
+  # The same action on the same target judged failed/no-effect demote_after times in a row → that reflex stops for it and the
+  # target is quarantined (host-quarantine · then the broken-spot row retires it) ⊕ one incident line (OP). retire_after in a row
+  # → spot-retire at once. An action whose last demote_after outcomes (any target) are all failed/no-effect leaves the reflex set
+  # (the brain picks it again — a healed outcome promotes it back).
+  demote_after: 3
+  retire_after: 6
+  host_actions: [spot-onboard, account-lease]   # actions whose target IS a host — only these strike out into quarantine / retire
   reflex_actions: [host-quarantine, clamp-clear, spot-onboard, body-sweep, worktree-reclaim, registry-reconcile, spot-retire, suspect]

@@ -5,6 +5,20 @@ import {
   orphanedInitialSpawn, spawnNewTerminal, summarizeTabs, tabCountLabel, tabsCleanableAsUnknown, parseTerminalListResponse,
 } from './TerminalTabs';
 import { originChipText, originTooltipText, terminalOriginLabel } from './terminal-origin-label';
+import { cellLayoutPolicy, loadCellState, saveCellState, type CellKind } from '../../lib/cell-layout';
+
+test('restart restores the cell-to-PTY associations from the shared cell ledger', () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+  const policy = cellLayoutPolicy();
+  const mint = (kind: CellKind) => `${kind}-new`;
+  const legacy = { panes: null, terminalOpen: false };
+  const initial = loadCellState(storage, policy, 'project', legacy, mint, () => 'split-new');
+  const cells = [...initial.cells, { id: 'cell-a', kind: 'terminal' as const, terminalId: 'split-a', launcher: 'shell' }];
+  saveCellState(storage, policy, 'project', { ...initial, cells });
+  const restored = loadCellState(storage, policy, 'project', legacy, mint, () => { throw new Error('must not mint a replacement PTY'); });
+  expect(restored.cells.find((cell) => cell.id === 'cell-a')?.terminalId).toBe('split-a');
+});
 
 interface FakeWindowEnv {
   store: Map<string, string>;

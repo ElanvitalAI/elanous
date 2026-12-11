@@ -27,15 +27,32 @@ export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPoli
     const read = fileReviewLedgerStore(stateRoot).read();
     if (!read.ok) return {};
     const results = read.rows.flatMap((r) => {
-      const row = r as unknown as { phase?: string; at?: string; meta?: { reviewer?: unknown; failed?: unknown; overload?: unknown; refused?: unknown; failureReason?: unknown } };
+      const row = r as unknown as { phase?: string; at?: string; reason?: unknown; meta?: { reviewer?: unknown; failed?: unknown; overload?: unknown; refused?: unknown; failureReason?: unknown } };
       if (row.phase !== 'result' || typeof row.meta?.reviewer !== 'string') return [];
       const at = Date.parse(row.at ?? '');
       // REVIEW-REFUSAL-NOT-REVIEWER: `refused` rows ⊕ rows written before it whose reason already names a refusal class
-      const refused = typeof row.meta.refused === 'string' || (typeof row.meta.failureReason === 'string' && REFUSAL_REASON_RE.test(row.meta.failureReason));
+      // REVIEW-DELTA-FAIL-BLAMES-REVIEWER: policy nonReviewerReasons (e.g. delta-assessment-incomplete/invalid) never blame the reviewer
+      const metaReason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() !== '' ? row.meta.failureReason : '';
+      const rowReason = typeof row.reason === 'string' && row.reason.trim() !== '' ? row.reason : '';
+      const reason = metaReason || rowReason;
+      const nonReviewer = reason !== '' && matchesNonReviewerReason(reason, policy.nonReviewerReasons);
+      const refused = typeof row.meta.refused === 'string' || (reason !== '' && REFUSAL_REASON_RE.test(reason)) || nonReviewer;
       return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, failed: row.meta.failed === true, overload: row.meta.overload === true, refused }] : [];
     });
     return reviewFailureStreaks(results, policy.failureStreak, now);
   } catch { return {}; }
+}
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+/** Policy-driven non-reviewer failure reason check: case-insensitive token boundary match (no accidental substring exemptions). */
+export function matchesNonReviewerReason(reason: string, nonReviewerReasons: readonly string[] | undefined): boolean {
+  if (!reason || !nonReviewerReasons?.length) return false;
+  return nonReviewerReasons.some((token) => {
+    const trimmed = token.trim();
+    if (!trimmed) return false;
+    return new RegExp(`(?:^|[^a-z0-9-])${escapeRegExp(trimmed)}(?:$|[^a-z0-9-])`, 'iu').test(reason);
+  });
 }
 
 /** The `self review` refusal classes (PR state, not reviewer health) as they appear in a pre-`refused` row's failureReason. */

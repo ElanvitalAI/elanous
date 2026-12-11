@@ -43,7 +43,8 @@ test('scene: the brain node returns ok (the run goes on to judge) and last-tick 
     writeFileSync(tick, JSON.stringify({ at: '2026-12-10T02:30:00.000Z', outcome: 'ongoing', cause: 'pregate_waiting' }));
     stampTick(root, Date.parse('2026-12-10T03:44:09.649Z'));
     expect(JSON.parse(readFileSync(tick, 'utf8'))).toMatchObject({
-      at: '2026-12-10T03:44:09.649Z', cause: 'pregate_waiting', degraded: 'tick-incomplete', report_at: '2026-12-10T02:30:00.000Z' });
+      at: '2026-12-10T03:44:09.649Z', outcome: 'unmeasured', cause: null, degraded: 'tick-incomplete', report_at: '2026-12-10T02:30:00.000Z',
+      previous: { outcome: 'ongoing', cause: 'pregate_waiting' } });
     const facts = { at: Date.parse('2026-12-10T03:44:09.649Z'), metrics: {}, risk: {}, throughputAt: null, overloadedHosts: [] };
     const out = await runDoctorNode({
       nodeInput: { operation: 'brain' }, input: { vars: { stateRoot: root } },

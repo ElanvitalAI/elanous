@@ -1,5 +1,5 @@
 /** Member-scoped, client-encrypted static-secret backup. The Nexus API only sees signed ciphertext. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { constants } from 'node:fs';
@@ -30,6 +30,8 @@ export interface SecretBackupDeps {
   fsyncIdentity?: (fd: number) => void;
   /** Synthetic cross-process lock-order observer. */
   onIdentityLockWait?: () => void;
+  /** Clock for recovery drill audit records. */
+  now?: () => Date;
 }
 
 export interface SecretBackupOptions {
@@ -59,6 +61,11 @@ function privateText(path: string): string {
       throw new Error('BACKUP_PRIVATE_FILE_REQUIRED');
     return readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
+}
+export function readBackupDrillDigest(path: string): string {
+  const digest = privateText(path).trim();
+  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('BACKUP_DRILL_DIGEST_INVALID');
+  return digest;
 }
 function readIdentity(path: string): BackupIdentity {
   const value = JSON.parse(privateText(path)) as Record<string, unknown>;
@@ -203,6 +210,43 @@ async function readCurrent(call: ReturnType<typeof requestContext>, identity: Ba
   const plaintext = await decryptMemberBackup(backup, recovery,
     { id: identity.id, minGeneration: Math.max(1, identity.generation), trustedSenderPublicKey: sender.publicKey });
   return { backup, plaintext };
+}
+
+/** Verify a recovery without importing secrets into the local vault. */
+export async function drillSecretBackup(
+  options: SecretBackupOptions & { ledgerFile: string; expectedDigest: string },
+  deps: SecretBackupDeps = {},
+): Promise<{ status: 'ok'; generation: number }> {
+  if (!/^[a-f0-9]{64}$/.test(options.expectedDigest)) throw new Error('BACKUP_DRILL_DIGEST_INVALID');
+  return withIdentityLock(options.identityFile, deps, async assertHeld => {
+    const identity = readDurableIdentity(options.identityFile, deps.fsyncIdentity);
+    const transport = deps.fetch ?? fetch;
+    const drillFetch = (async (...args: Parameters<typeof fetch>) => {
+      try { return await transport(...args); }
+      catch { throw new Error('BACKUP_REMOTE_UNAVAILABLE'); }
+    }) as typeof fetch;
+    const current = await readCurrent(requestContext(options, { ...deps, fetch: drillFetch }), identity);
+    if (!current) throw new Error('BACKUP_DRILL_MISSING');
+    try {
+      const actual = createHash('sha256').update(current.plaintext).digest();
+      if (!timingSafeEqual(actual, Buffer.from(options.expectedDigest, 'hex'))) throw new Error('BACKUP_DRILL_MISMATCH');
+      assertHeld();
+      const result = { status: 'ok' as const, generation: current.backup.generation };
+      const at = (deps.now ?? (() => new Date()))().toISOString();
+      const fd = openSync(options.ledgerFile, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      try {
+        const stat = fstatSync(fd);
+        const uid = process.getuid?.();
+        if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid))
+          throw new Error('BACKUP_PRIVATE_FILE_REQUIRED');
+        writeFileSync(fd, `${JSON.stringify({ action: 'drill', at, ...result })}\n`);
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      const directoryFd = openSync(dirname(options.ledgerFile), constants.O_RDONLY);
+      try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
+      return result;
+    } finally { current.plaintext.fill(0); }
+  });
 }
 
 export async function pushSecretBackup(options: SecretBackupOptions, deps: SecretBackupDeps = {}): Promise<{ id: string; generation: number }> {

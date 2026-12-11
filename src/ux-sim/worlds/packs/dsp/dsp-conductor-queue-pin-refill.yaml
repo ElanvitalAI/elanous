@@ -1,0 +1,5 @@
+schema: 1
+world: dsp
+scenarios:
+  - id: DSP-CONDUCTOR-QUEUE-PIN-REFILL
+    module: src/ux-sim/sim-world/dsp/dsp-conductor-queue-pin-refill.ts

@@ -38,6 +38,7 @@ import '@xyflow/react/dist/style.css';
 import './node-status.css';
 import {
   workflowToLayout,
+  type GraphLayout,
   type NodeVariant,
   type WorkflowDefinitionLike,
 } from './workflow-graph-layout';
@@ -63,6 +64,16 @@ import { nodeStatusClass } from './node-status-class';
 import { DRAG_MIME, addNodeAt, addPaletteNode, decodeDrag, encodeDrag } from './graph-drop';
 import { addNote, loadNotes, removeNote, saveNotes, updateNote, type GraphNote } from './graph-notes';
 import type { ValidationIssue } from './validation-helpers';
+import {
+  GRAPH_V2_API_VERSION,
+  applyV2NodeChanges,
+  openWorkflowGraph,
+  saveV2Canvas,
+  v2EntryRail,
+  v2GraphLayout,
+  type TriggerRegistryRowLike,
+  type V2CanvasModel,
+} from './workflow-v2-model';
 import type { GraphKindEntry } from '@/nexus/client';
 import { CORE_WORKFLOW_KINDS } from '@/lib/run-graph-yaml-edit';
 
@@ -83,6 +94,40 @@ async function safeParseYaml(yaml: string): Promise<WorkflowDefinitionLike | nul
   } catch {
     return null;
   }
+}
+
+/** Registry entries belong beside the graph, never among its executable nodes. */
+export function workflowEntryRail(definition: unknown): Array<{ label: string; detail: string }> {
+  if (!definition || typeof definition !== 'object') return [];
+  const doc = definition as Record<string, unknown>;
+  // graph.yaml v2 (CANVAS-WF-TO-V2): loop.trigger ⊕ registry rows — the same rail, never nodes.
+  if (doc.apiVersion === GRAPH_V2_API_VERSION) return v2EntryRail(doc);
+  if (doc.version !== 2 || !Array.isArray(doc.triggers)) return [];
+  return doc.triggers.flatMap((trigger) => {
+    if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger)) return [];
+    const row = trigger as Record<string, unknown>;
+    const label = typeof row.id === 'string' ? row.id : typeof row.type === 'string' ? row.type : '';
+    if (!label) return [];
+    return [{ label, detail: typeof row.type === 'string' && row.type !== label ? row.type : '' }];
+  });
+}
+
+/** The ReactFlow edges the canvas draws — every layout edge, a v2 rework self-loop included (W5 cycle edges dashed red). */
+export function workflowFlowEdges(layout: GraphLayout | null, cycleNodeIds?: ReadonlySet<string>): Edge[] {
+  if (!layout) return [];
+  return layout.edges.map((e) => {
+    // W5 — an edge belongs to a cycle iff both endpoints do.
+    const inCycle = cycleNodeIds?.has(e.source) === true && cycleNodeIds.has(e.target);
+    return {
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      animated: false,
+      style: inCycle
+        ? { stroke: '#ef4444', strokeWidth: 2, strokeDasharray: '6 4' }
+        : { stroke: 'var(--text-tertiary, #6b7280)', strokeWidth: 1.5 },
+    };
+  });
 }
 
 interface WorkflowGraphProps {
@@ -132,6 +177,16 @@ interface WorkflowGraphProps {
    *  Run handler so power users don't need to mouse over the Run
    *  button. Optional — undefined disables the binding. */
   onRun?: () => void;
+  /** CANVAS-WF-TO-V2 — the `<graph>.layout.yaml` sidecar of a graph.yaml v2 (absent = auto-placement). */
+  layoutYaml?: string | null;
+  /** CANVAS-WF-TO-V2 — a v2 node moved: the new sidecar text. The graph YAML is never rewritten by a move. */
+  onChangeLayout?: (layoutYaml: string) => void;
+  /** CANVAS-WF-TO-V2 — trigger-registry rows; those naming this graph join its entry rail. */
+  triggerRegistry?: readonly TriggerRegistryRowLike[];
+  /** CANVAS-IMPORT-DROP — a file dropped on the canvas (the editor runs it through the daemon's import doors). */
+  onImportFile?: (file: { name: string; text: string }) => void;
+  /** CANVAS-IMPORT-DROP — a dropped file that could not be read. */
+  onImportError?: (message: string) => void;
 }
 
 const VARIANT_COLOR: Record<NodeVariant, string> = {
@@ -168,6 +223,26 @@ export function showEmptyCanvas(workflowNodeCount: number, noteCount: number): b
   return workflowNodeCount === 0 && noteCount === 0;
 }
 
+/** CANVAS-IMPORT-DROP — a file dragged in from the desktop (an n8n export · a wf YAML · a plugin manifest · a v2 graph). */
+export function isFileDrag(event: { dataTransfer: { types: ArrayLike<string> | Iterable<string> } }): boolean {
+  return Array.from(event.dataTransfer.types as Iterable<string>).includes('Files');
+}
+
+/** CANVAS-IMPORT-DROP — read the first dropped file and hand it to the editor (which sends it to the daemon's import doors). */
+export function takeFileDrop(
+  event: { dataTransfer: { types: ArrayLike<string> | Iterable<string>; files?: ArrayLike<{ name: string; text: () => Promise<string> }> }; preventDefault: () => void },
+  onImportFile: (file: { name: string; text: string }) => void,
+  onError: (message: string) => void = () => {},
+): boolean {
+  if (!isFileDrag(event)) return false;
+  const file = event.dataTransfer.files?.[0];
+  if (!file) return false;
+  event.preventDefault();
+  file.text().then((text) => onImportFile({ name: file.name, text }),
+    (error: unknown) => onError(`${file.name}: 파일을 읽지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`));
+  return true;
+}
+
 /** W3c — the palette entry carried by a drag, or null when it is not ours / not offered by this palette. */
 export function droppedEntry(
   event: { dataTransfer: { types: ArrayLike<string> | Iterable<string>; getData: (format: string) => string } },
@@ -185,7 +260,7 @@ export function WorkflowGraph({
   palette,
   yaml,
   definition,
-  editable,
+  editable: editableProp,
   onChangeYaml,
   onNodeClick,
   nodeStatuses,
@@ -194,9 +269,26 @@ export function WorkflowGraph({
   focusNodeId,
   focusNonce,
   onRun,
+  layoutYaml,
+  onChangeLayout,
+  triggerRegistry,
+  onImportFile,
+  onImportError,
 }: WorkflowGraphProps) {
   const [parsed, setParsed] = useState<WorkflowDefinitionLike | null>(definition ?? null);
   const [parseError, setParseError] = useState(false);
+  // CANVAS-WF-TO-V2 — graph.yaml v2 (and v1, read-only) open through the canvas model; a wf DAG stays on the path below.
+  const graphText = yaml.trim() ? yaml : '';
+  const opened = useMemo<{ model: V2CanvasModel | null; error: string }>(() => {
+    if (!graphText) return { model: null, error: '' };
+    try { return { model: openWorkflowGraph(graphText, { layoutYaml, registry: triggerRegistry }), error: '' }; }
+    catch (error) { return { model: null, error: error instanceof Error ? error.message : String(error) }; }
+  }, [graphText, layoutYaml, triggerRegistry]);
+  const [v2Moved, setV2Moved] = useState<{ base: V2CanvasModel | null; model: V2CanvasModel | null }>({ base: null, model: null });
+  const canvasModel = opened.model && v2Moved.base === opened.model ? v2Moved.model : opened.model;
+  // Structure edits (palette · connect · delete) belong to the wf DAG; a v2 graph is edited as YAML, moved as layout.
+  const editable = editableProp === true && !canvasModel;
+  const movable = editableProp === true && canvasModel?.form === 'v2' && !canvasModel.readOnly && onChangeLayout !== undefined;
   // A ref, not state: storing the instance in state re-rendered on every init and looped (W3c harvest).
   const flowRef = useRef<ReactFlowInstance | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -315,13 +407,14 @@ export function WorkflowGraph({
   }, [mutate, onChangeYaml]);
 
   const layout = useMemo(() => {
+    if (canvasModel) return v2GraphLayout(canvasModel);
     if (!parsed) return null;
     try {
       return workflowToLayout(parsed);
     } catch {
       return null;
     }
-  }, [parsed]);
+  }, [canvasModel, parsed]);
 
   const nodes: Node[] = useMemo(() => {
     const workflowNodes: Node[] = (layout?.nodes ?? []).map((n) => {
@@ -371,23 +464,7 @@ export function WorkflowGraph({
   // Tier E4.2 (2026-05-11) — register the custom node type once.
   const nodeTypes: NodeTypes = useMemo(() => ({ workflow: WorkflowNodeView, note: NoteNodeView }), []);
 
-  const edges: Edge[] = useMemo(() => {
-    if (!layout) return [];
-    return layout.edges.map((e) => {
-      // W5 — an edge belongs to a cycle iff both endpoints do.
-      const inCycle =
-        cycleNodeIds?.has(e.source) === true && cycleNodeIds.has(e.target);
-      return {
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        animated: false,
-        style: inCycle
-          ? { stroke: '#ef4444', strokeWidth: 2, strokeDasharray: '6 4' }
-          : { stroke: 'var(--text-tertiary, #6b7280)', strokeWidth: 1.5 },
-      };
-    });
-  }, [layout, cycleNodeIds]);
+  const edges: Edge[] = useMemo(() => workflowFlowEdges(layout, cycleNodeIds), [layout, cycleNodeIds]);
 
   // Edit-mode handlers. Each maps a ReactFlow event onto a pure
   // mutation in `workflow-graph-mutations.ts`.
@@ -442,6 +519,15 @@ export function WorkflowGraph({
       }
     },
     [editable, mutate, notes, changeNotes],
+  );
+  const onV2NodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      if (!movable || !canvasModel || !onChangeLayout) return;
+      const { model: next, settled } = applyV2NodeChanges(canvasModel, changes as Parameters<typeof applyV2NodeChanges>[1]);
+      if (next !== canvasModel) setV2Moved({ base: opened.model, model: next });
+      if (settled) onChangeLayout(saveV2Canvas(next).layoutYaml);
+    },
+    [movable, canvasModel, onChangeLayout, opened.model],
   );
   const onEdgesChange = useCallback(
     (changes: EdgeChange[]) => {
@@ -544,14 +630,21 @@ export function WorkflowGraph({
   }, [editable, mutate, onCopy, onNodeClick, onPaste, onRedo, onRun, onUndo, selectedIds]);
   useKeyboardShortcuts(shortcuts, { enabled: editable === true });
 
-  if (parseError) {
+  if (opened.error) {
+    return (
+      <div role="alert" className="flex h-full items-center justify-center text-[11px] text-text-tertiary">
+        {opened.error}
+      </div>
+    );
+  }
+  if (parseError && !canvasModel) {
     return (
       <div className="flex h-full items-center justify-center text-[11px] text-text-tertiary">
         YAML parse failed — switch to YAML view to fix.
       </div>
     );
   }
-  if (!parsed) {
+  if (!parsed && !canvasModel) {
     return (
       <div className="flex h-full items-center justify-center text-[11px] text-text-tertiary">
         Parsing…
@@ -566,12 +659,18 @@ export function WorkflowGraph({
         ref={canvasRef}
         className="relative flex h-full items-center justify-center text-[11px] text-text-tertiary"
         onDragOver={(event) => {
+          if (onImportFile && isFileDrag(event)) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+            return;
+          }
           if (editable && Array.from(event.dataTransfer.types).includes(DRAG_MIME)) {
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={(event) => {
+          if (onImportFile && takeFileDrop(event, onImportFile, onImportError)) return;
           if (!editable) return;
           const entry = droppedEntry(event, palette);
           if (!entry) return;
@@ -591,8 +690,22 @@ export function WorkflowGraph({
       </div>
     );
   }
+  const entryRail = canvasModel ? canvasModel.entryRail : workflowEntryRail(parsed);
   return (
     <div ref={canvasRef} className="relative h-full w-full">
+      {canvasModel?.readOnly && (
+        <p role="note" aria-label="v1 graph read-only" className="absolute right-2 top-2 z-10 max-w-xs rounded border border-amber-500 bg-amber-100 p-2 text-[11px] text-amber-950">
+          {canvasModel.hint}
+        </p>
+      )}
+      {entryRail.length > 0 && (
+        <aside aria-label="Entry triggers" className="absolute left-2 top-2 z-10 rounded bg-surface p-2 text-xs">
+          <strong>Entry triggers</strong>
+          <ul>{entryRail.map((row, index) => (
+            <li key={`${row.label}-${index}`}>{row.label}{row.detail ? ` · ${row.detail}` : ''}</li>
+          ))}</ul>
+        </aside>
+      )}
       {editable && <NodePalette palette={palette} editable={editable === true} onAdd={onAddPaletteNode} />}
       {editable && <GraphHistoryControls canUndo={canUndo} canRedo={canRedo} onUndo={onUndo} onRedo={onRedo} />}
       {editable && (
@@ -612,21 +725,27 @@ export function WorkflowGraph({
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        nodesDraggable={editable ?? false}
+        nodesDraggable={editable || movable}
         nodesConnectable={editable ?? false}
-        elementsSelectable={editable ?? false}
+        elementsSelectable={editable || movable}
         deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
         onConnect={editable ? onConnect : undefined}
-        onNodesChange={editable ? onNodesChange : undefined}
+        onNodesChange={editable ? onNodesChange : movable ? onV2NodesChange : undefined}
         onEdgesChange={editable ? onEdgesChange : undefined}
         onInit={(instance) => { flowRef.current = instance; }}
         onDragOver={(event) => {
+          if (onImportFile && isFileDrag(event)) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+            return;
+          }
           if (editable && Array.from(event.dataTransfer.types).includes(DRAG_MIME)) {
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={(event) => {
+          if (onImportFile && takeFileDrop(event, onImportFile, onImportError)) return;
           const flow = flowRef.current;
           if (!editable || !flow) return;
           const entry = droppedEntry(event, palette);

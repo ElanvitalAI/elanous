@@ -64,5 +64,17 @@
   "desktop-feed-publish:autopsy": {
     "recipe": "cmd:desktop-feed-autopsy",
     "command": "bun \"$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts\""
+  },
+  "desktop-build": {
+    "recipe": "cmd:desktop-build",
+    "command": "bun scripts/release-loop/desktop-build-node.ts"
+  },
+  "desktop-assets-upload": {
+    "recipe": "cmd:desktop-assets-upload",
+    "command": "bun scripts/release-loop/desktop-assets-upload-node.ts"
+  },
+  "desktop-feed-release": {
+    "recipe": "cmd:desktop-feed-release",
+    "command": "bun scripts/release-loop/desktop-feed-release-node.ts"
   }
 }

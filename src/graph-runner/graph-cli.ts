@@ -33,6 +33,7 @@ import {
   readGraphPublishLedger,
   rollbackGraphVersion,
 } from './graph-publish.js';
+import { applyCanvasEdit, hasCanvasHistory, pinActiveGraph, readCanvasApplyHistory, rollbackCanvas } from '../graph-v2/author/apply-history.js';
 import {
   emitGraphDesignEvent,
   emitGraphLoopEvent,
@@ -172,6 +173,16 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--actor <id>', 'Actor identity recorded in the rollback ledger')
     .option('--json', 'Print the rollback receipt as JSON')
     .action(async (graphId: string, opts: { to?: string; reason?: string; actor?: string; json?: boolean }) => {
+      // CANVAS-EDIT-DIFF: a canvas-edited graph rolls back through the same gate (lock ⊕ history row ⊕ atomic).
+      if (hasCanvasHistory(graphId, { root: runsDeps.root })) {
+        const target = opts.to ?? getActiveGraphVersion(graphId, runsDeps.root)?.previousVersion ?? '';
+        const canvas = rollbackCanvas(graphId, target, { by: opts.actor?.trim() || 'cli', why: opts.reason?.trim() || 'eln graph rollback' }, { root: runsDeps.root });
+        if (opts.json) await writeStdoutJson(`${JSON.stringify(canvas.ok ? { ...canvas, yaml: undefined } : canvas)}\n`);
+        else if (canvas.ok) console.log(`graph rollback: ${graphId} -> ${canvas.hash}${canvas.row ? ` (canvas history #${canvas.row.seq})` : ' (already active)'}`);
+        else console.error(`graph rollback: ${canvas.error} — ${canvas.detail}`);
+        if (!canvas.ok) process.exitCode = 1;
+        return;
+      }
       const result = rollbackGraphVersion({
         graphId,
         toVersion: opts.to,
@@ -183,6 +194,36 @@ export function registerGraphCommands(program: Command, runsDeps: {
       else if (result.ok) console.log(`graph rollback: ${result.active.graphId} -> ${result.active.activeVersion} (was ${result.entry.previousVersion ?? 'none'})`);
       else console.error(`graph rollback: ${result.error} — ${result.detail}`);
       if (!result.ok) process.exitCode = 1;
+    });
+  graph.command('apply <file>')
+    .description('Apply an edited v2 graph as one canvas edit: v2 diff → checks (schema ⊕ lowering) → new version ⊕ history row')
+    .option('--base <file>', 'The v2 YAML the edit started from (defaults to the active published version)')
+    .requiredOption('--why <text>', 'Why — recorded in the apply history')
+    .option('--by <id>', 'Who — recorded in the apply history', 'cli')
+    .option('--json', 'Print the apply result as JSON')
+    .action(async (file: string, opts: { base?: string; why: string; by: string; json?: boolean }) => {
+      const nextYaml = readFileSync(resolve(file), 'utf8');
+      let baseYaml = opts.base ? readFileSync(resolve(opts.base), 'utf8') : undefined;
+      if (baseYaml === undefined) {
+        const id = (() => { try { const d = parseYaml(nextYaml) as { graph?: { id?: unknown } }; return typeof d?.graph?.id === 'string' ? d.graph.id : ''; } catch { return ''; } })();
+        baseYaml = id ? pinActiveGraph(id, { root: runsDeps.root })?.yaml : undefined;
+      }
+      const result = baseYaml === undefined
+        ? { ok: false as const, error: 'no_base', detail: 'graph is not published yet — pass --base <file>' }
+        : applyCanvasEdit({ baseYaml, nextYaml, by: opts.by, why: opts.why }, { root: runsDeps.root });
+      if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+      else if (result.ok) console.log(result.changed ? `graph apply: #${result.row.seq} ${result.row.fromHash} -> ${result.hash} · ${result.row.what}` : `graph apply: no new version (${result.hash} · ${result.reason})`);
+      else console.error(`graph apply: ${result.error} — ${'detail' in result ? result.detail : result.issues.map((i) => `${i.check} ${i.path}: ${i.message}`).join('; ')}`);
+      if (!result.ok) process.exitCode = 1;
+    });
+  graph.command('history <graph_id>')
+    .description('Show the canvas apply history (who · what · why · rollback) of a graph')
+    .option('--json', 'Print history rows as JSON')
+    .action(async (graphId: string, opts: { json?: boolean }) => {
+      const rows = readCanvasApplyHistory(graphId, { root: runsDeps.root });
+      if (opts.json) { await writeStdoutJson(`${JSON.stringify({ ok: true, rows })}\n`); return; }
+      for (const r of rows) console.log(`#${r.seq} ${r.action} ${r.fromHash} -> ${r.toHash} · ${r.by} · ${r.why} · ${r.what} · undo: ${r.rollback.command}`);
+      if (!rows.length) console.log(`graph history: no canvas edits (${graphId})`);
     });
   graph.command('active <graph_id>')
     .description('Show the active published version and publish/rollback ledger entries for a graph')

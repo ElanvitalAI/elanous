@@ -87,7 +87,8 @@ function readHosts(stateRoot: string, i: LiveHostInputs, at: string, record = tr
     const lastSeenAt = [seen[h.host] ?? null, probe?.reachable ? at : null].filter((x): x is string => !!x).sort().pop() ?? (probed.has(h.host) ? null : loadAt);
     return {
       host: h.host, spot: h.host.startsWith('spot-') || tags.includes('billing:spot'), hq: (h as { hq?: boolean }).hq === true,
-      state: (h as { state?: string }).state ?? 'active', health: (h as { registryHealth?: string }).registryHealth ?? 'ready', liveHealth: (h as { health?: string }).health,
+      state: (h as { state?: string }).state ?? 'active', health: (h as { registryHealth?: string }).registryHealth ?? 'unmeasured', // RCA-1211 R4 c: no reading is never a false «ready» (out of every lane)
+       liveHealth: (h as { health?: string }).health,
       lastSeenAt, probed: probed.has(h.host), leaseState: leaseOf.get(h.host)?.state ?? null, leaseAt: leaseOf.get(h.host)?.stoppedAt ?? leaseOf.get(h.host)?.requestedAt ?? null,
       load1: probe?.load1 ?? (h as { load1?: number }).load1 ?? null, ncpu: probe?.ncpu ?? (h as { ncpu?: number }).ncpu ?? null,
       onboard: onboard[h.host] ?? null,

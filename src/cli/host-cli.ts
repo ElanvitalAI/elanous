@@ -2,14 +2,37 @@
 // graphs, other seats) reads hosts here — never the world ledger file, a host-* policy, els hosts.json or a host-name literal.
 // Writes stay the guardian's (writeHost · `eln world host …`); this door is read-only.
 import type { Command } from 'commander';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { hostGet, hostList, type HostFilter, type HostLifecycle, type HostRow } from '../kit/host-source/index.js';
+import { HOST_LAYOUT_KINDS, hostPathAbsolute, resolveHostPath, type HostLayout } from '../worker/host-layout.js';
 
-export interface HostDoorDeps { list?: (q: HostFilter) => HostRow[]; get?: (id: string) => HostRow | null; write?: (s: string) => void }
+export interface HostWorkspaceRow { path: string; owner: string; purpose: string; ttl: string | null }
+
+export function registerHostWorkspace(row: HostWorkspaceRow, configDir = getElanousConfigDir()): void {
+  if (!row.path || !row.owner || !row.purpose) throw new Error('workspace path, owner and purpose are required');
+  mkdirSync(configDir, { recursive: true });
+  appendFileSync(join(configDir, 'workspaces.jsonl'), `${JSON.stringify(row)}\n`, { mode: 0o600 });
+}
+
+export function listHostWorkspaces(configDir = getElanousConfigDir()): HostWorkspaceRow[] {
+  let text: string;
+  try { text = readFileSync(join(configDir, 'workspaces.jsonl'), 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  return text.split('\n').filter(Boolean).map((line) => JSON.parse(line) as HostWorkspaceRow);
+}
+
+export interface HostDoorDeps { list?: (q: HostFilter) => HostRow[]; get?: (id: string) => HostRow | null; write?: (s: string) => void; layout?: HostLayout; home?: string }
 const line = (r: HostRow) => [r.id, r.provider, r.lifecycle, r.health, r.registryHealth ?? '-', r.state, r.serving ? 'serving' : '-', r.costPerHourUsd ?? '-', r.roles.join(','), r.source].join('\t');
 
 export function registerHostDoor(program: Command, deps: HostDoorDeps = {}): void {
   const write = deps.write ?? ((s: string) => console.log(s));
   const host = program.command('host').description('호스트 읽기 문(host@1) — 물리·VM·스팟·Pod 한 줄 모양 · 원장 하나(수호자 기록) · 읽기 전용');
+  host.command('workspace').description('호스트 작업대 원장').command('ls').option('--json').action((o: { json?: boolean }) => {
+    const rows = listHostWorkspaces();
+    write(o.json ? JSON.stringify(rows) : rows.map((r) => [r.path, r.owner, r.purpose, r.ttl ?? '-'].join('\t')).join('\n'));
+  });
   host.command('list').description('host@1 행 목록 (기본 active · --all 은 retired 포함)')
     .option('--provider <p>', 'local · gcp · aws · azure · oracle · runpod · unknown')
     .option('--lifecycle <l>', 'owned · on-demand · spot · pod · unknown')
@@ -26,5 +49,22 @@ export function registerHostDoor(program: Command, deps: HostDoorDeps = {}): voi
       const r = (deps.get ?? hostGet)(id);
       if (!r) { write(o.json ? 'null' : `host ${id} — 원장에 없음`); process.exitCode = 1; return; }
       write(o.json ? JSON.stringify(r) : line(r));
+    });
+  // HOST-LAYOUT-YAML: the read door for the host layout (graphs/policies/elan-workdir.yaml host_layout) — every shell · ssh line ·
+  // brief asks here instead of naming a home directory. Read only: it prints the path, it never creates it.
+  host.command('path <kind>').description(`호스트 편제 경로 — kind(${HOST_LAYOUT_KINDS.join('|')}) 의 정본 경로 · 읽기 전용`)
+    .option('--owner <owner>', '주인 — 자리·손 id (OP · TF · HAND-11 · fleet)')
+    .option('--id <id>', '칸·PR·배치 id')
+    .option('--absolute', '~/ 대신 이 머신 홈 절대 경로')
+    .option('--json')
+    .action((kind: string, o: { owner?: string; id?: string; absolute?: boolean; json?: boolean }) => {
+      try {
+        const r = resolveHostPath(kind, { owner: o.owner, id: o.id }, deps.layout);
+        const path = o.absolute ? hostPathAbsolute(r.path, deps.home) : r.path;
+        write(o.json ? JSON.stringify({ ...r, path }) : path);
+      } catch (error) {
+        write(o.json ? JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) : `host path — ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
     });
 }

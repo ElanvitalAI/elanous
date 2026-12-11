@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "DESKTOP-HUB-KEY-NOT-BRAIN vault, setup and first provider call regression"
+    }
+  }
+}

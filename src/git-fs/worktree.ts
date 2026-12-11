@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { findGitDir } from './locate.js';
-import { isTransientGitError } from './retry.js';
+import { isTransientGitError, runGitWithRetry } from './retry.js';
 import { runGitCommand } from './runner.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
@@ -28,7 +28,6 @@ const GIT_TIMEOUT_MS = 30_000;
 const SHALLOW_BASE_FETCH_DEPTH = 50;
 const BASE_FETCH_COALESCE_WINDOW_MS = 30_000;
 const BASE_FETCH_LOCK_WAIT_MS = GIT_TIMEOUT_MS + 5_000;
-const BASE_FETCH_LOCK_STALE_MS = GIT_TIMEOUT_MS * 2;
 const WORKTREE_ADD_TIMEOUT_MS = 5 * 60_000;
 const WORKTREE_ADD_TIMEOUT_PER_TRACKED_FILE_MS = 600_000 / 25_000;
 const WORKTREE_ADD_TIMEOUT_MAX_MS = 15 * 60_000;
@@ -1063,26 +1062,36 @@ function recentBaseFetch(markerPath: string, branch: string, sha: string, now: n
   return { recent: ageMs >= 0 && ageMs <= BASE_FETCH_COALESCE_WINDOW_MS, ageMs };
 }
 
-/** Cross-process per-repository/per-branch lock. If lock state is unreadable or cannot be
- * acquired within the fetch bound, callers retain the old fetch path instead of trusting cache. */
+/** Serialize fetch and FETCH_HEAD access across every branch of the common repository. */
 function acquireBaseFetchLock(path: string): (() => void) | null {
-  const parent = dirname(path);
   const deadline = Date.now() + BASE_FETCH_LOCK_WAIT_MS;
-  try { mkdirSync(parent, { recursive: true }); } catch { return null; }
+  try { mkdirSync(dirname(path), { recursive: true }); } catch { return null; }
   const sleeper = new Int32Array(new SharedArrayBuffer(4));
   while (Date.now() <= deadline) {
     try {
-      mkdirSync(path);
-      return () => { try { rmSync(path, { recursive: true, force: true }); } catch { /* stale lock recovery */ } };
-    } catch {
+      if (dependencyRecoveryGateExists(path)) {
+        Atomics.wait(sleeper, 0, 0, 25);
+        continue;
+      }
+      const token = randomUUID();
       try {
-        if (Date.now() - statSync(path).mtimeMs > BASE_FETCH_LOCK_STALE_MS) {
-          rmSync(path, { recursive: true, force: true });
-          continue;
+        mkdirSync(path);
+        writeFileSync(join(path, 'owner.json'), JSON.stringify({ pid: process.pid, token }), { flag: 'wx' });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
+        if (recoverDependencyStoreLock(path)) continue;
+        Atomics.wait(sleeper, 0, 0, 25);
+        continue;
+      }
+      while (dependencyRecoveryGateExists(path)) {
+        if (Date.now() > deadline) {
+          releaseOwnedDependencyLock(path, token);
+          return null;
         }
-      } catch { /* lock vanished; retry */ }
-      Atomics.wait(sleeper, 0, 0, 25);
-    }
+        Atomics.wait(sleeper, 0, 0, 25);
+      }
+      return () => releaseOwnedDependencyLock(path, token);
+    } catch { return null; }
   }
   return null;
 }
@@ -1259,6 +1268,17 @@ export function syncBaseWithRemote(
     }
   }
 
+  // Shallow fetches mutate the shared shallow file and FETCH_HEAD. Unlike the
+  // full-repository cache, this gate must never fall back to an unlocked fetch.
+  if (shallow === true && !(runner && !existsSync(repoRoot))) {
+    const common = git('rev-parse', '--git-common-dir');
+    const commonDir = common.status === 0 && common.stdout.trim()
+      ? resolve(repoRoot, common.stdout.trim()) : findGitDir(repoRoot)?.commonGitDir;
+    if (!commonDir) throw new Error('git worktree base sync failed — repository git directory unavailable; retry base sync');
+    releaseFetchLock = acquireBaseFetchLock(baseFetchPaths(realpathSync(commonDir), remoteBranch).lock);
+    if (!releaseFetchLock) throw new Error('git worktree base sync failed — repository fetch lock unavailable; retry base sync');
+  }
+
   // ⭐ 얕은 저장소면 깊이를 묶는다 — 아니면 그 브랜치의 전 이력을 받느라 GIT_TIMEOUT_MS 를 넘긴다
   //    (Pod 클론은 `--depth 50` · 비-main base 런이 전부 여기서 SIGTERM 으로 죽었다). 받은 tip 에서 갈리므로
   //    이후 merge-base(HEAD ↔ 그 tip)는 tip 자체라 깊이 50 으로 족하다. 얕지 않으면 종전 인자 그대로다.
@@ -1270,7 +1290,7 @@ export function syncBaseWithRemote(
     // Only the no-runner fallback joins the shared retry seam; injected runners remain
     // an exact test/caller seam with their prior command count.
     const fetched = runner
-      ? git(...fetchArgs)
+      ? (shallow === true ? runGitWithRetry(fetchArgs, runner) : git(...fetchArgs))
       : runGitCommand(repoRoot, fetchArgs, { encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
     const fetchMs = Date.now() - fetchStartedAt;
     debug.log('git-fs.worktree', 'base.fetch', { base, shallow, depth, ms: fetchMs, ok: fetched.status === 0, signal: fetched.signal ?? null }, fetched.status === 0 ? undefined : { level: 'warn' });

@@ -148,3 +148,26 @@ export async function issueBrainReceipt(req: Requisition, contract: SupplyContra
 export function receiptLive(receipt: BrainReceipt, now: number): boolean {
   return Date.parse(receipt.expiresAt) > now;
 }
+
+/** An HQ relay pin the launch door was started with (body-door inheritedRelayPin): the hq ref ⊕ relay URL ⊕ fallback env, and why. */
+export interface InheritedRelayPin { readonly env: Readonly<Record<string, string>>; readonly backend: string; readonly why: string }
+
+/** FLEET-CHILD-RELAY-PIN-LOST (pure): the brain check for a launch whose door already holds an HQ relay pin. A requisition that
+ *  names no brain of its own gets the pin as its receipt — the relayed brain is HQ's session (pinged by HQ's relay, not here) and a
+ *  refused / failed relayed turn ends on the pin's fallback brain (client ladder) — so the ladder is not walked and no local codex
+ *  brain replaces the pin (12-11 spot: terra → `ELANOUS_LLM_PROVIDER=openai-codex` · `relayed:false`). No pin, or a requisition
+ *  naming its own brain = the ladder as before (issueBrainReceipt). */
+export async function brainReceiptFor(req: Requisition, contract: SupplyContract, port: BrainSupplyPort, pin: InheritedRelayPin | null): Promise<BrainReceiptResult> {
+  if (!pin || req.brain) return issueBrainReceipt(req, contract, port);
+  const rid = requisitionId(req);
+  const { shape, preset } = brainLadder(req, contract);
+  const model = pin.env.ELANOUS_LLM_MODEL ?? `hq:${pin.backend}`;
+  const brain: BrainEntry = { name: `hq-relay:${pin.backend}`, model, billing: 'subscription' };
+  const now = port.now();
+  return { ok: true, receipt: {
+    id: `brain-${rid.slice(4)}-${createHash('sha256').update(`${model}\0${now}`).digest('hex').slice(0, 8)}`,
+    requisitionId: rid, shape, brain, env: { ...pin.env },
+    issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + preset.receiptTtlMin * 60_000).toISOString(),
+    attempts: [{ brain: brain.name, model, ok: true, toolCalls: 0, reason: `inherited HQ relay pin — ${pin.why}` }],
+  } };
+}

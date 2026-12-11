@@ -2,12 +2,105 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { planAutofix, redRaw } from './autofix.js';
 import { readBook, runFinisher, type FinishBook, type FinishDeps } from './finisher.js';
 import { classifyLandExit, decide, tickLand, type Facts, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from './land-graph.js';
-import { extractLandRefusalDeaths } from './refusal-deaths.js';
+import { extractLandRefusalDeaths, extractLandRefusalDeathsWithRepairs } from './refusal-deaths.js';
 import { isTransientPregateInfraFailure, redVerdict } from './red-receipt.js';
+import { createBody, liveDeps, classifyDeath, type AutopsyRow } from '../loop-agent/bodies/autopsy.js';
+import { withPolicies } from '../loop-agent/policy-context.js';
+import { readGraphBody } from '../loop-agent/v3/graph-body.js';
+import type { BodyCtx } from '../loop-agent/runtime.js';
+
+test('a healed pregate merge conflict is not the prior cause of a subsequently closed PR', () => {
+  const rows: LedgerRow[] = [
+    { at: '2026-12-01T02:00:00Z', pr: 1, head: hx(1), mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: merge-main=1' },
+    { at: '2026-12-01T02:00:00Z', pr: 2, head: hx(2), mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: changed-tsc=1' },
+    { at: '2026-12-01T01:00:00Z', pr: 3, head: hx(3, 'b'), mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: changed-tsc=1' },
+    { at: '2026-12-01T02:00:00Z', pr: 3, head: hx(3), mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: merge-main=1' },
+  ];
+  const result = extractLandRefusalDeathsWithRepairs(rows, Date.parse('2026-12-01T00:00:00Z'), classifyLandExit, [{ pr: 1, head: hx(1), result: 'repaired' }, { pr: 3, head: hx(3), result: 'repaired' }]);
+  expect(result.lastRefusal.get(1)).toBeUndefined();
+  expect(result.lastRefusal.get(2)).toBe('pregate-red');
+  expect(result.lastRefusal.get(3)).toBe('pregate-red');
+  expect(result.deaths.map(d => d.ref)).toEqual(['pr:2', 'pr:3']);
+});
+
+test('a repair before the pregate refusal does not heal the later refusal on the same head', () => {
+  const head = hx(4);
+  const rows: LedgerRow[] = [{ at: '2026-12-01T02:00:00Z', pr: 4, head, mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: merge-main=1' }];
+  const result = extractLandRefusalDeathsWithRepairs(rows, Date.parse('2026-12-01T00:00:00Z'), classifyLandExit,
+    [{ pr: 4, head, result: 'repaired', at: '2026-12-01T01:00:00Z' }]);
+  expect(result.lastRefusal.get(4)).toBe('pregate-red');
+  expect(result.deaths.map(d => d.ref)).toEqual(['pr:4']);
+  const invalidTimestamp = extractLandRefusalDeathsWithRepairs(rows, Date.parse('2026-12-01T00:00:00Z'), classifyLandExit,
+    [{ pr: 4, head, result: 'repaired', at: 'not-a-time' }]);
+  expect(invalidTimestamp.lastRefusal.get(4)).toBe('pregate-red');
+  expect(invalidTimestamp.deaths.map(d => d.ref)).toEqual(['pr:4']);
+});
+
+test('only a subsequent smart merge heals a pregate refusal on the same head', () => {
+  const head = hx(4);
+  const refusal: LedgerRow = { at: '2026-12-01T02:00:00Z', pr: 4, head, mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: merge-main=1' };
+  const merge: LedgerRow = { at: '2026-12-01T01:00:00Z', pr: 4, head, mode: 'live', event: 'smart-merge', result: 'auto-merged' };
+  const before = extractLandRefusalDeaths([merge, refusal], Date.parse('2026-12-01T00:00:00Z'), classifyLandExit);
+  expect(before.lastRefusal.get(4)).toBe('pregate-red');
+  expect(before.deaths.map(d => d.ref)).toEqual(['pr:4']);
+  const after = extractLandRefusalDeaths([refusal, { ...merge, at: '2026-12-01T03:00:00Z' }], Date.parse('2026-12-01T00:00:00Z'), classifyLandExit);
+  expect(after.lastRefusal.get(4)).toBeUndefined();
+  expect(after.deaths).toEqual([]);
+});
+
+test('a repair after closure cannot erase the pregate refusal at closure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'autopsy-closed-repair-'));
+  const oldPath = process.env.PATH;
+  const oldRepo = process.env.GH_REPO;
+  const pr = 5;
+  const head = hx(pr);
+  try {
+    const land = join(root, 'land-graph');
+    const bin = join(root, 'bin');
+    mkdirSync(land, { recursive: true });
+    mkdirSync(join(root, 'run-ledger'), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const row: LedgerRow = { at: '2026-12-11T01:00:00Z', pr, head, mode: 'live', event: 'decision', action: 'refuse', cls: 'pregate-red', why: 'pregate RED: merge-main=1' };
+    writeFileSync(join(land, 'ledger.jsonl'), `${JSON.stringify(row)}\n`);
+    writeFileSync(join(land, 'repair-lane.jsonl'), `${JSON.stringify({ at: '2026-12-11T03:00:00Z', pr, head, result: 'repaired' })}\n`);
+    const prs = [{ number: pr, closedAt: '2026-12-11T02:00:00Z', mergedAt: null, title: '', body: '', comments: [] }];
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bun\nprocess.stdout.write(${JSON.stringify(JSON.stringify(prs))});\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${delimiter}${oldPath ?? ''}`;
+    process.env.GH_REPO = 'simulation/test';
+    const card = readGraphBody('autopsy-agent').card;
+    const found = await withPolicies(card.policies, async () => liveDeps(root).deaths(new Date('2026-12-11T04:00:00Z')).deaths.find(d => d.id === `pr:${pr}`));
+    expect(found).toBeDefined();
+    expect(classifyDeath(found!)).toEqual({ cls: 'pr:refused-then-closed:pregate-red', basis: 'structured' });
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+    if (oldRepo === undefined) delete process.env.GH_REPO; else process.env.GH_REPO = oldRepo;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('repeated closed pregate refusals produce an actionable investigation cell', async () => {
+  const card = readGraphBody('autopsy-agent').card;
+  const now = new Date('2026-12-11T00:00:00Z');
+  const cls = 'pr:refused-then-closed:pregate-red';
+  const rows: AutopsyRow[] = Array.from({ length: card.policies!.cell_repeat! }, (_, i) => ({ id: `pr:${i}`, at: now.toISOString(), kind: 'pr-closed', ref: `pr:${i}`, cls, basis: 'structured' }));
+  let bodyText = '';
+  const body = createBody({ stateRoot: ORG_DIR, card }, {
+    deaths: () => ({ deaths: [], unknown: [] }), rows: () => rows, record: () => {}, cells: () => [],
+    openCell: (_id, _title, body) => { bodyText = body; return { ok: true, line: 'opened' }; }, recordCell: () => {},
+  });
+  await withPolicies(card.policies, async () => {
+    const ctx = { now, card } as BodyCtx;
+    const obs = await body.observe(ctx);
+    const result = await body.actions['open-cell']!.run(`cls:${cls}`, { ...ctx, obs, by: card.address });
+    expect(result.ok).toBe(true);
+  });
+  expect(bodyText).toContain('실패 단계');
+  expect(bodyText).toContain('영수증');
+});
 
 const ORG_DIR = mkdtempSync(join(tmpdir(), 'autopsy-prered-org-'));
 const ORG = join(ORG_DIR, 'federation.yaml');

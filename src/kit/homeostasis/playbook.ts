@@ -93,6 +93,7 @@ export interface KitPorts {
   brief(owner: string, duty: string, text: string): void;
   /** 대표 08:50: the auditor's open prescriptions (desired-state rows · finding · host · sign · action · deadline · state). */
   prescriptions(): Array<Record<string, unknown>>;
+  retiredHosts?(now: Date): ReadonlySet<string>;
   /** One consumption row per prescription — executed / unsupported, with the trail. Never a verdict: the auditor verifies.
    * LOOP-ADDRESS-ROUTING: `owner` = the seat that owns the loop `row.agent` names (demoted bodies → their owner supervisor). */
   consume(row: Record<string, unknown>, result: { executed: boolean; by: string; trail: readonly string[]; at: string; owner?: string; before?: string | null; after?: string | null }): void;
@@ -256,12 +257,20 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           // row shape = kit/coord-homeostasis Prescription (finding · host · sign · action) — the action verb picks the playbook,
           // then the sign (hygiene class) · host «-»/absent = this host
           const open = p.prescriptions(); const done: string[] = []; let anyFailed = false;
+          let retiredHosts: ReadonlySet<string> | undefined;
           for (const rx of open) {
             const fid = String(rx.finding ?? rx.finding_id ?? '?');
             const keys = [rx.action, rx.hygiene_class, rx.sign].filter((k): k is string => typeof k === 'string' && k.length > 0);
             const cls = keys.find(k => node.map[k]) ?? keys[0] ?? '';
             const h = typeof rx.host === 'string' ? rx.host : typeof rx.target === 'string' ? rx.target : '';
             const target = h && h !== '-' ? h : undefined;
+            if (rx.action === 'hold-out-of-placement' && target) {
+              retiredHosts ??= p.retiredHosts?.(now) ?? new Set();
+              if (retiredHosts.has(target)) {
+                done.push(`${fid}:skipped(retired: host registry)`);
+                continue;
+              }
+            }
             const agent = typeof rx.agent === 'string' && rx.agent && rx.agent !== '-' ? rx.agent : null;
             // LOOP-ADDRESS-ROUTING: the consumption receipt is addressed to the seat that OWNS the loop the prescription names —
             // never the raw agent id (a demoted body's old seat would strand the receipt). Windowless owners (GUARDIAN ·

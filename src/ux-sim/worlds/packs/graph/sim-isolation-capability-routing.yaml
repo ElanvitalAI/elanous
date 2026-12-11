@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: SIM-ISOLATION-CAPABILITY-ROUTING
+    module: src/ux-sim/sim-world/graph/sim-isolation-capability-routing.ts

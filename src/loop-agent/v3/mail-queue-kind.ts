@@ -151,6 +151,8 @@ export interface MailQueueState {
   lastBundleDigest?: Record<string, string>;
   /** COS-LOOP-V4: consecutive ticks each thread was over its lag target (kit/loop-threads threadBacklog). */
   threadOver?: Record<string, number>;
+  /** PRESCRIPTION-TO-OWNER-KPI ②: ask id → when its «미회신» row went out (one row per ask · pruned with state_keep_h). */
+  unansweredNoted?: Record<string, string>;
 }
 const emptyState = (): MailQueueState => ({ handled: {}, held: {}, crownDrafted: {}, llmAt: [], stewardTickAt: null, lastBundleAt: {}, lastBundleDigest: {} });
 const statePath = (home: string): string => join(home, 'mail-queue-state.json');
@@ -170,6 +172,7 @@ function prune(st: MailQueueState, nowMs: number): void {
   const keepMs = pn('state_keep_h') * 3_600_000;
   for (const [k, r] of Object.entries(st.handled)) if (nowMs - Date.parse(r.at) > keepMs) delete st.handled[k];
   for (const [k, at] of Object.entries(st.crownDrafted)) if (nowMs - Date.parse(at) > keepMs) delete st.crownDrafted[k];
+  for (const [k, at] of Object.entries(st.unansweredNoted ?? {})) if (nowMs - Date.parse(at) > keepMs) delete st.unansweredNoted![k];
   if (st.lastBundleAt) {
     for (const [k, at] of Object.entries(st.lastBundleAt)) {
       if (nowMs - Date.parse(at) > keepMs) {
@@ -271,6 +274,9 @@ export interface MailQueueDeps {
   inbound?(recipient: string, now: Date): OpInbound | null;
   /** COS-MAIL-TICK-V4: the wall clock the tick budget reads (sims drive it) · absent = Date.now. */
   clock?(): number;
+  /** PRESCRIPTION-TO-OWNER-KPI ②: the «미회신» rows due now (graphs/policies/prescription-mail.yaml overdue — an ask with a reply duty
+   *  past its deadline · no reply · no terminal receipt) · `noted` = ask ids that already got a row · null/absent = not watched. */
+  unanswered?(now: Date, noted: ReadonlySet<number>): Array<{ readonly id: number; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> | null;
   /** COS-MAIL-TICK-V4: resolves after `ms` of that clock (sims advance their clock) · absent = a real timer. A heavy call (steward
    *  tick · Jev · the upper model) that has not answered when the tick budget runs out is left behind — the tick never waits on it. */
   wait?(ms: number): Promise<void>;
@@ -288,6 +294,7 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
   let st: MailQueueState = readQueueState(home);
   let work: Planned[] = [];
   let crownTodo: CrownItem[] = [];
+  let unansweredTodo: Array<{ readonly id: number; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> = [];
   let observedLastSentAt = new Map<string, number>();
   /** COS-LOOP-V4: the last news card (ref steward-mail:card) per recipient — the hourly news cadence reads its own kind only. */
   let observedLastFoldAt = new Map<string, number>();
@@ -452,6 +459,10 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
       const ex = pack.crown.excludeSources;
       crownTodo = deps.crownItems(pack.crown.space, since).filter(c => !st.crownDrafted[c.id] && !(c.source && ex.has(c.source.toLowerCase()))).slice(0, pn('crown_drafts_per_tick'));
     }
+    // ⑤ PRESCRIPTION-TO-OWNER-KPI ②: an ask with a reply duty past its deadline and no answer → one «미회신» row to its writer
+    unansweredTodo = [];
+    try { unansweredTodo = deps.unanswered?.(now, new Set(Object.keys(st.unansweredNoted ?? {}).map(Number))) ?? []; } catch { unansweredTodo = []; }
+    if (unansweredTodo.length) facts.push(`미회신 ${unansweredTodo.length}건(기한 지난 요청 · 답 0) → ${[...new Set(unansweredTodo.map(u => u.to))].join('·')} 행`);
     save();
     const by = (c: TriageClass) => work.filter(w => w.t.cls === c).length;
     const fileRows = Object.values(st.handled).filter(r => now.getTime() - Date.parse(r.at) < pn('kpi_window_h') * 3_600_000);
@@ -523,6 +534,7 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
       if (n) out.push({ action: 'brief', target: r, why: `결정 대기 ${n}건 → 카드 1장` });
     }
     if (crownTodo.length) out.push({ action: 'crown-draft', target: pack?.recipients[0] ?? 'OP', why: `CEO 원문 ${crownTodo.length}건 → 소화 초안 카드 1장` });
+    for (const to of [...new Set(unansweredTodo.map(u => u.to))]) out.push({ action: 'unanswered', target: to, why: `미회신 ${unansweredTodo.filter(u => u.to === to).length}건 → 요청마다 행 1` });
     for (const r of pack?.recipients ?? []) {
       if (work.some(x => x.t.cls === 'fold' && x.item.to === r)) out.push({ action: 'fold', target: r, why: `${work.filter(x => x.t.cls === 'fold' && x.item.to === r).length}통 → 카드 1장` });
       if (work.some(x => x.t.cls === 'close' && x.item.to === r)) out.push({ action: 'close', target: r, why: `${work.filter(x => x.t.cls === 'close' && x.item.to === r).length}통 기록만` });
@@ -667,6 +679,23 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
   };
 
   const actions: AgentBody['actions'] = {
+    unanswered: {
+      describe: '미회신 — 답할 의무가 있는 요청(prescription-mail.yaml)이 기한을 넘겼는데 답·완료 영수가 없으면 그 요청을 쓴 자리에 요청마다 행 1(같은 요청은 한 번)',
+      run(target, ctx): ActionResult {
+        const rows = unansweredTodo.filter(u => u.to === target);
+        if (!rows.length) return { ok: true, line: `${target}: 미회신 없음` };
+        const out: string[] = [];
+        for (const r of rows) {
+          const id = deps.post({ from: actor(), to: r.to, kind: 'alert', intent: 'alert', refs: r.refs, body: r.body, key: r.key });
+          if (id === null) { out.push(`#${r.id} 실패`); continue; }
+          (st.unansweredNoted ??= {})[String(r.id)] = ctx.now.toISOString();
+          out.push(`#${r.id} → #${id}`);
+        }
+        save();
+        const ok = out.filter(x => !x.endsWith('실패')).length;
+        return { ok: ok > 0, line: `${target}: 미회신 행 ${ok}/${rows.length} — ${out.join(' · ')}` };
+      },
+    },
     answer: {
       describe: '정해진 답(권한 상한 안의 규칙 · 근거 = 규칙 id)으로 ✋ 를 닫거나 우편에 답한다 — 그 뒤 원본은 handled-by 로 닫는다',
       async run(target, ctx): Promise<ActionResult> {
@@ -999,6 +1028,20 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
     post(m) {
       try { return withStore(true, store => store.appendWithProvenance({ from: m.from, to: m.to, kind: m.kind, intent: m.intent as 'info', refs: m.refs, body: m.body, ...(m.deadlineAt ? { deadlineAt: m.deadlineAt } : {}) }, m.key).id); }
       catch { return null; }
+    },
+    unanswered(now, noted) {
+      try {
+        type Ask = { id: number; from: string; to: string; deadlineAt: string; createdAt: string; body: string };
+        const pm = load(['..', '..', 'kit', 'mail-door', 'prescription-mail.js'].join('/')) as unknown as {
+          readPrescriptionMailPolicy(): unknown | null;
+          overdueAsks(db: MsgStore['db'], policy: unknown, now: Date, exclude: ReadonlySet<number>): Ask[];
+          unansweredRows(asks: readonly Ask[], policy: unknown, actor: string, now: Date): Array<{ to: string; key: string; refs: string[]; body: string }> };
+        const policy = pm.readPrescriptionMailPolicy();
+        if (!policy) return null;
+        const asks = withStore(false, store => pm.overdueAsks(store.db, policy, now, noted));
+        const rows = pm.unansweredRows(asks, policy, env.card.address, now);
+        return rows.map((r, i) => ({ id: asks[i]!.id, ...r }));
+      } catch (e) { lastReadError = runtime.failures().errorLine(e); return null; }
     },
     alreadyDelegated(ids, now) {
       if (!ids.length) return new Set<number>();

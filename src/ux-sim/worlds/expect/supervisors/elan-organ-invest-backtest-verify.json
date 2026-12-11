@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ORGAN-INVEST-BACKTEST-VERIFY": {
+      "expect": "red",
+      "redReason": "baseline-red",
+      "reason": "origin/main Stage 5 investment organ verify entrypoint is deferred until the stock project resumes; confirmed C1 synthetic sample exercises existing backtest/OOS/disarmed guard primitives, and out-of-condition E1 keeps the rejected gate and unknown-organ refusal unchanged."
+    }
+  }
+}

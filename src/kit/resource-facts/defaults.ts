@@ -98,6 +98,9 @@ export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
 /** tsc-timeout re-run order (land.graph.retryHosts default). Empty = derive from hostsFor('tsc'). */
 export const DEFAULT_RETRY_HOSTS: readonly string[] = [];
 
+/** Seat loop `harness say --pod-pool` default (loops.seat.podPool absent) — registry seed, not a consumer literal. */
+export const DEFAULT_SEAT_POD_POOL = 'pool-msb1@msb1:8';
+
 /** The ops seat-state folder under the home directory (moved crontab lines' `{seatState}` · `$ELANOUS_SEAT_STATE` overrides). */
 export const DEFAULT_SEAT_STATE_SEGMENTS: readonly string[] = ['elanous-hq', 'seat-state'];
 

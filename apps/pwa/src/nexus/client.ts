@@ -196,6 +196,14 @@ export interface NexusClient {
   getRunGraphRun(id: string, runId: string): Promise<unknown>;
   /** W9c — owner-only: approve the exact peer-edited version a run refusal named (409 when a newer peer save exists). */
   approveRunGraph(id: string, version: string): Promise<{ id: string; approved: true; version: string }>;
+  /** CANVAS-EDIT-DIFF — the graph.yaml v2 door (src/nexus/api/graphs-v2-api.ts). */
+  listGraphsV2(): Promise<{ graphs: Array<{ id: string; hash: string }> }>;
+  getGraphV2(id: string): Promise<GraphV2Version>;
+  getGraphV2History(id: string): Promise<{ id: string; rows: GraphV2HistoryRow[] }>;
+  applyGraphV2(id: string, body: { baseYaml: string; nextYaml: string; why?: string }): Promise<GraphV2ApplyResponse>;
+  rollbackGraphV2(id: string, body: { toHash?: string; row?: number; why?: string }): Promise<{ ok: true; changed: boolean; hash: string; yaml: string }>;
+  /** CANVAS-IMPORT-DROP — run a dropped file through the daemon's import doors. */
+  importGraphDrop(file: { name: string; text: string }): Promise<GraphImportDropResponse>;
   cloneRunGraph(id: string, newId: string): Promise<{ id: string; source: 'mine'; editable: true; clonedFrom: string }>;
   getGraphKinds(graph: 'workflow' | 'harness'): Promise<{ kinds: GraphKindEntry[] }>;
   validateGraph(graph: 'workflow' | 'harness', yaml: string): Promise<GraphValidationResponse>;
@@ -381,6 +389,9 @@ export interface SaveTemplateBody {
   fromRegistry?: boolean;
   tabs?: NexusTemplate['tabs'];
 }
+
+export type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
+import type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
 
 export interface GraphKindEntry {
   graph: 'workflow' | 'harness';
@@ -1471,6 +1482,12 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     createRunGraph: (id, yaml, steps) => request('POST', '/v1/graphs', { id, yaml, ...(steps && Object.keys(steps).length ? { steps } : {}) }),
     startRunGraphRun: (id) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/run`),
     approveRunGraph: (id, version) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/approve`, { version }),
+    listGraphsV2: () => request('GET', '/v1/graphs/v2'),
+    getGraphV2: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/v2`),
+    getGraphV2History: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/v2/history`),
+    applyGraphV2: (id, body) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/apply`, body),
+    rollbackGraphV2: (id, body) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/rollback`, body),
+    importGraphDrop: (file) => request('POST', '/v1/graphs/import', file),
     getRunGraphRun: (id, runId) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`),
     getGraphKinds: (graph) => request('GET', `/v1/graph/kinds?graph=${graph}`),
     getGraphWizardPacks: () => request('GET', '/v1/graphs/wizard/packs'),

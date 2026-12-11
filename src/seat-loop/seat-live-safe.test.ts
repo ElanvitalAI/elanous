@@ -25,24 +25,27 @@ const fixture = (title: string) => {
   return { root, deps, ledger, close: () => rmSync(root, { recursive: true, force: true }) };
 };
 
-test('seat config defaults to shadow; explicit off and live-safe round-trip', () => {
+test('NO-SHADOW-CLEANUP: config.json no longer carries the seat-loop mode — a retired key is ignored, never an error', () => {
   const f = fixture('구현');
   try {
     const path = join(f.root, 'config.json');
-    expect(buildUserConfig(path).loops?.seat?.mode).toBe('shadow');
+    expect(buildUserConfig(path).loops?.seat).not.toHaveProperty('mode');
     for (const mode of ['live-safe', 'off', 'on', 'shadow', 'unknown'] as const) {
-      writeFileSync(path, JSON.stringify({ loops: { seat: { mode } } }));
-      expect(buildUserConfig(path).loops?.seat?.mode).toBe(mode === 'unknown' ? 'shadow' : mode);
+      writeFileSync(path, JSON.stringify({ loops: { seat: { mode, questions: 'on', seats: ['TC'] } } }));
+      const seat = buildUserConfig(path).loops?.seat as Record<string, unknown> | undefined;
+      expect(seat).not.toHaveProperty('mode');
+      expect(seat).not.toHaveProperty('questions');
+      expect(seat?.seats).toEqual(['TC']);
     }
   } finally { f.close(); }
 });
 
-test('default shadow observes a picked item and does not budget, enqueue or launch', async () => {
+test('shadow (test-only since NO-SHADOW-CLEANUP) observes a picked item and does not budget, enqueue or launch', async () => {
   const f = fixture('구현');
   try {
     const path = join(f.root, 'config.json');
     const calls: string[][] = [];
-    const result = await runSeatLoopOnce('TC', { ...f.deps, config: { ...buildUserConfig(path).loops!.seat!, seats: ['TC'] },
+    const result = await runSeatLoopOnce('TC', { ...f.deps, config: { ...buildUserConfig(path).loops!.seat!, mode: 'shadow', seats: ['TC'] },
       run: async (args) => { calls.push(args); throw Error('shadow ran command'); },
       enqueue: async () => { throw Error('shadow queued'); } });
     expect(result).toMatchObject({ status: 'shadow', action: 'harness', item: { id: 'K1' } });

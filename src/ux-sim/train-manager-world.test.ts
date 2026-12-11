@@ -130,3 +130,32 @@ test('HOTSPOT-RADIUS-ORDERING: an unmeasured express solo runs preflight without
   expect(ready.assignments).toEqual([{ stage: 'express', host: 'aws1', slot: 1, prs: ['541'] }]);
   expect(ready.landing.receipts.map(row => row.number)).toEqual([541]);
 });
+
+test('emits exactly one incident at minute 20 with serve time and child PID', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { simulateInheritedFdDeadlock } = await import('./train-manager-world.js');
+    const dir = mkdtempSync(join(tmpdir(), 'train-deadlock-test-'));
+    try {
+      const procRoot = join(dir, 'proc'), lockPath = join(dir, 'queue.lock');
+      const servePid = 5111, holderPid = 5222, baseMs = Date.parse('2026-12-08T04:00:00Z');
+      writeFileSync(lockPath, '');
+      for (const pid of [servePid, holderPid]) {
+        mkdirSync(join(procRoot, String(pid), 'fd'), { recursive: true });
+        symlinkSync(lockPath, join(procRoot, String(pid), 'fd', '8'));
+      }
+      writeFileSync(join(procRoot, String(holderPid), 'status'), `PPid:\t${servePid}\n`);
+      const result = simulateInheritedFdDeadlock({ procRoot, lockPath, servePid, holderPid, baseMs });
+      expect(result.evaluations.slice(0, 20).every(row => row.emittedIncident === null)).toBe(true);
+      expect(result.incidents).toHaveLength(1);
+      expect(result.incidents[0]!.openedAt).toBe('2026-12-08T04:20:00.000Z');
+      expect(result.incidents[0]!.serveEvent?.at).toBe('2026-12-08T04:00:00.000Z');
+      expect(result.incidents[0]!.queueLock?.holderPid).toBe(holderPid);
+      expect(result.incidents[0]!.detail).toContain('2026-12-08T04:00:00.000Z');
+      expect(result.incidents[0]!.detail).toContain(String(holderPid));
+      expect(result.queueLock.inheritedFromPid).toBe(servePid);
+      expect(result.repeat.deduplicated).toBe(true);
+      expect(result.repeat.emittedIncident).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });

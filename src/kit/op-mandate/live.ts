@@ -10,7 +10,7 @@ import { cpus, loadavg } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { inferHqRoot } from '../../instance/work-root.js';
-import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type Mandate } from './index.js';
+import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type HqTui, type Mandate } from './index.js';
 
 const REPO = join(import.meta.dir, '../../..');
 const TARGETS = join(REPO, 'graphs/policies/throughput-targets.yaml');
@@ -29,22 +29,41 @@ export interface LiveFactsPorts {
   /** this host's load/cpu (default os.loadavg) and its load causes — read only when over hq_overload.load_per_cpu */
   readonly loadPerCpu?: () => number;
   readonly hqCauses?: (m: Mandate) => HqCauseSample[];
+  /** hand TUI sessions on this host (default none — the live main reads `side ls --json --local`) */
+  readonly tuis?: () => HqTui[];
+  /** of these cell ids, the ones still open (not green) — read only when a ranked cause names a cell */
+  readonly openCells?: (ids: readonly string[]) => string[];
+  /** threaded replies to the given posted orders — read back for declines (decline_match) */
+  readonly replies?: (msgId: number) => readonly { readonly body: string; readonly atMs: number }[];
 }
 
-/** live cause reader: `ps -Ao pcpu=,command=` ⊕ worktree dirs per seat (hq_overload.worktrees) → groupLoadCauses. A read failure = no sample. */
-export function readHqCauses(m: Mandate): HqCauseSample[] {
+/** pure: `side ls --json --local` panes → hand TUI sessions (title/seat · pid · stalled · WORKING · minutes since last output). */
+export function tuisFromPanes(panes: readonly Record<string, unknown>[], nowMs: number): HqTui[] {
+  return panes.flatMap(p => {
+    const pid = typeof p.pid === 'number' ? p.pid : null;
+    const seat = String(p.seat ?? p.title ?? '').trim();
+    if (pid === null || !seat) return [];
+    const st = p.status as { state?: string } | null | undefined;
+    const last = typeof p.lastEventAtMs === 'number' ? p.lastEventAtMs : null;
+    return [{ seat, pid, kind: String(p.kind ?? ''), stalled: p.stalled === true, working: st?.state === 'WORKING', idleMin: last === null ? null : (nowMs - last) / 60_000 }]; // not-policy: unit conversion
+  });
+}
+
+/** live cause reader: `ps -Ao pid=,ppid=,pcpu=,command=` ⊕ worktree dirs per seat (hq_overload.worktrees) ⊕ hand TUI sessions →
+ *  groupLoadCauses. A read failure = no sample. */
+export function readHqCauses(m: Mandate, tuis: readonly HqTui[] = []): HqCauseSample[] {
   const p = m.hq_overload;
-  const ps = spawnSync('ps', ['-Ao', 'pcpu=,command='], { encoding: 'utf8', timeout: 10_000 }); // not-policy: one probe bound
-  const procs = String(ps.stdout ?? '').split('\n').flatMap(l => { const x = /^\s*([\d.]+)\s+(.*)$/u.exec(l); return x ? [{ pcpu: Number(x[1]), cmd: x[2]! }] : []; });
+  const ps = spawnSync('ps', ['-Ao', 'pid=,ppid=,pcpu=,command='], { encoding: 'utf8', timeout: 10_000 }); // not-policy: one probe bound
+  const procs = String(ps.stdout ?? '').split('\n').flatMap(l => { const x = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/u.exec(l); return x ? [{ pid: Number(x[1]), ppid: Number(x[2]), pcpu: Number(x[3]), cmd: x[4]! }] : []; });
   const seats = join(process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), p.worktrees.seats); // the HQ root convention (instance/work-root)
   const worktrees = existsSync(seats) ? readdirSync(seats).flatMap(seat => {
     const d = join(seats, seat, p.worktrees.sub);
     try { return [{ seat, count: readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).length }]; } catch { return []; }
   }) : [];
-  return groupLoadCauses(p, procs, worktrees);
+  return groupLoadCauses(p, procs, worktrees, tuis);
 }
 
-export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFactsPorts): CeoFacts {
+export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFactsPorts, prevRows: readonly CeoTickRow[] = []): CeoFacts {
   const g = m.inputs.guardian_diagnosis!;
   const ages = (g.files ?? []).map(f => ageMin(join(root, f), nowMs)).filter((a): a is number => a !== null);
   const targets = (parseYaml(readFileSync(TARGETS, 'utf8')) as { targets: Record<string, number> }).targets;
@@ -57,7 +76,22 @@ export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFa
     hq: (() => {
       const loadPerCpu = ports.loadPerCpu ? ports.loadPerCpu() : loadavg()[0]! / Math.max(1, cpus().length);
       // causes only when over the line (the probe costs) · unresponsive/rebooting are never inferred from load
-      return { loadPerCpu, rebooting: false, unresponsive: false, ...(loadPerCpu >= m.hq_overload.load_per_cpu ? { causes: (ports.hqCauses ?? readHqCauses)(m) } : {}) };
+      if (loadPerCpu < m.hq_overload.load_per_cpu) return { loadPerCpu, rebooting: false, unresponsive: false };
+      const causes = ports.hqCauses ? ports.hqCauses(m) : readHqCauses(m, ports.tuis ? ports.tuis() : []);
+      // the reissue guard's facts: open cells of the observed causes · declined replies to the orders sent inside the hold window
+      const cells = [...new Set(causes.flatMap(c => m.hq_overload.causes[c.cause]?.cell ?? []))];
+      const openCells = cells.length && ports.openCells ? ports.openCells(cells) : [];
+      const rg = m.hq_overload.reissue;
+      const declines: { cause: string; atMs: number }[] = [];
+      if (rg && ports.replies) {
+        const re = new RegExp(rg.decline_match, 'u');
+        // a decline holds from its own time: every order posted within two hold windows is read (a late reply to an older order still
+        // counts) — no count cap: the cooldown already bounds posts to one per cause ⊕ owner per cooldown_min
+        const sent = prevRows.filter(r => nowMs - Date.parse(r.at) <= 2 * rg.decline_hold_min * 60_000) // not-policy: unit conversion
+          .flatMap(r => r.heal?.orders ?? []).filter(o => !o.held && !o.failed && typeof o.msgId === 'number');
+        for (const o of sent) for (const r of ports.replies(o.msgId!)) if (re.test(r.body)) declines.push({ cause: o.cause, atMs: r.atMs });
+      }
+      return { loadPerCpu, rebooting: false, unresponsive: false, causes, openCells, declines };
     })(),
     elans,
     kpis: [
@@ -125,8 +159,9 @@ export async function startWithReadback(argv: readonly string[], tickFile: strin
  *  is wrong (reviveMapAudit) is refused (rc 2) instead of reviving the wrong Elan. */
 export async function runCeoTick(o: { root: string; nowMs: number; version: string; door: Door | null; detach?: DetachDoor; ports: LiveFactsPorts; mandate?: Mandate; mapAudit?: Record<string, string> }) {
   const m = o.mandate ?? loadMandate();
-  const facts = liveFacts(o.root, m, o.nowMs, o.ports);
-  const row = ceoTick({ facts, mandate: m, prev: readTicks(o.root, m), nowMs: o.nowMs, version: o.version }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[] };
+  const prev = readTicks(o.root, m);
+  const facts = liveFacts(o.root, m, o.nowMs, o.ports, prev);
+  const row = ceoTick({ facts, mandate: m, prev, nowMs: o.nowMs, version: o.version }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[] };
   // not-landed = the reader exists only after that PR lands (the guardian world rows) — never a guessed symptom meanwhile
   row.unobserved = ['guardian.brainExhausted', 'guardian.harmful', 'guardian.ledgerSplit', 'guardian.turns'].map(k => `${k} (not-landed: guardian world rows #44547)`)
     .concat(['patterns (not-landed: org sensor OP-ELAN-ORG-SENSOR)', 'budgetOverrun (not-landed: quartermaster bill #44547)']);
@@ -141,7 +176,17 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
           const f = m.inputs.elan_reports?.elans?.[address];
           return detach(argv, { address, tickFile: f ? join(o.root, 'loop-agents', f) : null });
         }));
-      } else rs = (row.heal.orders?.map(x => x.argv) ?? [row.heal.argv]).map(argv => o.door!(argv)); // HQ overload: one order per ranked cause
+      } else if (row.heal.orders) { // HQ overload: one order per ranked cause · a held one (open cell · cooldown · declined) is not sent
+        const held = row.heal.orders.filter(x => x.held).map(x => `${x.cause}→${x.owner} held ${x.held}`);
+        rs = row.heal.orders.filter(x => !x.held).map(x => {
+          const r = o.door!(x.argv);
+          const id = /#(\d+)/u.exec(r.out)?.[1];
+          if (r.rc !== 0) x.failed = `rc ${r.rc}`;
+          else if (id) x.msgId = Number(id);
+          return r;
+        });
+        if (held.length) rs.push({ rc: 0, out: held.join(' · ') });
+      } else rs = [o.door(row.heal.argv)];
       row.rc = rs.find(r => r.rc !== 0)?.rc ?? 0; row.out = rs.map(r => r.out).join(' · ').slice(0, 480);
     }
     const p = ticksPath(o.root, m);
@@ -189,7 +234,15 @@ if (import.meta.main && process.argv[2] === 'verify') {
     const root = effectiveInstanceRoot();
     const fedKpi = () => { try { return JSON.parse(String(spawnElanousSync(['fed', 'kpi', '--json'], { executable: 'eln', encoding: 'utf8', timeout: 60_000 }).stdout)); } catch { return null; } }; // not-policy: one door call bound
     const version = (JSON.parse(readFileSync(join(import.meta.dir, '../../../package.json'), 'utf8')) as { version: string }).version.replace(/-dev\..*$/u, '');
-    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : run, detach, ports: { fedKpi } });
+    const json = (argv: readonly string[]): unknown => { try { return JSON.parse(String(spawnElanousSync(argv, { executable: 'eln', encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }).stdout)); } catch { return null; } }; // not-policy: one door call bound
+    const tuis = () => tuisFromPanes(((json(['side', 'ls', '--json', '--local']) as { panes?: Record<string, unknown>[] } | null)?.panes ?? []), Date.now());
+    const openCells = (ids: readonly string[]) => {
+      const items = (json(['release', 'checklist', 'list', '--json']) as { items?: { id?: string; status?: string }[] } | null)?.items ?? [];
+      return ids.filter(id => items.some(x => x.id === id && x.status !== 'green'));
+    };
+    const replies = (msgId: number) => ((json(['msg', 'list', '--thread', String(msgId), '--json']) as { id?: number; body?: string; createdAt?: string }[] | null) ?? [])
+      .filter(r => r.id !== msgId).map(r => ({ body: String(r.body ?? ''), atMs: Date.parse(String(r.createdAt ?? '')) || 0 }));
+    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : run, detach, ports: { fedKpi, tuis, openCells, replies } });
     console.log(JSON.stringify({ outcome: 'ok', result: row }));
   } catch (error) {
     console.log(JSON.stringify({ outcome: 'error', error: String(error) }));

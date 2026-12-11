@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/PREGATE-DESKTOP-WIN-BUILD-SMOKE": {
+      "expect": "green",
+      "reason": "Installer and electron-builder changes require dist:win success while unrelated changes retain main behavior.",
+      "greenSince": "PREGATE-DESKTOP-WIN-BUILD-SMOKE-1"
+    }
+  }
+}

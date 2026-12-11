@@ -2005,6 +2005,31 @@ describe('INST1 — one language · no silent downgrade · ask before updating',
     expect(existsSync(join(env.prefix, 'bin', 'elanous'))).toBe(false);
   }, 180_000);
 
+  // SELF-UPDATE-DEV-OVER-RELEASE — self-update names the installed release only after proving the dev build comes after it.
+  const packageCore = packageJson.version.replace(/[-+].*$/, '');
+  const isPrerelease = packageJson.version !== packageCore;
+
+  test('a dev build named over its own release installs without --allow-downgrade (self-update proof env)', () => {
+    if (!isPrerelease) return;
+    const env = setup();
+    plantInstalled(env.prefix, packageCore);
+    const { result } = run(['--no-modify-path', '--no-setup'], env, process.env.PATH ?? '', repoRoot, { ELANOUS_INSTALL_DEV_OVER_RELEASE: packageCore });
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(env.prefix, 'bin', 'elanous'))).toBe(true);
+  }, 180_000);
+
+  test('the proof env never opens a real step back: another named version · another line · plain install', () => {
+    if (!isPrerelease) return;
+    for (const [installed, named] of [[packageCore, '0.0.1'], ['99.0.0', '99.0.0'], [packageCore, '']] as const) {
+      const env = setup();
+      plantInstalled(env.prefix, installed);
+      const { result } = run(['--no-modify-path', '--no-setup'], env, process.env.PATH ?? '', repoRoot, { ELANOUS_INSTALL_DEV_OVER_RELEASE: named });
+      expect(result.status, `${installed}/${named}: ${result.stderr}`).toBe(3);
+      expect(result.stderr).toContain('--allow-downgrade');
+      expect(existsSync(join(env.prefix, 'current'))).toBe(false);
+    }
+  }, 360_000);
+
   test('--allow-downgrade installs the older package', () => {
     const env = setup();
     plantInstalled(env.prefix, '99.0.0');

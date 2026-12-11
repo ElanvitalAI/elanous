@@ -2,6 +2,12 @@
 relay_url_env: ELANOUS_BRAIN_RELAY_URL
 max_concurrent_per_spot: 2
 max_concurrent_shipments: 2
-max_turns: 48
+# RELAY-MISSION-BACKEND-FAILOVER (12-12 02:2x KST · 12-11 relay audit): claude:opus missions run one tool per turn (~4 s) and 8 of 10
+# stopped at 48 turns («max turns» · 7 carded) — a few minutes of work, far inside mission_deadline_min (fleet-conductor.yaml 90).
+# Codex finished in 16–21 turns. The turn bound is a runaway guard, not the work budget: the mission deadline is.
+max_turns: 200
+# A backend that answered without running any tool on this host (12-11: agy 25 of 25 first turns · «no tool ran on this host») left
+# the checkout untouched — the mission moves to the next enabled backend of mix.yaml hq_relay.order, at most this many backends.
+backend_attempts: 3
 tool_timeout_sec: 120
 ship_timeout_sec: 600

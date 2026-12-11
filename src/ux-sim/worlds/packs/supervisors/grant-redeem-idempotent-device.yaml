@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GRANT-REDEEM-IDEMPOTENT-DEVICE, module: src/ux-sim/sim-world/supervisors/grant-redeem-idempotent-device.ts }

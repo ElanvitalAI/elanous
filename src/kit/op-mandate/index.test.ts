@@ -158,7 +158,9 @@ test('U1: synthetic overload sample in a test-universe root → the tick row rec
     }
     const row = await runCeoTick({ root, nowMs: Date.now(), version: '0.4.10', mandate: m,
       ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }), loadPerCpu: () => 2.7,
-        hqCauses: (mm) => groupLoadCauses(mm.hq_overload, [{ pcpu: 300, cmd: 'bun run test:deterministic' }, { pcpu: 220, cmd: '/usr/local/bin/eln --name tc' }], [{ seat: 'OP', count: 170 }]) },
+        // a stalled hand TUI (the screen stopped) is a cause · its CPU counts only because of that evidence
+        hqCauses: (mm) => groupLoadCauses(mm.hq_overload, [{ pcpu: 300, cmd: 'bun run test:deterministic' }, { pid: 700, ppid: 1, pcpu: 220, cmd: '/usr/local/bin/eln --name tc' }], [{ seat: 'OP', count: 170 }],
+          [{ seat: 'HAND-09', pid: 700, kind: 'eln', stalled: true, working: false, idleMin: 30 }]) },
       door: (a) => { sent.push(a.join(' ')); return { rc: 0, out: 'ok' }; } });
     expect(row.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP', 'tests-gates:GATE-DESK', 'hand-tuis:RUN-DOCTOR']);
     expect(sent.length).toBe(3);

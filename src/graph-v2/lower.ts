@@ -1,9 +1,10 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseGraphTemplateYaml, type GraphExtensionMap, type GraphNodeSpec, type GraphTemplateSpec, type GraphV2Declaration } from '../self-implement/graph-yaml.js';
 import { graphVersionHash } from '../self-implement/graph-yaml.js';
 import { HARNESS_CORE_KINDS, getNodeKind } from '../graph-kinds/registry.js';
-import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
+import { UnitNotFoundError, createGraphUnitResolver, type ResolvedGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { resolveHandRuntimeHandler } from './hand-runtime-selection.js';
 import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
 import {
@@ -149,9 +150,30 @@ export function evaluateGraphV2LoopStopWhen(
   return unknown ? 'unknown' : 'continue';
 }
 
-function inferredUnitStepLimit(call: string): number | undefined {
+// GRAPH-V2-UNIT-LOOKUP-ROOT — lowering looks units up from the package's own graphs/ and plugins/ trees (then the
+// runner's shared graphs/units and the config dir), never from the process cwd: a daemon started at the repository root
+// used to index the whole checkout on every call (~13s per import scene) and a daemon started elsewhere saw other units.
+const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const LOWER_UNIT_ANCHORS = [join(PACKAGE_ROOT, 'graphs', 'graph-v2-lower.yaml'), join(PACKAGE_ROOT, 'plugins', 'graph-v2-lower.yaml')];
+
+type LowerUnitResolver = (call: string) => ResolvedGraphUnit;
+
+/** One resolver per lowering: each unit directory is indexed at most once while a graph is lowered. */
+function lowerUnitResolver(): LowerUnitResolver {
+  const resolve = createGraphUnitResolver();
+  return (call) => {
+    let missing: unknown;
+    for (const anchor of LOWER_UNIT_ANCHORS) {
+      try { return resolve(call, anchor); }
+      catch (error) { if (!(error instanceof UnitNotFoundError)) throw error; missing = error; }
+    }
+    throw missing;
+  };
+}
+
+function inferredUnitStepLimit(call: string, resolveUnit: LowerUnitResolver): number | undefined {
   try {
-    const unit = resolveGraphUnit(call, join(process.cwd(), 'graph-v2-lower.yaml'));
+    const unit = resolveUnit(call);
     if (unit.template.allowance?.innerSteps) return unit.template.allowance.innerSteps;
     const upperBound = unit.template.nodes.reduce((sum, node) => sum + node.maxVisits *
       (node.kind === 'subgraph' ? (node.budget?.innerSteps ?? 1) : 1), 0);
@@ -311,6 +333,7 @@ function lowerStaticMaps(template: GraphTemplateSpec, specs: readonly StaticMapS
 
 export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}): LowerGraphV2Result {
   const label = options.label ?? '<graph-v2>';
+  const resolveUnit = lowerUnitResolver();
   const errors: GraphV2Issue[] = [];
   const warnings: GraphV2Issue[] = [];
   const vocabSnapshot = options.vocabSnapshot;
@@ -396,7 +419,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       errors.push({ path: `${path}/id`, message: 'node.id 는 유효한 id 여야 한다' }); continue;
     }
     const ext = parseExt(combineExt(`${path}/ext`, errors, parseExt(node.ext, `${path}/ext`, errors),
-      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'ext',
+      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'ext',
         ...(record(node.input)?.memoryScope === undefined ? [] : ['input'])])), `${path}/ext`, errors);
     nodeExtById.set(node.id, ext);
     const map = record(node.map);
@@ -438,6 +461,14 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     const post = node.post === undefined ? undefined : list(node.post);
     if (node.post !== undefined && !post) errors.push({ path: `${path}/post`, message: 'post 는 비어 있지 않은 조건 문자열 목록이어야 한다' });
     nodePostById.set(node.id, post);
+    let connectorSecrets: Record<string, string> | undefined;
+    if (node.connectors !== undefined) {
+      if (!Array.isArray(node.connectors) || node.connectors.some(name => typeof name !== 'string' || !/^[a-z][a-z0-9_]*$/.test(name)) || node.secrets !== undefined) {
+        errors.push({ path: `${path}/connectors`, message: 'connectors must contain only connector names and cannot be combined with secrets' });
+      } else {
+        connectorSecrets = Object.fromEntries(node.connectors.map((name: string) => [name, name]));
+      }
+    }
     const withPayload = record(node.with);
     if (node.with !== undefined && !withPayload) errors.push({ path: `${path}/with`, message: 'with 는 맵이어야 한다' });
     const inputDeclaration = record(node.input);
@@ -593,7 +624,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
         ? {} : { context: mergeProviderContext(withPayload?.context, mergeContextExt(bundleExt, graphExt, ext, undefined, loopExt, policyExt), `${path}/with/context`, errors) }),
     };
     const maxVisits = Number.isSafeInteger(node.max_visits) && (node.max_visits as number) >= 1 ? node.max_visits as number : 1;
-    const callStepLimit = loweredCall ? (nodeBudget?.inner_steps as number | undefined) ?? inferredUnitStepLimit(loweredCall) : undefined;
+    const callStepLimit = loweredCall ? (nodeBudget?.inner_steps as number | undefined) ?? inferredUnitStepLimit(loweredCall, resolveUnit) : undefined;
     if (loweredCall && callStepLimit === undefined) errors.push({ path: `${path}/budget/inner_steps`, message: '해결할 수 없는 unit call 은 v2 budget.inner_steps 를 명시해야 한다' });
     const contract = record(node.contract);
     if (node.contract !== undefined && !contract) errors.push({ path: `${path}/contract`, message: 'contract 는 맵이어야 한다' });
@@ -602,7 +633,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       ...((memoryAction || node.memory !== undefined) ? { memory: { ...(record(node.memory) ?? {}), ...(memoryAction || type === 'prompt' ? { action: memoryAction ?? 'read' } : {}) } } : {}),
       ...(typeof node.call_entry === 'string' ? { call_entry: node.call_entry } : {}),
       ...(node.hitl === undefined ? {} : { hitl: node.hitl }),
-      ...(node.secrets === undefined ? {} : { secrets: node.secrets }),
+      ...(connectorSecrets ? { secrets: connectorSecrets } : node.secrets === undefined ? {} : { secrets: node.secrets }),
       ...(loweredCall ? { call: loweredCall, budget: { inner_steps: callStepLimit ?? 1 },
         contract: contract ?? {
           inputs: dynVerb ? [...dynVerb.contract.inputs] : ['ask', 'context', 'prior'],
@@ -707,7 +738,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   const base = parsed.template;
   for (const node of base.nodes.filter(candidate => candidate.kind === 'subgraph' && candidate.call)) {
     try {
-      const unit = resolveGraphUnit(node.call!, join(process.cwd(), 'graph-v2-lower.yaml'));
+      const unit = resolveUnit(node.call!);
       const edge = base.edges.find(candidate => candidate.from === node.nodeId && candidate.on === 'outcome');
       const expectedExits = [...(unit.template.unit?.exits ?? [])].sort();
       const optional = node.input && typeof node.input === 'object' && !Array.isArray(node.input)

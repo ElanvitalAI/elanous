@@ -42,8 +42,10 @@ budget:
 # latest-refresh fetches origin/main + open PR heads (+refs/pull/<N>/head:refs/remotes/origin/pr/<N>) via git (API 0).
 local_git_latest:
   refresh_interval_sec: 120   # latest-refresh cadence (2 min)
-  stale_max_sec: 600          # older than this or last fetch failed → refuse fresh latest judgment, record reason + recovery
+  stale_max_sec: 600          # maximum age of successful refs, including after a batch timeout
   fetch_timeout_sec: 60       # per-fetch git timeout
+  retry_batch_size: 32        # maximum PR refs per timeout retry fetch
+  retry_timeout_sec: 120      # shared deadline for all smaller retry batches
   pr_ref_prefix: refs/remotes/origin/pr
 
 # Reserved lanes: an actor listed here (or a run of a listed graph — the graph runner stamps ELANOUS_ACTOR=graph:<id>/<runId> on

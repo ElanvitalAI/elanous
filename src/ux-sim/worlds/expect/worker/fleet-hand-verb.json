@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/HETERO-M1-VERB-ON-HAND-TAB-5": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The fleet collects the pregate verb result from a graph run driven by a verified hand turn, with no ELS requests."
+    }
+  }
+}

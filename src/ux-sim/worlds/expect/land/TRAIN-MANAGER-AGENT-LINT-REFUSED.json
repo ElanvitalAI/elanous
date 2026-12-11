@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-MANAGER-AGENT-LINT-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "train-manager agent.yaml and regenerated goal.yaml are in parity (lintSupervisor parity: true ok, all 18 shipped loop agents clean), runAgentLintGate passes on clean/unwatched/inherited changes and fails on drifted goal.yaml until regenerated, and supervisorTick runs clean without raising agent-yaml-refused incidents."
+    }
+  }
+}

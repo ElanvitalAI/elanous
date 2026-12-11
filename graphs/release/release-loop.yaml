@@ -104,6 +104,10 @@ nodes:
   - { node_id: docs-land, kind: git, recipe: 'cmd:docs-land', max_visits: 1, needs: [traffic-npm-published], resource_locks: [main-write] }
   - { node_id: release-post-publish-join, kind: gate, recipe: none, max_visits: 1, needs: [docs-land, version-dev-bump] }
   - { node_id: verify, kind: gate, recipe: 'cmd:verify', max_visits: 1, notify: { on: [ok, fail] } }
+  # Desktop artifacts come from the prepared release cut. Failures retain receipts and restore traffic.
+  - { node_id: desktop-build, kind: gate, recipe: 'cmd:desktop-build', max_visits: 1 }
+  - { node_id: desktop-assets-upload, kind: gate, recipe: 'cmd:desktop-assets-upload', max_visits: 1 }
+  - { node_id: desktop-feed-release, kind: gate, recipe: 'cmd:desktop-feed-release', max_visits: 1 }
   - { node_id: traffic-verify-complete, kind: gate, recipe: 'cmd:traffic-verify-complete', max_visits: 1 }
   - { node_id: pwa-formal-update, kind: gate, recipe: 'cmd:pwa-formal-update', max_visits: 1, notify: { on: [fail] } }
   - { node_id: vault-note, kind: gate, recipe: 'cmd:vault-note', max_visits: 1 }
@@ -177,7 +181,10 @@ edges:
   - from: traffic-npm-published
     on: outcome
   - { from: release-post-publish-join, on: outcome, map: { ok: verify, fail: traffic-failed-restore, error: traffic-failed-restore } }
-  - { from: verify, on: outcome, map: { ok: traffic-verify-complete, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: verify, on: outcome, map: { ok: desktop-build, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: desktop-build, on: outcome, map: { ok: desktop-assets-upload, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: desktop-assets-upload, on: outcome, map: { ok: desktop-feed-release, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: desktop-feed-release, on: outcome, map: { ok: traffic-verify-complete, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: traffic-verify-complete, on: outcome, map: { ok: pwa-formal-update, fail: pwa-formal-update, error: pwa-formal-update } }
   - { from: pwa-formal-update, on: outcome, map: { ok: vault-note, fail: traffic-failed-restore, error: traffic-failed-restore } }
   # Warning-only: vault note and release story failures after publication never block operational upgrades.

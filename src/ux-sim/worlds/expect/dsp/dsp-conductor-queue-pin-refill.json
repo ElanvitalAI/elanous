@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/DSP-CONDUCTOR-QUEUE-PIN-REFILL": {
+      "expect": "green",
+      "greenSince": "2026-12-11 (DSP-CONDUCTOR-QUEUE-PIN-REFILL)",
+      "reason": "Queue below the supply line refills with pinned goals (CONTRACT · one per file group · landed/open-PR cells excluded) · pathless cells go through the pin node · queue at the line refills 0. · ladder: high/medium short → LLM pin promotion (origin/main checked) → medium · refused/unanswered → low brief (≤ cap) · ladder off = exhausted 0 · GLM authoring route refused."
+    }
+  }
+}

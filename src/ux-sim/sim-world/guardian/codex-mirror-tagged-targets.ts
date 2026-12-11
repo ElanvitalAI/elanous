@@ -27,7 +27,8 @@ export function runCodexMirrorTaggedTargetsScene(
   universeRoot: string,
   seed: number,
 ): CodexMirrorTaggedTargetsObservation {
-  const schema = loadHostTagSchema();
+  const liveSchema = loadHostTagSchema();
+  const schema = { ...liveSchema, topics: { ...liveSchema.topics, 'codex-mirror': { ...liveSchema.topics['codex-mirror']!, select: 'role:codex-mirror' } } };
   const stateRoot = mkdtempSync(join(universeRoot, `codex-mirror-s${seed}-`));
   const pushed: string[] = [];
   const hosts = {
@@ -39,6 +40,7 @@ export function runCodexMirrorTaggedTargetsScene(
   };
   const facts = resolveFacts({
     actors: null,
+    ledger: null,
     policy: { hosts } as never,
     tagSchema: schema,
     hqHost: 'mirror-hq',

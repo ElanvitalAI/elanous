@@ -66,6 +66,11 @@ export interface RepairPolicy {
   readonly parallel: number;
   /** kit/resource-facts route purpose of the hosts that run the focused tests (HQ never · heavy). */
   readonly focusedRoute: string;
+  /** SMART-MERGE-REMOTE: where a repair (worktree merge ⊕ ladder ⊕ focused ⊕ push) runs — `remote` = the whole `land repair one`
+   *  on a room host of `focusedRoute` over ssh (that host's checkout · its own GitHub credential pushes) · `hq` = here (old rule). */
+  readonly mergeOn?: 'hq' | 'remote';
+  /** repairs at once when they run on room hosts (the HQ only waits on ssh) · absent = `parallel`. */
+  readonly parallelRemote?: number;
   /** «repaired → waiting for a land slot» over land slot cap × this → one case to the guardian (land_slot_wait_p50). */
   readonly landWaitAlarmPerCap: number;
   /** Registry files merged by key (policy.yaml `registry_files.paths`) — settled in pre-sort when `registryListKeys` is active. */
@@ -140,6 +145,8 @@ export function parseRepairPolicy(text: string): RepairPolicy | null {
     const registryListKeys = Array.isArray(rf?.list_keys) ? rf.list_keys.map(String).filter(Boolean) : undefined;
     return { refusalsMin, refusalsMinByClass, windowH, staleBehind, perTickMax, maxFailures, needsRebuildAfter, takeMain, mainDeletionWins, mainWinsKeys, generators, fix,
       parallel, landWaitAlarmPerCap, focusedRoute: r.focused_route.trim(),
+      ...(r.merge_on === 'remote' || r.merge_on === 'hq' ? { mergeOn: r.merge_on } : {}),
+      ...(posInt(r.parallel_remote) ? { parallelRemote: posInt(r.parallel_remote)! } : {}),
       reworkOwnerFallback: typeof r.rework_owner_fallback === 'string' && r.rework_owner_fallback.trim() ? r.rework_owner_fallback.trim() : 'DSP',
       ...(registryPaths ? { registryPaths } : {}),
       ...(registryListKeys ? { registryListKeys } : {}) };
@@ -454,6 +461,7 @@ export function selectTargets(o: {
   const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight' && !/STOP preflight rc=2\b/.test(r.why ?? '')).map(r => `${r.pr}@${r.head}`));
   const all: Target[] = [];
   const fleetClaimed: FleetClaimedPr[] = [];
+  const selectedPrs = new Set<number>();
   for (const p of o.prs) {
     // only PRs onto main: a stacked / release-branch PR must never get a main merge pushed into it
     if (!p.branch || p.crossRepo || (p.base !== undefined && p.base !== 'main')) continue;
@@ -475,6 +483,8 @@ export function selectTargets(o: {
     const stale = behind !== null && behind >= o.policy.staleBehind;
     const freshness = o.freshness?.has(k);
     if (!refusedEnough && !triage && !stale && !freshness) continue;
+    if (selectedPrs.has(p.number)) continue;
+    selectedPrs.add(p.number);
     const activeClaim = claimed?.get(p.number);
     if (activeClaim) {
       fleetClaimed.push({ pr: p.number, head: p.head, seat: activeClaim.seat, why: `fleet-claimed ${activeClaim.seat}` });
@@ -637,6 +647,24 @@ export function remoteFocused(hosts: readonly string[], run: RemoteFocusedRun): 
     }
     return { ok: false, transient: true, why: hosts.length ? `no remote host ran the focused tests (${tried.join(' · ')})` : 'no remote host under the guardian headroom' };
   };
+}
+/**
+ * SMART-MERGE-REMOTE (대표 «무거운 일은 모두 수출» · 12-10 08:2x KST HQ load 47–52 with 6 HQ worktree merges at once): where the i-th
+ * repair of a tick runs. `capable` = room hosts whose installed `land repair one` answers `--here` (probed once per run) · none
+ * capable, or the policy says `hq` → the HQ (the old rule, `parallel` at once) · else round robin over the capable hosts and the
+ * run's concurrency is `parallelRemote`. Pure.
+ */
+export function repairPlacement(policy: Pick<RepairPolicy, 'mergeOn' | 'parallel' | 'parallelRemote'>, capable: readonly string[]):
+  { where: 'hq'; parallel: number; host: (i: number) => null } | { where: 'remote'; parallel: number; host: (i: number) => string } {
+  if (policy.mergeOn !== 'remote' || !capable.length) return { where: 'hq', parallel: policy.parallel, host: () => null };
+  const hosts = [...capable];
+  return { where: 'remote', parallel: policy.parallelRemote ?? policy.parallel, host: (i) => hosts[i % hosts.length]! };
+}
+/** The ssh argv that runs one repair on `host` in its checkout (`dir` · `~`-relative) — the child prints one RepairOutcome line. */
+export function remoteRepairArgv(host: string, dir: string, seat: string, args: readonly string[], connectTimeoutSec: number): string[] {
+  const q = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
+  const cmd = `cd ${q(dir)} && ELANOUS_TRACK=${q(seat)} elanous ${args.map(q).join(' ')}`;
+  return ['ssh', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeoutSec}`, host, `zsh -lc ${q(cmd)}`];
 }
 /** Rotate the host order per repair so the parallel repairs of a tick spread over the hosts (the i-th repair starts at host i). */
 export const hostOrderFor = (hosts: readonly string[], i: number): string[] =>

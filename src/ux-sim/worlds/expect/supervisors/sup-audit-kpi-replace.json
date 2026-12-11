@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-AUDIT-KPI-REPLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-11 SUP-AUDIT-KPI-REPLACE (this PR)",
+      "reason": "S1 BRD busy but red 42h ⊕ OP 대행 3 ⊕ tick 25% ⊕ overdue 1 → old verdict «정상» · new «아픔» ⊕ owner card · DSP same-target repeats → «행동 효과 없음» · lessons no longer score · S2 refused outcome raise («ledger busy») → raise-failure row ⊕ owner mail ⊕ auditor fact line"
+    }
+  }
+}

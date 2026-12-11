@@ -229,7 +229,7 @@ describe('GraphEditorPalette', () => {
       await act(async () => { root = create(<NexusProvider client={client} queryClient={queryClient}><GraphEditor /></NexusProvider>); });
       expect(root!.root.findAllByType(ReactFlow)).toHaveLength(1);
       const buttons = root!.root.findAllByType('button');
-      await act(async () => { buttons.find((button) => button.children.includes('워크플로 목록'))!.props.onClick(); });
+      await act(async () => { buttons.find((button) => button.children.includes('위브 목록'))!.props.onClick(); });
       expect(root!.root.findAllByType(WorkflowsPanel)).toHaveLength(1);
       expect(root!.root.findAllByType(GraphWizardEntry)).toHaveLength(1);
       await act(async () => { root!.root.findAllByType('button').find((button) => button.children.includes('실행 그래프 목록'))!.props.onClick(); });

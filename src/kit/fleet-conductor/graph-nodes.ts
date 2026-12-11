@@ -38,10 +38,14 @@ import { parse as parseYaml } from 'yaml';
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
 import { missionDoorFor, relayPreparationFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
 import { fleetBoards } from './release-line.js';
+import { checkpointPass, emptyCheckpointState, liveFetchCheckpoints, liveSeedResume, pruneCheckpoints, resumeFor, resumeGoalText, type CheckpointRow, type CheckpointState, type PulledRef } from './spot-checkpoint-hq.js';
+import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
+import { hostPathAbsolute } from '../../worker/host-layout.js';
+import { contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
   briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
-  pregateVerdict, routeCandidate, shipBranchOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
+  pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
 } from './index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -131,6 +135,12 @@ export interface ConductorPorts {
   runEnded?(runId: string): boolean;
   /** wall clock in ms (the ship budget) · absent = Date.now */
   clock?(): number;
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: fetch a host's checkpoint refs into HQ's store · absent = this world keeps no checkpoint */
+  fetchCheckpoints?(host: string): { ok: true; refs: readonly PulledRef[] } | { ok: false; detail: string };
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: push a checkpoint commit from HQ's store into a host's fleet checkout · absent = no resume */
+  seedResume?(host: string, ck: CheckpointRow): { ok: true; ref: string } | { ok: false; detail: string };
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: the host has a going-away fact now (guardian-spot-watch) · absent = none */
+  goingAway?(host: string): boolean;
 }
 export interface ConductorDeps {
   readonly now: Date;
@@ -140,6 +150,8 @@ export interface ConductorDeps {
   readonly runId: string;
   readonly policy: FleetConductorPolicy;
   readonly ports: ConductorPorts;
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: graphs/policies/spot-checkpoint.yaml · absent = no checkpoint pull and no resume */
+  readonly checkpoint?: SpotCheckpointPolicy;
 }
 
 // ── ledger ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -152,14 +164,22 @@ export interface GoalRow {
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
   askRunId?: string; askHost?: string; base?: string; seat?: string; correlation?: string;
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: the checkpoint this goal's last placement resumed from (host lost mid-work) */
+  resumedFrom?: { host: string; head: string; ref: string; at: string };
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: re-places after a host fault (never counted in `attempts`) · the revive's undo note */
   /** FLEET-DECOMPOSE-FLEET-FAILURES: the one extra placement a spent goal got to be split by the host's goal-decompose graph */
   splitTried?: string;
   infraRequeues?: number; revived?: { at: string; attempts: number; cls: string | null; host: string | null };
   failureHistory?: string[] | null; failureHistoryComplete?: boolean;
+  /** FLEET-CONDUCTOR-PIN-AND-MISSION-RESULT: the goal's pinned target files (DSP supply-refill writes them) — carried into the
+   *  batch goals row so `eln fleet batch` sees the pin (lanes · «launched as is (listed files)» · test-file lint) */
+  files?: string[];
+  /** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the cell's goal-contract@1 (read from the board) — the write node embeds it as ## CONTRACT */
+  contract?: GoalContract;
 }
 export function batchGoalFromRow(g: GoalRow, text: string, pr: number | null): BatchGoalRow {
-  return { id: g.id, goal: text, files: [], ...(g.askRunId ? {} : { cellId: g.id }),
+  const files = Array.isArray(g.files) ? g.files.filter((f): f is string => typeof f === 'string' && f.trim() !== '') : [];
+  return { id: g.id, goal: text, files, ...(g.askRunId ? {} : { cellId: g.id }),
     ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}),
     ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId ? { askRunId: g.askRunId } : {}), ...(pr ? { pr } : {}) };
 }
@@ -169,6 +189,8 @@ export interface CapsuleBrain { route: string; payer: string }
 export interface BatchRow extends ExecutionBatch { id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean; brain?: CapsuleBrain;
   /** FLEET-BATCH-LIVENESS: consecutive harvest ticks the host did not answer (reset by any answer) */
   silentTicks?: number;
+  /** SPOT-WORK-CHECKPOINT-TO-HQ: when the batch was called lost (the checkpoint pull keeps trying its host a little longer) */
+  lostAt?: string;
   missionDoor?: Exclude<MissionDoor, 'none'>;
   missionId?: string; lastReplyAt?: string; repairHeads?: Record<string, string>;
 }
@@ -311,6 +333,26 @@ function hostIsHot(d: ConductorDeps, host: string): boolean {
   return typeof load === 'number' && load >= d.policy.placement.hostLoadPerCpuMax;
 }
 
+/** FLEET-HOST-MULTI-BATCH (OP 12-11: one placed batch made a 32-core host «busy» — 1 goal per 20 min with 11 slots free): how many
+ *  batches this host runs at once — min(placement.host_batches_max, ⌊ncpu ÷ host_cores_per_batch⌋), at least 1 · an unmeasured
+ *  host keeps the old one batch · `left` = cap − batches placed there now. */
+export function hostBatchRoom(d: ConductorDeps, l: Pick<Ledger, 'batches'>, host: string): { cap: number; placed: number; left: number } {
+  const p = d.policy.placement;
+  let cpus: number | null = null;
+  try { cpus = d.ports.batchHost?.(host)?.cpus ?? null; } catch { cpus = null; }
+  const cap = typeof cpus === 'number' && cpus > 0 ? Math.min(p.hostBatchesMax, Math.max(1, Math.floor(cpus / p.hostCoresPerBatch))) : 1;
+  const placed = Object.values(l.batches).filter(b => b.state === 'placed' && b.host === host).length;
+  return { cap, placed, left: Math.max(0, cap - placed) };
+}
+/** Why a host takes no new batch now (null = it can): no batch room left · hot while unmeasured · hot with a batch already running
+ *  (a second batch never eats the gate room — FLEET-GATE-ROOM). */
+function batchRoomExcluded(d: ConductorDeps, room: { placed: number; left: number }, limitedBy: string, host: string): string | null {
+  if (room.left <= 0) return 'busy';
+  if (limitedBy === 'unmeasured' && hostIsHot(d, host)) return 'hot (unmeasured)';
+  if (room.placed > 0 && hostIsHot(d, host)) return 'hot (batch running)';
+  return null;
+}
+
 export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const lock = takeLock(d);
   if (!lock.ok) return { outcome: 'busy', holder: lock.holder, ageMin: lock.ageMin };
@@ -318,13 +360,13 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const taken = new Set(Object.keys(l.goals));
   // Capacity follows the free hosts’ batch slots, cut to the hourly land deficit.
   const placedBatches = Object.values(l.batches).filter(b => b.state === 'placed');
-  const busy = new Set(placedBatches.map(b => b.host));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host held after a host fault has no room
   const hosts = d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h));
-  const allCapacity = hosts.map(h => hostBatchCapacity(d, h));
-  const hostCapacity = allCapacity.filter(row => !busy.has(row.host) && (row.limitedBy !== 'unmeasured' || !hostIsHot(d, row.host)));
-  // observation: every target host's slot reading, and why a host takes no batch this tick (busy · held · hot while unmeasured)
-  const excludedWhy = (row: { host: string; limitedBy: string }): string | null => busy.has(row.host) ? 'busy' : row.limitedBy === 'unmeasured' && hostIsHot(d, row.host) ? 'hot (unmeasured)' : null;
+  const allCapacity = hosts.map(h => ({ ...hostBatchCapacity(d, h), batches: hostBatchRoom(d, l, h) }));
+  // observation: every target host's slot reading, and why a host takes no batch this tick (no batch room · held · hot)
+  const excludedWhy = (row: { host: string; limitedBy: string; batches: { placed: number; left: number } }): string | null => batchRoomExcluded(d, row.batches, row.limitedBy, row.host);
+  const hostCapacity = allCapacity.filter(row => excludedWhy(row) === null);
+  const full = allCapacity.filter(row => row.batches.left <= 0).map(row => row.host);
   const hostRows = [...allCapacity.map(row => { const why = excludedWhy(row); return why ? { ...row, excluded: why } : row; }),
     ...d.ports.hosts(d.policy.placement.purpose).filter(h => held.has(h)).map(host => ({ ...hostBatchCapacity(d, host), excluded: 'held' }))];
   const freeHosts = hostCapacity.filter(row => row.slots > 0).length;
@@ -337,7 +379,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   // is ⊕ one capacity ask on the spot path when no hand host is free under the land target
   const queuedFeatures = waiting.filter(g => !isRepairKind(g.kind, d.policy)).length;
   const fWant = featureWant({ deficit: cap.deficit, hostSlots: allCapacity.map(h => h.slots), queuedFeatures }, d.policy);
-  const why = roomWhy({ hosts, busy: placedBatches.map(b => ({ host: b.host, batch: b.id, at: b.at })), queued, room: cap.room }, d.policy, d.now);
+  const why = roomWhy({ hosts, busy: placedBatches.map(b => ({ host: b.host, batch: b.id, at: b.at })), queued, room: cap.room, full }, d.policy, d.now);
   let ask: { extra: number; why: string; until: string; written: boolean } | null = null;
   const mine = capacityAskOf({ deficit: cap.deficit, freeHosts, waiting: queued, hostSlots: allCapacity.map(h => h.slots) }, d.policy, d.now);
   if (mine && d.ports.capacityAskWrite) {
@@ -357,17 +399,40 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const perBoard: Candidate[][] = [];
   const counts: Record<string, number> = {};
   const perBoardFeat: Candidate[][] = [];
-  if (cap.want > 0 || fWant > 0) {
+  let backfill = 0;
+  // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (terra r1): the boards are read also when a ledger goal still waits for its cell's contract
+  // (a routed goal · a retry card · a verified goal written without one) — a full queue must not keep them contractless
+  const needsContract = contractPending(d, l).length > 0;
+  if (cap.want > 0 || fWant > 0 || needsContract) {
     for (const v of versions) {   // every board is read: a P0 on a future board comes before a P1 on the working board
       let items: BoardRead;
       try { items = await d.ports.boardList(v); } catch (e) { items = { error: e instanceof Error ? e.message : String(e) }; }
       const err = boardError(items);
       if (err !== null || !Array.isArray(items)) { unreadable.push(v); errors[v] = (err ?? 'no items').slice(0, 300); perBoard.push([]); perBoardFeat.push([]); continue; }
+      backfill += backfillContracts(l, items, d.policy);
       const picked = pickCandidates(v, items, taken, d.policy, cap.want, d.now.getTime());
       const feats = pickCandidates(v, items.filter(x => !isRepairKind(kindOf(x.id, d.policy), d.policy)), taken, d.policy, fWant, d.now.getTime());
       counts[v] = picked.length;
       perBoard.push(picked); perBoardFeat.push(feats);
     }
+  }
+  // a verified goal written before the contract rode the goal text goes back to the write node (this tick) — never launched as is:
+  // with its cell's contract it is rewritten launchable · without one the verify node refuses it (one goal-rejected row)
+  const rewrite = contractPending(d, l).filter(g => g.status === 'verified');
+  for (const g of rewrite) {
+    if (g.askRunId) {
+      // a harness ask brings its own goal text (no cell to take a contract from) — refused here, before a slot and a launch (terra r2)
+      g.status = 'failed'; g.why = 'ask goal has no complete ## CONTRACT — the launch lint refuses it · add the contract to the goal and ask again';
+      try { appendRunLedgerEntry({ runId: g.askRunId, event: 'fleet-refused', data: { substrate: 'fleet', host: null, reason: g.why, next: 'add the contract and retry' } }, runLedgerDir(dirname(dirname(d.dir)))); }
+      catch { /* the run ledger is the ask's observation — the refusal stands in the conductor ledger and its event */ }
+      event(d, { kind: 'ask-refused', id: g.id, why: g.why });
+      continue;
+    }
+    g.status = 'routed'; g.why = 'rewritten: the goal text had no ## CONTRACT'; delete g.goal; delete g.brain;
+  }
+  if (backfill || rewrite.length) {
+    saveLedger(d, l);
+    event(d, { kind: 'contract-backfill', goals: backfill, ...(rewrite.length ? { rewritten: rewrite.map(g => g.id) } : {}) });
   }
   const general = mergeBoards(perBoard, d.policy, cap.want);
   const featIn = general.filter(c => !isRepairKind(c.kind, d.policy)).length;
@@ -380,6 +445,46 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   if (unreadable.length || errors.boards) event(d, { kind: 'board-unreadable', versions: unreadable, errors });
   if (candidates.length) return { outcome: 'candidates', candidates: candidates.map(c => `${c.id}@${c.version}`) };
   return { outcome: versions.length === 0 || (unreadable.length > 0 && unreadable.length === versions.length) ? 'error' : 'none', unreadable, want: cap.want };
+}
+
+/** The launch.log bytes a mission startup failure carries back (the refusal line, not the whole log). */
+const MISSION_LAUNCH_TAIL_BYTES = 600;
+/** A mission work dir's startup read (`failed` ⊕ the launch.log tail) → the failure summary · null = not a startup failure. */
+export function missionStartupFailure(raw: string): string | null {
+  if (raw !== 'failed' && !raw.startsWith('failed\n')) return null;
+  // the cause is the log's END (terra r1): keep the last bytes, never the head of a long log
+  const tail = raw.slice('failed'.length).trim().split('\n').map(x => x.trim()).filter(Boolean).join(' · ').slice(-MISSION_LAUNCH_TAIL_BYTES);
+  return tail ? `mission startup failed before receipt: ${tail}` : 'mission startup failed before receipt';
+}
+
+/** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: goals the ledger already holds (written before the conductor carried contracts) that are
+ *  still to be (re)written — routed · a card the autopsy may re-route — take their cell's contract from the board, so a re-route
+ *  writes a goal the launch lint accepts. Returns how many rows changed. */
+export function backfillContracts(l: Pick<Ledger, 'goals'>, items: readonly BoardItem[], p: FleetConductorPolicy): number {
+  const pending = new Set(contractPending({ policy: p }, l).map(g => g.id));
+  let n = 0;
+  for (const x of items) {
+    const g = l.goals[x.id];
+    if (!g || !pending.has(g.id)) continue;
+    const contract = cellContractOf(x);
+    if (contract) { g.contract = contract; n++; }
+  }
+  return n;
+}
+
+/** Ledger goals that still need their cell's contract: a verified goal whose text has no complete ## CONTRACT (a conductor goal
+ *  written before contracts → rewritten · a harness ask → refused) · and, with no `contract` on the row, a routed goal (the write
+ *  node is next) · a carded goal the autopsy retries (attempts left), or still `card` (not mailed yet). */
+export function contractPending(d: Pick<ConductorDeps, 'policy'>, l: Pick<Ledger, 'goals'>): GoalRow[] {
+  return Object.values(l.goals).filter(g => {
+    const contractless = !g.goal || 'error' in contractFromDocument(g.goal);
+    if (g.status === 'verified') return contractless;
+    if (g.askRunId) return false;
+    if (g.contract) return false;
+    if (g.status === 'routed' || g.status === 'card') return true;
+    return g.status === 'carded' && g.route === 'goal' && g.attempts < d.policy.placement.retryMax
+      && classifyEnvelope(g.summary ?? '', d.policy).action === 'retry';
+  });
 }
 
 // ── route (decision) ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -487,7 +592,7 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
   const save = (id: string, brain: string | null): void => {
     const l = readLedger(d); const g = l.goals[id];
     if (!g || g.status !== 'routed') return;
-    const cand: Candidate = { id: g.id, version: g.version, priority: g.priority, title: g.title, done: g.done, kind: g.kind, world: g.world };
+    const cand: Candidate = { id: g.id, version: g.version, priority: g.priority, title: g.title, done: g.done, kind: g.kind, world: g.world, ...(g.contract ? { contract: g.contract } : {}) };
     g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
     g.brain = brain && brain.trim() ? 'llm' : 'template';
     g.status = 'written';
@@ -675,7 +780,9 @@ const usesRelay = (b: BatchRow): boolean =>
   b.executionPath === 'mission' && (b.missionDoor === 'relay' || (!b.missionDoor && b.ship === true));
 
 function missionResult(summary: string, batch: BatchRow, goalId: string): ChildResult | null {
-  if (!usesRelay(batch)) return childResultOf(summary.trim().split('\n').at(-1)?.match(/^CHILD_RESULT .*/)?.[0] ?? '');
+  // FLEET-CONDUCTOR-PIN-AND-MISSION-RESULT: the last CHILD_RESULT line of the reply (a note after it no longer hides the PR —
+  // 12-11 #45328 came back «[#45328](url) · …» with no line and was carded unclassified)
+  if (!usesRelay(batch)) return childResultOf(summary.trim().split('\n').map(line => line.trim()).filter(line => /^CHILD_RESULT /.test(line)).at(-1) ?? '');
   // The worker writes the first line from HQ's verified receipt. SimKit evidence may follow in the model's answer.
   const receipt = /^https?:\/\/[^\s]+\/pull\/(\d+) · ([a-f0-9]{40})(?:\r?\n|$)/.exec(summary);
   return receipt ? childResultOf(`CHILD_RESULT ${goalId} pr=${receipt[1]} head=${receipt[2]}\n${summary}`) : null;
@@ -713,7 +820,11 @@ export function nodePlace(d: ConductorDeps): Out {
   // priority first (P0 from any board before P1), then oldest, then the order the read node merged them in (ledger order)
   const prio = (g: GoalRow): number => { const i = d.policy.board.priorities.indexOf(g.priority); return i < 0 ? d.policy.board.priorities.length : i; };
   let queue = Object.values(l.goals).filter(g => g.status === 'verified').sort((a, b) => prio(a) - prio(b) || a.at.localeCompare(b.at));
-  if (!queue.length) return { outcome: 'none', why: 'no verified goal' };
+  // SPOT-WORK-CHECKPOINT-TO-HQ: a goal just lost with its spot waits (≤ hq.resume_wait_min) for HQ's first pull after the loss, so
+  // the next host never starts from main while the spot's last checkpoint is still on its way
+  const waiting = d.checkpoint ? new Set(queue.filter(g => awaitsCheckpoint(d, l, g)).map(g => g.id)) : new Set<string>();
+  queue = queue.filter(g => !waiting.has(g.id));
+  if (!queue.length) return { outcome: 'none', why: waiting.size ? `${waiting.size} goal(s) wait for the lost spot's last checkpoint pull` : 'no verified goal' };
   const hosts = d.ports.hosts(d.policy.placement.purpose);
   const normalized = (h: string) => h.toLowerCase().split('.')[0];
   const unroutable = queue.filter(g => g.askRunId && (!g.askHost || !hosts.some(h => normalized(h) === normalized(g.askHost!) && d.ports.preemptible?.(h) !== true)));
@@ -728,19 +839,26 @@ export function nodePlace(d: ConductorDeps): Out {
     queue = queue.filter(g => g.status === 'verified');
     if (!queue.length) return { outcome: 'refused', why: unroutable.map(g => g.why).join(' · ') };
   }
-  const busy = new Set(Object.values(l.batches).filter(b => b.state === 'placed').map(b => b.host));
   const tried = new Set(queue.flatMap(g => g.triedHosts));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
-  // Measured slots already reserve gate cores. Keep the legacy load guard (FLEET-GATE-ROOM) only when those facts are unavailable.
-  const eligible = hosts.filter(h => !busy.has(h) && !held.has(h));
+  // FLEET-HOST-MULTI-BATCH: busy = no batch room left (hostBatchRoom), not «any batch placed». Measured slots already reserve gate
+  // cores; the load guard (FLEET-GATE-ROOM) holds an unmeasured host, and any host that already runs a batch.
+  const rooms = new Map(hosts.map(h => [h, hostBatchRoom(d, l, h)]));
+  const eligible = hosts.filter(h => rooms.get(h)!.left > 0 && !held.has(h));
   const capacities = new Map(eligible.map(host => [host, hostBatchCapacity(d, host)]));
-  const free = eligible.filter(h => capacities.get(h)!.slots > 0 && (capacities.get(h)!.limitedBy !== 'unmeasured' || !hostIsHot(d, h)));
+  const free = eligible.filter(h => capacities.get(h)!.slots > 0 && batchRoomExcluded(d, rooms.get(h)!, capacities.get(h)!.limitedBy, h) === null);
   if (!free.length && eligible.some(h => capacities.get(h)!.slots <= 0)) return { outcome: 'none', why: 'no host has available batch slots' };
   if (!free.length) return { outcome: 'none', why: eligible.length ? `every free host is hot (load/cpu ≥ ${d.policy.placement.hostLoadPerCpuMax}) — gate room kept` : `no free host for ${d.policy.placement.purpose}` };
-  // hosts these goals were not refused on come first (a refused batch moves on). Every free host takes one batch while verified
-  // goals are left (capacity follows the target — the read node already sized the queue); a launch that fails on one host moves
-  // the same batch to the next free host in the same tick — one host down never ends the placement.
-  const order = [...free.filter(h => !tried.has(h)), ...free.filter(h => tried.has(h))];
+  // hosts these goals were not refused on come first (a refused batch moves on). Every free host takes batches — up to its batch
+  // room, its measured goal slots shared across them — while verified goals are left (capacity follows the target — the read node
+  // already sized the queue); a launch that fails on one host moves the same goals to the next free host in the same tick — one
+  // host down never ends the placement.
+  // FLEET-PLACE-SPOT-ELIGIBLE-FIRST: offer spot-eligible goals to idle preemptible hosts before local hosts so local batch
+  // room stays open for local-only goals (land-repair, ask). Only idle spots (`placed === 0`) move ahead; a preemptible
+  // host already running a batch with remaining room stays in the remaining `byTried` resource-facts order.
+  const isIdleSpot = (h: string): boolean => d.ports.preemptible?.(h) === true && rooms.get(h)!.placed === 0;
+  const byTried = (list: readonly string[]): string[] => [...list.filter(h => !tried.has(h)), ...list.filter(h => tried.has(h))];
+  const order = [...byTried(free.filter(isIdleSpot)), ...byTried(free.filter(h => !isIdleSpot(h)))];
   let remaining = queue;
   const failed: Array<{ host: string; detail: string }> = [];
   const placed: Array<{ host: string; batch: string; goals: number }> = [];
@@ -766,9 +884,9 @@ export function nodePlace(d: ConductorDeps): Out {
   let relayPlaced = Object.values(l.batches).filter(b => b.state === 'placed' && usesRelay(b)).length;
   let quotaReported = false;
   const started = Date.now();
-  for (const host of order) {
-    if (!remaining.length) break;
-    if (Date.now() - started > d.policy.placement.placeBudgetSec * 1000) break;   // the next tick places the rest
+  // one batch on `host` with at most `budget` goals → the goals placed (0 = nothing more for this host this tick) · `stop` = the
+  // launch failed there (its goals move on to the next host)
+  const placeOne = (host: string, budget: number): { goals: number; stop?: true } => {
     const capsuleShips = d.ports.preemptible?.(host) === true;
     const hostClass: HostClass = capsuleShips ? 'spot' : 'local';
     // FLEET-SALVAGE-TO-REPAIR (12-06: 5/5 repair goals on spot capsules «the PR could not be read»): a repair works ON an open PR
@@ -776,7 +894,7 @@ export function nodePlace(d: ConductorDeps): Out {
     // HARNESS-ASK-FLEET: an ask goal runs alone, as a capsule, only on its planned (non-preemptible) host.
     const pool = remaining.filter(g => !g.askRunId || (!capsuleShips && !!g.askHost && normalized(g.askHost) === normalized(host)));
     const first = pool[0];
-    if (!first) continue;
+    if (!first) return { goals: 0 };
     const ask = !!first.askRunId;
     // The door probe decides native vs relay itself (missionDoorFor reads yield.mission_relay) — gating the probe on mission_relay
     // here would also hide an authenticated native hand on a preemptible worker (#43622 r9 review).
@@ -791,10 +909,10 @@ export function nodePlace(d: ConductorDeps): Out {
       dispatchPath(plan?.paths[hostClass][kind] ?? 'capsule', count(hostClass, kind) + extra, d.policy.yield.explorationShare);
     const eligibleGoals = pool.filter(g => !g.askRunId && (!capsuleShips || !isRepairKind(g.kind, d.policy) ||
       (decision?.door === 'native' && preferredPath(g.kind) === 'mission')));
-    const mixed = ask ? [first] : mixBatch(eligibleGoals, capacities.get(host)!.slots, g => !isRepairKind(g.kind, d.policy), d.policy);
+    const mixed = ask ? [first] : mixBatch(eligibleGoals, budget, g => !isRepairKind(g.kind, d.policy), d.policy);
     if (!mixed.length) {
       if (decision) rememberDoor(host, decision);
-      continue;
+      return { goals: 0 };
     }
     const goals: GoalRow[] = [];
     const explored: string[] = [];
@@ -843,6 +961,9 @@ export function nodePlace(d: ConductorDeps): Out {
       const baseline = pr && d.ports.prView?.(pr);
       if (baseline) repairHeads[g.id] = baseline.head;
     }
+    // SPOT-WORK-CHECKPOINT-TO-HQ: a goal placed again after its host was lost resumes from the checkpoint HQ pulled from that host —
+    // HQ pushes the commit into this host's fleet checkout and the goal text starts there (a failed seed = from main, as before)
+    const resumed = resumeTexts(d, goals, host);
     const pin = executionPath === 'capsule' ? d.ports.accountPin(host) : { account: null, why: 'mission runtime' };
     const env: Record<string, string> = { ...(pin.env ?? (pin.account ? { [d.policy.placement.account.env]: pin.account } : {})), ...(ship ? d.policy.ship.env : {}) };
     const batch: BatchRow = {
@@ -860,7 +981,7 @@ export function nodePlace(d: ConductorDeps): Out {
         reserve();
         saveLedger(d, l); // A process loss after dispatch leaves a recoverable host and receipt locator.
         const g = goals[0]!;
-        const text = ship ? shipGoalText(g.goal ?? '', d.policy) : g.goal ?? '';
+        const text = ship ? shipGoalText(resumed[g.id] ?? g.goal ?? '', d.policy) : resumed[g.id] ?? g.goal ?? '';
         const pr = repairPrOf(g.id, d.policy);
         const hand = pr
           ? `Repair PR #${pr}. This worktree starts at its PR head. Push the changed head to the actual PR head branch yourself and verify it before reporting.
@@ -869,14 +990,14 @@ export function nodePlace(d: ConductorDeps): Out {
           : '';
         const prompt = mission.agent === ACP_HQ_RELAY
           ? `${text}\n\nKeep all changes local. Do not push or run gh. HQ opens the PR and the mission worker records its receipt. Include test evidence in your reply and leave the PR number and head to the worker.\n`
-          : `${hand}${text}\n\nSubmit the result line as your final mission reply.\n`;
+          : `${hand}${text}\n\nEnd your final mission reply with this one line (the conductor reads only it): CHILD_RESULT ${g.id} pr=<PR number or none> head=<the PR head commit sha, 40 hex>\n`;
         const launched = d.ports.launchMission!(host, batchId, prompt, mission, pr);
         if (launched.ok) { batch.missionId = launched.id; r = { ok: true, detail: 'mission launched' }; }
         else r = launched;
       } else {
         r = d.ports.launch(host, batchId, goals.map(g => {
           const pr = repairPrOf(g.id, d.policy);
-          const text = g.goal ?? '';
+          const text = resumed[g.id] ?? g.goal ?? '';
           return { ...batchGoalFromRow(g, ship ? shipGoalText(text, d.policy) : text, pr),
             ...(!pr && (g.attempts > 0 || g.splitTried) ? { pastFailures: g.splitTried ? Math.max(g.attempts, d.policy.placement.retryMax) : g.attempts } : {}) };
         }), env);
@@ -902,7 +1023,7 @@ export function nodePlace(d: ConductorDeps): Out {
       if (infra) holdHost(d, l, host, `launch: ${infra}`);
       failed.push({ host, detail: r.detail.slice(0, 300) });
       event(d, { kind: 'launch-failed', host, batch: batchId, detail: r.detail.slice(0, 300), next: order[order.indexOf(host) + 1] ?? null });
-      continue;
+      return { goals: 0, stop: true };
     }
     reserve();
     if (missionDoor === 'relay') relayPlaced++;
@@ -912,6 +1033,21 @@ export function nodePlace(d: ConductorDeps): Out {
     saveLedger(d, l);
     event(d, { kind: 'placed', host, batch: batchId, executionPath, hostClass, missionDoor, missionId: batch.missionId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: pin.account, pinWhy: pin.why, ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
       ...(failed.length ? { after: failed.map(f => f.host) } : {}) });
+    return { goals: goals.length };
+  };
+  for (const host of order) {
+    // FLEET-HOST-MULTI-BATCH: up to the host's batch room this tick (a mission is one goal · a capsule batch takes the slots left);
+    // a second batch only while the host is not hot
+    let budget = capacities.get(host)!.slots;
+    for (let n = 0; n < rooms.get(host)!.left; n++) {
+      if (!remaining.length || budget <= 0) break;
+      if (Date.now() - started > d.policy.placement.placeBudgetSec * 1000) break;   // the next tick places the rest
+      if (n > 0 && hostIsHot(d, host)) break;
+      const r = placeOne(host, budget);
+      if (!r.goals) break;
+      budget -= r.goals;
+    }
+    if (!remaining.length) break;
   }
   saveLedger(d, l);
   if (placed.length) return { outcome: 'placed', host: placed[0]!.host, batch: placed[0]!.batch, goals: placed.reduce((n, p) => n + p.goals, 0), batches: placed, left: remaining.length, ...(failed.length ? { failed } : {}) };
@@ -936,6 +1072,76 @@ function queuePregate(d: ConductorDeps, l: Ledger, g: GoalRow, cr: ChildResult, 
   if (l.pregates[String(pr)]) return;
   l.pregates[String(pr)] = { pr, cell: cr.cell, world: cr.world, version: g.version, state: 'queued', tried: [], requeues: 0, at: d.now.toISOString() };
   queued.push(pr);
+}
+
+/** Register an externally launched ship-mode batch for the normal harvest path. The caller must supply
+ * the actual launch environment and goal metadata; never replace existing ledger rows. */
+export function registerManualShipBatch(d: ConductorDeps, input: {
+  id: string; host: string; env: Readonly<Record<string, string>>;
+  goals: readonly { id: string; title: string }[];
+}): boolean {
+  const required = Object.entries(d.policy.ship.env);
+  if (!input.id || !input.host || !input.goals.length || !required.length ||
+      !required.every(([key, value]) => input.env[key] === value) || d.ports.preemptible?.(input.host) !== true) return false;
+  const l = readLedger(d);
+  const ids = input.goals.map(g => g.id);
+  if (l.batches[input.id] || ids.some(id => !id || l.goals[id]) || new Set(ids).size !== ids.length) return false;
+  const at = d.now.toISOString();
+  l.batches[input.id] = { id: input.id, host: input.host, goals: ids, at, state: 'placed', account: null, ship: true };
+  for (const g of input.goals) l.goals[g.id] = { id: g.id, title: g.title, version: '', kind: 'implement', world: '', priority: '',
+    done: '', route: 'goal', why: 'manual ship batch', status: 'placed', attempts: 0, at, triedHosts: [], batch: input.id, host: input.host };
+  saveLedger(d, l);
+  event(d, { kind: 'manual-ship-registered', batch: input.id, host: input.host, goals: ids });
+  return true;
+}
+
+// ── checkpoint (SPOT-WORK-CHECKPOINT-TO-HQ) ─────────────────────────────────────────────────────────────────────────
+export const checkpointStatePath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'checkpoints.json');
+export const readCheckpointState = (d: Pick<ConductorDeps, 'dir'>): CheckpointState => {
+  const s = readJson<CheckpointState | null>(checkpointStatePath(d), null);
+  return s && typeof s === 'object' && s.hosts && s.goals ? s : emptyCheckpointState();
+};
+
+/** The pull tick (own trigger · every minute · no conductor lock: it reads ledger.json and writes only checkpoints.json). */
+export function nodeCheckpoint(d: ConductorDeps): Out {
+  if (!d.checkpoint || !d.ports.fetchCheckpoints) return { outcome: 'none', why: 'no checkpoint policy or port in this world' };
+  const l = readLedger(d);
+  const s = readCheckpointState(d);
+  const r = checkpointPass({ ledger: l, state: s, policy: d.checkpoint.hq, now: d.now,
+    ports: { fetchCheckpoints: d.ports.fetchCheckpoints, goingAway: h => d.ports.goingAway?.(h) === true, clock: d.ports.clock } });
+  const pruned = pruneCheckpoints(s, l);
+  writeJson(checkpointStatePath(d), s);
+  for (const e of r.events) event(d, e);
+  return { outcome: r.pulled.length || r.failed.length ? 'ok' : 'none', pulled: r.pulled, failed: r.failed, deferred: r.deferred,
+    checkpoints: r.events.filter(e => e.kind !== 'checkpoint-pull-failed').length, pruned };
+}
+
+/** A host-fault goal whose lost ship batch has not had a pull since it was lost, still inside hq.resume_wait_min. */
+function awaitsCheckpoint(d: ConductorDeps, l: Ledger, g: GoalRow): boolean {
+  if (!d.checkpoint || g.cls !== 'infra') return false;
+  const b = l.batches[g.batch ?? ''];
+  if (!b || b.state !== 'lost' || !b.ship || !b.lostAt || minutesSince(d.now, b.lostAt) >= d.checkpoint.hq.resumeWaitMin) return false;
+  const pulled = readCheckpointState(d).hosts[b.host]?.pulledAt;
+  const wait = !pulled || Date.parse(pulled) < Date.parse(b.lostAt);
+  if (wait) event(d, { kind: 'resume-wait', cell: g.id, host: b.host, lostAt: b.lostAt });
+  return wait;
+}
+
+/** goal id → the resumed goal text for the goals of one placement on `host` (a seed that fails is named and skipped). */
+function resumeTexts(d: ConductorDeps, goals: readonly GoalRow[], host: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!d.checkpoint || !d.ports.seedResume) return out;
+  const s = readCheckpointState(d);
+  for (const g of goals) {
+    const ck = resumeFor(s, g, host);
+    if (!ck) continue;
+    const seeded = d.ports.seedResume(host, ck);
+    if (!seeded.ok) { event(d, { kind: 'resume-seed-failed', cell: g.id, host, from: ck.host, head: ck.head, detail: seeded.detail.slice(0, 200) }); continue; }
+    out[g.id] = resumeGoalText(d.checkpoint.hq, ck, g.goal ?? '');
+    g.resumedFrom = { host: ck.host, head: ck.head, ref: seeded.ref, at: d.now.toISOString() };
+    event(d, { kind: 'resume-seeded', cell: g.id, host, from: ck.host, head: ck.head, ref: seeded.ref, reason: ck.reason });
+  }
+  return out;
 }
 
 // ── ship (SPOT-SHIP-VIA-HQ) ─────────────────────────────────────────────────────────────────────────────────────────
@@ -1020,7 +1226,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
     // FLEET-SPOT-IDLE-LOST-BATCH: the host left the placement purpose (a reclaimed spot) long ago — the batch is gone with it; its goals
     // are placed again without an attempt (a host fault) and the host is never read again
     if (live && !live.has(b.host) && minutesSince(d.now, b.at) > d.policy.placement.lostAfterMin) {
-      b.state = 'lost';
+      b.state = 'lost'; b.lostAt = d.now.toISOString();
       if (b.executionPath === 'mission') b.finishedAt = d.now.toISOString();
       for (const id of b.goals) { const g = l.goals[id]; if (g && g.status === 'placed' && g.batch === b.id) infraRequeue(d, l, g, b.host, 'host gone from placement'); }
       event(d, { kind: 'batch-lost', batch: b.id, host: b.host, ageMin: Math.round(minutesSince(d.now, b.at)) });
@@ -1049,14 +1255,16 @@ export function nodeHarvest(d: ConductorDeps): Out {
     // for lost_after_min 180): a host that does not answer placement.unreachable_ticks harvest ticks in a row loses the batch now
     if (text !== null && typeof text === 'object' && 'unreachable' in text) {
       b.silentTicks = (b.silentTicks ?? 0) + 1;
-      if (b.silentTicks < d.policy.placement.unreachableTicks) continue;
+      // SPOT-WORK-CHECKPOINT-TO-HQ: a silent host under a going-away fact is the reclaim itself — lost now (its checkpoint is on HQ)
+      const reclaimed = b.executionPath !== 'mission' && d.ports.goingAway?.(b.host) === true;
+      if (b.silentTicks < d.policy.placement.unreachableTicks && !reclaimed) continue;
       if (b.executionPath === 'mission') {
         if (b.silentTicks === d.policy.placement.unreachableTicks) {
           event(d, { kind: 'mission-unreachable', batch: b.id, host: b.host, why: text.unreachable.slice(0, 160) });
         }
         continue; // Keep its slot while the host is eligible and the hand may still be working.
       }
-      b.state = 'lost';
+      b.state = 'lost'; b.lostAt = d.now.toISOString();
       for (const id of b.goals) { const g = l.goals[id]; if (g && g.status === 'placed' && g.batch === b.id) infraRequeue(d, l, g, b.host, `host silent ${b.silentTicks} ticks`); }
       event(d, { kind: 'batch-lost', batch: b.id, host: b.host, ageMin: Math.round(minutesSince(d.now, b.at)), why: `unreachable ${b.silentTicks} ticks · ${text.unreachable.slice(0, 160)}` });
       continue;
@@ -1178,7 +1386,12 @@ export function nodeAutopsy(d: ConductorDeps): Out {
     if (c.action === 'repair' && c.pr && handToRepair(d, l, g, c.pr, c.cls)) { decided[g.id] = `${c.cls}→repair #${c.pr}`; continue; }
     // FLEET-DECOMPOSE-FLEET-FAILURES: the child's own «needs-decompose» verdict → the split placement now (never the same goal again)
     if (d.policy.autopsy.splitNow.includes(c.cls) && splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
-    if (c.action === 'retry' && g.attempts < d.policy.placement.retryMax) { g.attempts += 1; g.status = 'verified'; }
+    if (c.action === 'retry' && g.attempts < d.policy.placement.retryMax) {
+      g.attempts += 1;
+      // LAUNCH-REFUSED-REWRITE: the stored text was what the host refused — the write node writes it again (template ⊕ cell contract)
+      if (d.policy.autopsyRewriteOnRetry.includes(c.cls)) { g.status = 'routed'; delete g.goal; delete g.brain; }
+      else g.status = 'verified';
+    }
     else if (splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
     else if (c.action === 'retry' || c.action === 'human' || c.action === 'repair') { g.status = 'card'; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`; }
     else g.status = 'failed';   // organ (the row above is the evidence) · next (take the next goal)
@@ -1356,6 +1569,7 @@ export async function runConductorNode(command: string, d: ConductorDeps): Promi
     case 'notify': return nodeNotify(d);
     case 'report': return nodeReport(d);
     case 'revive-infra': return reviveInfraCarded(d);   // one-shot (not a graph node)
+    case 'checkpoint': return nodeCheckpoint(d);   // SPOT-WORK-CHECKPOINT-TO-HQ: its own trigger (graphs/triggers/spot-checkpoint.yaml)
     default: return { outcome: 'error', error: `unknown fleet-conductor node: ${command}` };
   }
 }
@@ -1464,6 +1678,19 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   const dir = join(stateRoot, 'loop-agents', 'fleet-conductor');
   const at = (t: string): string => t.replace('{seatState}', seatState);
   const pl = policy.placement;
+  let checkpoint: SpotCheckpointPolicy | undefined;
+  try { checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(REPO)); } catch { checkpoint = undefined; }   // no policy = no pull, no resume
+  let away: Set<string> | null = null;
+  const goingAwayHosts = (): Set<string> => {
+    if (away) return away;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { readGoingAwayFacts } = require('../../worker/fleet-pool-live.js') as typeof import('../../worker/fleet-pool-live.js');
+      const fp = parseYaml(readFileSync(join(REPO, 'graphs', 'policies', 'fleet-pool.yaml'), 'utf8')) as { preempt?: { going_away_dir?: string } };
+      away = new Set([...readGoingAwayFacts(join(seatState, fp.preempt?.going_away_dir ?? ''), Date.now()).keys()]);
+    } catch { away = new Set(); }
+    return away;
+  };
   const remote = (host: string, cmd: string, timeoutSec: number, input?: string) => {
     const [ssh, ...args] = sshArgvFor(pl.sshArgv, input !== undefined);
     return spawnSync(ssh!, [...args, host, cmd], { input, encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: timeoutSec * 1000 });
@@ -1687,13 +1914,17 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
 ${cmd}`, pl.readTimeoutSec);
       try {
         if (!missionIdValid(missionId)) {
-          const receipt = read(`if [ -s ${work}/receipt.json ]; then cat ${work}/receipt.json; elif [ -e ${work}/failed ]; then echo failed; elif [ -s ${work}/launch.pid ]; then
+          // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: a startup failure carries its launch.log tail (the launch lint's refusal · a git
+          // checkout race) so the autopsy classes can name it — «failed before receipt» alone was 27 unclassified cards on 12-11
+          const failed = `{ echo failed; tail -c ${MISSION_LAUNCH_TAIL_BYTES} ${work}/launch.log 2>/dev/null; }`;
+          const receipt = read(`if [ -s ${work}/receipt.json ]; then cat ${work}/receipt.json; elif [ -e ${work}/failed ]; then ${failed}; elif [ -s ${work}/launch.pid ]; then
             pid=$(cat ${work}/launch.pid)
-            case "$pid" in *[!0-9]*|'') ;; *) kill -0 "$pid" 2>/dev/null || { if [ -s ${work}/receipt.json ]; then cat ${work}/receipt.json; else echo failed; fi; } ;; esac
+            case "$pid" in *[!0-9]*|'') ;; *) kill -0 "$pid" 2>/dev/null || { if [ -s ${work}/receipt.json ]; then cat ${work}/receipt.json; else ${failed}; fi; } ;; esac
           fi`);
           if (receipt.status !== 0) return { unreachable: 'could not read mission receipt' };
           const raw = String(receipt.stdout).trim();
-          if (raw === 'failed') return { status: 'failed', summary: 'mission startup failed before receipt' };
+          const startup = missionStartupFailure(raw);
+          if (startup !== null) return { status: 'failed', summary: startup };
           if (!raw) return { status: 'running' };
           missionId = JSON.parse(raw).missionId;
           if (!missionIdValid(missionId)) return { status: 'failed', summary: 'invalid mission receipt' };
@@ -1793,8 +2024,15 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       const st = readJson<{ status?: string } | null>(join(stateRoot, 'graph-runs', 'fleet-conductor', `${runId}.json`), null)?.status;
       return st === 'done' || st === 'failed';
     },
+    // SPOT-WORK-CHECKPOINT-TO-HQ: HQ pulls a spot's checkpoint refs into its bare store and seeds a resume on the next host — both
+    // with HQ's own ssh alias (no credential on any worker) · the going-away facts are guardian-spot-watch's (fleet-pool.yaml dir)
+    ...(checkpoint ? {
+      fetchCheckpoints: (host: string) => liveFetchCheckpoints(host, { policy: checkpoint, storeAbs: hostPathAbsolute(checkpoint.hq.store), objectsFromAbs: at(checkpoint.hq.objectsFrom), remoteRepo: pl.remoteRepo }),
+      seedResume: (host: string, ck: CheckpointRow) => liveSeedResume(host, ck, { policy: checkpoint, storeAbs: hostPathAbsolute(checkpoint.hq.store), remoteRepo: pl.remoteRepo }),
+      goingAway: (host: string) => goingAwayHosts().has(host.toLowerCase().split('.')[0]!),
+    } : {}),
   };
-  return { now: new Date(), dir, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports };
+  return { now: new Date(), dir, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports, ...(checkpoint ? { checkpoint } : {}) };
 }
 
 if (import.meta.main) {

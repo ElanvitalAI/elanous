@@ -8,6 +8,7 @@ import {
 import { layeredPositions } from '@/lib/graph-edge-route';
 import { collapseGroups, GROUP_NODE_PREFIX, groupNames, groupOf, isGroupNodeId, type GroupedRunGraph } from './graph-groups';
 import type { RunStep } from '../../../../../src/self-implement/run-step-types';
+import { resolveNodeBodyBrain, setNodeBodyBrain, type BodyBrainChoice, type BodyBrainPolicy, type ElanPortsLike, type NodeBodyBrainView, type RoutedBrain } from '../workflows/node-body-brain';
 
 /** Read-only projection for the editor. The YAML source and its node positions never change when a unit is folded. */
 export function canvasGroupGraph(graph: CanvasGraph): GroupedRunGraph {
@@ -567,4 +568,24 @@ function groupedToCanvas(view: GroupedRunGraph, source: CanvasGraph): CanvasGrap
     ? Object.entries(edge.map).map(([outcome, to]) => ({ from: edge.from, to, outcome }))
     : [{ from: edge.from, to: edge.to ?? '', outcome: '' }]);
   return { graphId: source.graphId, entry: view.entry_node || null, terminals: view.terminal_nodes, nodes, edges };
+}
+
+/** CANVAS-NODE-BODY-BRAIN — the inspector's «몸·두뇌» fold for a v2 canvas node (its `with:` lives in `extra`, so it
+ *  round-trips through toYaml/fromYaml untouched). Node → Elan → policy; an Auto brain shows the pace router's answer. */
+export function canvasNodeBodyBrain(node: CanvasNode, ctx: { elan?: ElanPortsLike | null; policy?: BodyBrainPolicy | null; routed?: RoutedBrain | null } = {}): NodeBodyBrainView {
+  return resolveNodeBodyBrain({ node: node.extra ?? {}, ...ctx });
+}
+
+/** CANVAS-NODE-BODY-BRAIN — write the person's pick into the node's `with:` (Auto = key removed · empty `with:` dropped). */
+export function setCanvasNodeBodyBrain(graph: CanvasGraph, id: string, choice: BodyBrainChoice): CanvasGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      if (node.id !== id) return node;
+      const extra = setNodeBodyBrain({ ...(node.extra ?? {}) }, choice);
+      const out: CanvasNode = { ...node, extra };
+      if (!Object.keys(extra).length) delete out.extra;
+      return out;
+    }),
+  };
 }

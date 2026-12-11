@@ -47,9 +47,9 @@ test('read records per-host slots and the unmeasured reason; placement uses each
     const capacity = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')).capacity;
     expect(capacity.room).toBe(31);
     expect(capacity.hosts).toEqual([
-      { host: 'big', slots: 18, limitedBy: 'cpu' }, { host: 'spot', slots: 9, limitedBy: 'cpu' },
-      { host: 'small', slots: 1, limitedBy: 'cpu' },
-      { host: 'missing', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable' },
+      { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 0, left: 5 } }, { host: 'spot', slots: 9, limitedBy: 'cpu', batches: { cap: 3, placed: 0, left: 3 } },
+      { host: 'small', slots: 1, limitedBy: 'cpu', batches: { cap: 1, placed: 0, left: 1 } },
+      { host: 'missing', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', batches: { cap: 1, placed: 0, left: 1 } },
     ]);
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(Array.from({ length: 34 }, (_, i) => [`G-${i}`, goal(i, 'verified')])), batches: {}, pregates: {} }));
     nodePlace(d);
@@ -109,17 +109,19 @@ test('unknown total RAM still keeps the OS reserve — same slots as the host wi
   expect(unknown.limitedBy).toBe('ram');
 });
 
-test('capacity.hosts lists every target host — busy and held hosts carry why they take no batch', async () => {
+test('capacity.hosts lists every target host — busy (no batch room left) and held hosts carry why they take no batch', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'room-rows-'));
   try {
+    // FLEET-HOST-MULTI-BATCH: busy = the host's batch room (min(host_batches_max, ⌊32 ÷ host_cores_per_batch⌋) = 5) is used up
+    const full = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`b${i}`, { id: `b${i}`, host: 'big', goals: [], at: '2026-12-06T11:50:00Z', state: 'placed' }]));
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, pregates: {},
-      batches: { b1: { id: 'b1', host: 'big', goals: [], at: '2026-12-06T11:50:00Z', state: 'placed' } },
+      batches: full,
       hostHolds: { gone: { until: '2026-12-06T13:00:00Z', why: 'infra', at: '2026-12-06T11:00:00Z' } } }));
     const ports = { hosts: () => ['big', 'small', 'gone'], batchHost: (h: string) => hosts[h] ?? null, throughput: () => ({ lands: null, target: null }), boards: () => [] } as unknown as ConductorPorts;
     await nodeRead({ dir, ports, policy, now: new Date('2026-12-06T12:00:00Z'), runId: 'test' });
     const capacity = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')).capacity;
     expect(capacity.hosts).toEqual([
-      { host: 'big', slots: 18, limitedBy: 'cpu', excluded: 'busy' }, { host: 'small', slots: 1, limitedBy: 'cpu' }, { host: 'gone', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', excluded: 'held' },
+      { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 5, left: 0 }, excluded: 'busy' }, { host: 'small', slots: 1, limitedBy: 'cpu', batches: { cap: 1, placed: 0, left: 1 } }, { host: 'gone', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', excluded: 'held' },
     ]);
     expect(capacity.room).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }

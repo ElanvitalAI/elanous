@@ -1,0 +1,18 @@
+# WEAVE-SWARM-MAP (0.4.13 P2 · 내부 문서 `WEAVE-DYNAMIC-ELAN`) — how a swarm of Elan shards becomes one answer.
+# A weave maps a node `call: elan:<template>@^1` over N items (the existing map: over · as · max_parallel · partial) and then
+# calls `swarm-reduce@^1` (graphs/units/swarm-reduce.yaml · handler:swarm-reduce · src/graph-runner/runner/swarm-reduce.ts)
+# with `context: { preset: <name> }`. Presets live here — the code reads this file, it has no thresholds of its own.
+#   vote  = every shard's opinion (the value at `opinion`) is counted; the value more than `quorum` of the answering shards hold
+#           is the decision; every other value stays as a minority opinion with its count and shards. No quorum → on_no_quorum.
+#   merge = every shard's items at `opinion` are joined (first copy per `unique_by` wins · order = shard order).
+version: 1
+presets:
+  consensus:
+    kind: vote
+    opinion: [envelopes, 0, facts, verdict]
+    quorum: 0.5          # strictly more than this share of the answering shards
+    on_no_quorum: needs-human
+  merge:
+    kind: merge
+    opinion: [envelopes]
+    unique_by: id

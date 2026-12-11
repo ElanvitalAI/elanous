@@ -7,12 +7,36 @@
 //   · decide  — who may talk: the owner + allowlist from setup; a dead token / uninstall stops the channel
 //   · repair  — socket drops reconnect with backoff; a fatal stop says what to do (run setup again)
 
+import { resolve } from 'node:path';
 import type { UserConfig } from '../user-config/types.js';
 import type { runTurn } from '../session/chat.js';
 import type { ChannelBindingsStore } from '../channel/bindings-store.js';
 import type { DecisionCardServiceOptions } from '../decisions/decision-cards.js';
 import { debug } from '../debug/log.js';
-import { SlackBot } from './slack-bot.js';
+import { SlackBot, type SlackIncoming } from './slack-bot.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { dispatchDeclaredGraphExternalEvent, type GraphExternalTriggerEvent } from '../graph-runner/graph-events.js';
+import { listTriggers, openTriggerRegistry } from '../loops/trigger-registry.js';
+
+export function slackGraphEvent(message: SlackIncoming, at = new Date().toISOString()): GraphExternalTriggerEvent {
+  const eventId = `slack:${message.teamId}:${message.channel}:${message.ts}`;
+  return { eventId, dedupeKey: eventId, type: 'surface.slack.message', at, payload: { ...message } };
+}
+
+export async function dispatchSlackGraphEvent(message: SlackIncoming, root = effectiveInstanceRoot()): Promise<void> {
+  if (!message.text.trim()) return;
+  const db = openTriggerRegistry(root);
+  let files: string[];
+  try { files = listTriggers(db).filter(row => row.stage === 'live').map(row => row.file); }
+  finally { db.close(); }
+  const event = slackGraphEvent(message);
+  for (const file of files) {
+    try { await dispatchDeclaredGraphExternalEvent(resolve(import.meta.dir, '../..', file), event, { registryRoot: root, stateRoot: root }); }
+    catch (error) {
+      debug.log('slack.trigger', 'dispatch-failed', { file, reason: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
+    }
+  }
+}
 import { buildSlackTurn, type SlackTurnWire } from './slack-turn.js';
 import { attachSlackDecisionCards, createSlackConfirmRuntime, type SlackDecisionWire } from './slack-hitl.js';
 
@@ -65,7 +89,12 @@ export async function startSlackChannel(o: StartSlackChannelOpts): Promise<Slack
     botToken: o.botToken,
     appToken: o.appToken,
     allowedUsers: allowed,
-    onMessage: turn.onMessage,
+    onMessage: async (message, streamer) => {
+      void dispatchSlackGraphEvent(message).catch(error => {
+        debug.log('slack.trigger', 'registry-failed', { reason: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
+      });
+      return turn.onMessage(message, streamer);
+    },
     followThread: turn.followThread,
     onAction: async (action) => (await confirm.onAction(action)) || (await decisions?.onAction(action) ?? false),
     onViewSubmission: async (view) => { await decisions?.onViewSubmission(view); },

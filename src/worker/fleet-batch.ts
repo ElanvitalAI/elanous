@@ -32,8 +32,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus, freemem, hostname, loadavg, platform, totalmem } from 'node:os';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../debug/log.js';
 import { GOAL_TIMEOUT_STOP } from './capsule-salvage-push.js';
-import { workerFleetPolicyPath, type WorkerFleet } from './fleet.js';
+import { workerFleetPolicyPath, type FleetGraphCollect, type WorkerFleet } from './fleet.js';
 import { elanWorkdirRefusalLine, validateElanWorkdirContract, type ElanWorkdirContract, type ElanWorkdirPolicy } from './workdir-contract.js';
 
 // ---------- policy (graphs/policies/worker-fleet.yaml `batch:`) ----------
@@ -51,6 +52,9 @@ export interface FleetBatchPolicy {
    *  tsc) room · absent = none (a small single machine keeps every core). */
   readonly gateReserve?: { readonly minCpus: number; readonly cpus: number };
   readonly pollMs: number;
+  /** FLEET-BATCH-SLOT-WAIT-REMEASURE: a local batch that finds no room waits up to `maxMin`, re-measuring the host every
+   *  `remeasureSec`, and starts lanes as room appears · absent = refuse at once (the old one-shot measure). */
+  readonly slotWait?: { readonly maxMin: number; readonly remeasureSec: number };
   readonly goalTimeoutMin: number;
   /** true: on the declared HQ host heavy children are placed elsewhere or refused, never run locally. */
   readonly refuseLocalOnHq: boolean;
@@ -89,6 +93,13 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
       return minCpus === null || cpus === null ? {} : { gateReserve: { minCpus, cpus } };
     })()),
     pollMs: need('poll_ms', posInt(raw.poll_ms), 'a positive integer is required'),
+    ...(raw.slot_wait === undefined ? {} : (() => {
+      const w = (raw.slot_wait ?? {}) as Record<string, unknown>;
+      const maxMin = nonNeg(w.max_min); const remeasureSec = posInt(w.remeasure_sec);
+      if (maxMin === null) errors.push('batch.slot_wait.max_min: a number ≥ 0 is required');
+      if (remeasureSec === null) errors.push('batch.slot_wait.remeasure_sec: a positive integer is required');
+      return maxMin === null || remeasureSec === null ? {} : { slotWait: { maxMin, remeasureSec } };
+    })()),
     goalTimeoutMin: need('goal_timeout_min', posInt(raw.goal_timeout_min), 'a positive integer is required'),
     ...(raw.light_bodies === undefined ? {} : (() => {
       const l = (raw.light_bodies ?? {}) as Record<string, unknown>;
@@ -344,9 +355,13 @@ export interface BatchEnvelope {
   readonly summary: string;
   /** Verified structured output PR identity; prose references are not outputs. */
   readonly outputPr?: string;
+  readonly graph?: FleetGraphCollect;
   /** Paths the capsule's cleanup could not remove (target: none). */
   readonly left: readonly string[];
   readonly rssPeakMb?: number;
+  /** FLEET-BATCH-SLOT-WAIT-REMEASURE: why a slot refusal happened — `no-slot` (no wait policy · one measure) or `slot-timeout`
+   *  (waited the policy's max with nothing running and the room never came). Absent on every other envelope. */
+  readonly refusal?: 'no-slot' | 'slot-timeout';
   readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string };
 }
 
@@ -392,6 +407,8 @@ export interface RunFleetBatchInput {
   readonly signal?: AbortSignal;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
+  /** FLEET-BATCH-SLOT-WAIT-REMEASURE: the host facts again (default liveBatchHost) — read every slot_wait.remeasure_sec while lanes wait. */
+  readonly remeasureHost?: () => BatchHost;
   /** ELAN-WORKDIR-CONTRACT: the batch's run contract, resolved ONCE by the caller — validated before any spawn (refused = no goal
    *  runs) and handed to every capsule as params.workdir (each capsule derives its own body from it). */
   readonly workdir?: { readonly contract: ElanWorkdirContract; readonly policy: ElanWorkdirPolicy };
@@ -466,8 +483,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const envelopes = new Map<string, BatchEnvelope>();
   const base = (id: string): Omit<BatchEnvelope, 'state' | 'summary'> => ({ id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!, workerId: null, left: [] });
 
-  const notRun = (state: EnvelopeState, summary: string): BatchResult => {
-    const env = ids.map((id) => ({ ...base(id), state, summary }));
+  const notRun = (state: EnvelopeState, summary: string, refusal?: BatchEnvelope['refusal']): BatchResult => {
+    const env = ids.map((id) => ({ ...base(id), state, summary, ...(refusal ? { refusal } : {}) }));
     return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   };
   const placed = plan.placement.mode === 'placed';
@@ -492,7 +509,10 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     ? Math.min(input.byHost?.[plan.placement.host]?.idle ?? 0, input.llmSlots ?? Infinity)
     : plan.slots.slots;
   if (plan.placement.mode === 'placed' && slots < 1) return notRun('refused', `no remote slot on ${plan.placement.host}`);
-  if (slots < 1) return notRun('refused', `no slot on ${plan.placement.host}: limited by ${plan.slots.limitedBy} (ram ${plan.slots.ramSlots} · cpu ${plan.slots.cpuSlots} · llm ${plan.slots.llmSlots ?? '—'})`);
+  const slotLine = (s: BatchSlots): string => `limited by ${s.limitedBy} (ram ${s.ramSlots} · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'})`;
+  // FLEET-BATCH-SLOT-WAIT-REMEASURE: a local batch (no placement, no leased dispatch) with a wait policy waits for room instead
+  const slotWait = plan.placement.mode === 'local' && !leasedDispatch ? input.policy.slotWait : undefined;
+  if (slots < 1 && !slotWait) return notRun('refused', `no slot on ${plan.placement.host}: ${slotLine(plan.slots)}`, 'no-slot');
 
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = input.now ?? Date.now;
@@ -590,7 +610,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     let spawned;
     try {
       spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : {}),
+        params: { ...(input.params ?? {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
           ...(body.ok ? body.params : {}),
           ...(g.brainEnv ? { brainEnv: g.brainEnv, ...(g.brainReceipt ? { brainReceipt: g.brainReceipt } : {}) } : {}),
           // FLEET-BATCH-VERSION-PIN-1: the version root captured at batch entry rides to the execution boundary
@@ -618,7 +638,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
           }
           const state: EnvelopeState = stopReason?.state ?? (c.result?.ok ? 'done' : 'failed');
           const summary = stopReason ? `${stopReason.why}${c.result?.summary ? ` · ${c.result.summary}` : ''}` : (c.result?.summary ?? `ended ${c.state}`);
-          return { ...base(id), workerId, state, summary, left, ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
+          return { ...base(id), workerId, state, summary, left, ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
         }
         if (!stopReason && (input.signal?.aborted || now() - started > timeoutMs)) {
           stopReason = input.signal?.aborted ? { state: 'stopped', why: typeof input.signal.reason === 'string' ? input.signal.reason : 'batch stopped' } : { state: 'timeout', why: `over ${input.policy.goalTimeoutMin} min` };
@@ -640,13 +660,70 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     } finally { running -= 1; }
   };
 
+  // FLEET-BATCH-SLOT-WAIT-REMEASURE (12-11 07:59 minim5 · 09:23 msb1: 12 goals each refused at once — one measure, taken while the
+  // previous batch's capsules had just ended and load1 was still high). Lanes beyond the started runners wait: every remeasureSec
+  // the host is read again and as many lanes start as the new room allows (capped by the LLM ceiling, minus the lanes started at
+  // the previous tick — load1 lags, so a capsule started a tick ago is not yet fully in it). Past maxMin with nothing running the
+  // waiting goals are refused «slot-timeout»; with runners alive they keep draining the queue (no growth after the deadline). A batch
+  // whose first measure already gave room never enters this wait — its slot count stays the one-shot measure, as before.
+  const waitForSlots = async (w: NonNullable<FleetBatchPolicy['slotWait']>): Promise<void> => {
+    const measureHost = input.remeasureHost ?? liveBatchHost;
+    const deadline = now() + w.maxMin * 60_000; // not-policy: minutes → ms
+    const host = plan.placement.mode === 'local' ? plan.placement.host : input.host.hostname;
+    let last = plan.slots;
+    let startedLastTick = 0;
+    debug.log('fleet-batch', 'slot-wait', { host, waiting: queue.length, running: inFlight, maxMin: w.maxMin, remeasureSec: w.remeasureSec, slots: last.slots, limitedBy: last.limitedBy });
+    while (queue.length > 0 && !input.signal?.aborted && now() < deadline) {
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        const onAbort = (): void => resolve();
+        input.signal?.addEventListener('abort', onAbort, { once: true });
+        // never sleep past the deadline: a max_min shorter than one tick still ends on time
+        const ms = Math.max(0, Math.min(w.remeasureSec * 1000, deadline - now())); // not-policy: s → ms
+        void sleep(ms).then(resolve, resolve).finally(() => input.signal?.removeEventListener('abort', onAbort));
+      });
+      wake = null;
+      // past the deadline nothing new starts — the waiting lanes fall to the slot-timeout below (or drain on held slots)
+      if (queue.length === 0 || input.signal?.aborted || now() >= deadline) break;
+      let fresh: BatchSlots;
+      try { fresh = batchSlots(measureHost(), input.policy, null); } catch (error) { debug.log('fleet-batch', 'slot-remeasure-failed', { host, error: errText(error) }); continue; }
+      last = { ...fresh, llmSlots: plan.slots.llmSlots };
+      // a measure that ran across the deadline starts nothing (a slow host read must not launch past the limit)
+      if (now() >= deadline) break;
+      const room = Math.max(0, fresh.slots - startedLastTick);
+      const cap = Math.min(plan.slots.llmSlots ?? Infinity, inFlight + room);
+      let started = 0;
+      while (inFlight < cap && queue.length > 0) { start(); started += 1; }
+      startedLastTick = started;
+      if (started > 0) debug.log('fleet-batch', 'slot-grow', { host, started, running: inFlight, waiting: queue.length, free: fresh.slots, limitedBy: fresh.limitedBy });
+    }
+    if (queue.length === 0 || inFlight > 0) return;
+    const aborted = !!input.signal?.aborted;
+    const why = aborted ? 'batch stopped while waiting for a slot'
+      : `slot-timeout: no slot on ${host} within ${w.maxMin} min (re-measured every ${w.remeasureSec}s): ${slotLine(last)}`;
+    const left = queue.splice(0).flatMap((l) => l.goals);
+    for (const id of left) envelopes.set(id, { ...base(id), state: aborted ? 'stopped' : 'refused', summary: why, ...(aborted ? {} : { refusal: 'slot-timeout' as const }) });
+    debug.log('fleet-batch', aborted ? 'slot-wait-stopped' : 'slot-timeout', { host, goals: left, maxMin: w.maxMin, slots: last.slots, limitedBy: last.limitedBy, cpuSlots: last.cpuSlots, ramSlots: last.ramSlots });
+  };
+
   const queue = [...plan.lanes];
   const runner = async (): Promise<void> => {
     for (let lane = queue.shift(); lane; lane = queue.shift()) {
       for (const id of lane.goals) envelopes.set(id, await runOne(id));
     }
   };
-  await Promise.all(Array.from({ length: Math.min(slots, plan.lanes.length) }, runner));
+  // A started runner holds its slot: it takes the next waiting lane when its own ends (the room it was given stays its own).
+  const runners: Promise<void>[] = [];
+  let inFlight = 0;
+  let wake: (() => void) | null = null;
+  const start = (): void => {
+    inFlight += 1;
+    runners.push(runner().finally(() => { inFlight -= 1; wake?.(); }));
+  };
+  for (let i = 0; i < Math.min(Math.max(0, slots), plan.lanes.length); i += 1) start();
+  // only a batch that measured no room at all waits — one that got room keeps the old fixed slot count (its runners drain the queue)
+  if (slotWait && slots < 1 && queue.length > 0) await waitForSlots(slotWait);
+  await Promise.all(runners);
   const env = ids.map((id) => envelopes.get(id)!);
   const left = env.reduce((n, e) => n + e.left.length, 0);
   const cost = fleet.policy?.drivers['child-harness']?.cost;

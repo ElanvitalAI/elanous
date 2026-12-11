@@ -1,0 +1,14 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-BROWSER-RETURN-VISIBLE
+    module: src/ux-sim/sim-world/desktop/desktop-browser-return-visible.ts
+fixture:
+  viewport: { width: 1440, height: 900, page_width: 1200, page_height: 800, dock_x: 700, dock_width: 700 }
+  page_url: http://device/app/chat/?mode=terminal
+  browser_url: https://mail.example/
+  history_url: https://mail.example/inbox
+  second_tab_url: https://docs.example/
+  seed: 1
+  cli_timeout_ms: 60000
+  test_timeout_ms: 120000

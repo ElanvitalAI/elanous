@@ -148,11 +148,18 @@ mix:
 # (the spot share — HQ's own seats never pass through the relay). A payer at its cap (pace factor 0 above) is refused → the capsule
 # falls back to `fallback_provider` (the existing spot brain). Order = the capsule's brain first, then the next on refusal.
 hq_relay:
-  order: [claude, codex, agy, grok]
+  # HQ-RELAY-SESSIONS-AGY-FIRST (OP 12-11 12:1x · 대표 standing «agy 적극 · codex 3계정 순환 · Claude 아낌»): 5 sessions (claude 2 · codex 2 ·
+  # agy 1 · grok 1) against ~10 spot capsules + 6 conductor relay missions → 24/210 turns (11%) «saturated» → GLM fallback since 11:55.
+  # The roomiest subscription goes first; claude stays 2. The payer pace gate (factor 0 → refused) is unchanged — HQ's window kept.
+  # HQ-RELAY-AGY-20 (OP 12-11 21:4x · 대표 «스팟으로 용량 한 번에» ⊕ standing 12-10 «agy 적극 · 동시 52 세션 429 0 · Ultra»): the 11-session
+  # sum was the supply ceiling — +10 spots (≤ 2 capsules each) want ~24 at once, and every turn past 11 fell to GLM. agy 6 → 20 (well under
+  # the 52 measured without a 429) · codex 3 · claude 2 kept. Spot share of agy 20 = implement 14 : review 6 (review joins once
+  # REVIEW-ON-SPOT-VIA-RELAY lands · until then implement may take all 20) — one FIFO pool, the ratio is the planning line, not a fence.
+  order: [agy, codex, claude, grok]
   backends:
-    claude: { route: claude-acp, payer: claude, max_sessions: 2 }          # claude-agent-acp (ACP v2)
-    codex:  { route: terra, payer: openai-codex, max_sessions: 2 }         # HQ codex subscription · HQ account rotation as today
-    agy:    { route: relay.agy, payer: agy, max_sessions: 1 }              # agy acp (v1 ⊕ v1→v2 shim)
+    agy:    { route: relay.agy, payer: agy, max_sessions: 20 }             # agy acp (v1 ⊕ v1→v2 shim) · Ultra · first
+    codex:  { route: terra, payer: openai-codex, max_sessions: 3 }         # HQ codex subscription · 3-account HQ rotation → 3
+    claude: { route: claude-acp, payer: claude, max_sessions: 2 }          # claude-agent-acp (ACP v2) · spared (account windows)
     grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
   queue_wait_sec: 60
   turn_timeout_sec: 900
@@ -171,6 +178,7 @@ hq_relay:
     self-implement: remote         # the harness child-implement on a remote host
     child-harness: remote          # a detached child harness run on a remote host
     hand-mission: remote           # an eln mission on a remote hand tab
+    review: remote                 # REVIEW-ON-SPOT-VIA-RELAY (대표 12-11 21:5x): a review body on a spot (no login) — reviewer → backend in review-host-caps.yaml placement.relay
 
 # HETERO-BODY-PROBE-WHY · body fallback (대표 12-06 13:2x «워커 통합 + 연합 하니스는 codex 구독을 먼저 쓰면 안정적»). Read by
 # src/graph-runner/body-handler.ts (handler:body): when the asked body cannot run (probe_reasons in graphs/contracts/hetero-body.yaml),

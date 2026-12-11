@@ -212,7 +212,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
                 spec: compiled.elan, kpis: compiled.kpis, actions: actionIds, ran: walked.runs,
                 ...(actedMap ? { acted: actedMap } : {}),
                 maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, // not-policy: fallback = guardian's elan_kpi_max_age_min
-                deps: liveElanOrganDeps(id, stateRoot, existence),
+                deps: liveElanOrganDeps(id, stateRoot, existence, compiled.address),
                 post: (key, to, body) => {
                   const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
                   const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
@@ -247,6 +247,17 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
               return 'ok' as const;
             } catch (e) {
               console.error('supply watermark:', e);
+              return 'error' as const;
+            }
+          },
+          // DSP-CONDUCTOR-QUEUE-PIN-REFILL: the supply line → pinned goals (kit/supply-refill · fail-open: never blocks the tick)
+          'dsp.supply-refill': async () => {
+            try {
+              const { liveSupplyRefill } = await import('../kit/supply-refill/live.js');
+              console.error(await liveSupplyRefill(stateRoot));
+              return 'ok' as const;
+            } catch (e) {
+              console.error('supply refill:', e);
               return 'error' as const;
             }
           },

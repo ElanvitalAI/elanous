@@ -69,6 +69,12 @@ export type WorldHostCognitionEvent = {
   event: 'world-host-cognition'; at: string; by: string; host: string; changeKey: string; cognition: string; action: string;
   result: 'acted' | 'no-action' | 'failed';
 };
+/** Daily capacity review. A proposal records evidence for OP and has no lifecycle effect. */
+export type WorldOnDemandReviewEvent = {
+  event: 'world-on-demand-review'; at: string; by: string; host: string; day: string;
+  decision: 'keep' | 'drain-proposal'; reason: string;
+  justification: { workKind: string; spotUnfitReason: string; reviewDate: string } | null;
+};
 /** HOST-HEALTH-ONE-WRITER-GUARDIAN (대표 12-09 17:0x) — one observation of one host by any observer (gate desk push · ssh · tailnet ·
  *  the guardian's own probe · a world sweep scope). Observers only append these; the guardian's tick folds them into the one
  *  registry health write (src/kit/host-liveness/observations.ts · graphs/policies/host-liveness.yaml `observations:`).
@@ -80,9 +86,9 @@ export type WorldHostObservationEvent = {
   /** the transport's exit code on a failure (git push 128 · ssh 255) */
   rc?: number; detail?: string;
 };
-export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent;
+export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
 
-export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation'] as const;
+export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-on-demand-review'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -102,6 +108,13 @@ export function validWorldActorFields(a: unknown): a is WorldActorFields {
 /** Validate one parsed ledger row of a world event type. */
 export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
   if (!ts(row.at) || !text(row.by, 200)) return false;
+  if (row.event === 'world-on-demand-review') {
+    const evidence = row.justification;
+    return text(row.host, 300) && text(row.day, 10) && text(row.reason, 1000)
+      && (row.decision === 'keep' || row.decision === 'drain-proposal')
+      && (evidence === null ? row.decision === 'drain-proposal' : isRec(evidence)
+        && text(evidence.workKind, Infinity) && text(evidence.spotUnfitReason, Infinity) && text(evidence.reviewDate, 10));
+  }
   if (row.event === 'world-actor') return validWorldActorFields(row.actor);
   if (row.event === 'world-sweep') {
     return text(row.scope, 200) && typeof row.ok === 'boolean' && optText(row.error)

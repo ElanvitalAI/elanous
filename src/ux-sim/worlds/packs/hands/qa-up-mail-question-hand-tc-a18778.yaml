@@ -1,0 +1,5 @@
+schema: 1
+world: hands
+scenarios:
+  - id: QA-UP-MAIL-QUESTION-HAND-TC-A18778
+    module: src/ux-sim/sim-world/hands/qa-up-mail-question-hand-tc-a18778.ts

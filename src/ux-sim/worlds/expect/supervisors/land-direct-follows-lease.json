@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-DIRECT-FOLLOWS-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-11 LAND-DIRECT-FOLLOWS-LEASE",
+      "reason": "The lease holder launches the guarded graph while non-holders are routed to its host; repeated PR/head requests share one launch key and gate failures stay red."
+    }
+  }
+}

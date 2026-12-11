@@ -1,6 +1,8 @@
 // kit/gate-desk live — the desk's IO: the kinds file, the guardian's room, the detached runner, and the executors
 // (pregate-light · e4-evidence · sim-scene). Every heavy run goes to a remote host the desk picked from the guardian's room
 // (gate-remote checkout · isolated test universe) — the HQ host only pushes the commit and reads the result (no local tests).
+import { greenPregateSteps, loadReceiptDeltaPolicy, type PregateDeltaLink } from '../../cli/receipt-delta.js';
+import { selectPregateDelta } from '../../cli/receipt-cli.js';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -33,6 +35,15 @@ import { deskRoot } from './paths.js';
 export { deskRoot } from './paths.js';
 export const liveDeskStore = (stateRoot: string): DeskStore => fileDeskStore(deskRoot(stateRoot));
 
+function roomWithFacts(room: readonly RoomHost[], nowMs: number): RoomHost[] {
+  const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+  const byHost = new Map(rf.resourceFacts({ now: new Date(nowMs) }).hosts.map((f) => [f.host.toLowerCase(), f] as const));
+  return room.map((h) => {
+    const f = byHost.get(h.host.toLowerCase());
+    return f ? { ...h, hq: f.hq, fleet: f.roles.includes('hand'), roles: f.roles, tags: f.tags } : { ...h, tags: undefined };
+  });
+}
+
 /** The guardian's room for one lane: route-purpose hosts × hostRoom (measured load · RES host-slot leases · scale_headroom). */
 export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string): RoomHost[] {
   try {
@@ -43,21 +54,14 @@ export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string): 
     const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
     const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
     const headroom = g.gp('scale_headroom');
-    const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
-    const byHost = new Map(rf.resourceFacts({ now: new Date(nowMs) }).hosts.map((f) => [f.host.toLowerCase(), f] as const));
-    const metaOf = (host: string) => {
-      const f = byHost.get(host.toLowerCase());
-      return f ? { hq: f.hq, fleet: f.roles.includes('hand'), roles: f.roles } : {};
-    };
     // a host's room is also bounded by its gate-remote slot cap (flock slots ON the host · shared with the land / pregate runs)
     const laneHosts = sl.liveLaneHosts(lane, nowMs);
     // GATE-DESK-UNDERFILL-1209: measured room and slot pool travel apart — dispatchLaneRoom takes the desk's runs off the pool only
-    const base = laneHosts.map((h) => { const slotCap = gr.gateRemoteHostCap(settings, h.host); return { host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom }), slotCap), slotCap, ...metaOf(h.host) }; }).filter((h) => h.free > 0);
+    const base = laneHosts.map((h) => { const slotCap = gr.gateRemoteHostCap(settings, h.host); return { host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom }), slotCap), slotCap }; }).filter((h) => h.free > 0);
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
     const known = new Set(laneHosts.map((h) => h.host));
-    const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known)
-      .map((h) => ({ ...h, ...metaOf(h.host) }));
-    return [...base, ...leased];
+    const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known);
+    return roomWithFacts([...base, ...leased], nowMs);
   } catch { return []; }
 }
 const effectiveStateRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
@@ -133,7 +137,7 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
 }
 
 /** One desk pass in this process (the gate-desk trigger graph's node · `eln job dispatch`). Never waits on a run. */
-export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchReport {
+export function liveDispatch(stateRoot: string, nowMs = Date.now(), boundary?: { room(lane: string): readonly RoomHost[]; launch(job: Job): number | null }): DispatchReport {
   const store = liveDeskStore(stateRoot);
   const phase = liveDeskPhase(stateRoot, nowMs);
   const kinds = phase.kinds(loadJobKinds());
@@ -143,6 +147,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { process.kill(pid, 'SIGTERM'); },
     ...capacity,
+    ...(boundary ? { room: (lane: string) => roomWithFacts(boundary.room(lane), nowMs) } : {}),
     registryHosts: () => {
       try {
         const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
@@ -155,7 +160,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now()): DispatchRep
         return new Set(rf.selectFrom(hosts, selector, schema).map((host) => host.host));
       } catch { return new Set<string>(); }
     },
-    launch: (job) => liveLaunch(job),
+    launch: boundary?.launch ?? ((job) => liveLaunch(job)),
   });
   recordTestStageSignal(store, report, stateRoot, nowMs, capacity.laneCap('pregate'));
   mkdirSync(deskRoot(stateRoot), { recursive: true });
@@ -423,6 +428,7 @@ export interface PregateLightDeps {
   readonly now?: () => number;
   /** TRAIN-RATCHET-BEFORE-BOARD: the ratchet step · undefined = graphs/policies/pregate-light.yaml · null = none */
   readonly ratchet?: PregateRatchet | null;
+  delta?(pr: number, head: string): PregateDeltaLink | null;
   /** RECEIPT-WRITE-IDENTITY: the identity fields the receipt records for this head (kit/receipt/write-identity pregateIdentityFields ·
    *  measured at HQ by the one identity door) · undefined = none (the switch is off, or a test without git). */
   identity?(pr: number, head: string): Record<string, unknown>;
@@ -432,6 +438,8 @@ export interface PregateLightDeps {
 
 interface RemotePregatePayload {
   readonly head?: string;
+  readonly measuredMain?: string;
+  readonly deltaParent?: string;
   readonly grade?: string;
   readonly focused?: readonly string[];
   readonly steps?: ReadonlyArray<{ readonly name: string; readonly exit: number }>;
@@ -474,8 +482,8 @@ export function withSharedRatchetTests(src: string, root: string): string {
   return stringifyYaml({ ...d, ratchet: { ...ratchet, tests: loadAlwaysRatchetPatterns(root) } });
 }
 
-/** Remote script run inside the isolated checkout at exact commit `head` (no merge with origin/main so merged PR heads never hit merge conflict). */
-export function buildPregateLightScript(ratchet: PregateRatchet | null = null): string {
+/** Remote script in the isolated checkout: focused tests stay on head; changed-tsc checks clean main ⊕ head against main. */
+export function buildPregateLightScript(ratchet: PregateRatchet | null = null, delta: PregateDeltaLink | null = null): string {
   return [
     "const { spawnSync } = require('node:child_process');",
     "const { existsSync } = require('node:fs');",
@@ -485,6 +493,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null): 
     "const main = run('git', ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']);",
     "let base = main.status === 0 ? run('git', ['merge-base', head, main.stdout.trim()]).stdout.trim() : '';",
     "if (!base || base === head) base = run('git', ['rev-parse', 'HEAD~1']).stdout.trim();",
+    ...deltaPregateScript(delta),
     "const range = base ? `${base}..${head}` : 'HEAD~1..HEAD';",
     "const files = (run('git', ['diff', '--name-only', range]).stdout || '').split('\\n').map(s => s.trim()).filter(Boolean);",
     "const steps = [];",
@@ -510,9 +519,24 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null): 
     "  steps.push({ name: 'focused', exit: fRun.status ?? 1 });",
     "  if ((fRun.status ?? 1) !== 0 && !failure) failure = 'focused';",
     "}",
+    // PREGATE-LIGHT-TSC-MISSES-TRAIN-PRETSC (12-11 #45167): the train pre-tsc checks main ⊕ car against main, so a main-side type
+    // change the head never saw went RED there while light (head alone) was GREEN · changed-tsc runs on the same main ⊕ head tree
+    // with main as its base whenever main moved past the merge-base and the merge is clean (a conflict keeps the head tree).
     "if (grade !== 'L0') {",
-    "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], base ? { TSC_BASE_REF: base } : undefined);",
-    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1 });",
+    "  const mainSha = main.status === 0 ? main.stdout.trim() : '';",
+    "  let tscTree = 'head';",
+    "  let tscBase = base;",
+    "  if (mainSha && mainSha !== base && run('git', ['merge-base', '--is-ancestor', head, mainSha]).status !== 0) {",
+    "    const mt = run('git', ['merge-tree', '--write-tree', mainSha, head]);",
+    "    const tree = mt.status === 0 ? (mt.stdout || '').split('\\n')[0].trim() : '';",
+    "    const ident = { GIT_AUTHOR_NAME: 'pregate', GIT_AUTHOR_EMAIL: 'pregate@invalid', GIT_COMMITTER_NAME: 'pregate', GIT_COMMITTER_EMAIL: 'pregate@invalid' };",
+    "    const mc = /^[0-9a-f]{40,64}$/u.test(tree) ? run('git', ['commit-tree', tree, '-p', mainSha, '-p', head, '-m', 'pregate main+head'], ident) : null;",
+    "    const merged = mc && mc.status === 0 ? mc.stdout.trim() : '';",
+    "    if (merged && run('git', ['checkout', '-q', '--detach', merged]).status === 0) { tscTree = 'main-merge'; tscBase = mainSha; }",
+    "  }",
+    "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], tscBase ? { TSC_BASE_REF: tscBase } : undefined);",
+    "  if (tscTree === 'main-merge') run('git', ['checkout', '-q', '--detach', head]);",
+    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1, tree: tscTree });",
     "  if ((tRun.status ?? 1) !== 0 && !failure) failure = 'changed-tsc';",
     "}",
     // TRAIN-RATCHET-BEFORE-BOARD: every grade (an .md under .rules/ tripped refactor-radius on 12-08) · globs expanded here (no shell)
@@ -542,10 +566,58 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null): 
       "}",
     ] : []),
     "console.log('__GATE_DESK_PREGATE_BEGIN__');",
-    "console.log(JSON.stringify({ head, base, grade, files, focused, steps, focusedRaw, failure }));",
+    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && main.stdout.trim() === base ? base : null, grade, files, focused, steps, focusedRaw, failure }));",
     "console.log('__GATE_DESK_PREGATE_END__');",
     "process.exit(failure ? 1 : 0);",
   ].join('\n');
+}
+
+function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
+  if (!delta) return [];
+  return [
+    `const candidate = ${JSON.stringify(delta)};`,
+    `const maxAffected = ${loadReceiptDeltaPolicy().max_affected};`,
+    "const scope = () => {",
+    "  try {",
+    "    if (main.status !== 0 || main.stdout.trim() !== candidate.measuredMain || base !== candidate.measuredMain ||",
+    "        run('git', ['merge-base', '--is-ancestor', candidate.parentHead, head]).status !== 0) return null;",
+    "    const { reverseImportAffectedRoots } = require('./src/self-implement/pwa-import-graph.ts');",
+    "    const scan = reverseImportAffectedRoots(process.cwd(), new Set(candidate.files), { receiptScope: true });",
+    "    if (!scan.receiptScope || !scan.roots || scan.roots.size > maxAffected) return null;",
+    "    const affected = scan.roots;",
+    "    const tests = new Set(candidate.focused);",
+    "    const { readFileSync } = require('node:fs');",
+    "    for (const file of affected) {",
+    "      if (/\\b(?:import|require)\\s*\\(\\s*(?!['\"])/u.test(readFileSync(file, 'utf8'))) return null;",
+    "      if (/\\.test\\.tsx?$/u.test(file)) tests.add(file);",
+    "      const sibling = file.replace(/(\\.tsx?)$/u, '.test$1');",
+    "      if (existsSync(sibling)) tests.add(sibling);",
+    "    }",
+    "    for (const file of candidate.files) {",
+    "      const stem = basename(file).replace(/\\.tsx?$/u, '');",
+    "      const named = run('git', ['grep', '-lzF', '-e', stem, 'HEAD', '--', ':(glob)**/*.test.ts', ':(glob)**/*.test.tsx']);",
+    "      if (named.status !== 0 && named.status !== 1) return null;",
+    "      for (const hit of named.stdout.split('\\0').filter(Boolean)) tests.add(hit.slice('HEAD:'.length));",
+    "    }",
+    "    return tests.size && tests.size <= maxAffected && [...tests].every(f => /^[\\w./-]+\\.test\\.tsx?$/u.test(f) && existsSync(f)) ? [...tests].sort() : null;",
+    "  } catch { return null; }",
+    "};",
+    "const deltaFocused = scope();",
+    "if (deltaFocused) {",
+    "  const steps = [];",
+    "  const diff = run('git', ['diff', '--check', candidate.parentHead, head]);",
+    "  steps.push({ name: 'diff-check', exit: diff.status ?? 1 });",
+    "  const fRun = run('bun', ['test', ...deltaFocused]);",
+    "  steps.push({ name: 'focused', exit: fRun.status ?? 1 });",
+    "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], { TSC_BASE_REF: candidate.parentHead });",
+    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1 });",
+    "  const failure = steps.find(step => step.exit !== 0)?.name ?? null;",
+    "  console.log('__GATE_DESK_PREGATE_BEGIN__');",
+    "  console.log(JSON.stringify({ head, measuredMain: base, grade: 'L2', focused: deltaFocused, steps, focusedRaw: fRun.stdout + fRun.stderr, failure, deltaParent: candidate.parentHead }));",
+    "  console.log('__GATE_DESK_PREGATE_END__');",
+    "  process.exit(failure ? 1 : 0);",
+    "}",
+  ];
 }
 
 /** GATE-DESK-PREGATE-LIGHT-KIND: run light pregate for any PR head (including already-merged PRs) in remote isolation and
@@ -560,7 +632,8 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
   const startedAtMs = now();
   const ensured = deps.ensureCommit(prNum, head);
   if (!ensured.ok) return { rc: null, why: ensured.why ?? `commit ${head.slice(0, headPrefixLen)} unavailable`, failed: true };
-  const remote = deps.runRemote(head, buildPregateLightScript(deps.ratchet === undefined ? loadPregateRatchet() : deps.ratchet), deps.timeoutMs);
+  const delta = deps.delta?.(prNum, head) ?? null;
+  const remote = deps.runRemote(head, buildPregateLightScript(deps.ratchet === undefined ? loadPregateRatchet() : deps.ratchet, delta), deps.timeoutMs);
   if (remote.kind === 'busy') return { busy: `host ${job.host} busy (${remote.occupied ?? '?'} slots)` };
   if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}${remote.stage ? ` @${remote.stage}` : ''}`, failed: true };
   const m = /__GATE_DESK_PREGATE_BEGIN__\r?\n([\s\S]*?)\r?\n__GATE_DESK_PREGATE_END__/u.exec(remote.stdout);
@@ -574,6 +647,11 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
   const focused = Array.isArray(parsed.focused) ? parsed.focused.filter((f): f is string => typeof f === 'string') : [];
   const grade = typeof parsed.grade === 'string' && parsed.grade ? parsed.grade : (focused.length ? 'L2' : 'L0');
   const failure = typeof parsed.failure === 'string' && parsed.failure ? parsed.failure : null;
+  if (parsed.deltaParent !== undefined && (!delta || resolvedHead !== head || parsed.deltaParent !== delta.parentHead ||
+      parsed.measuredMain !== delta.measuredMain || !focused.length || (!failure && (!greenPregateSteps(steps) || remote.rc !== 0)))) {
+    return { rc: 1, why: 'delta pregate evidence does not bind to its parent and head', failed: true };
+  }
+  const deltaLink = parsed.deltaParent ? delta : null;
   const passed = !failure && steps.length > 0 && steps.every((s) => s.exit === 0);
   const lane: PregateLane = passed ? 'PREGATE-GREEN' : 'PREGATE-RED';
   const status = passed ? 'LIGHT_PASS_NOT_FULL_GATE' : 'RED';
@@ -604,6 +682,8 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     rawSha256,
     // This runner does not scan security candidates. Always require review of its receipt.
     security: { status: 'REVIEW_REQUIRED', candidates: [], scanned: false },
+    ...(parsed.measuredMain ? { measuredMain: parsed.measuredMain } : {}),
+    ...(deltaLink ? { delta: deltaLink } : {}),
     ...(failure ? { failure } : {}),
     // RECEIPT-WRITE-IDENTITY: base ⊕ the PR-own patch-id — without `base` no reader may carry this GREEN to a main-merge head.
     ...(() => { try { return deps.identity?.(prNum, resolvedHead) ?? {}; } catch (e) { return { identityError: String(e).slice(0, 120) }; } })(),
@@ -677,11 +757,13 @@ function execPregateLight(job: Job, stateRoot: string, timeoutMs: number): ExecO
   const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
   const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
   const writer = pregateIdentityWriter(stateRoot, git);
+  const seatState = seatStateRoot();
   return runPregateLightJob(job, {
     stateRoot,
-    seatState: seatStateRoot(),
+    seatState,
     timeoutMs,
     ...writer,
+    delta: (pr, head) => selectPregateDelta(HQ_REPO_DIR, seatState, pr, head),
     ensureCommit: (prNum, head) => {
       if (git(['cat-file', '-e', `${head}^{commit}`]).status === 0) return { ok: true };
       git(['fetch', '-q', 'origin', `pull/${prNum}/head`]);

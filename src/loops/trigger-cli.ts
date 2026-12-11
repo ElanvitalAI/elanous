@@ -12,7 +12,7 @@
 import type { Command } from 'commander';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { availableParallelism, cpus, homedir, loadavg } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLoopLog } from './loop-log.js';
@@ -206,6 +206,8 @@ export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
     root: pinned,
     timeouts: loadRunTimeoutPolicy(pinned && pinned !== root && installPrefixOf(pinned) ? triggerRegistryPolicyPath(pinned) : undefined),
     start: launch => spawnRunLaunch(pinned ?? root, stateRoot, launch.runId),
+    // TRIGGER-LAUNCH-CAP: this host's load1 ⊕ cores for the per-tick shed (run_concurrency.per_tick.shed)
+    load: () => ({ load1: loadavg()[0] ?? null, ncpu: availableParallelism?.() ?? cpus().length }),
     alive: (pid, startedAt) => {
       const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
       return launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS);

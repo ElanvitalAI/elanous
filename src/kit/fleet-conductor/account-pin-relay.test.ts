@@ -15,6 +15,9 @@ const pick: Parameters<typeof accountPinFor>[2] = (payer) => payer === 'openrout
   ? { verdict: 'credits', provider: payer, account: null, model: 'fixture/fallback', why: 'credits available' }
   : { verdict: 'subscription', provider: payer, account: 'fixture-account', model: null, why: 'window open' };
 const url = 'http://100.64.0.8:7841';
+// the relayed brain = the first enabled backend of the live hq_relay.order (HQ-RELAY-SESSIONS-AGY-FIRST 12-11: agy first, was claude) —
+// read from mix.yaml so a policy reorder does not break the placement scenes below
+const first = policy.order.find(id => policy.backends[id]?.enabled)!;
 const pin = (onHq: boolean, mode: 'off' | 'remote' | 'all' = 'remote', serving: string | null = url, why?: string) =>
   accountPinFor(false, acc, pick, draw,
     relayPinFacts(serving, { ...policy, bodies: { ...policy.bodies, 'fleet-capsule': mode } }, why, { kind: 'fleet-capsule', onHq }));
@@ -27,10 +30,10 @@ describe('permanent fleet capsule relay placement', () => {
       { kind: 'fleet-capsule', onHq: false });
     expect(accountPinFor(false, acc, pick, draw, facts)).toEqual({
       account: null,
-      why: 'relay fleet-capsule → claude · relay http://100.64.0.8:7841 · claude',
+      why: `relay fleet-capsule → ${first} · relay http://100.64.0.8:7841 · ${first}`,
       env: {
         ELANOUS_LLM_PROVIDER: 'openrouter',
-        ELANOUS_LLM_MODEL: 'hq:claude',
+        ELANOUS_LLM_MODEL: `hq:${first}`,
         ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.8:7841',
         ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture/fallback',
       },
@@ -42,7 +45,7 @@ describe('permanent fleet capsule relay placement', () => {
       account: 'fixture-account',
       why: 'mix hand-medium → openai-codex · window open | skipped: hq-relay: hq_relay.bodies.fleet-capsule = remote and this body runs on HQ',
     });
-    expect(pin(true, 'all').env?.ELANOUS_LLM_MODEL).toBe('hq:claude');
+    expect(pin(true, 'all').env?.ELANOUS_LLM_MODEL).toBe(`hq:${first}`);
     expect(pin(false, 'off')).toEqual({
       account: 'fixture-account',
       why: 'mix hand-medium → openai-codex · window open | skipped: hq-relay: hq_relay.bodies.fleet-capsule is off',
@@ -74,7 +77,7 @@ describe('permanent fleet capsule relay placement', () => {
         issuedAt: '2026-01-01T00:00:00Z', expiresAt: '2099-01-01T00:00:00Z', ttlMs: 1,
       };
       writeStaticLeaseRecord(state, lease);
-      expect(liveRelayPinFacts(body)).toMatchObject({ url, backend: 'claude' });
+      expect(liveRelayPinFacts(body)).toMatchObject({ url, backend: first });
       writeStaticLeaseRecord(state, { ...lease, leaseId: 'revoked-lease', issuedAt: '2026-02-01T00:00:00Z', revokedAt: '2026-03-01T00:00:00Z' });
       expect(liveRelayPinFacts(body)).toMatchObject({ url: null, why: 'no usable brain-relay token for this host' });
     } finally {

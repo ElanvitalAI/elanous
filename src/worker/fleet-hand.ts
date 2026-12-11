@@ -1,12 +1,16 @@
 // WORKER-UNIFY-V2 core · hand driver — a hand tab (els pane running eln · codex · claude · agy) as a fleet worker.
-// Every operation is one els request: spawn = `new` (+ the goal queued with `do`) · send = `do` (delivered when the tab is
+// Interactive tabs use els requests. Declared graph jobs use the managed hand capability and collect graph outputs.
+// Tab operations: spawn = `new` (+ the goal queued with `do`) · send = `do` (delivered when the tab is
 // idle — the mailbox) · steer = `send` (typed now) · collect = `read` (screen tail) · stop = `close`. The registry row is the
 // one els writes for the pane (worker-<pane> · ELS-WORKER-LEDGER-LIVE) — the fleet adopts it, so a hand tab is one row
 // whether a person, OP or a supervisor opened it.
+import { randomUUID } from 'node:crypto';
+import { createHandMissionCapabilityRegistry, type HandMissionCapabilityOptions } from '../graph-runner/capability-providers/hand-mission.js';
+import type { GraphRunOptions } from '../graph-runner/runner-types.js';
 import type { ElsResult } from '../els/core.js';
 import type { ElsRequest } from '../els/server.js';
 import type { WorkerRow } from '../nexus/worker-registry/types.js';
-import { fillRuntimeArgv, type FleetDriver, type FleetDriverPolicy } from './fleet.js';
+import { fillRuntimeArgv, type FleetDriver, type FleetDriverCollect, type FleetDriverPolicy } from './fleet.js';
 import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 
 export type HandElsRequest = Extract<ElsRequest, { readonly op: 'new' | 'do' | 'send' | 'read' | 'close' }>;
@@ -31,13 +35,76 @@ export function screenTail(screen: string, lines: number): string {
   return rows.slice(-lines).join('\n');
 }
 
-export function createHandFleetDriver(els: HandElsRequester): FleetDriver {
+/** A hand job passes params.graph and optional params.input. The host supplies the managed hand transport. */
+export interface HandFleetGraphOptions {
+  readonly hand: HandMissionCapabilityOptions;
+  readonly runOptions?: Pick<GraphRunOptions, 'eventNow' | 'quiet' | 'routeGraphEvents'> & {
+    readonly deps?: Omit<NonNullable<GraphRunOptions['deps']>, 'capabilityProviders'>;
+  };
+}
+
+interface HandGraphRun {
+  readonly abort: AbortController;
+  settled?: Promise<void>;
+  collected?: FleetDriverCollect;
+}
+
+function structuredOutput(output: unknown): unknown {
+  if (typeof output !== 'string') return output;
+  try { return JSON.parse(output) as unknown; } catch { return output; }
+}
+
+export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGraphOptions): FleetDriver {
+  const runs = new Map<string, HandGraphRun>();
+  const capabilityProviders = graph && createHandMissionCapabilityRegistry(graph.hand);
+  const graphRefPrefix = 'hand-graph:';
+  function graphRun(ref: string): HandGraphRun | undefined {
+    if (!ref.startsWith(graphRefPrefix)) return undefined;
+    const run = runs.get(ref);
+    if (!run) throw new Error(`Hand graph run ${ref} is owned by another fleet process`);
+    return run;
+  }
   return {
     id: 'hand',
 
-    async spawn(input, policy: FleetDriverPolicy, _emit, fleetPolicy) {
+    async spawn(input, policy: FleetDriverPolicy, emit, fleetPolicy) {
       const goal = input.goal ? buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy)) : null;
       const params = input.params ?? {};
+      if (Object.hasOwn(params, 'graph')) {
+        const path = text(params.graph);
+        if (!path) throw new Error('a hand graph job needs a non-empty params.graph path');
+        if (input.command) throw new Error('a hand graph job cannot take a shell command');
+        if (!capabilityProviders) throw new Error('the fleet host has no managed hand transport');
+        const extra = params.input ?? {};
+        if (typeof extra !== 'object' || Array.isArray(extra)) throw new Error('params.input must be an object');
+        const graphInput = { ...extra, ...(goal ? { task: goal, ask: goal } : {}) };
+        const { runGraph } = await import('../graph-runner/runner.js');
+        const runId = randomUUID();
+        const ref = `${graphRefPrefix}${runId}`;
+        const run: HandGraphRun = { abort: new AbortController() };
+        runs.set(ref, run);
+        run.settled = runGraph(path, {
+          ...graph?.runOptions,
+          runId,
+          input: graphInput,
+          signal: run.abort.signal,
+          deps: { ...graph?.runOptions?.deps, capabilityProviders },
+        }).then(state => {
+          const outputs = Object.fromEntries(state.nodes
+            .filter(node => node.output !== undefined && !node.invalidatedByEvent)
+            .map(node => [node.nodeId, structuredOutput(node.output)]));
+          run.collected = {
+            graph: { graphId: state.graphId, runId: state.runId, status: state.status, path: state.path, outputs },
+            result: { ok: state.status === 'done' && !run.abort.signal.aborted, summary: state.reason ?? `Graph run ${state.status}` },
+          };
+        }).catch((error: unknown) => {
+          run.collected = { result: { ok: false, summary: error instanceof Error ? error.message : String(error) } };
+        }).finally(() => {
+          const result = run.collected?.result;
+          if (result) emit({ kind: 'result', ok: result.ok, summary: result.summary });
+        });
+        return { ref, registryId: ref, adopt: false };
+      }
       const ws = text(params.ws);
       const cwd = text(params.cwd);
       if (!ws || !cwd) throw new Error('a hand tab needs params.ws and params.cwd');
@@ -67,18 +134,32 @@ export function createHandFleetDriver(els: HandElsRequester): FleetDriver {
       return { ref: pane, registryId: handPaneWorkerId(pane), paneId: pane, adopt: true };
     },
 
-    send: (pane, envelope) => ask(els, { op: 'do', pane, text: envelope.body, from: envelope.from }),
+    async send(pane, envelope) {
+      if (graphRun(pane)) throw new Error('a hand graph run has no tab mailbox');
+      return ask(els, { op: 'do', pane, text: envelope.body, from: envelope.from });
+    },
 
-    steer: (pane, input) => ask(els, { op: 'send', pane, text: input, line: true }),
+    async steer(pane, input) {
+      if (graphRun(pane)) throw new Error('a hand graph run takes no tab input');
+      return ask(els, { op: 'send', pane, text: input, line: true });
+    },
 
     async collect(pane, policy, state) {
+      const run = graphRun(pane);
+      if (run) return run.collected ?? {};
       const tail = screenTail(await ask(els, { op: 'read', pane }), policy.collectTailLines);
       if (state !== 'done' && state !== 'failed') return { tail };
       const last = tail.split('\n').filter((l) => l.trim()).at(-1) ?? '';
       return { tail, result: { ok: state === 'done', summary: last } };
     },
 
-    stop: (pane) => ask(els, { op: 'close', pane }),
+    async stop(pane, reason) {
+      const run = graphRun(pane);
+      if (!run) return ask(els, { op: 'close', pane });
+      run.abort.abort(new Error(reason));
+      await run.settled;
+      return `Hand graph stopped: ${reason}`;
+    },
 
     adoptRow(row: WorkerRow) {
       return row.paneId && row.id === handPaneWorkerId(row.paneId) ? row.paneId : null;

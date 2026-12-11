@@ -55,6 +55,8 @@ kinds:
     retry_after_min: 60        # a finished rc ≠ 0 job of the same key runs again only after this window
     max_attempts: 2            # lost / timeout → the requester re-submits once
     infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
+    required_host_tag: 'capability:userns'
+    excluded_host_tag: 'capability:no-userns'
     host_registry: true        # the evidence door dispatches only to nexus host registry hosts — the room is narrowed to them
   sim-scene:                   # one named sim scene (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) on a remote checkout of the build
     dedupe: [world, scene, pr, head, "cell?", "version?"]
@@ -67,6 +69,8 @@ kinds:
     retry_after_min: 60
     max_attempts: 2
     infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
+    required_host_tag: 'capability:userns'
+    excluded_host_tag: 'capability:no-userns'
   phase-dryrun:                # COS (op-phase calibration · 대표 12-01 21:4x «COS 도 v4 대상»): one plan variant through the seeded pipeline
                                # world (op-phase.yaml calibrate.dryrun · engine sim-world/fed-org · seeds 1–5) on a remote isolated checkout.
                                # Params and the receipt rows keep the op-phase@1 ledger shape (plan · structure · seeds · hours · build).

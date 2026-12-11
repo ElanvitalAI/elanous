@@ -4,6 +4,7 @@ import { indexPregateReceiptDirs, readPregateReceipt } from '../../kit/receipt/i
 import { fileQueueStore, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
 import type { RoundTriage } from '../../kit/review-loop/inter-round.js';
 import type { IdentityMatch, RecordedPatchId } from '../../kit/receipt-identity/index.js';
+import { evictedHeadOf } from './stale-evict.js';
 
 /** `recorded` = the PR-own patch-id the pregate wrote into the receipt (`patchIdVerbatim`) — decides a carry when the old head is gone. */
 type Receipt = { pr: number; head: string; receipt: string; at: number; recorded?: RecordedPatchId };
@@ -16,18 +17,20 @@ type Receipt = { pr: number; head: string; receipt: string; at: number; recorded
 export type GreenCarries = (pr: number, receiptHead: string, head: string, recorded?: RecordedPatchId) => IdentityMatch;
 /** `roundVerdict` = REVIEW-INTER-ROUND-TRIAGE: what the capped PR's last round decided — the intake executes it instead of only skipping. */
 export type GreenPr = { head: string; state: string; draft: boolean; roundCap: boolean; roundVerdict?: RoundTriage | null };
-type Skip = 'draft' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap';
+type Skip = 'draft' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap' | 'stale-evicted';
 /** `reserved` = an admission whose intent is in the ledger but whose commit is not (yet): its repeat is already counted. */
 type History = { departed?: number; departedHead?: string; admitted?: number; repeats?: number; card?: boolean; cardPending?: boolean; cardAttempt?: number;
   reserved?: { receipt: string; head: string; at: number; repeats: number; prior: number };
   /** The head whose round-cap verdict was already prescribed (once per PR@head). */
   prescribedHead?: string };
 
-/** `carried` = the smart-receipt door said this older-head receipt stands for `pr.head` (identity equal). */
-export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | undefined, times: History, cap: number, carried = false): Skip | 'admit' | undefined {
+/** `carried` = the smart-receipt door said this older-head receipt stands for `pr.head` (identity equal) · `evicted` = TRAIN-STALE-PR-EVICT
+ *  took this PR@head out of the queue (BRD disposes it) — the same head never re-enters by itself; a new head does. */
+export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | undefined, times: History, cap: number, carried = false, evicted = false): Skip | 'admit' | undefined {
   if (pr.state === 'MERGED') return 'landed';
   if (pr.state !== 'OPEN') return;
   if (pr.draft) return 'draft';
+  if (evicted) return 'stale-evicted';
   if (r.head !== pr.head && !carried) return 'stale-head';
   if (pr.roundCap) return 'round-cap';
   const previous = line?.note.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.slice(0, 12).toLowerCase();
@@ -42,6 +45,8 @@ type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
   facts(prs: readonly number[], checkRounds?: boolean): Promise<ReadonlyMap<number, GreenPr>>;
   readCurrent(pr: number): Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined;
   carries?: GreenCarries;
+  /** TRAIN-STALE-PR-EVICT: the last eviction per PR (train ledger `train.stale-evict`) · absent = none */
+  evicted?(): ReadonlyMap<number, { head: string }>;
   ledgerFile: string;
   now?: () => number;
 };
@@ -205,13 +210,16 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     try {
     const carry = carryMemo(d.carries);
     const carriedFor = (r: Receipt, pr: GreenPr) => carry(r, pr.head)?.same === true;
+    let evictedBook: ReadonlyMap<number, { head: string }> = new Map();
+    try { evictedBook = d.evicted?.() ?? new Map(); } catch (e) { d.ledger({ event: 'train.green-intake-evicted-unreadable', error: String(e).slice(0, 200) }); }
+    const evictedFor = (pr: number, cur: GreenPr) => evictedHeadOf(evictedBook, pr, cur.head);
     // The current-PR recheck (a GitHub read) runs before the queue lock, only for receipts the snapshot would admit.
     const snapshotQueue = new Map(parseQueue(d.queue.snapshot()).map(q => [q.pr, q]));
     const current = new Map<number, Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined>();
     for (const r of pending) {
       const pr = facts.get(r.pr);
       if (!pr || current.has(r.pr) || seen.get(r.receipt) === r.at) continue;
-      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr)) === 'admit') current.set(r.pr, d.readCurrent(r.pr));
+      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr), evictedFor(r.pr, pr)) === 'admit') current.set(r.pr, d.readCurrent(r.pr));
     }
     const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; repeats?: number; final?: boolean }[] = [];
     if (!d.queue.transact(before => {
@@ -223,10 +231,10 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         if (!pr) continue;
         const h = state(r.pr);
         const line = queue.get(r.pr);
-        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, carriedFor(r, pr));
+        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, carriedFor(r, pr), evictedFor(r.pr, pr));
         // GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR already left (and the identity door does not carry) never becomes
         // admissible again — the PR's new head needs its own receipt (another file). The race recheck below is not final.
-        const final = why === 'stale-head';
+        const final = why === 'stale-head' || why === 'stale-evicted';
         if (why === 'admit') {
           if (!current.has(r.pr)) continue; // the queue changed since the snapshot — the next sweep rechecks it
           const live = current.get(r.pr);
@@ -234,7 +242,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         }
         let repeats: number | undefined;
         if (why === 'admit') {
-          const note = `p1 green-intake head=${r.head.slice(0, 12)} receipt=${r.receipt}`;
+          const note = `${/^p0\b/u.test(line?.note ?? '') ? 'p0' : 'p1'} green-intake head=${r.head.slice(0, 12)} receipt=${r.receipt}`;
           changes.set(r.pr, `${r.pr}|${note}`);
           queue.set(r.pr, { pr: r.pr, note });
           repeats = h.reserved?.receipt === r.receipt ? h.reserved.repeats : (h.repeats ?? 0) + (h.departed === undefined ? 0 : 1);

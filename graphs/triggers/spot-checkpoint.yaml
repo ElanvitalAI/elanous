@@ -1,0 +1,37 @@
+graph_id: spot-checkpoint
+version: 1
+# SPOT-WORK-CHECKPOINT-TO-HQ (0.4.12 P0 · 12-11: 11 spot workers vanished mid-work and their goals and branches were lost).
+# KPI-OWNERS: 수호자(GUARDIAN) — spot work survives a reclaim: every placed preemptible batch's checkpoint refs are on HQ within
+# hq.every_min, a host under a going-away fact within a minute. Policy: graphs/policies/spot-checkpoint.yaml.
+# Node kinds: code (agent · cmd) = pull. Code: src/kit/fleet-conductor/spot-checkpoint-hq.ts · node body graph-nodes.ts nodeCheckpoint.
+# Sim: eln sim run fleet/SPOT-WORK-CHECKPOINT-TO-HQ.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: Spot checkpoint pull — spot capsule refs → HQ bare store (credential-free · HQ pulls) → resume on the next host
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every minute, for each host that runs a placed preemptible (ship-mode) batch of the fleet conductor and is due (hq.every_min, or
+    every tick under a going-away fact): fetch the capsule checkpoint refs from that host's fleet checkout into HQ's bare store over
+    HQ's own ssh alias and record the newest checkpoint per goal in checkpoints.json. The conductor places a goal lost with its host
+    again from that checkpoint. No credential on any spot. Live by default — no shadow mode.
+  owner: GUARDIAN
+  scope: hq
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/fleet-conductor/checkpoints.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: pull
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: pull, kind: agent, recipe: 'cmd:fleet-conductor-checkpoint', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: pull, on: outcome, map: { ok: done, none: done, error: failed } }

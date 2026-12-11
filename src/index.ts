@@ -1691,7 +1691,8 @@ seatCmd.command('loop').requiredOption('--seat <SEAT>', 'MK|OP|TC|UX')
       // V3 F5: without the sink, the seat loop's judgment lines (seat.loop) never reach the log store when cron runs it.
       await (await import('./domains/standalone-log-sink.js')).registerStandaloneLogSink('seat-loop');
       const { runSeatLoopTurn, seatLoopTickLine } = await import('./seat-loop/seat-loop.js');
-      const result = await runSeatLoopTurn(opts.seat);
+      // NO-SHADOW-CLEANUP (대표 12-06): no shadow stage — a person running one turn gets the live-safe turn the tick uses.
+      const result = await runSeatLoopTurn(opts.seat, { needsOwnerGate: true, config: { ...getUserConfig().loops?.seat, mode: 'live-safe' } });
       if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
       else console.log(seatLoopTickLine(result));
     } catch (error) { console.error(`seat loop: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
@@ -5907,7 +5908,7 @@ const selfOrchestrateCmd = selfCmd
               ? Object.fromEntries(ownerMirrorAccounts.map(({ account, thresholdPercent }) => [account, thresholdPercent]))
               : ownerMirrorAccount
               ? { [ownerMirrorAccount]: Number(process.env.ELANOUS_REMOTE_CODEX_THRESHOLD_PERCENT) }
-              : launchPolicy.llm?.codexAccountRotationThresholdPercentByAccount,
+              : (await import('./kit/resource-facts/llm-decide.js')).decidedRotationThresholds('pod-provider') ?? launchPolicy.llm?.codexAccountRotationThresholdPercentByAccount,   // LLM-CONFIG-DRIFT: pack first
             // 대표 한도 정책 한 값(`llm.codexQuotaPolicy`) — 크레딧·폴백을 같이 정한다.
             creditsAllowed: codexPolicyAllowsCredits(quotaPolicy),
             // SUBSCRIPTION-EXHAUST-REROUTE — 예비분 이하 잔액(«알려진» 값)의 계정은 크레딧으로 쓰지 않는다.
@@ -9049,6 +9050,13 @@ configCmd
   .description('Set a dotted config path. Value is parsed as JSON when possible.')
   .option('--no-backup', "Don't write config.json.bak before saving")
   .action(async (path: string, value: string, opts: { backup?: boolean }) => {
+    // LLM-CONFIG-DRIFT (12-10): account policy belongs to the llm-accounts pack — a legacy key written here is drift (the
+    // guardian baseline converges it away). Warn with the emergency door (an override that expires); the write still runs.
+    try {
+      const k = await import('./kit/resource-facts/llm-config-drift.js');
+      const pol = k.loadDriftPolicy();
+      if (k.isLegacyKey(path, pol, parseConfigValue(value))) console.error(`⚠️ ${path} 는 정본(llm-accounts 팩) 밖의 계정 정책이다 — 수호자 기준선이 되돌린다(eln policy drift). 응급 손 패치는 만료가 있는 문으로: ${pol.emergencyDoor}`);
+    } catch { /* the warning never blocks a write */ }
     const parsed = parseConfigValue(value);
     const cfg = getUserConfig() as unknown as Record<string, unknown>;
     const previousProvider = getConfigPath(cfg, 'llm.provider');

@@ -96,6 +96,55 @@ export function registerPolicyCommands(program: Command): void {
       if (o.json) { console.log(JSON.stringify(o.account ? { ...dec, accounts: dec.accounts.filter(a => a.account === o.account || a.id === o.account) } : dec)); return; }
       for (const line of d.explainLines(dec, o.account)) console.log(line);
     });
+  // LLM-CONFIG-DRIFT (12-10): per-host config keys that duplicate the pack — listed (`drift=<key>`) and converged (config unset)
+  policy.command('drift').description('Config keys that duplicate the llm-accounts pack (graphs/policies/llm-config-drift.yaml) — drift=<key> lines · --converge removes them (backup ⊕ audit ⊕ ledger)')
+    .option('--converge', 'remove every drift key through `config unset`').option('--json')
+    .action(async (o: { converge?: boolean; json?: boolean }) => {
+      const k = await import('./llm-config-drift.js'); const a = await import('./llm-accounts.js');
+      const { getUserConfig } = await import('../../user-config.js');
+      const { elanousStateRoot } = await import('../../autopilot/state-paths.js');
+      let pol: import('./llm-config-drift.js').DriftPolicy;
+      try { pol = k.loadDriftPolicy(); } catch (e) { console.error(`policy drift: ${String(e).slice(0, 200)}`); process.exitCode = 1; return; }
+      const packUsable = !!a.loadLlmAccountPack().pack;
+      const rows = k.configDrift((getUserConfig() as unknown as { raw?: unknown }).raw ?? getUserConfig(), packUsable, pol);
+      if (o.json && !o.converge) { console.log(JSON.stringify({ packUsable, drift: rows, emergencyDoor: pol.emergencyDoor, ledger: k.driftLedgerPath(elanousStateRoot()) })); return; }
+      if (!packUsable) { console.log('(no usable llm-accounts pack — the config keys are the policy · no drift judged)'); return; }
+      for (const r of rows) console.log(`drift=${r.key} value=${JSON.stringify(r.value)}`);
+      if (!rows.length) { console.log('no drift — the llm-accounts pack is the only account policy on this host'); return; }
+      if (!o.converge) { console.log(`converge: eln policy drift --converge · emergency patch instead: ${pol.emergencyDoor}`); return; }
+      // converge in-process (the config this process loaded — --config-dir included). Ledger: a `converge-begin` row first
+      // (unwritable ledger = nothing changed · rc 1), then ONE result row per key AFTER save ⊕ re-read — only a key really
+      // gone is `ok: true`; a failed backup/save writes ok:false rows and rc 1. Config audit row per removed key.
+      const uc = await import('../../user-config.js');
+      const { hostname } = await import('node:os');
+      const host = hostname().split('.')[0]; const root = elanousStateRoot();
+      const failAfter = k.testSeam('ELANOUS_TEST_DRIFT_LEDGER_FAIL_AFTER'); let writes = 0;
+      const row = (x: Record<string, unknown>) => {
+        if (failAfter !== undefined && ++writes > Number(failAfter)) throw new Error(`injected ledger failure after ${failAfter} write(s)`);
+        k.appendDriftLedger(root, { at: new Date().toISOString(), host, by: 'eln policy drift --converge', ...x });
+      };
+      try { row({ action: 'converge-begin', keys: rows.map(r => r.key) }); }
+      catch (e) { console.error(`policy drift: ledger ${k.driftLedgerPath(root)} not writable — nothing changed (${String(e).slice(0, 160)})`); process.exitCode = 1; return; }
+      let error: string | null = null;
+      try {
+        uc.backupUserConfig(uc.userConfigPath());
+        const cfg = uc.getUserConfig() as unknown as Record<string, unknown>;
+        for (const r of rows) k.unsetPath(cfg, r.key);
+        if (k.testSeam('ELANOUS_TEST_DRIFT_SAVE_FAIL')) throw new Error('injected save failure');
+        uc.saveUserConfig(cfg as unknown as ReturnType<typeof uc.getUserConfig>);
+      } catch (e) { error = String(e).slice(0, 200); }
+      uc.reloadUserConfig();
+      const left = k.configDrift((uc.getUserConfig() as unknown as { raw?: unknown }).raw ?? uc.getUserConfig(), true, pol);
+      let ledgerOk = true;
+      for (const r of rows) {
+        const ok = !left.some(x => x.key === r.key);
+        try { row({ key: r.key, prev: r.value, action: 'unset', ok, ...(ok ? {} : { error: error ?? 'still present after save' }) }); } catch { ledgerOk = false; }
+        if (ok) { try { (await import('../../cli/config-audit.js')).recordConfigChange({ key: r.key, prev: r.value, why: 'eln policy drift --converge (LLM-CONFIG-DRIFT)' }); } catch { /* audit is fail-open like config unset */ } }
+        console.log(`${ok ? 'converged' : 'FAILED'} ${r.key} (was ${JSON.stringify(r.value)})${ok ? '' : ` — ${error ?? 'still present after save'}`}`);
+      }
+      if (!ledgerOk) console.error(`policy drift: the config changed but a result row could not be written to ${k.driftLedgerPath(root)} — the config audit (eln config history) holds the change`);
+      if (left.length || error || !ledgerOk) process.exitCode = 1;
+    });
   const ov = policy.command('override').description('Interventions as ledger facts (CEO > safety > OP/RES > guardian auto) — each one expires');
   ov.command('set').description('Set an override (default until = pack overrides.default_hours)')
     .requiredOption('--scope <scope>', '<provider>:<account>[:credits] · <provider> · *')

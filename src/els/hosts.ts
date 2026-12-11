@@ -341,13 +341,19 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   // deleted aws1/gcp3/gcp4), and update-all refuses any rejection. A declaration that cannot be a peer is not a registry error:
   // this machine under any of its names, a host the world ledger does not know, or one it retired / marks down.
   const worldByName = new Map((facts?.hosts ?? []).map((h) => [h.host.toLowerCase(), h]));
+  const elsUrls = readWorldElsBaseUrls(opts);
   const retiredNames = new Set((facts?.retiredHosts ?? []).map((h) => h.host.toLowerCase()));
   const notAPeer = (name: string): boolean => {
     const key = name.toLowerCase();
     if (selfNames.has(key)) return true;
     if (!facts) return false;
     const w = worldByName.get(key);
-    return !w || retiredNames.has(key) || (w.state !== undefined && w.state !== 'active') || w.registryHealth === 'retired' || w.registryHealth === 'down';
+    if (!w || retiredNames.has(key) || (w.state !== undefined && w.state !== 'active') || w.registryHealth === 'retired' || w.registryHealth === 'down') return true;
+    // ELS-UPDATE-ALL-LEDGER-ROLE(12-11): every rail since 12-11 00:51 ended UPDATE_RC=1 «els-host-registry-invalid» on
+    // «aws2: cannot derive tailnet baseUrl» — aws2 is a live world host (gate·review·hand · codex mirror) declared in
+    // federation.yaml only for ssh, and it runs no els (rail els-refresh: no-service). The world ledger says who is an els
+    // peer: `role:els` or an elsBaseUrl. A host it gives neither is not an els peer, so a missing URL is not an error.
+    return !w.tags?.includes('role:els') && !elsUrls.has(key);
   };
   const baseRegistry: HostRegistry = {
     ...fedRegistry,
@@ -357,7 +363,6 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
       return !(name && notAPeer(name));
     }),
   };
-  const elsUrls = readWorldElsBaseUrls(opts);
   const retired = new Set<string>();
   for (const h of facts?.retiredHosts ?? []) retired.add(h.host.toLowerCase());
   for (const h of facts?.hosts ?? []) {

@@ -36,6 +36,9 @@ export interface HostDoctorExpectContext {
   platform: HostDoctorPlatform | null;
   arch: string | null;
   expected: HostDoctorExpected;
+  /** SPOT-ONBOARD-ONE-DEFINITION: the tools onboarding asks of this host (guardian-spot-workers.yaml onboard.done · relay | permanent) ·
+   *  absent = the permanent default (bun ⊕ codex). */
+  onboard?: { kind: 'relay' | 'permanent'; tools: readonly string[] };
 }
 
 export type HostDoctorExpectResult =
@@ -202,16 +205,27 @@ export const HOST_DOCTOR_CHECKS: readonly HostDoctorCheckSpec[] = [
     platforms: ALL_PLATFORMS,
     roles: ALL_ROLES,
     probe: 'command -v bun; command -v codex',
-    expect: (run) => {
+    // SPOT-ONBOARD-ONE-DEFINITION (RCA-1211 R4): the required tools come from the one onboarding definition — a relay host (spot ·
+    // brain hq:<backend>) never needs codex, so «install codex» is never its fix.
+    expect: (run, ctx) => {
       const found = run.stdout.trim().split('\n').map((entry) => entry.trim()).filter(nonEmpty);
+      const names = new Set(found.map((entry) => entry.split('/').pop() ?? entry));
+      if (!ctx.onboard) {
+        // host kind unknown (onboard.done unread): bun is asked of every kind · codex only of a permanent host — a missing codex is
+        // «unmeasured», never a codex install requirement for a host that may be a relay host
+        // the definition is unread → its tools are unknown too: never pass, never fail — unmeasured until the definition is read
+        return { status: 'unmeasured', observed: found.length ? found.join(' ') : 'none on PATH', expected: 'host kind unknown (onboard.done unread) — its required tools cannot be judged' };
+      }
+      const want = ctx.onboard.tools;
+      const missing = want.filter((tool) => !names.has(tool));
       return {
-        status: found.length >= 2 ? 'pass' : 'fail',
+        status: missing.length === 0 ? 'pass' : 'fail',
         observed: found.length ? found.join(' ') : 'none on PATH',
-        expected: 'bun and codex reachable on the default non-interactive PATH',
+        expected: `${want.join(' and ')} reachable on the default non-interactive PATH (onboard.done ${ctx.onboard.kind})`,
       };
     },
     fixKind: 'human',
-    fix: 'install bun/codex into a PATH a non-interactive shell already sees (no ~/.bashrc edits)',
+    fix: 'install the onboard.done tools of this host kind into a PATH a non-interactive shell already sees (no ~/.bashrc edits)',
   },
   // ── 엔진 ──
   {
@@ -366,6 +380,8 @@ export interface HostDoctorOptions {
   role?: HostDoctorRole;
   remote?: HostDoctorRemote;
   expected?: HostDoctorExpected;
+  /** SPOT-ONBOARD-ONE-DEFINITION: this host's onboarding kind ⊕ tools (src/kit/onboard-done) · absent = permanent default. */
+  onboard?: HostDoctorExpectContext['onboard'];
   now?: () => Date;
   /** HQ observations: null means the source could not be read; [] means a successful empty reading. */
   membership?: {
@@ -457,11 +473,11 @@ function unmeasuredBecauseUnreached(spec: HostDoctorCheckSpec, options: { platfo
 }
 
 /** 점검 하나를 돌린다 — 원격 실패는 «pass 가 아닌» unmeasured 로만 간다. */
-async function runCheck(spec: HostDoctorCheckSpec, options: Required<Pick<HostDoctorOptions, 'host'>> & { remote: HostDoctorRemote; role: HostDoctorRole; platform: HostDoctorPlatform | null; arch: string | null; expected: HostDoctorExpected }): Promise<HostDoctorCheckResult> {
+async function runCheck(spec: HostDoctorCheckSpec, options: Required<Pick<HostDoctorOptions, 'host'>> & { remote: HostDoctorRemote; role: HostDoctorRole; platform: HostDoctorPlatform | null; arch: string | null; expected: HostDoctorExpected; onboard?: HostDoctorExpectContext['onboard'] }): Promise<HostDoctorCheckResult> {
   const run = await options.remote(options.host, spec.probe);
   const base = { id: spec.id, fixKind: spec.fixKind, ...(spec.fix !== undefined ? { fix: spec.fix } : {}) };
   if (run === null) return unmeasuredBecauseUnreached(spec, options);
-  const verdict = spec.expect(run, { platform: options.platform, arch: options.arch, expected: options.expected });
+  const verdict = spec.expect(run, { platform: options.platform, arch: options.arch, expected: options.expected, ...(options.onboard ? { onboard: options.onboard } : {}) });
   return { ...base, status: verdict.status, observed: verdict.observed, expected: verdict.expected };
 }
 
@@ -477,7 +493,7 @@ export async function runHostDoctor(options: HostDoctorOptions): Promise<HostDoc
   const arch = reached ? await detectHostDoctorArch(remote, host) : null;
   const specs = HOST_DOCTOR_CHECKS.filter((spec) => spec.roles.includes(role) && (spec.id !== 'wsl.keepalive-logon-task' || platform === 'wsl'));
   const remoteChecks = reached
-    ? await Promise.all(specs.map((spec) => runCheck(spec, { host, remote, role, platform, arch, expected })))
+    ? await Promise.all(specs.map((spec) => runCheck(spec, { host, remote, role, platform, arch, expected, ...(options.onboard ? { onboard: options.onboard } : {}) })))
     : specs.map((spec) => unmeasuredBecauseUnreached(spec, { platform, arch, expected }));
   const checks = [...remoteChecks, ...(role === 'worker' && options.membership ? checkHostMembership(host, platform, options.membership) : [])];
   const mismatch = checks.filter((check) => (check.id === 'registry.member' || check.id === 'parentHost.member') && check.status === 'fail');

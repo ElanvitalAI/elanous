@@ -214,12 +214,19 @@ export function activationVerdict(b: BuildFacts | null, nowMs: number, graceMin:
 // ── graph organs (an organ a procedure graph runs) ──────────────────────────────────────────────────────────────
 
 /** The file a graph organ writes each run (under the agent home · `elan.contract.graph_organs.<organ>.file`). */
+export interface GraphOrganChoice { readonly action: string; readonly target: string; readonly why: string }
 export interface GraphOrganFile {
   readonly at: string;
   readonly graph?: string;
   readonly acted: ReadonlyArray<{ readonly target: string; readonly ok: boolean; readonly line: string }>;
   /** why the organ did not move its KPI this run (null = nothing to decline). */
   readonly declined: string | null;
+  /** Optional observation lines surfaced by an observer graph organ while fresh. */
+  readonly facts?: readonly string[];
+  /** Optional closed-table choices surfaced by an observer graph organ while fresh. */
+  readonly choices?: readonly GraphOrganChoice[];
+  /** Optional outcomes of brain picks executed by this graph organ on this run. */
+  readonly pickResults?: Readonly<Record<string, { readonly ok: boolean; readonly line: string }>>;
 }
 export function writeGraphOrganFile(agentHome: string, file: string, f: GraphOrganFile): void {
   const p = join(agentHome, file); mkdirSync(dirname(p), { recursive: true });
@@ -228,8 +235,11 @@ export function writeGraphOrganFile(agentHome: string, file: string, f: GraphOrg
 /** Pure-ish: each graph organ's last run → acts (`organ:target` → the run's at) and declines (organ → why). A missing or stale file
  *  is a decline with that reason — a graph organ that did not run is never silence. */
 export function readGraphOrgans(spec: ElanContractSpec['graphOrgans'], agentHome: string, nowMs: number, maxAgeMin: number,
-  seen: Readonly<Record<string, string>> = {}): { acted: Record<string, string>; declined: Record<string, string>; seen: Record<string, string> } {
+  seen: Readonly<Record<string, string>> = {}): { acted: Record<string, string>; declined: Record<string, string>; seen: Record<string, string>;
+    facts: string[]; choices: GraphOrganChoice[]; pickResults: Record<string, { ok: boolean; line: string }> } {
   const acted: Record<string, string> = {}; const declined: Record<string, string> = {}; const next: Record<string, string> = { ...seen };
+  const facts: string[] = []; const choices: GraphOrganChoice[] = []; const seenChoices = new Set<string>();
+  const pickResults: Record<string, { ok: boolean; line: string }> = {};
   for (const [organ, g] of Object.entries(spec ?? {})) {
     let f: GraphOrganFile | null = null;
     try { f = JSON.parse(readFileSync(join(agentHome, g.file), 'utf8')) as GraphOrganFile; } catch { f = null; }
@@ -237,11 +247,20 @@ export function readGraphOrgans(spec: ElanContractSpec['graphOrgans'], agentHome
     const ageMin = (nowMs - Date.parse(f.at)) / 60_000;
     if (!(ageMin <= maxAgeMin)) { declined[organ] = `graph ${g.graph} last ran ${Math.round(ageMin)}m ago > ${maxAgeMin}m`; continue; }
     // One graph run is one act: a run the previous pulse already read (`seen[organ] === f.at`) is not reported again.
-    if (seen[organ] !== f.at) for (const a of f.acted ?? []) if (a.ok) acted[`${organ}:${a.target}`] = f.at;
+    if (seen[organ] !== f.at) {
+      for (const a of f.acted ?? []) if (a.ok) acted[`${organ}:${a.target}`] = f.at;
+      if (f.pickResults) Object.assign(pickResults, f.pickResults);
+    }
+    for (const line of f.facts ?? []) if (typeof line === 'string' && line.trim()) facts.push(line);
+    for (const c of f.choices ?? []) {
+      if (!c || typeof c.action !== 'string' || typeof c.target !== 'string') continue;
+      const key = `${c.action}:${c.target}`;
+      if (!seenChoices.has(key)) { seenChoices.add(key); choices.push({ action: c.action, target: c.target, why: typeof c.why === 'string' ? c.why : '' }); }
+    }
     next[organ] = f.at;
     if (f.declined) declined[organ] = f.declined;
   }
-  return { acted, declined, seen: next };
+  return { acted, declined, seen: next, facts, choices, pickResults };
 }
 
 // ── files ────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/worker/spot-checkpoint.ts
+    count: 1
+    status: registered
+    reason: SPOT-WORK-CHECKPOINT-TO-HQ — a ship-mode (preemptible) capsule's supervisor snapshots its work into a local ref and polls the cloud interruption notice while that capsule runs (two timers through one helper); unref'd, stopped when the capsule ends. Cadence is spot-checkpoint.yaml capsule.every_min · capsule.interruption.poll_s.
   - file: src/worker/stall-door.ts
     count: 1
     status: registered

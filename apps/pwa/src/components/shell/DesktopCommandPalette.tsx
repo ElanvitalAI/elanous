@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { useFocusTrap } from '@/lib/use-focus-trap';
-import { commandItems, filterCommands, nextAttention, type CommandItem } from '@/lib/desktop-command-k';
+import { commandItems, filterCommands, nextAttention, paletteKeyLabel, type CommandItem } from '@/lib/desktop-command-k';
 import type { HomeBody, RouteProject } from '@/lib/desktop-home';
 import { desktopEntryShown } from '../../../../../src/maturity/desktop-menu-tree';
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
@@ -75,9 +75,12 @@ export function DesktopCommandPalette({ compact = false }: { compact?: boolean }
     return () => window.removeEventListener('keydown', onKey, true);
   }, [shell.desktop, load, router]);
   useEffect(() => { setSelected(0); }, [query]);
+  // 12-12 Windows onboarding run: «Search ⌘K» on a Windows PC — the chip names the key this computer has (set after mount: no SSR guess)
+  const [paletteKey, setPaletteKey] = useState<string | null>(null); // unknown until mounted — no key shown rather than a wrong one
+  useEffect(() => { setPaletteKey(paletteKeyLabel(typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent)); }, []);
   if (!shell.desktop) return null;
   return <>
-    {!compact && <button type="button" onClick={() => { setQuery(''); setSelected(0); setOpen(true); void load(); }} className="fixed bottom-4 left-12 z-20 rounded border border-border bg-background px-2 py-1 text-xs" aria-label="Search commands">Search ⌘K</button>}
+    {!compact && <button type="button" onClick={() => { setQuery(''); setSelected(0); setOpen(true); void load(); }} className="fixed bottom-4 left-12 z-20 rounded border border-border bg-background px-2 py-1 text-xs" aria-label="Search commands">{paletteKey ? `Search ${paletteKey}` : 'Search'}</button>}
     {open && <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-[10vh]" onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
       <div ref={trap} role="dialog" aria-modal="true" aria-label="Search commands" className="w-full max-w-xl rounded-lg border border-border bg-background p-3 shadow-xl" onKeyDown={e => {
         if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }

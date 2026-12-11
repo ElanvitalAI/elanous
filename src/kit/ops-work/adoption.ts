@@ -225,6 +225,7 @@ export function adoptionCellGate(cell: CellLike, observe: (graphId: string) => A
   if (!o) return { need: 'missing', why: `전환 칸 live 관측 없음 — ${id} 의 adoption 관측 행이 없다(수호자 adoption 노드가 재면 다음 틱에 다시 판정)` };
   const ageH = (now.getTime() - Date.parse(o.at)) / 3_600_000;
   if (!(ageH <= windowH)) return { need: 'missing', why: `전환 칸 live 관측이 낡음 — ${id} 관측 ${o.at} (${Math.round(ageH)}h 전 > ${windowH}h)` };
+  if (!Number.isFinite(o.windowH) || o.windowH <= 0 || o.windowH > windowH) return { need: 'missing', why: `전환 칸 관측 창 불일치 — ${id} 관측 ${o.windowH}h > 허용 ${windowH}h 또는 유효하지 않음 (관측을 다시 실행)` };
   if (o.runs < minRows) return { need: 'missing', why: `전환 칸 실제 런 부족 — ${id} 최근 ${o.windowH}h 런 ${o.runs} < ${minRows} (연결만으론 완료 아님)` };
   // runs that never complete are no adoption either (rail: 38 runs, all incident · review #45164 r2)
   if (o.okRuns < minRows) return { need: 'missing', why: `전환 칸 완료 런 부족 — ${id} 최근 ${o.windowH}h 런 ${o.runs} 중 완료 ${o.okRuns} < ${minRows} (돌지만 결과가 기대와 다름${(o.ledgerRuns ?? 0) === 0 ? ' · 단계 원장 런 0 — 완료는 ops-graphs/<id>.jsonl 단계 원장으로만 잰다' : ''})` };

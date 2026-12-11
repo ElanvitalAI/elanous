@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-TRAIN-RECEIPT-SAME-DIFF
+    module: src/ux-sim/sim-world/land/land-train-receipt-same-diff.ts

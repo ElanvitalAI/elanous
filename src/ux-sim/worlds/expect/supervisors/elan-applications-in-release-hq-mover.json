@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-APPLICATIONS-IN-RELEASE-HQ-MOVER": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "ELAN-APPLICATIONS-IN-RELEASE-2: real eln elan run hq-mover via simCli with temporary --config-dir halts at R0/R0b and R1~R3 approval cards and emits FAIL receipt under injected fault with zero host writes."
+    }
+  }
+}

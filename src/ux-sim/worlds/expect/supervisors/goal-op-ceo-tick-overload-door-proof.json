@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-CEO-TICK-OVERLOAD-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "OP-CEO-TICK-OVERLOAD-DOOR (C1 · E1 · U1): hq-overload observes top 3 load causes and orders each cause's owner door without standby promotion; promotion occurs only on hq-unresponsive or hq-reboot."
+    }
+  }
+}

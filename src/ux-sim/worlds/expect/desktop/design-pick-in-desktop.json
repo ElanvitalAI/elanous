@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-PICK-IN-DESKTOP": {
+      "expect": "green",
+      "reason": "Picks a renderer data-el, resolves overlay and CSS source anchor, applies the edit; unanchored picks never write.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

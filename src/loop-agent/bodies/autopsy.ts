@@ -140,18 +140,30 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
       const deaths: Death[] = []; const unknown: string[] = [];
       // land refusals (+ last refusal per PR, used to explain closed PRs)
       let lastRefusal = new Map<number, string>();
+      let refusalAtClose: ((pr: number, closedAt: number) => string | undefined) | undefined;
       try {
         const lg = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
         if (!fs.existsSync(join(lg.landHome(stateRoot), 'ledger.jsonl'))) unknown.push('land-graph');
         else {
-          let repairRows: readonly { pr: number; head: string; result: string; synthetic?: boolean }[] = [];
+          let repairRows: readonly { pr: number; head: string; result: string; at?: string; synthetic?: boolean }[] = [];
           try {
             const rl = require('../../kit/smart-merge/repair-lane.js') as typeof import('../../kit/smart-merge/repair-lane.js');
             repairRows = rl.readRepairRows(stateRoot);
           } catch { /* fail-open when repair-lane ledger is absent or unreadable */ }
-          const extracted = extractLandRefusalDeathsWithRepairs(lg.readLedger(stateRoot), since, lg.classifyLandExit, repairRows);
+          const ledger = lg.readLedger(stateRoot);
+          const extracted = extractLandRefusalDeathsWithRepairs(ledger, since, lg.classifyLandExit, repairRows);
           deaths.push(...extracted.deaths);
           lastRefusal = extracted.lastRefusal;
+          refusalAtClose = (pr, closedAt) => {
+            if (!Number.isFinite(closedAt)) return lastRefusal.get(pr);
+            const relevant = ledger.filter(r => r.pr === pr);
+            if (!relevant.some(r => ((r.event === 'decision' && r.action === 'refuse') || r.event === 'refused')
+              && (r.cls === 'pregate-red' || lg.classifyLandExit(-1, r.why ?? '') === 'pregate-red'))) return lastRefusal.get(pr);
+            const priorRows = relevant.filter(r => Date.parse(r.at) <= closedAt);
+            const priorRepairs = repairRows.filter(r => r.pr === pr && r.at !== undefined && Date.parse(r.at) <= closedAt);
+            const prior = extractLandRefusalDeathsWithRepairs(priorRows, since, lg.classifyLandExit, priorRepairs).lastRefusal.get(pr);
+            return prior === 'pregate-red' || lastRefusal.get(pr) === 'pregate-red' ? prior : lastRefusal.get(pr);
+          };
         }
       } catch { unknown.push('land-graph'); }
       // closed-unmerged PRs
@@ -161,7 +173,7 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
         try {
           for (const p of JSON.parse(out) as Array<{ number: number; closedAt?: string; mergedAt?: string | null; title?: string; body?: string; comments?: Array<{ body?: string }> }>) {
             if (p.mergedAt || !p.closedAt || Date.parse(p.closedAt) < since) continue;
-            const prior = lastRefusal.get(p.number);
+            const prior = refusalAtClose ? refusalAtClose(p.number, Date.parse(p.closedAt)) : lastRefusal.get(p.number);
             deaths.push({ id: `pr:${p.number}`, kind: 'pr-closed', ref: `pr:${p.number}`, at: p.closedAt, cls: prior ? `refused-then-closed:${prior}` : null,
               // the closing comment comes FIRST (the closer's own reason · 11-27 all five «unclassified» had it there), then the body tail
               text: `${(p.comments ?? []).slice(-2).reverse().map(c => (c.body ?? '').slice(0, 400)).join('\n')}\n${p.title ?? ''}\n${(p.body ?? '').slice(-600)}` });
@@ -346,7 +358,10 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
           : `[부검] ${cls} 반복 ${rs.length}회 — 구조 수리`;
         const bodyText = handRule
           ? `부검반: ${pn('cell_window_days')}일 안 같은 손듦 뿌리 꼴 ${handRule.label}(${cls}) ${rs.length}회. 상류 수리 대상: ${handRule.upstreamTarget} (${handRule.upstreamPath}). 사례 ${refs}. 질문을 반복 답하지 말고 상류 구멍을 막는다. 상류 수리로 만든 검사를 과거 실패 커밋에 재생하여 실패를 잡은 재생 영수를 완료 근거에 첨부한다. 근거에 upstream-replay: <실패 커밋 40자 SHA> <검사 파일.test.ts> 를 한 줄로 적는다.`
-          : `부검반: ${pn('cell_window_days')}일 안 같은 원인 꼴 ${cls} ${rs.length}회. 사례 ${refs}. 처방을 반복하지 말고 이 꼴이 생기는 구조를 고친다.`;
+          : `부검반: ${pn('cell_window_days')}일 안 같은 원인 꼴 ${cls} ${rs.length}회. 사례 ${refs}. 처방을 반복하지 말고 이 꼴이 생기는 구조를 고친다.`
+            + (cls === 'pr:refused-then-closed:pregate-red'
+              ? ' 각 PR의 거절 당시 head에 묶인 pregate RED 영수증과 실패 단계를 확인하고, 닫힌 이유 및 수리 경로를 대조한다. 영수증이 없으면 원인을 추측하지 말고 누락을 표시해 담당자에게 확인을 요청한다. 공통 실패를 재현하는 검사를 먼저 만들고 상류 원인을 수리한 뒤 동일 검사로 검증한다.'
+              : '');
         const r = deps.openCell(cellId, title, bodyText, `loop:autopsy ${refs}`,
           ledgerRecurrenceProof('autopsy', cls)); // PRINCIPLES-LINT doneProof: the class's 24 h recurrence on this agent's ledger
         if (r.ok) deps.recordCell({ cls, cellId, at: ctx.now.toISOString() });

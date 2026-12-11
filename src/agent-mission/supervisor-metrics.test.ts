@@ -7,13 +7,14 @@ import { LogStore, StoreSink } from '../mss/logging/log-store.js';
 import { debug } from '../debug/log.js';
 import { runAgentMission, claudeBackend, setAgentMissionTimingForTest } from './driver.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
-import type { PtyControlDeps, RunSupervisor } from '../autopilot/pty-control-loop.js';
+import { VERIFY_DONE_STOP, type PtyControlDeps, type RunSupervisor } from '../autopilot/pty-control-loop.js';
 import { decideInterventionStep } from '../self-implement/intervention-step.js';
 import { parseSince } from '../cli/logs-cli.js';
 import { registerSupervisorMetricsCommand } from './supervisor-metrics-cli.js';
 import { emitPtyDecision } from './pty-decision.js';
 import {
   aggregateSupervisorMetrics,
+  loadSupervisorMetrics,
   readSupervisorLogsFromStore,
   type SupervisorLogRow,
 } from './supervisor-metrics.js';
@@ -208,6 +209,19 @@ describe('agent-mission supervisor metrics', () => {
     }
   });
 
+  it('reports 0/1 completion for a failed agent mission in the metrics CLI', async () => {
+    let output = '';
+    const program = new Command().exitOverride();
+    registerSupervisorMetricsCommand(program.command('agent-mission'), {
+      nowMs: NOW_MS,
+      read: () => [row({ category: 'agent-mission', event: 'result', data: { ok: false, runId: 'failed' } })],
+      write: (text) => { output += text; },
+    });
+    await program.parseAsync(['agent-mission', 'metrics'], { from: 'user' });
+    expect(output).toContain('완주율: 0/1');
+    expect(output).not.toContain('미션 없음');
+  });
+
   it('주입한 logs.db 만 읽고 CLI 는 미션 없음에 exit 0', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agent-mission-metrics-'));
     const path = join(dir, 'logs.db');
@@ -325,6 +339,77 @@ describe('agent-mission supervisor metrics', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it.each(['headless', 'pty'] as const)('%s: 실행 전 거부는 0건, 증거 실패로 끝난 실행은 완주율 0/1', async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-mission-metrics-evidence-'));
+    const store = new LogStore(join(dir, 'logs.db'));
+    const sink = new StoreSink(store, 'agent-mission', { installExitHandlers: false });
+    const off = debug.registerSink(sink);
+    const restoreTiming = setAgentMissionTimingForTest({ readyQuietMs: 0, pollMs: 1, keystrokeGapMs: 0 });
+    const read = () => {
+      sink.flush();
+      return loadSupervisorMetrics('7d', 0, Date.now(), readSupervisorLogsFromStore(store.path));
+    };
+    const spec = {
+      mission: 'Produce the evidence', repo: dir, branch: 'fixture', agent: claudeBackend,
+      headless: mode === 'headless', enhance: false, memory: false, resources: 'off' as const,
+      commit: false, screensDir: join(dir, 'screens'),
+      evidence: { kind: 'doc' as const, dirRel: 'docs', glob: /^output\.md$/ },
+    };
+    const setup = {
+      createWorktree: (() => ({ path: dir, branch: 'fixture', base: 'HEAD' })) as never,
+      recordWorktreeProvenance: () => {},
+      emitContextEvent: () => {},
+    };
+    try {
+      const denied = await runAgentMission(spec, {
+        ...setup,
+        checkClaudeSubscription: () => ({ ok: false, authMethod: null, apiProvider: null, reason: 'logged-out' }),
+        runClaudeHeadless: async () => { throw new Error('must not run'); },
+        startPty: () => { throw new Error('must not spawn'); },
+      });
+      expect(denied.ok).toBe(false);
+      expect(read()).toMatchObject({ missions: 0, status: 'no-missions' });
+
+      const failed = await runAgentMission(spec, {
+        ...setup,
+        checkClaudeSubscription: () => ({ ok: true, authMethod: 'claude.ai', apiProvider: 'firstParty', reason: 'subscription' }),
+        runClaudeHeadless: async () => ({
+          ok: true, reason: 'success', exitCode: 0, result: 'done', subtype: 'success', sessionId: 'fixture',
+          isError: false, numTurns: 1, durationMs: 1, durationApiMs: 1, totalCostUsd: 0,
+          usage: {}, toolEvents: 0, malformedLines: 0,
+        }),
+        startPty: (opts) => ({ id: opts.id!, kind: 'claude', nickname: 'fixture', accessMode: 'auto',
+          isAlive: () => true, canWrite: () => true, drainDelta: () => '', renderScreen: async () => 'MISSION-COMPLETE',
+          renderScreenPng: async () => null, write: () => {}, kill: () => {},
+        } as unknown as PtyHandle),
+        resolvePtyWebAddress: (() => ({ webUrl: null, webUrlSource: null, pwaUnavailableReason: 'test' })) as never,
+        runControlLoop: (async (_brain: RunSupervisor, control: PtyControlDeps) => {
+          const screen = 'MISSION-COMPLETE';
+          const verdict = await control.verifyDone?.({
+            screen, state: 'idle', step: 0, changed: true,
+            intervention: decideInterventionStep({ screen, previous: null, stopAfterSameScreens: 2,
+              descriptor: { level: 'L3', controlStance: 'owned', draft: 'continue' } }),
+          });
+          expect(verdict).toMatchObject({ ok: false, stop: VERIFY_DONE_STOP });
+          if (!verdict || verdict.ok) throw new Error('expected evidence rejection');
+          return { termination: { kind: 'error', code: verdict.stop, message: verdict.retry }, steps: 1 };
+        }) as never,
+      });
+      expect(failed).toMatchObject({ ok: false, evidenceSatisfied: false });
+      const report = read();
+      expect(report).toMatchObject({ missions: 1, status: 'measured' });
+      expect(report.metrics.find((metric) => metric.id === 'completion')).toMatchObject({
+        status: 'measured', value: '0/1', detail: { completed: 0, missions: 1, rate: 0 },
+      });
+    } finally {
+      restoreTiming();
+      off();
+      sink.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('src/index.ts agentCmd 에 등록된 실제 metrics CLI 는 7d 미션만 읽고 미션에 못 잇는 질문은 못 잼으로 낸다', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agent-mission-metrics-cli-'));

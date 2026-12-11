@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { clearSessionTierOverride, getSessionTierOverride } from '../../model-tier/session-override.js';
 import { resolveLlmTier } from '../../model-tier/tier-resolver.js';
 import { NEXT_TUI_INPUT_CONTEXT, resolveNextTuiRoute } from '../core/registry.js';
-import { applyNextTuiModelTier, parseNextTuiModelCommand } from './model.js';
+import { applyNextTuiModelTier, parseNextTuiModelCommand, writeBusySeatModel } from './model.js';
+import { loadLlmCatalog } from '../../kit/resource-facts/llm-catalog.js';
 
 const sessionId = 'next-tui-model-command-session';
 
@@ -37,4 +38,23 @@ describe('NEXT-TUI-SLASH-MODEL', () => {
     expect(parseNextTuiModelCommand('/provider models openai-codex')).toEqual({ kind: 'provider', providerCommand: 'models openai-codex' });
     expect(parseNextTuiModelCommand('/provider use grok')).toEqual({ kind: 'provider', providerCommand: 'use grok' });
   });
+});
+
+test('busy seat model selection writes the desired ledger without claiming it is observed', () => {
+  const { mkdtempSync, rmSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const route = loadLlmCatalog().models.flatMap((model) => model.routes).find((r) => r.provider === 'agy' && r.channel === 'acp');
+  if (!route) throw new Error('catalog has no ACP route for the seat backend');
+  const root = mkdtempSync(join(tmpdir(), 'slash-model-'));
+  try {
+    const { readSeatModelView } = require('../../seat/seat-model-desired.js');
+    const model = `${route.provider}:${route.modelId}`;
+    expect(writeBusySeatModel(`/model ${model}`, { seat: 'SIM', stateRoot: root })).toMatchObject({ ok: true, model });
+    expect(readSeatModelView(root, 'SIM')).toMatchObject({ state: 'pending', desired: { model } });
+    expect(writeBusySeatModel('/provider models', { seat: 'SIM', stateRoot: root })).toBeNull();
+    expect(writeBusySeatModel('/model deep', { seat: 'SIM', stateRoot: root })).toBeNull();
+    expect(writeBusySeatModel(`/model ${model}`, { seat: '', stateRoot: root })).toBeNull();
+    expect(writeBusySeatModel(`/model ${model}`, { seat: 'invalid seat', stateRoot: root })).toMatchObject({ ok: false });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

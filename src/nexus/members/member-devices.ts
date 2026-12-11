@@ -150,7 +150,9 @@ export function createMemberDeviceStore(db: Database, now: () => number = Date.n
           return { outcome: 'device-limit' };
         }
 
-        const isFirst = activeCount === 0;
+        // Revoked devices still establish that bootstrap already happened. A
+        // replacement must not silently acquire first-device approval.
+        const isFirst = (listByMemberQuery.all(memberId) as MemberDeviceRow[]).length === 0;
         const status: MemberDeviceStatus = isFirst ? 'approved' : 'pending';
         const approvedBy: MemberDeviceApprovalSource | null = isFirst ? 'first' : null;
         const deviceId = randomUUID();

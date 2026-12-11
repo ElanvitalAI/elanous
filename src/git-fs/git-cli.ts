@@ -10,7 +10,16 @@ import {
   resolveAuthorFingerprint,
 } from '../kit/land-attribution/index.js';
 import { hasCliStderrSink, writeCliStderr } from './cli-stderr.js';
-import { callingSeatFromEnv, decidePushSeatOwnership, delegatedSeatsOf, foreignPushRefusal, seatLabelOf } from './push-ownership.js';
+import {
+  callingSeatFromEnv,
+  decidePushSeatOwnership,
+  delegatedSeatsOf,
+  evaluatePushSafety,
+  foreignPushRefusal,
+  inspectPushCommand,
+  PUSH_HUMAN_BYPASS_ENV,
+  seatLabelOf,
+} from './push-ownership.js';
 import { runGitWithRetry, type GitRunner } from './retry.js';
 
 const LF = 0x0a;
@@ -392,7 +401,8 @@ function asBuffer(chunk: Buffer | string | null | undefined): Buffer {
 }
 
 type PushOwnershipPr = { number: number; headRefName?: string; body?: string; labels?: { name?: string }[]; headRepositoryOwner?: { login?: string }; headRepositoryFullName?: string };
-type PushOwnershipDecision = { args: string[]; notice?: string; blocked?: boolean };
+type PushOwnershipDecision = { args: string[]; notice?: string; blocked?: boolean; pendingUncertain?: { seat: string | undefined; reason: string; forceOwner: boolean } };
+type PushSafetyGuardResult = { blocked: boolean; notice?: string };
 
 function gitCommandCwd(args: string[]): string {
   let cwd = process.cwd();
@@ -463,7 +473,7 @@ function pushPositionals(args: string[]): string[] {
 type ResolvedPushTarget = { remoteUrl: string; source: string; branch: string };
 type ResolvedPush = { targets: ResolvedPushTarget[] };
 
-function resolvePushTargets(args: string[], remote: string, refspecs: string[] = [], pushOptions: string[] = []): ResolvedPush | undefined {
+function resolvePushTargets(args: string[], remote: string, refspecs: readonly string[] = [], pushOptions: readonly string[] = []): ResolvedPush | undefined {
   const prefix = globalOptionPrefix(args);
   const dryRun = spawnSync('git', [...prefix, 'push', ...pushOptions, '--dry-run', '--porcelain', '--no-verify', remote, ...refspecs], {
     // Keep cwd at the caller's original directory so every relative -C is applied exactly once by Git.
@@ -511,18 +521,107 @@ function appendPushOwnerLedger(row: Record<string, unknown>): string | undefined
   }
 }
 
+function appendPushGuardLedger(row: Record<string, unknown>): string | undefined {
+  const path = join(elanousStateRoot(), 'git', 'push-guard.jsonl');
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, `${JSON.stringify({ ts: new Date().toISOString(), ...row })}\n`, { encoding: 'utf8', mode: 0o600 });
+    return undefined;
+  } catch (error) {
+    return `push guard audit failed (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
+function defaultPushRemote(args: string[], currentBranch: string | undefined): string {
+  const prefix = globalOptionPrefix(args);
+  const config = (key: string) => spawnSync('git', [...prefix, 'config', '--get', key], { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
+  const keys = currentBranch
+    ? [`branch.${currentBranch}.pushRemote`, 'remote.pushDefault', `branch.${currentBranch}.remote`]
+    : ['remote.pushDefault'];
+  return keys.map(config).find((result) => result.status === 0 && result.stdout.trim())?.stdout.trim() ?? 'origin';
+}
+
+function guardPushSafety(args: string[]): PushSafetyGuardResult {
+  const inspection = inspectPushCommand(args);
+  if (!inspection.isPush || inspection.isHelp) return { blocked: false };
+
+  const cwd = gitCommandCwd(args);
+  const seat = callingSeatFromEnv(cwd);
+  const currentBranch = runGitQuery(args, ['symbolic-ref', '--quiet', '--short', 'HEAD'], process.env)?.trim() || undefined;
+  const needsDryRun = inspection.refspecs.length === 0
+    || inspection.pushAll
+    || inspection.refspecs.some((spec) => {
+      const clean = spec.startsWith('+') ? spec.slice(1) : spec;
+      const dest = clean.includes(':') ? clean.slice(clean.indexOf(':') + 1) : clean;
+      return dest === 'HEAD';
+    });
+  let dryRunDestinations: string[] | undefined;
+  if (needsDryRun) {
+    const remote = inspection.remote ?? defaultPushRemote(args, currentBranch);
+    const parsedOptions = parsePushArgs(args).guardOptions;
+    const resolved = resolvePushTargets(args, remote, inspection.refspecs, parsedOptions);
+    if (resolved) dryRunDestinations = resolved.targets.map((target) => `refs/heads/${target.branch}`);
+  }
+
+  const decision = evaluatePushSafety({
+    args,
+    currentBranch,
+    ...(dryRunDestinations ? { dryRunDestinations } : {}),
+    env: process.env,
+  });
+  if (decision.violations.length === 0) return { blocked: false };
+
+  const auditFailure = appendPushGuardLedger({
+    seat: seat ?? null,
+    verdict: decision.bypassed ? 'bypassed' : 'refused',
+    bypassed: decision.bypassed,
+    ...(decision.bypassed ? { bypassEnv: PUSH_HUMAN_BYPASS_ENV } : {}),
+    branch: currentBranch ?? null,
+    remote: inspection.remote ?? null,
+    refspecs: inspection.refspecs,
+    destinations: decision.destinations,
+    violations: decision.violations.map((v) => ({
+      kind: v.kind,
+      token: v.token,
+      ...(v.branch ? { branch: v.branch } : {}),
+    })),
+    reason: decision.reason ?? 'push guard violated',
+  });
+  if (auditFailure) {
+    return { blocked: true, notice: `${auditFailure} · ${decision.reason ?? 'push guard refused'}` };
+  }
+  return {
+    blocked: !decision.allowed,
+    ...(decision.reason ? { notice: decision.reason } : {}),
+  };
+}
+
+function finalizePendingUncertain(ownership: PushOwnershipDecision): PushOwnershipDecision {
+  if (!ownership.pendingUncertain) return ownership;
+  const { seat, reason, forceOwner } = ownership.pendingUncertain;
+  const auditFailure = appendPushOwnerLedger({
+    seat: seat ?? null,
+    verdict: 'pass-uncertain',
+    reason,
+    ...(forceOwner ? { forceOwnerRequested: true } : {}),
+  });
+  if (forceOwner && auditFailure) return { args: ownership.args, blocked: true, notice: auditFailure };
+  return {
+    args: ownership.args,
+    notice: `push owner guard: ${reason}; proceeding without an ownership verdict${auditFailure ? ` · ${auditFailure}` : ''}`,
+  };
+}
+
 function guardPushOwnership(args: string[]): PushOwnershipDecision {
   const parsedArgs = parsePushArgs(args);
   const forceOwner = parsedArgs.forceOwner;
   const gitArgs = parsedArgs.args;
   const cwd = gitCommandCwd(args);
   const seat = callingSeatFromEnv(cwd);
-  const passUncertain = (reason: string): PushOwnershipDecision => {
-    const auditFailure = appendPushOwnerLedger({ seat: seat ?? null, verdict: 'pass-uncertain', reason,
-      ...(forceOwner ? { forceOwnerRequested: true } : {}) });
-    if (forceOwner && auditFailure) return { args: gitArgs, blocked: true, notice: auditFailure };
-    return { args: gitArgs, notice: `push owner guard: ${reason}; proceeding without an ownership verdict${auditFailure ? ` · ${auditFailure}` : ''}` };
-  };
+  const passUncertain = (reason: string): PushOwnershipDecision => ({
+    args: gitArgs,
+    pendingUncertain: { seat, reason, forceOwner },
+  });
   const supplied = pushPositionals(gitArgs);
   const explicitRemote = supplied.length > 0 && !supplied[0]!.includes(':') ? supplied[0] : undefined;
   const hasRemote = explicitRemote !== undefined;
@@ -688,10 +787,14 @@ export function runGitCli(args: string[]): void {
   const attributedArgs = subcommand === 'commit'
     ? injectCommitTrailersIntoArgs(args, resolveAuthorFingerprint({ cwd: process.cwd(), env: process.env }))
     : args;
-  const ownership = subcommand === 'push' ? guardPushOwnership(attributedArgs) : { args: attributedArgs };
+  const rawOwnership = subcommand === 'push' ? guardPushOwnership(attributedArgs) : { args: attributedArgs };
+  const pushSafety = subcommand === 'push' && !rawOwnership.blocked ? guardPushSafety(rawOwnership.args) : { blocked: false };
+  const ownership = pushSafety.blocked ? rawOwnership : finalizePendingUncertain(rawOwnership);
+  const pushSafetyBlocked = pushSafety.blocked;
+  const pushSafetyNotice = pushSafety.notice;
   let pushAttributionBlocked = false;
   let pushAttributionNotice: string | undefined;
-  if (subcommand === 'push' && !ownership.blocked && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')) {
+  if (subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')) {
     const headBody = runGitQuery(ownership.args, ['log', '-1', '--format=%B'], process.env);
     if (headBody !== undefined && headBody.trim().length > 0) {
       const decision = evaluatePushAttribution(headBody, Date.now());
@@ -708,6 +811,7 @@ export function runGitCli(args: string[]): void {
   if (
     subcommand === 'push'
     && !ownership.blocked
+    && !pushSafetyBlocked
     && !pushAttributionBlocked
     && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')
     && !isDeleteOnlyPushRefspec(ownership.args)
@@ -726,26 +830,30 @@ export function runGitCli(args: string[]): void {
       });
     }
   }
-  const pushTarget = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked && !pushRatchetBlocked ? preparePushVerification(ownership.args) : undefined;
-  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked && !pushRatchetBlocked
+  const pushTarget = subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked ? preparePushVerification(ownership.args) : undefined;
+  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked
     ? pinPushSource(ownership.args, pushTarget) : { args: ownership.args };
   pinnedHookState = sourcePin.hookState;
   pushHookCheckArgs = sourcePin.hookState ? ownership.args : undefined;
   const sourcePinError = sourcePin.error;
   const result = ownership.blocked
     ? { status: 1, stdout: '', stderr: ownership.notice ?? 'push refused by owner guard' }
-    : pushAttributionBlocked
-      ? { status: 1, stdout: '', stderr: pushAttributionNotice ?? 'push refused by attribution guard' }
-      : pushRatchetBlocked
-        ? { status: 1, stdout: '', stderr: pushRatchetNotice ?? 'push refused by ratchet-preflight' }
-        : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
-          : runGitWithRetry(sourcePin.args, runner);
+    : pushSafetyBlocked
+      ? { status: 1, stdout: '', stderr: pushSafetyNotice ?? 'push guard refused' }
+      : pushAttributionBlocked
+        ? { status: 1, stdout: '', stderr: pushAttributionNotice ?? 'push refused by attribution guard' }
+        : pushRatchetBlocked
+          ? { status: 1, stdout: '', stderr: pushRatchetNotice ?? 'push refused by ratchet-preflight' }
+          : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
+            : runGitWithRetry(sourcePin.args, runner);
   if (sourcePinError) rawStderr = Buffer.from(`${sourcePinError}\n`);
   else if (ownership.blocked && ownership.notice) rawStderr = Buffer.from(`${ownership.notice}\n`);
+  else if (pushSafetyBlocked && pushSafetyNotice) rawStderr = Buffer.from(`${pushSafetyNotice}\n`);
   else if (pushAttributionBlocked && pushAttributionNotice) rawStderr = Buffer.from(`${pushAttributionNotice}\n`);
   else if (pushRatchetBlocked && pushRatchetNotice) rawStderr = Buffer.from(`${pushRatchetNotice}\n`);
   else {
     if (ownership.notice) stderrChunks.push(Buffer.from(`${ownership.notice}\n`));
+    if (pushSafetyNotice) stderrChunks.push(Buffer.from(`${pushSafetyNotice}\n`));
     if (pushAttributionNotice) stderrChunks.push(Buffer.from(`[git] ${pushAttributionNotice}\n`));
   }
 
@@ -765,7 +873,7 @@ export function runGitCli(args: string[]): void {
   if (endsWithoutLf(rawStderr)) stderrChunks.push(Buffer.from('\n'));
 
   const initialExitCode = result.status ?? 1;
-  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !pushAttributionBlocked && !pushRatchetBlocked && !sourcePinError
+  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked && !sourcePinError
     ? verifyPushAfterFailure(pushTarget, args)
     : undefined;
   const exitCode = pushVerification?.primaryOutcome === 'CONFIRMED_APPLIED' ? 0 : initialExitCode;

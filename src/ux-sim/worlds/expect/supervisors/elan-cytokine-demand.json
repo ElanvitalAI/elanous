@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-CYTOKINE-DEMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Declared cytokine event grows each heavy lineage on the policy's large-host class; light-host placement and expired zero-demand input keep heavy targets at zero"
+    }
+  }
+}

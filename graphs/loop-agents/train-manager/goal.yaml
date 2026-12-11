@@ -73,13 +73,13 @@ policies:
   cost_act: 0
   tick_budget_sec: 600
   decide_budget_sec: 180
-  decide_main_independent: [no-receipt, pregate-red, review-must-fix]
   decide_main_log_window: 1000
+  think_heartbeat_min: 30
   desk_retry_backoff_base_ticks: 1
   desk_retry_backoff_max_ticks: 4
   desk_fail_incident_after: 3
   desk_stale_min: 10
-  receipt_rehome_per_tick_max: 4
+  receipt_rehome_per_tick_max: 16
   receipt_security_event_repeat_min: 60
   land_merge_race_retries: 3
   land_merge_race_gap_sec: 10

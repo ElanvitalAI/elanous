@@ -1,0 +1,349 @@
+import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { hostBatchRoom, loadFleetConductorPolicy, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
+import { classifyEnvelope, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { contractFromDocument } from '../goal-contract/index.js';
+import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
+import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+
+test('manual ship batch is registered once and harvested through the HQ ship port', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-manual-'));
+  try {
+    const now = new Date('2026-12-11T09:00:00Z');
+    const policy = loadFleetConductorPolicy();
+    const calls: string[] = [];
+    const ports = { hosts: () => ['spot'], preemptible: () => true,
+      readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'goal', state: 'done', summary: 'CAPSULE_SHIP goal branch=capsule/test head=abcdef1234567890' }] }),
+      shipToHq: ({ branch }: { branch: string }) => { calls.push(branch); return { ok: true, pr: 123, head: 'abcdef1234567890' }; },
+    } as unknown as ConductorPorts;
+    const d = { dir, now, policy, ports, runId: 'test' };
+    const input = { id: 'manual', host: 'spot', env: policy.ship.env, goals: [{ id: 'goal', title: 'goal' }] };
+    expect(registerManualShipBatch(d, input)).toBe(true);
+    expect(registerManualShipBatch(d, input)).toBe(false);
+    expect(nodeHarvest(d).queued).toEqual([123]);
+    expect(calls).toEqual(['capsule/test']);
+    expect(readLedger(d).goals.goal?.status).toBe('done');
+    expect(registerManualShipBatch(d, { ...input, id: 'other', env: {} })).toBe(false);
+    expect(registerManualShipBatch(d, { ...input, id: 'other', goals: [{ id: 'goal', title: 'collision' }] })).toBe(false);
+    expect(nodeHarvest(d).queued).toEqual([]);
+    expect(calls).toEqual(['capsule/test']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11: 27 hand missions ⊕ every capsule LAND-REPAIR goal refused at launch by principles-lint
+// core-edge-proof — the cell carried a contract, the goal text dropped it)
+test('contract: the cell\'s goal-contract@1 rides the goal as ## CONTRACT · a cell without one is refused at verify, never launched', () => {
+  const items = [
+    { id: 'WITH-CONTRACT', title: 't', status: 'yellow', priority: 'P0', doneCriterion: 'd', contract: simCellContract('WITH-CONTRACT') },
+    { id: 'NO-CONTRACT', title: 't', status: 'yellow', priority: 'P0', doneCriterion: 'd' },
+    { id: 'HALF-CONTRACT', title: 't', status: 'yellow', priority: 'P0', doneCriterion: 'd', contract: { contract: 'goal-contract@1', core: simCellContract('X').core } },
+  ];
+  const policy = loadFleetConductorPolicy();
+  const c = pickCandidates('0.4.12', items, new Set(), policy, 10);
+  expect(c.map(x => [x.id, !!x.contract])).toEqual([['WITH-CONTRACT', true], ['NO-CONTRACT', false], ['HALF-CONTRACT', false]]);
+  const good = writeGoal(c[0]!, 'Do it.', policy);
+  expect(contractFromDocument(good)).toEqual({ value: simCellContract('WITH-CONTRACT') });
+  expect(verifyGoal('WITH-CONTRACT', good, policy)).toEqual([]);
+  expect(verifyGoal('NO-CONTRACT', writeGoal(c[1]!, 'Do it.', policy), policy))
+    .toEqual(['contract: Add one ## CONTRACT section with fenced YAML — the cell has no complete goal-contract@1 on the board']);
+  // a salvaged draft's repair goal carries the LAND-REPAIR cell contract (land-graph repair-cell)
+  const repair = salvageRepairOf({ id: 'OP-Y', version: '0.4.12', priority: 'P0', title: 't', done: 'd', world: 'ops' }, 45398, 'salvaged-draft', policy)!;
+  expect(repair.contract?.core[0]?.proof.ref).toBe('supervisors/GOAL-LAND-REPAIR-45398-PROOF');
+  expect(verifyGoal('LAND-REPAIR-45398', writeGoal(repair, 'Fix it.', policy), policy)).toEqual([]);
+});
+
+test('contract: ledger goals written before the contract take it from the board — even on a full queue (no room) — and a contractless verified goal is rewritten before any launch (terra r1)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-contract-backfill-'));
+  const dir = join(root, 'loop-agents', 'fleet-conductor');
+  mkdirSync(dir, { recursive: true });
+  try {
+    const policy = loadFleetConductorPolicy();
+    const now = new Date('2026-12-11T16:00:00Z');
+    const row = (id: string, status: string, extra: Partial<GoalRow> = {}): GoalRow => ({ id, version: '0.4.12', kind: 'implement', world: 'ops', priority: 'P0', title: `${id} title`,
+      done: `${id} works`, route: 'goal', why: 'old', status: status as GoalRow['status'], attempts: 0, at: '2026-12-11T15:00:00.000Z', triedHosts: [], ...extra });
+    const legacyText = writeGoal({ id: 'OLD-VERIFIED', version: '0.4.12', priority: 'P0', title: 't', done: 'd', kind: 'implement', world: 'ops' }, 'Do it.', policy);
+    const ledger = { goals: {
+      'OLD-VERIFIED': row('OLD-VERIFIED', 'verified', { goal: legacyText, brain: 'template' }),
+      'OLD-ROUTED': row('OLD-ROUTED', 'routed'),
+      'OLD-CARDED': row('OLD-CARDED', 'carded', { cls: 'unclassified', summary: 'mission startup failed before receipt' }),
+      'OLD-PLACED': row('OLD-PLACED', 'placed'),
+      'NO-CELL-CONTRACT': row('NO-CELL-CONTRACT', 'verified', { goal: legacyText.replaceAll('OLD-VERIFIED', 'NO-CELL-CONTRACT') }),
+      'ASK-NO-CONTRACT': row('ASK-NO-CONTRACT', 'verified', { goal: 'ask goal text', askRunId: 'run-ask-1', askHost: 'spot-1' }),
+    }, batches: {}, pregates: {} };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger));
+    const board = ['OLD-VERIFIED', 'OLD-ROUTED', 'OLD-CARDED', 'OLD-PLACED'].map(id => ({ id, title: `${id} title`, status: 'yellow', priority: 'P0', doneCriterion: `${id} works`, contract: simCellContract(id) }));
+    const launched: string[] = [];
+    let hosts: string[] = [];   // tick 1: no host at all → want 0 (a full queue) — the boards are still read for the contracts
+    const ports = {
+      boards: () => ['0.4.12'], throughput: () => ({ lands: 9, target: 30 }), boardList: () => board.map(x => ({ ...x })), boardSet: () => true,
+      brain: async () => null, hosts: (purpose: string) => (purpose === 'ta-launch' ? hosts : []), preemptible: () => true, accountPin: () => ({ account: null, why: 'test' }),
+      launch: (_h: string, _b: string, goals: ReadonlyArray<{ id: string; goal?: string }>) => { launched.push(...goals.map(g => `${g.id}:${'error' in contractFromDocument(g.goal ?? '') ? 'no-contract' : 'contract'}`)); return { ok: true, detail: 'ok' }; },
+      readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'test' }), pregatePoll: () => null, prView: () => null, prReady: () => false, mail: () => false,
+    } as unknown as ConductorPorts;
+    const d = { dir, now, policy, ports, runId: 'tick-1' };
+    expect((await nodeRead(d)).want).toBe(0);
+    let l = readLedger(d);
+    expect(Object.fromEntries(Object.values(l.goals).map(g => [g.id, [g.status, !!g.contract]]))).toEqual({
+      'OLD-VERIFIED': ['routed', true], 'OLD-ROUTED': ['routed', true], 'OLD-CARDED': ['carded', true], 'OLD-PLACED': ['placed', false], 'NO-CELL-CONTRACT': ['routed', false],
+      'ASK-NO-CONTRACT': ['failed', false],
+    });
+    nodeRoute(d); await nodeWrite(d); nodeVerify(d);
+    l = readLedger(d);
+    expect([l.goals['OLD-VERIFIED']!.status, l.goals['OLD-ROUTED']!.status, l.goals['OLD-CARDED']!.status, l.goals['NO-CELL-CONTRACT']!.status])
+      .toEqual(['verified', 'verified', 'verified', 'card']);
+    hosts = ['spot-1', 'spot-2', 'spot-3'];
+    nodePlace({ ...d, runId: 'tick-2' });
+    expect(launched.sort()).toEqual(['OLD-CARDED:contract', 'OLD-ROUTED:contract', 'OLD-VERIFIED:contract']);
+    expect(readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(x => x.includes('"kind":"ask-refused"')).length).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('mission startup failure: the launch.log tail names the cause · the autopsy retries it (never a person\'s card)', () => {
+  const policy = loadFleetConductorPolicy();
+  expect(missionStartupFailure('{"missionId":"x"}')).toBeNull();
+  expect(missionStartupFailure('failed')).toBe('mission startup failed before receipt');
+  const lint = missionStartupFailure('failed\nPrinciplesRefusedError: principles-lint core-edge-proof @launch · mission run: Add one ## CONTRACT section')!;
+  expect(lint).toBe('mission startup failed before receipt: PrinciplesRefusedError: principles-lint core-edge-proof @launch · mission run: Add one ## CONTRACT section');
+  expect(classifyEnvelope(lint, policy)).toEqual({ cls: 'launch-contract-refused', action: 'retry', organ: null });
+  const race = missionStartupFailure("failed\nerror: cannot lock ref 'refs/remotes/origin/main': is at 57d0 but expected 44e4\nfleet checkout: ~/fleet-repo could not move to origin/main")!;
+  expect(classifyEnvelope(race, policy)).toEqual({ cls: 'checkout-race', action: 'retry', organ: null });
+  expect(classifyEnvelope('mission startup failed before receipt', policy)).toEqual({ cls: 'mission-startup-failed', action: 'retry', organ: null });
+  // the cause is the END of a long log (terra r1): 2 KB of install noise before the refusal keeps the refusal
+  const long = missionStartupFailure(`failed\n${'npm notice noise\n'.repeat(120)}PrinciplesRefusedError: principles-lint core-edge-proof @launch · mission run`)!;
+  expect(long.endsWith('PrinciplesRefusedError: principles-lint core-edge-proof @launch · mission run')).toBe(true);
+  expect(classifyEnvelope(long, policy).cls).toBe('launch-contract-refused');
+});
+
+test('RELAY-MISSION-BACKEND-FAILOVER: the three relay hand-mission failures of 12-11 (36 cards «unclassified») are retried', () => {
+  const policy = loadFleetConductorPolicy();
+  expect(classifyEnvelope('Error: agent exited with code 1: no tool ran on this host', policy)).toEqual({ cls: 'relay-no-tool', action: 'retry', organ: null });
+  expect(classifyEnvelope('Error: agent exited with code 1: no tool ran on this host (backends tried: agy: no tool ran on this host · codex: no tool ran on this host)', policy).cls).toBe('relay-no-tool');
+  expect(classifyEnvelope('Error: agent exited with code 1: max turns', policy)).toEqual({ cls: 'relay-max-turns', action: 'retry', organ: null });
+  expect(classifyEnvelope('Error: agent exited with code 1: HQ relay returned no final answer', policy)).toEqual({ cls: 'relay-no-answer', action: 'retry', organ: null });
+  expect(classifyEnvelope('mission startup failed before receipt: fatal: invalid reference: FETCH_HEAD', policy)).toEqual({ cls: 'checkout-race', action: 'retry', organ: null });
+});
+
+test('scene worker/FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the real nodes ship a contracted goal the launch lint accepts · a contractless cell is refused at verify', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-spot-contract-'));
+  try {
+    const ctx = { universeRoot, recorder: { step: () => undefined, event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await spotGoalContract[0]!.run(ctx)).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
+});
+
+test('places two implementation goals on idle spots and three repairs locally in one tick', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-spot-eligible-first-'));
+  try {
+    const now = new Date('2026-12-11T15:40:00.000Z');
+    const policy = loadFleetConductorPolicy();
+    const coresPerBatch = policy.placement.hostCoresPerBatch;
+    const repairKind = policy.board.kinds.find(k => k.repairsPr)?.kind ?? 'land-repair';
+    const batchPolicy = loadFleetBatchPolicy();
+    const perCapsuleMb = batchPolicy.capsuleRssMb + batchPolicy.testPeakMb;
+    const measuredHost = (hostname: string, cpus: number, ramSlots: number): BatchHost => {
+      const ramMb = perCapsuleMb * ramSlots + batchPolicy.osReserveMb;
+      return { hostname, cpus, load1: 0, totalRamMb: ramMb, freeRamMb: ramMb };
+    };
+    const mkGoal = (id: string, kind: string, offsetSec: number, extra: Partial<GoalRow> = {}): GoalRow => ({
+      id,
+      version: '0.4.12',
+      kind,
+      world: 'fleet',
+      priority: 'P0',
+      title: id,
+      done: `${id} done`,
+      route: 'goal',
+      why: 'test',
+      status: 'verified',
+      attempts: 0,
+      at: new Date(now.getTime() + offsetSec * 1000).toISOString(),
+      goal: `Goal ${id}`,
+      triedHosts: [],
+      ...extra,
+    });
+    const mkPorts = (over: Partial<ConductorPorts>): ConductorPorts => ({
+      boards: () => ['0.4.12'],
+      throughput: () => ({ lands: null, target: null }),
+      boardList: () => [],
+      boardSet: () => true,
+      brain: async () => null,
+      hosts: () => [],
+      accountPin: () => ({ account: null, why: 'test' }),
+      launch: () => ({ ok: true, detail: 'launched' }),
+      readBatch: () => null,
+      pregateStart: () => ({ ok: true, detail: 'test' }),
+      pregatePoll: () => null,
+      prView: () => null,
+      prReady: () => false,
+      mail: () => false,
+      ...over,
+    });
+    const write = (dir: string, ledger: Ledger) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger));
+    };
+
+    // Case 1: 1 local host with 3 batch rooms (listed first) + 4 idle spots; 2 implement + 3 land-repair
+    const dir1 = join(root, 'mixed-tick');
+    const spotNames = ['spot-1', 'spot-2', 'spot-3', 'spot-4'] as const;
+    const hostFacts1: Record<string, BatchHost> = {
+      'local-1': measuredHost('local-1', coresPerBatch * 3, 3),
+      ...Object.fromEntries(spotNames.map(h => [h, measuredHost(h, coresPerBatch, 1)])),
+    };
+    const launched1: Array<{ host: string; goals: string[] }> = [];
+    const d1: ConductorDeps = {
+      now,
+      dir: dir1,
+      runId: 'run-mixed-tick',
+      policy,
+      ports: mkPorts({
+        hosts: () => ['local-1', ...spotNames],
+        preemptible: (h) => h.startsWith('spot-'),
+        batchHost: (h) => hostFacts1[h] ?? null,
+        loadPerCpu: () => 0,
+        launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => {
+          launched1.push({ host, goals: goals.map(g => g.id) });
+          return { ok: true, detail: 'launched' };
+        },
+      }),
+    };
+    const mixedGoals = [
+      mkGoal('OP-IMPL-1', 'implement', 1),
+      mkGoal('OP-IMPL-2', 'implement', 2),
+      mkGoal('LAND-REPAIR-101', repairKind, 3),
+      mkGoal('LAND-REPAIR-102', repairKind, 4),
+      mkGoal('LAND-REPAIR-103', repairKind, 5),
+    ];
+    write(dir1, { goals: Object.fromEntries(mixedGoals.map(g => [g.id, g])), batches: {}, pregates: {} });
+    expect(hostBatchRoom(d1, readLedger(d1), 'local-1').cap).toBe(3);
+    const out1 = nodePlace(d1);
+    const after1 = readLedger(d1);
+    expect(out1.outcome).toBe('placed');
+    expect(out1.left).toBe(0);
+    expect(Object.fromEntries(mixedGoals.map(g => [g.id, after1.goals[g.id]?.host ?? null]))).toEqual({
+      'OP-IMPL-1': 'spot-1',
+      'OP-IMPL-2': 'spot-2',
+      'LAND-REPAIR-101': 'local-1',
+      'LAND-REPAIR-102': 'local-1',
+      'LAND-REPAIR-103': 'local-1',
+    });
+    expect(launched1).toEqual([
+      { host: 'spot-1', goals: ['OP-IMPL-1'] },
+      { host: 'spot-2', goals: ['OP-IMPL-2'] },
+      { host: 'local-1', goals: ['LAND-REPAIR-101', 'LAND-REPAIR-102', 'LAND-REPAIR-103'] },
+    ]);
+
+    // Case 2: no idle spot (all held / busy / hot) → cell goals go to local hosts in route order
+    const dir2 = join(root, 'no-idle-spot');
+    const hostFacts2: Record<string, BatchHost | null> = {
+      'local-1': measuredHost('local-1', coresPerBatch, 1),
+      'local-2': measuredHost('local-2', coresPerBatch, 1),
+      'spot-held': measuredHost('spot-held', coresPerBatch, 1),
+      'spot-busy': measuredHost('spot-busy', coresPerBatch, 1),
+      'spot-hot': null,
+    };
+    const d2: ConductorDeps = {
+      now,
+      dir: dir2,
+      runId: 'run-no-idle-spot',
+      policy,
+      ports: mkPorts({
+        hosts: () => ['local-1', 'local-2', 'spot-held', 'spot-busy', 'spot-hot'],
+        preemptible: (h) => h.startsWith('spot-'),
+        batchHost: (h) => hostFacts2[h] ?? null,
+        loadPerCpu: (h) => (h === 'spot-hot' ? policy.placement.hostLoadPerCpuMax : 0),
+      }),
+    };
+    write(dir2, {
+      goals: {
+        'OP-FALLBACK-1': mkGoal('OP-FALLBACK-1', 'implement', 1),
+        'OP-FALLBACK-2': mkGoal('OP-FALLBACK-2', 'implement', 2),
+      },
+      batches: {
+        'fc-busy-spot': { id: 'fc-busy-spot', host: 'spot-busy', goals: ['OTHER-GOAL'], at: now.toISOString(), state: 'placed', account: null },
+      },
+      pregates: {},
+      hostHolds: {
+        'spot-held': { until: new Date(now.getTime() + 30 * 60_000).toISOString(), why: 'infra hold', at: now.toISOString() },
+      },
+    });
+    const out2 = nodePlace(d2);
+    const after2 = readLedger(d2);
+    expect(out2.outcome).toBe('placed');
+    expect(out2.left).toBe(0);
+    expect({
+      'OP-FALLBACK-1': after2.goals['OP-FALLBACK-1']?.host ?? null,
+      'OP-FALLBACK-2': after2.goals['OP-FALLBACK-2']?.host ?? null,
+    }).toEqual({ 'OP-FALLBACK-1': 'local-1', 'OP-FALLBACK-2': 'local-2' });
+
+    // Case 3: failed spot launch spills to local in the same tick
+    const dir3 = join(root, 'spot-spillover');
+    const tried3: string[] = [];
+    const d3: ConductorDeps = {
+      now,
+      dir: dir3,
+      runId: 'run-spot-spillover',
+      policy,
+      ports: mkPorts({
+        hosts: () => ['local-1', 'spot-fail'],
+        preemptible: (h) => h.startsWith('spot-'),
+        batchHost: (h) => measuredHost(h, coresPerBatch, 1),
+        loadPerCpu: () => 0,
+        launch: (host: string) => {
+          tried3.push(host);
+          return host === 'spot-fail' ? { ok: false, detail: 'ssh connection refused' } : { ok: true, detail: 'launched' };
+        },
+      }),
+    };
+    write(dir3, { goals: { 'OP-SPILL-1': mkGoal('OP-SPILL-1', 'implement', 1) }, batches: {}, pregates: {} });
+    const out3 = nodePlace(d3);
+    expect(out3.outcome).toBe('placed');
+    expect(tried3).toEqual(['spot-fail', 'local-1']);
+    expect(readLedger(d3).goals['OP-SPILL-1']?.host ?? null).toBe('local-1');
+
+    // Case 4: a preemptible spot already running 1 batch (even with remaining room & slots, no hold, no overload)
+    // is NOT idle, so an available local host listed first receives the new implementation goal first.
+    const dir4 = join(root, 'running-spot-with-room');
+    const hostFacts4: Record<string, BatchHost> = {
+      'local-1': measuredHost('local-1', coresPerBatch, 1),
+      'spot-running': measuredHost('spot-running', coresPerBatch * 2, 2),
+    };
+    const launched4: Array<{ host: string; goals: string[] }> = [];
+    const d4: ConductorDeps = {
+      now,
+      dir: dir4,
+      runId: 'run-running-spot-with-room',
+      policy,
+      ports: mkPorts({
+        hosts: () => ['local-1', 'spot-running'],
+        preemptible: (h) => h.startsWith('spot-'),
+        batchHost: (h) => hostFacts4[h] ?? null,
+        loadPerCpu: () => 0,
+        launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => {
+          launched4.push({ host, goals: goals.map(g => g.id) });
+          return { ok: true, detail: 'launched' };
+        },
+      }),
+    };
+    write(dir4, {
+      goals: { 'OP-IMPL-NEW': mkGoal('OP-IMPL-NEW', 'implement', 1) },
+      batches: {
+        'fc-running-spot': { id: 'fc-running-spot', host: 'spot-running', goals: ['OTHER-GOAL'], at: now.toISOString(), state: 'placed', account: null },
+      },
+      pregates: {},
+    });
+    expect(hostBatchRoom(d4, readLedger(d4), 'spot-running')).toEqual({ cap: 2, placed: 1, left: 1 });
+    const out4 = nodePlace(d4);
+    expect(out4.outcome).toBe('placed');
+    expect(launched4[0]?.host).toBe('local-1');
+    expect(readLedger(d4).goals['OP-IMPL-NEW']?.host ?? null).toBe('local-1');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

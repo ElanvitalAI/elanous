@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
-import { receiptDelta } from './receipt-delta.js';
+import { receiptDelta, planPregateDelta } from './receipt-delta.js';
 
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -58,4 +58,27 @@ test('one-file source diff names only its affected checks and chains to the meas
   const later = s.put('src/other.ts', 'export const other = 3;\n');
   expect(receiptDelta(s.repo, old, later).verdict).toBe('full');
   expect(receiptDelta(s.repo, 'f'.repeat(40), next).verdict).toBe('full');
+});
+
+test('a prior GREEN head can seed a focused delta for a source edit', () => {
+  const s = scene();
+  s.put('src/core.test.ts', 'import "./core";\n');
+  const old = s.put('src/core.ts', 'export const core = 1;\n');
+  const next = s.put('src/core.ts', 'export const core = 2;\n');
+  expect(planPregateDelta(s.repo, old, next)).toMatchObject({
+    parentHead: old, files: ['src/core.ts'], focused: ['src/core.test.ts'],
+  });
+});
+
+test('a changed policy file requires the ordinary pregate', () => {
+  const s = scene();
+  const old = s.put('graphs/policies/fixture.yaml', 'schema: 1\n');
+  const next = s.put('graphs/policies/fixture.yaml', 'schema: 2\n');
+  expect(planPregateDelta(s.repo, old, next)).toBeNull();
+});
+
+test('an unchanged head does not issue a child receipt', () => {
+  const s = scene();
+  const head = s.put('src/core.ts', 'export const core = 1;\n');
+  expect(planPregateDelta(s.repo, head, head)).toBeNull();
 });

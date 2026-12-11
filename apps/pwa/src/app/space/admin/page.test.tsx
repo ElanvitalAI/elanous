@@ -9,7 +9,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { EnterpriseAdminView } from './EnterpriseAdminView';
-import { evaluateAdminAccess, type OrgAdminWorkspaceState } from './admin-ui-model';
+import { evaluateAdminAccess, toggleAppApprovalSetting, type OrgAdminWorkspaceState } from './admin-ui-model';
 
 const FIXTURE_STATE: OrgAdminWorkspaceState = {
   orgId: 'org-k',
@@ -79,6 +79,43 @@ describe('ENT-ADMIN-UI (0.4.17 P0): /space/admin access gate & management workfl
       expect(mounted.container.textContent).not.toContain('alice@k.example');
       expect(mounted.container.textContent).not.toContain('K-BOOT-2027');
     }
+  });
+
+  test('shows credit and Pod usage alongside members and signup codes', () => {
+    const mounted = mountView(<EnterpriseAdminView viewerRole="org-admin" initialState={FIXTURE_STATE} />);
+    cleanups.push(mounted.unmount);
+    expect(mounted.container.textContent).toContain('alice@k.example');
+    expect(mounted.container.textContent).toContain('K-BOOT-2027');
+    expect(mounted.container.textContent).toContain('Credit usage');
+    expect(mounted.container.textContent).toContain('Pod usage');
+    expect(mounted.container.textContent).toContain('Credit usage: Unavailable');
+    expect(mounted.container.textContent).toContain('Pod usage: Unavailable');
+  });
+
+  test('renders supplied credit and Pod usage without exposing it to members', () => {
+    const state: OrgAdminWorkspaceState = {
+      ...FIXTURE_STATE,
+      creditUsage: { used: FIXTURE_STATE.signupCodes[0]!.uses, limit: FIXTURE_STATE.signupCodes[0]!.maxUses },
+      podUsage: { used: FIXTURE_STATE.signupCodes.length, limit: FIXTURE_STATE.members.length },
+    };
+    const admin = mountView(<EnterpriseAdminView viewerRole="org-admin" initialState={state} />);
+    cleanups.push(admin.unmount);
+    expect(admin.container.querySelector('[data-testid="admin-credit-usage"]')?.textContent).toContain('12 / 50');
+    expect(admin.container.querySelector('[data-testid="admin-pod-usage"]')?.textContent).toContain('1 / 2');
+    const member = mountView(<EnterpriseAdminView viewerRole="member" initialState={state} />);
+    cleanups.push(member.unmount);
+    expect(member.container.textContent).not.toContain('12 / 50');
+    expect(member.container.textContent).not.toContain('1 / 2');
+  });
+
+  test('shows a locked approval policy and refuses to toggle it', () => {
+    const locked: OrgAdminWorkspaceState = { ...FIXTURE_STATE, appApprovalRequired: true, appApprovalLocked: true };
+    expect(toggleAppApprovalSetting(locked)).toBe(locked);
+    const mounted = mountView(<EnterpriseAdminView viewerRole="org-admin" initialState={locked} />);
+    cleanups.push(mounted.unmount);
+    expect(mounted.container.querySelector('[data-testid="approval-policy-locked"]')?.textContent).toBe('Locked policy');
+    expect(mounted.container.querySelector<HTMLButtonElement>('[data-testid="toggle-approval-policy"]')?.disabled).toBe(true);
+    expect(mounted.container.querySelector('[data-testid="approval-policy-state"]')?.textContent).toContain('ON');
   });
 
   test('grants 200 to org-admin & platform-admin and supports toggling approval policy, approving publish, issuing & revoking codes', () => {

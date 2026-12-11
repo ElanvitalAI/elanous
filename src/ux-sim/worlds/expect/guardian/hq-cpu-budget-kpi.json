@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HQ-CPU-BUDGET-KPI": {
+      "expect": "green",
+      "reason": "Synthetic CPU deltas are attributed, budget breaches deduplicated, and KPI lines formatted.",
+      "greenSince": "HQ-CPU-BUDGET-KPI calculation simulation"
+    }
+  }
+}

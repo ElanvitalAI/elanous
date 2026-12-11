@@ -8,7 +8,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admitLaunch, listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, type RunTimeoutPolicy } from './trigger-launch.js';
+import { admitLaunch, classifyReserve, listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, type RunTimeoutPolicy } from './trigger-launch.js';
 import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 
 const dirs: string[] = [];
@@ -114,11 +114,13 @@ test('shipped pack: supervisor_reserve lists the supervisor loops; a malformed b
   expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['train-manager-agent', 'review-loop-agent', 'judge-butler', 'guardian', 'run-doctor-agent']));
   // TRIGGER-PIPELINE-BODIES-RESERVE: the desk pass and the land body are in the reserve too (12-09 10:03 · 10:11 gate-desk deferred)
   // (GATE-DESK-UNDERFILL-1209: the desk pass itself left for the reflex lane — outside hq_max altogether)
-  expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['gate-desk-agent', 'land-graph']));
+  // SUPERVISOR-RESERVE-RESHAPE: land-graph stays a candidate (lands_per_hour is primary) but its 2700 s run cap classes it a batch — first in line in the ordinary share
+  expect(p.reserve!.graphs).toContain('gate-desk-agent');
+  expect(classifyReserve(p, [{ graphId: 'land-graph', goalDeadlineMin: 45 }]).reserve!.inputs).toContain('land-graph');
   // TRIGGER-OP-ORGANS-RESERVE: the OP organ's judges (OP 10:50 audit: bottleneck-doctor deferred · last-tick 47 min old)
   expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['bottleneck-doctor', 'op-landing-auditor', 'op-ceo-tick']));
-  // TRIGGER-RESERVE-CARVE: the shipped reserve is carved inside hq_max (total ≤ hq_max) and leaves ordinary runs some room
-  expect(p.reserve!.mode).toBe('carve');
+  // TRIGGER-RESERVE-CARVE → SUPERVISOR-RESERVE-RESHAPE (12-11): two fixed shares inside hq_max (partition) — ordinary runs keep a floor
+  expect(p.reserve!.mode).toBe('partition');
   expect(p.reserve!.slots).toBeLessThan(p.hqMax);
   expect(p.reserve!.slots).toBeGreaterThanOrEqual(1);
   const base = 'version: 1\nrun_timeout: { default_sec: 300, lag_warn_sec: 120, defer_sec: 30 }\n';

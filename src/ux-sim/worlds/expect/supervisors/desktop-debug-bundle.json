@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-DEBUG-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Probe failure, recording and contract mismatch produce a red-scene harness handoff; incomplete evidence does not."
+    }
+  }
+}

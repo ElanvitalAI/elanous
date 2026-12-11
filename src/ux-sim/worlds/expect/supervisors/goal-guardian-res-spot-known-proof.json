@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-RES-SPOT-KNOWN-PROOF": {
+      "expect": "green",
+      "reason": "GUARDIAN-RES-SPOT-KNOWN: RES patrol reads the guardian's own VMs from the VM ledger (owner source · ledger price) — spot workers without a burst role are known (unknown-vm 0) and charged, and stay known-0 after reclaim.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

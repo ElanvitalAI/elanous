@@ -445,6 +445,9 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
     envelope.kind = gate.envelope.kind;
     if (gate.envelope.needsAck !== undefined) threaded.needsAck = gate.envelope.needsAck;
     if (gate.envelope.refs !== undefined) threaded.refs = gate.envelope.refs;
+    // PRESCRIPTION-TO-OWNER-KPI ②: the gate's reply duty may set the intent ⊕ a default deadline
+    if (gate.envelope.intent !== undefined) threaded.intent = gate.envelope.intent;
+    if (gate.envelope.deadlineAt !== undefined) threaded.deadlineAt = gate.envelope.deadlineAt;
     // ELN-MSG-POST-IDEMPOTENT: the sender idempotency key — a retried identical post returns the stored message.
     try { posted = store.post(threaded, { dedupe: true, attemptToken }); gate.laneCommit?.(); }
     catch (error) {

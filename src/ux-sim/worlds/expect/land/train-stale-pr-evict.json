@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-STALE-PR-EVICT": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "An old PR (head 7d+) refused 3x for one cause in 24h leaves the lane queue before boarding: one train.stale-evict row, one BRD disposition row, one card; a new PR, a mixed-cause PR and an unknown-age PR still board; the green intake never re-admits the evicted head but admits a new one."
+    }
+  }
+}

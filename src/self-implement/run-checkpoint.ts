@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 import { normalizeRunId } from '../harness/harness-space.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { recordCanaryZeroRateIncident } from './doctor-visit.js';
 
 /** 판 번호 — 묶음 필드 구성이 바뀌면 이 값을 올리고 읽는 쪽은 판을 검사한다. */
 export const CHECKPOINT_SCHEMA_VERSION = 1;
@@ -218,6 +219,36 @@ export function writeCheckpoint(bundle: RunCheckpointBundle, dir = checkpointDir
     throw error;
   }
   return path;
+}
+
+/** 하루 한 Elan·한 조직의 무힌트 카나리 결과를 실제 체크포인트에 기록한다. */
+export function recordDailyCanaryCheckpoint(input: {
+  facts: RunCheckpointFacts;
+  window: string;
+  organization: string;
+  completed: boolean;
+  completionRate: number;
+  owner: string;
+  deadline: string;
+  checkpointDirectory: string;
+  ledgerDirectory: string;
+}): { path: string; doctorStatus: ReturnType<typeof recordCanaryZeroRateIncident>['status'] } {
+  if (!input.window.trim() || !input.organization.trim() || !Number.isFinite(input.completionRate)
+    || input.completionRate < 0 || input.completionRate > 1) throw new Error('invalid daily canary KPI');
+  const bundle = buildCheckpointBundle({
+    ...input.facts,
+    roundCards: [...(input.facts.roundCards ?? []), {
+      kind: 'daily-canary', window: input.window, elanCount: 1, organization: input.organization,
+      organizationCount: 1, hintFree: true, completed: input.completed,
+      completionRate: input.completionRate,
+    }],
+  });
+  const path = writeCheckpoint(bundle, input.checkpointDirectory);
+  const doctorStatus = recordCanaryZeroRateIncident({
+    runId: input.facts.runId, window: input.window, completionRate: input.completionRate,
+    owner: input.owner, deadline: input.deadline, dir: input.ledgerDirectory,
+  }).status;
+  return { path, doctorStatus };
 }
 
 /** 기록된 묶음을 읽어 sha256 이 전 필드에 대해 아직 성립하는지 검증과 함께 돌려준다. */
